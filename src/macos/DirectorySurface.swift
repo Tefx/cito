@@ -140,8 +140,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         dismissActivityBulkConfirmation()
         listenAndCompose = nil
         removeAddressFallback()
-        pendingMessageCopy = nil
-        activityBody = nil
+        resetActivityTransfer()
         directoryActionOwner = nil
         directoryQueryOwner = nil
         directoryQuerySynchronized = false
@@ -1491,15 +1490,14 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let current = items.indices.contains(directorySelectedIndex) ? items[directorySelectedIndex] : nil
         let selectionChanged = selected?.activityIdentity != current?.activityIdentity
         let enteringActivity = mountedDirectoryMode != .activity
-        if selectionChanged || enteringActivity {
-            activityBody = nil
-            if pendingMessageCopy?.requestId == latestDirectoryActionRequestId { directoryActionOwner = nil }
-            pendingMessageCopy = nil
-            if selectionChanged {
-                exitActivityReader()
-            }
-        }
+        let bodyChanged = if let selected, let current {
+            selected.message_truncated != current.message_truncated || !selected.message.utf8.elementsEqual(current.message.utf8)
+        } else { false }
         activityFilteredItems = items
+        if selectionChanged || enteringActivity || bodyChanged {
+            resetActivityTransfer()
+            if selectionChanged { exitActivityReader() }
+        }
         directoryDirty = false
         updateDirectoryEmptyState()
         let shown = activityFilteredItems.count
@@ -1824,7 +1822,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         refreshMessageReader()
     }
     func requestActivityBody(_ item: ActivityItem) {
-        guard directoryVisible, selectedActivity?.activityIdentity == item.activityIdentity, matchesActivityProjection,
+        guard directoryVisible, item.message_truncated == true, activityBody?.identity != item.activityIdentity,
+              selectedActivity?.activityIdentity == item.activityIdentity, matchesActivityProjection,
               !activityClearConfirm, let snapshot = activitySnapshot else { return }
         let request = UUID().uuidString
         activityBody = .pending(identity: item.activityIdentity, request: request)
@@ -1842,7 +1841,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func presentedActivity(_ item: ActivityItem) -> ActivityItem {
-        guard case let .expanded(identity, message) = activityBody, identity == item.activityIdentity else { return item }
+        guard item.message_truncated == true, case let .expanded(identity, message) = activityBody,
+              identity == item.activityIdentity else { return item }
         var result = item
         result.message = message
         result.message_truncated = false
@@ -2080,6 +2080,12 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
     }
 
+    private func resetActivityTransfer() {
+        if let copy = pendingMessageCopy, copy.requestId == latestDirectoryActionRequestId { directoryActionOwner = nil }
+        pendingMessageCopy = nil
+        activityBody = nil
+    }
+
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !restoringDirectorySelection,
               let table = notification.object as? NSTableView, table === directoryTableView else { return }
@@ -2089,9 +2095,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         listenAndCompose = nil
         removeAddressFallback()
         if activeDirectoryMode == .activity {
-            activityBody = nil
-            if pendingMessageCopy?.requestId == latestDirectoryActionRequestId { directoryActionOwner = nil }
-            pendingMessageCopy = nil
+            resetActivityTransfer()
             exitActivityReader()
         }
         updateDirectoryFacetStyles()

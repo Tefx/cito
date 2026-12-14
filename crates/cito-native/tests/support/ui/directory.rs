@@ -2833,7 +2833,12 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
         assert_eq!(row["tooltip"], row["text"]);
         assert_eq!(reader["accessibility_label"], "Message content");
         let text = reader["text"].as_str().unwrap();
-        assert!(text.starts_with(&format!("{sender} → {destination}\n{hub} · ")));
+        let metadata = if scoped == collision {
+            format!("{hub} · ")
+        } else {
+            format!("{hub} · laptop · ")
+        };
+        assert!(text.starts_with(&format!("{sender} → {destination}\n{metadata}")));
         assert!(text.contains(&format!("In reply to: See #beef {collision}")));
         assert!(!text.contains("From device: "));
         let message = format!("{id} #issue-123\nKeep #dead {collision}");
@@ -4977,7 +4982,7 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
     };
     let mounted = l.until(|s| disclosure(s).is_some());
     l.control(&disclosure(&mounted).unwrap());
-    let message = "😀 ".repeat(32_768);
+    let message = "**`Release`**\n\n".to_owned() + &"😀 ".repeat(32_760) + ".";
     let sent = f.tool("cito_send", json!({"to":"@self","message":message}), meta);
     assert_eq!(sent["ok"], true, "{sent}");
     wait(|| !f.rows("SELECT signal_id FROM local_signals").is_empty());
@@ -6791,10 +6796,10 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
         );
         inspect(&f, p).directory("reader_text")
     };
-    let raw = "Ordinary first line\nsoft  \nhard\n\n# Heading\n\n3. first\n4. second\n\n> quoted\n\n```swift\nlet token = `x`\n  **literal**\n```\n\n    indented\n    again\n\n[docs](https://id.example.com) [file](file:///tmp/example) [custom](example:open) [script](javascript:void(0)) ![diagram](https://id.example.com/image)";
+    let raw = "Ordinary first line\nsoft  \nhard\n\n# Heading\n\n3. first\n4. second\n\n> quoted\n\n```swift\nlet token = `x`\n  **literal**\n```\n\n    indented\n    again\n\n[docs](https://id.example.com) [file](file:///tmp/example) [custom](example:open) [script](javascript:void(0))";
     let body = show(raw);
     let actual = body["text"].as_str().unwrap();
-    assert!(actual.ends_with("Ordinary first line\nsoft\nhard\n\nHeading\n\n3. first\n4. second\n\n▎ quoted\n\nlet token = `x`\n  **literal**\n\nindented\nagain\n\ndocs file custom script diagram"),"{actual}");
+    assert!(actual.ends_with("Ordinary first line\nsoft\nhard\n\nHeading\n\n3. first\n4. second\n\n▎ quoted\n\nlet token = `x`\n  **literal**\n\nindented\nagain\n\ndocs file custom script"),"{actual}");
     let runs = body["runs"].as_array().unwrap();
     let style = |part: &str| {
         runs.iter()
@@ -6821,11 +6826,15 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
         "**unterminated [text](link",
         "  plain\n  whitespace\n",
         "```swift\nline\nnot closed ```",
+        "```swift\nline\n```not-a-close",
         "```swift\nlet x = **unfinished**",
         "**Title**\n\n~~~code",
         "[reference]: https://id.example.com\n\nKeep this",
         "x\0y",
         "a_b #dead <plain> 👩‍💻",
+        "**Title** <b>literal</b>",
+        "**Title** ![diagram](https://id.example.com/image)",
+        "**Title**\n\n<div>literal</div>",
     ] {
         let literal = show(message);
         assert!(
@@ -6833,7 +6842,26 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             "{literal}"
         );
         control(&f, p, "reader_copy:personal:one");
-        assert_eq!(inspect(&f, p)["clipboard"], message);
+        let snapshot = inspect(&f, p);
+        assert_eq!(snapshot["clipboard"], message);
+        assert_eq!(
+            snapshot.directory("act_msg:personal:one")["text"],
+            message.lines().next().unwrap().trim()
+        );
+    }
+    for (source, excerpt) in [
+        ("3. **First**\n4. Next", "First"),
+        ("> quoted `word`", "quoted word"),
+        ("```swift\nfirst()\nsecond()\n```", "first()"),
+        ("    **code**\n    next", "**code**"),
+        ("    ```\n    literal", "```"),
+        ("[Docs](https://id.example.com)", "Docs"),
+    ] {
+        show(source);
+        assert_eq!(
+            inspect(&f, p).directory("act_msg:personal:one")["text"],
+            excerpt
+        );
     }
 }
 
@@ -6913,14 +6941,18 @@ fn inbox_keeps_the_reader_reachable_under_long_metadata_at_compact_and_split_wid
         let title = s.directory("act_title:personal:stress");
         let time = s.directory("act_time:personal:stress");
         let dot = s.directory("act_unread:personal:stress");
+        let held = s.directory("act_held:personal:stress");
+        assert_eq!(held["hidden"], false);
+        assert_eq!(held["text"], "Held: Sender authority changed");
+        assert_eq!(held["accessibility_label"], held["text"]);
+        assert_eq!(held["tooltip"], held["text"]);
         let x = |node: &Value| node["x"].as_f64().unwrap();
         let right = |node: &Value| x(node) + node["width"].as_f64().unwrap();
         assert_eq!(preview["maximum_lines"], 1);
         assert!(
-            preview["label_width"].as_f64().unwrap()
-                >= preview["label_measured_width"].as_f64().unwrap()
+            held["label_width"].as_f64().unwrap() >= held["label_measured_width"].as_f64().unwrap()
         );
-        assert!(right(&title) < x(&time) && right(&dot) < x(&preview));
+        assert!(right(&title) < x(&time) && right(&dot) < x(&held) && right(&held) < x(&preview));
         assert_eq!(title["y"], time["y"]);
         f.send(p, json!({"op":"test_directory_key","key":"return"}));
         let reader = inspect(&f, p);
@@ -6935,6 +6967,16 @@ fn inbox_keeps_the_reader_reachable_under_long_metadata_at_compact_and_split_wid
             reader.directory("message_reader")["tooltip"],
             "Held: Sender authority changed"
         );
+        let text = reader.directory("reader_text")["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(text
+            .lines()
+            .nth(1)
+            .unwrap()
+            .starts_with("personal · very-long-workstation-hostname.local · "));
+        assert!(text.contains("Check the destination and connection before retrying."));
         assert_eq!(reader.directory("directory_scroll")["hidden"], compact);
         if compact {
             assert_eq!(
@@ -6965,6 +7007,15 @@ fn inbox_keeps_the_reader_reachable_under_long_metadata_at_compact_and_split_wid
                 p,
                 json!({"op":"directory","peers":[],"activity":[replyable("stress"),replyable("other")]}),
             );
+            let clean = inspect(&f, p).directory("act_held:personal:stress");
+            assert_eq!(
+                clean["instance"], held["instance"],
+                "The held cell must be reused"
+            );
+            assert_eq!(clean["hidden"], true);
+            for key in ["text", "tooltip", "accessibility_label"] {
+                assert_eq!(clean[key], "", "Reused row retained {key}");
+            }
             let click = |id: &str| f.send(p, json!({"op":"test_control","id":id,"pointer":true}));
             let enter = || {
                 f.send(p, json!({"op":"test_key_event","surface":"directory","character":"\r","key_code":36}))

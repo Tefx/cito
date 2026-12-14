@@ -7370,7 +7370,9 @@ fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positive
         "from_user":"alice","from_host_name":"host","from_title":"Worker",
         "target_harness":"fixture","target_title":"invalid_grant",
         "target_scoped_id":"personal:target",
-        "message":"Saw invalid_grant and bearer token required in server logs",
+        "message":"👩‍💻 Saw invalid_grant and bearer token required in server logs\n\nIn reply to: personal:target #cafe\n\nHeld: Delivery delayed\nCheck the destination and connection before retrying.",
+        "reply_preview":"**personal:target** `#cafe`",
+        "held_reason":"delayed",
         "created_at":"2030-01-01T00:00:00Z","unread":false,"for_me":true
     }]);
     let mut cfg = settings();
@@ -7390,6 +7392,41 @@ fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positive
         json!({"op":"directory","peers":[],"activity":frame["activity"]}),
     );
     control(&f, p, "activity_row:personal:user-auth-text");
+    let violations = |s: &Value| s["semantic_violations"].as_array().unwrap().clone();
+    let clean = inspect(&f, p);
+    assert!(violations(&clean).is_empty());
+    let text = clean.directory("reader_text")["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        text.matches("In reply to: personal:target #cafe").count(),
+        2
+    );
+    assert_eq!(text.matches("Held: Delivery delayed").count(), 2);
+
+    // The same route-like bytes already occur in both user ranges. Only the
+    // occurrence in chrome should count, and only on the reader surface.
+    let request = latest(&f, p, "query_directory");
+    let publish = |activity: Value| {
+        send_fixture(
+            &f,
+            p,
+            json!({"op":"directory","peers":[],"activity":activity,
+            "request_id":request["request_id"],"query":request["query"],"scope":request["scope"],
+            "harness":request["harness"],"harness_mode":request["harness_mode"],
+            "activity_query":request["query"],"activity_filter":request["filter"],"activity_hub":request["hub"]}),
+        );
+    };
+    let mut leaky = frame["activity"].clone();
+    leaky[0]["from_host_name"] = json!("personal:target #cafe");
+    publish(leaky);
+    assert_eq!(
+        violations(&inspect_unchecked(&f, p, None)),
+        vec![json!("activity_route_leak: reader_text")]
+    );
+    publish(frame["activity"].clone());
+    assert!(violations(&inspect(&f, p)).is_empty());
     control(&f, p, "open_settings");
 
     let is_green_bg = |node: &Value| {
@@ -7471,9 +7508,14 @@ fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positive
         with_banner.menu("session_title:personal:repo-abcdefghijkl")["text"],
         frame["listeners"][0]["title"]
     );
-    assert!(nodes(&with_banner["directory_items"])
-        .iter()
-        .any(|node| { node["text"] == frame["activity"][0]["message"] }));
+    let message = frame["activity"][0]["message"].as_str().unwrap();
+    let excerpt = with_banner.directory("act_msg:personal:user-auth-text");
+    assert_eq!(excerpt["text"], message.lines().next().unwrap());
+    assert_eq!(excerpt["tooltip"], message);
+    assert!(with_banner.directory("reader_text")["text"]
+        .as_str()
+        .unwrap()
+        .ends_with(message));
     for (reason, projected_error, presented) in [
         (
             "oidc_sign_in",

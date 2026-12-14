@@ -1063,16 +1063,20 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             if let copy = pendingMessageCopy, copy.requestId == request,
                receipt.operation == nil || operation == "copy_activity_message",
                failed || receipt.op == "activity_message" || projectionUnavailable {
+                guard directoryVisible, matchesActivityProjection, !activityClearConfirm,
+                      appPasteboard.changeCount == copy.changeCount, let item = selectedActivity,
+                      item.activityIdentity == copy.identity else {
+                    pendingMessageCopy = nil
+                    if request == latestDirectoryActionRequestId { directoryActionOwner = nil }
+                    refreshMessageReader()
+                    return true
+                }
                 guard let text = frame?.message, receipt.op == "activity_message", !failed, receipt.error == nil else {
                     showMessageCopyError(message ?? "Message retrieval failed.")
                     return true
                 }
-                let ownsNotice = request == latestDirectoryActionRequestId
-                if ownsNotice { settleDirectoryAction(nil) }
                 pendingMessageCopy = nil
-                guard directoryVisible, matchesActivityProjection, !activityClearConfirm,
-                      appPasteboard.changeCount == copy.changeCount, let item = selectedActivity,
-                      item.activityIdentity == copy.identity else { refreshMessageReader(); return true }
+                if request == latestDirectoryActionRequestId { settleDirectoryAction(nil) }
                 copyReaderText(text, for: item)
                 return true
             }
@@ -1083,7 +1087,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                     activityBody = nil
                     return true
                 }
-                if !failed, receipt.error == nil, let frame, let hub = frame.hub, let signal = frame.signal_id,
+                if !failed, receipt.error == nil, let frame, frame.op == "activity_message_body",
+                   let hub = frame.hub, let signal = frame.signal_id,
                    identity == ActivityIdentity(hub: hub, signalID: signal), let text = frame.message {
                     activityBody = .expanded(identity: identity, fullBody: text)
                 } else {

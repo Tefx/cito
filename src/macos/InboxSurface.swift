@@ -167,9 +167,10 @@ extension Companion {
         commands.append(command("Remove", "reader_remove", enabled: canDeleteActivity, style: .destructiveHover) { app, item, control in
             app.deleteActivity(item, from: control)
         })
-        var waiting = false
+        let waiting: Bool
+        if case .pending(let pendingIdentity, _) = activityBody { waiting = pendingIdentity == identity }
+        else { waiting = false }
         if item.message_truncated == true {
-            if case .pending = activityBody { waiting = true }
             commands.append(command("Load Full Message", "expand_activity", enabled: !waiting && activitySnapshot != nil) { app, item, _ in app.requestActivityBody(item) })
         }
         reader.show(item, waiting: waiting, commands: commands)

@@ -594,7 +594,7 @@ fn activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply() {
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_activity");
-    let item = json!({"hub":"personal","signal_id":"review","listener_id":"inbox","from_user":"bob","from_host_name":"laptop","from_scoped_id":"personal:sender","can_reply":true,"target_harness":"human","target_title":"Inbox","message":"Preview","message_truncated":true,"created_at":"2030-01-01T00:00:00Z","unread":true});
+    let item = json!({"hub":"personal","signal_id":"review","listener_id":"inbox","from_user":"bob","from_host_name":"laptop","from_scoped_id":"personal:sender","can_reply":true,"target_harness":"human","target_title":"Inbox","in_reply_to":"parent","reply_preview":"3. **Please** `review`\n4. Later","message":"**Partial","message_truncated":true,"created_at":"2030-01-01T00:00:00Z","unread":true});
     send_fixture(
         &f,
         p,
@@ -607,14 +607,35 @@ fn activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply() {
         inspect(&f, p).directory("expand_activity:personal:review")["enabled"],
         false
     );
+    assert_eq!(awaiting["signal_id"], "review");
+    let pending = inspect(&f, p).directory("reader_text");
+    let text = pending["text"].as_str().unwrap();
+    assert!(text.contains("In reply to: Please review\n"));
+    assert!(text.ends_with("**Partial\n\nLoading the full message…"));
+    f.send(p, json!({"op":"error","source_op":"read_activity_message","request_id":awaiting["request_id"],"error":"Message unavailable"}));
+    let failed = inspect(&f, p);
+    assert_eq!(
+        failed.directory("directory_warning_label")["text"],
+        "Message unavailable"
+    );
+    assert_eq!(
+        failed.directory("expand_activity:personal:review")["enabled"],
+        true
+    );
+    control(&f, p, "expand_activity:personal:review");
     let body = latest(&f, p, "read_activity_message");
-    assert_eq!(body, awaiting);
-    assert_eq!(body["signal_id"], "review");
-    f.send(p, json!({"op":"activity_message_body","source_op":"read_activity_message","ok":true,"request_id":body["request_id"],"hub":"personal","signal_id":"review","message":"Full message for review"}));
-    assert!(inspect(&f, p).directory("reader_text")["text"]
+    assert_ne!(body["request_id"], awaiting["request_id"]);
+    let raw = "**Full** message for `review`";
+    f.send(p, json!({"op":"activity_message_body","source_op":"read_activity_message","ok":true,"request_id":body["request_id"],"hub":"personal","signal_id":"review","message":raw}));
+    let full = inspect(&f, p);
+    assert!(full.directory("reader_text")["text"]
         .as_str()
         .unwrap()
         .ends_with("Full message for review"));
+    assert!(full.directory("expand_activity:personal:review").is_null());
+    control(&f, p, "reader_copy:personal:review");
+    assert_eq!(inspect(&f, p)["clipboard"], raw);
+    assert_eq!(f.frames_for(p, "copy_activity_message").count(), 0);
     control(&f, p, "reader_reply:personal:review");
     assert!(inspect(&f, p)
         .directory("reader_reply:personal:review")
@@ -766,14 +787,20 @@ fn delayed_activity_copy_requires_the_original_scope_and_clipboard() {
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_activity");
     let item = json!({"hub":"personal","signal_id":"long","listener_id":"agent","from_user":"bob","from_host_name":"laptop","target_harness":"fixture","target_title":"Session","message":"Preview","message_truncated":true,"created_at":"2030-01-01T00:00:00Z","unread":true});
-    let projection = json!({"op":"directory","peers":[],"activity":[item],"activity_total":1,"activity_filter":"me","activity_query":"","activity_snapshot":"1:fixture"});
+    let mut other = item.clone();
+    other["signal_id"] = json!("other");
+    let projection = json!({"op":"directory","peers":[],"activity":[item, other],"activity_total":2,"activity_filter":"me","activity_query":"","activity_snapshot":"1:fixture"});
     send_fixture(&f, p, projection.clone());
     let copy = || {
         control(&f, p, "reader_copy:personal:long");
         latest(&f, p, "copy_activity_message")
     };
+    let raw = "**Full** `body`\n\n👩‍💻";
     let reply = |request: Value| {
-        f.send(p, json!({"op":"activity_message","request_id":request["request_id"],"message":"Full body"}));
+        f.send(
+            p,
+            json!({"op":"activity_message","request_id":request["request_id"],"message":raw}),
+        );
         inspect(&f, p)
     };
     let request = copy();
@@ -782,9 +809,22 @@ fn delayed_activity_copy_requires_the_original_scope_and_clipboard() {
     let request = copy();
     control(&f, p, "dir_mode:directory");
     control(&f, p, "dir_mode:activity");
-    send_fixture(&f, p, projection);
+    send_fixture(&f, p, projection.clone());
     assert_eq!(reply(request)["clipboard"], "External edit");
-    assert_eq!(reply(copy())["clipboard"], "Full body");
+    let request = copy();
+    f.send(p, json!({"op":"test_directory_key","key":"down"}));
+    let moved = reply(request);
+    assert_eq!(moved["directory_selected_id"], "other");
+    assert_eq!(moved["clipboard"], "External edit");
+    f.send(p, json!({"op":"test_directory_key","key":"up"}));
+    let request = copy();
+    let mut replacement = projection;
+    replacement["activity"][0]["message"] = json!("New preview, same ID");
+    send_fixture(&f, p, replacement);
+    let replaced = reply(request);
+    assert_eq!(replaced["directory_selected_id"], "long");
+    assert_eq!(replaced["clipboard"], "External edit");
+    assert_eq!(reply(copy())["clipboard"], raw);
 }
 
 #[test]

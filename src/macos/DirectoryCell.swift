@@ -5,18 +5,6 @@ extension RemotePeer {
 }
 
 extension String {
-    fileprivate var activityPreview: String {
-        // Only inspect a short first line, never the full message or other rows.
-        var line = String(prefix(256)).singleLineActivityText
-        if let marker = line.firstIndex(of: " "), ["-", "+", "*", ">", "#", "##", "###", "####", "#####", "######"].contains(line[..<marker]) {
-            line = String(line[line.index(after: marker)...])
-        }
-        guard line.contains(where: { "*`[_~".contains($0) }),
-              let inline = try? AttributedString(markdown: line, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)),
-              !inline.characters.isEmpty else { return line }
-        return String(inline.characters)
-    }
-
     var singleLineActivityText: String {
         components(separatedBy: .newlines).lazy.map(\.trimmedWhitespace).first { !$0.isEmpty } ?? ""
     }
@@ -267,6 +255,8 @@ final class DirectoryNetworkPeerCellView: DirectoryPeerCellView {
 final class DirectoryActivityCellView: DirectoryPeerCellView {
     static let reuseID = NSUserInterfaceItemIdentifier("DirectoryActivityCell")
     private var item: ActivityItem?
+    private var excerpt = ActivityExcerpt()
+    private let held = textLabel("", .zero, size: CitoMetrics.supportingText, weight: .semibold, color: CitoPalette.secondaryText)
     private let time = textLabel("", .zero, size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
     private let unreadDot = roundedView(.zero, radius: 3, color: CitoPalette.infoText)
     override var activityItem: ActivityItem? { item }
@@ -282,6 +272,11 @@ final class DirectoryActivityCellView: DirectoryPeerCellView {
         unreadDot.setAccessibilityLabel("Unread")
         unreadDot.toolTip = "Unread"
         addSubview(unreadDot)
+        held.maximumNumberOfLines = 1
+        held.lineBreakMode = .byTruncatingTail
+        held.setAccessibilityElement(true)
+        held.setAccessibilityRole(.staticText)
+        addSubview(held)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
@@ -301,7 +296,10 @@ final class DirectoryActivityCellView: DirectoryPeerCellView {
         time.frame = NSRect(x: right - timeWidth, y: 26, width: timeWidth, height: 18)
         title.frame.size.width = max(0, time.frame.minX - 8 - title.frame.minX)
         unreadDot.frame = NSRect(x: 52, y: 12, width: 6, height: 6)
-        subtitle.frame.origin.x = unreadDot.isHidden ? 52 : 64
+        let leading: CGFloat = unreadDot.isHidden ? 52 : 64
+        let heldWidth = held.isHidden ? 0 : min(ceil(held.requiredSingleLineWidth) + 2, max(0, right - leading - 48))
+        held.frame = NSRect(x: leading, y: subtitle.frame.minY, width: heldWidth, height: subtitle.frame.height)
+        subtitle.frame.origin.x = held.isHidden ? leading : held.frame.maxX + 8
         subtitle.frame.size.width = max(0, right - subtitle.frame.minX)
     }
 
@@ -312,8 +310,7 @@ final class DirectoryActivityCellView: DirectoryPeerCellView {
         inspectionId = "activity_row:\(id)"
         let harness = item.from_harness ?? item.target_harness
         let headline = "\(item.senderPrefix)\(item.readerDestination) · \(item.hub)"
-        let excerpt = item.message.activityPreview
-        setLabels(title: headline, subtitle: excerpt, titleID: "act_title:\(id)", detailID: "act_msg:\(id)",
+        setLabels(title: headline, subtitle: excerpt.display(item.message), titleID: "act_title:\(id)", detailID: "act_msg:\(id)",
                   harness: harness, visual: resolveHarnessVisual(harness, harnesses: harnesses))
         time.identifier = NSUserInterfaceItemIdentifier("act_time:\(id)")
         time.stringValue = relativeTime(item.created_at)
@@ -321,6 +318,12 @@ final class DirectoryActivityCellView: DirectoryPeerCellView {
         time.toolTip = timestamp
         unreadDot.identifier = NSUserInterfaceItemIdentifier("act_unread:\(id)")
         unreadDot.isHidden = !item.isUnreadHuman
+        let reason = item.activityHeldReason.map { "Held: \($0)" }
+        held.identifier = NSUserInterfaceItemIdentifier("act_held:\(id)")
+        held.stringValue = reason ?? ""
+        held.toolTip = reason
+        held.setAccessibilityLabel(reason)
+        held.isHidden = reason == nil
         subtitle.toolTip = item.message.isEmpty ? nil : item.message
         title.setAccessibilityHelp([item.hub, cleanHostDisplay(item.from_host_name)].filter { !$0.isEmpty }.joined(separator: " · "))
         title.font = .systemFont(ofSize: CitoMetrics.rowText, weight: item.isUnreadHuman ? .semibold : .medium)

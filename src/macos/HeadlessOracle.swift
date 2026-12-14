@@ -1215,15 +1215,6 @@ extension Companion {
                             }
                         }
                     }
-                    guard reader else { return generated }
-                    // A pasted address in the original message or quote is user data.
-                    let message = workspaceView?.reader.renderedBody?.text.string ?? item.message
-                    if let body = generated.range(of: "\n\n" + message, options: .backwards) {
-                        generated.replaceSubrange(body, with: "\n\n")
-                    }
-                    if let quote = item.reply_preview ?? item.in_reply_to?.wrappedValue {
-                        generated = generated.replacingOccurrences(of: "\nIn reply to: \(quote)\n", with: "\n")
-                    }
                     return generated
                 }
                 var routes: [String] = []
@@ -1231,7 +1222,7 @@ extension Companion {
                 if !scoped.isEmpty && !["You", "Human", "Agent"].contains(scoped) { routes.append(scoped) }
                 let scrubbedText = scrub(text)
                 let scrubbedAlternate = [view.toolTip, view.accessibilityLabel(), view.accessibilityValue() as? String]
-                    .compactMap { $0 }.filter { $0 != text }.map(scrub)
+                    .compactMap { $0 }.filter { $0 != (reader ? (view as? NSTextView)?.string : text) }.map(scrub)
                 if ([scrubbedText] + scrubbedAlternate).contains(where: { value in
                     routes.contains(where: { value.contains($0) }) ||
                         (!human && value.range(of: "#[a-zA-Z0-9]{4,}", options: .regularExpression) != nil)
@@ -1241,7 +1232,22 @@ extension Companion {
                 return scrubbedText
             }
             if visible, let reader = view as? NSTextView, name(reader) == "reader_text", let item = selectedActivity {
-                _ = generatedActivityText(reader.string, item: presentedActivity(item), reader: true)
+                // Slice the live text storage in UTF-16. Anything the renderer did
+                // not append as user text is audited, even if it duplicates the body.
+                let raw = reader.string as NSString
+                let ranges = workspaceView?.reader.userTextRanges ?? []
+                var offset = 0
+                var chrome: [String] = []
+                for range in ranges {
+                    guard range.location >= offset, NSMaxRange(range) <= raw.length else {
+                        semanticViolations.append("invalid_reader_user_range: \(name(reader))")
+                        break
+                    }
+                    chrome.append(raw.substring(with: NSRange(location: offset, length: range.location - offset)))
+                    offset = NSMaxRange(range)
+                }
+                chrome.append(raw.substring(from: offset))
+                _ = generatedActivityText(chrome.joined(separator: "\n"), item: item, reader: true)
             }
             if visible, let label = view as? NSTextField, !isTextInput(label) {
                 let id = name(label)

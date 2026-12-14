@@ -6,7 +6,11 @@ final class MessageReaderView: NSView {
     private let actions = NSView()
     let back = MenuControl("Back", frame: .zero, leadingSymbol: "chevron.left", paddingX: 6)
     private var identity: ActivityIdentity?
-    private(set) var renderedBody: (source: String, text: NSAttributedString)?
+    private var renderedBody: (source: String, text: NSAttributedString)?
+    private var parentExcerpt = ActivityExcerpt()
+    #if CITO_HEADLESS_ORACLE
+    private(set) var userTextRanges: [NSRange] = []
+    #endif
     private var actionIDs: [String] = []
 
     override init(frame: NSRect) {
@@ -90,7 +94,7 @@ final class MessageReaderView: NSView {
 
     // Foundation flattens blocks and replaces soft breaks with spaces. Rebuild
     // their boundaries from the parser's intents, importing no HTML or attachments.
-    private static func messageBody(_ source: String) -> NSAttributedString {
+    fileprivate static func messageBody(_ source: String, excerpt: Bool = false) -> NSAttributedString {
         let base = NSFont.systemFont(ofSize: CitoMetrics.readerText)
         func literal() -> NSAttributedString {
             NSAttributedString(string: source, attributes: [.font: base, .foregroundColor: NSColor.labelColor])
@@ -110,9 +114,9 @@ final class MessageReaderView: NSView {
         for run in parsed.runs {
             guard let intent = run.presentationIntent, let block = intent.components.first else { return literal() }
             let inline = run.inlinePresentationIntent ?? []
+            guard run.imageURL == nil, !inline.contains(.inlineHTML), !inline.contains(.blockHTML) else { return literal() }
             var value = String(String.UnicodeScalarView(parsed[run.range].unicodeScalars))
             if inline.contains(.softBreak) { value = String(repeating: "\n", count: value.count) }
-            if run.imageURL != nil && value == "\u{fffc}" { value = "[Image]" }
             let position = run.markdownSourcePosition
             let quoted = intent.components.contains { $0.kind == .blockQuote }
             if let position {
@@ -133,11 +137,19 @@ final class MessageReaderView: NSView {
                 code = true
                 // CommonMark accepts EOF as a closing fence. Keep incomplete input literal.
                 guard let position, position.startColumn > 0 else { return literal() }
-                let start = lines[position.startLine - 1].dropFirst(position.startColumn - 1)
-                if let marker = start.first, marker == "`" || marker == "~" {
+                let openingLine = lines[position.startLine - 1]
+                let leading = openingLine.prefix(position.startColumn - 1)
+                let indented = intent.components.count == 1 && leading.allSatisfy(\.isWhitespace) &&
+                    (leading.count >= 4 || leading.contains("\t"))
+                let start = openingLine.dropFirst(leading.count)
+                if !indented, let marker = start.first, marker == "`" || marker == "~" {
                     let fence = start.prefix(while: { $0 == marker })
-                    let end = lines[position.endLine - 1].drop(while: { $0.isWhitespace || (quoted && $0 == ">") })
-                    if fence.count >= 3 && !end.hasPrefix(fence) { return literal() }
+                    if fence.count >= 3 {
+                        let end = lines[position.endLine - 1].drop(while: { $0.isWhitespace || (quoted && $0 == ">") })
+                        let closing = end.prefix(while: { $0 == marker })
+                        guard position.endLine > position.startLine, closing.count >= fence.count,
+                              end.dropFirst(closing.count).allSatisfy(\.isWhitespace) else { return literal() }
+                    }
                 }
                 if value.last == "\n" { value.removeLast() }
             case .paragraph: break
@@ -154,7 +166,7 @@ final class MessageReaderView: NSView {
                     if previous?.components.contains(item) == true { prefix = "  " + prefix }
                     else { prefix += list.kind == .orderedList ? "\(ordinal). " : "• " }
                 }
-                if !prefix.isEmpty {
+                if !excerpt && !prefix.isEmpty {
                     result.append(NSAttributedString(string: prefix, attributes: [.font: base, .foregroundColor: CitoPalette.secondaryText]))
                 }
                 previous = intent
@@ -173,6 +185,10 @@ final class MessageReaderView: NSView {
             } else if inline.contains(.lineBreak) || inline.contains(.softBreak) {
                 lastLine += value.count
             }
+            if excerpt {
+                result.append(NSAttributedString(string: value))
+                continue
+            }
             let weight: NSFont.Weight = bold ? .bold : .regular
             let font = code ? NSFont.monospacedSystemFont(ofSize: size - 1, weight: weight) : NSFont.systemFont(ofSize: size, weight: weight)
             var attributes: [NSAttributedString.Key: Any] = [
@@ -182,7 +198,7 @@ final class MessageReaderView: NSView {
             if code { attributes[.backgroundColor] = NSColor.labelColor.withAppearanceAlpha(0.07) }
             if inline.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             if let url = run.link, let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-               url.host?.isEmpty == false, run.imageURL == nil { attributes[.link] = url }
+               url.host?.isEmpty == false { attributes[.link] = url }
             result.append(NSAttributedString(string: value, attributes: attributes))
         }
         guard result.length > 0, lines.dropFirst(lastLine).allSatisfy({ $0.allSatisfy(\.isWhitespace) }) else { return literal() }
@@ -194,19 +210,36 @@ final class MessageReaderView: NSView {
         identity = item?.activityIdentity
         toolTip = item?.activityHeldReason.map { "Held: \($0)" }
         if changed || item?.message_truncated == true { renderedBody = nil }
+        #if CITO_HEADLESS_ORACLE
+        userTextRanges.removeAll(keepingCapacity: true)
+        #endif
         let content = NSMutableAttributedString(string: "")
+        func userText(_ append: () -> Void) {
+            #if CITO_HEADLESS_ORACLE
+            let start = content.length
+            #endif
+            append()
+            #if CITO_HEADLESS_ORACLE
+            if content.length > start { userTextRanges.append(NSRange(location: start, length: content.length - start)) }
+            #endif
+        }
         func line(_ value: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor = .labelColor) {
             content.append(NSAttributedString(string: value, attributes: [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color]))
         }
         if let item {
             line("\(item.senderPrefix)\(item.readerDestination)\n", size: 14, weight: .semibold)
             let time = activityDate(item.created_at)?.formatted(date: .abbreviated, time: .shortened) ?? item.created_at
-            line("\(item.hub) · \(time)\n", size: 12, color: CitoPalette.secondaryText)
+            let metadata = [item.hub, item.from_host_name.singleLineActivityText, time].filter { !$0.isEmpty }
+            line(metadata.joined(separator: " · ") + "\n", size: 12, color: CitoPalette.secondaryText)
             let header = NSMutableParagraphStyle()
             header.lineBreakMode = .byTruncatingMiddle
             content.addAttribute(.paragraphStyle, value: header, range: NSRange(location: 0, length: content.length))
-            if let context = item.reply_preview ?? item.in_reply_to?.wrappedValue {
-                line("\nIn reply to: \(context)\n", size: 12, color: CitoPalette.secondaryText)
+            let context = item.reply_preview.map { parentExcerpt.display($0) }.flatMap { $0.isEmpty ? nil : $0 }
+                ?? item.in_reply_to?.wrappedValue
+            if let context {
+                line("\nIn reply to: ", size: 12, color: CitoPalette.secondaryText)
+                userText { line(context, size: 12, color: CitoPalette.secondaryText) }
+                line("\n", size: 12, color: CitoPalette.secondaryText)
             }
             if let held = item.activityHeldReason {
                 line("\nHeld: \(held)\nCheck the destination and connection before retrying.\n", size: 12, color: CitoPalette.warningText)
@@ -216,13 +249,13 @@ final class MessageReaderView: NSView {
             }
             line("\n", size: 6)
             if item.message_truncated == true {
-                line(item.message, size: CitoMetrics.readerText)
+                userText { line(item.message, size: CitoMetrics.readerText) }
                 line(waiting ? "\n\nLoading the full message…" : "\n\nThis is a preview. Choose Load Full Message to retrieve the original.", size: 12, color: CitoPalette.secondaryText)
             } else {
                 if renderedBody?.source.utf8.elementsEqual(item.message.utf8) != true {
                     renderedBody = (item.message, Self.messageBody(item.message))
                 }
-                if let renderedBody { content.append(renderedBody.text) }
+                if let renderedBody { userText { content.append(renderedBody.text) } }
             }
         } else {
             line("Select a message", size: CitoMetrics.questionText, weight: .semibold)
@@ -264,6 +297,20 @@ final class MessageReaderView: NSView {
             }
         }
         layoutReader()
+    }
+}
+
+// Keep a single byte-keyed projection per mounted cell (or parent preview).
+// Restrict the display after parsing so cutting a line never invents Markdown.
+struct ActivityExcerpt {
+    private var cached: (source: String, text: String)?
+
+    mutating func display(_ source: String) -> String {
+        if let cached, cached.source.utf8.elementsEqual(source.utf8) { return cached.text }
+        let rendered = MessageReaderView.messageBody(source, excerpt: true).string
+        let text = String(rendered.singleLineActivityText.prefix(256))
+        cached = (source, text)
+        return text
     }
 }
 
