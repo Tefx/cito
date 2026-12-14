@@ -77008,7 +77008,7 @@ phases:
     - crates/cito-native/tests/support/distribution.rs
     - crates/cito-native/tests/support/site-clipboard.mjs
     depends_on:
-    - v105.consolidate-and-release-build
+    - v105.fix-cutover-site-and-docs
     agent: integration-verifier
   - id: v105.audit-site-and-docs
     name: Independent Cutover Visual & Accessibility Audit (5 Public Pages, Art &
@@ -77080,7 +77080,7 @@ phases:
     - site/assets/screenshots/activity-dark.png
     - site/assets/og-card.png
     depends_on:
-    - v105.consolidate-and-release-build
+    - v105.fix-cutover-site-and-docs
     agent: uiux-auditor
   - id: v105.verify-docs-parity
     name: Independent Specification, Operator, Deployment & Reference Documentation
@@ -77152,7 +77152,7 @@ phases:
     - site/docs/plugins.html
     - site/docs/architecture.html
     depends_on:
-    - v105.consolidate-and-release-build
+    - v105.fix-cutover-site-and-docs
     agent: doc-reviewer
   - id: v105.cutover-gate
     name: Independent FULL Cutover Acceptance Gate (No Publishing)
@@ -77249,7 +77249,7 @@ phases:
     - .github/workflows/pages.yml
     - site/index.html
     depends_on:
-    - v105.consolidate-and-release-build
+    - v105.fix-cutover-site-and-docs
     agent: gate-reviewer
   - id: v105.fix-rename-validation-notice-leak
     name: Fix Directory Rename Sheet Validation & Authority Notice Leak + Refresh
@@ -78114,3 +78114,77 @@ phases:
       --version/GET /health/reopen_ui stdio ack/bundled Pi bridge @self send/get_snapshot/ack_signals/SIGTERM
       teardown with temp dir cleaned; git diff --exit-code 34705c6c auth/identity
       exit 0.'
+  - id: v105.fix-cutover-site-and-docs
+    name: Fix Cutover Site History Focus, Refresh OG Card & Sync Docs Parity (DOC-01..03,
+      SITE-HISTORY-01, WEB-10)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
+      \ local:sig_bcc59a6cd6ab45a3951ff5dd76679c6c, local:sig_1fc7244a25ad47d89c746b81bdf3a10b\n\
+      [REQUIRES_SKILL: dse-closure]\n\nDeliver:\n- Close the three `dccdee76` independent\
+      \ verifier findings (`DOC-01..03`, `SITE-HISTORY-01`, `WEB-10`) in one bounded\
+      \ site/docs/OG-card pass:\n  1. `SITE-HISTORY-01` (`site/index.html:76-114`,\
+      \ `site/styles/main.css:54-62`): Fix JS-disabled keyboard history traversal\
+      \ (`Back -> Tab -> Forward -> Tab`) so forward Tab reaches the visible active\
+      \ step's `Next:`/`Start again` continuation link before later page links (including\
+      \ when the user tabbed on the Back-restored panel), preserving 110/110 baseline\
+      \ paths/HTML IDs (`WEB-01`), no `#stage-escalate`, `SITE-FOCUS-01`, and `SITE-TRACE-01`.\n\
+      \  2. `WEB-10` (`site/assets/og-card.png`): Regenerate the `1200x630` RGBA social\
+      \ preview card via CoreGraphics/AppKit compositing the current converged `site/assets/screenshots/menu-dark.png`\
+      \ and `site/assets/screenshots/activity-dark.png` per `docs/IMAGEGEN_PROMPTS.md`\
+      \ (preserving `1200x630`, layout, contrast, and zero stale pre-v105 Menu pills\
+      \ / narrow Inbox crops).\n  3. `DOC-01` (`site/docs/guide.html:272`): Update\
+      \ the Human Channels figure caption to accurately name and distinguish the **Mark\
+      \ read when delivered to an external channel** checkbox from **Pause Inbox /\
+      \ Resume Inbox** incoming delivery controls (which retain pairings).\n  4. `DOC-02`\
+      \ (`site/docs/architecture.html:157`, `site/docs/plugins.html:263`): Update\
+      \ the reply reference to document authorized active or retained (`DISCONNECTED_RETAINED`)\
+      \ routes and same-principal private routes, and distinguish quoted `AMBIGUOUS_REPLY`\
+      \ (when multiple deliveries match within a binding) from unthreaded duplicate\
+      \ bindings, while preserving the latest-settled rule and no fallback from an\
+      \ invalid quote.\n  5. `DOC-03` (`docs/EXPERIENCE.md:168`, `docs/RELEASING.md:137-177`):\
+      \ Align cutover compatibility wording with user ruling `local:sig_bcc59a6cd6ab45a3951ff5dd76679c6c`—requiring\
+      \ current-pair verification plus forward migration of `config.json`, `state.sqlite`,\
+      \ and `hub.sqlite` and rollback through an isolated pre-upgrade snapshot, while\
+      \ keeping any implemented older-peer fallbacks descriptive rather than cutover-blocking.\n\
+      \nBoundary:\n- Owner: `frontend-engineer`.\n- scope.allowed_paths: `site/index.html`,\
+      \ `site/styles/main.css`, `site/assets/og-card.png`, `site/docs/guide.html`,\
+      \ `site/docs/architecture.html`, `site/docs/plugins.html`, `docs/EXPERIENCE.md`,\
+      \ `docs/RELEASING.md` (plus `crates/cito-native/tests/support/site-clipboard.mjs`\
+      \ ONLY if needed for regression checks, keeping 110/110 baseline).\n- scope.blocked_paths:\
+      \ `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/**`, `src/**`,\
+      \ `crates/cito-native/src/**`, `crates/cito-native/Cargo.toml`, `packaging/**`.\n\
+      - Hard prohibitions: Preserve `0.32.0` unchanged and `34705c6c` `auth.rs`/`identity.rs`/`auth_cases.rs`\
+      \ byte-identical parity; no merge/push `main`, no tags/releases/Pages deploy,\
+      \ no `~/.cito` or `/Applications/Cito.app` mutation, no external sends. English-only,\
+      \ vendor-neutral prose only.\n\nAdmit:\n- `SITE-HISTORY-01`, `WEB-10`, and `DOC-01..03`\
+      \ closed cleanly within `scope.allowed_paths`; `node --test crates/cito-native/tests/support/site-clipboard.mjs`\
+      \ (110/110 baseline IDs/paths), `python3.11 packaging/release.py check`, and\
+      \ `CARGO_BUILD_JOBS=4 cargo test --locked --test native distribution:: -- --test-threads=1`\
+      \ pass; live JS-disabled Chrome `Back -> Tab -> Forward -> Tab` matrix proves\
+      \ forward Tab lands on the visible active step's `Next:`/`Start again` continuation\
+      \ link before later page links; visual `read` check confirms regenerated `1200x630`\
+      \ RGBA `site/assets/og-card.png` composites converged `menu-dark.png` and `activity-dark.png`\
+      \ with intact layout/contrast and zero stale crops.\n\nRecovery:\n- Resolve\
+      \ any focus-order, asset-compositing, doc-parity, or test failure within `scope.allowed_paths`\
+      \ and re-verify before completing; never weaken assertions or touch blocked\
+      \ paths."
+    verification: 'node --test crates/cito-native/tests/support/site-clipboard.mjs
+      && python3.11 packaging/release.py check && CARGO_BUILD_JOBS=4 cargo test --locked
+      --test native distribution:: -- --test-threads=1 (plus live JS-disabled Chrome
+      Back -> Tab -> Forward -> Tab matrix and visual read check on site/assets/og-card.png)'
+    refs:
+    - site/index.html
+    - site/styles/main.css
+    - site/assets/og-card.png
+    - site/assets/screenshots/menu-dark.png
+    - site/assets/screenshots/activity-dark.png
+    - docs/IMAGEGEN_PROMPTS.md
+    - site/docs/guide.html
+    - site/docs/architecture.html
+    - site/docs/plugins.html
+    - docs/EXPERIENCE.md
+    - docs/RELEASING.md
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v105.consolidate-and-release-build
+    agent: frontend-engineer
