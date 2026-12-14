@@ -306,6 +306,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         let first = shortcutRegistration.preference == nil
         let changed = shortcutRegistration.preference != preference || explicit
         shortcutRegistration.apply(preference, force: explicit, bind: bindShortcut)
+        refreshMenuDirectoryShortcut()
         if changed { recordingError = nil; rebuildSettingsPanel(preservingEditor: true, tabs: [.apps]) }
         guard first, shortcutRegistration.preference == .default, let data = UserDefaults.standard.data(forKey: hotKeyDefaultsKey),
               let legacy = try? JSONDecoder().decode(GlobalHotKey.Binding.self, from: data),
@@ -323,6 +324,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         }
         let request = UUID().uuidString
         shortcutChange = .init(request: request, previous: previous, migration: migration)
+        refreshMenuDirectoryShortcut()
         emit(["op":"set_global_shortcut", "global_shortcut":preference.wireValue,
               "if_default":migration, "request_id":request], from: .settings)
         rebuildSettingsPanel(preservingEditor: true, tabs: [.apps])
@@ -1258,6 +1260,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 shortcutChange = nil
                 UserDefaults.standard.removeObject(forKey: hotKeyDefaultsKey)
                 shortcutRegistration.purge(bind: bindShortcut)
+                refreshMenuDirectoryShortcut()
                 recordingError = nil; recordingGlobalHotKey = false
             }
             if matched.op == "set_global_shortcut", let change = shortcutChange, envelope.request_id == change.request {
@@ -1267,6 +1270,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 } else {
                     shortcutRegistration.apply(change.previous, force: true, bind: bindShortcut)
                 }
+                refreshMenuDirectoryShortcut()
                 rebuildSettingsPanel(preservingEditor: true, tabs: [.apps])
             }
         }

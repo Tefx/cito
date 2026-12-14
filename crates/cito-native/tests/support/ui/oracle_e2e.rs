@@ -2532,7 +2532,12 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     assert!(s["button_tooltip"].as_str().unwrap().contains("unread"));
     let activity = s.menu("open_activity");
     assert_eq!(activity["accessibility_label"], "Inbox, 2 unread");
-    assert_eq!(activity["tooltip"], "");
+    assert_eq!(activity["tooltip"], "Inbox (⌘2 in the Cito menu)");
+    assert_eq!(s.menu("activity_unread_badge")["text"], "2");
+    assert!(s["button_accessibility_label"]
+        .as_str()
+        .unwrap()
+        .ends_with("3 online across Hubs"));
     assert!(nodes(&activity["children"])
         .iter()
         .all(|child| child["tooltip"].as_str().unwrap_or("").is_empty()));
@@ -6080,7 +6085,11 @@ fn generate_site_screenshots() {
     );
     assert_eq!(menu.menu("menu_hub_picker").option("work")["title"], "work");
     assert_eq!(menu.menu("fleet_device_picker")["text"], "All Devices");
-    assert_eq!(menu.menu("directory_global_shortcut_badge")["text"], "⌃⌥K");
+    assert_eq!(
+        menu.menu("open_directory")["tooltip"],
+        "Quick Search (⌘K in Cito · ⌃⌥K anywhere)"
+    );
+    assert!(menu.menu("directory_global_shortcut_badge").is_null());
     for id in [
         "open_activity",
         "open_directory",
@@ -6250,7 +6259,11 @@ fn generate_site_screenshots() {
         "activity_bulk":{"version":1,"mark_read_snapshot":"example-read","clear_history_snapshot":"example-clear"}}),
     );
     let stream = inspect_as(&f, p, Some("dark"));
-    assert_eq!(stream.menu("activity_unread_badge")["text"], "2 unread");
+    assert_eq!(stream.menu("activity_unread_badge")["text"], "2");
+    assert_eq!(
+        stream.menu("open_activity")["accessibility_label"],
+        "Inbox, 2 unread"
+    );
     assert_eq!(
         stream.directory("directory_summary")["text"],
         "5 messages · 2 unread"

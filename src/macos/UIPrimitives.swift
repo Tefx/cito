@@ -716,6 +716,7 @@ final class MenuTitleField: NSTextField {
 }
 final class MenuControl: NSControl {
     let label: NSTextField
+    let inlineBadge: NSTextField?
     private(set) var exteriorFocusRing: CALayer?
 
     enum Style { case neutral, prominent, subtleHeader, destructiveHover, destructive }
@@ -733,12 +734,18 @@ final class MenuControl: NSControl {
         let symbolSize = min(12, width)
         centerSymbolView?.frame = NSRect(x: floor((width - symbolSize) / 2), y: floor((bounds.height - symbolSize) / 2), width: symbolSize, height: symbolSize)
         if !label.isHidden, let icon = leadingSymbolView, !icon.isHidden {
-            let textW = max(0, min(width - 17, ceil(label.requiredSingleLineWidth) + 4))
-            let preferredX: CGFloat = label.alignment == .left ? 6 : max(6, floor((width - (textW + 9)) / 2))
+            // Reserve the badge slot even when hidden, so a count update needs no layout.
+            let badgeSpace = inlineBadge.map { $0.frame.width + CitoMetrics.gap } ?? 0
+            let textW = max(0, min(width - 17 - badgeSpace, ceil(label.requiredSingleLineWidth) + 4))
+            let preferredX: CGFloat = label.alignment == .left ? 6 : max(6, floor((width - (textW + badgeSpace + 9)) / 2))
             let startX = min(preferredX, width - symbolSize)
             icon.frame = NSRect(x: startX, y: floor((bounds.height - symbolSize) / 2), width: symbolSize, height: symbolSize)
             let textX = min(width, startX + symbolSize + 1)
             label.frame = NSRect(x: textX, y: labelY, width: min(textW, width - textX), height: cellH)
+            if let inlineBadge {
+                inlineBadge.frame.origin = NSPoint(x: label.frame.maxX + CitoMetrics.gap,
+                    y: floor((bounds.height - inlineBadge.frame.height) / 2))
+            }
         } else {
             // Leave room for the native cell's text insets, including in fixed-width controls.
             let inset = min(paddingX, width / 2, max(4, floor((width - label.requiredSingleLineWidth) / 2)))
@@ -795,8 +802,10 @@ final class MenuControl: NSControl {
         return !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
     override var wantsUpdateLayer: Bool { true }
-    init(_ title: String, frame: NSRect, symbol: String? = nil, leadingSymbol: String? = nil, color: NSColor = .labelColor, radius: CGFloat = 6, paddingX: CGFloat = 11) {
+    init(_ title: String, frame: NSRect, symbol: String? = nil, leadingSymbol: String? = nil, inlineBadge: NSTextField? = nil,
+         color: NSColor = .labelColor, radius: CGFloat = 6, paddingX: CGFloat = 11) {
         self.paddingX = paddingX
+        self.inlineBadge = inlineBadge
         label = MenuTitleField(labelWithString:title)
         symbolName = leadingSymbol ?? symbol
         super.init(frame: frame)
@@ -813,6 +822,7 @@ final class MenuControl: NSControl {
             image.image = NSImage(systemSymbolName: leadingSymbol, accessibilityDescription: nil)
             image.contentTintColor = color; addSubview(image); leadingSymbolView = image
         }
+        if let inlineBadge { addSubview(inlineBadge) }
         if let symbol = symbol {
             let image = NSImageView(frame: bounds.insetBy(dx: 5, dy: 5))
             image.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
@@ -840,6 +850,10 @@ final class MenuControl: NSControl {
         }
         layoutContents()
         applyVisualState()
+    }
+    func setHelp(_ help: String) {
+        toolTip = help
+        setAccessibilityHelp(help)
     }
     override var acceptsFirstResponder: Bool {
         isEnabled && pressed != nil && !isHiddenOrHasHiddenAncestor

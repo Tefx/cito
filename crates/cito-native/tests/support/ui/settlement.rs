@@ -109,6 +109,15 @@ precondition(defaults.data(forKey: key) == legacy)
 receive() // correlated set_global_shortcut receipt
 precondition(c.globalHotKeyPreference == .custom(custom) && defaults.data(forKey: key) == nil)
 precondition(c.activeGlobalHotKeyBinding == custom && c.globalHotKeyRegistrationConflict == nil)
+c.flushDirtyViews()
+func entrance(_ id: String, help: String) -> MenuControl {
+    let control: MenuControl = c.findView(in: c.menuPopover.rows, id: id)!
+    precondition(control.toolTip == help && control.accessibilityHelp() == help)
+    return control
+}
+_ = entrance("open_activity", help: "Inbox (⌘2 in the Cito menu)")
+let quickSearch = entrance("open_directory", help: "Quick Search (⌘K in Cito · \(custom.title) anywhere)")
+_ = entrance("open_settings", help: "Settings (⌘, in Cito)")
 c.testUnavailableGlobalHotKey = .standard
 c.setGlobalHotKeyDefault()
 precondition(c.activeGlobalHotKeyBinding == custom && c.globalHotKeyPreference == .custom(custom) && c.globalHotKeyRegistrationConflict != nil)
@@ -212,6 +221,7 @@ c.emit(["op":"setup_disconnect_all","purge_data":true])
 receive()
 precondition(defaults.data(forKey:key) == nil && c.globalHotKeyPreference == .default)
 precondition(c.activeGlobalHotKeyBinding == nil && c.globalHotKeyError == nil && !c.recordingGlobalHotKey)
+precondition(entrance("open_directory", help: "Quick Search (⌘K in Cito · Global shortcut off)") === quickSearch)
 precondition([c.visibleMenuBanner, c.visibleSettingsBanner].contains { $0?.message.contains("local data purge failed") == true })
 print(String(decoding: try JSONSerialization.data(withJSONObject: ["op":"observed_reset", "has_legacy_key":defaults.object(forKey:key) != nil]), as: UTF8.self))
 "#).unwrap();
@@ -3147,8 +3157,11 @@ fn every_settings_popover_entry_closes_it_and_advertises_shortcut() {
             before.menu("open_settings")["accessibility_label"],
             "Settings"
         );
-        assert_eq!(before.menu("settings_shortcut_badge")["text"], "⌘,");
-        assert_eq!(before.menu("settings_shortcut_badge")["hidden"], false);
+        assert_eq!(
+            before.menu("open_settings")["tooltip"],
+            "Settings (⌘, in Cito)"
+        );
+        assert!(before.menu("settings_shortcut_badge").is_null());
         assert!(!before.menu(id).is_null(), "{id}");
         control(&f, p, id);
         let after = inspect(&f, p);

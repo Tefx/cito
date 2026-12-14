@@ -109,7 +109,6 @@ extension Companion: NSPopoverDelegate {
         }
         return true
     }
-    private var menuUnreadBadge: String { unreadCount > 99 ? "99+ unread" : "\(unreadCount) unread" }
 
     private var mountedMenuEntrances: NSView? {
         menuPopover.rows.subviews.first { $0.identifier?.rawValue == "directory_row" }
@@ -285,7 +284,8 @@ extension Companion: NSPopoverDelegate {
                       count > 0 ? "\(count) session\(count == 1 ? "" : "s") listening"
                         : humanListening && !paused ? "Personal inbox active"
                         : !warning && !paused ? "Not listening" : nil,
-                      unreadCount > 0 ? "\(unreadCount) unread" : nil]
+                      unreadCount > 0 ? "\(unreadCount) unread" : nil,
+                      "\(networkOnlineCount) online across Hubs"]
             .compactMap { $0 }.joined(separator: " · ")
         let tooltip = "Cito · " + detail
         guard lastStatusPresentation?.icon != icon || lastStatusPresentation?.unread != unreadCount || lastStatusPresentation?.tooltip != tooltip,
@@ -414,7 +414,7 @@ extension Companion: NSPopoverDelegate {
     }
 
     private func makeMenuEntrances() -> NSView {
-        let row = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 48))
+        let row = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 36))
         let entries: [(String, String, String, () -> Void)] = [
             ("open_activity", "Inbox", "tray", { [weak self] in self?.openMenuInbox() }),
             ("open_directory", "Quick Search", "magnifyingglass", { [weak self] in
@@ -426,43 +426,41 @@ extension Companion: NSPopoverDelegate {
             ("open_settings", "Settings", "gearshape", { [weak self] in self?.openSettingsShortcut() })
         ]
         let font = NSFont.systemFont(ofSize: CitoMetrics.rowText, weight: .medium)
-        let badgeFont = NSFont.systemFont(ofSize: CitoMetrics.supportingText)
-        let minimums = entries.map { entry in
-            let badgeWidth = entry.0 == "open_activity" ? ceil(measureTextWidth("99+ unread", font: badgeFont)) + 24 : 80
-            return MenuControl.intrinsicWidth(entry.1, font: font, leadingSymbol: entry.2, minWidth: badgeWidth)
+        let unreadBadge = NSTextField(labelWithString: "99+")
+        unreadBadge.identifier = NSUserInterfaceItemIdentifier("activity_unread_badge")
+        unreadBadge.font = .monospacedDigitSystemFont(ofSize: CitoMetrics.supportingText, weight: .semibold)
+        unreadBadge.textColor = CitoPalette.infoText
+        unreadBadge.alignment = .center
+        unreadBadge.maximumNumberOfLines = 1
+        unreadBadge.setAccessibilityElement(false)
+        unreadBadge.sizeToFit()
+        unreadBadge.frame.size.width = ceil(unreadBadge.requiredSingleLineWidth) + 4
+        let minimums = entries.map { id, title, symbol, _ in
+            MenuControl.intrinsicWidth(title, font: font, leadingSymbol: symbol)
+                + (id == "open_activity" ? unreadBadge.frame.width + CitoMetrics.gap : 0)
         }
         let slack = (CitoMetrics.menuRailWidth - 2 * CitoMetrics.gap - minimums.reduce(0, +)) / CGFloat(entries.count)
         var x = CitoMetrics.menuInset
         for (index, entry) in entries.enumerated() {
             let (id, title, symbol, action) = entry
             let width = minimums[index] + slack
-            let button = MenuControl(title, frame: NSRect(x: x, y: 4, width: width, height: 40), leadingSymbol: symbol)
+            let button = MenuControl(title, frame: NSRect(x: x, y: 4, width: width, height: 28),
+                                     leadingSymbol: symbol, inlineBadge: id == "open_activity" ? unreadBadge : nil)
             x += width + CitoMetrics.gap
             button.identifier = NSUserInterfaceItemIdentifier(id)
-            button.style = .subtleHeader
-            button.toolTip = nil
-            button.label.font = .systemFont(ofSize: CitoMetrics.rowText, weight: .medium)
+            button.label.font = font
             button.label.alignment = .left
-            button.layoutContents()
             button.label.identifier = NSUserInterfaceItemIdentifier("\(id)_title")
-            button.label.frame.origin.y = 19
-            button.leadingSymbolView?.frame.origin.y = 22
+            button.style = .subtleHeader
             button.pressed = action
             row.addSubview(button)
-            let suffixes: [(String, String)]
             switch id {
-            case "open_activity": suffixes = [("activity_unread_badge", "")]
-            case "open_directory": suffixes = [("directory_online_badge", "\(networkOnlineCount) online"), ("directory_global_shortcut_badge", "")]
-            default: suffixes = [("settings_shortcut_badge", "⌘,")]
+            case "open_activity":
+                button.setHelp("Inbox (⌘2 in the Cito menu)")
+                configureMenuUnreadBadge(in: button)
+            case "open_directory": configureDirectoryShortcutHelp(in: button)
+            default: button.setHelp("Settings (⌘, in Cito)")
             }
-            for (badgeID, text) in suffixes {
-                let badge = textLabel(text, NSRect(x: 19, y: 4, width: width - 23, height: 14),
-                    size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
-                badge.identifier = NSUserInterfaceItemIdentifier(badgeID)
-                button.addSubview(badge)
-            }
-            if id == "open_directory" { configureDirectoryShortcutBadge(in: button) }
-            if id == "open_activity" { configureMenuUnreadBadge(in: button) }
         }
         row.addSubview(roundedView(NSRect(x: CitoMetrics.menuInset, y: 0, width: CitoMetrics.menuRailWidth, height: 1),
             radius: 0, color: CitoPalette.channelCardBorder))
@@ -485,9 +483,8 @@ extension Companion: NSPopoverDelegate {
     }
 
     private func configureMenuUnreadBadge(in button: MenuControl) {
-        let label: NSTextField? = findView(in: button, id: "activity_unread_badge")
-        label?.stringValue = unreadCount > 0 ? menuUnreadBadge : ""
-        label?.textColor = unreadCount > 0 ? CitoPalette.infoText : CitoPalette.secondaryText
+        button.inlineBadge?.stringValue = unreadCount > 99 ? "99+" : unreadCount > 0 ? String(unreadCount) : ""
+        button.inlineBadge?.isHidden = unreadCount <= 0
         let name = unreadCount > 0 ? "Inbox, \(unreadCount) unread" : "Inbox"
         button.setAccessibilityLabel(name)
     }
@@ -501,25 +498,12 @@ extension Companion: NSPopoverDelegate {
     func refreshMenuDirectoryShortcut() {
         guard let row = mountedMenuEntrances,
               let control: MenuControl = findView(in: row, id: "open_directory") else { return }
-        configureDirectoryShortcutBadge(in: control)
+        configureDirectoryShortcutHelp(in: control)
     }
 
-    private func configureDirectoryShortcutBadge(in control: MenuControl) {
-        let labels = control.subviews.compactMap { $0 as? NSTextField }
-        guard let online = labels.first(where: { $0.identifier?.rawValue == "directory_online_badge" }),
-              let badge = labels.first(where: { $0.identifier?.rawValue == "directory_global_shortcut_badge" }) else { return }
-        let chord = activeGlobalHotKeyBinding?.title
-        let tooltip = chord.map { "Quick Search (⌘K in Cito · \($0) anywhere)" } ?? "Quick Search (⌘K in Cito)"
-        guard control.toolTip != tooltip else { return }
-        control.toolTip = tooltip
-        control.setAccessibilityHelp(tooltip)
-        online.isHidden = chord != nil
-        badge.isHidden = chord == nil
-        badge.stringValue = chord ?? ""
-        badge.font = .systemFont(ofSize: 10, weight: .medium)
-        if badge.requiredSingleLineWidth > badge.bounds.width {
-            badge.font = .systemFont(ofSize: 10 * (badge.bounds.width - 4) / badge.requiredSingleLineWidth, weight: .medium)
-        }
+    private func configureDirectoryShortcutHelp(in control: MenuControl) {
+        let global = activeGlobalHotKeyBinding.map { "\($0.title) anywhere" } ?? "Global shortcut off"
+        control.setHelp("Quick Search (⌘K in Cito · \(global))")
     }
 
     func rebuild(preservingEditor: Bool = false, scrollerStyle: NSScroller.Style? = nil,
@@ -534,6 +518,7 @@ extension Companion: NSPopoverDelegate {
                 control.invalidatePress()
             }
             refreshMenuUnreadBadge()
+            refreshMenuDirectoryShortcut()
             if let picker: InventoryPicker = findView(in: menuPopover.rows, id: "menu_hub_picker") {
                 picker.replaceChoices(menuHubChoices(), selected: effectiveTargetHub)
             }

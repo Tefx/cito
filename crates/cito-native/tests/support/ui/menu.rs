@@ -2,7 +2,7 @@ use super::settlement::latest;
 use super::*;
 
 #[test]
-fn shortcut_badge_and_available_updates_fit_the_menu_in_both_appearances() {
+fn single_line_entrances_and_available_updates_fit_the_menu_in_both_appearances() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     f.daemon(&[]);
@@ -17,32 +17,50 @@ fn shortcut_badge_and_available_updates_fit_the_menu_in_both_appearances() {
     assert!(baseline.menu("menu_update_row").is_null());
     for appearance in ["light", "dark"] {
         let s = inspect_as(&f, p, Some(appearance));
-        let dir = s.menu("open_directory");
-        let badge = s.menu("directory_global_shortcut_badge");
-        assert_eq!(dir["text"], "Quick Search");
-        assert_eq!(dir["accessibility_role"], "AXButton");
-        assert_eq!(badge["hidden"], false);
-        assert!(
-            badge["x"].as_f64().unwrap() + badge["width"].as_f64().unwrap()
-                <= dir["width"].as_f64().unwrap()
-        );
-        assert_eq!(badge["text"], "⌃⌥K");
-        assert!(badge["contrast"].as_f64().unwrap() >= 4.5);
-        assert_eq!(dir["tooltip"], "Quick Search (⌘K in Cito · ⌃⌥K anywhere)");
-        assert_eq!(s.menu("open_settings")["tooltip"], "");
-        assert_eq!(s.menu("open_activity")["tooltip"], "");
-        let inbox = s.menu("open_activity_title");
-        for id in ["open_directory_title", "open_settings_title"] {
-            let title = s.menu(id);
-            assert_eq!(title["y"], inbox["y"], "{id}");
-            assert_eq!(title["height"], inbox["height"], "{id}");
+        for (id, title, symbol, help) in [
+            (
+                "open_activity",
+                "Inbox",
+                "tray",
+                "Inbox (⌘2 in the Cito menu)",
+            ),
+            (
+                "open_directory",
+                "Quick Search",
+                "magnifyingglass",
+                "Quick Search (⌘K in Cito · ⌃⌥K anywhere)",
+            ),
+            (
+                "open_settings",
+                "Settings",
+                "gearshape",
+                "Settings (⌘, in Cito)",
+            ),
+        ] {
+            let button = s.menu(id);
+            let label = s.menu(&format!("{id}_title"));
+            assert_eq!(button["text"], title);
+            assert_eq!(button["accessibility_role"], "AXButton");
+            assert_eq!(button["accessibility_label"], title);
+            assert_eq!(button["symbol"], symbol);
+            assert_eq!(button["tooltip"], help);
+            assert_eq!(button["can_become_key_view"], true);
+            assert_eq!(label["maximum_lines"], 1);
+            assert!(
+                (2.0 * label["y"].as_f64().unwrap() + label["height"].as_f64().unwrap()
+                    - button["height"].as_f64().unwrap())
+                .abs()
+                    <= 1.0,
+                "{id}"
+            );
         }
-        let subtitle = s.menu("activity_unread_badge");
-        for id in ["directory_global_shortcut_badge", "settings_shortcut_badge"] {
-            let label = s.menu(id);
-            assert_eq!(label["hidden"], false, "{id}");
-            assert_eq!(label["y"], subtitle["y"], "{id}");
-            assert_eq!(label["height"], subtitle["height"], "{id}");
+        assert_eq!(s.menu("activity_unread_badge")["hidden"], true);
+        for id in [
+            "directory_online_badge",
+            "directory_global_shortcut_badge",
+            "settings_shortcut_badge",
+        ] {
+            assert!(s.menu(id).is_null(), "{id}");
         }
     }
     for (owner, status, release, action) in [
@@ -682,7 +700,10 @@ fn real_anonymous_denial_keeps_menu_diagnostic_and_status_button_actionable() {
     assert_eq!(edit["field_editors"][0]["id"], "settings_hub_url");
     assert_eq!(
         denied["button_tooltip"],
-        "Cito · Hub connection needs attention"
+        format!(
+            "Cito · Hub connection needs attention · {} online across Hubs",
+            denied["network_online_count"]
+        )
     );
     assert_eq!(
         denied["button_accessibility_label"],
@@ -1345,7 +1366,7 @@ fn c1_c3_c5_agent_counter_semantic_contrast_and_explicit_entries_in_both_appeara
     frame["unread_count"] = json!(0);
     send_ui_fixture(&f, p, frame.clone());
     assert_eq!(inspect(&f, p)["button_title"], "");
-    assert_eq!(inspect(&f, p).menu("activity_unread_badge")["text"], "");
+    assert_eq!(inspect(&f, p).menu("activity_unread_badge")["hidden"], true);
     frame["unread_count"] = json!(125);
     frame["available"] = json!([{"harness":"fixture","session_id":"pending","title":"Pending bridge","cwd":"/tmp","needs_reload":true}]);
     send_ui_fixture(&f, p, frame);
@@ -1376,7 +1397,7 @@ fn c1_c3_c5_agent_counter_semantic_contrast_and_explicit_entries_in_both_appeara
         let act = s.menu("open_activity");
         let settings = s.menu("open_settings");
         assert_eq!(s["button_title"], " 99+");
-        assert_eq!(s.menu("activity_unread_badge")["text"], "99+ unread");
+        assert_eq!(s.menu("activity_unread_badge")["text"], "99+");
         assert_eq!(act["accessibility_label"], "Inbox, 125 unread");
         assert_eq!(dir["text"], "Quick Search");
         assert_eq!(act["text"], "Inbox");
@@ -1972,7 +1993,7 @@ fn fleet_device_filter_preserves_recency_while_tracking() {
     );
     assert!(held.menu("drawer:work").is_null());
     assert_eq!(held["button_title"], " 99+");
-    assert_eq!(held.menu("activity_unread_badge")["text"], "99+ unread");
+    assert_eq!(held.menu("activity_unread_badge")["text"], "99+");
     control(&f, p, hovered);
     let refreshed = inspect(&f, p);
     assert!(refreshed.menu("drawer:work").is_object());
@@ -2753,7 +2774,7 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     next["unread_count"] = json!(1);
     send_companion(&f, p, next);
     let refreshed = inspect(&f, p);
-    assert_eq!(refreshed.menu("activity_unread_badge")["text"], "1 unread");
+    assert_eq!(refreshed.menu("activity_unread_badge")["text"], "1");
     // AppKit may close its automatic undo group between command deliveries.
     for property in [
         "id",
@@ -3064,7 +3085,66 @@ fn listening_viewport_accounts_for_host_header_and_reveals_the_expanded_row() {
 }
 
 #[test]
-fn directory_badge_ignores_search_counts_and_status_reports_nonselected_listeners() {
+fn hovered_entrances_keep_hit_targets_while_unread_and_online_counts_change() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    send_ui_fixture(&f, p, frame.clone());
+    f.send(p, json!({"op":"test_menu_open"}));
+    let id = "open_activity";
+    f.send(p, json!({"op":"test_hover","id":id,"hovered":true}));
+    let before = inspect(&f, p);
+    assert_eq!(before.menu(id)["hovered"], true);
+    // Also request a structural change: the warning above the entrances must wait.
+    frame["hubs"][1]["status"] = json!("disconnected");
+    for (count, text, online) in [(1, "1", 3), (99, "99", 3), (100, "99+", 0), (0, "", 5)] {
+        frame["unread_count"] = json!(count);
+        frame["directory_online_count"] = json!(online);
+        f.send(p, frame.clone());
+        let current = inspect(&f, p);
+        assert_eq!(current["popover_shown"], true);
+        assert!(current.menu("drawer:work").is_null());
+        assert_eq!(current["rebuilds"], before["rebuilds"]);
+        for key in ["instance", "x", "y", "width", "height", "hovered"] {
+            assert_eq!(
+                current.menu(id)[key],
+                before.menu(id)[key],
+                "{count}: {key}"
+            );
+        }
+        let badge = current.menu("activity_unread_badge");
+        assert_eq!(badge["hidden"], count == 0);
+        assert_eq!(badge["text"], text);
+        let title = current.menu("open_activity_title");
+        assert_eq!(title["x"], before.menu("open_activity_title")["x"]);
+        let number = |node: &Value, key: &str| node[key].as_f64().unwrap();
+        assert!(number(&title, "x") + number(&title, "width") <= number(&badge, "x"));
+        let twice_mid_y = |node: &Value| 2.0 * number(node, "y") + number(node, "height");
+        assert!((twice_mid_y(&title) - twice_mid_y(&badge)).abs() <= 1.0);
+        if count > 0 {
+            assert!(number(&badge, "contrast") >= 4.5);
+            assert_eq!(
+                current.menu(id)["accessibility_label"],
+                format!("Inbox, {count} unread")
+            );
+        } else {
+            assert_eq!(current.menu(id)["accessibility_label"], "Inbox");
+        }
+        assert!(current["button_tooltip"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("{online} online across Hubs")));
+        assert_eq!(
+            current["button_accessibility_label"],
+            current["button_tooltip"]
+        );
+    }
+    f.send(p, json!({"op":"test_hover_exit"}));
+    assert!(inspect(&f, p).menu("drawer:work").is_object());
+}
+
+#[test]
+fn connection_status_ignores_search_counts_and_reports_nonselected_listeners() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
@@ -3073,7 +3153,10 @@ fn directory_badge_ignores_search_counts_and_status_reports_nonselected_listener
     send_ui_fixture(&f, p, frame.clone());
     let active = inspect(&f, p);
     assert_eq!(active["count"], 0);
-    assert_eq!(active["button_tooltip"], "Cito · 1 session listening");
+    assert_eq!(
+        active["button_tooltip"],
+        "Cito · 1 session listening · 7 online across Hubs"
+    );
     assert_eq!(
         active["button_accessibility_label"],
         active["button_tooltip"]
@@ -3098,16 +3181,18 @@ fn directory_badge_ignores_search_counts_and_status_reports_nonselected_listener
         filtered.directory("directory_summary")["text"],
         "0 shown · 0 matched · 0 online"
     );
-    assert_eq!(filtered.menu("directory_online_badge")["text"], "7 online");
+    assert_eq!(filtered["button_tooltip"], active["button_tooltip"]);
 
     frame["directory_online_count"] = json!(5);
     frame["listeners"] = json!([]);
     send_ui_fixture(&f, p, frame);
     let idle = inspect(&f, p);
-    assert_eq!(idle["button_tooltip"], "Cito · Not listening");
+    assert_eq!(
+        idle["button_tooltip"],
+        "Cito · Not listening · 5 online across Hubs"
+    );
     assert_eq!(idle["button_accessibility_label"], idle["button_tooltip"]);
     assert!(idle["icon_alpha"]["core"].as_f64().unwrap() < 0.5);
-    assert_eq!(idle.menu("directory_online_badge")["text"], "5 online");
     assert_eq!(
         idle.directory("directory_summary")["text"],
         "0 shown · 0 matched · 0 online"

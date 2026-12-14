@@ -54,8 +54,8 @@ fn global_shortcut_projects_committed_choices_and_runtime_conflict_separately() 
     );
     assert_eq!(default.settings("reset_global_shortcut")["hidden"], true);
     assert_eq!(
-        default.menu("directory_global_shortcut_badge")["text"],
-        "⌃⌥K"
+        default.menu("open_directory")["tooltip"],
+        "Quick Search (⌘K in Cito · ⌃⌥K anywhere)"
     );
 
     let key = |character: &str, key_code: u16, modifiers: &[&str]| {
@@ -150,10 +150,6 @@ fn global_shortcut_projects_committed_choices_and_runtime_conflict_separately() 
         "⌃⌥K is unavailable. Choose another shortcut."
     );
     assert_eq!(
-        conflicted.menu("directory_global_shortcut_badge")["text"],
-        "⌃⌥J"
-    );
-    assert_eq!(
         conflicted.menu("open_directory")["tooltip"],
         "Quick Search (⌘K in Cito · ⌃⌥J anywhere)"
     );
@@ -236,8 +232,8 @@ fn global_shortcut_projects_committed_choices_and_runtime_conflict_separately() 
         "Record…"
     );
     assert_eq!(
-        disabled.menu("directory_global_shortcut_badge")["hidden"],
-        true
+        disabled.menu("open_directory")["tooltip"],
+        "Quick Search (⌘K in Cito · Global shortcut off)"
     );
 
     f.send(ui, json!({"op":"test_unavailable_global_shortcut"}));
@@ -255,10 +251,6 @@ fn global_shortcut_projects_committed_choices_and_runtime_conflict_separately() 
     assert_eq!(
         restored.menu("open_directory")["tooltip"],
         "Quick Search (⌘K in Cito · ⌃⌥K anywhere)"
-    );
-    assert_eq!(
-        restored.menu("directory_global_shortcut_badge")["text"],
-        "⌃⌥K"
     );
     control(&f, ui, "open_uninstall_confirm");
     control(&f, ui, "confirmation_accept");
@@ -278,6 +270,89 @@ fn global_shortcut_projects_committed_choices_and_runtime_conflict_separately() 
     let settled = inspect(&f, ui);
     assert_eq!(settled.settings("setup_app:codex")["enabled"], true);
     assert_eq!(settled.settings("record_global_shortcut")["enabled"], true);
+}
+
+#[test]
+fn hovered_quick_search_tracks_live_shortcuts_and_purge_receipts() {
+    let _lock = serial();
+    let (f, ui) = ui_fixture();
+    f.recording_daemon();
+    let mut frame = state_with_settings(settings());
+    frame["global_shortcut"] = f.snapshot()["global_shortcut"].clone();
+    send_ui_fixture(&f, ui, frame);
+    control(&f, ui, "open_settings");
+    let id = "open_directory";
+    let hover = || {
+        f.send(ui, json!({"op":"test_menu_open"}));
+        f.send(ui, json!({"op":"test_hover","id":id,"hovered":true}));
+        let before = inspect(&f, ui);
+        assert_eq!(before["popover_shown"], true);
+        assert_eq!(before.menu(id)["hovered"], true);
+        before
+    };
+    let assert_help = |before: &Value, shortcut: &str| {
+        let current = inspect(&f, ui);
+        assert_eq!(current["popover_shown"], true);
+        assert_eq!(current["rebuilds"], before["rebuilds"]);
+        for key in ["instance", "x", "y", "width", "height", "hovered"] {
+            assert_eq!(
+                current.menu(id)[key],
+                before.menu(id)[key],
+                "{shortcut}: {key}"
+            );
+        }
+        assert_eq!(
+            current.menu(id)["tooltip"],
+            format!("Quick Search (⌘K in Cito · {shortcut})")
+        );
+    };
+    let before = hover();
+    assert_help(&before, "⌃⌥K anywhere");
+    for (choice, help) in [
+        (json!({"key_code":38,"modifiers":6144}), "⌃⌥J anywhere"),
+        (json!("disabled"), "Global shortcut off"),
+        (json!("default"), "⌃⌥K anywhere"),
+    ] {
+        f.action_ok(json!({"op":"set_global_shortcut","global_shortcut":choice}));
+        f.send(ui, f.snapshot());
+        assert_help(&before, help);
+    }
+    f.send(ui, json!({"op":"test_menu_close"}));
+    control(&f, ui, "clear_global_shortcut");
+    let mut rejected = super::settlement::latest(&f, ui, "set_global_shortcut");
+    let before = hover();
+    assert_help(&before, "Global shortcut off");
+    // A daemon rejection exercises the matching rollback, not a passive replay.
+    rejected["global_shortcut"] = json!("invalid");
+    let (status, _) = f.action(rejected.clone());
+    assert_eq!(status, 400);
+    let receipt = |action: &Value| {
+        let find = || {
+            ui_frames(&f).into_iter().find(|frame| {
+                frame["source_op"] == action["op"] && frame["request_id"] == action["request_id"]
+            })
+        };
+        wait(|| find().is_some());
+        find().unwrap()
+    };
+    f.send(ui, receipt(&rejected));
+    assert_help(&before, "⌃⌥K anywhere");
+
+    f.send(ui, json!({"op":"test_menu_close"}));
+    control(&f, ui, "open_uninstall_confirm");
+    control(&f, ui, "uninstall_purge_data");
+    control(&f, ui, "confirmation_accept");
+    let purge = super::settlement::latest(&f, ui, "setup_disconnect_all");
+    assert_eq!(purge["purge_data"], true);
+    let before = hover();
+    assert_help(&before, "⌃⌥K anywhere");
+    f.action_ok(purge.clone());
+    let settled = receipt(&purge);
+    assert_eq!(settled["committed"], true);
+    f.send(ui, settled);
+    assert_help(&before, "Global shortcut off");
+    f.send(ui, f.snapshot());
+    assert_help(&before, "Global shortcut off");
 }
 
 fn channels(f: &Fixture, ui: usize, cfg: &Value) -> Value {
