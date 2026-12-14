@@ -79079,7 +79079,7 @@ phases:
   name: 'V107 Mac Experience Closure (M1..M12, S1..S9), Honest Oracle, Captures &
     Independent FULL Gate [REQUIRES_SKILL: contract-and-simplicity] [REQUIRES_SKILL:
     dse-closure]'
-  status: pending
+  status: in_progress
   gate: All M1..M12 and S1..S9 contract invariants and passive non-repairing HeadlessOracle
     observation pass on the same HEAD; cargo test --workspace and cargo build --release
     pass with zero compiler warnings and zero weakened assertions; docs/EXPERIENCE.md
@@ -79104,7 +79104,7 @@ phases:
   - id: v107.daemon-producers
     name: 'Rust Daemon Producers: Structured Directory Scope/Outcomes, Host/Channel
       Freshness & Receipt Authority (S4 M6 M7 M11 S3)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -79187,10 +79187,12 @@ phases:
     - crates/cito-native/tests/support/daemon/config_and_hubs.rs
     - crates/cito-native/tests/support/daemon/human_and_channels.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-14T19:17:08.604962Z'
   - id: v107.swift-ui-primitives
     name: Swift Shared UI Primitives, Native Pickers/Command Menus, Intrinsic Fit
       & Hover-Exit Hook (S8 S9 M5 M4)
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -79249,6 +79251,8 @@ phases:
     - src/macos/UIPrimitives.swift
     - src/macos/PaletteAndMetrics.swift
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-14T19:17:08.605390Z'
   - id: v107.swift-shared-core
     name: Swift Shared Settlement Core, Target-Owned Diagnostics, Cross-Window Copy
       & Honest HeadlessOracle (S3 M1 M3 M10 M12)
