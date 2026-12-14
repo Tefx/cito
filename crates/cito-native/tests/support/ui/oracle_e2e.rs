@@ -6086,32 +6086,9 @@ fn generate_site_screenshots() {
         None => root().join("site/assets/screenshots"),
     };
     fs::create_dir_all(&output).unwrap();
-    let assert_rendered = |path: &std::path::Path, width: u32, height: Option<u32>| {
-        wait(|| {
-            f.output(p, true)
-                .contains(&format!("rendered {}", path.display()))
-        });
-        let png = fs::read(path).unwrap();
-        assert!(png.len() > 1000);
-        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
-        assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), width);
-        if let Some(height) = height {
-            assert_eq!(u32::from_be_bytes(png[20..24].try_into().unwrap()), height);
-        }
-    };
     let capture = |surface: &str, name: &str| {
         let path = output.join(format!("{name}-dark.png"));
-        f.send(
-            p,
-            json!({"op":"test_render_png","surface":surface,"path":path,"appearance":"dark"}),
-        );
-        let (width, height) = match surface {
-            "menu" => (680, None), // Expanded native rows determine the height.
-            "directory" => (1472, Some(880)),
-            "settings" => (1040, Some(920)),
-            _ => unreachable!(),
-        };
-        assert_rendered(&path, width, height);
+        capture_png(&f, p, surface, &path, Some("dark"), None);
     };
 
     let manifests = crate::distribution::bundled_manifests(&root().join("plugins"));
@@ -6265,6 +6242,7 @@ fn generate_site_screenshots() {
         reload_hint
     );
     capture("menu", "menu");
+    render_png(&f, p, "menu", "menu-popover.png");
     f.send(p, json!({"op":"test_status_click"}));
 
     let peers: Vec<_> = [
@@ -6383,7 +6361,7 @@ fn generate_site_screenshots() {
     control(&f, p, "act_filter:all");
     let now = cito_native::plugins::now_ms();
     let activity: Vec<_> = [
-        (4, "Hold the release?\n\nThe rollback test is missing. Should I wait for it before approving the release?", true, true),
+        (4, "## Hold the release?\n\nThe **rollback test** is missing. Should I wait for it before approving the release?", true, true),
         (2, "Design ready for review.", true, true),
         (3, "Build checks passed on main.", true, false),
         (4, "Please share the build log.", false, false),
@@ -6392,7 +6370,7 @@ fn generate_site_screenshots() {
         let row = &peers[sender];
         let human_target = if row["hub"] == "personal" { "@alice" } else { "@bob" };
         json!({"hub":row["hub"],"signal_id":format!("example-{i}"),"listener_id":if for_me { "c_inbox" } else { "c_build" },
-            "from_user":row["user"],"from_host_name":"","from_harness":row["harness"],"from_title":row["title"],
+            "from_user":row["user"],"from_host_name":"studio","from_harness":row["harness"],"from_title":row["title"],
             "from_scoped_id":row["scoped_id"],"from_display_address":row["display_address"],
             "target_harness":if for_me { "human" } else if i == 4 { review } else { build },
             "target_title":if for_me { "Inbox" } else if i == 4 { "Design" } else { "Build" },
@@ -6433,7 +6411,8 @@ fn generate_site_screenshots() {
         let dot = stream.directory(&format!("act_unread:{row}"));
         assert_eq!(dot["hidden"], item["unread"] != true);
         assert_eq!(preview["hidden"], false);
-        assert_eq!(preview["text"], message.lines().next().unwrap());
+        let first_line = message.lines().next().unwrap();
+        assert_eq!(preview["text"], first_line.trim_start_matches("## "));
         assert!(
             preview["label_measured_width"].as_f64().unwrap()
                 <= preview["label_width"].as_f64().unwrap(),
@@ -6490,8 +6469,17 @@ fn generate_site_screenshots() {
         assert_eq!(body["hidden"], false);
         assert_eq!(body["selectable"], true);
         let text = body["text"].as_str().unwrap();
-        assert!(text.starts_with(&format!("{sender} → {to}\n{hub} · ")));
-        assert!(text.ends_with(&format!("\n\n{message}")));
+        assert!(text.starts_with(&format!("{sender} → {to}\n{hub} · studio · ")));
+        if first_line.starts_with("## ") {
+            assert!(text.ends_with("\n\nHold the release?\n\nThe rollback test is missing. Should I wait for it before approving the release?"));
+            assert!(body["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|run| run["text"] == "rollback test" && run["bold"] == true));
+        } else {
+            assert!(text.ends_with(&format!("\n\n{message}")));
+        }
         for view in [&title, &body] {
             assert_eq!(view["accessibility_value"], view["text"]);
             for field in [
@@ -6524,6 +6512,13 @@ fn generate_site_screenshots() {
         control(&f, p, "details_done");
     }
     capture("directory", "activity");
+    if std::env::var_os("CITO_TEST_SNAPSHOT_DIR").is_some() {
+        control(&f, p, "reader_reply:work:example-0");
+        let reply = inspect(&f, p);
+        assert!(reply.directory("reader_reply:work:example-0").is_null());
+        assert_eq!(reply.directory("composer_send")["text"], "Send ⏎");
+        render_png(&f, p, "directory", "inbox-reply.png");
+    }
     control(&f, p, "close_directory");
     control(&f, p, "open_settings");
     for tab in ["apps", "channels", "hubs"] {

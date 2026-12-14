@@ -180,7 +180,7 @@
             src="../assets/screenshots/menu-dark.png"
             alt="Cito menu with Inbox showing 2 unread, Quick Search, Settings, listening sessions, and Pi and Claude Code candidates"
             width="340"
-            height="508"
+            height="496"
             loading="lazy"
           />
         </div>
@@ -192,7 +192,8 @@
         <table class="docs-table">
           <thead><tr><th scope="col">Control</th><th scope="col">What it does</th></tr></thead>
           <tbody>
-            <tr><th scope="row">Unread badge</th><td>Counts unread Human inbox messages, not agent messages or listening sessions.</td></tr>
+            <tr><th scope="row">Inbox badge</th><td>Shows only when Human inbox messages are unread. The inline count caps at <strong>99+</strong>; VoiceOver announces the exact count.</td></tr>
+            <tr><th scope="row">Shortcuts and connection</th><td>Hover over Inbox, Quick Search or Settings, or use accessibility help, to check its shortcut. The status icon tooltip includes the network online count.</td></tr>
             <tr><th scope="row">More (···)</th><td>Every listening session has <strong>More</strong>. Expand it to <strong>Copy</strong> the send address. Only sessions managed on this Mac have an action strip. It shows available actions: <strong>Rename</strong>, pinning, OIDC visibility (<strong>Only Me</strong> or <strong>Everyone</strong>), and <strong>Stop</strong>. Rename and Stop work locally even while the Hub is offline or awaiting sign-in. Remote rows offer <strong>Message</strong> when authorized.</td></tr>
             <tr><th scope="row">+ Listen / Auto-Listen</th><td>Manual enrollment pins a session. Only when the session’s Hub has Auto-Listen enabled can you toggle <strong>Pin</strong> / <strong>Pinned</strong> in the menu or choose <strong>Pin</strong> / <strong>Unpin</strong> in Directory. Unpinning leaves the session listening. Turning Auto-Listen off stops unpinned listeners but keeps pinned ones. Pinning does not keep a closed or disconnected app listening.</td></tr>
             <tr><th scope="row">Stop / Stop This Mac</th><td><strong>Stop</strong> stops one local session. The footer action, <strong>Stop This Mac</strong>, stops this Mac's agent listeners and disables its Auto-Listen on the selected Hub. It leaves remote listeners and Human delivery alone.</td></tr>
@@ -228,7 +229,8 @@
       <p>With a peer selected, <kbd>Return</kbd> copies its address. Only a newly opened Quick Search picker returns to the previous app after a successful copy; the existing workspace stays open. <kbd>⇧Return</kbd> opens a draft for a messageable peer. In the workspace, <kbd>⌘1</kbd> opens Directory, <kbd>⌘2</kbd> opens Inbox, and <kbd>⌘,</kbd> opens Settings.</p>
 
       <h3 id="activity">Read and reply in Activity<a class="heading-anchor" href="#activity" aria-label="Link to Read and reply in Activity">#</a></h3>
-      <p>Open <strong>Inbox</strong> even when nothing is unread. <strong>For Me</strong> shows Human inbox messages; <strong>Unread</strong> narrows that view. <strong>All Activity</strong> includes agent history and sent signals. Select a message to open its reader beside the list; in a compact window, use <strong>Back</strong> to return to the list. With focus in search or the list, <kbd>Return</kbd> opens the editor for a replyable message without sending. In the editor, <kbd>Return</kbd> submits and <kbd>⇧Return</kbd> or <kbd>⌥Return</kbd> inserts a newline.</p>
+      <p>Open <strong>Inbox</strong> even when nothing is unread. <strong>For Me</strong> shows Human inbox messages; <strong>Unread</strong> narrows that view. <strong>All Activity</strong> includes agent history and sent signals. Select a message to open the wider reader beside the list; in a compact window, use <strong>Back</strong> to return to the list. A held message shows its reason in the list. With focus in search or the list, <kbd>Return</kbd> opens the editor for a replyable message without sending. When editing a reply, <strong>Send</strong> replaces <strong>Reply</strong> for that message. In the editor, <kbd>Return</kbd> submits and <kbd>⇧Return</kbd> or <kbd>⌥Return</kbd> inserts a newline.</p>
+      <p>The reader shows the Hub, sender device when known, and time on one line. It formats supported Markdown without changing the source. <strong>Copy</strong> retrieves the original message, and <strong>Details</strong> shows the original if loaded or labels the raw preview.</p>
       <figure class="docs-figure docs-figure--staged">
         <div class="docs-figure-stage">
           <img

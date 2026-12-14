@@ -992,7 +992,7 @@ fn website_diagram_is_accessible_and_png_assets_decode() {
     for (path, width, height) in [
         ("apple-touch-icon.png", 180, 180),
         ("assets/og-card.png", 1200, 630),
-        ("assets/screenshots/menu-dark.png", 680, 1016),
+        ("assets/screenshots/menu-dark.png", 680, 992),
         ("assets/screenshots/directory-dark.png", 1472, 880),
         ("assets/screenshots/activity-dark.png", 1472, 880),
         ("assets/screenshots/settings-apps-dark.png", 1040, 920),
