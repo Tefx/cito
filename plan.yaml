@@ -77008,7 +77008,7 @@ phases:
     - crates/cito-native/tests/support/distribution.rs
     - crates/cito-native/tests/support/site-clipboard.mjs
     depends_on:
-    - v105.fix-docs-schema-and-prompts
+    - v105.fix-design-parity
     agent: integration-verifier
   - id: v105.audit-site-and-docs
     name: Independent Cutover Visual & Accessibility Audit (5 Public Pages, Art &
@@ -77080,7 +77080,7 @@ phases:
     - site/assets/screenshots/activity-dark.png
     - site/assets/og-card.png
     depends_on:
-    - v105.fix-docs-schema-and-prompts
+    - v105.fix-design-parity
     agent: uiux-auditor
   - id: v105.verify-docs-parity
     name: Independent Specification, Operator, Deployment & Reference Documentation
@@ -77152,7 +77152,7 @@ phases:
     - site/docs/plugins.html
     - site/docs/architecture.html
     depends_on:
-    - v105.fix-docs-schema-and-prompts
+    - v105.fix-design-parity
     agent: doc-reviewer
   - id: v105.cutover-gate
     name: Independent FULL Cutover Acceptance Gate (No Publishing)
@@ -77249,7 +77249,7 @@ phases:
     - .github/workflows/pages.yml
     - site/index.html
     depends_on:
-    - v105.fix-docs-schema-and-prompts
+    - v105.fix-design-parity
     agent: gate-reviewer
   - id: v105.fix-rename-validation-notice-leak
     name: Fix Directory Rename Sheet Validation & Authority Notice Leak + Refresh
@@ -78265,3 +78265,55 @@ phases:
       and distinguishes initial viewport controls from scroll/expand sections). Verified:
       site-clipboard.mjs 41/0 (110/110 baseline IDs/paths), packaging/release.py check
       = 0.32.0, git diff --check = 0, only 2 authorized files touched.'
+  - id: v105.fix-design-parity
+    name: Reconcile DESIGN.md Contracts with Converged Focus, Static Selectors, Protected
+      Activity & Directory Behavior (SHIP-02)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- Close `V105-SHIP02-SUPERSEDED-DESIGN-CONTRACTS` reported by `v105.cutover-gate`\
+      \ at `8a0b5ffb` strictly within `docs/DESIGN.md`:\n  1. `[SHIP-02 / Activity\
+      \ Bulk]` `docs/DESIGN.md:259` — Reconcile the bulk Activity paragraph so Mark\
+      \ All Read and Clear History clearly document the rebuilt companion's operation-specific\
+      \ protected requests (`mark_activity_read` and `clear_activity_history_protected`)\
+      \ with scoped snapshot tokens, while retaining the safe legacy `ack_signals`\
+      \ / `clear_activity_history` distinction already described in `§5.1`.\n  2.\
+      \ `[SHIP-02 / M-1 Escape]` `docs/DESIGN.md:377` — Reconcile Directory `Escape`\
+      \ precedence to match `M-1` (`src/macos/DirectorySurface.swift:1746-1764`, `crates/cito-native/tests/support/ui/directory.rs:660-718`):\
+      \ when Directory search has focus with active text, `Escape` clears search without\
+      \ discarding an open composer draft; otherwise `Escape` dismisses confirmation\
+      \ or composer, clears inactive search, and closes the window when clear.\n \
+      \ 3. `[SHIP-02 / S-3 Controls]` `docs/DESIGN.md:386` — Reconcile segmented-track\
+      \ wording to match `S-3` (`src/macos/UIPrimitives.swift:259-344`, `src/macos/SettingsSurface.swift`):\
+      \ Settings tabs, host address, Hub access, and Directory/Activity mode/scope\
+      \ tracks mount fixed equal-height non-scrolling segmented controls (`SegmentBar`),\
+      \ while dynamic or multi-choice selectors (`Menu` device picker, Directory type/Hub\
+      \ pickers, Settings channel Hub picker) use native `NSPopUpButton` / overflow\
+      \ menus rather than horizontal scrolling within a segmented strip.\n  4. `[SHIP-02\
+      \ / M-5 Candidates]` `docs/DESIGN.md:390` — Reconcile Directory candidate-only\
+      \ / unavailable-Hub warning wording (`M-5`): when network results are incomplete\
+      \ or a Hub is unavailable alongside local candidates, Directory shows a network\
+      \ incomplete/unavailable notice rather than `\"No network matches\"`.\n\nBoundary:\n\
+      - Owner: `frontend-engineer`.\n- scope.allowed_paths: `docs/DESIGN.md`.\n- scope.blocked_paths:\
+      \ `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/**`, `src/**`,\
+      \ `crates/**`, `packaging/**`, `site/**`.\n- Hard prohibitions: Preserve version\
+      \ `0.32.0`, zero diffs outside `docs/DESIGN.md`, English-only vendor-neutral\
+      \ prose, zero stale `user-<20hex>` claims; no merge/push `main`, no tags/releases/Pages\
+      \ deploy, no `~/.cito` or `/Applications/Cito.app` mutation, no external sends.\n\
+      \nAdmit:\n- `V105-SHIP02-SUPERSEDED-DESIGN-CONTRACTS` closed strictly within\
+      \ `docs/DESIGN.md`; `node --test crates/cito-native/tests/support/site-clipboard.mjs\
+      \ && python3.11 packaging/release.py check && git diff --check` exits 0 with\
+      \ only `docs/DESIGN.md` modified.\n\nRecovery:\n- Fix any doc-parity or formatting\
+      \ issue strictly within `docs/DESIGN.md` and re-run verification before completing;\
+      \ never touch blocked paths."
+    verification: node --test crates/cito-native/tests/support/site-clipboard.mjs
+      && python3.11 packaging/release.py check && git diff --check
+    refs:
+    - docs/DESIGN.md
+    - src/macos/DirectorySurface.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    - src/macos/UIPrimitives.swift
+    - src/macos/SettingsSurface.swift
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v105.fix-docs-schema-and-prompts
+    agent: frontend-engineer
