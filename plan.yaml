@@ -79075,3 +79075,840 @@ phases:
       --strict, 0 HeadlessOracle symbols in nm/strings), packaging 64/64, site-clipboard
       41/41 (110 IDs), isolated Cito.app smoke, and uiux-auditor live probe/capture
       receipts; v101..v105 DONE history and main/tags/Pages/live installs untouched.'
+- id: v107
+  name: 'V107 Mac Experience Closure (M1..M12, S1..S9), Honest Oracle, Captures &
+    Independent FULL Gate [REQUIRES_SKILL: contract-and-simplicity] [REQUIRES_SKILL:
+    dse-closure]'
+  status: pending
+  gate: All M1..M12 and S1..S9 contract invariants and passive non-repairing HeadlessOracle
+    observation pass on the same HEAD; cargo test --workspace and cargo build --release
+    pass with zero compiler warnings and zero weakened assertions; docs/EXPERIENCE.md
+    and docs/DESIGN.md are synced in English with vendor-neutral examples; sandbox
+    live runtime/UI smoke and light/dark visual+AX+keyboard captures pass across 340
+    popover, 736x440 and 480x420 workspace, and 520x460/480x360 Settings under both
+    overlay and legacy scrollbars (privileged VoiceOver/material checks explicitly
+    marked UNPROVEN); zero prohibited mutations (main untouched, version stays 0.32.0,
+    no tags/releases/Pages/live installs/new permissions); v107.verify-runtime, v107.verify-visual,
+    and independent FULL v107.gate all PASS.
+  context: 'Base commit: eafea299415d59f2e41a72ef2e4736c7043cc642 on branch ux/experience-rebuild
+    (v101..v106 DONE and immutable). Native AppKit only in src/macos and Rust daemon
+    producers in crates/cito-native/src/core; policy consumes shared mechanisms with
+    zero UI shadow parser/state engine. Preserve docs/EXPERIENCE.md UX-04/05 and MAC-01..09
+    and docs/DESIGN.md Mac flows. Prohibitions: no human notifications, no main edits,
+    no version (0.32.0) bumps, no tags/release/Pages, no live installs (~/.cito, /Applications/Cito.app,
+    ~/Applications/Cito Candidates), no external sends, no real state changes, no
+    new OS permissions. All Plan, code, UI, and doc text must be English and vendor-neutral.'
+  depends_on:
+  - v106
+  steps:
+  - id: v107.daemon-producers
+    name: 'Rust Daemon Producers: Structured Directory Scope/Outcomes, Host/Channel
+      Freshness & Receipt Authority (S4 M6 M7 M11 S3)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [S4 M6 M7] `crates/cito-native/src/core/daemon/http_actions.rs:directory_result`
+      — reuse `mcp_protocol::directory_hub_constraint` (no CLI or MCP contract change)
+      to emit structured effective query scope (effective searched Hubs, conflict/unknown
+      constraint state) and per-Hub/query outcomes (`ok`, `partial`, `unknown`, `conflict`,
+      `auth_required`, `unavailable`, `missing_slot`) on the companion `directory`
+      frame. In `All` + `hub:work`, unrelated Hub outages must not appear as scoped
+      recovery triggers. Keep healthy partial results and local candidates distinct
+      from empty/unknown/conflict.
+
+      - [M11] `crates/cito-native/src/core/daemon/{mod.rs,http_actions.rs,projection.rs,companion_projection.rs}`
+      — separate live host-Hub listener availability (`running`, committed `port`,
+      `endpoint_url`, `mcp_url`, `invite_command`) from failed `Apply Port`/reload
+      action diagnostics so an occupied-port `set_host_hub` failure preserves healthy
+      committed endpoint/invite/MCP projections. Project channel inventory freshness
+      separately from service/inbox health (`unknown != empty/offline`).
+
+      - [S3 M1 M3 M12] `crates/cito-native/src/core/daemon/{http_actions.rs,companion_projection.rs}`
+      — preserve structured target/authority correlation (`hub`, authority/principal
+      when known, `operation`, `target`) and keep post-commit advisory warnings distinct
+      from fatal errors on companion receipts without changing CLI/MCP schemas.
+
+      - Add unit and daemon integration tests proving each producer invariant.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Existing witness: `http_actions.rs:2524-2574` formats string `warnings` +
+      flat `warning_kinds` without effective scope; `http_actions.rs:3139-3165` overwrites
+      `host_hub_error` on failed Apply Port even while `host_server` remains running;
+      `projection.rs:409-670` mixes channel inventory error and host error into single
+      fields. Keep legacy `warnings` field intact for non-companion/CLI callers while
+      adding structured companion projection fields.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `crates/cito-native/src/core/daemon/http_actions.rs`,
+      `crates/cito-native/src/core/daemon/projection.rs`, `crates/cito-native/src/core/daemon/companion_projection.rs`,
+      `crates/cito-native/src/core/daemon/mod.rs`, `crates/cito-native/src/core/daemon/tests.rs`,
+      `crates/cito-native/src/core/daemon/event_tests.rs`, `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`,
+      `crates/cito-native/tests/support/daemon/config_and_hubs.rs`, `crates/cito-native/tests/support/daemon/human_and_channels.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `bin/**`,
+      `~/.cito/**`, `/Applications/Cito.app/**`, `~/Applications/Cito Candidates/**`
+
+
+      Admit:
+
+      - Targeted Rust daemon unit and integration tests pass with zero warnings; CLI/MCP
+      tool schemas and behavior are unchanged.
+
+
+      Recovery:
+
+      - Revert local worktree changes cleanly if blocked; do not weaken existing assertions
+      or touch Swift/docs files.'
+    verification: 'cargo test --workspace --lib daemon:: -q && cargo test --workspace
+      --test native -- daemon::discovery_and_setup daemon::config_and_hubs daemon::human_and_channels
+      -q'
+    evidence_template: Commit SHA, modified Rust files, targeted cargo test commands
+      + exit codes/counts covering S4/M6/M7 structured directory outcomes, M11 host
+      listener vs Apply Port error and channel freshness, and S3/M1/M3/M12 receipt
+      correlation.
+    refs:
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/companion_projection.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/mcp_protocol.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    agent: software-engineer
+  - id: v107.swift-ui-primitives
+    name: Swift Shared UI Primitives, Native Pickers/Command Menus, Intrinsic Fit
+      & Hover-Exit Hook (S8 S9 M5 M4)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [S8 S9 M5] `src/macos/UIPrimitives.swift:layoutBar,InventoryPicker` & `src/macos/PaletteAndMetrics.swift`
+      — provide reusable native AppKit enum pickers, command-menu action helpers (for
+      accessible overflow/bulk/context menus), and shared semantic status/spacing
+      primitives. Delete redundant status-dot/bespoke-wrapper helpers and manual double
+      truncation while preserving disambiguation and full-text tooltip/AX access.
+      Ensure `layoutBar` and intrinsic measurement helpers compute real intrinsic
+      fit including legacy scrollbar widths (`302` vs `287` session rows; `397pt`
+      wrapped instructions vs action buttons) without introducing a custom layout
+      engine or global font shrink.
+
+      - [M4] `src/macos/UIPrimitives.swift:MenuControl.mouseExited` — expose a clean
+      hover-exit notification hook when tracked menu hover clears (mouse exit, disable,
+      or view detachment) so `MenuSurface` can trigger deferred state reconciliation
+      immediately on exit without requiring an extra frame.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Existing witness: `UIPrimitives.swift:207-242` (`layoutBar`), `311-368` (`InventoryPicker`),
+      `935-945` (`mouseExited`/`setHovered`); `PaletteAndMetrics.swift`. Keep existing
+      public APIs compiling cleanly across `src/macos/*.swift` so Wave 2 and Wave
+      3 can adopt the new primitives cleanly.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/UIPrimitives.swift`, `src/macos/PaletteAndMetrics.swift`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `bin/**`,
+      `~/.cito/**`, `/Applications/Cito.app/**`, `~/Applications/Cito Candidates/**`
+
+
+      Admit:
+
+      - Swift target compiles cleanly with zero warnings via `cargo test --workspace
+      --test native -- ui::render_stability -q` and existing UI primitive/render stability
+      tests pass.
+
+
+      Recovery:
+
+      - Keep changes strictly within `UIPrimitives.swift` and `PaletteAndMetrics.swift`;
+      do not rewrite surface policy files owned by Wave 3.'
+    verification: cargo test --workspace --test native -- ui::render_stability -q
+    evidence_template: Commit SHA, modified Swift primitive files, summary of shared
+      picker/command-menu/intrinsic-fit/mouseExited helpers and removed redundant
+      wrappers, plus cargo test command + exit code.
+    refs:
+    - src/macos/UIPrimitives.swift
+    - src/macos/PaletteAndMetrics.swift
+    agent: frontend-engineer
+  - id: v107.swift-shared-core
+    name: Swift Shared Settlement Core, Target-Owned Diagnostics, Cross-Window Copy
+      & Honest HeadlessOracle (S3 M1 M3 M10 M12)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [S3 M1 M3 M12] `src/macos/{Models.swift,SurfaceStates.swift,WorkspaceState.swift,Companion.swift,SettingsSurface.swift}`
+      — make actual target (`Hub + authority/account + object/op`) own pending state
+      and diagnostics independently of display scope. Render one visible matching
+      owner or scoped fallback with zero copy/prefix/color deduplication (`settingsProjectionRepresents`
+      and shared owner-matching hook for `MenuSurface`). Preserve distinct post-commit
+      advisory notices. When A initiates B sign-in and switches back, B''s failure
+      survives and identical diagnostics stay separate. Enforce single-flight across
+      entrypoints for same-target reconnect/session/hub mutations while keeping independent
+      targets usable. Settle matching receipt, error, timeout, or authority revocation
+      once so late A never releases retry or overwrites B; distinguish intended sign-in
+      transitions. Reflect pending immediately on mounted controls including same-ID
+      channels on different Hubs. Preserve same-owner editor, selection, IME, and
+      undo while isolating old authority and clearing transient secrets; submitting
+      A then editing B leaves no stale error on B and never forces reopening.
+
+      - [S4 M6 M7 M11] `src/macos/{Models.swift,WorkspaceState.swift,Companion.swift}`
+      — decode structured directory effective scope/outcomes, split host-Hub live
+      listener vs failed Apply Port/reload error, and channel inventory freshness.
+      Handle current directory query decode failure, missing result, or timeout with
+      bounded retry state.
+
+      - [M10] `src/macos/Companion.swift:copyText` — cross-window copy releases previous
+      copy feedback UI immediately; latest copy wins.
+
+      - [S6] `src/macos/SettingsSurface.swift` — keep separate Remote MCP instructions
+      disclosure state on `SettingsRoot` independent of dismissible First Signal.
+
+      - [VERIFICATION] `src/macos/HeadlessOracle.swift:flushDirtyViews` — passive
+      mounted observation must not force view rebuilds or emit extra synthetic events;
+      separate explicit setup commands from passive observation. Add real producer-to-UI
+      settlement and adverse timing tracers in `crates/cito-native/tests/support/ui/{settlement,oidc_settlement,capabilities,render_stability,lazy_rendering}.rs`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Existing witness: `Companion.swift:489-535` drops diagnostics by `bannerScope`
+      and `SettingsSurface.swift:125-138` deduplicates by text; `Companion.swift:86-108`
+      (`copyText`) does not clear prior active copy feedback across windows; `HeadlessOracle.swift:57-65,
+      320` auto-flushes dirty views before every `test_*` command. Preserve compile
+      compatibility for Wave 3 surface files without rewriting their policy.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/Models.swift`, `src/macos/SurfaceStates.swift`,
+      `src/macos/WorkspaceState.swift`, `src/macos/Companion.swift`, `src/macos/SettingsSurface.swift`,
+      `src/macos/HeadlessOracle.swift`, `crates/cito-native/tests/support/ui/settlement.rs`,
+      `crates/cito-native/tests/support/ui/oidc_settlement.rs`, `crates/cito-native/tests/support/ui/render_stability.rs`,
+      `crates/cito-native/tests/support/ui/lazy_rendering.rs`, `crates/cito-native/tests/support/ui/capabilities.rs`,
+      `crates/cito-native/tests/support/ui/mod.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `bin/**`,
+      `~/.cito/**`, `/Applications/Cito.app/**`, `~/Applications/Cito Candidates/**`
+
+
+      Admit:
+
+      - All targeted settlement, OIDC settlement, capabilities, lazy rendering, and
+      render stability UI tests pass against the non-repairing `HeadlessOracle` with
+      zero warnings and zero weakened assertions.
+
+
+      Recovery:
+
+      - If an existing test relied on `flushDirtyViews` repairing a real missing-refresh
+      bug in a Wave 3 surface file, mark the minimal test expectation or coordinate
+      via `HeadlessOracle` explicit setup only for setup steps, never re-enabling
+      repair during passive observation.'
+    verification: cargo test --workspace --test native -- ui::settlement ui::oidc_settlement
+      ui::capabilities ui::render_stability ui::lazy_rendering -q
+    evidence_template: Commit SHA, modified Swift core/oracle/test files, proof of
+      non-repairing passive HeadlessOracle observation, target-owned diagnostic/single-flight/cross-window-copy
+      tests, and cargo test command + exit codes.
+    refs:
+    - src/macos/Models.swift
+    - src/macos/SurfaceStates.swift
+    - src/macos/WorkspaceState.swift
+    - src/macos/Companion.swift
+    - src/macos/SettingsSurface.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/ui/oidc_settlement.rs
+    - crates/cito-native/tests/support/ui/capabilities.rs
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    - crates/cito-native/tests/support/ui/lazy_rendering.rs
+    - crates/cito-native/tests/support/ui/mod.rs
+    depends_on:
+    - v107.daemon-producers
+    - v107.swift-ui-primitives
+    agent: frontend-engineer
+  - id: v107.surface-menu
+    name: 'Menu Surface: Flat Identity-First Fleet, Management Overflow, Hover-Exit
+      Settlement & Legacy Scrollbar Fit (S1 S2 M2 M4 M5)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [S1 S2 M2] `src/macos/MenuSurface.swift:rebuild,mountSessionActions` — keep
+      transient glance popover (`340pt`) with direct current-Hub recovery, named other-Hub
+      disclosure without switching fleet, and paused Inbox Resume + Channels path.
+      Preserve single-line Inbox / Quick Search / Settings entrances, exact AX unread
+      (`0`/`1`/`99`/`100`) and `99+` visual badge, and online count in status context.
+      Deliver flat identity-first fleet with `Message` plus accessible management
+      overflow command menu (`Rename`, `Pin`/`Unpin`, `Scope`, `Stop`), eliminating
+      duplicate counts/cards while retaining device totals, verified offline local
+      actions, distinct stop scopes regardless of filter, and no new detach semantics.
+      Route empty/idle guidance by usable Listen vs reload/offline/open.
+
+      - [M4] `src/macos/MenuSurface.swift:rebuild` — during hover/tracking settle
+      state including dismissed→healthy→failed without moving or activating a stale
+      target, and automatically refresh on hover exit (via `UIPrimitives` `mouseExited`
+      hook) without requiring an extra frame.
+
+      - [S3 M1 M3 M12] `src/macos/MenuSurface.swift:menuProjectionRepresents` — bind
+      menu diagnostics strictly by target owner (`Hub + authority/account + object/op`)
+      with zero copy/prefix/color deduplication and distinct post-commit advisory
+      handling.
+
+      - [S8 S9 M5] `src/macos/MenuSurface.swift` — adopt shared native enum pickers/command
+      menus/status spacing, delete redundant status dots/wrappers/manual double truncation,
+      and ensure real intrinsic fit under both overlay (`302`) and legacy (`287`)
+      scrollbar widths.
+
+      - Add real producer-to-UI menu tests in `crates/cito-native/tests/support/ui/menu.rs`
+      covering adverse hover-exit transitions, dismissed→healthy→failed tracking,
+      `0/1/99/100` AX unread, legacy scrollbar fit, and management overflow actions.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Existing witness: `MenuSurface.swift:193-203` (`menuProjectionRepresents`)
+      parses `"<hub> · "` prefix; `MenuSurface.swift:310-390` (`mountSessionActions`)
+      mounts an expanded inline action bar under cards; `MenuSurface.swift:515-526`
+      returns early on hover without triggering deferred rebuild when `mouseExited`
+      fires.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/MenuSurface.swift`, `crates/cito-native/tests/support/ui/menu.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `bin/**`,
+      `~/.cito/**`, `/Applications/Cito.app/**`, `~/Applications/Cito Candidates/**`
+
+
+      Admit:
+
+      - `cargo test --workspace --test native -- ui::menu -q` passes under the non-repairing
+      `HeadlessOracle` with zero warnings and zero weakened assertions.
+
+
+      Recovery:
+
+      - Keep all edits strictly within `MenuSurface.swift` and `menu.rs`; defer any
+      cross-surface integration test additions to `v107.consolidate`.'
+    verification: cargo test --workspace --test native -- ui::menu -q
+    evidence_template: Commit SHA, summary of MenuSurface S1/S2/M2/M4/M5/S3 changes,
+      new adverse-timing and legacy-scrollbar tests in menu.rs, and cargo test command
+      + exit code.
+    refs:
+    - src/macos/MenuSurface.swift
+    - crates/cito-native/tests/support/ui/menu.rs
+    depends_on:
+    - v107.swift-shared-core
+    agent: frontend-engineer
+  - id: v107.surface-workspace
+    name: 'Workspace Surface: Structured Directory Outcomes, Selection/Key Rules,
+      Reader-First Inbox & Compact Diagnostics (S4 S5 M6..M10)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [S4 M6 M7] `src/macos/DirectorySurface.swift:updateDirectoryEmptyState,updateDirectoryNetworkNotice,updateDirectoryWarnings`
+      — consume structured effective scope/outcomes from daemon `directory` frames
+      and remove Swift warning-string parsing (`directoryWarningKind` `": "` split).
+      In `All` + `hub:work`, unrelated Hub outages never trigger false recovery; keep
+      unknown/conflict vs empty, missing slot vs searched, healthy partial results,
+      and local candidates distinct. Surface bounded retry on decode failure, missing
+      result, or timeout. Label stale rows/counts explicitly so they are never treated
+      as fresh or actionable (including failed same-query refresh and open Rename
+      commit), preserving draft, ignoring late results, and avoiding churn on valid
+      refresh.
+
+      - [M8] `src/macos/{DirectorySurface.swift,DirectoryCell.swift}` — search-first
+      two-line disambiguated rows, independent facets and network vs local exact totals;
+      one selection strip hidden while composing. Isolate A''s copy fallback and body
+      errors from B while retaining independent query/bulk/draft feedback. Preserve
+      ordinary Return (copy/stay) vs external picker (successful copy/return focus
+      only) vs Shift-Return (compose); Escape after innermost interaction clears focused
+      nonempty search before draft dismissal; protect IME marked text.
+
+      - [S5 M9 M10] `src/macos/{InboxSurface.swift,MessageReaderView.swift,DirectorySurface.swift,ComposerView.swift}`
+      — reader-first Inbox with distinct labeled list bulk menu vs single-message
+      menu bound to reviewed snapshot vs identity, rejecting changed authority, preserving
+      confirmations, held reasons, original Copy/Details, and no implicit ack. Compact
+      Back restores selection, focus, and draft. Keep destination visible, Reply becomes
+      Send, one intentional submit. Preview→Markdown expansion must not retarget selection.
+      Scroll/expand long diagnostics at `480x420` (including 24-line messages) without
+      losing reader, Back, or draft.
+
+      - [S8 S9 M5] Adopt shared native pickers/command menus/spacing, delete redundant
+      wrappers/double truncation, and verify real intrinsic fit under overlay and
+      legacy scrollbars.
+
+      - Add real producer-to-UI tests in `crates/cito-native/tests/support/ui/directory.rs`
+      for all M6..M10/S4/S5 invariants.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Existing witness: `DirectorySurface.swift:229-236` parses `": "` warnings;
+      `1343-1365` inspects unrelated Hubs on `All` + `hub:work`; `287-297` leaves
+      selectionActions visible while composing; `315-360` and `555-609` can starve
+      reader/Back/draft on long diagnostics at `480x420`; `MessageReaderView.swift:208-295`
+      resets/updates text storage on Preview→Markdown expansion.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/DirectorySurface.swift`, `src/macos/DirectoryCell.swift`,
+      `src/macos/InboxSurface.swift`, `src/macos/MessageReaderView.swift`, `src/macos/ComposerView.swift`,
+      `crates/cito-native/tests/support/ui/directory.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `bin/**`,
+      `~/.cito/**`, `/Applications/Cito.app/**`, `~/Applications/Cito Candidates/**`
+
+
+      Admit:
+
+      - `cargo test --workspace --test native -- ui::directory -q` passes under the
+      non-repairing `HeadlessOracle` with zero warnings and zero weakened assertions.
+
+
+      Recovery:
+
+      - Keep edits strictly within workspace surface files and `directory.rs`; coordinate
+      cross-surface oracle tests in `v107.consolidate`.'
+    verification: cargo test --workspace --test native -- ui::directory -q
+    evidence_template: Commit SHA, modified workspace Swift/test files, verification
+      of S4/S5/M6..M10/M5 including 480x420 24-line diagnostic fit, Preview->Markdown
+      stability, All+hub:work isolation, and cargo test command + exit code.
+    refs:
+    - src/macos/DirectorySurface.swift
+    - src/macos/DirectoryCell.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/MessageReaderView.swift
+    - src/macos/ComposerView.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    depends_on:
+    - v107.swift-shared-core
+    agent: frontend-engineer
+  - id: v107.surface-settings-apps-hubs
+    name: 'Settings Apps & Hubs Tabs: Remote MCP Intrinsic Fit, Connected Hubs First
+      & Live Host Sharing Separation (S6 S7 M5 M11)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [S6 M5] `src/macos/SettingsAppsTab.swift:RemoteMCPCard,buildAppsTab` — lead
+      with app and next step; place connected app secondary actions (`Check & Repair`,
+      `Disconnect`) in an accessible overflow command menu; disclose Remote MCP instructions
+      separately from dismissible First Signal. Replace fixed `RemoteMCPCard.height
+      = 161` with real intrinsic layout accommodating `397pt` instructions vs action
+      buttons under both overlay and legacy scrollbars (`520x460` and `480x360`).
+      Retain shortcut recording/conflict preservation, amber Reload Needed guidance,
+      login preference after commitment, and eligible credential-free MCP URL copy.
+
+      - [S7 M11 M5] `src/macos/SettingsHubsTab.swift:buildHubsTab,updateHostAddressActions`
+      — place **Connected Hubs** before **Share This Mac as a Hub** visually, in Tab
+      key-view order, and in AX order; remove self-links and duplicate Edit controls;
+      preserve Join from Clipboard preview, independent Add/Edit/Enable/Reorder/Default/Remove
+      actions, protections, and unsaved-form recovery. Consume split host-Hub live
+      listener vs failed Apply Port/reload error so an occupied-port Apply Port failure
+      preserves healthy committed endpoint, invite, and MCP copy. Preserve Updates/first-use
+      and shortcuts.
+
+      - [S8 S9] Delete redundant status dots/wrappers/manual double truncation; use
+      native enum pickers/command menus, separators, semantic color, collapse secondary
+      chrome before content, zero hover-only actions.
+
+      - Add real producer-to-UI tests in `crates/cito-native/tests/support/ui/settings_hubs.rs`
+      covering `397pt` Remote MCP intrinsic fit, separate Remote MCP disclosure vs
+      First Signal, Connected Hubs-before-Sharing visual/Tab/AX order, and occupied-port
+      Apply Port preserving healthy committed invite/MCP copy.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Existing witness: `SettingsAppsTab.swift:18` hardcodes `RemoteMCPCard.height
+      = 161`; `SettingsHubsTab.swift:422` disables/degrades invite when `sharingError
+      != nil` even while `running == true`; `SettingsHubsTab.swift:656-775` mounts
+      `hostCard` above Connected Hubs and mounts a `host_hub_status` dot.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/SettingsAppsTab.swift`, `src/macos/SettingsHubsTab.swift`,
+      `crates/cito-native/tests/support/ui/settings_hubs.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `bin/**`,
+      `~/.cito/**`, `/Applications/Cito.app/**`, `~/Applications/Cito Candidates/**`
+
+
+      Admit:
+
+      - `cargo test --workspace --test native -- ui::settings_hubs -q` passes under
+      the non-repairing `HeadlessOracle` with zero warnings and zero weakened assertions.
+
+
+      Recovery:
+
+      - Keep edits strictly within `SettingsAppsTab.swift`, `SettingsHubsTab.swift`,
+      and `settings_hubs.rs`.'
+    verification: cargo test --workspace --test native -- ui::settings_hubs -q
+    evidence_template: Commit SHA, modified Apps/Hubs Swift and test files, proof
+      of S6/S7/M5/M11 (397pt Remote MCP fit, Connected Hubs before Sharing visual/Tab/AX,
+      occupied-port committed invite/MCP copy), and cargo test command + exit code.
+    refs:
+    - src/macos/SettingsAppsTab.swift
+    - src/macos/SettingsHubsTab.swift
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    depends_on:
+    - v107.swift-shared-core
+    agent: frontend-engineer
+  - id: v107.surface-settings-channels
+    name: 'Settings Channels Tab: Hierarchy, Freshness-Gated HubServiceState, Non-Admin
+      Unpair & Multi-Hub Pending Isolation (S7 M11 M1 M12 M5)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [S7] `src/macos/SettingsChannelsTab.swift:buildChannelsTab` — enforce clear
+      visual/Tab/AX hierarchy: active Hub/account + inbox first, then personal destinations,
+      then administrator service settings. State each delivery fact once. Retain authorized
+      non-admin `Unpair` (`channel_unpair`) even when the Hub service is unready,
+      strictly distinct from `Clear Service` (`disconnect_human_channel`) with distinct
+      confirmations. Use separators and semantic color, collapse secondary chrome
+      before content, and keep zero hover-only actions.
+
+      - [M11] `src/macos/SettingsChannelsTab.swift:HubServiceState` — separate channel
+      inventory freshness from service/inbox health (`unknown != empty/offline`);
+      gate dependent actions and reuse on freshness only without conflating unknown
+      inventory with offline or empty service.
+
+      - [S3 M1 M3 M12] `src/macos/SettingsChannelsTab.swift` — mounted controls reflect
+      pending immediately including same-ID channels on different Hubs; preserve same-owner
+      editor, selection, IME, and undo while isolating old authority and clearing
+      transient secrets; submitting A then editing B produces no stale error on B
+      and never forces reopening.
+
+      - [S8 S9 M5] Delete redundant status dots/wrappers/manual double truncation,
+      adopt shared native enum pickers/command menus/status spacing, and guarantee
+      real intrinsic fit at `520x460` and `480x360` under both overlay and legacy
+      scrollbars.
+
+      - Add real producer-to-UI tests in `crates/cito-native/tests/support/ui/settings_channels.rs`
+      covering non-admin Unpair when service unready vs Clear Service, unknown freshness
+      vs offline/empty, same-ID multi-Hub pending isolation, and overlay/legacy scrollbar
+      fit.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Existing witness: `SettingsChannelsTab.swift:30-55` (`HubServiceState`) maps
+      nil/unfetched channel or non-connected state directly to `Service Offline`/`Service
+      Unavailable`; `343-355` mounts status-dot `SurfaceView`s; `1370-1421` mixes
+      personal/service strata placement.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/SettingsChannelsTab.swift`, `crates/cito-native/tests/support/ui/settings_channels.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `bin/**`,
+      `~/.cito/**`, `/Applications/Cito.app/**`, `~/Applications/Cito Candidates/**`
+
+
+      Admit:
+
+      - `cargo test --workspace --test native -- ui::settings_channels -q` passes
+      under the non-repairing `HeadlessOracle` with zero warnings and zero weakened
+      assertions.
+
+
+      Recovery:
+
+      - Keep edits strictly within `SettingsChannelsTab.swift` and `settings_channels.rs`.'
+    verification: cargo test --workspace --test native -- ui::settings_channels -q
+    evidence_template: Commit SHA, modified Channels Swift and test files, proof of
+      S7/M11/M1/M12/M5 (hierarchy, non-admin Unpair when service unready, freshness
+      vs offline/empty, multi-Hub same-ID pending, overlay/legacy scrollbar fit),
+      and cargo test command + exit code.
+    refs:
+    - src/macos/SettingsChannelsTab.swift
+    - crates/cito-native/tests/support/ui/settings_channels.rs
+    depends_on:
+    - v107.swift-shared-core
+    agent: frontend-engineer
+  - id: v107.consolidate
+    name: 'Consolidation: Cross-Surface Tracers, Docs Sync, Light/Dark Captures, Release
+      Build & Sandbox Live Smoke'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - Cross-surface convergence & real producer-to-UI tracers (`crates/cito-native/tests/support/ui/oracle_e2e.rs`
+      and any remaining cross-surface integration tests): verify full end-to-end Rust
+      daemon -> Swift AppKit flows across all M1..M12 and S1..S9 invariants under
+      the non-repairing `HeadlessOracle`, including adverse timing/actions (not just
+      menu opening).
+
+      - Docs sync (English, vendor-neutral): sync `docs/EXPERIENCE.md` (preserving
+      UX-04/05 and MAC-01..09) and `docs/DESIGN.md` (Mac flows, structured directory
+      outcomes, live host listener vs failed Apply Port, channel freshness, target-owned
+      settlement) to match the landed implementation exactly.
+
+      - Real light & dark captures + keyboard/AX checks across all changed surfaces
+      (`340` popover, `736x440` and `480x420` compact workspace incl. 24-line diagnostics,
+      `520x460` and `480x360` Settings, both overlay and legacy scrollbars): archive
+      the full capture matrix in `target/v107-captures/` for `v107.verify-visual`
+      / `v107.gate` and refresh tracked `site/assets/screenshots/*.png` if visual
+      layout changed.
+
+      - Full workspace regression, release build & sandbox live runtime/UI smoke:
+      run `cargo test --workspace` and `cargo build --release` (staging signed `bin/`
+      and `plugins/*/bin/` without bumping `0.32.0`, tagging, deploying Pages, or
+      touching `~/.cito`, `/Applications/Cito.app`, or `~/Applications/Cito Candidates`),
+      plus a live sandboxed native daemon + AppKit UI smoke under an isolated temp
+      `CITO_STATE_DIR` (zero OS prompts/new permissions).
+
+      - Record complete `M1..M12`/`S1..S9` mapping, HEAD SHA, capture paths, command
+      receipts, and explicit `UNPROVEN` exclusions (privileged VoiceOver/material
+      checks).
+
+
+      Boundary:
+
+      - scope.allowed_paths: `crates/cito-native/tests/support/ui/**`, `docs/EXPERIENCE.md`,
+      `docs/DESIGN.md`, `site/assets/screenshots/**`, `bin/**`, `plugins/*/bin/**`,
+      `src/macos/**` (only minimal cross-surface merge/polish fixes if discovered)
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `~/.cito/**`,
+      `/Applications/Cito.app/**`, `~/Applications/Cito Candidates/**`
+
+
+      Admit:
+
+      - `cargo test --workspace && cargo build --release` exits 0 with zero compiler
+      warnings and zero weakened assertions; sandbox live runtime/UI smoke passes;
+      light/dark overlay+legacy capture matrix exists in `target/v107-captures/`;
+      `git status` clean of untracked scratch.
+
+
+      Recovery:
+
+      - Fix any cross-surface regression directly without weakening assertions; if
+      an unresolvable contract contradiction appears, stop and report before completing.'
+    verification: cargo test --workspace && cargo build --release
+    evidence_template: HEAD SHA, M1..M12 & S1..S9 witness mapping table, cargo test
+      --workspace + cargo build --release receipts (zero warnings), sandbox live native
+      runtime/UI smoke receipt, target/v107-captures/ PNG inventory (light+dark, overlay+legacy,
+      all required sizes), docs diff summary, and explicit UNPROVEN exclusions.
+    refs:
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - site/assets/screenshots/menu-dark.png
+    - site/assets/screenshots/directory-dark.png
+    - site/assets/screenshots/activity-dark.png
+    - site/assets/screenshots/settings-apps-dark.png
+    - site/assets/screenshots/settings-channels-dark.png
+    - site/assets/screenshots/settings-hubs-dark.png
+    depends_on:
+    - v107.surface-menu
+    - v107.surface-workspace
+    - v107.surface-settings-apps-hubs
+    - v107.surface-settings-channels
+    agent: software-engineer
+  - id: v107.verify-runtime
+    name: Independent Runtime, Keyboard/AX & Live Sandbox Verification (no_repo_change)
+    status: pending
+    description: 'step_type: verification
+
+      repo_change_policy: no_repo_change
+
+
+      Deliver:
+
+      - Independent dynamic runtime, keyboard/AX, and real producer-to-UI verification
+      on the consolidated HEAD in an isolated temp `CITO_STATE_DIR` sandbox (zero
+      repo writes, zero OS prompts/permissions, zero writes to `~/.cito`, `/Applications/Cito.app`,
+      or `~/Applications/Cito Candidates`).
+
+      - Verify `HeadlessOracle.flushDirtyViews` does not repair measured transitions
+      during passive mounted observation.
+
+      - Exercise real daemon -> native AppKit transitions and adverse timing/actions
+      across Menu (`340`), Workspace (`736x440` and compact `480x420` incl. 24-line
+      diagnostics), and Settings (`520x460` and `480x360`) under both overlay and
+      legacy scrollbars (`302` vs `287` session width, `397pt` MCP instructions vs
+      buttons): target-owned diagnostics/single-flight, cross-window copy release,
+      `All` + `hub:work` unrelated outage isolation, stale same-query refresh & open
+      Rename commit, Escape/Return/Shift-Return/external-picker/IME, Preview→Markdown
+      selection stability, occupied-port Apply Port keeping healthy committed invite/MCP
+      copy, non-admin Unpair when service unready, and Connected Hubs-before-Sharing
+      Tab/AX order.
+
+      - Record inaccessible privileged VoiceOver/material checks explicitly as `UNPROVEN`
+      without triggering system prompts.
+
+
+      Boundary:
+
+      - scope.allowed_paths: (read-only; `no_repo_change`)
+
+      - scope.blocked_paths: `plan.yaml`, `src/**`, `crates/**`, `docs/**`, `~/.cito/**`,
+      `/Applications/Cito.app/**`, `~/Applications/Cito Candidates/**`
+
+
+      Admit:
+
+      - Emit `verifier.report.v2` with HEAD SHA, executed commands, sandbox live smoke
+      & keyboard/AX receipts, `M1..M12`/`S1..S9` runtime coverage mapping, and explicit
+      `UNPROVEN` exclusions.
+
+
+      Recovery:
+
+      - Report concrete counterexamples with reproduction steps if any invariant fails;
+      do not edit repository files.'
+    verification: Read-only execution of targeted native UI/oracle tests and isolated
+      sandbox live native runtime/UI smoke against HEAD; git status --porcelain must
+      remain clean.
+    evidence_template: verifier.report.v2 containing HEAD SHA, live sandbox runtime/UI
+      smoke & adverse-timing receipts, keyboard/AX checks across all sizes and both
+      scrollbar styles, M1..M12/S1..S9 runtime mapping, and UNPROVEN exclusions.
+    refs:
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v107.consolidate
+    agent: integration-verifier
+  - id: v107.verify-visual
+    name: Independent Visual, Contrast & Design-Contract Capture Audit (no_repo_change)
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
+      Deliver:\n- Independent multimodal visual, contrast, typography, hierarchy,\
+      \ and `docs/EXPERIENCE.md` (`UX-04`/`UX-05`, `MAC-01..09`) conformance audit\
+      \ of actual light and dark rendered PNG captures (from `target/v107-captures/`\
+      \ and `site/assets/screenshots/`) across all changed surfaces:\n  - `340` status\
+      \ popover (light & dark, overlay & legacy scrollbars `302` vs `287`): single-line\
+      \ entrances, `99+` badge, flat identity-first fleet, management overflow, zero\
+      \ duplicate counts/cards/redundant status dots.\n  - `736x440` and compact `480x420`\
+      \ workspace (light & dark, overlay & legacy scrollbars): two-line disambiguated\
+      \ Directory rows, single selection strip hidden while composing, reader-first\
+      \ Inbox, 24-line / long diagnostic expansion without losing reader, Back, or\
+      \ draft.\n  - `520x460` and `480x360` Settings Apps, Channels, and Hubs tabs\
+      \ (light & dark, overlay & legacy scrollbars): `397pt` Remote MCP instructions\
+      \ vs buttons intrinsic fit without overlap/clipping, separate Remote MCP disclosure\
+      \ vs First Signal, Channels hierarchy (inbox/account -> personal destinations\
+      \ -> admin services, delivery fact once), Hubs hierarchy (Connected Hubs before\
+      \ Share This Mac), separators & semantic color, secondary chrome collapsed before\
+      \ content, zero hover-only actions.\n- Explicitly record inaccessible privileged\
+      \ VoiceOver/material checks as `UNPROVEN` (no OS prompts).\n\nBoundary:\n- scope.allowed_paths:\
+      \ (read-only; `no_repo_change`)\n- scope.blocked_paths: `plan.yaml`, `src/**`,\
+      \ `crates/**`, `docs/**`, `~/.cito/**`, `/Applications/Cito.app/**`, `~/Applications/Cito\
+      \ Candidates/**`\n\nAdmit:\n- Emit `verifier.report.v2` with inspected capture\
+      \ file list, HEAD SHA, per-surface light/dark & overlay/legacy visual/contrast/AX\
+      \ findings mapped to `M1..M12`/`S1..S9` and `UX-04`/`UX-05`/`MAC-01..09`, and\
+      \ explicit `UNPROVEN` exclusions.\n\nRecovery:\n- Report concrete visual/layout/contrast\
+      \ counterexamples with exact capture paths and bounding measurements; do not\
+      \ modify repository files."
+    verification: Read-only multimodal inspection of light/dark and overlay/legacy
+      PNG captures in target/v107-captures/ and site/assets/screenshots/ against docs/EXPERIENCE.md
+      UX-04/05 and MAC-01..09; git status --porcelain must remain clean.
+    evidence_template: verifier.report.v2 containing HEAD SHA, inspected light/dark
+      + overlay/legacy PNG inventory, UX-04/05 & MAC-01..09 conformance matrix mapped
+      to M1..M12/S1..S9, and explicit UNPROVEN exclusions.
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - site/assets/screenshots/menu-dark.png
+    - site/assets/screenshots/directory-dark.png
+    - site/assets/screenshots/activity-dark.png
+    - site/assets/screenshots/settings-apps-dark.png
+    - site/assets/screenshots/settings-channels-dark.png
+    - site/assets/screenshots/settings-hubs-dark.png
+    depends_on:
+    - v107.consolidate
+    agent: uiux-auditor
+  - id: v107.gate
+    name: Independent FULL Acceptance Gate (v107, no_repo_change)
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Independent FULL acceptance gate (`gate.report.v2`) for phase `v107` on the\
+      \ consolidated HEAD (peer terminal acceptance barrier alongside `v107.verify-runtime`\
+      \ and `v107.verify-visual`).\n- Audit full `eafea299415d59f2e41a72ef2e4736c7043cc642..HEAD`\
+      \ diff against:\n  1. Complete `M1..M12` (Bucket 1) and `S1..S9` (Bucket 2)\
+      \ contract closure, zero UI shadow parser/state engine, zero custom layout engine\
+      \ or global font shrink, zero CLI/MCP contract regressions.\n  2. `HeadlessOracle.flushDirtyViews`\
+      \ honesty (passive observation does not repair transitions) and zero weakened\
+      \ assertions across all test files.\n  3. `docs/EXPERIENCE.md` (`UX-04`/`UX-05`,\
+      \ `MAC-01..09`) and `docs/DESIGN.md` English/vendor-neutral accuracy and parity.\n\
+      \  4. Hard prohibitions: branch `ux/experience-rebuild` only (`main` untouched),\
+      \ `crates/cito-native/Cargo.toml` version remains `0.32.0`, zero tags/releases/Pages/live\
+      \ installs/new OS permissions, zero company/environment-specific names.\n  5.\
+      \ Complete `M1..M12`/`S1..S9` mapping, HEAD SHA, test/build/live-smoke/capture\
+      \ receipts, and explicit `UNPROVEN` exclusions (privileged VoiceOver/material\
+      \ checks).\n\nBoundary:\n- scope.allowed_paths: (read-only; `no_repo_change`)\n\
+      - scope.blocked_paths: `plan.yaml`, `src/**`, `crates/**`, `docs/**`, `~/.cito/**`,\
+      \ `/Applications/Cito.app/**`, `~/Applications/Cito Candidates/**`\n\nAdmit:\n\
+      - Emit `gate.report.v2` with PASS/FAIL verdict, HEAD SHA, full `M1..M12`/`S1..S9`\
+      \ witness table, evidence citations, and `UNPROVEN` exclusions.\n\nRecovery:\n\
+      - On FAIL, enumerate blocking counterexamples with exact `path:line` and minimal\
+      \ repair cut-set; do not edit repository files."
+    verification: Read-only FULL gate review of eafea299415d59f2e41a72ef2e4736c7043cc642..HEAD
+      diff, v107.consolidate + v107.verify-runtime + v107.verify-visual evidence,
+      and prohibition checks; git status --porcelain must remain clean.
+    evidence_template: gate.report.v2 with PASS/FAIL verdict, HEAD SHA, full M1..M12
+      & S1..S9 mapping, diff/prohibition/no-weakened-assertion checks, runtime & visual
+      verification citations, and explicit UNPROVEN exclusions.
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - src/macos/Companion.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    depends_on:
+    - v107.consolidate
+    agent: gate-reviewer
