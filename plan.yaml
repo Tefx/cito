@@ -77687,7 +77687,7 @@ phases:
   - id: v105.ui-menu-alignment-and-counts
     name: Menu Alignment, Viewport Budget, Conditional Tooltips, State-vs-Command,
       Counts & Rename Preservation (M-4, M-1 Menu)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
       \ local:sig_1fc7244a25ad47d89c746b81bdf3a10b\n[REQUIRES_SKILL: contract-and-simplicity]\n\
       \nDeliver:\n- `[M-4]` Menu Alignment, Viewport Header Budget, Conditional Tooltips,\
@@ -77732,10 +77732,12 @@ phases:
     - v105.core-authority-and-cross-client
     - v105.ui-strips-and-alerts
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-14T07:18:05.438121Z'
   - id: v105.ui-inbox-and-directory
     name: Inbox Hierarchy & Unread-Remove Honesty + Directory Row-Scoped Actions,
       Menu Sync & Search Esc (M-5, M-1 Directory)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
       \ local:sig_1fc7244a25ad47d89c746b81bdf3a10b\n[REQUIRES_SKILL: contract-and-simplicity]\n\
       \nDeliver:\n- `[M-5]` Inbox Hierarchy & Unread-Remove Honesty (`src/macos/InboxSurface.swift`,\
@@ -77792,10 +77794,12 @@ phases:
     - v105.core-authority-and-cross-client
     - v105.ui-strips-and-alerts
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-14T07:18:05.438509Z'
   - id: v105.ui-settings-keys-and-updates
     name: Focus-Scoped Keys/IME, Channel Authority UI, Settings Drafts/Recovery, Hierarchy
       & Update Visibility (M-1, M-2 UI, M-3, M-6 UI)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
       \ local:sig_1fc7244a25ad47d89c746b81bdf3a10b\n[REQUIRES_SKILL: contract-and-simplicity]\n\
       \nDeliver:\n- `[M-1]` Focus-Scoped `Esc`/`Return`, Draft Guard & IME Safety\
@@ -77882,6 +77886,8 @@ phases:
     - v105.core-authority-and-cross-client
     - v105.ui-strips-and-alerts
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-14T07:18:05.438835Z'
   - id: v105.refresh-screenshots-and-docs
     name: Real Producer Screenshot Refresh & Converged Docs/Site Sync (M-6 Captures
       & Docs)
