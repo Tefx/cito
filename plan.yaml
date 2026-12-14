@@ -78268,7 +78268,7 @@ phases:
   - id: v105.fix-design-parity
     name: Reconcile DESIGN.md Contracts with Converged Focus, Static Selectors, Protected
       Activity & Directory Behavior (SHIP-02)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- Close `V105-SHIP02-SUPERSEDED-DESIGN-CONTRACTS` reported by `v105.cutover-gate`\
       \ at `8a0b5ffb` strictly within `docs/DESIGN.md`:\n  1. `[SHIP-02 / Activity\
@@ -78319,3 +78319,13 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-14T11:28:48.014442Z'
+    done_at: '2026-12-14T11:31:10.520310+00:00'
+    evidence: 'Commit 206d05e88f27867a49264967065aa8f400c0b05b fast-forwarded onto
+      ux/experience-rebuild; worktree and branch removed. Closed V105-SHIP02-SUPERSEDED-DESIGN-CONTRACTS
+      in docs/DESIGN.md: §3.5 distinguishes companion protected bulk mark_activity_read/clear_activity_history_protected
+      from safe legacy ack_signals/clear_activity_history; §5.2 reconciles fixed SegmentBar
+      controls vs native NSPopUpButton/overflow menus (removing track scroll), M-1
+      Escape precedence (active search clears before draft discard), and M-5 Network
+      results may be incomplete notice alongside local candidates. Verified: site-clipboard.mjs
+      41/0, packaging/release.py check = 0.32.0, git diff --check = 0, only docs/DESIGN.md
+      touched.'
