@@ -77377,7 +77377,7 @@ phases:
   - id: v105.fix-rename-validation-notice-leak
     name: Fix Directory Rename Sheet Validation & Authority Notice Leak + Refresh
       Staged Binaries
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -77470,3 +77470,5 @@ phases:
     depends_on:
     - v105.fix-rename-draft-restart-and-length
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-14T02:31:01.230971Z'
