@@ -78824,7 +78824,7 @@ phases:
   - id: v106.consolidate-captures-docs-and-release
     name: Consolidation, Real Light/Dark Captures, Docs Parity, Heavy Workspace Suite,
       Release Build & Isolated Smoke (M-8)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
       \ local:sig_e1880a6ba425495aad90f703a902a5e2\n[REQUIRES_SKILL: contract-and-simplicity]\
       \ [REQUIRES_SKILL: dse-closure]\n\nDeliver (Full consolidation across `eff5a3c7..HEAD`,\
@@ -78907,6 +78907,8 @@ phases:
     depends_on:
     - v106.workspace-reply-empty-identity-and-query
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-14T17:13:40.731378Z'
   - id: v106.verify-visual-and-runtime
     name: Independent Visual, Accessibility & Runtime Observer Verification (736x440
       Light/Dark + Popover)
