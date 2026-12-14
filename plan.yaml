@@ -77814,7 +77814,7 @@ phases:
   - id: v105.ui-settings-keys-and-updates
     name: Focus-Scoped Keys/IME, Channel Authority UI, Settings Drafts/Recovery, Hierarchy
       & Update Visibility (M-1, M-2 UI, M-3, M-6 UI)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
       \ local:sig_1fc7244a25ad47d89c746b81bdf3a10b\n[REQUIRES_SKILL: contract-and-simplicity]\n\
       \nDeliver:\n- `[M-1]` Focus-Scoped `Esc`/`Return`, Draft Guard & IME Safety\
@@ -77903,6 +77903,28 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-14T07:18:05.438835Z'
+    done_at: '2026-12-14T08:13:45.533304+00:00'
+    evidence: 'Commit 002ebdbecaa46d3d34ad79bbdfd3580a9974cfc0 rebased onto integration
+      HEAD (a81c61f32c23395b9c1925b7ed68db8e7044f558) and fast-forwarded onto ux/experience-rebuild;
+      worktree and temporary branch removed; CodeGraph synced. Closed M-1 Settings/Keys/IME
+      (GlobalHotKey.swift, Companion.swift, SettingsSurface.swift, SettingsChannelsTab.swift:
+      Esc/Return bound to firstResponder, allowPanelKey preserves active IME hasMarkedText(),
+      rename_field !isARepeat guard, focused-stratum channel cancel with discard confirmation),
+      M-2 UI (SettingsChannelsTab.swift: captures channel_authority + service_identity
+      incl. explicit JSON null on Clear/Unpair, handles CHANNEL_AUTHORITY_MISMATCH,
+      distinguishes Hub-wide vs personal effects), M-3 (SurfaceStates.swift, Companion.swift,
+      SettingsChannelsTab.swift, SettingsHubsTab.swift: deliveryMode in hasUnsavedDrafts,
+      open_settings failure releases subscribedHub, hostPort inline errors preserved
+      across failed frames, failed parse_only clipboard preview retry + "Reviewing…"
+      pending state), and M-6 Settings/Update UI (SettingsHubsTab.swift: Connected
+      Hubs above Share This Mac + collapsed sharing + Apply Port; SettingsAppsTab.swift/SettingsSurface.swift/UpdateSurface.swift:
+      symmetric pending/fence guards, disabled Send Test tooltips, Retry Install vs
+      Check Again, Updates… pending-approval badge). Verified: Swift debug+release
+      -warnings-as-errors typechecks pass pre- and post-rebase; cargo fmt --check
+      exit 0; ui::settings_channels 38/0, ui::settings_hubs 61/0, ui::settlement 42/0,
+      ui::capabilities 10/0, ui::oidc_settlement 15/0. Note [DEFER_TO_CONSOLIDATE]:
+      render_stability.rs:281 ("Reading Invite…") and oracle_e2e.rs:4834,:4982 ("Apply")
+      to reconcile with updated labels in v105.refresh-screenshots-and-docs.'
   - id: v105.refresh-screenshots-and-docs
     name: Real Producer Screenshot Refresh & Converged Docs/Site Sync (M-6 Captures
       & Docs)
