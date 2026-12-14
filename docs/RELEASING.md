@@ -142,18 +142,30 @@ version for development; it does not make the rebuilt UI part of the public
 MINOR release review (SHIP-04). Keep the release version, profile schema,
 publication, and Pages dispatch separate decisions.
 
-Test both directions on isolated profiles before cutover:
-
-| Peer pairing | Required verification |
-| --- | --- |
-| Rebuilt companion → previous daemon | Without `composer_reconcile_only: true`, omit `expected_authority` and `reconcile_only`. A legacy acceptance can settle without a copyable reference; an unknown outcome cannot authorize a resend. Without `activity_bulk.version == 1` and the matching operation token, disable protected bulk actions, explain why, and retain safe single-item controls. Legacy `activity_snapshot` alone proves no protected capability. |
-| Previous companion → rebuilt daemon | Accept ordinary sends without the new fields and preserve the correlated legacy receipt fields. Preserve `ack_signals` with `ack_all: true` and the legacy clear operation for old callers. Neither is the new protected contract; never translate a protected request into a legacy one. |
-| Rebuilt companion → rebuilt daemon | Use positive capability evidence and current authority for lookup-only reconciliation. Verify a late/missing receipt without another publication; verify Mark All Read and Clear History against full scoped membership, changed membership/account, backdated arrival, and duplicate confirmation. |
+Before cutover, use isolated profiles to verify the current pair (rebuilt
+companion and rebuilt daemon), forward migration from the previous release,
+and rollback from a pre-upgrade snapshot. For the current pair, verify that
+lookup-only reconciliation requires positive capability evidence and current
+authority and that a late or missing receipt does not cause another publication.
+Check Mark All Read and Clear History against full scoped membership, changed
+membership or account, backdated arrival, and duplicate confirmation.
 
 The `support/ui/settlement.rs`, `support/ui/capabilities.rs`, daemon Activity and
 composer regressions, and `support/distribution.rs` cover producer/consumer
-behavior and installed-bundle paths. Compatibility projections in tests do not
-replace an isolated smoke run with the previous release and rebuilt binaries.
+behavior and installed-bundle paths. Run the current-pair smoke with the rebuilt
+binaries; compatibility projections do not replace it.
+
+Older-peer fallbacks are not a cutover gate. With a previous daemon, the rebuilt
+companion omits `expected_authority` and `reconcile_only` without
+`composer_reconcile_only: true`. Legacy acceptance may lack a copyable reference;
+an unknown outcome does not authorize a resend. Protected bulk actions require
+`activity_bulk.version == 1` and the matching operation token; otherwise only
+safe single-item controls remain. A legacy `activity_snapshot` is not proof
+of protected capability. With a previous companion, the rebuilt daemon accepts
+ordinary sends without the new fields and retains correlated legacy receipts,
+`ack_signals` with `ack_all: true`, and the legacy clear operation. Protected
+requests are never translated into legacy operations.
+
 Separately exercise standalone relocation, legacy Formula migration, a Cask
 upgrade/uninstall, and saved login and history. Expect compatible daemon reuse
 (same major, no older release tuple), or identity-checked `SIGTERM` and clean
@@ -166,11 +178,14 @@ remaining WAL files, or use a consistent SQLite backup of each store together
 with the corresponding configuration. Protect backups like credentials. Include
 any separately managed Hub data only if that Hub is also in scope; a Mac
 snapshot does not rewind a remote Hub. Record the original install owner,
-version, and effective state directory. Test restoration in an isolated profile.
+version, and effective state directory. Upgrade a disposable copy of the profile
+and verify forward migration of `config.json`, `state.sqlite`, and `hub.sqlite`,
+including preserved settings, bindings, and history.
 
-For rollback, stop the candidate daemon and any other writers and preserve the
-post-upgrade profile separately. Restore the **pre-upgrade** snapshot before
-starting the previous signed `v0.32.0` binary, using the original install owner.
+For the rollback rehearsal, stop the candidate daemon and any other writers and
+preserve the post-upgrade profile separately. Restore the **pre-upgrade**
+snapshot into an isolated profile, then verify it with the previous signed
+`v0.32.0` binary using the original install owner.
 Do not point it at a database already opened or migrated by the candidate.
 Restoration will not reverse sends already accepted anywhere or restore all
 later local changes. Leave uncertain sends unsent: check their durable receipt

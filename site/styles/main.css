@@ -58,7 +58,22 @@ kbd { border-block-end: 2px solid var(--rule); }
 @supports selector(:has(:target)) {
   .stepper:has(#stage-arrive:target, #stage-reply:target, #signal-arrive:target, #signal-reply:target) .for-send,
   .stepper:not(:has(#stage-arrive:target, #signal-arrive:target)) .for-arrive,
-  .stepper:not(:has(#stage-reply:target, #signal-reply:target)) .for-reply { display: none; }
+  .stepper:not(:has(#stage-reply:target, #signal-reply:target)) .for-reply {
+    display: none;
+    @supports (reading-flow: grid-order) {
+      &.step-next {
+        /* History can resume from this link even after it stops being visible. */
+        display: inline-flex;
+        visibility: hidden;
+        order: -1;
+        contain: strict;
+      }
+    }
+  }
+  @supports (reading-flow: grid-order) {
+    .step-actions { display: grid; reading-flow: grid-order; }
+    .step-next { grid-area: 1 / 1; justify-self: start; }
+  }
 }
 .signal-trace { list-style: none; padding: 0; margin: .65rem 0; }
 .signal-trace li { padding: .6rem .8rem; border-inline-start: 3px solid var(--cobalt); background: var(--paper); }
