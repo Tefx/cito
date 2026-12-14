@@ -2413,6 +2413,106 @@ fn cli_removal_purges_only_removed_hub_across_reload_and_restart() {
 }
 
 #[test]
+fn activity_reply_route_and_opaque_parent_survive_enabled_hub_transitions() {
+    let _lock = serial();
+    let remote = Fixture::new(json!({}));
+    let (_, remote_port) = remote.hub();
+    let f = Fixture::new(
+        json!({"host_hub":{"enabled":true,"bind":"127.0.0.1","port":0,"auth_mode":"none"}}),
+    );
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    let sender = enroll(&f, meta);
+    enroll(&f, human());
+    let snapshot = f.snapshot();
+    let hub_port = snapshot["settings"]["host_hub"]["port"].as_u64().unwrap() as u16;
+    let local = &snapshot["hubs"][0];
+    assert_eq!(local["name"], "local");
+    let authority = json!({"epoch":local["authority_epoch"],"endpoint":local["endpoint"],"principal_id":local["principal_id"],"auth_mode":local["auth_mode"]});
+    let receiver = &f.rows("SELECT listener_id,binding_generation FROM local_listeners WHERE hub='local' AND harness='human'")[0];
+    let node = receiver["listener_id"].as_str().unwrap();
+    let parent = "work:parent:e\u{301}";
+    let public = sender["listener_id"].as_str().unwrap();
+    rpc(
+        hub_port,
+        "js_publish",
+        json!({"subject":format!("cito.signal.{node}"),"data":{
+            "signal_id":parent,"to":node,"target_generation":receiver["binding_generation"],
+            "message":"Review before changing Hubs","from":{"principal_id":local["principal_id"],"user":local["user"],"host_name":"Desk","harness":"fixture","listener_id":format!("local:{public}")}
+        }}),
+    );
+    let activity = |id: &str| {
+        let page = f.action_ok(json!({"op":"query_directory","mode":"activity","hub":"local"}));
+        page["activity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["signal_id"] == id)
+            .cloned()
+    };
+    wait(|| activity(parent).is_some());
+    let before = activity(parent).unwrap();
+    assert_eq!(before["unread"], true, "{before}");
+    assert_eq!(before["can_reply"], true, "{before}");
+    assert_eq!(before["from_scoped_id"], public);
+
+    f.action_ok(json!({"op":"setup_save_hub","name":"work","name_explicit":true,"url":format!("http://127.0.0.1:{remote_port}"),"auth_mode":"none","set_default":true}));
+    let both = f.snapshot();
+    assert!(both["hubs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|hub| hub["name"] == "work" && hub["enabled"] == true && hub["is_default"] == true));
+    let during = activity(parent).unwrap();
+    assert_eq!(during["from_scoped_id"], before["from_scoped_id"]);
+    assert_eq!(during["can_reply"], true);
+    let mut reply = json!({"hub":before["hub"],"to":before["from_scoped_id"],"in_reply_to":format!("local:{parent}"),"message":"Confirmed","idempotency_key":"activity-reply","request_id":"send","expected_authority":authority});
+    let mut foreign = reply.clone();
+    foreign["to"] = json!(format!("work:{public}"));
+    assert_eq!(send_human_result(&f, foreign)["http_status"], 400);
+    let mut other_target = reply.clone();
+    other_target["to"] = json!("local:@self");
+    assert_ne!(send_human_result(&f, other_target)["http_status"], 200);
+    assert_eq!(activity(parent).unwrap()["unread"], true);
+    let sent = send_human(&f, reply.clone());
+    let sent_ref = sent["signal_id"].as_str().unwrap();
+    let raw_reply = sent_ref.strip_prefix("local:").unwrap();
+    wait(|| {
+        activity(raw_reply).is_some() && activity(parent).is_some_and(|row| row["unread"] == false)
+    });
+    assert_eq!(activity(raw_reply).unwrap()["in_reply_to"], parent);
+
+    f.action_ok(json!({"op":"setup_remove_hub","hub":"work"}));
+    let after = f.snapshot();
+    assert_eq!(after["hubs"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        activity(parent).unwrap()["from_scoped_id"],
+        before["from_scoped_id"]
+    );
+    assert_eq!(activity(raw_reply).unwrap()["in_reply_to"], parent);
+    reply["request_id"] = json!("reconcile");
+    reply["reconcile_only"] = json!(true);
+    let replayed = send_human(&f, reply.clone());
+    assert_eq!(replayed["signal_id"], raw_reply);
+    assert_eq!(replayed["seq"], sent["seq"]);
+    let mut changed = reply.clone();
+    changed["to"] = sender["canonical_listener_id"].clone();
+    assert_ne!(send_human_result(&f, changed)["http_status"], 200);
+    // Replace the effective local principal without restarting the daemon.
+    f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"local","name":"local","user":"bob"}));
+    let current = f.snapshot();
+    assert_ne!(
+        current["hubs"][0]["principal_id"],
+        authority["principal_id"]
+    );
+    assert_ne!(send_human_result(&f, reply)["http_status"], 200);
+    assert_eq!(
+        f.rows("SELECT signal_id FROM local_signals WHERE hub='local' AND in_reply_to IS NOT NULL"),
+        vec![json!({"signal_id":raw_reply})]
+    );
+}
+
+#[test]
 fn setting_remote_default_preserves_embedded_alias_and_activity() {
     let _lock = serial();
     let f = Fixture::new(json!({

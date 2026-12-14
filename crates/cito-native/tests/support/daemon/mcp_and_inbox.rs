@@ -3370,6 +3370,125 @@ fn snapshot_unread_count_precedes_activity_limit_and_utf8_frame_bounding() {
     );
 }
 #[test]
+fn activity_excerpts_preserve_literal_markdown_and_full_lookup_bytes() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let meta = f.provider("delivered_unconfirmed");
+    f.recording_daemon();
+    let sender = enroll(&f, meta.clone());
+    let send = |body: &str| {
+        f.tool(
+            "cito_send",
+            json!({"to":"@self","message":body}),
+            meta.clone(),
+        )["signal_id"]
+            .clone()
+    };
+    // The ellipsis budget falls inside the crab; the closing fence is farther
+    // down. Neither a heading nor an open fence is producer-side markup.
+    let head = "# parent\n```text\n> quoted\n";
+    let prefix = format!("{head}{}", "x".repeat(508 - head.len()));
+    let body = format!("{prefix}🦀\n```\nfinal line");
+    let parent = send(&body);
+    let exact_limit = format!("> {}🦀", "x".repeat(506));
+    let exact = send(&exact_limit);
+    let db = f.db("state.sqlite");
+    let row_for = |id: &Value| {
+        let page = f.action_ok(json!({"op":"query_directory","mode":"activity","hub":"local"}));
+        page["activity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| &row["signal_id"] == id)
+            .cloned()
+    };
+    wait(|| {
+        row_for(&parent).is_some_and(|row| row["can_reply"] == true) && row_for(&exact).is_some()
+    });
+    let expected = format!("{prefix}…");
+    let projected = row_for(&parent).unwrap();
+    assert_eq!(projected["message_truncated"], true);
+    assert_eq!(projected["message"], expected);
+    let boundary = row_for(&exact).unwrap();
+    assert_eq!(boundary["message_truncated"], false);
+    assert_eq!(boundary["message"], exact_limit);
+
+    let reply = send_human(
+        &f,
+        json!({"hub":"local","to":projected["from_scoped_id"],"message":"Reply","in_reply_to":parent}),
+    );
+    assert_eq!(reply["to"], sender["listener_id"]);
+    let reply = reply["signal_id"].clone();
+    wait(|| row_for(&reply).is_some());
+    let projected_reply = row_for(&reply).unwrap();
+    assert_eq!(projected_reply["in_reply_to"], parent);
+    assert_eq!(projected_reply["reply_preview"], expected);
+
+    let read = f.action_ok(json!({"op":"read_activity_message","hub":"local","signal_id":parent,"request_id":"read-parent"}));
+    assert_eq!(read["signal_id"], parent);
+    assert_eq!(read["message"], body);
+    f.action_ok(json!({"op":"copy_activity_message","hub":"local","signal_id":parent,"request_id":"copy-parent"}));
+    wait(|| {
+        ui_frames(&f).iter().any(|frame| {
+            frame["op"] == "activity_message"
+                && frame["request_id"] == "copy-parent"
+                && frame["message"] == body
+        })
+    });
+    assert_eq!(
+        db.query(
+            "SELECT message FROM local_signals WHERE hub='local' AND signal_id=?",
+            &[parent]
+        )
+        .unwrap(),
+        vec![json!({"message":body})]
+    );
+}
+
+#[test]
+fn activity_query_distinguishes_nfc_and_nfd_and_echoes_the_requested_bytes() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    let queries = ["caf\u{e9}", "cafe\u{301}"];
+    let signals = queries.map(|query| {
+        f.tool(
+            "cito_send",
+            json!({"to":"@self","message":format!("Review {query}")}),
+            meta.clone(),
+        )["signal_id"]
+            .clone()
+    });
+    wait(|| f.rows("SELECT signal_id FROM local_signals").len() == 2);
+    let mut receipts = Vec::new();
+    for (query, signal) in queries.into_iter().zip(signals) {
+        let requested = format!("  {query} ");
+        let page = f.action_ok(json!({"op":"query_directory","mode":"activity","hub":"local","filter":"me","request_id":query,"query":requested}));
+        assert_eq!(page["op"], "directory");
+        assert_eq!(page["request_id"], query);
+        assert_eq!(page["query"], requested);
+        assert_eq!(page["activity_query"], requested);
+        assert_eq!(page["activity_total"], 1, "{page}");
+        assert_eq!(page["activity"][0]["signal_id"], signal);
+        assert_eq!(page["activity"][0]["message"], format!("Review {query}"));
+        let snapshot = f.snapshot();
+        assert_eq!(snapshot["activity_query"], requested);
+        assert_eq!(snapshot["activity"], page["activity"]);
+        receipts.push(
+            page["activity_bulk"]["mark_read_snapshot"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        );
+    }
+    assert_ne!(receipts[0], receipts[1]);
+    let (status, rejected) = f.action(json!({"op":"mark_activity_read","hub":"local","filter":"me","query":queries[1],"activity_snapshot":receipts[0]}));
+    assert_eq!(status, 400, "{rejected}");
+    assert_eq!(f.snapshot()["unread_count"], 2);
+}
+
+#[test]
 fn mcp_listed_integer_limits_match_find_and_inbox_execution() {
     let _lock = serial();
     let f = Fixture::new(json!({}));

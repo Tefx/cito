@@ -94,11 +94,12 @@ const ACTIVITY_FIELDS: &[&str] = &[
 ];
 fn message_preview(message: &str) -> Option<String> {
     const LIMIT: usize = 512;
+    const SUFFIX: &str = "…";
+    // This is a literal excerpt, not repaired Markdown or a flattened first line.
+    // Keep all original bytes up to the last scalar that fits before the marker.
     (message.len() > LIMIT).then(|| {
-        format!(
-            "{}…",
-            &message[..message.floor_char_boundary(LIMIT - '…'.len_utf8())]
-        )
+        let end = message.floor_char_boundary(LIMIT - SUFFIX.len());
+        format!("{}{SUFFIX}", &message[..end])
     })
 }
 fn plugin_icon_path(plugin: &PluginDescriptor) -> Option<String> {
@@ -155,15 +156,16 @@ pub(super) fn directory_identity(row: &Value) -> (String, String) {
     (string(row, "hub").into(), string(row, "listener_id").into())
 }
 
+fn same_hub_sender<'a>(hub: &str, source: &'a str) -> Option<&'a str> {
+    match ReferenceClass::Listener.split_qualified(source) {
+        Some((name, raw)) => (name == hub).then_some(raw),
+        None => Some(source),
+    }
+}
+
 /// Return the exact sender Node on the receiving Hub, never a display alias or handle.
 pub(super) fn sender_route(hub: &str, source: Option<&str>) -> Option<String> {
-    let source = source?;
-    let raw = match ReferenceClass::Listener.split_qualified(source) {
-        Some((name, raw)) if name == hub => raw,
-        Some(_) => return None,
-        None => source,
-    };
-    canonical_node_id(raw).ok()
+    canonical_node_id(same_hub_sender(hub, source?)?).ok()
 }
 
 pub(super) fn sender_display_address(
@@ -175,10 +177,8 @@ pub(super) fn sender_display_address(
     peers: &[Value],
 ) -> Option<String> {
     if let Some(id) = source.filter(|id| !id.is_empty()) {
-        let id = match ReferenceClass::Listener.split_qualified(id) {
-            Some((source_hub, _)) if source_hub != hub => return Some(id.into()),
-            Some((_, raw)) => raw,
-            None => id,
+        let Some(id) = same_hub_sender(hub, id) else {
+            return Some(id.into());
         };
         let canonical = canonical_node_id(id).unwrap_or_default();
         if let Some(sender) = peers.iter().find(|p| p["listener_id"] == canonical) {
@@ -745,23 +745,24 @@ impl DaemonService {
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
-                let qualified = source
-                    .as_deref()
-                    .and_then(|id| ReferenceClass::Listener.split_qualified(id));
-                let raw_id = match qualified {
-                    Some((name, raw)) => (name == hub).then_some(raw),
-                    None => source.as_deref(),
+                // Activity replies carry the row's Hub separately. Keep the legacy
+                // local spelling stable instead of changing a draft's target when
+                // an unrelated Hub is added, removed, or made the default.
+                let activity_sender = |id: &str| {
+                    if hub == "local" && !id.contains(':') {
+                        json!(id)
+                    } else {
+                        json!(format!("{hub}:{id}"))
+                    }
                 };
-                row["from_scoped_id"] = raw_id
-                    .map(|id| json!(self.scoped(hub, id)))
-                    .or_else(|| source.as_ref().map(|id| json!(id)))
-                    .unwrap_or_else(|| {
-                        if row["from_harness"] == "human" && !string(&row, "from_user").is_empty() {
-                            json!(self.scoped(hub, &format!("@{}", string(&row, "from_user"))))
-                        } else {
-                            Value::Null
-                        }
-                    });
+                row["from_scoped_id"] = match source.as_deref() {
+                    // Preserve foreign references for display, never as a reply route.
+                    Some(id) => same_hub_sender(hub, id).map_or_else(|| json!(id), activity_sender),
+                    None if row["from_harness"] == "human" && !string(&row, "from_user").is_empty() => {
+                        activity_sender(&format!("@{}", string(&row, "from_user")))
+                    }
+                    None => Value::Null,
+                };
                 row["from_display_address"] = json!(sender_display_address(
                     hub,
                     &self.config.default_hub,
