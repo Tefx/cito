@@ -109,7 +109,7 @@ precondition(defaults.data(forKey: key) == legacy)
 receive() // correlated set_global_shortcut receipt
 precondition(c.globalHotKeyPreference == .custom(custom) && defaults.data(forKey: key) == nil)
 precondition(c.activeGlobalHotKeyBinding == custom && c.globalHotKeyRegistrationConflict == nil)
-c.flushDirtyViews()
+c.prepareOffscreenViews()
 func entrance(_ id: String, help: String) -> MenuControl {
     let control: MenuControl = c.findView(in: c.menuPopover.rows, id: id)!
     precondition(control.toolTip == help && control.accessibilityHelp() == help)
@@ -664,7 +664,8 @@ fn host_access_receipt_owns_the_banner_and_committed_warnings_use_advisory_ink()
     let request = latest(&f, p, "set_host_hub");
     assert_eq!(request["auth_mode"], "token");
     let error = "Could not change access.";
-    cfg["host_hub"]["error"] = json!(error);
+    cfg["host_hub"]["action_error"] = json!(error);
+    cfg["host_hub"]["error"] = json!("Listener failed.");
     f.send(p, json!({"op":"settings","source_op":"set_host_hub","request_id":request["request_id"],"ok":false,"error":error,"settings":cfg}));
     let failed = inspect(&f, p);
     assert_eq!(failed.settings("settings_error_label")["text"], error);
@@ -672,7 +673,10 @@ fn host_access_receipt_owns_the_banner_and_committed_warnings_use_advisory_ink()
         failed.settings("settings_error_label")["diagnostic_tone"],
         "error"
     );
-    assert_ne!(failed.settings("host_hub_error")["text"], error);
+    assert_eq!(
+        failed.settings("host_hub_error")["text"],
+        "Listener failed."
+    );
 
     control(&f, p, "host_hub_auth:token");
     let retry = latest(&f, p, "set_host_hub");
@@ -740,7 +744,7 @@ fn blocked_outbound_pipe_keeps_appkit_responsive_and_preserves_order() {
         state(),
         json!({"op":"test_directory_query","query":query}),
         changed,
-        json!({"op":"test_control","id":"open_settings"}),
+        json!({"op":"test_open_panel","surface":"settings"}),
     ] {
         writeln!(input, "{frame}").unwrap();
     }
@@ -777,6 +781,61 @@ fn blocked_outbound_pipe_keeps_appkit_responsive_and_preserves_order() {
         }
     }
     reader.join().unwrap();
+}
+
+#[test]
+fn directory_projection_loss_retries_once_and_late_result_cannot_settle_the_retry() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    f.recording_daemon();
+    f.action_ok(json!({"op":"open_settings","hub":"local"}));
+    wait(|| !ui_frames(&f).is_empty());
+    f.send(p, json!({"op":"test_open_panel","surface":"directory"}));
+    let first = latest(&f, p, "open_directory");
+    let directory_receipt = |request: &Value| {
+        f.action_ok(request.clone());
+        let mut receipt = None;
+        wait(|| {
+            receipt = ui_frames(&f).into_iter().find(|frame| {
+                frame["op"] == "directory" && frame["request_id"] == request["request_id"]
+            });
+            receipt.is_some()
+        });
+        receipt.unwrap()
+    };
+    let original = directory_receipt(&first);
+    assert_eq!(original["effective_scope"]["constraint"], "resolved");
+    let mut malformed = original.clone();
+    malformed["peers"] = json!(17);
+    f.send(p, malformed);
+    wait(|| f.frames_for(p, "query_directory").count() == 1);
+    let retry = f.frames_for(p, "query_directory").next().unwrap();
+    f.send(p, original);
+    assert!(render_state(&f, p)["directory_coverage"].is_null());
+    let mut missing = directory_receipt(&retry);
+    missing.as_object_mut().unwrap().remove("peers");
+    f.send(p, missing);
+    let failed = inspect_mounted(&f, p);
+    assert_eq!(failed.directory("directory_query_retry")["hidden"], false);
+    assert_eq!(f.frames_for(p, "query_directory").count(), 1);
+    f.send(p, json!({"op":"test_control","id":"directory_query_retry"}));
+    let manual = latest(&f, p, "query_directory");
+    assert_ne!(manual["request_id"], retry["request_id"]);
+    let valid = directory_receipt(&manual);
+    f.send(p, valid.clone());
+    let rendered = render_state(&f, p);
+    assert_eq!(
+        rendered["directory_coverage"]["status"],
+        valid["query_outcome"]["status"]
+    );
+    assert_eq!(
+        rendered["directory_coverage"]["searched_hubs"],
+        valid["effective_scope"]["searched_hubs"]
+    );
+    assert_eq!(
+        inspect_mounted(&f, p).directory("directory_query_retry")["hidden"],
+        true
+    );
 }
 
 #[test]
@@ -2410,7 +2469,12 @@ fn swift_decodes_daemon_fleet_after_host_name_and_directory_reference_commits() 
                 .filter(|line| line.ends_with('\n'))
             {
                 let frame: Value = serde_json::from_str(line).unwrap();
-                if frame == receipt {
+                if frame["op"] == "state" && frame["request_id"] == request_id {
+                    assert_eq!(frame["operation"], op);
+                    assert_eq!(frame["source_op"], receipt["source_op"]);
+                    assert_eq!(frame["committed"], receipt["committed"]);
+                    assert!(frame["target"].is_object());
+                    assert_eq!(frame["receipt_authority"], Value::Null);
                     receipt_line = Some(line);
                 } else if frame["op"] == "state"
                     && frame["settings"]["host_name"]["configured"] == "New name"
@@ -2728,7 +2792,7 @@ fn settings_refresh_scalars_and_channels_and_state_banners_redraw() {
 }
 
 #[test]
-fn channel_banner_ownership_follows_visible_copy_across_operations() {
+fn identical_channel_and_operation_diagnostics_keep_separate_owners() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
@@ -2751,7 +2815,7 @@ fn channel_banner_ownership_follows_visible_copy_across_operations() {
         );
         let view = inspect(&f, p);
         assert_eq!(view.settings(id)["text"], *text);
-        assert!(view.settings("settings_error_banner").is_null());
+        assert_eq!(view.settings("settings_error_label")["text"], *text);
     }
     cfg["channels"][0]["warning"] = json!(false);
     send_companion(&f, p, json!({"op":"settings","settings":cfg}));

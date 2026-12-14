@@ -174,6 +174,47 @@ r.urlopen(args['redirect_uri'][0] + '?' + u.urlencode({'state': args['state'][0]
 }
 
 #[test]
+fn rejected_sign_in_stays_with_its_hub_after_the_operator_switches_away() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    for hub in frame["hubs"].as_array_mut().unwrap() {
+        hub["status"] = json!("auth_required");
+        hub["auth_mode"] = json!("oidc");
+        hub["can_login"] = json!(true);
+    }
+    send_ui_fixture(&f, p, frame);
+    f.send(p, json!({"op":"test_menu_open"}));
+    f.send(
+        p,
+        json!({"op":"test_pick","id":"menu_hub_picker","choice":"work"}),
+    );
+    f.send(p, json!({"op":"test_control","id":"login:work"}));
+    let work = latest(&f, p, "hub_action");
+    assert_eq!(work["hub"], "work");
+    f.send(
+        p,
+        json!({"op":"test_pick","id":"menu_hub_picker","choice":"personal"}),
+    );
+    let failure = super::settlement::rejected_hub_action(&f, &work);
+    assert_eq!(failure["operation"], "hub_action");
+    assert_eq!(failure["target"]["hub"], "work");
+    f.send(p, failure.clone());
+    let away = inspect_mounted(&f, p);
+    assert_eq!(away["pending_controls"], json!([]));
+    assert!(away.menu("menu_error_row").is_null());
+    f.send(
+        p,
+        json!({"op":"test_pick","id":"menu_hub_picker","choice":"work"}),
+    );
+    let back = inspect_mounted(&f, p);
+    assert!(nodes(&back.menu("menu_error_row")["children"])
+        .iter()
+        .any(|node| node["text"] == failure["error"]));
+    assert_eq!(back.menu("login:work")["enabled"], true);
+}
+
+#[test]
 fn inbox_sign_in_and_cached_channel_actions_follow_live_readiness_during_editing() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -303,19 +344,11 @@ fn delayed_hub_save_failure_preserves_the_active_draft_editor() {
         assert_same_active_editor(&before, &after, field, scroll);
         assert_eq!(after["pending_hub_save"], "");
         assert_eq!(after.settings("submit_add_hub")["enabled"], true);
-        let error = after.settings("add_hub_error");
-        assert_eq!(error["text"], "Save failed");
-        assert_eq!(error["hidden"], false);
-        let error_y =
-            after.settings("add_hub_form")["y"].as_f64().unwrap() + error["y"].as_f64().unwrap();
-        let viewport = after.settings(scroll);
-        let bottom = viewport["content_y"].as_f64().unwrap();
-        assert!(
-            error_y >= bottom
-                && error_y + error["height"].as_f64().unwrap()
-                    <= bottom + viewport["height"].as_f64().unwrap()
+        assert!(after.settings("add_hub_error").is_null());
+        assert_eq!(
+            after.settings("settings_error_label")["text"],
+            "Save failed"
         );
-        assert!(after.settings("settings_error_banner").is_null());
         if !marked {
             f.send(p, json!({"op":"test_settings_key","key":"command-z"}));
             assert_eq!(
@@ -327,8 +360,11 @@ fn delayed_hub_save_failure_preserves_the_active_draft_editor() {
         f.send(p, json!({"op":"test_end_editing"}));
         let ended = inspect(&f, p);
         assert_eq!(ended["settings_rebuild_deferred"], false);
-        assert_eq!(ended.settings("add_hub_error")["text"], "Save failed");
-        assert_eq!(ended.settings("settings_hub_issuer")["text"], "");
+        assert!(ended.settings("add_hub_error").is_null());
+        assert_eq!(
+            ended.settings("settings_error_label")["text"],
+            "Save failed"
+        );
     }
 }
 
@@ -588,8 +624,27 @@ fn real_host_and_invite_receipts_settle_the_initiating_request() {
             !receipt.is_null()
         });
         assert_eq!(receipt["source_op"], operation);
-        send_ui_fixture(&f, p, receipt);
-        let settled = inspect(&f, p);
+        f.send(p, receipt);
+        if operation == "set_host_hub" {
+            let previous = f.output(p, true).matches("state hubs=").count();
+            let mut live = None;
+            wait(|| {
+                live = ui_frames(&f).into_iter().find(|frame| {
+                    frame["op"] == "state"
+                        && frame["request_id"] == request["request_id"]
+                        && frame["hubs"].is_array()
+                        && frame["listeners"].is_array()
+                });
+                live.is_some()
+            });
+            f.send(p, live.unwrap());
+            inspect_mounted(&f, p);
+            assert_eq!(
+                f.output(p, true).matches("state hubs=").count(),
+                previous + 1
+            );
+        }
+        let settled = inspect_mounted(&f, p);
         assert_eq!(settled["pending_controls"], json!([]));
         if operation == "paste_hub_invite" {
             assert_eq!(
@@ -719,6 +774,12 @@ fn v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases() {
     assert!(failed.settings("settings_hub_redirect_port").is_null());
     assert_eq!(failed["settings_rebuild_deferred"], true);
     f.send(p, json!({"op":"test_end_editing"}));
+    let expanded = inspect_mounted(&f, p);
+    assert_eq!(expanded["settings_rebuild_deferred"], false);
+    assert_eq!(
+        expanded.settings("settings_hub_client_id")["text"],
+        "desktop"
+    );
     for id in [
         "settings_hub_issuer",
         "settings_hub_client_id",

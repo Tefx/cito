@@ -54,14 +54,15 @@ extension Companion {
         sheet.finish(index == 0 ? .alertFirstButtonReturn : .alertSecondButtonReturn)
     }
 
-    func flushDirtyViews() {
+    // Explicit offscreen fixture setup for screenshots and legacy geometry probes.
+    // Mounted surfaces must advance through the live renderer, never this command.
+    func prepareOffscreenViews() {
         guard headless else { return }
         renderingForInspection = true
         defer { renderingForInspection = false }
-        if menuState.dirty && hasRenderedState { rebuild(preservingEditor: true) }
-        if settingsDirty, settingsPanel != nil { rebuildSettingsPanel(preservingEditor: true) }
-        flushDeferredSettings()
-        if directoryDirty, directoryPanel != nil { refreshDirectoryViews() }
+        if !menuState.isOpen && menuState.dirty && hasRenderedState { rebuild(preservingEditor: true) }
+        if !settingsVisible && settingsDirty && settingsPanel != nil { rebuildSettingsPanel(preservingEditor: true) }
+        if !directoryVisible && directoryDirty && directoryPanel != nil { refreshDirectoryViews() }
     }
 
     private func activityControlSelection(_ id: String) -> Int? {
@@ -107,15 +108,14 @@ extension Companion {
                     testAppearance = appearance
                     for target in appearanceTargets() { target.appearance = appearance }
                 }
-                flushDirtyViews()
                 return true
             }
+            if op == "test_prepare_offscreen" { prepareOffscreenViews(); return true }
             if op == "test_key_event", let character = object["character"] as? String {
                 let modifiers = object["modifiers"] as? [String] ?? []
                 var flags: NSEvent.ModifierFlags = []
                 for (name, flag) in [("command", NSEvent.ModifierFlags.command), ("shift", .shift), ("option", .option), ("control", .control), ("capsLock", .capsLock)] where modifiers.contains(name) { flags.insert(flag) }
                 let surface = object["surface"] as? String
-                if surface == "menu" { flushDirtyViews() }
                 let window = surface == "menu" ? menuPopover.rows.window : surface == "directory" ? directoryPanel : surface == "settings" ? settingsPanel : nil
                 if surface != "menu", let window { makeEventProbeKey(window) }
                 if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window?.windowNumber ?? 0, context: nil, characters: character, charactersIgnoringModifiers: character, isARepeat: object["repeat"] as? Bool == true, keyCode: (object["key_code"] as? UInt16) ?? UInt16.max) {
@@ -248,6 +248,12 @@ extension Companion {
                         "settings.channels": settings?.channels?.count ?? 0
                     ],
                     "settings_launch_at_login": settings?.launch_at_login ?? false,
+                    "channel_inventory_status": settingsChannels.inventoryStatus.mapValues(\.rawValue),
+                    "directory_coverage": directoryCoverage.map { coverage in
+                        ["constraint": coverage.scope.constraint.rawValue, "hubs": coverage.scope.hubs,
+                         "searched_hubs": coverage.scope.searched_hubs, "status": coverage.outcome.status.rawValue,
+                         "hub_outcomes": coverage.hubs.map { ["hub": $0.hub, "status": $0.status.rawValue] }] as Any
+                    } ?? NSNull(),
                     "onboarding_checked": hasCheckedFirstLaunchOnboarding,
                     "hovered": MenuControl.activeHovered?.identifier?.rawValue ?? "",
                     "panel_effect_states": effects.map { $0.state.rawValue },
@@ -303,7 +309,6 @@ extension Companion {
                 let style: NSScroller.Style = object["style"] as? String == "overlay" ? .overlay : .legacy
                 // Save the override before any dirty or not-yet-open surface mounts.
                 testScrollerStyleOverride = style
-                flushDirtyViews()
                 let readerScroll: NSScrollView? = workspaceView.flatMap { findView(in: $0.reader, id: "reader_body_scroll") }
                 for scroll in [directoryScrollView, readerScroll].compactMap({ $0 }) {
                     scroll.scrollerStyle = style
@@ -317,9 +322,13 @@ extension Companion {
                 rebuild(preservingEditor: true, scrollerStyle: style)
                 return true
             }
-            if op.hasPrefix("test_"), !["test_menu_open", "test_menu_close"].contains(op) { flushDirtyViews() }
-            if op == "test_inspect" || op == "test_inspect_menu" {
-                observe(in: requestedAppearance()) { inspectMenu() }
+            if op == "test_inspect" || op == "test_inspect_menu" || op == "test_inspect_mounted" {
+                let appearance = requestedAppearance()
+                // Observe after previously enqueued AppKit delegate work, just as
+                // the next user event would. Do not flush deferred rendering here.
+                DispatchQueue.main.async { [weak self] in
+                    self?.observe(in: appearance) { self?.inspectMenu(mountedOnly: op == "test_inspect_mounted") }
+                }
                 return true
             }
             if op == "test_inspect_placeholder", let id = object["id"] as? String,
@@ -855,6 +864,7 @@ extension Companion {
 
     // Headless inspection projects real AppKit objects; it does not synthesize a parallel menu model.
     private func renderPNG(surface: String, path: String) {
+        prepareOffscreenViews()
         let view: NSView
         if surface == "settings", let content = settingsInteractionWindow?.contentView { view = content }
         else if surface == "directory", let content = directoryInteractionWindow?.contentView { view = content }
@@ -954,7 +964,7 @@ extension Companion {
         catch { diagnostic("render failed: " + error.localizedDescription) }
     }
 
-    private func inspectMenu() {
+    private func inspectMenu(mountedOnly: Bool = false) {
         var truncatedLabels: [String] = []
         var overlappingSiblings: [String] = []
         var clippedViews: [String] = []
@@ -1070,17 +1080,14 @@ extension Companion {
                 if value == hub { return "" }
                 if value.hasPrefix(hub + " · ") { return String(value.dropFirst(hub.count)) }
             }
-            if id == "directory_warning_label" && value == directoryWarnings.joined(separator: "\n") {
-                return directoryWarnings.map { line in
-                    guard let colon = line.firstIndex(of: ":"), knownHubNames.contains(String(line[..<colon])) else { return line }
-                    return String(line[line.index(after: colon)...])
-                }.joined(separator: "\n")
+            if id == "directory_warning_label", value == directoryWarnings.joined(separator: "\n"), let coverage = directoryCoverage {
+                return (coverage.hubs.compactMap(\.detail) + [coverage.outcome.detail].compactMap { $0 }).joined(separator: "\n")
             }
             return value
         }
         func project(_ view: NSView, visible: Bool = true, background: NSColor? = nil, opacity: CGFloat = 1, enabled: Bool = true) -> [String: Any] {
-            // Offscreen panels may not have received their deferred layer update after a focus change.
-            (view as? MenuControl)?.applyVisualState()
+            // Only the offscreen geometry probe prepares deferred layer visuals.
+            if !mountedOnly { (view as? MenuControl)?.applyVisualState() }
             let visible = visible && !view.isHidden
             let opacity = opacity * view.alphaValue
             let enabled = enabled && ((view as? NSControl)?.isEnabled ?? true)
@@ -1426,7 +1433,7 @@ extension Companion {
                 childViews = []
             } else if let table = view as? NSTableView {
                 let count = min(table.numberOfRows, 100)
-                childViews = (0..<count).compactMap { table.view(atColumn: 0, row: $0, makeIfNecessary: true) }
+                childViews = (0..<count).compactMap { table.view(atColumn: 0, row: $0, makeIfNecessary: !mountedOnly) }
             } else if let scroll = view as? NSScrollView, let doc = scroll.documentView {
                 if doc is NSTableView || doc is NSTextView {
                     childViews = [doc]

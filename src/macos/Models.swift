@@ -636,6 +636,7 @@ struct HostHubSummary: Decodable, Equatable {
     let auth_mode: String?
     let error: String?
     var trust: String? = nil
+    var action_error: String? = nil
 }
 func nonemptyMCPURL(_ url: String?) -> String? {
     url.flatMap { $0.trimmedWhitespace.isEmpty ? nil : $0 }
@@ -719,11 +720,36 @@ struct HostNameSettings: Codable, Equatable {
             (lhs.configured ?? "").unicodeScalars.elementsEqual((rhs.configured ?? "").unicodeScalars)
     }
 }
+enum ChannelInventoryStatus: String, Decodable { case unfetched, stale, current, error }
+
+struct DirectoryCoverage: Equatable {
+    struct Scope: Decodable, Equatable {
+        enum Constraint: String, Decodable { case resolved, unknown, conflict }
+        let constraint: Constraint
+        let hubs: [String]
+        let searched_hubs: [String]
+    }
+    enum Status: String, Decodable { case ok, partial, unknown, conflict, auth_required, unavailable, missing_slot }
+    struct Outcome: Decodable, Equatable {
+        let status: Status
+        let detail: String?
+    }
+    struct HubOutcome: Decodable, Equatable {
+        let hub: String
+        let status: Status
+        let detail: String?
+    }
+    let scope: Scope
+    let outcome: Outcome
+    let hubs: [HubOutcome]
+}
+
 struct SettingsPayload: Decodable, Equatable {
     var apps: [AppSetupItem]
     let settings_hub: String?
     var channels: [ChannelSetupItem]?
     var channel_inventory_error: String? = nil
+    @OptionalProjection var channel_inventory_status: ChannelInventoryStatus?
     var hubs: [Hub]
     let host_hub: HostHubSummary
     let launch_at_login: Bool
@@ -762,12 +788,64 @@ struct HubInviteConfig: Decodable, Equatable {
     let clientId: String?, client_id: String?, oidcClientId: String?
     let redirect_port: InvitePort?, redirectPort: InvitePort?, oidcRedirectPort: InvitePort?
 }
+struct ReceiptTarget: Decodable, Equatable {
+    var hub: String?, action: String?, channel_id: String?, harness: String?, session_id: String?, listener_id: String?
+    var signal_id: String?, scoped_id: String?, to: String?, in_reply_to: String?, scope: String?
+    var name: String?, original_name: String?, port: Int?
+
+    init(action fields: [String: Any]) {
+        hub = fields["hub"] as? String
+        action = fields["action"] as? String
+        channel_id = fields["channel_id"] as? String
+        harness = fields["harness"] as? String
+        session_id = fields["session_id"] as? String
+        listener_id = fields["listener_id"] as? String
+        signal_id = fields["signal_id"] as? String
+        scoped_id = fields["scoped_id"] as? String
+        to = fields["to"] as? String
+        in_reply_to = fields["in_reply_to"] as? String
+        scope = fields["scope"] as? String
+        name = fields["name"] as? String
+        original_name = fields["original_name"] as? String
+        port = fields["port"] as? Int
+    }
+
+    func agrees(with submitted: Self) -> Bool {
+        // Channel receipts may have been reconstructed by the daemon from the
+        // retained slot and channel ID alone. Compare every shared coordinate.
+        let coordinates: [KeyPath<Self, String?>] = [\.hub, \.action, \.channel_id, \.harness,
+            \.session_id, \.listener_id, \.signal_id, \.scoped_id, \.to, \.in_reply_to, \.scope, \.name, \.original_name]
+        return (port == nil || submitted.port == nil || port == submitted.port) && coordinates.allSatisfy { key in
+            guard let a = self[keyPath: key], let b = submitted[keyPath: key] else { return true }
+            return a.utf8.elementsEqual(b.utf8)
+        }
+    }
+}
+
+struct ReceiptAuthority: Decodable, Equatable {
+    let hub: String?, endpoint: String?, principal_id: String?
+}
+
 struct ReceiptEnvelope: Decodable {
     let op: String
     let request_id: String?
     var source_op: String?
     var hub: String?
     var action: String?
+    var operation: String? { operationField ?? source_op ?? action }
+    @OptionalProjection private var operationField: String?
+    @OptionalProjection var target: ReceiptTarget?
+    @OptionalProjection var receipt_authority: ReceiptAuthority?
+
+    private enum CodingKeys: String, CodingKey {
+        case op, request_id, source_op, hub, action, channel, channel_id, scoped_id, display_address, signal_id,
+             ok, committed, outcome_unknown, authority_changed, error, warning, maintenance_warning, target, receipt_authority
+        case operationField = "operation"
+    }
+
+    init(op: String, request_id: String?, source_op: String? = nil, error: String? = nil) {
+        self.op = op; self.request_id = request_id; self.source_op = source_op; self.error = error
+    }
     var channel: String?
     var channel_id: String?
     var scoped_id: String?, display_address: String?
@@ -786,10 +864,11 @@ struct ReceiptEnvelope: Decodable {
     var warning: String?
     var maintenance_warning: String?
 
-    var channelTestWarning: String? {
-        [maintenance_warning, warning].compactMap { $0?.trimmedWhitespace }.first { !$0.isEmpty }
+    var advisoryText: String? {
+        let warnings = [warning, maintenance_warning].compactMap { $0?.trimmedWhitespace }.filter { !$0.isEmpty }
+        return warnings.isEmpty ? nil : warnings.joined(separator: "\n")
     }
-    var operation: String? { source_op ?? action }
+    var channelTestWarning: String? { maintenance_warning ?? warning }
     var failed: Bool { op == "error" || ok == false }
 }
 
@@ -874,6 +953,9 @@ struct FrameProjection: Decodable {
     let config: HubInviteConfig?
     let warnings: [String]?
     let warning_kinds: [String: String]?
+    let effective_scope: DirectoryCoverage.Scope?
+    let query_outcome: DirectoryCoverage.Outcome?
+    let hub_outcomes: [DirectoryCoverage.HubOutcome]?
     let code: String?
     let instruction: String?
     let pairing_command: String?

@@ -38,6 +38,8 @@ final class SettingsRootView: NSView {
         layoutChrome?()
     }
     var connectorHub: String?
+    var remoteMCPInstructionsExpanded = true
+    var mountedBanner: Companion.Diagnostic?
     enum JoinReview { case implicit, explicit(Bool) }
     var joinReview: JoinReview?
     var firstSignal: FirstSignalFlow?
@@ -98,6 +100,7 @@ struct SettingsPresentation {
     var hostPortFeedback: Date?
     var channels: ChannelsPresentation
     var mountedChannels: ChannelsPresentation?
+    var inventoryStatus: ChannelInventoryStatus?
     var pending: [SettingsTab: Set<String>]
     var banner: Companion.Diagnostic?
     var launchAtLogin: Bool
@@ -115,7 +118,7 @@ struct SettingsPresentation {
             hostPortFeedback != old.hostPortFeedback {
             tabs.insert(.hubs)
         }
-        if channels != old.channels || mountedChannels != old.mountedChannels { tabs.insert(.channels) }
+        if channels != old.channels || mountedChannels != old.mountedChannels || inventoryStatus != old.inventoryStatus { tabs.insert(.channels) }
         for tab in SettingsTab.allCases where pending[tab] != old.pending[tab] { tabs.insert(tab) }
         return tabs
     }
@@ -123,18 +126,9 @@ struct SettingsPresentation {
 
 extension Companion {
     func settingsProjectionRepresents(_ diagnostic: Diagnostic) -> Bool {
-        guard let owner = diagnostic.owner, !diagnostic.advisory else { return false }
-        let text = diagnostic.message.trimmedWhitespace
-        switch owner.scope {
-        case .settings(.hubs, _):
-            guard !hubForm.isOpen, owner.op == "hub_action" ||
-                  (owner.requestID == nil && !["set_host_hub", "setup_save_hub", "paste_hub_invite"].contains(owner.op)) else { return false }
-            return resolvedSettingsHubs.contains {
-                (owner.hub.isEmpty || owner.hub == $0.name) && $0.representsSettingsDiagnostic(text)
-            }
-        case .settings(.channels, _): return channelsPresentation().representsBanner(diagnostic)
-        default: return false
-        }
+        guard activeSettingsTab == .hubs, settingsVisible, mountedUpdates == nil else { return false }
+        let inline = [hubForm.isOpen ? hubForm.error : nil, hostPort.error].compactMap { $0 }
+        return inline.contains { $0.advisory == diagnostic.advisory && diagnostic.isRepresented(by: $0.owner) }
     }
 
     func settingsPresentation() -> SettingsPresentation {
@@ -151,13 +145,14 @@ extension Companion {
             appChecks: feedback.deadlines(for: .appCheck), hostName: hostNameSettings,
             hostNameEditor: hostNameEditor, hubRows: resolvedSettingsHubs, host: settings?.host_hub, hostNotice: hostError, hubForm: hubForm,
             hostPort: hostPort, hostPortFeedback: feedback.deadline(.init(.hostPort)),
-            channels: channel, mountedChannels: mounted, pending: pending, banner: visibleSettingsBanner,
+            channels: channel, mountedChannels: mounted, inventoryStatus: settingsChannels.inventoryStatus[channel.hub],
+            pending: pending, banner: visibleSettingsBanner,
             launchAtLogin: settings?.launch_at_login == true, firstSignal: firstSignalStep)
     }
 
     func acceptSettings(_ value: SettingsPayload, hub: String? = nil, channelSave: PendingControl? = nil, savedRequest: String? = nil, sourceOp: String? = nil, confirmHubSave: Bool = false, savedHub: String? = nil, receiptFailed: Bool = false, projectedHostAction: DiagnosticOwner? = nil) {
         let target = settingsHub(value, hub: hub)
-        if projectedHostAction != nil || settings?.host_hub.error != value.host_hub.error {
+        if projectedHostAction != nil || settings?.host_hub.action_error != value.host_hub.action_error {
             projectedHostActionOwner = projectedHostAction
         }
         if settings?.host_hub.enabled == true && !value.host_hub.enabled {
@@ -170,7 +165,14 @@ extension Companion {
             if settingsVisible && !settingsChannels.selectedHub.isEmpty { emit(["op": "open_settings", "hub": settingsChannels.selectedHub], userInitiated:false) }
         }
         reconcileHubSettings(value, savedRequest: savedRequest, confirmHubSave: confirmHubSave, savedHub: savedHub, receiptFailed: receiptFailed)
-        reconcileChannelSettings(value, target: target, channelSave: channelSave, sourceOp: sourceOp)
+        if let status = value.channel_inventory_status {
+            settingsChannels.inventoryStatus[target] = status
+            if status == .unfetched { settingsChannels.inventory.removeValue(forKey: target) }
+            settingsChannels.errors[target] = value.channel_inventory_error
+        }
+        if value.channel_inventory_status != .unfetched {
+            reconcileChannelSettings(value, target: target, channelSave: channelSave, sourceOp: sourceOp)
+        }
         reconcileFirstLaunch(value.apps)
     }
 
@@ -553,7 +555,8 @@ extension Companion {
         if settlementFocus != nil, focusedField != nil { window.makeFirstResponder(nil) }
         // The emitter's tab-only channel repaint is a pending-state update,
         // not an instruction to replace a live field editor.
-        let preserve = (preservingEditor ?? (tabs == [.channels])) || (!syncFields && tabs != nil)
+        let sameChannelOwner = active != .channels || (!channelsAuthorityInvalidated && mountedChannelsSettings?.hub == effectiveChannelHub)
+        let preserve = sameChannelOwner && ((preservingEditor ?? (tabs == [.channels])) || (!syncFields && tabs != nil))
         var replacedHubRows = false
         let hostNameEditorRemoved = active == .hubs && focusedField?.identifier?.rawValue == "host_name" &&
             (hostNameSettings?.env_override != false)
@@ -626,7 +629,9 @@ extension Companion {
             }
             layoutSettingsScroll(scroll, top: top)
             switch tab {
-            case .apps: buildAppsTab(in: scroll)
+            case .apps:
+                buildAppsTab(in: scroll)
+                mountRemoteMCPDisclosure(in: scroll)
             case .channels: buildChannelsTab(in: scroll, renderedHub: renderedHub)
             case .hubs: buildHubsTab(in: scroll)
             }
@@ -656,7 +661,8 @@ extension Companion {
                 }
             }
         } else if let id = focusedId, let field = settingsFieldControls[id],
-           !(id.hasPrefix("channel_field:") || id.hasPrefix("pairing_instruction:")) || previousChannelHub == renderedHub {
+           !(id.hasPrefix("channel_field:") || id.hasPrefix("pairing_instruction:")) ||
+                (previousChannelHub == renderedHub && !channelsAuthorityInvalidated) {
             window.makeFirstResponder(field)
             if let range = selectedRange, let editor = field.currentEditor() as? NSTextView { editor.setSelectedRange(range) }
         } else if let focusedControl, focusedControl.window !== window,
@@ -716,6 +722,30 @@ extension Companion {
         }
     }
 
+
+    private func mountRemoteMCPDisclosure(in scroll: NSScrollView) {
+        guard let root = settingsRoot, let document = scroll.documentView,
+              let card: NSView = findView(in: document, id: "remote_mcp_connectors"),
+              let instructions: NSTextField = findView(in: card, id: "remote_mcp_instructions") else { return }
+        let toggle = MenuControl("Instructions", frame: .zero, paddingX: 7)
+        toggle.identifier = NSUserInterfaceItemIdentifier("remote_mcp_disclosure")
+        toggle.reservedTitles = [("Show Instructions", nil), ("Hide Instructions", nil)]
+        let refresh = { [weak root, weak toggle, weak instructions] in
+            guard let root, let toggle, let instructions else { return }
+            let expanded = root.remoteMCPInstructionsExpanded
+            instructions.isHidden = !expanded
+            let title = expanded ? "Hide Instructions" : "Show Instructions"
+            toggle.clearFeedback(title: title, accessibilityLabel: title)
+            toggle.setAccessibilityValue(expanded ? "Expanded" : "Collapsed")
+        }
+        refresh()
+        toggle.frame = NSRect(x: 14, y: 8, width: toggle.reservedWidth, height: 24)
+        card.addSubview(toggle)
+        toggle.pressed = { [weak root] in
+            root?.remoteMCPInstructionsExpanded.toggle()
+            refresh()
+        }
+    }
 
     private func layoutSettingsScroll(_ scroll: NSScrollView, top: CGFloat, keepTop: Bool = false) {
         let height = top - scroll.frame.minY
@@ -838,10 +868,10 @@ extension Companion {
             layoutSettingsChrome(in: root)
         }
         let existing = root.subviews.first { $0.identifier?.rawValue == "settings_error_banner" }
-        let label: NSTextField? = existing.flatMap { findView(in: $0, id: "settings_error_label") }
         let notice = mountedUpdates == nil ? visibleSettingsBanner : nil
         let ink = notice?.advisory == true ? CitoPalette.warningText : CitoPalette.dangerText
-        guard label?.stringValue != notice?.message || (notice != nil && label?.textColor != ink) else { return loginChanged || updatesChanged }
+        guard settingsRoot?.mountedBanner != notice || (existing == nil && notice != nil) else { return loginChanged || updatesChanged }
+        settingsRoot?.mountedBanner = notice
         existing?.removeFromSuperview()
         if let message = notice?.message {
             let banner=roundedView(NSRect(x:CitoMetrics.settingsInset,y:368,width:root.bounds.width - 2 * CitoMetrics.settingsInset,height:40),radius:6,color:ink.withAppearanceAlpha(0.10))
@@ -903,7 +933,7 @@ extension Companion {
         }
         recordingGlobalHotKey = false
         settingsChannels.subscription = nil
-        settingsBannerError = nil; hostPort.error = nil
+        settingsBannerError = nil
         if !hubForm.isOpen { hubForm.error = nil }
         settingsDirty = true
         settingsPanel?.orderOut(nil)

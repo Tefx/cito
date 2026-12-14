@@ -84,7 +84,10 @@ fn settings_banners_follow_the_originating_tab_and_hub() {
         "Could not refresh setup."
     );
     pick(&f, p, "channel_hub_picker", "personal");
-    assert!(inspect(&f, p).settings("settings_error_banner").is_null());
+    assert_eq!(
+        inspect_mounted(&f, p).settings("settings_error_label")["text"],
+        "Pairing failed on the previous Hub."
+    );
 
     control(&f, p, "pair_channel:channel");
     wait(|| f.frames_for(p, "channel_pair").count() == 2);
@@ -95,7 +98,10 @@ fn settings_banners_follow_the_originating_tab_and_hub() {
     control(&f, p, "settings_tab:channels");
     let restored = inspect(&f, p);
     assert_eq!(restored.settings("pair_channel:channel")["enabled"], true);
-    assert!(restored.settings("settings_error_banner").is_null());
+    assert_eq!(
+        restored.settings("settings_error_label")["text"],
+        "Pairing failed on the previous tab."
+    );
 }
 
 #[test]
@@ -141,6 +147,62 @@ fn alternating_channel_inventories_do_not_rebuild_global_surfaces() {
     assert_eq!(
         work.settings("channel_inventory_error")["text"],
         "Work inventory unavailable"
+    );
+}
+
+#[test]
+fn same_channel_id_keeps_independent_pending_controls_on_mounted_hubs() {
+    use super::settlement::{input, latest, open_settings};
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    cfg["settings_hub"] = json!("personal");
+    open_settings(&f, p, &cfg, "channels");
+    cfg["settings_hub"] = json!("work");
+    f.send(p, json!({"op":"settings","settings":cfg}));
+    input(&f, p, "channel_field:channel:account", "personal-draft");
+    f.send(p, json!({"op":"test_control","id":"save_channel:channel"}));
+    let personal = latest(&f, p, "channel_save");
+    assert_eq!(personal["hub"], "personal");
+    assert_eq!(
+        inspect_mounted(&f, p).settings("save_channel:channel")["text"],
+        "Saving…"
+    );
+    f.send(
+        p,
+        json!({"op":"test_pick","id":"channel_hub_picker","choice":"work"}),
+    );
+    input(&f, p, "channel_field:channel:account", "work-draft");
+    assert_eq!(
+        inspect_mounted(&f, p).settings("save_channel:channel")["enabled"],
+        true
+    );
+    f.send(p, json!({"op":"test_control","id":"save_channel:channel"}));
+    let work = latest(&f, p, "channel_save");
+    assert_eq!(work["hub"], "work");
+    assert_ne!(work["request_id"], personal["request_id"]);
+    f.send(p, json!({"op":"error","source_op":"channel_save","hub":"personal","request_id":personal["request_id"],"error":"Save failed"}));
+    let work_still_pending = inspect_mounted(&f, p);
+    assert_eq!(
+        work_still_pending["pending_controls"],
+        json!([work["request_id"]])
+    );
+    assert_eq!(
+        work_still_pending.settings("save_channel:channel")["text"],
+        "Saving…"
+    );
+    assert!(work_still_pending
+        .settings("settings_error_banner")
+        .is_null());
+    f.send(
+        p,
+        json!({"op":"test_pick","id":"channel_hub_picker","choice":"personal"}),
+    );
+    let back = inspect_mounted(&f, p);
+    assert_eq!(back.settings("settings_error_label")["text"], "Save failed");
+    assert_eq!(
+        back.settings("channel_field:channel:account")["text"],
+        "personal-draft"
     );
 }
 
@@ -848,6 +910,45 @@ fn timed_out_send_settles_from_the_daemons_reference_without_replacing_a_new_edi
 }
 
 #[test]
+fn copy_in_settings_releases_the_mounted_inbox_copy_feedback_immediately() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    let endpoint = "https://work.example.com/mcp";
+    cfg["hubs"][1]["mcp_enabled"] = json!(true);
+    cfg["hubs"][1]["mcp_url"] = json!(endpoint);
+    super::settlement::open_settings(&f, p, &cfg, "apps");
+    f.send(
+        p,
+        json!({"op":"test_open_panel","surface":"directory","mode":"activity"}),
+    );
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"activity":[{
+        "hub":"personal","signal_id":"copy","listener_id":"agent","from_user":"bob","from_host_name":"laptop",
+        "target_harness":"fixture","target_title":"Session","message":"Inbox body","created_at":"2030-01-01T00:00:00Z","unread":true
+    }],"activity_filter":"me"}),
+    );
+    let reader_copy = "reader_copy:personal:copy";
+    f.send(p, json!({"op":"test_control","id":reader_copy}));
+    let inbox = inspect_mounted(&f, p);
+    assert_eq!(inbox.directory(reader_copy)["text"], "✓ Copied");
+    assert_eq!(inbox["clipboard"], "Inbox body");
+    f.send(
+        p,
+        json!({"op":"test_control","id":"copy_connector_mcp_url"}),
+    );
+    let settings = inspect_mounted(&f, p);
+    assert_eq!(settings.directory(reader_copy)["text"], "Copy");
+    assert_eq!(
+        settings.directory(reader_copy)["instance"],
+        inbox.directory(reader_copy)["instance"]
+    );
+    assert_eq!(settings["clipboard"], endpoint);
+}
+
+#[test]
 fn delayed_activity_copy_requires_the_original_scope_and_clipboard() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -939,11 +1040,12 @@ fn v45_activity_copy_survives_cell_replacement_and_confirmation_stays_mounted() 
     control(&f, p, "copy_dir:personal:replacement");
     control(&f, p, "dir_mode:activity");
     send_fixture(&f, p, frame);
-    let copied = inspect(&f, p);
+    let copied = inspect_mounted(&f, p);
     assert_eq!(
         copied.directory("reader_copy:personal:stable")["text"],
-        "✓ Copied"
+        "Copy"
     );
+    assert_eq!(copied["activity_copy_remaining"], json!({}));
     let remaining = copied["directory_copy_remaining"]["personal:replacement"]
         .as_f64()
         .unwrap();

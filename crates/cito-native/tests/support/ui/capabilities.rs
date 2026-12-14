@@ -362,6 +362,38 @@ fn channels(f: &Fixture, ui: usize, cfg: &Value) -> Value {
 }
 
 #[test]
+fn native_channel_inventory_status_reaches_the_mounted_settings_hub() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    f.recording_daemon();
+    f.send(p, f.snapshot());
+    f.send(p, json!({"op":"test_open_panel","surface":"settings"}));
+    let open = super::settlement::latest(&f, p, "open_settings");
+    let previous = ui_frames(&f).len();
+    f.action_ok(open.clone());
+    let mut receipt = None;
+    wait(|| {
+        receipt = ui_frames(&f).into_iter().skip(previous).find(|frame| {
+            frame["op"] == "settings"
+                && frame["settings"]["settings_hub"] == open["hub"]
+                && frame["settings"]["channel_inventory_status"].is_string()
+        });
+        receipt.is_some()
+    });
+    let receipt = receipt.unwrap();
+    let hub = receipt["settings"]["settings_hub"].as_str().unwrap();
+    f.send(p, receipt.clone());
+    f.send(p, json!({"op":"test_settings_key","key":"command-2"}));
+    assert_eq!(
+        super::lazy_rendering::render_state(&f, p)["channel_inventory_status"][hub],
+        receipt["settings"]["channel_inventory_status"]
+    );
+    assert!(inspect_mounted(&f, p)
+        .settings("settings_channels_tab")
+        .is_object());
+}
+
+#[test]
 fn v48_non_admin_channel_authority_and_gateway_health() {
     let _lock = serial();
     let (f, ui) = ui_fixture();

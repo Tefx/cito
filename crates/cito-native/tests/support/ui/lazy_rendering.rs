@@ -189,7 +189,7 @@ fn closing_inline_rename_dirties_the_cached_menu_without_a_hidden_rebuild() {
 }
 
 #[test]
-fn hidden_panels_retain_models_and_flush_only_on_open_inspect_or_capture() {
+fn hidden_panels_retain_models_and_render_only_on_open_or_explicit_setup() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
@@ -252,7 +252,10 @@ fn hidden_panels_retain_models_and_flush_only_on_open_inspect_or_capture() {
     frame["harnesses"][0]["display_name"] = json!("Inspection Harness");
     send_ui_fixture(&f, p, frame.clone());
     let before_inspect = render_state(&f, p);
-    let inspected = inspect(&f, p);
+    inspect_mounted(&f, p);
+    assert_eq!(render_state(&f, p), before_inspect);
+    prepare_offscreen(&f, p);
+    let inspected = inspect_mounted(&f, p);
     assert_eq!(
         inspected.directory("dir_title:personal:deferred")["text"],
         "deferred"
@@ -479,6 +482,35 @@ fn remote_mcp_health_updates_preserve_the_mounted_apps_document_and_focus() {
             before.settings("settings_apps_tab")["content_y"]
         );
     }
+}
+
+#[test]
+fn remote_mcp_disclosure_is_independent_of_first_signal_and_tab_mounts() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    cfg["apps"][0]["status"] = json!("not_configured");
+    cfg["apps"][0]["configured"] = json!(false);
+    super::settlement::open_settings(&f, p, &cfg, "apps");
+    let initial = inspect_mounted(&f, p);
+    assert!(initial.settings("first_signal_guide").is_object());
+    assert_eq!(initial.settings("remote_mcp_instructions")["hidden"], false);
+    f.send(p, json!({"op":"test_control","id":"remote_mcp_disclosure"}));
+    assert_eq!(
+        inspect_mounted(&f, p).settings("remote_mcp_instructions")["hidden"],
+        true
+    );
+    f.send(p, json!({"op":"test_control","id":"dismiss_first_signal"}));
+    f.send(p, json!({"op":"test_settings_key","key":"command-3"}));
+    f.send(p, json!({"op":"test_settings_key","key":"command-1"}));
+    let after = inspect_mounted(&f, p);
+    assert!(after.settings("first_signal_guide").is_null());
+    assert_eq!(after.settings("remote_mcp_instructions")["hidden"], true);
+    f.send(p, json!({"op":"test_control","id":"remote_mcp_disclosure"}));
+    assert_eq!(
+        inspect_mounted(&f, p).settings("remote_mcp_instructions")["hidden"],
+        false
+    );
 }
 
 #[test]

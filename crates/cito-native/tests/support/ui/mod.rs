@@ -155,6 +155,7 @@ impl<'a> ClosedLoop<'a> {
     }
     fn inspect_unchecked(&mut self, appearance: Option<&str>) -> Value {
         let _ = self.drain_stderr_lines();
+        self.send_command(json!({"op":"test_prepare_offscreen"}));
         self.send_command(json!({"op":"test_inspect_menu","appearance":appearance}));
         let mut matched = None;
         wait(|| {
@@ -199,6 +200,7 @@ impl<'a> ClosedLoop<'a> {
         }
     }
     fn control(&mut self, id: &str) {
+        self.send_command(json!({"op":"test_prepare_offscreen"}));
         self.send_command(json!({"op":"test_control","id":id}));
         self.inspect();
     }
@@ -337,8 +339,15 @@ fn start(f: &Fixture) -> usize {
 fn inspect(f: &Fixture, p: usize) -> Value {
     inspect_as(f, p, None)
 }
+fn prepare_offscreen(f: &Fixture, p: usize) {
+    f.send(p, json!({"op":"test_prepare_offscreen"}));
+}
 fn inspect_unchecked(f: &Fixture, p: usize, appearance: Option<&str>) -> Value {
+    prepare_offscreen(f, p);
     inspect_command(f, p, "test_inspect_menu", appearance)
+}
+fn inspect_mounted(f: &Fixture, p: usize) -> Value {
+    inspect_command(f, p, "test_inspect_mounted", None)
 }
 fn inspect_command(f: &Fixture, p: usize, op: &str, appearance: Option<&str>) -> Value {
     inspect_frame(f, p, json!({"op":op,"appearance":appearance}))
@@ -446,9 +455,11 @@ fn node(snapshot: &Value, surface: &str, id: &str) -> Value {
     find(&snapshot[surface], id).cloned().unwrap_or_default()
 }
 fn control(f: &Fixture, p: usize, id: &str) {
+    prepare_offscreen(f, p);
     f.send(p, json!({"op":"test_control","id":id}));
 }
 fn pick(f: &Fixture, p: usize, id: &str, choice: &str) {
+    prepare_offscreen(f, p);
     f.send(p, json!({"op":"test_pick","id":id,"choice":choice}));
 }
 #[track_caller]
@@ -488,7 +499,7 @@ fn confirm_channel_action(f: &Fixture, p: usize, op: &str) {
 /// Synthetic directory frames echo the real UI request, just as the daemon does.
 fn send_fixture(f: &Fixture, p: usize, mut frame: Value) {
     if frame["op"] == "directory" && frame["request_id"].is_null() {
-        inspect(f, p);
+        inspect_mounted(f, p);
         if let Some(request) = f
             .frames(p)
             .iter()

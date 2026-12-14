@@ -254,8 +254,33 @@ extension Companion {
         var subscribedHub: String { subscription?.hub ?? "" }
         var failedSubscription: (hub: String, error: String)?
         var inventory: [String: [ChannelSetupItem]] = [:]
+        var inventoryStatus: [String: ChannelInventoryStatus] = [:]
         var errors: [String: String] = [:]
         var editors: [String: ChannelUiState] = [:]
+    }
+    struct ControlAuthority: Hashable {
+        let endpoint: String
+        let epoch: UInt64?
+        let authMode: String
+        let principal: String?
+        let legacyUser: String?
+
+        init(_ hub: Hub) {
+            endpoint = hub.resolvedEndpoint
+            epoch = hub.authority_epoch
+            authMode = hub.auth_mode
+            principal = hub.authenticatedPrincipal
+            legacyUser = principal == nil ? hub.user : nil
+        }
+    }
+    struct ControlTarget: Hashable {
+        enum Object: Hashable {
+            case hub, signIn, reconnect, action(String), channel(String), session(harness: String, id: Data), listener(String)
+        }
+        let hub: String
+        let authority: ControlAuthority?
+        let op: String
+        let object: Object
     }
     enum ActionSurface { case menu, settings, directory }
     enum InlineTarget { case banner, hostPort, hubForm, directoryQuery, directoryAction }
@@ -285,6 +310,7 @@ extension Companion {
         let hub: String
         let target: String
         let inlineTarget: InlineTarget
+        var control: ControlTarget? = nil
     }
     struct Diagnostic: Equatable {
         let message: String
@@ -295,6 +321,13 @@ extension Companion {
             self.message = message
             self.owner = owner
             self.advisory = advisory
+        }
+
+        // A visible projection claims the specific receipt, not its wording or tone.
+        func isRepresented(by projectedOwner: DiagnosticOwner?) -> Bool {
+            guard let owner, let request = owner.requestID, let projectedOwner else { return false }
+            return request == projectedOwner.requestID && owner.control == projectedOwner.control &&
+                owner.hub == projectedOwner.hub && owner.op == projectedOwner.op && owner.target == projectedOwner.target
         }
     }
     typealias HubInlineError = Diagnostic
@@ -310,7 +343,7 @@ extension Companion {
         var purgesData = false
         let bannerOwner: DiagnosticOwner
         let channelEditor: String?
-        // A superseded save still owns its control receipt, but cannot reconcile drafts.
+        let submitted: ReceiptTarget
         var channelSave: ChannelSave?
         var channelReset: (hub: Bool, user: Bool, submitted: ChannelUiState)?
     }
@@ -530,6 +563,10 @@ extension Companion {
         let editingURL = key == \.url
         if editingURL { hubForm.urlEdited = true }
         hubForm[keyPath: key] = text
+        if hubForm.error?.owner != nil {
+            hubForm.error = nil
+            refreshMountedHubFormFeedback()
+        }
         refreshMountedOIDCDisclosure()
         if editingURL || hubForm.isInviteDraft || hubForm.join != nil { hubForm.parseRequest = "" }
         if editingURL { hubForm.proposedName = nil }

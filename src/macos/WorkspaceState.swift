@@ -32,6 +32,48 @@ struct WorkspaceNavigation {
     }
 }
 
+struct DirectoryQueryAttempt {
+    private enum Phase {
+        case idle, waiting(request: String, retries: Int), failed(retries: Int), current(request: String)
+    }
+    private var phase = Phase.idle
+    private var revision: Int?
+    private var visit: Int?
+
+    mutating func start(_ request: String, in navigation: WorkspaceNavigation) {
+        let sameScope = revision == navigation.scopeRevision && visit == navigation.visit
+        let retries: Int
+        switch phase {
+        case .failed(let count), .waiting(_, let count): retries = count
+        default: retries = 0
+        }
+        revision = navigation.scopeRevision
+        visit = navigation.visit
+        phase = .waiting(request: request, retries: sameScope ? retries : 0)
+    }
+
+    func isPending(_ request: String) -> Bool {
+        if case .waiting(let current, _) = phase { return current == request }
+        return false
+    }
+
+    func canProject(_ request: String) -> Bool {
+        if case .current(let current) = phase { return current == request }
+        return isPending(request)
+    }
+
+    mutating func succeed(_ request: String) {
+        if isPending(request) { phase = .current(request: request) }
+    }
+
+    mutating func fail(_ request: String, retryable: Bool) -> Bool {
+        guard case .waiting(let current, let retries) = phase, current == request else { return false }
+        let retry = retryable && retries == 0
+        phase = .failed(retries: retry ? retries + 1 : retries)
+        return retry
+    }
+}
+
 struct ActivityProjection {
     var scopeRevision: Int?
     var visit: Int?
@@ -125,8 +167,15 @@ struct ComposerAttempts {
                   requests.contains(request) else { return (self, nil) }
             let hub = submission.owner.hub
             let current = hubs.first { $0.name == hub && $0.enabled }
-            let sameAuthority = receipt.authority_changed != true && (receipt.hub == nil || receipt.hub == hub) &&
-                submission.authority.sharesChannelAuthority(with: current)
+            guard receipt.target?.hub == nil || receipt.target?.hub == hub else { return (self, nil) }
+            let owner = submission.authority
+            let receiptUsesOwner = receipt.receipt_authority.map { authority in
+                (authority.hub == nil || authority.hub == hub) &&
+                    (owner.endpoint == nil || authority.endpoint == nil || authority.endpoint == owner.endpoint) &&
+                    authority.principal_id == owner.authenticatedPrincipal
+            } ?? true
+            let sameAuthority = receipt.authority_changed != true && receiptUsesOwner &&
+                (receipt.hub == nil || receipt.hub == hub) && owner.sharesChannelAuthority(with: current)
             let reference = receipt.composerReference.flatMap { value in
                 value.scopedID.hasPrefix("\(hub):") || value.scopedID.hasPrefix("signal/\(hub):") ? value : nil
             }
@@ -137,7 +186,7 @@ struct ComposerAttempts {
                       reference != nil else { return (self, nil) }
             }
             next.attempt = nil
-            let message = (receipt.error ?? receipt.warning).flatMap { $0.isEmpty ? nil : $0 }
+            let message = (receipt.error ?? receipt.advisoryText).flatMap { $0.isEmpty ? nil : $0 }
             guard sameAuthority, let current else {
                 next.invalidate(hub: hub)
                 next.awaitingAuthority.insert(hub)
@@ -196,6 +245,7 @@ extension Companion {
         let changedHub = next.scope.directoryHub != workspaceNavigation.scope.directoryHub
         let changedMode = next.scope.activeDirectoryMode != workspaceNavigation.scope.activeDirectoryMode
         workspaceNavigation = next
+        directoryCoverage = nil
         if changedHub {
             endDirectoryVisit()
             directoryDirty = true
