@@ -79579,7 +79579,7 @@ phases:
   - id: v107.surface-settings-apps-hubs
     name: 'Settings Apps & Hubs Tabs: Remote MCP Intrinsic Fit, Connected Hubs First
       & Live Host Sharing Separation (S6 S7 M5 M11)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -79655,6 +79655,17 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-14T20:29:08.485286Z'
+    done_at: '2026-12-14T21:21:23.361415+00:00'
+    evidence: Integrated as 8835f40b onto ux/experience-rebuild (worktree removed,
+      CodeGraph synced). Implemented native maintenance overflow menu & Hub picker
+      on Agent Apps, intrinsic wrapped Remote MCP instruction sizing (395pt+ at smallest
+      legacy viewport) & disclosure independent of First Signal, Connected Hubs ordered
+      before Sharing visually/Tab/AX, removed duplicate Edit & self-links, and occupied-port
+      Apply Port preserving healthy committed invite/MCP copy. Verified swiftc -typecheck
+      -warnings-as-errors (oracle & shipping) 0 warnings and targeted regressions
+      + 56/62 settings_hubs passing (6 pre-existing Wave-2/passive-oracle mismatches
+      in settings_hubs.rs noted for root-cause fix in v107.consolidate without assertion
+      weakening).
   - id: v107.surface-settings-channels
     name: 'Settings Channels Tab: Hierarchy, Freshness-Gated HubServiceState, Non-Admin
       Unpair & Multi-Hub Pending Isolation (S7 M11 M1 M12 M5)'
