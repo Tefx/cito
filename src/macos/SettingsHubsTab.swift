@@ -106,6 +106,10 @@ private final class SettingsHubsView: NSView, NSTextFieldDelegate {
     // Nil when the Hub form occupies the rows' space.
     var renderedRows: [Hub]?
 
+    override func accessibilityChildren() -> [Any]? {
+        NSAccessibility.unignoredChildren(from: subviews)
+    }
+
     func control(_ control: NSControl, textShouldBeginEditing fieldEditor: NSText) -> Bool {
         companion?.control(control, textShouldBeginEditing: fieldEditor) ?? false
     }
@@ -189,7 +193,7 @@ extension Companion {
         if !receiptFailed, let submission = hostPort.submission, savedRequest == submission.requestId {
             hostPort.submission = nil
             let draftPort = hostPort.draft.flatMap { Int($0.trimmedWhitespace) }
-            let saved = value.host_hub.port == submission.port && value.host_hub.error == nil &&
+            let saved = value.host_hub.port == submission.port && value.host_hub.action_error == nil &&
                 (hostPort.draft == nil || draftPort == submission.port)
             feedback.set(.init(.hostPort), until: saved ? Date().addingTimeInterval(1.2) : nil)
             hostPort.error = nil
@@ -338,12 +342,15 @@ extension Companion {
         }
     }
 
-    private var sharingError: String? {
-        (settings?.host_hub.error?.trimmedWhitespace).flatMap { $0.isEmpty ? nil : $0 }
+    var hostError: HubInlineError? {
+        hostPort.error ?? (hostDiagnosticOwnedByBanner ? nil : liveSharingError)
     }
 
-    var hostError: HubInlineError? {
-        hostPort.error ?? (hostDiagnosticOwnedByBanner ? nil : sharingError.map { .init($0) })
+    private var liveSharingError: HubInlineError? {
+        settings?.host_hub.error.flatMap { error in
+            let message = error.trimmedWhitespace
+            return message.isEmpty ? nil : .init(message)
+        }
     }
     var hostExpanded: Bool {
         settings?.host_hub.enabled == true || settings?.host_hub.running == true || hostOptionsVisible || hostError != nil
@@ -362,6 +369,11 @@ extension Companion {
             let mcp: MenuControl? = findView(in: card, id: "copy_host_hub_mcp_url")
             let invite: MenuControl? = findView(in: card, id: "copy_hub_invite")
             updateHostAddressActions(host, endpoint: endpoint, mcp: mcp, invite: invite)
+            if let title: NSTextField = findView(in: card, id: "host_hub_title"),
+               let status: NSTextField = findView(in: card, id: "host_hub_live_state"),
+               let toggle: MenuControl = findView(in: card, id: "toggle_host_hub"), let header = title.superview {
+                layoutSharingHeader(header, title: title, status: status, toggle: toggle, host: host)
+            }
             if let mcp, let token: MenuControl = findView(in: card, id: "copy_host_hub_token"),
                let pane = mcp.superview {
                 layoutHostCopyActions(in: pane, host: host, token: token, mcp: mcp)
@@ -404,6 +416,18 @@ extension Companion {
         }
     }
 
+    private func layoutSharingHeader(_ header: NSView, title: NSTextField, status: NSTextField, toggle: MenuControl, host: HostHubSummary) {
+        let starting = host.enabled && !host.running && host.error?.trimmedWhitespace.isEmpty != false
+        title.stringValue = starting ? "Share This Mac as a Hub · Starting…" : "Share This Mac as a Hub"
+        status.isHidden = starting
+        let state: (String, CitoPalette.Status) = host.running ? ("Running", .success)
+            : host.enabled ? ("Unavailable", .danger) : ("Stopped", .neutral)
+        status.stringValue = state.0
+        status.textColor = state.1.textColor
+        status.frame.size.width = status.requiredSingleLineWidth
+        layoutBar(in: header, insetLeft: 14, insetRight: 14, y: 2, height: 24, flexible: title, trailing: [status, toggle])
+    }
+
     private func updateHostAddressActions(_ host: HostHubSummary, endpoint: NSTextField?, mcp: MenuControl?, invite: MenuControl?) {
         let selectedLan = hostHubAddress == "lan" || host.tailscale_url == nil
         let address = (selectedLan ? host.lan_url : host.tailscale_url) ?? host.endpoint_url
@@ -419,7 +443,8 @@ extension Companion {
             if let url { self?.copyText(url, control: mcp, feedback: copiedMCPTitle) }
         }
         invite?.isEnabled = running
-        let unavailable = !running || sharingError != nil
+        // A rejected mutation is a receipt diagnostic, not listener health.
+        let unavailable = !running || host.error?.trimmedWhitespace.isEmpty == false
         invite?.style = unavailable ? .neutral : .prominent
         invite?.toolTip = !host.enabled ? "Enable sharing and apply the port before inviting other Macs"
             : unavailable ? "Hub sharing is unavailable. This invite will work after the server recovers." : nil
@@ -668,7 +693,6 @@ extension Companion {
             endpoint_url: "http://127.0.0.1:4291", token: "",
             invite_command: "cito setup --hub lan --url http://127.0.0.1:4291 --default", auth_mode: nil, error: nil
         )
-        let hubError = sharingError
         let hasAddressChoice = hostHub.tailscale_url != nil && hostHub.lan_url != nil && hostHub.tailscale_url != hostHub.lan_url
         let noticeHeight = hostError.map {
             max(18, measureWrappedHeight($0.message, width: fieldWidth - allowance, font: .systemFont(ofSize: 11)))
@@ -683,12 +707,15 @@ extension Companion {
             color: CitoPalette.channelCardFill, border: CitoPalette.channelCardBorder)
         hostCard.autoresizingMask = [.width]
         hostCard.identifier = NSUserInterfaceItemIdentifier("host_hub_card")
-        let hostTitle=textLabel(hostHub.enabled && !hostHub.running && hostError == nil ? "Share This Mac as a Hub · Starting…" : "Share This Mac as a Hub", NSRect(x:14,y:0,width:280,height:17),size:13,weight:.semibold)
+        let hostTitle = textLabel("", NSRect(x: 14, y: 0, width: 0, height: 17), size: 13, weight: .semibold)
+        let liveStatus = textLabel("", NSRect(x: 0, y: 0, width: 0, height: 16), size: 11, weight: .medium)
+        liveStatus.identifier = NSUserInterfaceItemIdentifier("host_hub_live_state")
         hostTitle.identifier = NSUserInterfaceItemIdentifier("host_hub_title")
         let header = NSView(frame: NSRect(x: 0, y: hostHeight - 36, width: cardWidth, height: 36))
         header.identifier = NSUserInterfaceItemIdentifier("host_hub_header")
         header.autoresizingMask = [.width]
         header.addSubview(hostTitle)
+        header.addSubview(liveStatus)
         hostCard.addSubview(header)
         if let error = hostError {
             let notice = error.message
@@ -713,11 +740,6 @@ extension Companion {
         toggleHostBtn.toolTip = hostHub.enabled
             ? "Stop network sharing. This Mac's local Hub and its data stay available."
             : "Start network sharing using the saved port (\(hostHub.port))."
-        let hostStatus=roundedView(NSRect(x:0,y:0,width:6,height:6),radius:3,color:hubError != nil ? CitoPalette.dangerText : hostHub.running ? CitoPalette.successText : CitoPalette.secondaryText)
-        hostStatus.identifier=NSUserInterfaceItemIdentifier("host_hub_status")
-        hostStatus.toolTip=hubError ?? (hostHub.running ? "Sharing is running" : hostHub.enabled ? "Sharing is starting" : "Sharing is stopped")
-        hostStatus.setAccessibilityElement(true); hostStatus.setAccessibilityRole(.staticText); hostStatus.setAccessibilityLabel(hostStatus.toolTip)
-        header.addSubview(hostStatus)
         let nextHostEnabled = !hostHub.enabled
         toggleHostBtn.pressed = { [weak self] in
             guard let self, !self.isPending("set_host_hub", target: "sharing") else { return }
@@ -727,7 +749,7 @@ extension Companion {
         }
         if isPending("set_host_hub", target: "sharing") { toggleHostBtn.setPending(hostHub.enabled ? stoppingTitle : startingTitle) }
         header.addSubview(toggleHostBtn)
-        layoutBar(in:header,insetLeft:14,insetRight:14,y:2,height:24,flexible:hostTitle,trailing:[hostStatus,toggleHostBtn])
+        layoutSharingHeader(header, title: hostTitle, status: liveStatus, toggle: toggleHostBtn, host: hostHub)
 
         let optionsTitle = hostOptionsVisible ? "▾ Sharing Options" : "▸ Sharing Options"
         let options = MenuControl(optionsTitle, frame: NSRect(x: 14, y: 8 + optionSpace, width: MenuControl.intrinsicWidth(optionsTitle), height: 22))
@@ -853,7 +875,6 @@ extension Companion {
             hubsView.addSubview(makeHostNameRow(frame: NSRect(x: inset, y: 356 - nameHeight, width: cardWidth, height: nameHeight),
                                                projection: projection, delegate: hubsView))
         }
-        hubsView.addSubview(hostCard)
         let hubOffset = 140 - nameSpace
 
         let connectedTitle=textLabel("CONNECTED HUBS",NSRect(x:inset,y:194+hubOffset,width:180,height:14),size:10,weight:.semibold,color:CitoPalette.secondaryText)
@@ -1217,6 +1238,8 @@ extension Companion {
         } else {
             mountHubRows(resolvedSettingsHubs, in: hubsView, below: pasteBtn, allowance: allowance)
         }
+        // Mount in reading order as well as placing the inventory above Sharing.
+        hubsView.addSubview(hostCard)
         positionSharingCard(in: hubsView)
         mountSettingsCards(hubsView, on: scroll)
     }
@@ -1255,7 +1278,8 @@ extension Companion {
             MenuControl.clearHoverWhere { $0.isDescendant(of: row) }
             row.removeFromSuperview()
         }
-        mountHubRows(hubs, in: document, below: headerAction, allowance: settingsScrollerAllowance(scroll))
+        mountHubRows(hubs, in: document, below: headerAction, allowance: settingsScrollerAllowance(scroll),
+                     before: document.subviews.first { $0.identifier?.rawValue == "host_hub_card" })
         positionSharingCard(in: document)
         preserveHubViewport(in: scroll, fitting: document)
         return true
@@ -1281,7 +1305,8 @@ extension Companion {
         }
     }
 
-    private func mountHubRows(_ hubs: [Hub], in document: SettingsHubsView, below headerAction: NSView, allowance: CGFloat) {
+    private func mountHubRows(_ hubs: [Hub], in document: SettingsHubsView, below headerAction: NSView, allowance: CGFloat,
+                              before sharingCard: NSView? = nil) {
         let inset = CitoMetrics.settingsInset
         let cardWidth = document.bounds.width - 2 * inset
         let enabledCount = hubs.filter(\.enabled).count
@@ -1327,7 +1352,8 @@ extension Companion {
             overflow.setAccessibilityLabel(menuOpen ? "Close options for \(name)" : "More options for \(name)")
             overflow.toolTip = overflow.accessibilityLabel()
             var primary: [NSView] = []
-            if let recovery = hub.authenticationAction ?? readiness.recovery {
+            let recovery = hub.authenticationAction ?? readiness.recovery
+            if let recovery, recovery != .hubSettings, !(menuOpen && recovery == .editHub) {
                 let id = recovery.hubAction == nil ? "recover_hub" : "login_hub"
                 let button = makeHubRecoveryControl(hub: name, recovery: recovery, id: "\(id):\(name)", frame: actionFrame,
                     paddingX: 7, from: .settings) { [weak self] in
@@ -1439,22 +1465,16 @@ extension Companion {
             let label = textLabel(name, NSRect(x: 0, y: 0, width: 0, height: 16), size: 12.5, weight: .semibold)
             label.identifier = NSUserInterfaceItemIdentifier("settings_hub_name:\(name)")
             label.lineBreakMode = .byTruncatingMiddle; label.toolTip = name
+            row.addSubview(label)
             if hub.is_default {
-                let names = WidthRelayoutView(frame: NSRect(x: 0, y: 0, width: 0, height: 22))
                 let badge = makePillBadge("Default", id: "default_hub:\(name)", height: 18, textColor: CitoPalette.infoText,
                                           fill: .labelColor.withAppearanceAlpha(0.06), paddingX: 6, minWidth: 0)
-                names.addSubview(label); names.addSubview(badge); row.addSubview(names)
-                layoutBar(in: row, insetLeft: 28, y: rowHeight - 31, height: 22, flexible: names, trailing: primary)
-                names.layoutForWidth = { names in
-                    label.frame = NSRect(x: 0, y: 3, width: max(0, min(names.bounds.width - badge.frame.width - CitoMetrics.gap,
-                        label.requiredSingleLineWidth + 4)), height: 16)
-                    badge.frame.origin = NSPoint(x: label.frame.maxX + CitoMetrics.gap, y: 2)
-                }
-            } else {
-                row.addSubview(label)
-                layoutBar(in: row, insetLeft: 28, y: rowHeight - 31, height: 22, flexible: label, trailing: primary)
+                row.addSubview(badge)
+                primary.insert(badge, at: 0)
             }
-            document.addSubview(row)
+            layoutBar(in: row, insetLeft: 28, y: rowHeight - 31, height: 22, flexible: label, trailing: primary)
+            if let sharingCard { document.addSubview(row, positioned: .below, relativeTo: sharingCard) }
+            else { document.addSubview(row) }
         }
         document.renderedRows = hubs
     }

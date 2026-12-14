@@ -15,9 +15,20 @@ private struct ConnectorHub: Equatable {
 }
 
 private final class RemoteMCPCard: SurfaceView {
-    static let height: CGFloat = 161
+    private static let connectedInstructions = """
+        1. Add the /mcp URL as a custom HTTP MCP connector.
+        2. Sign in with OAuth on Team Sign-In Hubs or a Bearer token on Token Hubs.
+        3. Run cito_listen in the chat.
+        """
+    private static let unavailableInstructions = "Remote connectors need a reachable Hub /mcp endpoint. Connect to a remote MCP-enabled Hub or share this Mac."
+    private static let headerHeight: CGFloat = 75
+    private static let instructionsBottom: CGFloat = 40
     let hubLabel = textLabel("", NSRect(x: 0, y: 0, width: 0, height: 16), size: 11, weight: .medium, color: CitoPalette.secondaryText)
-    let chooseHub = MenuControl("Choose Hub…", frame: NSRect(x: 0, y: 0, width: 0, height: 22))
+    var selectHub: ((String) -> Void)?
+    lazy var chooseHub = InventoryPicker(frame: NSRect(x: 14, y: 0, width: 180, height: 22),
+        id: "choose_remote_mcp_hub", label: "Connector Hub", choices: [], selected: "") { [weak self] id in
+        self?.selectHub?(id)
+    }
     var choices: [ConnectorHub] = []
     let endpoint = textLabel("", NSRect(x: 0, y: 0, width: 0, height: 16), size: 11.5, weight: .medium)
     let copy = makeMCPCopyControl(id: "copy_connector_mcp_url")
@@ -35,21 +46,25 @@ private final class RemoteMCPCard: SurfaceView {
         endpoint.isHidden = !usable
         copy.isHidden = !usable
         copy.isEnabled = usable
-        instructions.stringValue = usable ? """
-            1. Add the /mcp URL as a custom HTTP MCP connector.
-            2. Sign in with OAuth on Team Sign-In Hubs or a Bearer token on Token Hubs.
-            3. Run cito_listen in the chat.
-            """ : "Remote connectors need a reachable Hub /mcp endpoint. Connect to a remote MCP-enabled Hub or share this Mac."
+        instructions.stringValue = usable ? Self.connectedInstructions : Self.unavailableInstructions
         let title = usable ? "Hubs & Network…" : "Configure Hub…"
         configure.clearFeedback(title: title, accessibilityLabel: title)
         configure.toolTip = title
         layoutRows()
     }
 
-    func layoutRows() {
+    func fittingHeight(forWidth width: CGFloat) -> CGFloat {
+        // Health, disclosure and scroller changes shouldn't shift the document.
+        let wrapped = [Self.connectedInstructions, Self.unavailableInstructions].map {
+            measureWrappedHeight($0, width: width - 28, font: .systemFont(ofSize: 11))
+        }.max() ?? 0
+        return Self.headerHeight + wrapped + Self.instructionsBottom
+    }
+
+    private func layoutRows() {
         let endpointY = bounds.height - 51
-        let hubY = endpointY - 24
-        layoutBar(in: self, insetLeft: 14, insetRight: 14, y: hubY, height: 22, flexible: hubLabel, trailing: [chooseHub])
+        let hubY = bounds.height - Self.headerHeight
+        layoutBar(in: self, insetLeft: 14, insetRight: 14, y: hubY, height: 22, leading: [chooseHub], flexible: hubLabel)
         layoutBar(in: self, insetLeft: 14, insetRight: 14, y: endpointY, height: 24, flexible: endpoint, trailing: [copy])
         layoutBar(in: self, insetRight: 14, y: 8, height: 24, trailing: [configure, guide])
         let width = bounds.width - 28
@@ -95,24 +110,11 @@ extension Companion {
         let choices = connectorHubs
         if !choices.contains(where: { $0.name == settingsRoot?.connectorHub }) { settingsRoot?.connectorHub = nil }
         let selected = choices.first(where: { $0.name == settingsRoot?.connectorHub }) ?? choices.first
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        for choice in choices {
-            let item = ActionMenuItem(title: choice.name, action: #selector(ActionMenuItem.choose), keyEquivalent: "")
-            item.target = item
-            item.state = choice == selected ? .on : .off
-            item.selected = { [weak self, weak card] in
-                guard let self, let card, card.window === settingsPanel, !card.isHiddenOrHasHiddenAncestor else { return }
-                settingsRoot?.connectorHub = choice.name
-                updateConnectorCard(card)
-            }
-            menu.addItem(item)
-        }
         let copyHadFocus = card.window?.firstResponder === card.copy || card.window?.firstResponder === card.chooseHub
-        card.chooseHub.menu = menu
+        card.chooseHub.replaceChoices(choices.map { .init($0.name, $0.name) }, selected: selected?.name ?? "")
         card.chooseHub.isHidden = choices.count < 2
         card.choices = choices
-        card.hubLabel.isHidden = selected == nil
+        card.hubLabel.isHidden = selected == nil || !card.chooseHub.isHidden
         card.hubLabel.stringValue = selected.map { "Hub: \($0.name)" } ?? ""
         card.hubLabel.toolTip = card.hubLabel.stringValue
         card.setEndpoint(selected?.url)
@@ -130,11 +132,12 @@ extension Companion {
         Dictionary(grouping: listeners, by: \.harness).mapValues { Set($0.map(\.session_id)).count }
     }
 
-    private func makeRemoteMCPCard(frame: NSRect) -> NSView {
-        let card = RemoteMCPCard(frame: frame, radius: 10, color: CitoPalette.channelCardFill, border: CitoPalette.channelCardBorder)
+    private func makeRemoteMCPCard(width: CGFloat, allowance: CGFloat) -> RemoteMCPCard {
+        let card = RemoteMCPCard(frame: .zero, radius: 10, color: CitoPalette.channelCardFill, border: CitoPalette.channelCardBorder)
+        card.frame.size = NSSize(width: width, height: card.fittingHeight(forWidth: width - allowance))
         card.identifier = NSUserInterfaceItemIdentifier("remote_mcp_connectors")
         card.autoresizingMask = [.width]
-        let title = textLabel("Remote MCP Connectors", NSRect(x: 14, y: frame.height - 25, width: frame.width - 28, height: 17), size: 13, weight: .semibold)
+        let title = textLabel("Remote MCP Connectors", NSRect(x: 14, y: card.bounds.height - 25, width: width - 28, height: 17), size: 13, weight: .semibold)
         title.identifier = NSUserInterfaceItemIdentifier("remote_mcp_title")
         title.autoresizingMask = [.width]
         card.endpoint.identifier = NSUserInterfaceItemIdentifier("remote_mcp_endpoint")
@@ -147,10 +150,10 @@ extension Companion {
         card.guide.setAccessibilityRole(.link)
         card.hubLabel.identifier = NSUserInterfaceItemIdentifier("remote_mcp_hub")
         card.hubLabel.lineBreakMode = .byTruncatingMiddle
-        card.chooseHub.identifier = NSUserInterfaceItemIdentifier("choose_remote_mcp_hub")
-        card.chooseHub.pressed = { [weak self, weak card] in
-            guard self?.headless == false, let button = card?.chooseHub else { return }
-            button.menu?.popUp(positioning: nil, at: .zero, in: button)
+        card.selectHub = { [weak self, weak card] id in
+            guard let self, let card, card.window === settingsPanel, !card.isHiddenOrHasHiddenAncestor else { return }
+            settingsRoot?.connectorHub = id
+            updateConnectorCard(card)
         }
         card.copy.pressed = { [weak self, weak card] in
             guard let self, let card, !card.endpoint.stringValue.isEmpty else { return }
@@ -158,7 +161,9 @@ extension Companion {
         }
         card.configure.pressed = { [weak self] in self?.openSettingsPanel(tab: .hubs) }
         card.guide.pressed = { [weak self] in self?.openExternalHTTPS(self?.remoteMCPGuideDestination?.absoluteString) }
-        for view in [title, card.hubLabel, card.chooseHub, card.endpoint, card.copy, card.instructions, card.configure, card.guide] as [NSView] { card.addSubview(view) }
+        let rule = separator(NSRect(x: 14, y: 35, width: width - 28, height: 1))
+        rule.autoresizingMask = [.width]
+        for view in [title, card.hubLabel, card.chooseHub, card.endpoint, card.copy, card.instructions, rule, card.configure, card.guide] as [NSView] { card.addSubview(view) }
         updateConnectorCard(card)
         return card
     }
@@ -207,9 +212,8 @@ extension Companion {
             card.identifier = NSUserInterfaceItemIdentifier("settings_app:\(app.id)")
             let barY: CGFloat = cardHeight - 34
             card.addSubview(makeHarnessBadge(NSRect(x:12,y:barY-2,width:28,height:28),radius:7,iconInset:6,harness:app.id,harnesses:map))
-            let titleW = min(app.isConfigured ? 184 : 180, ceil(measureTextWidth(app.display_name,font:.systemFont(ofSize:13,weight:.semibold))) + 6)
-            let title = textLabel(app.display_name,NSRect(x:50,y:barY+3.5,width:titleW,height:17),size:13,weight:.semibold)
-            title.toolTip = app.display_name; title.lineBreakMode = .byTruncatingMiddle
+            let title = textLabel(app.display_name, NSRect(x: 50, y: barY + 3.5, width: 0, height: 17), size: 13, weight: .semibold)
+            title.toolTip = app.display_name
             card.addSubview(title)
             let tier: NSView?
             if app.tier == "experimental" {
@@ -227,25 +231,25 @@ extension Companion {
             let canDisconnect = app.isConfigured || app.status == "repair_needed"
             let checkingTitle = "Checking…"
             let statusText: String
-            let statusColor: NSColor
+            let tone: CitoPalette.Status
             switch app.status {
-            case "checking": (statusText, statusColor) = (checkingTitle, CitoPalette.secondaryText)
-            case "error": (statusText, statusColor) = ("Inspection failed", CitoPalette.dangerText)
-            case "repair_needed": (statusText, statusColor) = ("Repair Needed", CitoPalette.warningText)
+            case "checking": (statusText, tone) = (checkingTitle, .neutral)
+            case "error": (statusText, tone) = ("Inspection failed", .danger)
+            case "repair_needed": (statusText, tone) = ("Repair Needed", .warning)
             case _ where app.isConfigured && app.needs_reload == true:
-                (statusText, statusColor) = ("Reload Needed", CitoPalette.warningText)
+                (statusText, tone) = ("Reload Needed", .warning)
             default:
-                (statusText, statusColor) = app.isConfigured ? ("Connected", CitoPalette.successText) : ("Not Set Up", CitoPalette.warningText)
+                (statusText, tone) = app.isConfigured ? ("Connected", .success) : ("Not Set Up", .warning)
             }
             let statusY: CGFloat = surfaces == nil ? 10 : 6
             let statusHeight: CGFloat = surfaces == nil ? 18 : 16
-            let dot=roundedView(NSRect(x:50,y:statusY+(statusHeight-6)/2,width:6,height:6),radius:3,color:statusColor)
-            dot.identifier=NSUserInterfaceItemIdentifier("settings_app_status_dot:\(app.id)"); card.addSubview(dot)
             let detailText = checking ? "" : app.hasCleanInspection
                 ? (app.needs_reload == true ? appReloadHint(for: app) : "\(counts[app.id] ?? 0) active") : app.detail
-            let status=textLabel(statusText + (detailText.isEmpty || detailText == statusText ? "" : " · " + detailText),NSRect(x:62,y:statusY,width:cardWidth-74,height:statusHeight),size:11,color:statusColor)
+            let status = statusLabel(statusText + (detailText.isEmpty || detailText == statusText ? "" : " · " + detailText),
+                frame: NSRect(x: 50, y: statusY, width: cardWidth - 62, height: statusHeight), status: tone, size: 11)
+            status.frame.size.width = cardWidth - 62
             status.autoresizingMask = [.width]
-            status.identifier=NSUserInterfaceItemIdentifier("settings_app_status:\(app.id)"); status.lineBreakMode = .byTruncatingMiddle
+            status.identifier = NSUserInterfaceItemIdentifier("settings_app_status:\(app.id)")
             status.toolTip=([detailText]+app.paths).filter { !$0.isEmpty }.joined(separator:"\n"); card.addSubview(status)
             let checkTitle = "Check & Repair", repairTitle = "Repair", setupTitle = "Set Up", checkedTitle = "✓ Checked"
             let settingUpTitle = "Setting Up…", repairingTitle = "Repairing…"
@@ -288,12 +292,8 @@ extension Companion {
                 overflow.setAccessibilityRole(.menuButton)
                 overflow.isEnabled = actionable
                 let menu = NSMenu()
-                for (title, action) in [(checkTitle, apply), ("Disconnect", disconnect)] {
-                    let item = ActionMenuItem(title: title, action: #selector(ActionMenuItem.choose), keyEquivalent: "")
-                    item.target = item
-                    item.selected = action
-                    menu.addItem(item)
-                }
+                menu.addCommand(checkTitle, perform: apply)
+                menu.addCommand("Disconnect", perform: disconnect)
                 overflow.menu = menu
                 overflow.pressed = { [weak overflow] in
                     guard let overflow else { return }
@@ -332,15 +332,20 @@ extension Companion {
                 let spacing: CGFloat = 5
                 layoutBar(in: card, insetLeft: 50, y: barY, height: 24, spacing: spacing, trailing: trailing)
                 let right = trailing[0].frame.minX - spacing
+                let available = right - title.frame.minX
+                let titleWidth = title.requiredSingleLineWidth + 4
                 let tierWidth = tier.map { $0.frame.width + spacing } ?? 0
-                title.frame.size.width = max(0, min(titleW, right - title.frame.minX - tierWidth))
+                tier?.isHidden = titleWidth + tierWidth > available
+                title.toolTip = tier?.isHidden == true ? "\(app.display_name) · Experimental" : app.display_name
+                title.frame.size.width = max(0, min(titleWidth, available - (tier?.isHidden == false ? tierWidth : 0)))
                 if let tier { tier.frame.origin = NSPoint(x: title.frame.maxX + spacing, y: barY + (24 - tier.frame.height) / 2) }
             }
             appsView.addSubview(card); appTop -= cardGap
         }
-        appsView.addSubview(makeRemoteMCPCard(frame: NSRect(x: inset, y: appTop - RemoteMCPCard.height,
-                                                            width: cardWidth, height: RemoteMCPCard.height)))
-        let disconnect = MenuControl("Disconnect Agent Apps…", frame: NSRect(x: inset, y: appTop - RemoteMCPCard.height - 32,
+        let connector = makeRemoteMCPCard(width: cardWidth, allowance: allowance)
+        connector.setFrameOrigin(NSPoint(x: inset, y: appTop - connector.frame.height))
+        appsView.addSubview(connector)
+        let disconnect = MenuControl("Disconnect Agent Apps…", frame: NSRect(x: inset, y: connector.frame.minY - 32,
             width: MenuControl.intrinsicWidth("Disconnect Agent Apps…"), height: 24))
         disconnect.identifier = NSUserInterfaceItemIdentifier("open_uninstall_confirm")
         disconnect.style = .destructiveHover

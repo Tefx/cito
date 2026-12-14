@@ -1450,11 +1450,12 @@ fn hub_status_distinguishes_disabled_oidc_and_static_token_states() {
         let status = snapshot.settings(&format!("settings_hub_status:{name}"));
         assert!(status["text"].as_str().unwrap().ends_with(" · Disabled"));
         let dot = snapshot.settings(&format!("settings_hub_status_dot:{name}"));
-        let stopped = snapshot.settings("host_hub_status");
         assert_eq!(dot["hidden"], false);
         assert!(dot["background"].is_array());
-        assert_eq!(dot["background"], stopped["background"]);
+        assert!(snapshot.settings("host_hub_status").is_null());
+        assert_eq!(snapshot.settings("host_hub_live_state")["text"], "Stopped");
         assert!(snapshot.settings(&format!("login_hub:{name}")).is_null());
+        assert!(snapshot.settings(&format!("recover_hub:{name}")).is_null());
     }
 
     cfg["hubs"][1]["enabled"] = json!(true);
@@ -1489,6 +1490,11 @@ fn hub_status_distinguishes_disabled_oidc_and_static_token_states() {
     // The row already covers the matching projected auth failure. A stale
     // request must not retire the pending action; the matching receipt does.
     assert_eq!(snapshot.settings("recover_hub:work")["text"], "Edit Hub…");
+    assert!(snapshot.settings("edit_hub:work").is_null());
+    control(&f, p, "hub_options:work");
+    let expanded = inspect(&f, p);
+    assert!(expanded.settings("recover_hub:work").is_null());
+    assert_eq!(expanded.settings("edit_hub:work")["text"], "Edit…");
     for request in [json!("stale-login"), login["request_id"].clone()] {
         f.send(
             p,
@@ -1815,7 +1821,7 @@ fn host_toggle_failures_settle_and_redraw_the_settings_banner() {
         control(&f, p, id);
         let request = latest(&f, p, "set_host_hub");
         assert_eq!(inspect(&f, p).settings(id)["enabled"], false);
-        cfg["host_hub"]["error"] = json!("Sharing failed");
+        cfg["host_hub"]["action_error"] = json!("Sharing failed");
         f.send(p, json!({"op":"settings","source_op":"set_host_hub","request_id":request["request_id"],"ok":false,"error":"Sharing failed","settings":cfg}));
         let s = inspect(&f, p);
         assert_eq!(s["pending_controls"], json!([]));
@@ -1825,11 +1831,23 @@ fn host_toggle_failures_settle_and_redraw_the_settings_banner() {
         control(&f, p, "dismiss_settings_error");
         let dismissed = inspect(&f, p);
         assert!(dismissed.settings("settings_error_banner").is_null());
-        let card = dismissed.settings("host_hub_card");
-        assert!(nodes(&card["children"]).iter().any(|n| {
-            n["id"] == "host_hub_error" && n["hidden"] == false && n["text"] == "Sharing failed"
-        }));
+        assert!(dismissed.settings("host_hub_error").is_null());
     }
+    cfg["host_hub"]["action_error"] = Value::Null;
+    cfg["host_hub"]["running"] = json!(false);
+    cfg["host_hub"]["error"] = json!("Listener stopped unexpectedly");
+    f.send(p, json!({"op":"settings","settings":cfg}));
+    let stopped = inspect(&f, p);
+    assert_eq!(
+        stopped.settings("host_hub_error")["text"],
+        "Listener stopped unexpectedly"
+    );
+    assert_eq!(
+        stopped.settings("host_hub_live_state")["text"],
+        "Unavailable"
+    );
+    assert_eq!(stopped.settings("copy_hub_invite")["enabled"], false);
+    assert_eq!(stopped.settings("copy_host_hub_mcp_url")["enabled"], false);
 }
 
 #[test]
@@ -2700,7 +2718,61 @@ fn joined_hub_order_sharing_and_removal_preserve_both_stores() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(order(&inspect(&f, cycle.ui)), ["local", "archive", "work"]);
+    let inventory = inspect(&f, cycle.ui);
+    assert_eq!(order(&inventory), ["local", "archive", "work"]);
+    let scroll = inventory.settings("settings_hubs_tab");
+    // Native accessibility traversal follows the mounted inventory hierarchy.
+    let children = scroll["children"].as_array().unwrap();
+    let position = |id| children.iter().position(|view| view["id"] == id).unwrap();
+    let sharing = inventory.settings("host_hub_card");
+    let sharing_top = sharing["y"].as_f64().unwrap() + sharing["height"].as_f64().unwrap();
+    for id in [
+        "connected_hubs_heading",
+        "settings_hub:local",
+        "settings_hub:archive",
+        "settings_hub:work",
+    ] {
+        assert!(
+            position(id) < position("host_hub_card"),
+            "{id}: {children:?}"
+        );
+        assert!(
+            inventory.settings(id)["y"].as_f64().unwrap() > sharing_top,
+            "{id}"
+        );
+    }
+    assert!(inventory.settings("recover_hub:archive").is_null());
+    assert_eq!(
+        inventory.settings("hub_options:archive")["accessibility_role"],
+        "AXButton"
+    );
+    f.send(
+        cycle.ui,
+        json!({"op":"test_focus_field","id":"paste_hub_invite"}),
+    );
+    for id in [
+        "open_add_hub",
+        "hub_options:local",
+        "auto_listen_hub:local",
+        "hub_options:archive",
+        "hub_options:work",
+        "auto_listen_hub:work",
+        "copy_hub_mcp_url:work",
+        "toggle_host_hub",
+    ] {
+        f.send(cycle.ui, json!({"op":"test_tab","surface":"settings"}));
+        let focused = inspect(&f, cycle.ui);
+        assert_eq!(
+            focused.settings(id)["focused"],
+            true,
+            "expected Tab to {id}; got {:?}",
+            nodes(&focused["settings_items"])
+                .into_iter()
+                .filter(|v| v["focused"] == true)
+                .map(|v| v["id"].clone())
+                .collect::<Vec<_>>()
+        );
+    }
     f.tool(
         "cito_listen",
         json!({"hub":"work","title":"Remote review","about":"Review remotely"}),
@@ -2751,6 +2823,66 @@ fn joined_hub_order_sharing_and_removal_preserve_both_stores() {
     assert!(start.get("port").is_none());
     assert_eq!(read_json(&f.config)["host_hub"]["port"], share_port);
     assert_eq!(http(share_port, "/health", None).0, 200);
+    let copy = |cycle: &mut RelayLoop<'_>, id| {
+        cycle.control(id);
+        inspect(cycle.f, cycle.ui)["clipboard"].clone()
+    };
+    let invite = copy(&mut cycle, "copy_hub_invite");
+    let mcp = copy(&mut cycle, "copy_host_hub_mcp_url");
+    let expected_endpoint = format!("http://127.0.0.1:{share_port}");
+    assert!(invite.as_str().unwrap().contains(&expected_endpoint));
+    assert_eq!(mcp, format!("{expected_endpoint}/mcp"));
+    let sharing_config = fs::read(&f.config).unwrap();
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let occupied_port = occupied.local_addr().unwrap().port();
+    cycle.input("host_hub_port", &occupied_port.to_string());
+    cycle.control("apply_host_hub_port");
+    let apply = latest(&f, cycle.ui, "set_host_hub");
+    assert_eq!(apply["port"], occupied_port);
+    let rejected = cycle.until(|s| {
+        s.settings("host_hub_error")["text"]
+            .as_str()
+            .is_some_and(|e| e.contains("Address already in use"))
+    });
+    assert_eq!(
+        rejected.settings("host_hub_port")["text"],
+        occupied_port.to_string()
+    );
+    assert!(rejected.settings("settings_error_banner").is_null());
+    assert_eq!(rejected.settings("host_hub_live_state")["text"], "Running");
+    assert_eq!(
+        rejected.settings("host_hub_endpoint")["text"],
+        expected_endpoint
+    );
+    let failure = cycle
+        .frames
+        .iter()
+        .find(|frame| {
+            frame["request_id"] == apply["request_id"]
+                && frame["settings"]["host_hub"]["action_error"].is_string()
+        })
+        .unwrap();
+    assert_eq!(failure["settings"]["host_hub"]["running"], true);
+    assert!(failure["settings"]["host_hub"]["error"].is_null());
+    assert_eq!(copy(&mut cycle, "copy_hub_invite"), invite);
+    assert_eq!(copy(&mut cycle, "copy_host_hub_mcp_url"), mcp);
+    assert_eq!(fs::read(&f.config).unwrap(), sharing_config);
+    assert_eq!(http(share_port, "/health", None).0, 200);
+    cycle.control("settings_tab:apps");
+    let connectors = inspect(&f, cycle.ui);
+    let picker = connectors.settings("choose_remote_mcp_hub");
+    assert_eq!(picker["kind"], "popup");
+    assert_eq!(picker["selected_id"], "work");
+    assert_eq!(
+        connectors.settings("remote_mcp_endpoint")["text"],
+        format!("{url}/mcp")
+    );
+    f.send(
+        cycle.ui,
+        json!({"op":"test_pick","id":"choose_remote_mcp_hub","choice":"This Mac (Shared Hub)"}),
+    );
+    assert_eq!(copy(&mut cycle, "copy_connector_mcp_url"), mcp);
+    cycle.control("settings_tab:hubs");
     cycle.control("toggle_host_hub");
     cycle.until(|s| s.settings("toggle_host_hub")["text"] == "Start Sharing");
     assert!(std::net::TcpStream::connect(("127.0.0.1", share_port)).is_err());
@@ -2802,18 +2934,19 @@ fn joined_hub_order_sharing_and_removal_preserve_both_stores() {
         let requests = f.frames_for(cycle.ui, op).collect::<Vec<_>>();
         assert_eq!(
             requests.len(),
-            if op == "set_host_hub" { 2 } else { 1 },
+            if op == "set_host_hub" { 3 } else { 1 },
             "{op}"
         );
         for action in requests {
             assert!(action["request_id"].is_string(), "{action}");
+            let succeeded = action["request_id"] != apply["request_id"];
             assert!(
                 cycle
                     .frames
                     .iter()
                     .any(|frame| frame["request_id"] == action["request_id"]
                         && frame["source_op"] == op
-                        && frame["ok"] == true),
+                        && frame["ok"] == succeeded),
                 "{action}"
             );
         }
@@ -3734,6 +3867,110 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
     );
 }
 #[test]
+fn remote_mcp_instructions_fit_and_disclose_independently_of_first_signal() {
+    let _lock = serial();
+    let shared_port = port();
+    let f = Fixture::new(
+        json!({"host_hub":{"enabled":true,"bind":"127.0.0.1","port":shared_port,"auth_mode":"none"}}),
+    );
+    f.provider("delivered_unconfirmed");
+    fs::write(f.state.join("plugins/fixture/disconnected"), "").unwrap();
+    let mut cycle = RelayLoop::new(&f);
+    cycle.until(|s| s.menu("header").is_object());
+    cycle.control("open_settings");
+    cycle.until(|s| {
+        s.settings("setup_app:fixture")["enabled"] == true
+            && s.settings("copy_connector_mcp_url")["enabled"] == true
+    });
+    cycle.control("setup_app:fixture");
+    let ready = cycle.until(|s| {
+        s.settings("app_maintenance:fixture").is_object()
+            && s.settings("first_signal_step")["text"] == "First Signal · Listen Locally"
+    });
+    let endpoint = format!("http://127.0.0.1:{shared_port}/mcp");
+    assert_eq!(ready.settings("remote_mcp_endpoint")["text"], endpoint);
+    let n = |view: &Value, name| view[name].as_f64().unwrap();
+    let mut narrowest: f64 = f64::INFINITY;
+    for (width, height) in [(520, 460), (480, 360)] {
+        f.send(
+            cycle.ui,
+            json!({"op":"test_resize_panel","surface":"settings","width":width,"height":height}),
+        );
+        for (style, value) in [("overlay", 1), ("legacy", 0)] {
+            f.send(
+                cycle.ui,
+                json!({"op":"test_tile_scroll_views","style":style}),
+            );
+            f.send(cycle.ui, json!({"op":"test_settings_scroll","offset":0}));
+            let s = inspect(&f, cycle.ui);
+            assert_eq!(s.settings("settings_panel")["width"], width);
+            assert_eq!(s.settings("settings_panel")["height"], height);
+            assert_eq!(s.settings("settings_apps_tab")["scroller_style"], value);
+            let instructions = s.settings("remote_mcp_instructions");
+            let disclosure = s.settings("remote_mcp_disclosure");
+            assert_eq!(instructions["font_size"], 11);
+            assert_eq!(instructions["maximum_lines"], 0);
+            assert_eq!(instructions["wraps"], true);
+            let instruction_width = n(&instructions, "width");
+            narrowest = narrowest.min(instruction_width);
+            if instruction_width <= 397.0 {
+                assert!(n(&instructions, "height") >= 56.0, "{instructions}");
+            }
+            assert_eq!(instructions["hidden"], false);
+            for id in [
+                "configure_remote_mcp_hub",
+                "open_remote_mcp_guide",
+                "remote_mcp_disclosure",
+            ] {
+                let action = s.settings(id);
+                assert!(
+                    n(&instructions, "y") > n(&action, "y") + n(&action, "height"),
+                    "{id}: {s}"
+                );
+                assert_eq!(action["can_become_key_view"], true, "{id}");
+            }
+            assert_eq!(disclosure["accessibility_label"], "Hide Instructions");
+        }
+    }
+    // Legacy scrollbar width varies by AppKit version; exercise at least the
+    // 397pt wrapping boundary even when the native scroller is wider.
+    assert!(
+        narrowest <= 397.0,
+        "narrowest instruction width: {narrowest}"
+    );
+    cycle.control("remote_mcp_disclosure");
+    let collapsed = inspect(&f, cycle.ui);
+    assert_eq!(
+        collapsed.settings("remote_mcp_instructions")["hidden"],
+        true
+    );
+    assert_eq!(
+        collapsed.settings("remote_mcp_disclosure")["accessibility_label"],
+        "Show Instructions"
+    );
+    assert_eq!(
+        collapsed.settings("first_signal_step")["text"],
+        ready.settings("first_signal_step")["text"]
+    );
+    cycle.control("dismiss_first_signal");
+    let dismissed = inspect(&f, cycle.ui);
+    assert!(dismissed.settings("first_signal_step").is_null());
+    assert_eq!(
+        dismissed.settings("remote_mcp_instructions")["hidden"],
+        true
+    );
+    cycle.control("remote_mcp_disclosure");
+    cycle.control("copy_connector_mcp_url");
+    let reopened = inspect(&f, cycle.ui);
+    assert!(reopened.settings("first_signal_step").is_null());
+    assert_eq!(
+        reopened.settings("remote_mcp_instructions")["hidden"],
+        false
+    );
+    assert_eq!(reopened["clipboard"], endpoint);
+}
+
+#[test]
 fn settings_four_agent_apps_fit_above_remote_connectors() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -3835,9 +4072,10 @@ fn settings_four_agent_apps_fit_above_remote_connectors() {
                         number(&label, "label_measured_width") <= number(&label, "label_width")
                     );
                     let status = snapshot.settings(&format!("settings_app_status:{id}"));
-                    let dot = snapshot.settings(&format!("settings_app_status_dot:{id}"));
+                    assert!(snapshot
+                        .settings(&format!("settings_app_status_dot:{id}"))
+                        .is_null());
                     assert!(top(&status) <= number(&label, "y"));
-                    assert_eq!(mid_y(&status), mid_y(&dot));
                     assert!(status["text"].as_str().unwrap().starts_with(if ready {
                         "Connected"
                     } else {
@@ -4423,6 +4661,39 @@ fn hosted_lan_invite_round_trips_through_desktop_paste_to_authenticated_hub() {
             .is_some_and(|host| !host.is_empty() && host != "0.0.0.0" && host != "[::]"));
         assert_eq!(url.port(), Some(port));
     }
+
+    // The client keeps the old token. Rotate it on the real Hub and use the
+    // resulting auth-recovery projection, not a hand-built readiness value.
+    control(&client, ui, "cancel_add_hub");
+    if inspect(&client, ui).settings("edit_hub:remote").is_object() {
+        control(&client, ui, "hub_options:remote");
+    }
+    host.action_ok(
+        json!({"op":"set_host_hub","enabled":true,"port":port,"bind":"127.0.0.1",
+        "auth_mode":"token","token":"replacement-token"}),
+    );
+    let mut rejected = Value::Null;
+    wait(|| {
+        let snapshot = client.snapshot();
+        if snapshot["settings"]["hubs"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["name"] == "remote" && row["status"] == "auth_required")
+        }) {
+            rejected = snapshot;
+        }
+        rejected.is_object()
+    });
+    client.send(ui, rejected);
+    let collapsed = inspect(&client, ui);
+    assert_eq!(
+        collapsed.settings("recover_hub:remote")["text"],
+        "Edit Hub…"
+    );
+    assert!(collapsed.settings("edit_hub:remote").is_null());
+    control(&client, ui, "hub_options:remote");
+    let expanded = inspect(&client, ui);
+    assert!(expanded.settings("recover_hub:remote").is_null());
+    assert_eq!(expanded.settings("edit_hub:remote")["text"], "Edit…");
 }
 
 #[test]
