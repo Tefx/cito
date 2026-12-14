@@ -78824,7 +78824,7 @@ phases:
   - id: v106.consolidate-captures-docs-and-release
     name: Consolidation, Real Light/Dark Captures, Docs Parity, Heavy Workspace Suite,
       Release Build & Isolated Smoke (M-8)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
       \ local:sig_e1880a6ba425495aad90f703a902a5e2\n[REQUIRES_SKILL: contract-and-simplicity]\
       \ [REQUIRES_SKILL: dse-closure]\n\nDeliver (Full consolidation across `eff5a3c7..HEAD`,\
@@ -78909,6 +78909,22 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-14T17:13:40.731378Z'
+    done_at: '2026-12-14T18:12:55.774363+00:00'
+    evidence: Integrated as 79df15a3d13af3b19f03bebb1181be85eb583d91 on ux/experience-rebuild
+      (worktree removed, CodeGraph synced). Reconciled docs/DESIGN.md, docs/EXPERIENCE.md,
+      README.md, and site/docs/guide.html (all 5 HTML paths and 110/110 baseline IDs
+      preserved; version 0.32.0 unchanged); refreshed tracked menu-dark.png (340x496pt
+      / 680x992px) and activity-dark.png (736x440pt / 1472x880px) plus distribution.rs;
+      captured & visually verified /tmp/cito-v106-inbox-{light,dark}-736x440.png and
+      /tmp/cito-v106-menu-{light,dark}.png. Verified swiftc debug & release -warnings-as-errors
+      (0 warnings), cargo fmt --check, cargo clippy --workspace --all-targets --locked
+      -- -D warnings, cargo test --workspace --locked (1,447 passed, 0 failed, 10
+      ignored; screenshot opt-in passed separately), cargo build --locked --release
+      at 0.32.0 (8 binaries refreshed, codesign --verify --deep --strict passed, nm/strings
+      0 HeadlessOracle matches), packaging/release.py check (0.32.0) + packaging unittest
+      (64 passed), Node site-clipboard.mjs (41 passed) + production-fed Rust Pi (2)
+      & MCP App (1) tests, and isolated disposable Cito.app smoke (/health 0.32.0,
+      UI pipes, @self Human UI ACK + agent cito_inbox ack=1, scratch removed).
   - id: v106.verify-visual-and-runtime
     name: Independent Visual, Accessibility & Runtime Observer Verification (736x440
       Light/Dark + Popover)
