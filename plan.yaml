@@ -78414,7 +78414,7 @@ phases:
   name: 'V106 Menu & Inbox DSE Closure (S-1..S-4, M-1..M-8), Consolidation, Real Captures
     & Independent FULL Gate [REQUIRES_SKILL: contract-and-simplicity] [REQUIRES_SKILL:
     dse-closure]'
-  status: pending
+  status: in_progress
   gate: 'All v106 steps DONE (reconciling dbdfff6417f0a9d38bff7f64b080f45ff859a87c
     with all remaining residuals of local:sig_e1880a6ba425495aad90f703a902a5e2 across
     Bucket 2 S-1..S-4 and Bucket 1 M-1..M-8): single-line Menu entrances with inline
@@ -78454,7 +78454,7 @@ phases:
   - id: v106.core-preview-and-identity-seams
     name: Rust Daemon Preview, Hub-Canonical Sender & UTF-8 Query Producer Seams (M-2,
       M-6, M-7 Core)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
       \ local:sig_e1880a6ba425495aad90f703a902a5e2\n[REQUIRES_SKILL: dse-closure]\n\
       \nDeliver (Rust producer seams for `[M-2]`, `[M-6]`, `[M-7]` — runs in parallel\
@@ -78510,10 +78510,12 @@ phases:
     - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
     - crates/cito-native/tests/support/daemon/config_and_hubs.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-14T16:04:05.767356Z'
   - id: v106.menu-entrances-and-hover-freshness
     name: Single-Line Menu Entrances, Native MenuControl Layout & Hover-Deferral Freshness
       (S-1, M-3)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
       \ local:sig_e1880a6ba425495aad90f703a902a5e2\n[REQUIRES_SKILL: contract-and-simplicity]\
       \ [REQUIRES_SKILL: dse-closure]\n\nDeliver (Bucket 2 `[S-1]` downward projection\
@@ -78584,6 +78586,8 @@ phases:
     - crates/cito-native/tests/support/ui/settlement.rs
     - crates/cito-native/tests/support/ui/oracle_e2e.rs
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-14T16:04:05.767746Z'
   - id: v106.reader-markdown-held-and-oracle
     name: Inbox Markdown Preview, Chrome/User Oracle Ranges, Compact Device Header,
       Async Copy & Held-Reason Rows (S-2, S-4, M-1, M-2, M-5)
