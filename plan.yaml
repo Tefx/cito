@@ -78454,7 +78454,7 @@ phases:
   - id: v106.core-preview-and-identity-seams
     name: Rust Daemon Preview, Hub-Canonical Sender & UTF-8 Query Producer Seams (M-2,
       M-6, M-7 Core)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
       \ local:sig_e1880a6ba425495aad90f703a902a5e2\n[REQUIRES_SKILL: dse-closure]\n\
       \nDeliver (Rust producer seams for `[M-2]`, `[M-6]`, `[M-7]` — runs in parallel\
@@ -78512,6 +78512,16 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-14T16:04:05.767356Z'
+    done_at: '2026-12-14T16:24:13.962666+00:00'
+    evidence: Integrated as c805af50 on ux/experience-rebuild (rebased from aa354438,
+      worktree cleaned). M-2 512-byte preview/parent preview & exact authorized full
+      lookup verified; M-6 Hub-canonical sender route stabilized across local-only
+      -> second enabled Hub -> local-only (from_scoped_id, in_reply_to, reply/ACK,
+      target/authority switch rejection); M-7 UTF-8 query byte preservation & NFC/NFD
+      café separation verified (noting U+0130/I+dot lowercasing behavior in state.rs:matches_activity
+      for Wave 2B Swift alignment). cargo fmt --check & clippy -D warnings passed;
+      daemon::mcp_and_inbox 77 passed, daemon::config_and_hubs 42 passed/1 ignored,
+      state 57 passed, daemon 166 passed.
   - id: v106.menu-entrances-and-hover-freshness
     name: Single-Line Menu Entrances, Native MenuControl Layout & Hover-Deferral Freshness
       (S-1, M-3)
