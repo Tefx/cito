@@ -5,9 +5,23 @@ struct MenuState {
     var dirty = true
     var rebuildDeferred = false
     var frozenFleetOrder: [Companion.FleetRoute]?
+    var inspectedOtherHub: String?
 }
 
-final class StatusPopover: NSPopover {
+final class StatusPopover: NSPopover, NSMenuDelegate {
+    private(set) weak var trackingMenu: NSMenu?
+    var onMenuTrackingEnd: (() -> Void)?
+
+    func menuWillOpen(_ menu: NSMenu) { trackingMenu = menu }
+    func menuDidClose(_ menu: NSMenu) {
+        guard trackingMenu === menu else { return }
+        trackingMenu = nil
+        // AppKit may deliver the selected command after menuDidClose.
+        RunLoop.main.perform(inModes: [.common, .eventTracking]) { [weak self] in
+            self?.onMenuTrackingEnd?()
+        }
+    }
+
     let rows = FlippedView()
     private let scroll = NSScrollView()
 
@@ -190,16 +204,39 @@ extension Companion: NSPopoverDelegate {
             useAppTitle: entry.use_app_title, appName: app)
     }
 
-    func menuProjectionRepresents(_ diagnostic: Diagnostic) -> Bool {
-        guard let owner = diagnostic.owner, !diagnostic.advisory, showsMenuHubControls,
-              owner.requestID == nil || owner.op == "hub_action" else { return false }
-        let message = diagnostic.message.trimmedWhitespace
-        return hubs.contains { hub in
-            guard (owner.hub.isEmpty || owner.hub == hub.name), showsAttentionDrawer(hub) else { return false }
-            let prefix = "\(hub.name) · "
-            let detail = message.hasPrefix(prefix) ? String(message.dropFirst(prefix.count)) : message
-            return hub.representsDiagnostic(detail)
+    private func menuRecoveryDiagnostic(for hub: Hub) -> Diagnostic? {
+        guard hub.name == effectiveTargetHub, showsAttentionDrawer(hub),
+              let notice = visibleMenuBanner, !notice.advisory, let owner = notice.owner,
+              let target = owner.control, target.hub == hub.name, target.authority == ControlAuthority(hub),
+              target.op == "hub_action" else { return nil }
+        // Only a mounted recovery action may present a receipt inline. Hub
+        // readiness text itself has no receipt owner, regardless of its wording.
+        switch target.object {
+        case .reconnect where showsMenuReconnect(hub): return notice
+        case .signIn where hub.authenticationAction != nil && hub.readiness != .connected: return notice
+        default: return nil
         }
+    }
+
+    func menuProjectionRepresents(_ diagnostic: Diagnostic) -> Bool {
+        guard !diagnostic.advisory, let hub = hubs.first(where: { $0.name == effectiveTargetHub }) else { return false }
+        return diagnostic.isRepresented(by: menuRecoveryDiagnostic(for: hub)?.owner)
+    }
+
+    private func showsMenuReconnect(_ hub: Hub) -> Bool {
+        !hubSignInPending(hub.name) && hub.readiness != .disabled && !hub.readiness.requiresAuthentication
+    }
+
+    private func settleMenuTracking() {
+        guard menuState.isOpen, menuState.dirty, hoveredMenuControl == nil, menuPopover.trackingMenu == nil else { return }
+        rebuild(preservingEditor: true)
+    }
+
+    private func canUseMountedMenuAction(_ view: NSView) -> Bool {
+        guard view.isDescendant(of: menuPopover.rows) else { return false }
+        guard menuState.isOpen && menuState.dirty else { return true }
+        settleMenuTracking()
+        return false
     }
 
     func invalidateMenuAuthority(_ hub: String) {
@@ -212,21 +249,21 @@ extension Companion: NSPopoverDelegate {
         if renderedScrollHub.isEmpty || renderedScrollHub == hub {
             discardMountedMenuScroll = true
             cancelSessionRename()
-            if hubs.first(where: { $0.name == hub })?.url.isEmpty == false { expandedSessionActions.removeAll() }
             inspectingSelectedHubAccount = false
             menuHostFilter = nil
         }
         menuState.dirty = true
     }
 
-    func updateMenuErrorRow() {
-        guard let notice = visibleMenuBanner else { return }
-        let message = notice.message
-        if let op = notice.owner?.op, Self.updateOps.contains(op), !notice.advisory,
-           mountedUpdates != nil || updateState?.error == message { return }
+    private func makeMenuDiagnosticRow(_ notice: Diagnostic, inline: Bool = false) -> NSView {
+        let message: String
+        if inline {
+            let operation = notice.owner?.control?.object == .signIn ? "Sign-in failed" : "Connection attempt failed"
+            message = "\(operation): \(notice.message)"
+        } else { message = notice.message }
         let label = NSTextField(wrappingLabelWithString: message)
         label.font = .systemFont(ofSize: 10)
-        label.textColor = notice.advisory ? CitoPalette.warningText : CitoPalette.dangerText
+        label.textColor = notice.advisory ? CitoPalette.Status.warning.textColor : CitoPalette.Status.danger.textColor
         let inset = CitoMetrics.menuInset
         let dismissWidth: CGFloat = 26, dismissHeight: CGFloat = 22
         let dismissX = CitoMetrics.menuWidth - inset - dismissWidth
@@ -234,7 +271,6 @@ extension Companion: NSPopoverDelegate {
         let labelHeight = label.measuredHeight(forWidth: labelWidth)
         let rowHeight = max(labelHeight, dismissHeight) + 6
         let row = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: rowHeight))
-        row.identifier = NSUserInterfaceItemIdentifier("menu_error_row")
         row.appearance = testAppearance
         label.frame = NSRect(x: inset, y: (rowHeight - labelHeight) / 2, width: labelWidth, height: labelHeight)
         row.addSubview(label)
@@ -244,21 +280,16 @@ extension Companion: NSPopoverDelegate {
         dismiss.toolTip = "Dismiss notice"; dismiss.setAccessibilityLabel("Dismiss notice")
         dismiss.pressed = { [weak self] in self?.menuBannerError = nil; self?.rebuild(preservingEditor: true, allowMovingTrackedActions: true) }
         row.addSubview(dismiss)
-        let rows = menuPopover.rows
-        if let header = rows.subviews.first { rows.addSubview(row, positioned: .above, relativeTo: header) }
-        else { rows.addSubview(row) }
+        return row
     }
 
     func popoverWillClose(_ notification: Notification) {
         guard menuState.isOpen else { return }
         menuState.isOpen = false
         menuState.frozenFleetOrder = nil
+        menuState.inspectedOtherHub = nil
         if inspectingSelectedHubAccount {
             inspectingSelectedHubAccount = false
-            menuState.dirty = true
-        }
-        if !expandedSessionActions.isEmpty {
-            expandedSessionActions.removeAll()
             menuState.dirty = true
         }
         if renamingSessionKey != nil {
@@ -307,84 +338,91 @@ extension Companion: NSPopoverDelegate {
         menuState.rebuildDeferred = false
     }
 
-    private func mountSessionActions(in card: NSView, listener: FleetEntry, id: String, pinned: Bool,
-                                     canPin: Bool, canSetScope: Bool, activityTimed: Bool) {
-        let height = CitoMetrics.sessionActionsHeight
-        let hairline = roundedView(NSRect(x: 0, y: height - 1, width: card.bounds.width, height: 1),
-                                   radius: 0, color: CitoPalette.channelCardBorder)
-        hairline.identifier = NSUserInterfaceItemIdentifier("session_actions_divider:\(id)")
-        card.addSubview(hairline)
-        func action(_ title: String, _ name: String, symbol: String? = nil) -> MenuControl {
-            let control = MenuControl(title, frame: NSRect(x: 0, y: 0, width: 0, height: 16), leadingSymbol: symbol, paddingX: 7)
-            control.identifier = NSUserInterfaceItemIdentifier("\(name):\(id)")
-            card.addSubview(control)
-            return control
-        }
-        var leading: [NSView] = []
-        var trailing: [NSView] = []
-        if listener.can_rename {
-            let rename = action("Rename", "rename")
-            rename.toolTip = "Rename this session"
-            rename.isEnabled = !draftEditFenceActive && renamingSessionKey != id
-            rename.pressed = { [weak self] in
-                guard let self, !self.draftEditFenceActive else { return }
-                self.cancelSessionRename()
-                let initial = listener.title ?? self.menuFleetTitle(listener, harnesses: self.harnessMap)
-                self.sessionRenameDraft = (id, initial, initial)
-                self.rebuild(revealSession: id)
+    private enum SessionScope: String, CaseIterable {
+        case personal = "self", workspace
+        var title: String { self == .personal ? "Only Me" : "Everyone" }
+        var help: String {
+            switch self {
+            case .personal: return "Only your sessions and devices on this Hub can find and message this session."
+            case .workspace: return "Anyone connected to this Hub can find and message this session."
             }
-            leading.append(rename)
+        }
+    }
+
+    private func mountSessionActions(in row: NSView, listener: FleetEntry, id: String, title: String,
+                                     device: String, pinned: Bool, canPin: Bool, canSetScope: Bool) -> NSView {
+        let menu = NSMenu()
+        let name = "Manage \(title) on \(device)"
+        let picker = InventoryPicker(frame: NSRect(x: 0, y: 0, width: 38, height: 22),
+            id: "more:\(id)", label: name, choices: [], selected: "") { [weak menu] command in
+            guard let item = menu?.items.first(where: { $0.identifier?.rawValue == command }),
+                  item.isEnabled, let action = item.action else { return }
+            NSApp.sendAction(action, to: item.target, from: item)
+        }
+        picker.pullsDown = true
+        picker.menu = menu
+        menu.delegate = menuPopover
+        let heading = NSMenuItem(title: "…", action: nil, keyEquivalent: "")
+        let scope = listener.scope.flatMap(SessionScope.init(rawValue:)) ?? .personal
+        heading.toolTip = canSetScope ? "\(name) · Scope: \(scope.title)" : name
+        menu.addItem(heading)
+        picker.select(heading)
+        func command(_ title: String, _ key: String, enabled: Bool = true,
+                     checked: Bool = false, help: String? = nil, run: @escaping (Companion) -> Void) {
+            menu.addCommand(title, id: key, enabled: enabled, state: checked ? .on : .off, help: help) { [weak self, weak picker] in
+                guard let self, let picker else { return }
+                picker.select(heading)
+                guard self.canUseMountedMenuAction(picker) else { return }
+                run(self)
+            }
+        }
+        command("Copy Address", "copy", help: listener.display_address) { owner in
+            if owner.copyText(listener.display_address) { owner.recordDirectoryReference(scopedID: listener.scoped_id) }
+        }
+        if listener.is_local && listener.can_rename {
+            command("Rename", "rename", enabled: !draftEditFenceActive && renamingSessionKey != id) { owner in
+                guard !owner.draftEditFenceActive else { return }
+                owner.cancelSessionRename()
+                let initial = listener.title ?? title
+                owner.sessionRenameDraft = (id, initial, initial)
+                owner.rebuild(revealSession: id)
+            }
         }
         if canPin {
-            let pin = action(pinned ? "Pinned" : "Pin", "pin", symbol: pinned ? "pin.fill" : "pin")
-            let lifetime = activityTimed ? "Unpinned sessions auto-retire after the idle timeout." : "Unpinned sessions stay listening while their endpoint is available; no idle timeout applies."
-            pin.toolTip = (pinned ? "Pinned. Unpin to follow Auto-Listen. " : "Pin this session. ") + lifetime + " Pinned sessions stay listening when Auto-Listen is turned off."
-            pin.setAccessibilityLabel(pinned ? "Unpin session" : "Pin session")
-            pin.pressed = { [weak self] in self?.emit(["op":"set_listen_mode","hub":listener.hub,"listener_id":listener.listener_id,"listen_mode":pinned ? "auto" : "manual"]) }
-            leading.append(pin)
+            let lifetime = harnessMap[listener.harness]?.idle_timeout_ms != nil
+                ? "Unpinned sessions auto-retire after the idle timeout."
+                : "Unpinned sessions stay listening while their endpoint is available; no idle timeout applies."
+            command(pinned ? "Unpin" : "Pin", "pin", help: lifetime + " Pinned sessions stay listening when Auto-Listen is turned off.") { owner in
+                owner.emit(["op":"set_listen_mode", "hub":listener.hub, "listener_id":listener.listener_id,
+                            "listen_mode":pinned ? "auto" : "manual"], from: .menu)
+            }
         }
         if canSetScope {
-            let committed = listener.scope ?? "self"
-            let choices: [InventoryPicker.Choice] = [
-                .init("self", "Only Me", help: "Only your sessions and devices on this Hub can find and message this session."),
-                .init("workspace", "Everyone", help: "Anyone connected to this Hub can find and message this session.")
-            ]
-            let picker = InventoryPicker(frame: .zero,
-                id: "scope:\(id)", label: "Who can find this session", choices: choices, selected: committed) { [weak self, weak card] scope in
-                guard let self, let card, let picker: InventoryPicker = findView(in: card, id: "scope:\(id)") else { return }
-                // AppKit selects before sending the action; the projection owns the checkmark.
-                picker.select(picker.itemArray.first { $0.identifier?.rawValue == committed })
-                if menuState.isOpen && menuState.dirty {
-                    rebuild(preservingEditor: true, allowMovingTrackedActions: true)
-                    return
+            func scopePending(_ owner: Companion) -> Bool {
+                owner.pendingControls.values.contains {
+                    $0.op == "set_scope" && $0.hub == listener.hub &&
+                        $0.bannerOwner.control?.object == .listener(listener.listener_id)
                 }
-                guard scope != committed, !pendingControls.values.contains(where: {
-                    $0.op == "set_scope" && $0.hub == listener.hub && $0.bannerOwner.target == listener.listener_id
-                }) else { return }
-                emit(["op":"set_scope","hub":listener.hub,"listener_id":listener.listener_id,"scope":scope], from: .menu)
             }
-            picker.controlSize = .mini
-            picker.sizeToFit()
-            picker.frame.size.height = 16
-            card.addSubview(picker)
-            leading.append(picker)
+            let pending = scopePending(self)
+            for choice in SessionScope.allCases {
+                command("Scope: \(choice.title)", choice.rawValue, enabled: !pending, checked: choice == scope, help: choice.help) { owner in
+                    guard choice != scope, !scopePending(owner) else { return }
+                    owner.emit(["op":"set_scope", "hub":listener.hub, "listener_id":listener.listener_id, "scope":choice.rawValue], from: .menu)
+                }
+            }
         }
-        let message = makeSessionMessageControl(listener, id: id, height: 16)
-        card.addSubview(message)
-        trailing.append(message)
-        if listener.can_stop, let sessionID = listener.session_id {
-            let stop = action("Stop", "stop")
-            stop.style = .destructiveHover
-            stop.toolTip = "Stop only this session and keep it stopped. Auto-Listen on \(listener.hub) stays unchanged."
-            stop.pressed = { [weak self] in self?.emit(["op":"unlisten_session","hub":listener.hub,"harness":listener.harness,"session_id":sessionID]) }
-            trailing.append(stop)
+        if listener.is_local && listener.can_stop, let sessionID = listener.session_id {
+            command("Stop", "stop", help: "Stop only this session and keep it stopped. Auto-Listen on \(listener.hub) stays unchanged.") { owner in
+                owner.emit(["op":"unlisten_session", "hub":listener.hub, "harness":listener.harness, "session_id":sessionID], from: .menu)
+            }
         }
-        layoutBar(in: card, insetLeft: 6, insetRight: 6, y: 0, height: height, spacing: 5,
-                  leading: leading, trailing: trailing)
+        row.addSubview(picker)
+        return picker
     }
 
     private func makeSessionMessageControl(_ listener: FleetEntry, id: String, height: CGFloat) -> MenuControl {
-        let message = MenuControl("Message", frame: NSRect(x: 0, y: 0, width: 24, height: height), symbol: "bubble.left")
+        let message = MenuControl("Message", frame: NSRect(x: 0, y: 0, width: 0, height: height), paddingX: 3)
         message.identifier = NSUserInterfaceItemIdentifier("message:\(id)")
         message.style = .subtleHeader
         message.isEnabled = !draftEditFenceActive && listener.can_message
@@ -462,8 +500,7 @@ extension Companion: NSPopoverDelegate {
             default: button.setHelp("Settings (⌘, in Cito)")
             }
         }
-        row.addSubview(roundedView(NSRect(x: CitoMetrics.menuInset, y: 0, width: CitoMetrics.menuRailWidth, height: 1),
-            radius: 0, color: CitoPalette.channelCardBorder))
+        row.addSubview(separator(NSRect(x: CitoMetrics.menuInset, y: 0, width: CitoMetrics.menuRailWidth, height: 1)))
         return row
     }
 
@@ -485,8 +522,7 @@ extension Companion: NSPopoverDelegate {
     private func configureMenuUnreadBadge(in button: MenuControl) {
         button.inlineBadge?.stringValue = unreadCount > 99 ? "99+" : unreadCount > 0 ? String(unreadCount) : ""
         button.inlineBadge?.isHidden = unreadCount <= 0
-        let name = unreadCount > 0 ? "Inbox, \(unreadCount) unread" : "Inbox"
-        button.setAccessibilityLabel(name)
+        button.setAccessibilityLabel("Inbox, \(unreadCount) unread")
     }
 
     private func refreshMenuUnreadBadge() {
@@ -510,27 +546,27 @@ extension Companion: NSPopoverDelegate {
                  revealSession: String? = nil, allowMovingTrackedActions: Bool = false) {
         updateStatusItem()
         menuState.dirty = true
-        // A passive frame may insert a warning or move an entire scroll container.
-        // Keep the occupied hit target in place, but never dispatch its stale action.
+        // A healthy frame re-arms attention even if no frame can render yet.
+        let attentionHubs = hubs.filter(needsAttention)
+        dismissedAttentionHubs.formIntersection(attentionHubs.map(\.name))
+        if !attentionHubs.contains(where: { $0.name == menuState.inspectedOtherHub }) {
+            menuState.inspectedOtherHub = nil
+        }
+        // Preserve the hit target, not its authority to dispatch old actions.
         if menuState.isOpen && preservingEditor && !allowMovingTrackedActions,
-           hoveredMenuControl != nil {
+           hoveredMenuControl != nil || menuPopover.trackingMenu != nil {
             if let control = hoveredMenuControl, mountedMenuEntrances.map({ control.isDescendant(of: $0) }) != true {
                 control.invalidatePress()
             }
             refreshMenuUnreadBadge()
             refreshMenuDirectoryShortcut()
-            if let picker: InventoryPicker = findView(in: menuPopover.rows, id: "menu_hub_picker") {
-                picker.replaceChoices(menuHubChoices(), selected: effectiveTargetHub)
-            }
             return
         }
         let targetHub = effectiveTargetHub
-        dismissedAttentionHubs.formIntersection(hubs.filter(needsAttention).map(\.name))
         let sameHub = targetHub == renderedScrollHub
         if !sameHub {
             inspectingSelectedHubAccount = false
             menuHostFilter = nil
-            expandedSessionActions.removeAll()
         }
         guard menuState.isOpen || renderingForInspection else { return }
         let map = harnessMap
@@ -560,7 +596,6 @@ extension Companion: NSPopoverDelegate {
             if entry.is_local { return localSessionIDs[entry.listener_id] ?? entry.scoped_id }
             return "\(entry.host_id):\(entry.scoped_id)"
         }
-        expandedSessionActions.formIntersection(sortedFleet.map(rowID))
         if let key = renamingSessionKey, !localFleet.contains(where: { $0.can_rename && rowID($0) == key }) {
             cancelSessionRename()
         }
@@ -569,8 +604,7 @@ extension Companion: NSPopoverDelegate {
         let root = menuPopover.rows
         let focusedID = (root.window?.firstResponder as? NSControl)?.identifier?.rawValue
         let editingField = preservingEditor && renameField?.currentEditor() != nil ? renameField : nil
-        let editingCard = editingField?.superview
-        let editingRow = editingCard?.superview
+        let editingRow = editingField?.superview
         let retainedRoot = editingField.flatMap { field in root.subviews.first { field.isDescendant(of: $0) } }
         let retainedScroll = retainedRoot as? NSScrollView
         menuState.rebuildDeferred = retainedRoot != nil
@@ -674,8 +708,28 @@ extension Companion: NSPopoverDelegate {
         let showHubControls = showsMenuHubControls
         for hub in hubs where showHubControls {
             let attention = showsAttentionDrawer(hub)
-            let account = hub.name == targetHub && inspectingSelectedHubAccount && !needsAttention(hub)
+            let current = hub.name == targetHub
+            let account = current && inspectingSelectedHubAccount && !needsAttention(hub)
             guard attention || account else { continue }
+            if !current {
+                let expanded = menuState.inspectedOtherHub == hub.name
+                let disclosure = MenuControl("\(hub.name) · \(hub.readiness.label)",
+                    frame: NSRect(x: CitoMetrics.menuInset, y: 2, width: CitoMetrics.menuRailWidth, height: 24),
+                    leadingSymbol: expanded ? "chevron.down" : "chevron.right", color: CitoPalette.Status.warning.textColor)
+                disclosure.identifier = NSUserInterfaceItemIdentifier("other_hub_attention:\(hub.name)")
+                disclosure.label.alignment = .left
+                disclosure.style = .subtleHeader
+                disclosure.setHelp("\(expanded ? "Hide" : "Show") recovery for \(hub.name)")
+                disclosure.pressed = { [weak self] in
+                    guard let self else { return }
+                    menuState.inspectedOtherHub = expanded ? nil : hub.name
+                    rebuild(preservingEditor: true, allowMovingTrackedActions: true)
+                }
+                let row = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 28))
+                row.addSubview(disclosure)
+                host(row, id: "other_hub_row:\(hub.name)")
+                guard expanded else { continue }
+            }
             let drawer = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 32))
             var controls: [NSView] = []
             func button(_ title: String, _ id: String, symbol: String? = nil, run: @escaping () -> Void) -> MenuControl {
@@ -687,7 +741,7 @@ extension Companion: NSPopoverDelegate {
             }
             let readiness = hub.readiness
             let signingIn = hubSignInPending(hub.name)
-            if attention && !signingIn && readiness != .disabled && !readiness.requiresAuthentication {
+            if attention && showsMenuReconnect(hub) {
                 button(readiness == .connected ? "Reconnect" : "Connect", "reconnect") { [weak self] in
                     self?.emit(["op": "hub_action", "hub": hub.name, "action": "reconnect"], from: .menu)
                 }.style = .prominent
@@ -728,6 +782,9 @@ extension Companion: NSPopoverDelegate {
                 drawer.frame.size.height = height + 40
             }
             host(drawer, id: "\(account ? "account_drawer" : "drawer"):\(hub.name)")
+            if let notice = menuRecoveryDiagnostic(for: hub) {
+                host(makeMenuDiagnosticRow(notice, inline: true), id: "menu_recovery_error:\(hub.name)")
+            }
         }
         if showHubControls, let hub = humanHub {
             let details = MenuControl("Hub Options", frame: NSRect(x: 0, y: 0, width: 22, height: 22), symbol: "ellipsis.circle")
@@ -745,9 +802,15 @@ extension Companion: NSPopoverDelegate {
             let x = max(48, 56 + subWidth)
             let width = CitoMetrics.menuWidth - CitoMetrics.menuInset - x - 26
             let picker = InventoryPicker(frame: NSRect(x: x, y: 8, width: width, height: 24),
-                id: "menu_hub_picker", label: "Menu Hub", choices: menuHubChoices(), selected: targetHub) { [weak self] in
-                self?.selectMenuHub($0)
+                id: "menu_hub_picker", label: "Menu Hub", choices: menuHubChoices(), selected: targetHub) { [weak self, weak header] in
+                guard let self, let header, let picker: InventoryPicker = findView(in: header, id: "menu_hub_picker") else { return }
+                guard canUseMountedMenuAction(picker) else {
+                    picker.select(picker.itemArray.first { $0.identifier?.rawValue == targetHub })
+                    return
+                }
+                selectMenuHub($0)
             }
+            picker.menu?.delegate = menuPopover
             picker.isEnabled = hubs.count > 1
             header.addSubview(picker)
             header.addSubview(details)
@@ -770,6 +833,12 @@ extension Companion: NSPopoverDelegate {
                 return group[index]
             }
         }.prefix(8)
+        func candidateIsOpen(_ candidate: Candidate) -> Bool {
+            candidate.endpoint_pid != nil || map[candidate.harness]?.pid_bound == false
+        }
+        func candidateCanListen(_ candidate: Candidate) -> Bool {
+            hubConnected && candidate.needs_reload != true && candidateIsOpen(candidate)
+        }
         let showAvailable = !visibleAvailable.isEmpty || !targetHub.isEmpty
         let revealAvailable = sortedFleet.isEmpty && !visibleAvailable.isEmpty
         let availableExpanded = revealAvailable || !availableCollapsed
@@ -792,8 +861,14 @@ extension Companion: NSPopoverDelegate {
                 self.emit(["op":"human_inbox_update", "hub":hub.name, "principal_id":principal,
                            "expected_control_revision":revision, "paused":false], from: .menu)
             }
-            row.addSubview(notice); row.addSubview(resume)
-            layoutBar(in: row, y: 4, height: 22, flexible: notice, trailing: [resume])
+            let channels = MenuControl("Channels", frame: NSRect(x: 0, y: 0, width: 0, height: 22))
+            channels.identifier = NSUserInterfaceItemIdentifier("paused_inbox_channels")
+            channels.pressed = { [weak self] in
+                self?.closeStatusPopover()
+                self?.openSettingsPanel(tab: .channels, channelHub: hub.name)
+            }
+            row.addSubview(notice); row.addSubview(resume); row.addSubview(channels)
+            layoutBar(in: row, y: 4, height: 22, flexible: notice, trailing: [resume, channels])
             host(row, id: "inbox_notice_row")
         }
         host(makeMenuEntrances(), id: "directory_row")
@@ -843,8 +918,12 @@ extension Companion: NSPopoverDelegate {
             let filter = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 30))
             let choices: [InventoryPicker.Choice] = [.init("", "All Devices")] + hostLabels.map { .init($0.0, $0.1) }
             let picker = InventoryPicker(frame: NSRect(x: CitoMetrics.menuInset, y: 3, width: CitoMetrics.menuRailWidth, height: 24),
-                id: "fleet_device_picker", label: "Device", choices: choices, selected: menuHostFilter ?? "") { [weak self] id in
-                guard let self else { return }
+                id: "fleet_device_picker", label: "Device", choices: choices, selected: menuHostFilter ?? "") { [weak self, weak filter] id in
+                guard let self, let filter, let picker: InventoryPicker = findView(in: filter, id: "fleet_device_picker") else { return }
+                guard canUseMountedMenuAction(picker) else {
+                    picker.select(picker.itemArray.first { $0.identifier?.rawValue == (self.menuHostFilter ?? "") })
+                    return
+                }
                 let hostID = id.isEmpty ? nil : id
                 guard menuHostFilter != hostID else { return }
                 menuHostFilter = hostID
@@ -858,118 +937,69 @@ extension Companion: NSPopoverDelegate {
                 menuScrollAnchors.removeValue(forKey: "active_scroll:\(targetHub)")
                 rebuild(preservingEditor: true, allowMovingTrackedActions: true)
             }
+            picker.menu?.delegate = menuPopover
             filter.addSubview(picker)
             host(filter, id: "fleet_host_filter")
         }
         let rowHeight = CitoMetrics.sessionCardHeight + CitoMetrics.sessionRowGap
-        let hostHeight: CGFloat = 24
-        let cardBudget = showAvailable && availableExpanded ? 4 * rowHeight : CitoMetrics.sessionViewportHeight
-        let viewportBudget = cardBudget + hostHeight
+        let viewportBudget = showAvailable && availableExpanded ? 4 * rowHeight : CitoMetrics.sessionViewportHeight
         let workspaceSupported = targetHubObj?.auth_mode == "oidc" && targetHubObj?.supports_workspace_scope == true
         let scopeAvailable = workspaceSupported && targetReadiness != .disabled && !targetReadiness.requiresAuthentication
-        func layout(_ entry: FleetEntry) -> (managed: Bool, canSetScope: Bool, stripHeight: CGFloat, height: CGFloat) {
-            let canSetScope = entry.is_local && scopeAvailable && entry.can_set_scope
-            let managed = entry.is_local && ((autoListen && entry.can_pin) || entry.can_rename || entry.can_stop || canSetScope)
-            let id = rowID(entry)
-            let strip = managed && expandedSessionActions.contains(id) ? CitoMetrics.sessionActionsHeight : 0
-            return (managed, canSetScope, strip, rowHeight + strip + (id == renamingSessionKey ? 8 : 0))
-        }
-        let activeGroups = visibleHosts.map { group in
-            let key = "\(targetHub):host:\(group.id)"
-            let collapsed = collapsedGroups.contains(key)
-            // Keep the active editor mounted even when its siblings collapse.
-            let entries = collapsed ? group.entries.filter { rowID($0) == renamingSessionKey } : group.entries
-            return (group: group, key: key, collapsed: collapsed, entries: entries)
-        }
-        let heights = activeGroups.flatMap { [hostHeight] + $0.entries.map { layout($0).height } }
+        let visibleFleet = orderedFleet.filter { menuHostFilter == nil || menuHostFilter == $0.host_id }
+        func height(_ entry: FleetEntry) -> CGFloat { rowHeight + (rowID(entry) == renamingSessionKey ? 8 : 0) }
+        let heights = visibleFleet.map(height)
         var viewportHeight: CGFloat = 0
         for height in heights {
             guard viewportHeight + height <= viewportBudget else { break }
             viewportHeight += height
         }
-        // End the resting viewport on a mounted row boundary, including host headers.
+        // End the resting viewport on a mounted session boundary.
         // Switch between inline and scrolled containment only after editing ends.
         let activeScroll = retainedRoot == nil && heights.reduce(0, +) > viewportHeight
             ? makeMenuScroll(height: viewportHeight) : retainedScroll
         activeScroll?.frame.size.height = viewportHeight
         let activeWidth = activeScroll?.contentSize.width ?? CitoMetrics.menuWidth
+        // Reserve the system's legacy scrollbar before sizing rows. On SDKs
+        // where legacy chrome takes 17pt instead of 15pt, give back the extra
+        // margin rather than clipping fixed-size labels or controls.
+        let railWidth: CGFloat = activeScroll?.scrollerStyle == .legacy ? 287 : 302
+        let railInset = max(CitoMetrics.menuInset, (activeWidth - railWidth) / 2)
         func appendSession(_ listener: FleetEntry) {
-            let (managed, canSetScope, stripHeight, height) = layout(listener)
-            // A Node can occur on more than one device. Local editor IDs stay scoped to the Node.
             let id = rowID(listener)
             let pinned = autoListen && listener.listen_mode == "manual"
             let workspace = workspaceSupported && listener.scope == "workspace"
-            let expanded = expandedSessionActions.contains(id)
-            let cardHeight = height - CitoMetrics.sessionRowGap
-            let rowSize = NSSize(width: activeWidth, height: height)
-            let cardFrame = NSRect(x: CitoMetrics.menuInset, y: CitoMetrics.sessionRowGap / 2,
-                width: activeWidth - 2 * CitoMetrics.menuInset, height: cardHeight)
-            let row: NSView, card: NSView
-            if id == renamingSessionKey, retainedRoot != nil, let editingRow, let editingCard {
-                row = editingRow; card = editingCard
-                row.frame.size = rowSize; card.frame = cardFrame
-                for view in card.subviews where view !== editingField { view.removeFromSuperview() }
-            } else {
-                row = NSView(frame: NSRect(origin: .zero, size: rowSize))
-                card = roundedView(cardFrame, radius: CitoMetrics.cardRadius,
-                    color: CitoPalette.channelCardFill, border: CitoPalette.channelCardBorder)
-                card.identifier = NSUserInterfaceItemIdentifier("session_card:\(id)")
-                row.addSubview(card)
-            }
+            let row = id == renamingSessionKey ? editingRow ?? NSView() : NSView()
+            row.frame.size = NSSize(width: activeWidth, height: height(listener))
+            for view in row.subviews where view !== editingField { view.removeFromSuperview() }
             activeRows.append((id: "session:\(id)", view: row))
-            let titleX: CGFloat = 42
-            let badge = makeHarnessBadge(NSRect(x: 10, y: stripHeight + 9, width: 24, height: 24),
+            let titleX = railInset + 32
+            let badge = makeHarnessBadge(NSRect(x: railInset, y: 11, width: 24, height: 24),
                 radius: 6, iconInset: 5, harness: listener.harness, harnesses: map)
             badge.identifier = NSUserInterfaceItemIdentifier("session_badge:\(id)")
-            card.addSubview(badge)
-
-            var trailing: [MenuControl] = []
-            if expanded {
-                let copy = MenuControl("Copy", frame: NSRect(x: 0, y: 0, width: 0, height: 22),
-                                       leadingSymbol: "doc.on.doc", paddingX: 7)
-                copy.label.font = .systemFont(ofSize: 10.5, weight: .medium)
-                copy.setAccessibilityLabel("Copy address")
-                copy.reservedTitles = [("Copy", "doc.on.doc"), ("✓ Copied", nil)]
-                let key = TransientFeedbackStore.Key(.menuCopy, "copy:\(id)", authority: listener.hub)
-                copy.identifier = NSUserInterfaceItemIdentifier("copy:\(id)")
-                copy.toolTip = listener.display_address
-                copy.showFeedback(key: key)
-                copy.pressed = { [weak self, weak copy] in
-                    guard let self, self.copyText(listener.display_address, control: copy, key: key) else { return }
-                    self.recordDirectoryReference(scopedID: listener.scoped_id)
-                }
-                trailing.append(copy)
-            }
-            if !managed { trailing.append(makeSessionMessageControl(listener, id: id, height: 22)) }
-            let more = MenuControl(expanded ? "Hide session actions" : "Show session actions, including Copy address",
-                frame: NSRect(x: 0, y: 0, width: 22, height: 22), symbol: "ellipsis")
-            more.identifier = NSUserInterfaceItemIdentifier("more:\(id)")
-            more.style = .subtleHeader
-            more.pressed = { [weak self] in
-                guard let self else { return }
-                if expanded { self.expandedSessionActions.remove(id) }
-                else { self.expandedSessionActions.insert(id) }
-                self.rebuild(revealSession: id)
-            }
-            trailing.append(more)
-            for control in trailing { card.addSubview(control) }
-            layoutBar(in: card, y: stripHeight + 10, height: 22, spacing: 4, trailing: trailing)
-            let textWidth = trailing[0].frame.minX - 4 - titleX
-
+            row.addSubview(badge)
             let title = menuFleetTitle(listener, harnesses: map)
+            let device = labels[listener.host_id] ?? (listener.is_local ? "This Mac" : "Remote Host")
+            let message = makeSessionMessageControl(listener, id: id, height: 22)
+            row.addSubview(message)
+            let more = mountSessionActions(in: row, listener: listener, id: id, title: title, device: device, pinned: pinned,
+                canPin: listener.is_local && autoListen && listener.can_pin,
+                canSetScope: listener.is_local && scopeAvailable && listener.can_set_scope)
+            layoutBar(in: row, insetRight: railInset, y: 12, height: 22, trailing: [message, more])
+            let textWidth = message.frame.minX - CitoMetrics.gap - titleX
             let cwd = listener.cwd.map { compactHomePath($0) } ?? ""
             let branch = sessionBranchSuffix(listener.branch)
             let about = listener.display_about ?? ""
-            let availability = listener.availability == "DISCONNECTED_RETAINED" ? "Offline" : ""
+            let offline = listener.availability == "DISCONNECTED_RETAINED"
+            let identity = offline ? "\(device) · Offline" : device
             let location = cwd.isEmpty ? listener.branch.flatMap { branch.isEmpty ? nil : $0 } ?? "" : cwd + branch
-            let detail = [availability, location, about].filter { !$0.isEmpty }.joined(separator: " — ")
+            let detail = [identity, location, about].filter { !$0.isEmpty }.joined(separator: " — ")
             let fullLocation = listener.cwd.map { $0 + branch } ?? location
-            let fullDetail = [availability, fullLocation, about].filter { !$0.isEmpty }.joined(separator: " — ")
-            let path = textLabel(detail, NSRect(x: titleX, y: stripHeight + 6, width: textWidth, height: 14),
-                size: 10.5, color: CitoPalette.secondaryText)
+            let fullDetail = [identity, fullLocation, about].filter { !$0.isEmpty }.joined(separator: " — ")
+            let path = textLabel(detail, NSRect(x: titleX, y: 8, width: textWidth, height: 14),
+                size: 10.5, color: CitoPalette.Status.neutral.textColor)
             path.identifier = NSUserInterfaceItemIdentifier("session_detail:\(id)")
             path.showMenuOverflow(fullDetail)
-            card.addSubview(path)
+            row.addSubview(path)
 
             if let draft = sessionRenameDraft, draft.key == id {
                 let field: NSTextField
@@ -989,9 +1019,9 @@ extension Companion: NSPopoverDelegate {
                 field.frame = NSRect(x: titleX, y: path.frame.maxY, width: textWidth, height: 24)
                 field.isEditable = !draftEditFenceActive
                 field.isSelectable = !draftEditFenceActive
-                if field.superview !== card {
+                if field.superview !== row {
                     if field.stringValue != draft.text { field.stringValue = draft.text }
-                    card.addSubview(field)
+                    row.addSubview(field)
                 }
                 renameField = field
                 if retainedRoot == nil && (existingRenameField == nil || renameSelection != nil) {
@@ -1009,50 +1039,23 @@ extension Companion: NSPopoverDelegate {
                     (workspace ? [("workspace", "person.2.fill", "Visible to everyone", CitoPalette.infoText)] : [])
                 let titleFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
                 let titleWidth = min(textWidth - CGFloat(indicators.count) * 14, measureTextWidth(title, font: titleFont) + 4)
-                let label = textLabel(title, NSRect(x: titleX, y: stripHeight + 20, width: titleWidth, height: 16),
+                let label = textLabel(title, NSRect(x: titleX, y: 22, width: titleWidth, height: 16),
                     size: 12.5, weight: .semibold)
                 label.identifier = NSUserInterfaceItemIdentifier("session_title:\(id)")
                 label.showMenuOverflow()
-                card.addSubview(label)
+                row.addSubview(label)
                 for (index, indicator) in indicators.enumerated() {
                     let icon = NSImageView(frame: NSRect(x: label.frame.maxX + 4 + CGFloat(index) * 14,
-                        y: stripHeight + 23, width: 10, height: 10))
+                        y: 25, width: 10, height: 10))
                     icon.identifier = NSUserInterfaceItemIdentifier("session_\(indicator.kind):\(id)")
                     icon.image = NSImage(systemSymbolName: indicator.symbol, accessibilityDescription: indicator.label)
                     icon.contentTintColor = indicator.tint
                     icon.toolTip = indicator.label
-                    card.addSubview(icon)
+                    row.addSubview(icon)
                 }
             }
-            if stripHeight > 0 {
-                mountSessionActions(in: card, listener: listener, id: id, pinned: pinned,
-                    canPin: autoListen && listener.can_pin, canSetScope: canSetScope,
-                    activityTimed: map[listener.harness]?.idle_timeout_ms != nil)
-            }
         }
-        for (group, key, collapsed, entries) in activeGroups {
-            let title = (labels[group.id] ?? group.title) + fleetCountSuffix(fleetCounts(group.entries))
-            let row = NSView(frame: NSRect(x: 0, y: 0, width: activeWidth, height: hostHeight))
-            let toggle = MenuControl(title, frame: row.bounds.insetBy(dx: CitoMetrics.menuInset, dy: 1),
-                leadingSymbol: collapsed ? "chevron.right" : "chevron.down", color: CitoPalette.secondaryText)
-            toggle.identifier = NSUserInterfaceItemIdentifier("toggle_fleet_host:\(group.id)")
-            toggle.style = .subtleHeader
-            toggle.label.font = .systemFont(ofSize: 10, weight: .semibold)
-            toggle.label.alignment = .left
-            toggle.label.lineBreakMode = .byTruncatingMiddle
-            toggle.setAccessibilityLabel((collapsed ? "Expand " : "Collapse ") + title)
-            toggle.layoutContents()
-            toggle.pressed = { [weak self] in
-                guard let self else { return }
-                if self.collapsedGroups.remove(key) == nil {
-                    self.collapsedGroups.insert(key)
-                }
-                self.rebuild(preservingEditor: true, allowMovingTrackedActions: true)
-            }
-            row.addSubview(toggle)
-            activeRows.append((id: "fleet_group:\(group.id)", view: row))
-            entries.forEach(appendSession)
-        }
+        visibleFleet.forEach(appendSession)
         hostRows(activeRows, in: activeScroll, id: "active_scroll")
         if activeScroll == nil {
             // All rows are visible again; a later scroll starts without a stale anchor.
@@ -1071,8 +1074,13 @@ extension Companion: NSPopoverDelegate {
         }
         if revealAvailable {
             let row = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 28))
-            row.addSubview(textLabel("Choose + Listen below to connect a session.",
-                NSRect(x: 16, y: 6, width: CitoMetrics.menuRailWidth, height: 16), color: CitoPalette.secondaryText))
+            let guidance: String
+            if visibleAvailable.contains(where: candidateCanListen) { guidance = "Choose + Listen below to connect a session." }
+            else if !hubConnected { guidance = "Restore Hub access to start listening." }
+            else if visibleAvailable.contains(where: { $0.needs_reload == true }) { guidance = "Reload a session below to enable Listen." }
+            else { guidance = "Open a session in its app to enable Listen." }
+            row.addSubview(textLabel(guidance, NSRect(x: 16, y: 6, width: CitoMetrics.menuWidth - 32, height: 16),
+                                     color: CitoPalette.Status.neutral.textColor))
             host(row, id: "empty_listen_guidance")
         } else if sortedFleet.isEmpty {
                 let row = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 92))
@@ -1082,7 +1090,10 @@ extension Companion: NSPopoverDelegate {
                 icon.contentTintColor = CitoPalette.secondaryText; card.addSubview(icon)
                 let textWidth = card.bounds.width - 52
                 card.addSubview(textLabel("No agent sessions listening", NSRect(x: 44, y: 57, width: textWidth, height: 18), size: 13, weight: .semibold))
-                let subtitle = !(settings?.apps.contains(where:{$0.isConfigured}) ?? true) ? "Connect your coding apps in Settings to start" : "Open a coding session in your app or configure Human Channels"
+                let subtitle: String
+                if !hubConnected { subtitle = "Restore Hub access to start listening." }
+                else if settings?.apps.contains(where: { $0.isConfigured }) == false { subtitle = "Connect your coding apps in Settings to start" }
+                else { subtitle = "Open a coding session in your app or configure Human Channels" }
                 let emptyHint = textLabel(subtitle, NSRect(x:44,y:32,width:textWidth,height:26),size:10,color:CitoPalette.secondaryText)
                 emptyHint.maximumNumberOfLines = 2; emptyHint.lineBreakMode = .byWordWrapping
                 card.addSubview(emptyHint)
@@ -1107,7 +1118,7 @@ extension Companion: NSPopoverDelegate {
         // Sessions available to listen from this Mac on the selected Hub.
         if showAvailable {
             let availHeader = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 26))
-            availHeader.addSubview(roundedView(NSRect(x: 12, y: 24, width: CitoMetrics.menuRailWidth, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08)))
+            availHeader.addSubview(separator(NSRect(x: 12, y: 24, width: CitoMetrics.menuRailWidth, height: 1)))
             let toggleAvailable = MenuControl("AVAILABLE ON THIS MAC · \(availableTotal)",
                 frame: NSRect(x: 0, y: 0, width: 0, height: 22),
                 leadingSymbol: availableExpanded ? "chevron.down" : "chevron.right", color: CitoPalette.secondaryText, radius: 6)
@@ -1190,9 +1201,6 @@ extension Companion: NSPopoverDelegate {
                 let vb = resolveHarnessVisual(b, harnesses: map)
                 return va.order != vb.order ? va.order < vb.order : a < b
             }
-            func candidateIsOpen(_ candidate: Candidate) -> Bool {
-                candidate.needs_reload == true || candidate.endpoint_pid != nil || map[candidate.harness]?.pid_bound == false
-            }
             let groups = orderedHarnesses.map { harness in
                 let key = "\(targetHub):\(harness)"
                 return (harness: harness, items: groupsByHarness[harness]!, key: key, isCollapsed: collapsedGroups.contains(key),
@@ -1236,10 +1244,9 @@ extension Companion: NSPopoverDelegate {
             let candidateWidth = scroll?.contentSize.width ?? CitoMetrics.menuWidth
             let actionRight = candidateWidth - CitoMetrics.menuInset
             let textWidth = candidateWidth - textInset
-            let wrapWidth = textWidth - (scroll.map(settingsScrollerAllowance) ?? 0)
             var availableRows: [(id: String, view: NSView)] = []
             for (harness, items, groupKey, isCollapsed, visual) in groups {
-                let openCount = items.filter { candidateIsOpen($0) }.count
+                let openCount = items.filter { $0.needs_reload == true || candidateIsOpen($0) }.count
                 let noun = openCount == items.count ? "open" : openCount == 0 ? "recent" : "sessions"
                 let groupTitle = "\(visual.name) · \(items.count) \(noun)"
                 let groupRow = NSView(frame: NSRect(x: 0, y: 0, width: candidateWidth, height: groupHeight))
@@ -1274,7 +1281,7 @@ extension Companion: NSPopoverDelegate {
                 if !isCollapsed {
                     for c in items {
                         let hintText = candidateHint(c, harnessName: visual.name)
-                        let hintHeight = reloadHintHeight(hintText, textWidth: wrapWidth)
+                        let hintHeight = reloadHintHeight(hintText, textWidth: textWidth)
                         let rowHeight = candidateBaseHeight + hintHeight
                         let row = NSView(frame: NSRect(x: 0, y: 0, width: candidateWidth, height: rowHeight))
                         let shortCwd = compactHomePath(c.cwd)
@@ -1282,7 +1289,7 @@ extension Companion: NSPopoverDelegate {
                         let candidateTitle = c.generic_title == true || c.title_fallback_hubs?.contains(targetHub) == true ? visual.name : c.title
                         let info = textLabel(candidateTitle, NSRect(x:46,y:rowHeight-21,width:textWidth,height:16),size:12,weight:.medium,color:.labelColor)
                         info.lineBreakMode = .byTruncatingTail
-                        let location = textLabel(compactSessionPath(shortCwd, branchSuffix: branchSuffix, maxWidth:textWidth),NSRect(x:46,y:hintText != nil ? hintHeight+7 : 6,width:textWidth,height:14),size:10.5,color:CitoPalette.secondaryText)
+                        let location = textLabel(shortCwd + branchSuffix,NSRect(x:46,y:hintText != nil ? hintHeight+7 : 6,width:textWidth,height:14),size:10.5,color:CitoPalette.secondaryText)
                         location.lineBreakMode = .byTruncatingMiddle
                         location.identifier = NSUserInterfaceItemIdentifier("candidate_cwd:\(c.harness):\(c.session_id)")
                         row.addSubview(location)
@@ -1293,7 +1300,7 @@ extension Companion: NSPopoverDelegate {
                             let hint=textLabel(hintText,NSRect(x:46,y:5,width:textWidth,height:hintHeight),size:10,color:CitoPalette.warningText)
                             hint.maximumNumberOfLines = 0; hint.lineBreakMode = .byWordWrapping; hint.cell?.wraps = true
                             info.showMenuOverflow()
-                            location.showMenuOverflow(shortCwd + branchSuffix)
+                            location.showMenuOverflow(c.cwd + branchSuffix)
                             hint.identifier=NSUserInterfaceItemIdentifier("candidate_hint:\(c.harness):\(c.session_id)")
                             row.addSubview(hint)
                             guard let command = reloadCommand(c) else { continue }
@@ -1317,7 +1324,7 @@ extension Companion: NSPopoverDelegate {
                         listenBtn.reservedTitles = listenTitles
                         listenBtn.autoresizingMask.insert(.minXMargin)
                         listenBtn.identifier = NSUserInterfaceItemIdentifier("listen:\(c.harness):\(c.session_id)")
-                        listenBtn.isEnabled = hubConnected && candidateIsOpen(c)
+                        listenBtn.isEnabled = candidateCanListen(c)
                         if targetReadiness.requiresAuthentication {
                             listenBtn.toolTip = targetReadiness.detail
                         } else if !hubConnected {
@@ -1328,10 +1335,8 @@ extension Companion: NSPopoverDelegate {
                             listenBtn.toolTip = "Start listening in \(candidateTitle)"
                         }
                         if isPending("listen_session", hub: targetHub, target: "\(c.harness):\(c.session_id)") { listenBtn.setPending("Listening…") }
-                        info.frame.size.width = min(textWidth, listenBtn.frame.minX - info.frame.minX - 8)
-                        location.frame.size.width = info.frame.width
                         info.showMenuOverflow()
-                        location.showMenuOverflow(shortCwd + branchSuffix)
+                        location.showMenuOverflow(c.cwd + branchSuffix)
                         let listenRun = { [weak self, weak listenBtn] in
                             guard let self = self else { return }
                             listenBtn?.setPending("Listening…")
@@ -1423,19 +1428,24 @@ extension Companion: NSPopoverDelegate {
         footer.addSubview(quit)
         layoutBar(in: footer, y: 6, height: 24, leading: management, trailing: [quit])
         host(footer, id: "footer")
-        updateMenuErrorRow()
-        for row in root.subviews where row !== mountedMenuEntrances {
+        if let notice = visibleMenuBanner, !menuProjectionRepresents(notice) {
+            let row = makeMenuDiagnosticRow(notice)
+            row.identifier = NSUserInterfaceItemIdentifier("menu_error_row")
+            root.addSubview(row, positioned: .above, relativeTo: header)
+        }
+        menuPopover.onMenuTrackingEnd = { [weak self] in self?.settleMenuTracking() }
+        for row in root.subviews {
             for control in menuControls(in: row) {
+                control.onHoverExit = { [weak self] _ in self?.settleMenuTracking() }
+                guard row !== mountedMenuEntrances else { continue }
                 if !control.label.isHidden, control.toolTip == control.label.stringValue,
                    control.label.requiredSingleLineWidth <= control.label.bounds.width {
                     control.toolTip = nil
                 }
                 guard let action = control.pressed else { continue }
-                control.pressed = { [weak self] in
-                    guard let self else { return }
-                    if menuState.isOpen && menuState.dirty {
-                        rebuild(preservingEditor: true, allowMovingTrackedActions: true)
-                    } else { action() }
+                control.pressed = { [weak self, weak control] in
+                    guard let self, let control, self.canUseMountedMenuAction(control) else { return }
+                    action()
                 }
             }
         }
@@ -1449,11 +1459,7 @@ extension Companion: NSPopoverDelegate {
         let hub = effectiveTargetHub
         let enabled = hubs.first { $0.name == hub }?.auto_listen == true
         sender.state = enabled ? .on : .off
-        if menuState.isOpen && menuState.dirty {
-            rebuild(preservingEditor: true, allowMovingTrackedActions: true)
-            return
-        }
-        guard !hub.isEmpty else { return }
+        guard !hub.isEmpty, canUseMountedMenuAction(sender) else { return }
         let priorBanner = visibleMenuBanner
         emit(["op": "set_auto_listen", "hub": hub, "enabled": !enabled], from: .menu)
         if visibleMenuBanner != priorBanner { rebuild(preservingEditor: true) }
