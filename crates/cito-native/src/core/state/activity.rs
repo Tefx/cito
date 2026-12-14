@@ -342,7 +342,13 @@ impl ActivityChanges {
         }
     }
 
-    fn apply(self, c: &Connection, host_id: &str, operation: ActivityBulk) -> Result<(), String> {
+    fn apply(
+        self,
+        c: &Connection,
+        host_id: &str,
+        operation: ActivityBulk,
+    ) -> Result<usize, String> {
+        let mut acknowledged = 0;
         let channel = format!("{host_id}:human");
         if operation == ActivityBulk::ClearHistory {
             for key in self.outbound {
@@ -352,7 +358,7 @@ impl ActivityChanges {
         for ((hub, node), rows) in self.received {
             for (signal, unread) in rows {
                 if unread {
-                    acknowledge_current(c, &signal, &channel)?;
+                    acknowledged += usize::from(acknowledge_current(c, &signal, &channel)?);
                 }
                 if operation == ActivityBulk::ClearHistory {
                     c.execute(
@@ -363,7 +369,7 @@ impl ActivityChanges {
             }
             reconcile_wake_retry(c, &hub, &node)?;
         }
-        Ok(())
+        Ok(acknowledged)
     }
 }
 
@@ -413,7 +419,7 @@ impl LocalState {
             {
                 return Err("STALE_GENERATION: Activity selection has changed. Confirm the updated selection.".into());
             }
-            changes.apply(c, host_id, operation)
+            changes.apply(c, host_id, operation).map(|_| ())
         })
     }
 
@@ -453,7 +459,7 @@ impl LocalState {
                     changes.add(&row, true);
                 }
             })?;
-            changes.apply(c, host_id, ActivityBulk::MarkRead)
+            changes.apply(c, host_id, ActivityBulk::MarkRead).map(|_| ())
         })
     }
     pub(in crate::core) fn activity_message(
@@ -486,7 +492,7 @@ impl LocalState {
         action: &Value,
         default_filter: &str,
         host_id: &str,
-    ) -> Result<(), String> {
+    ) -> Result<usize, String> {
         let hub = optional_string(action, "hub")?;
         let signal_id = optional_string(action, "signal_id")?;
         let bulk = action["bulk"] == true;

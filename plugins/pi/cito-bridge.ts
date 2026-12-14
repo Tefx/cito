@@ -812,11 +812,17 @@ export default function citoBridge(pi: BridgeAPI): void {
       if (!isCurrent()) return;
       const ui = session.context?.ui;
       if (!stop) {
+        const visibility = payload.scope === "self" ? "Only Me" : payload.scope === "workspace" ? "Everyone" : undefined;
+        if (!visibility) throw new Error("Invalid cito_listen scope");
         session.activeBadge ??= "Cito";
-        ui?.notify?.(`Cito listening as ${String(payload.display_address ?? payload.listener_id)} (${String(payload.scope)})${trustLabel(payload.trust)}`, "info");
+        ui?.notify?.(`Cito listening as ${String(payload.display_address ?? payload.listener_id)} (${visibility})${trustLabel(payload.trust)}`, "info");
       } else {
+        const { removed } = payload;
+        if (typeof removed !== "number" || !Number.isSafeInteger(removed) || removed < 0) {
+          throw new Error("Invalid cito_unlisten receipt");
+        }
         if (!targetHub) session.activeBadge = undefined;
-        ui?.notify?.(targetHub ? `Cito stopped listening on ${targetHub}` : "Cito stopped listening", "info");
+        ui?.notify?.(removed === 0 ? "Cito was not listening" : targetHub ? `Cito stopped listening on ${targetHub}` : "Cito stopped listening", "info");
       }
       for (const warning of receiptWarnings(payload)) warnings.add(warning);
     } catch (error) {

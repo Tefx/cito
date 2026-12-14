@@ -480,7 +480,12 @@ impl DaemonService {
             .as_array()
             .cloned()
             .unwrap_or_default();
+        let authority = self.slots.get(hub).filter(|_| {
+            inventory["status"] != "error" && samples.get(hub).is_some_and(|sample| sample.capabilities.auth_valid())
+        }).map(|slot| json!({"endpoint":slot.endpoint(),"epoch":self.hub_authority_epoch(hub),
+            "principal_id":slot.identity["principal_id"],"auth_mode":configured_auth_mode(&slot.config)}));
         for channel in &mut channels {
+            channel["channel_authority"] = json!(authority);
             // Suggestions and file paths belong to this daemon, not the target Hub.
             let icon_path = self
                 .plugins
@@ -968,6 +973,7 @@ impl DaemonService {
             .filter(|hub| self.slots.contains_key(string(hub, "name")))
             .cloned()
             .map(|mut hub| {
+                project_fleet_counts(&mut hub, &fleet);
                 let counts = inventory.counts(string(&hub, "name"));
                 hub["available_count"] = json!(counts.available);
                 hub["needs_reload_count"] = json!(counts.needs_reload);
@@ -1025,12 +1031,12 @@ impl DaemonService {
         samples: &HashMap<&str, HubSample>,
         query: &str,
         harness: Option<&str>,
-    ) -> Result<Value, String> {
+    ) -> Result<(Vec<Value>, usize), String> {
         let Some(activity) = &self.session_activity else {
-            return Ok(json!([]));
+            return Ok((Vec::new(), 0));
         };
         if hubs.is_empty() {
-            return Ok(json!([]));
+            return Ok((Vec::new(), 0));
         }
         let enabled = self.directory_enabled_hubs();
         let folded = query.to_lowercase();
@@ -1044,6 +1050,7 @@ impl DaemonService {
         let labels = super::companion_projection::NodeLabels::new(&self.config.home_dir);
         self.state.db.read(|db| {
             let mut rows = Vec::new();
+            let mut total = 0;
             for hub in hubs {
                 let owner = self
                     .slots
@@ -1062,17 +1069,18 @@ impl DaemonService {
                     host_name: &host_name,
                     owner_user: owner,
                 };
-                let candidates =
+                let (candidates, count) =
                     activity.query_local_directory(&query, &live, |harness, session| {
                         LocalState::custom_title_on(db, harness, session)
                     })?;
+                total += count;
                 rows.extend(
                     candidates
                         .into_iter()
                         .map(|row| labels.directory_candidate(row, owner)),
                 );
             }
-            Ok(Value::Array(rows))
+            Ok((rows, total))
         })
     }
 
@@ -1322,6 +1330,22 @@ impl DaemonService {
         (remote, online.len())
     }
 }
+fn project_fleet_counts(hub: &mut Value, fleet: &[Value]) {
+    let (mut active, mut offline) = (0, 0);
+    for row in fleet
+        .iter()
+        .filter(|row| row["hub"] == hub["name"] && row["harness"] != "human")
+    {
+        match string(row, "availability") {
+            "ACTIVE" => active += 1,
+            "DISCONNECTED_RETAINED" => offline += 1,
+            _ => {}
+        }
+    }
+    hub["fleet_active_count"] = json!(active);
+    hub["fleet_offline_count"] = json!(offline);
+}
+
 fn device_attachment(
     row: &Value,
     host: &str,
@@ -1679,18 +1703,19 @@ impl DaemonService {
         });
         let (order, _, _) = self.hub_projection_config();
         let (remote, online) = self.remote_listeners(&order, &samples, &sessions, &addresses);
-        frame["fleet"] = json!(self.fleet(
+        let fleet = self.fleet(
             &order,
             &samples,
             &sessions,
             &addresses,
-            &self.host_name.current()
-        )?);
+            &self.host_name.current(),
+        )?;
         frame["my_remote_listeners"] = json!(remote);
         frame["directory_online_count"] = json!(online);
         frame["listeners"] = json!(sessions);
         let mut hubs = self.enabled_hubs(&order, &samples);
         for hub in &mut hubs {
+            project_fleet_counts(hub, &fleet);
             let name = string(hub, "name");
             if let Some(inventory) = &inventory {
                 let counts = inventory.counts(name);
@@ -1711,6 +1736,7 @@ impl DaemonService {
             }
         }
         self.project_profile_settings(&mut frame, &self.raw_config().unwrap_or_default());
+        frame["fleet"] = json!(fleet);
         frame["hubs"] = json!(hubs);
         frame["hub"] = json!(self.config.default_hub);
         Ok(frame)

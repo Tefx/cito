@@ -963,6 +963,13 @@ impl DaemonService {
             .map_or(1, |c| c.authority_epoch.max(1))
     }
 
+    fn hub_authority_matches(&self, slot: &HubClient, expected: &Value) -> bool {
+        expected["epoch"] == self.hub_authority_epoch(&slot.name)
+            && expected["endpoint"] == slot.endpoint()
+            && expected["auth_mode"].as_str() == super::hub::configured_auth_mode(&slot.config)
+            && super::auth::principal_matches(string(expected, "principal_id"), &slot.identity)
+    }
+
     fn hub_control_mut(&mut self, name: &str) -> &mut HubControl {
         self.hubs
             .entry(name.to_owned())

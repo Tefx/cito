@@ -434,13 +434,13 @@ impl SessionActivity {
         query: &LocalDirectoryQuery<'a, '_>,
         live_active: &[Value],
         mut lookup_title: impl FnMut(&str, &str) -> Result<Option<String>, String>,
-    ) -> Result<Vec<LocalDirectoryCandidate<'a>>, String> {
+    ) -> Result<(Vec<LocalDirectoryCandidate<'a>>, usize), String> {
         const LIMIT: usize = 50;
         let hub = query.hub;
         let tokens = query.tokens;
         let text: Vec<_> = tokens.iter().filter_map(DirectoryToken::text).collect();
         if query.harness == Some("human") || text.contains(&"hub:") {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), 0));
         }
         let mut live_sessions = HashSet::new();
         let mut live_endpoints = HashSet::new();
@@ -548,12 +548,13 @@ impl SessionActivity {
             )
         });
         let mut seen = HashSet::new();
-        Ok(matched
-            .into_iter()
-            .map(|(_, row)| row)
-            .filter(|row| seen.insert((row.harness, row.session_id, row.endpoint_pid)))
-            .take(LIMIT)
-            .collect())
+        let mut rows = Vec::new();
+        for (_, row) in matched {
+            if seen.insert((row.harness, row.session_id, row.endpoint_pid)) && rows.len() < LIMIT {
+                rows.push(row);
+            }
+        }
+        Ok((rows, seen.len()))
     }
 
     /// Return the bounded display rows from the retained discovery inventory.
@@ -2115,17 +2116,19 @@ print(json.dumps(response), flush=True)
                 |harness, session| f.state.custom_title(harness, session),
             )
         };
-        assert!(search("")?.iter().all(|row| row.session_id != "session-0"));
-        let rows = search("review")?;
-        assert_eq!(rows.len(), 50);
+        let (unfiltered, total) = search("")?;
+        assert_eq!(total, 60);
+        assert!(unfiltered.iter().all(|row| row.session_id != "session-0"));
+        let (rows, total) = search("review")?;
+        assert_eq!((rows.len(), total), (50, 60));
         assert_eq!(rows[0].session_id, "session-0");
         assert_eq!(rows[1].session_id, "session-1");
         assert_eq!(rows[2].session_id, "session-59");
-        let unique = search("unique")?;
-        assert_eq!(unique.len(), 1);
+        let (unique, total) = search("unique")?;
+        assert_eq!((unique.len(), total), (1, 1));
         assert_eq!(unique[0].session_id, "session-2");
         assert_eq!(unique[0].custom_title.as_deref(), Some("Unique title"));
-        assert!(search("archived")?.is_empty());
+        assert_eq!(search("archived")?, (Vec::new(), 0));
         assert_eq!(activity.available(&[], 1), menu);
         Ok(())
     }
@@ -2170,18 +2173,18 @@ print(json.dumps(response), flush=True)
                 |_, _| Ok(None),
             )
         };
-        let rows = search("personal", "", None)?;
-        assert_eq!(rows.len(), 1);
+        let (rows, total) = search("personal", "", None)?;
+        assert_eq!((rows.len(), total), (1, 1));
         assert_eq!((rows[0].harness, rows[0].hub), ("agent", "personal"));
         assert_eq!(rows[0].endpoint_pid, None);
         assert!(rows[0].ready_to_listen());
-        let rows = search("", "", None)?;
+        let (rows, _) = search("", "", None)?;
         assert_eq!(rows.len(), 2);
         assert!(rows
             .iter()
             .all(|r| r.hub.is_empty() && !r.ready_to_listen()));
         let all_plugin = Some("all");
-        assert!(search("personal", "", all_plugin)?.is_empty());
+        assert!(search("personal", "", all_plugin)?.0.is_empty());
         for query in [
             "hub:",
             "host:remote",
@@ -2191,10 +2194,10 @@ print(json.dumps(response), flush=True)
             "scope:workspace",
             "@alice",
         ] {
-            assert!(search("work", query, all_plugin)?.is_empty(), "{query}");
+            assert!(search("work", query, all_plugin)?.0.is_empty(), "{query}");
         }
-        assert!(search("work", "", Some("human"))?.is_empty());
-        let filtered = search(
+        assert!(search("work", "", Some("human"))?.0.is_empty());
+        let (filtered, total) = search(
             "work",
             "host:studio repo:acme harness:al is:all user:alice scope:mine review",
             all_plugin,
@@ -2220,8 +2223,9 @@ print(json.dumps(response), flush=True)
             }]
         );
         assert!(!filtered[0].ready_to_listen());
-        assert_eq!(search("work", "scope:self", None)?.len(), 2);
-        let rows = activity.query_local_directory(
+        assert_eq!(total, 1);
+        assert_eq!(search("work", "scope:self", None)?.1, 2);
+        let (rows, _) = activity.query_local_directory(
             &LocalDirectoryQuery {
                 hub: "work",
                 hub_ready: true,
@@ -2251,6 +2255,7 @@ print(json.dumps(response), flush=True)
                 &switched,
                 |_, _| Ok(None),
             )?
+            .0
             .is_empty());
         Ok(())
     }

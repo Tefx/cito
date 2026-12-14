@@ -183,14 +183,12 @@ fn channel_rpc(action: &Value) -> Result<&'static str, String> {
         return Err("INVALID_INPUT: Channel scope is incompatible with operation".into());
     }
     match op {
+        "channel_unpair" | "disconnect_human_channel" => Ok("human_channel_disconnect"),
         "channel_pair" => Ok("human_channel_pair_start"),
         "channel_test" => Ok("human_channels_test"),
-        "save_hub_service"
-        | "channel_save"
-        | "channel_toggle"
-        | "channel_unpair"
-        | "channel_cancel_pair"
-        | "disconnect_human_channel" => Ok("human_channels_configure"),
+        "save_hub_service" | "channel_save" | "channel_toggle" | "channel_cancel_pair" => {
+            Ok("human_channels_configure")
+        }
         _ => Err("INVALID_INPUT: Unknown channel operation".into()),
     }
 }
@@ -251,6 +249,9 @@ fn run_channel_action(
             .cloned()
             .unwrap_or_else(|| json!({}));
         params = json!({"plugin_id":id,"hub_config":hub_config});
+        if let Some(expected) = action.get("expected_authority") {
+            params["expected_authority"] = expected.clone();
+        }
         if op == "channel_save" {
             if let Some(expected) = action.get("expected_service_identity") {
                 params["expected_service_identity"] = expected.clone();
@@ -294,8 +295,32 @@ pub(super) fn dispatch_channel_action(
             {
                 return Err("INVALID_INPUT: enabled must be a boolean".into());
             }
+            let destructive = matches!(
+                string(action, "op"),
+                "channel_unpair" | "disconnect_human_channel"
+            );
             if kind == ChannelActionKind::Mutation {
                 channel_id(action)?;
+                if destructive {
+                    if action
+                        .get("expected_authority")
+                        .is_none_or(|v| !v.is_object())
+                        || action.get("expected_service_identity").is_none_or(|v| {
+                            !v.is_null() && v.as_str().is_none_or(|s| s.trim().is_empty())
+                        })
+                        || action.get("hub").is_none()
+                    {
+                        return Err(
+                            "INVALID_INPUT: A Hub and captured channel authority are required"
+                                .into(),
+                        );
+                    }
+                } else if action["reset_user"] == true || action["reset_hub"] == true {
+                    return Err("INVALID_INPUT: Use a confirmed channel disconnect to reset channel configuration".into());
+                }
+                if action["op"] == "channel_unpair" && action["reset_hub"] == true {
+                    return Err("INVALID_INPUT: Unpair cannot reset the Hub service".into());
+                }
             }
             s.reload_slots()?;
             let hub = action["hub"]
@@ -305,6 +330,14 @@ pub(super) fn dispatch_channel_action(
             if kind == ChannelActionKind::Read {
                 s.active_settings_hub = Some(hub.clone());
                 s.refresh_available()?;
+            }
+            if kind == ChannelActionKind::Mutation
+                && action.get("expected_authority").is_some_and(|expected| {
+                    !s.slot(&hub)
+                        .is_ok_and(|slot| s.hub_authority_matches(slot, expected))
+                })
+            {
+                return Err("CHANNEL_AUTHORITY_MISMATCH: The Hub changed after confirmation. Review the current channel and try again.".into());
             }
             let slot = match s.slot(&hub).cloned() {
                 Ok(slot) => slot,
@@ -485,7 +518,16 @@ impl DaemonService {
         let mut settlement = json!({"op":"settings","hub":hub,"channel_id":id,"action":action["op"],"ok":ok,"source_op":action["op"],"request_id":action["request_id"],"authority_changed":authority_changed});
         if !authority_changed {
             match result {
-                Err(error) => settlement["error"] = json!(error),
+                Err(error) => {
+                    settlement["error"] = json!(error);
+                    let code = crate::core::http_boundary::coded_error(error).0;
+                    settlement["error_code"] = json!(code);
+                    if code
+                        == crate::core::http_boundary::ErrorCode::ChannelAuthorityMismatch.wire()
+                    {
+                        settlement["committed"] = json!(false);
+                    }
+                }
                 Ok(value) if !ok => settlement["error"] = value["error"].clone(),
                 _ => {}
             }

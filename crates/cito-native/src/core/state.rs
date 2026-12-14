@@ -1065,12 +1065,13 @@ pub(super) fn mark_signal_acknowledged(
     Ok(Some(url.to_owned()))
 }
 
-fn acknowledge_current(c: &Connection, signal: &Value, channel: &str) -> Result<(), String> {
+fn acknowledge_current(c: &Connection, signal: &Value, channel: &str) -> Result<bool, String> {
     let at = json!(now_ms());
     if let Some(url) = mark_signal_acknowledged(c, signal, &at)? {
         c.execute("INSERT OR REPLACE INTO pending_hub_acks(hub,node_id,signal_id,channel_id,acked_at_ms,hub_url,principal_id) VALUES(?,?,?,?,?,?,?)", &[signal["hub"].clone(),signal["listener_id"].clone(),signal["signal_id"].clone(),json!(channel),at,json!(url),signal["principal_id"].clone()])?;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 pub(super) fn current_listener(c: &Connection, hub: &str, id: &str) -> Result<Value, String> {

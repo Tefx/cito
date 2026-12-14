@@ -60,14 +60,14 @@ async function waitForSocket() {
 const legacyAddress='alice-very-long-project-abcdefgh1234';
 const statusReceipt=registered=>({ok:true,registered,hubs:[{name:'personal',is_default:false},{name:'work',is_default:true}]});
 const rpcReply=payload=>JSON.stringify({jsonrpc:'2.0',id:1,result:{content:[{type:'text',text:JSON.stringify(payload)}]}});
-let defaultRegistered=false, commandWarnings=false;
+let defaultRegistered=false, commandWarnings=false, removed=1;
 const server=createServer(async(req,res)=>{
  let body='';for await(const chunk of req)body+=chunk;
  const call=JSON.parse(body);calls.push(call);
  if(holdHttp){held.push(res);heldArrival?.();return;}
  if(stallHttp)return;
  const {name,arguments:args}=call.params;
- const receipt = name==='cito_status' ? statusReceipt(defaultRegistered) : name==='cito_unlisten' ? {ok:true,removed:1} : {
+ const receipt = name==='cito_status' ? statusReceipt(defaultRegistered) : name==='cito_unlisten' ? {ok:true,removed} : {
   ok:true,listener_id:legacyAddress,scope:args.scope??'workspace',
   display_address:args.about==='Review'?'work:alice/pi#review':undefined,
   trust:args.about==='Review'?'untrusted':undefined,
@@ -349,9 +349,9 @@ try {
   if(arg.startsWith('on ')) {
    assert.equal(badges.at(-1),'💬');
    assert.equal((await request({op:'identify'})).badge,'Cito');
-   assert.deepEqual(notices.at(-1),{s:'Cito listening as work:alice/pi#review (workspace) [trust: untrusted]',t:'info'});
+   assert.deepEqual(notices.at(-1),{s:'Cito listening as work:alice/pi#review (Everyone) [trust: untrusted]',t:'info'});
   } else if(arg.startsWith('only-me')) {
-   assert.deepEqual(notices.at(-1),{s:`Cito listening as ${legacyAddress} (self)`,t:'info'});
+   assert.deepEqual(notices.at(-1),{s:`Cito listening as ${legacyAddress} (Only Me)`,t:'info'});
   }
  }
  assert.deepEqual(calls.map(v=>v.params.arguments),[
@@ -371,6 +371,17 @@ try {
  ]);
  assert.deepEqual(notices.at(-1),{s:'Cito stopped listening on work',t:'info'});
  assert.equal((await request({op:'identify'})).badge,'Cito · Personal (2)');
+ removed=0;
+ for (const arg of ['off --hub work', 'off', '']) {
+  await command.handler(arg,context);
+  assert.deepEqual(notices.at(-1),{s:'Cito was not listening',t:'info'});
+ }
+ for (const invalid of [undefined, '1', -1, 1.5]) {
+  removed=invalid;
+  await command.handler('off',context);
+  assert.deepEqual(notices.at(-1),{s:'Invalid cito_unlisten receipt',t:'error'});
+ }
+ removed=1;
  commandWarnings=true;
  for(const arg of ['', 'on', 'off']) {
   const before=notices.length;
@@ -411,7 +422,7 @@ try {
   assert.equal(calls.length,count,'The unlisten must not reach the daemon before listen settles');
   const reply=JSON.stringify({jsonrpc:'2.0',id:1,result:{content:[{type:'text',text:JSON.stringify({ok:true,listener_id:'older-session',scope:'self'})}]}});
   older.response.statusCode=staleError?500:200;older.response.end(staleError?'Unavailable':reply);await older.done;
-  const off=await newer;assert.equal(calls.at(-1).params.name,'cito_unlisten');off.response.end(reply);await off.done;
+  const off=await newer;assert.equal(calls.at(-1).params.name,'cito_unlisten');off.response.end(rpcReply({ok:true,removed:1}));await off.done;
   assert.equal(badges.at(-1),undefined);
   assert.equal(notices.at(-1).s,'Cito stopped listening');
  }

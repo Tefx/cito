@@ -370,6 +370,21 @@ fn handle_http_request(
             Ok(parsed) if matches!(path, "/ui" | "/action" | "/control") => {
                 match dispatch_action(service, &parsed, None) {
                     Ok(v) => respond(stream, 200, &v),
+                    Err(e)
+                        if channel_action_kind(&parsed)
+                            == Some(super::super::channels::ChannelActionKind::Mutation) =>
+                    {
+                        let code = crate::core::http_boundary::coded_error(&e).0;
+                        let mismatch = ErrorCode::ChannelAuthorityMismatch;
+                        let mut receipt = json!({"ok":false,"error":e,"error_code":code});
+                        let status = if code == mismatch.wire() {
+                            receipt["committed"] = json!(false);
+                            mismatch.status()
+                        } else {
+                            400
+                        };
+                        respond(stream, status, &receipt);
+                    }
                     Err(e) => respond(stream, 400, &json!({"ok":false,"error":e})),
                 }
             }

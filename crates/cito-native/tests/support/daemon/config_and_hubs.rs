@@ -1876,7 +1876,7 @@ fn setup_apply_refreshes_manifest_reload_commands_in_available_sessions() {
     let mut discovery: Value = serde_json::from_slice(&fs::read(&options).unwrap()).unwrap();
     discovery["sessions"] =
         json!([{"harness":"fixture","session_id":"reload","cwd":"/repo","needs_reload":true}]);
-    fs::write(options, discovery.to_string()).unwrap();
+    fs::write(&options, discovery.to_string()).unwrap();
     f.daemon(&[]);
     let check = |command| {
         wait(|| {
@@ -1889,9 +1889,27 @@ fn setup_apply_refreshes_manifest_reload_commands_in_available_sessions() {
         })
     };
     check("/refresh");
+    let app = || {
+        f.snapshot()["settings"]["apps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|app| app["id"] == "fixture")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(app()["needs_reload"], true);
     set_command(&mut manifest, "/restart");
     f.action_ok(json!({"op":"setup_apply","harness":"fixture"}));
     check("/restart");
+    assert_eq!(app()["status"], "ready");
+    assert_eq!(app()["needs_reload"], true);
+    discovery["sessions"][0]["needs_reload"] = json!(false);
+    fs::write(options, discovery.to_string()).unwrap();
+    wait(|| app()["needs_reload"] == false);
+    let ready = app();
+    assert_eq!(ready["status"], "ready");
+    assert_eq!(ready["detail"], "Connected");
 }
 
 #[test]

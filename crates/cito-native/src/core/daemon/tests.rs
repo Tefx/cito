@@ -3372,6 +3372,8 @@ fn background_push_projects_current_human_channels_and_complete_ordered_hubs() -
     for hub in &mut expected {
         hub["available_count"] = json!(0);
         hub["needs_reload_count"] = json!(0);
+        hub["fleet_active_count"] = json!(0);
+        hub["fleet_offline_count"] = json!(0);
     }
     assert_eq!(status["hubs"], json!(expected));
     Ok(())

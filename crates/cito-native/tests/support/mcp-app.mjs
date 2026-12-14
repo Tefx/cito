@@ -83,7 +83,7 @@ tick(); await reply(frames.shift(),state('current'));
 assert.equal(deliver.disabled,false);
 assert.equal(deliver.textContent,'I checked chat — try again');
 const sendAgain = async (button, previous) => {
-  assert.equal(button.textContent,'Send Again');
+  assert.equal(button.textContent,'Prepare Draft Again');
   assert.equal(button.hidden,false);
   assert.equal(button.disabled,false);
   const attempt = button.onclick();
@@ -125,7 +125,7 @@ for (const selectSession of [choose, session => {
   return frames.shift();
 }]) {
   status('A'); await reply(frames.shift(),state('current'));
-  for (const [receipt,label] of [[{},'Send Again'],[{isError:true},'Try preparing again'],
+  for (const [receipt,label] of [[{},'Prepare Draft Again'],[{isError:true},'Try preparing again'],
     [undefined,'I checked chat — try again']]) {
     const [a] = el('signals').children;
     const interrupted = draftButton(a).onclick();

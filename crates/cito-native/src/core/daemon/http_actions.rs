@@ -2333,16 +2333,8 @@ impl DaemonService {
             return true; // Legacy and direct callers target the current profile.
         };
         let hub = string(action, "hub");
-        self.slot(hub).is_ok_and(|slot| {
-            expected["epoch"] == self.hub_authority_epoch(hub)
-                && expected["endpoint"] == slot.endpoint()
-                && expected["auth_mode"].as_str()
-                    == crate::core::hub::configured_auth_mode(&slot.config)
-                && crate::core::auth::principal_matches(
-                    string(expected, "principal_id"),
-                    &slot.identity,
-                )
-        })
+        self.slot(hub)
+            .is_ok_and(|slot| self.hub_authority_matches(slot, expected))
     }
 
     fn emit_composer_result(
@@ -2565,12 +2557,14 @@ impl DaemonService {
             frame["harness_mode"] = json!(mode);
         }
         let samples = self.hub_samples();
-        frame["local_candidates"] = self.directory_local_candidates(
+        let (local_candidates, local_candidate_total) = self.directory_local_candidates(
             candidate_hubs,
             &samples,
             string(action, "query"),
             harness,
         )?;
+        frame["local_candidates"] = json!(local_candidates);
+        frame["local_candidate_total"] = json!(local_candidate_total);
         self.project_activity_from(&mut frame, &self.address_book(), &samples)?;
         let mut projection = frame.clone();
         projection["warnings"] = json!(companion_warnings);
@@ -3023,9 +3017,15 @@ impl DaemonService {
                 return Ok(ToolCall::Ready(frame));
             }
             "clear_activity_history" => {
-                self.state
-                    .clear_activity_history(action, &self.activity_filter, &self.host_id)?;
+                let acknowledged_count = self.state.clear_activity_history(
+                    action,
+                    &self.activity_filter,
+                    &self.host_id,
+                )?;
                 self.flush_acks();
+                return Ok(ToolCall::Ready(
+                    json!({"ok":true,"committed":true,"acknowledged_count":acknowledged_count}),
+                ));
             }
             "listen_session" => {
                 // Directory candidates submit the canonical Hub. Do not fall back

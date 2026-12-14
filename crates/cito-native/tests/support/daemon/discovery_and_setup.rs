@@ -1963,6 +1963,46 @@ fn setup_refresh_preserves_cached_settings_without_blocking_hub_or_mcp_and_fence
     );
 }
 #[test]
+fn directory_reports_the_filtered_local_total_beyond_its_display_cap() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    f.provider("delivered");
+    let options = f.state.join("plugins/fixture/options.json");
+    let mut config = read_json(&options);
+    config["sessions"] = json!((0..57)
+        .map(
+            |i| json!({"harness":"fixture","session_id":format!("note-{i:02}"),
+        "title":if i < 54 { "Review notes" } else { "Archive" },"cwd":"/workspace"})
+        )
+        .collect::<Vec<_>>());
+    fs::write(options, config.to_string()).unwrap();
+    f.daemon(&[]);
+    f.action_ok(json!({"op":"setup_apply","harness":"fixture"}));
+    let query = |query| {
+        f.action_ok(json!({"op":"query_directory","hub":"local","harness":"fixture","query":query}))
+    };
+    wait(|| {
+        query("")["local_candidates"]
+            .as_array()
+            .is_some_and(|rows| rows.len() == 50)
+    });
+    for (term, shown, total) in [
+        ("", 50, 57),
+        ("review", 50, 54),
+        ("archive", 3, 3),
+        ("missing", 0, 0),
+    ] {
+        let page = query(term);
+        assert_eq!(page["local_candidate_total"], total, "{page}");
+        assert_eq!(
+            page["local_candidates"].as_array().unwrap().len(),
+            shown,
+            "{page}"
+        );
+    }
+}
+
+#[test]
 fn setup_apply_uses_reloaded_command_and_leaves_snapshot_available() {
     let _lock = serial();
     let f = Fixture::new(json!({}));

@@ -143,6 +143,7 @@ error_codes! {
     AuthUnavailable => "AUTH_UNAVAILABLE", 503;
     AuthorizationViolation => "AUTHORIZATION_VIOLATION", 401;
     BindingRequired => "BINDING_REQUIRED", 400;
+    ChannelAuthorityMismatch => "CHANNEL_AUTHORITY_MISMATCH", 409;
     Conflict => "CONFLICT", 400;
     ControlRevisionConflict => "CONTROL_REVISION_CONFLICT", 409;
     DestinationInUse => "DESTINATION_IN_USE", 400;

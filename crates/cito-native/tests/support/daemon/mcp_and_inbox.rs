@@ -2910,6 +2910,30 @@ fn fleet_reconciles_each_devices_listen_mode_after_hub_reconnect() {
     change(&b, "auto");
     host.hub_on(port);
     expect_modes(["manual", "auto"]);
+    rpc(
+        port,
+        "kv_create",
+        json!({"key":"c_9876543210abcdef","data":{
+            "listener_id":"c_9876543210abcdef","public_id":"alice-9876543210abcdef",
+            "principal_id":"none#alice","owner_user":"alice","harness":"fixture","session_id":"retained",
+            "host_id":"device-retained","host_name":"Remote device","scope":"self","state":"ACTIVE",
+            "updated_at_ms":cito_native::plugins::now_ms()-90_000
+        }}),
+    );
+    wait(|| {
+        a.snapshot()["fleet"].as_array().unwrap().iter().any(|row| {
+            row["session_id"] == "retained" && row["availability"] == "DISCONNECTED_RETAINED"
+        })
+    });
+    let frame = a.snapshot();
+    let hub = frame["hubs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|hub| hub["name"] == "work")
+        .unwrap();
+    assert_eq!(hub["fleet_active_count"], 2, "{frame}");
+    assert_eq!(hub["fleet_offline_count"], 1, "{frame}");
 }
 
 #[test]
@@ -3924,6 +3948,74 @@ fn activity_filter_clear_and_read_preserve_hidden_unconfirmed_agent_obligations(
     assert_eq!(f.snapshot()["unread_count"], 0);
 }
 #[test]
+fn removing_one_unread_human_message_marks_only_that_message_read_on_another_device() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    let config =
+        json!({"default_hub":"work","hubs":{"work":{"url":format!("http://127.0.0.1:{port}")}}});
+    let a = Fixture::new(config.clone());
+    let b = Fixture::new(config);
+    let meta = a.provider("delivered_unconfirmed");
+    a.daemon(&[]);
+    b.daemon(&[]);
+    for f in [&a, &b] {
+        f.action_ok(json!({"op":"cli_human_device","hub":"work","attach":true}));
+    }
+    for message in ["Remove this", "Keep this unread"] {
+        assert_eq!(
+            a.tool(
+                "cito_send",
+                json!({"hub":"work","to":"@self","message":message}),
+                meta.clone()
+            )["ok"],
+            true
+        );
+    }
+    for f in [&a, &b] {
+        wait(|| f.snapshot()["unread_count"] == 2);
+    }
+    let frame = a.action_ok(
+        json!({"op":"query_directory","mode":"activity","hub":"work","filter":"unread"}),
+    );
+    let item = frame["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["message"] == "Remove this")
+        .unwrap();
+    assert_eq!(item["unread"], true);
+    let remove = json!({"op":"clear_activity_history","hub":item["hub"],"signal_id":item["signal_id"],"activity_snapshot":frame["activity_snapshot"]});
+    assert_eq!(a.action_ok(remove.clone())["acknowledged_count"], 1);
+    assert_eq!(a.action_ok(remove)["acknowledged_count"], 0);
+    wait(|| b.snapshot()["unread_count"] == 1);
+    let inbound = |f: &Fixture| {
+        f.rows(
+            "SELECT message,acknowledged_at_ms,activity_hidden FROM local_signals ORDER BY message",
+        )
+    };
+    let a = inbound(&a);
+    let b = inbound(&b);
+    assert_eq!(a[0], b[0]);
+    assert_eq!(
+        b[0],
+        json!({"message":"Keep this unread","acknowledged_at_ms":null,"activity_hidden":0})
+    );
+    assert_eq!(a[1]["activity_hidden"], 1);
+    assert_eq!(b[1]["activity_hidden"], 0);
+    assert!(a[1]["acknowledged_at_ms"].is_number());
+    let hub_ack = cito_native::database::Database::open(&host.state.join("hub/hub.sqlite"))
+        .unwrap()
+        .query(
+            "SELECT acked_at_ms FROM hub_signals WHERE signal_id=?",
+            &[item["signal_id"].clone()],
+        )
+        .unwrap();
+    assert!(hub_ack[0]["acked_at_ms"].is_number());
+    assert_eq!(b[1]["acknowledged_at_ms"], hub_ack[0]["acked_at_ms"]);
+}
+
+#[test]
 fn v29_sender_auto_enrollment_readable_reply_and_clear_close_the_pathway() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
@@ -4512,6 +4604,7 @@ fn directory_local_candidates_keep_endpoint_readiness_when_target_hub_is_unavail
     }
     let activity = f.action_ok(json!({"op":"query_directory","mode":"activity","hub":"local"}));
     assert_eq!(activity["local_candidates"], json!([]));
+    assert_eq!(activity["local_candidate_total"], 0);
     let find = f.tool(
         "cito_find",
         json!({"hub":"local","harness":"fixture"}),

@@ -468,6 +468,9 @@ fn bare_error_copy(raw: &str) -> Option<&'static str> {
             "You don’t have permission for this request."
         }
         BindingRequired => "Connect a session before trying again.",
+        ChannelAuthorityMismatch => {
+            "The channel authority changed. Review the current channel and try again."
+        }
         AmbiguousReply => "Choose a message to reply to.",
         Conflict | KvRevisionConflict | StaleGeneration | StaleDiscovery => {
             "The state changed. Refresh and try again."

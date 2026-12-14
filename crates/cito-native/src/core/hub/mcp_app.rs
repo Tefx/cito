@@ -101,7 +101,7 @@ const deliveryText = {
 function updateDelivery(item) {
   const text = deliveryText[item.delivery];
   if (item.state.textContent !== text) item.state.textContent = text;
-  item.deliver.textContent = {staged:'Send Again',refused:'Try preparing again',unknown:'I checked chat — try again'}[item.delivery] || 'Prepare chat draft';
+  item.deliver.textContent = {staged:'Prepare Draft Again',refused:'Try preparing again',unknown:'I checked chat — try again'}[item.delivery] || 'Prepare chat draft';
   item.deliver.hidden = !host.canMessage;
   item.deliver.disabled = binding.kind !== 'selected' || binding.connection !== 'online' || !host.canMessage || !!draftAttempt;
   item.copyMessage.disabled = binding.kind !== 'selected' || binding.connection !== 'online';

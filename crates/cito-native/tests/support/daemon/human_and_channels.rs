@@ -710,7 +710,7 @@ fn lifecycle_remote_only_channel_schema_and_selected_settings_hub() {
     let plugin = host.state.join("hub/plugins/remote-channel");
     fs::create_dir_all(&plugin).unwrap();
     fs::write(plugin.join("plugin.json"),json!({"id":"remote-channel","kind":"human-channel","displayName":"Remote channel","scope":"hub",
-        "command":["python3",root().join("crates/cito-native/tests/hub/channel.py")],"setupGuide":["Configure service, then pair."],"setupGuideUrl":"https://example.org/guide","pairing":{"supported":true},
+        "command":["python3",root().join("crates/cito-native/tests/hub/channel.py")],"setupGuide":["Configure service, then pair."],"setupGuideUrl":"https://example.org/guide","pairing":{"supported":true},"serviceIdentity":{"field":"credential","separator":":"},
         "fields":[{"key":"credential","scope":"hub","type":"secret","required":true},{"key":"address","scope":"user","type":"string","required":true}]}).to_string()).unwrap();
     let (_, port) = host.hub();
     let f = Fixture::new(
@@ -720,7 +720,7 @@ fn lifecycle_remote_only_channel_schema_and_selected_settings_hub() {
     f.action_ok(json!({"op":"cli_human_device","hub":"shared","attach":true}));
     f.action_ok(json!({"op":"cli_human_device","hub":"shared","attach":false}));
     assert!(!f.state.join("plugins/remote-channel").exists());
-    let (status,result)=f.action(json!({"op":"channel_save","hub":"shared","channel_id":"remote-channel","enabled":true,"values":{"credential":"saved","address":"room"}}));
+    let (status,result)=f.action(json!({"op":"channel_save","hub":"shared","channel_id":"remote-channel","enabled":true,"values":{"credential":"initial:saved","address":"room"}}));
     assert_eq!(status, 200, "{result}");
     let db = cito_native::database::Database::open(&host.state.join("hub/hub.sqlite")).unwrap();
     let before = db.query("SELECT * FROM hub_plugin_services", &[]).unwrap();
@@ -787,7 +787,26 @@ fn lifecycle_remote_only_channel_schema_and_selected_settings_hub() {
     assert_eq!(ch["fields"][0]["hidden"], false);
     assert_eq!(ch["setup_guide"], json!(["Configure service, then pair."]));
     assert_eq!(ch["setup_guide_url"], "https://example.org/guide");
+    let capture = |mut action: Value| {
+        let snapshot = f.snapshot();
+        let channel = &snapshot["settings"]["channels"][0];
+        action["hub"] = json!("shared");
+        action["channel_id"] = json!("remote-channel");
+        action["expected_authority"] = channel["channel_authority"].clone();
+        action["expected_service_identity"] = channel["service_identity"].clone();
+        action
+    };
+    assert_eq!(ch["channel_authority"]["endpoint"], projected["endpoint"]);
+    assert_eq!(
+        ch["channel_authority"]["epoch"],
+        projected["authority_epoch"]
+    );
+    assert_eq!(ch["service_identity"], "initial");
     let bindings = db.query("SELECT * FROM hub_human_channels", &[]).unwrap();
+    let (status, error) =
+        f.action(json!({"op":"channel_unpair","hub":"shared","channel_id":"remote-channel"}));
+    assert_eq!(status, 400, "{error}");
+    assert_eq!(error["error_code"], "INVALID_INPUT");
     f.action_ok(json!({"op":"human_inbox_update","hub":"shared","expected_control_revision":projected["human_control_revision"],"paused":true}));
     let paused = f.snapshot();
     assert_eq!(paused["settings"]["channels"][0]["inbox_paused"], true);
@@ -812,8 +831,7 @@ fn lifecycle_remote_only_channel_schema_and_selected_settings_hub() {
         .unwrap()
         .is_empty());
     assert_eq!(
-        f.action(json!({"op":"channel_unpair","hub":"shared","channel_id":"remote-channel"}))
-            .1["channels"][0]["status"],
+        f.action_ok(capture(json!({"op":"channel_unpair"})))["channels"][0]["status"],
         "hub_ready"
     );
     let paired =
@@ -848,7 +866,19 @@ fn lifecycle_remote_only_channel_schema_and_selected_settings_hub() {
     let personal = db
         .query("SELECT user_config_json FROM hub_human_channels", &[])
         .unwrap();
-    f.action_ok(json!({"op":"disconnect_human_channel","hub":"shared","channel_id":"remote-channel","reset_hub":true,"reset_user":false}));
+    let reset = json!({"op":"disconnect_human_channel","reset_hub":true,"reset_user":false});
+    let stale = capture(reset.clone());
+    f.action_ok(json!({"op":"save_hub_service","hub":"shared","channel_id":"remote-channel","values":{"credential":"replacement:saved"}}));
+    let services = db.query("SELECT * FROM hub_plugin_services", &[]).unwrap();
+    let (status, denied) = f.action(stale);
+    assert_eq!(status, 409, "{denied}");
+    assert_eq!(denied["error_code"], "CHANNEL_AUTHORITY_MISMATCH");
+    assert_eq!(denied["committed"], false);
+    assert_eq!(
+        db.query("SELECT * FROM hub_plugin_services", &[]).unwrap(),
+        services
+    );
+    f.action_ok(capture(reset));
     assert_eq!(
         db.query("SELECT user_config_json FROM hub_human_channels", &[])
             .unwrap(),
@@ -856,13 +886,20 @@ fn lifecycle_remote_only_channel_schema_and_selected_settings_hub() {
         "Clearing service credentials must preserve personal destinations"
     );
     assert_eq!(f.action(json!({"op":"save_hub_service","hub":"shared","channel_id":"remote-channel","values":{"credential":"replacement"}})).1["channels"][0]["status"],"ready");
-    f.action_ok(json!({"op":"disconnect_human_channel","hub":"shared","channel_id":"remote-channel","reset_hub":true,"reset_user":true}));
+    f.action_ok(capture(
+        json!({"op":"disconnect_human_channel","reset_hub":true,"reset_user":true}),
+    ));
     assert_eq!(
         db.query("SELECT user_config_json FROM hub_human_channels", &[])
             .unwrap()[0]["user_config_json"],
         "{}"
     );
-    assert_eq!(f.action(json!({"op":"disconnect_human_channel","hub":"shared","channel_id":"remote-channel","reset_hub":true})).1["channels"][0]["status"],"not_configured");
+    assert_eq!(
+        f.action_ok(capture(
+            json!({"op":"disconnect_human_channel","reset_hub":true})
+        ))["channels"][0]["status"],
+        "not_configured"
+    );
 }
 #[test]
 fn same_name_oidc_switch_fences_in_flight_pair_test_and_save_but_keeps_the_service() {
@@ -1206,13 +1243,15 @@ fn selected_remote_channel_refresh_is_nonblocking_and_recovers_invalidated_slots
     // its personal inventory or UI completion to the replacement identity.
     gate("unpair-post", "bob", "next-credential", false);
     gate("replacement", "charlie", "replacement-credential", false);
+    let channel = &snapshot["settings"]["channels"][0];
+    let unpair = json!({"op":"channel_unpair","hub":"shared","channel_id":"remote-channel",
+        "expected_authority":channel["channel_authority"],"expected_service_identity":channel["service_identity"]});
     std::thread::scope(|scope| {
+        let request = unpair.clone();
         let changed = scope.spawn(move || {
             ureq::post(&format!("http://127.0.0.1:{daemon_port}/ui"))
                 .timeout(std::time::Duration::from_secs(8))
-                .send_json(
-                    json!({"op":"channel_unpair","hub":"shared","channel_id":"remote-channel"}),
-                )
+                .send_json(request)
                 .map_err(Box::new)
         });
         wait(|| seen("unpair-post"));
@@ -1233,6 +1272,25 @@ fn selected_remote_channel_refresh_is_nonblocking_and_recovers_invalidated_slots
     assert_eq!(local("/health")["ok"], true);
     release("replacement");
     wait(|| f.snapshot()["settings"]["channels"][0]["status"] == "hub_ready");
+    let before = hub_db
+        .query(
+            "SELECT * FROM hub_human_channels ORDER BY principal_id",
+            &[],
+        )
+        .unwrap();
+    let (status, denied) = f.action(unpair);
+    assert_eq!(status, 409, "{denied}");
+    assert_eq!(denied["error_code"], "CHANNEL_AUTHORITY_MISMATCH");
+    assert_eq!(denied["committed"], false);
+    assert_eq!(
+        hub_db
+            .query(
+                "SELECT * FROM hub_human_channels ORDER BY principal_id",
+                &[]
+            )
+            .unwrap(),
+        before
+    );
     release("unpair-post");
     wait(|| {
         http(proxy_port, "/status", None).1["completed"]

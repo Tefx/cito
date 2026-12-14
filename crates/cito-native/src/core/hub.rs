@@ -1780,6 +1780,23 @@ impl HubEngine {
         if op == "human_channels_list" {
             return self.channel_list(caller);
         }
+        let destructive = op == "human_channel_disconnect";
+        let expected = p.get("expected_service_identity");
+        if destructive
+            && (p.get("expected_authority").is_none()
+                || expected
+                    .is_none_or(|v| !v.is_null() && v.as_str().is_none_or(|s| s.trim().is_empty())))
+        {
+            return Err(
+                "INVALID_INPUT: A captured channel authority and service identity are required"
+                    .into(),
+            );
+        }
+        if p.get("expected_authority").is_some_and(|authority| {
+            !super::auth::principal_matches(s(authority, "principal_id"), caller)
+        }) {
+            return Err("CHANNEL_AUTHORITY_MISMATCH: The authenticated Hub account changed after confirmation.".into());
+        }
         let id = required(p, "plugin_id")?;
         let plugin = self.plugin(id)?;
         let reset_hub = p["reset_hub"] == true;
@@ -1798,6 +1815,9 @@ impl HubEngine {
             }
         }
         let reset_user = p["reset_user"] == true || (reset_hub && p["reset_user"] != false);
+        if destructive && !reset_user && !reset_hub {
+            return Err("INVALID_INPUT: Channel disconnect requires a reset target".into());
+        }
         let reconcile_bindings = |c: &Connection,
                                   cfg: &Value,
                                   changed: bool|
@@ -1819,7 +1839,7 @@ impl HubEngine {
             }
             Ok(())
         };
-        if op == "human_channels_configure" {
+        if op == "human_channels_configure" || destructive {
             let mode = p
                 .get("inbound_mode")
                 .map(|mode| validate_inbound_mode(&plugin, mode.as_str()))
@@ -1898,8 +1918,14 @@ impl HubEngine {
                 let serialized = channel_config_json(&config)?;
                 Ok((config, serialized, display_label.clone().unwrap_or(label)))
             };
-            let expected = p.get("expected_service_identity");
             let check_identity = |expected: &Value, cfg: &Value| -> Result<(), String> {
+                if destructive {
+                    return if public_service_identity(&plugin, cfg) == *expected {
+                        Ok(())
+                    } else {
+                        Err("CHANNEL_AUTHORITY_MISMATCH: The channel service changed after confirmation. Review the current channel and try again.".into())
+                    };
+                }
                 let expected = expected
                     .as_str()
                     .filter(|s| !s.trim().is_empty())
@@ -1911,6 +1937,9 @@ impl HubEngine {
             };
             let (cfg, changed, mode_changed) = self.inner.db.transaction(|c| {
                 let (old, state) = service(c, id)?;
+                if let Some(expected) = expected {
+                    check_identity(expected, &old)?;
+                }
                 let mut cfg = if reset_hub { json!({}) } else { old.clone() };
                 if !reset_hub {
                     if let Some(patch) = p.get("hub_config") {
@@ -1923,12 +1952,6 @@ impl HubEngine {
                     destination(channel_binding(c, id, pid)?.as_ref())?;
                 }
                 let mode_changed = mode.is_some_and(|mode| mode != inbound_mode(&state));
-                if changed || mode_changed {
-                    // A stale save must not stop the current account's reader.
-                    if let Some(expected) = expected {
-                        check_identity(expected, &old)?;
-                    }
-                }
                 Ok((cfg, changed, mode_changed))
             })?;
             // Reap the previous reader (and any outstanding poll) before switching modes or credentials.
