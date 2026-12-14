@@ -79274,7 +79274,7 @@ phases:
   - id: v107.swift-shared-core
     name: Swift Shared Settlement Core, Target-Owned Diagnostics, Cross-Window Copy
       & Honest HeadlessOracle (S3 M1 M3 M10 M12)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -79374,6 +79374,16 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-14T19:43:26.896010Z'
+    done_at: '2026-12-14T20:28:46.930227+00:00'
+    evidence: Integrated as 9eca7b52 onto ux/experience-rebuild (worktree removed,
+      CodeGraph synced). Rekeyed pending controls & diagnostics by target (Hub + authority/account
+      + object/op) with shared owner matching, single-flight mutation guard, authority-fenced
+      receipt settlement, structured Directory scope/outcomes & host/channel freshness
+      decoding, bounded incomplete-query retry, latest-wins cross-window copy clearing,
+      independent Remote MCP disclosure, and passive non-repairing HeadlessOracle
+      observation. Verified swiftc -typecheck -warnings-as-errors (oracle & shipping)
+      0 warnings and all 104 tests in ui::settlement, ui::oidc_settlement, ui::capabilities,
+      ui::render_stability, ui::lazy_rendering passing.
   - id: v107.surface-menu
     name: 'Menu Surface: Flat Identity-First Fleet, Management Overflow, Hover-Exit
       Settlement & Legacy Scrollbar Fit (S1 S2 M2 M4 M5)'
