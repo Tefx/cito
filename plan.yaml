@@ -79387,7 +79387,7 @@ phases:
   - id: v107.surface-menu
     name: 'Menu Surface: Flat Identity-First Fleet, Management Overflow, Hover-Exit
       Settlement & Legacy Scrollbar Fit (S1 S2 M2 M4 M5)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -79465,6 +79465,15 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-14T20:29:08.484514Z'
+    done_at: '2026-12-14T21:21:05.220607+00:00'
+    evidence: Integrated as ca3a8bcc onto ux/experience-rebuild (worktree removed,
+      CodeGraph synced). Implemented flat identity-first fleet with Message + accessible
+      management overflow menu, current-Hub recovery & named other-Hub disclosure
+      without switching fleet, paused Inbox Resume + Channels path, hover-exit automatic
+      settlement without extra frame, owner-bound menuProjectionRepresents without
+      text/prefix dedup, and 287/302pt legacy/overlay scrollbar fit. Verified swiftc
+      -typecheck -warnings-as-errors (oracle & shipping) 0 warnings and ui::menu 40/40
+      passing; cross-file old-control test updates routed to v107.consolidate.
   - id: v107.surface-workspace
     name: 'Workspace Surface: Structured Directory Outcomes, Selection/Key Rules,
       Reader-First Inbox & Compact Diagnostics (S4 S5 M6..M10)'
