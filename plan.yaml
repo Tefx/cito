@@ -77947,7 +77947,7 @@ phases:
   - id: v105.refresh-screenshots-and-docs
     name: Real Producer Screenshot Refresh & Converged Docs/Site Sync (M-6 Captures
       & Docs)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
       \ local:sig_1fc7244a25ad47d89c746b81bdf3a10b\n[REQUIRES_SKILL: system-rewrite]\
       \ [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- `[M-6]` Real Screenshot\
@@ -78010,6 +78010,8 @@ phases:
     - v105.ui-inbox-and-directory
     - v105.ui-settings-keys-and-updates
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-14T08:22:06.092552Z'
   - id: v105.consolidate-and-release-build
     name: Full-Workspace Consolidation, Warning-Free Release Build, Binary Staging
       & Disposable App Smoke (§3)
