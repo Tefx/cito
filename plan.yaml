@@ -77947,7 +77947,7 @@ phases:
   - id: v105.refresh-screenshots-and-docs
     name: Real Producer Screenshot Refresh & Converged Docs/Site Sync (M-6 Captures
       & Docs)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
       \ local:sig_1fc7244a25ad47d89c746b81bdf3a10b\n[REQUIRES_SKILL: system-rewrite]\
       \ [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- `[M-6]` Real Screenshot\
@@ -78012,6 +78012,24 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-14T08:22:06.092552Z'
+    done_at: '2026-12-14T09:21:53.502990+00:00'
+    evidence: 'Commit d9170029693b5b9558c7f43837198d5086cb8b2f fast-forwarded onto
+      ux/experience-rebuild; worktree and temporary branch removed; CodeGraph synced.
+      Closed Wave 3 [DEFER_TO_CONSOLIDATE] hooks (Models.swift/Companion.swift/MenuSurface.swift/DirectorySurface.swift
+      wiring local_candidate_total, fleet_active_count, fleet_offline_count; reconciled
+      directory.rs, render_stability.rs, settlement.rs, menu.rs, oracle_e2e.rs cross-surface
+      assertions) BEFORE capturing real producer screenshots. Closed M-6 captures
+      & doc/site sync: removed fit_settings_document height inflation from HeadlessOracle.swift
+      & oracle_e2e.rs, seeded settings-channels via real daemon + loopback Bot API
+      fields so Send Test is enabled, regenerated & visually inspected all 6 site/assets/screenshots/*.png
+      (menu-dark 680x1016, directory/activity-dark 1472x880, settings-{apps,channels,hubs}-dark
+      1040x920), updated distribution.rs, and synced README.md, docs/DESIGN.md, docs/EXPERIENCE.md,
+      site/docs/{architecture,guide}.html preserving all 5 pages, 110/110 baseline
+      IDs/paths, OIDC fallback notes, and 0.32.0 release boundaries. Verified: Swift
+      headless+production -warnings-as-errors exit 0; cargo fmt --check exit 0; ui::
+      336/0/1; CITO_UPDATE_SCREENSHOTS=1 generate_site_screenshots 1/0; distribution::
+      10/0/1; site-clipboard.mjs 41/0 (110/110); git diff --exit-code 34705c6c auth/identity
+      exit 0.'
   - id: v105.consolidate-and-release-build
     name: Full-Workspace Consolidation, Warning-Free Release Build, Binary Staging
       & Disposable App Smoke (§3)
