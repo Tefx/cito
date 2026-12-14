@@ -1569,23 +1569,28 @@ fn v41_directory_copy_drafts_and_activity_confirmation_survive_only_valid_transi
 #[test]
 fn directory_rename_retains_the_draft_until_cancel_close_or_authorized_commit() {
     let _lock = serial();
-    for transition in [
-        "other Hub",
-        "replacement authority",
-        "disabled Hub",
-        "permission revoked",
-        "principal changed",
-        "target absent",
-        "window closed",
-        "overlong then correct",
-        "blank then correct",
-        "blank then cancel",
-        "blank then revoke",
+    for (transition, pin_refusal) in [
+        ("other Hub", false),
+        ("replacement authority", false),
+        ("disabled Hub", false),
+        ("permission revoked", false),
+        ("principal changed", false),
+        ("target absent", false),
+        ("window closed", false),
+        ("overlong then correct", false),
+        ("overlong then correct", true),
+        ("blank then correct", false),
+        ("blank then correct", true),
+        ("blank then cancel", false),
+        ("blank then cancel", true),
+        ("blank then revoke", false),
+        ("blank then revoke", true),
     ] {
         let (f, p) = ui_fixture();
         let mut frame = state();
         frame["hubs"][0]["authority_epoch"] = json!(1);
         frame["hubs"][1]["authority_epoch"] = json!(1);
+        frame["hubs"][1]["auto_listen"] = json!(true);
         send_ui_fixture(&f, p, frame.clone());
         control(&f, p, "open_directory");
         let mut row = peer("review");
@@ -1595,6 +1600,8 @@ fn directory_rename_retains_the_draft_until_cancel_close_or_authorized_commit() 
         row["session_id"] = json!("review-session");
         row["is_self_principal"] = json!(true);
         row["can_rename"] = json!(true);
+        row["can_pin"] = json!(true);
+        row["listen_mode"] = json!("auto");
         let publish = |hub: &str, peers: Value| {
             send_fixture(&f, p, json!({"op":"directory","hub":hub,"peers":peers}));
         };
@@ -1611,7 +1618,31 @@ fn directory_rename_retains_the_draft_until_cancel_close_or_authorized_commit() 
         }
         publish(initial_hub, json!([row]));
         assert_eq!(inspect(&f, p)["directory_hub"], initial_hub);
-        f.send(p, json!({"op":"test_directory_menu_command","id":"more_dir:work:review","title":"Rename…"}));
+        let menu_command = |title: &str| {
+            f.send(p, json!({"op":"test_directory_menu_command","id":"more_dir:work:review","title":title}));
+        };
+        let pin_error = "This session could not be pinned.";
+        if pin_refusal {
+            menu_command("Pin");
+            let pin = latest(&f, p, "set_listen_mode");
+            assert_eq!(pin["hub"], "work");
+            assert_eq!(pin["listener_id"], row["listener_id"]);
+            assert_eq!(pin["listen_mode"], "manual");
+            f.send(p, json!({"op":"error","source_op":pin["op"],"request_id":pin["request_id"],"error":pin_error}));
+        }
+        let assert_parent_notice = |snapshot: &Value| {
+            let notice = snapshot.directory("directory_warning_label");
+            assert_eq!(notice["hidden"], !pin_refusal, "{transition}: {notice}");
+            if pin_refusal {
+                assert_eq!(notice["text"], pin_error, "{transition}");
+            }
+            assert_eq!(
+                snapshot.directory("directory_action_notice")["hidden"],
+                true
+            );
+        };
+        assert_parent_notice(&inspect(&f, p));
+        menu_command("Rename…");
         let title = "directory_rename_title";
         let rename = "directory_rename_commit";
         let cancel = "directory_rename_cancel";
@@ -1654,17 +1685,26 @@ fn directory_rename_retains_the_draft_until_cancel_close_or_authorized_commit() 
                 let edited = inspect_unchecked(&f, p, None);
                 assert_eq!(edited["directory_items"][0]["informative_text"], prompt);
                 control(&f, p, rename);
-                assert!(inspect(&f, p).directory(title).is_null());
+                let dismissed = inspect(&f, p);
+                assert!(dismissed.directory(title).is_null());
+                assert_parent_notice(&dismissed);
                 assert_eq!(f.frames_for(p, "rename_session").count(), 1);
                 let action = latest(&f, p, "rename_session");
                 assert_eq!(action["hub"], "work");
                 assert_eq!(action["session_id"], "review-session");
                 assert_eq!(action["title"], corrected);
+                f.send(p, json!({"op":"state","ok":true,"committed":true,"source_op":action["op"],"request_id":action["request_id"]}));
+                assert_parent_notice(&inspect(&f, p));
                 continue;
             }
             "blank then cancel" => {
+                super::settlement::input_field_editor(&f, p, title, "Edited but not submitted");
+                let edited = inspect_unchecked(&f, p, None);
+                assert_eq!(edited["directory_items"][0]["informative_text"], prompt);
                 control(&f, p, cancel);
-                assert!(inspect(&f, p).directory(title).is_null());
+                let dismissed = inspect(&f, p);
+                assert!(dismissed.directory(title).is_null());
+                assert_parent_notice(&dismissed);
                 assert_eq!(f.frames_for(p, "rename_session").count(), 0);
                 continue;
             }
@@ -1762,6 +1802,7 @@ fn directory_rename_retains_the_draft_until_cancel_close_or_authorized_commit() 
         let dismissed = inspect(&f, p);
         assert!(dismissed.directory(title).is_null(), "{transition}");
         assert_eq!(dismissed["directory_open"], true, "{transition}");
+        assert_parent_notice(&dismissed);
         assert_eq!(f.frames_for(p, "rename_session").count(), 0, "{transition}");
     }
 }

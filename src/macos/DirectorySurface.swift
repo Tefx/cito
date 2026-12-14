@@ -2004,11 +2004,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                 }
                 let error = "Title must contain 1 to 128 characters."
                 self.directoryRenameSheet?.validationError = error
-                self.settleDirectoryAction(error)
-            } else {
-                self.settleDirectoryAction("Rename is unavailable for this session.")
             }
-            // A rejected title or authority change must not discard the editor.
+            // Re-present the editor with sheet-local validation or authority feedback.
             if let window = self.directoryPanel { self.presentDirectoryRenameSheet(alert, for: window) }
         }
         #if CITO_HEADLESS_ORACLE
