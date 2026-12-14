@@ -552,9 +552,7 @@ extension Companion: NSPopoverDelegate {
         let localSessionIDs = menuLocalSessionIDs(for: targetHub)
         let sortedFleet = menuFleet(for: targetHub, localSessionIDs: localSessionIDs, harnesses: map)
         let localFleet = sortedFleet.filter(\.is_local)
-        let hasActiveFleet = sortedFleet.contains { $0.availability == "ACTIVE" }
-        // Count the same routes that can be mounted, including under a device filter.
-        func fleetCountSuffix(_ entries: [FleetEntry]) -> String {
+        func fleetCounts(_ entries: [FleetEntry]) -> (active: Int, offline: Int) {
             var active = 0, offline = 0
             for entry in entries {
                 switch entry.availability {
@@ -563,8 +561,16 @@ extension Companion: NSPopoverDelegate {
                 default: break
                 }
             }
+            return (active, offline)
+        }
+        func fleetCountSuffix(_ counts: (active: Int, offline: Int)) -> String {
+            let (active, offline) = counts
             return (active > 0 || offline > 0 ? " · \(active)" : "") + (offline > 0 ? " · \(offline) Offline" : "")
         }
+        let renderedCounts = fleetCounts(sortedFleet)
+        let humanHub = hubs.first { $0.name == targetHub }
+        let hubCounts = (active: humanHub?.fleet_active_count ?? renderedCounts.active,
+                         offline: humanHub?.fleet_offline_count ?? renderedCounts.offline)
         func rowID(_ entry: FleetEntry) -> String {
             if entry.is_local { return localSessionIDs[entry.listener_id] ?? entry.scoped_id }
             return "\(entry.host_id):\(entry.scoped_id)"
@@ -657,7 +663,6 @@ extension Companion: NSPopoverDelegate {
         }
         let header = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 40))
         header.addSubview(textLabel("Cito", NSRect(x: 12, y: 12, width: 32, height: 18), size: 13, weight: .bold))
-        let humanHub = hubs.first { $0.name == targetHub }
         let targetReadiness = humanHub?.readiness ?? .offline(nil)
         let compactHeader = hubs.count > 1 && targetReadiness == .connected && humanHub?.human_paused != true && humanHub?.error == nil
         let subWidth: CGFloat
@@ -668,7 +673,7 @@ extension Companion: NSPopoverDelegate {
             if targetReadiness != .connected { subtitleText = targetReadiness.availabilityLabel }
             else if humanHub?.human_paused == true { subtitleText = "Inbox paused" }
             else if humanHub?.error != nil { subtitleText = "Hub needs attention" }
-            else if hasActiveFleet { subtitleText = "Sessions listening" }
+            else if hubCounts.active > 0 { subtitleText = "Sessions listening" }
             else if humanListening { subtitleText = "Personal inbox active" }
             else { subtitleText = "Not listening" }
             let limit: CGFloat = showsMenuHubControls ? 150 : 246
@@ -821,7 +826,9 @@ extension Companion: NSPopoverDelegate {
         if !showHostFilter || !hosts.contains(where: { $0.id == menuHostFilter }) { menuHostFilter = nil }
         let visibleHosts = hosts.filter { menuHostFilter == nil || $0.id == menuHostFilter }
         let agentHeader=NSView(frame:NSRect(x:0,y:0,width:CitoMetrics.menuWidth,height:22))
-        let sectionTitle = "LISTENING SESSIONS" + fleetCountSuffix(visibleHosts.flatMap(\.entries))
+        // Hub totals cover All Devices; a device filter counts only that device's routes.
+        let counts = menuHostFilter == nil ? hubCounts : fleetCounts(visibleHosts.flatMap(\.entries))
+        let sectionTitle = "LISTENING SESSIONS" + fleetCountSuffix(counts)
         agentHeader.addSubview(textLabel(sectionTitle,NSRect(x:16,y:3,width:CitoMetrics.menuWidth - 32,height:16),size:10,weight:.semibold,color:CitoPalette.secondaryText))
         host(agentHeader,id:"listening_sessions_header")
         let allHostsTitle = "All Devices"
@@ -1039,7 +1046,7 @@ extension Companion: NSPopoverDelegate {
             }
         }
         for (group, key, collapsed, entries) in activeGroups {
-            let title = (labels[group.id] ?? group.title) + fleetCountSuffix(group.entries)
+            let title = (labels[group.id] ?? group.title) + fleetCountSuffix(fleetCounts(group.entries))
             let row = NSView(frame: NSRect(x: 0, y: 0, width: activeWidth, height: hostHeight))
             let toggle = MenuControl(title, frame: row.bounds.insetBy(dx: CitoMetrics.menuInset, dy: 1),
                 leadingSymbol: collapsed ? "chevron.right" : "chevron.down", color: CitoPalette.secondaryText)

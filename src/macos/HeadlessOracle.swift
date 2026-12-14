@@ -341,10 +341,7 @@ extension Companion {
             }
             if op == "test_render_png", let surface = object["surface"] as? String, let path = object["path"] as? String {
                 let appearance = requestedAppearance()
-                observe(in: appearance) {
-                    renderPNG(surface: surface, path: path, appearance: appearance ?? testAppearance,
-                              fitSettingsDocument: object["fit_settings_document"] as? Bool == true)
-                }
+                observe(in: appearance) { renderPNG(surface: surface, path: path) }
                 return true
             }
             if op == "test_render_social_card", let path = object["path"] as? String,
@@ -848,41 +845,12 @@ extension Companion {
     }
 
     // Headless inspection projects real AppKit objects; it does not synthesize a parallel menu model.
-    private func renderPNG(surface: String, path: String, appearance: NSAppearance?, fitSettingsDocument: Bool) {
+    private func renderPNG(surface: String, path: String) {
         let view: NSView
-        var restoreSettingsViewport: (() -> Void)?
-        if surface == "settings", let window = settingsInteractionWindow, let content = window.contentView {
-            view = content
-            if fitSettingsDocument, let scroll = content.subviews.compactMap({ $0 as? NSScrollView }).first(where: { !$0.isHidden }),
-               let document = scroll.documentView {
-                let extra = ceil(document.frame.height - scroll.contentSize.height)
-                if extra > 0 {
-                    // Expand only the capture viewport; retain the real Settings document and chrome.
-                    let windowFrame = window.frame
-                    let children = content.subviews.map { ($0, $0.frame) }
-                    let origin = scroll.contentView.bounds.origin
-                    let scrollTop = scroll.frame.maxY
-                    restoreSettingsViewport = {
-                        window.setFrame(windowFrame, display: false)
-                        children.forEach { $0.0.frame = $0.1 }
-                        scroll.contentView.scroll(to: origin)
-                        scroll.reflectScrolledClipView(scroll.contentView)
-                    }
-                    window.setContentSize(NSSize(width: content.bounds.width, height: content.bounds.height + extra))
-                    for (child, frame) in children {
-                        if child === scroll || child is NSVisualEffectView { child.frame.size.height = frame.height + extra }
-                        else if frame.minY >= scrollTop { child.frame.origin.y = frame.minY + extra }
-                    }
-                    scroll.tile()
-                    scroll.contentView.scroll(to: .zero)
-                    scroll.reflectScrolledClipView(scroll.contentView)
-                }
-            }
-        }
+        if surface == "settings", let content = settingsInteractionWindow?.contentView { view = content }
         else if surface == "directory", let content = directoryInteractionWindow?.contentView { view = content }
         else if surface == "menu", let viewport = menuPopover.contentViewController?.view { view = viewport }
         else { diagnostic("render failed: unavailable surface " + surface); return }
-        defer { restoreSettingsViewport?() }
         if surface == "directory", let table = directoryTableView {
             for row in 0..<min(table.numberOfRows, 100) {
                 _ = table.view(atColumn:0, row:row, makeIfNecessary:true)

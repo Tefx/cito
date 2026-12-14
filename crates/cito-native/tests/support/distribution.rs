@@ -755,6 +755,11 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
     let (ok, out, err) = f.command(command, &[], "{\"hook_event_name\":\"Stop\"}\n");
     assert!(ok, "{err}");
     assert_eq!(out, "{}\n");
+    // Bundle handover launched this daemon outside the fixture's child list.
+    // Wait for it to finish shutting down before teardown removes its home.
+    f.action_ok(json!({"op":"quit"}));
+    wait(|| unsafe { libc::kill(moved_pid as libc::pid_t, 0) } == -1
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH));
 }
 // The fixture owns only the consent decision and the system Applications root.
 // The source launcher, filesystem, signer, process handoff and daemon are real.
@@ -987,12 +992,12 @@ fn website_diagram_is_accessible_and_png_assets_decode() {
     for (path, width, height) in [
         ("apple-touch-icon.png", 180, 180),
         ("assets/og-card.png", 1200, 630),
-        ("assets/screenshots/menu-dark.png", 680, 1034),
+        ("assets/screenshots/menu-dark.png", 680, 1016),
         ("assets/screenshots/directory-dark.png", 1472, 880),
         ("assets/screenshots/activity-dark.png", 1472, 880),
-        ("assets/screenshots/settings-apps-dark.png", 1040, 1304),
+        ("assets/screenshots/settings-apps-dark.png", 1040, 920),
         ("assets/screenshots/settings-channels-dark.png", 1040, 920),
-        ("assets/screenshots/settings-hubs-dark.png", 1040, 1156),
+        ("assets/screenshots/settings-hubs-dark.png", 1040, 920),
     ] {
         let bytes = fs::read(site.join(path)).unwrap();
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");

@@ -262,6 +262,8 @@ struct Hub: Decodable, Equatable {
     var human_availability: String? = nil
     var available_count: Int? = nil
     var needs_reload_count: Int? = nil
+    private(set) var fleet_active_count: Int? = nil
+    private(set) var fleet_offline_count: Int? = nil
     var human_scope: String? = nil
     var human_state_status: String? = nil
     var attachments: [ChannelAttachment]? = nil
@@ -307,7 +309,8 @@ struct Hub: Decodable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case name, status, auth_mode, user, error, auto_listen, human_paused, human_ack_on_delivery,
              human_listener_id, human_can_set_scope, human_control_revision, human_availability,
-             available_count, needs_reload_count, human_scope, human_state_status, attachments, is_builtin,
+             available_count, needs_reload_count, fleet_active_count, fleet_offline_count,
+             human_scope, human_state_status, attachments, is_builtin,
              supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id, sub, can_configure_hub, authority_epoch, trust, endpoint, capabilities, mcp_enabled, mcp_url
         case wireEnabled = "enabled", wireDefault = "is_default", wireURL = "url"
     }
@@ -880,6 +883,7 @@ struct FrameProjection: Decodable {
     let listeners: [Listener]?
     let available: [Candidate]?
     let local_candidates: [DirectoryCandidate]?
+    let local_candidate_total: Int?
     @OptionalProjection var global_shortcut: GlobalHotKey.Preference?
     let update: UpdateState?
     let fleet: [FleetEntry]?

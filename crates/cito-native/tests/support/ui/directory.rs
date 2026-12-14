@@ -647,7 +647,12 @@ fn local_rows_do_not_turn_incomplete_network_coverage_into_a_no_match() {
     let capped = send(json!([]), 50, 57);
     assert_eq!(
         capped.directory("directory_summary")["text"],
-        "0 shown · 0 matched · 12 online"
+        "0 shown · 0 matched · 12 online · 57 on this Mac"
+    );
+    let new_total = send(json!([]), 50, 58);
+    assert_eq!(
+        new_total.directory("directory_summary")["text"],
+        "0 shown · 0 matched · 12 online · 58 on this Mac"
     );
 }
 
@@ -2133,8 +2138,10 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
                 .unwrap()
                 .contains("Any signed-in member"));
             assert_eq!(agent["text"], "Everyone");
-            assert_eq!(agent["symbol"], "person.2.fill");
-            assert_eq!(agent["border_width"], 0);
+            assert_eq!(agent["kind"], "popup");
+            assert_eq!(agent["selected_id"], "workspace");
+            assert_eq!(agent.option("self")["title"], "Only Me");
+            assert_eq!(agent.option("workspace")["title"], "Everyone");
         } else {
             assert!(inbox.is_null());
             assert!(agent.is_null());
@@ -2235,7 +2242,7 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
 }
 
 #[test]
-fn v39_reload_hint_retains_full_tooltip_and_activity_reset_requeries() {
+fn fitting_reload_hint_has_no_tooltip_and_activity_reset_requeries() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
@@ -2247,10 +2254,15 @@ fn v39_reload_hint_retains_full_tooltip_and_activity_reset_requeries() {
     assert!(snapshot.menu("reload:fixture:reload").is_null());
     assert!(snapshot.menu("listen:fixture:reload").is_null());
     let hint = snapshot.menu("candidate_hint:fixture:reload");
-    assert_eq!(hint["tooltip"], "Restart the session to connect");
-    assert_eq!(hint["text"], hint["tooltip"]);
-    assert_eq!(hint["width"], 205);
-    assert_eq!(hint["x"], 46);
+    assert_eq!(hint["text"], "Restart the session to connect");
+    assert_eq!(hint["tooltip"], "");
+    assert_eq!(
+        hint["x"],
+        snapshot.menu("candidate_title:fixture:reload")["x"]
+    );
+    assert!(
+        hint["label_measured_width"].as_f64().unwrap() <= hint["label_width"].as_f64().unwrap()
+    );
     control(&f, p, "open_activity");
     f.send(p, json!({"op":"test_directory_query","query":"missing"}));
     assert!(inspect(&f, p).directory("act_reset_search").is_null());

@@ -136,17 +136,23 @@ fn shortcut_badge_and_available_updates_fit_the_menu_in_both_appearances() {
     control(&f, p, "close_updates");
     assert!(inspect(&f, p).menu("menu_error_row").is_object());
     control(&f, p, "open_updates");
-    control(&f, p, "retry_update");
-    let checking = inspect(&f, p);
     assert_eq!(
-        checking.settings("update_status")["text"],
-        "Checking for updates…"
+        inspect(&f, p).settings("retry_update")["text"],
+        "Retry Install"
     );
-    assert!(checking.settings("update_error").is_null());
-    // A successful check without a fresh projection must not resurrect the
+    control(&f, p, "retry_update");
+    let installing = inspect(&f, p);
+    assert_eq!(
+        installing.settings("update_status")["text"],
+        "Downloading and installing…"
+    );
+    assert!(installing.settings("update_error").is_null());
+    // A successful retry without a fresh projection must not resurrect the
     // previous install diagnostic when the Updates surface closes.
-    let check = latest(&f, p, "check_for_updates");
-    f.send(p, json!({"op":"state","source_op":"check_for_updates","request_id":check["request_id"],"ok":true}));
+    let retry = latest(&f, p, "install_update");
+    assert_eq!(retry["version"], install["version"]);
+    assert_ne!(retry["request_id"], install["request_id"]);
+    f.send(p, json!({"op":"state","source_op":"install_update","request_id":retry["request_id"],"ok":true}));
     assert!(inspect(&f, p).settings("update_error").is_null());
     control(&f, p, "close_updates");
     assert!(inspect(&f, p).menu("menu_error_row").is_null());
@@ -958,6 +964,7 @@ fn menu_stop_and_detach_keep_hub_device_and_session_scopes_distinct() {
         .to_owned();
     ui.until(|s| s.menu("menu_hub_picker").option("work").is_object());
     ui.pick("menu_hub_picker", "work");
+    ui.until(|s| listening_header(s) == "LISTENING SESSIONS · 2");
     ui.control("toggle_auto_listen");
     ui.until(|s| s.menu("toggle_auto_listen")["text"] == "Auto-Listen: On");
     ui.control(&format!("more:{id}"));
@@ -1002,6 +1009,7 @@ fn menu_stop_and_detach_keep_hub_device_and_session_scopes_distinct() {
     ui.pick("fleet_device_picker", &device);
     let filtered = ui.inspect();
     assert_eq!(filtered.menu("fleet_device_picker")["selected_id"], device);
+    assert_eq!(listening_header(&filtered), "LISTENING SESSIONS · 1");
     assert!(filtered.menu(&format!("session:{id}")).is_null());
     let stop = filtered.menu("stop_all");
     let detach = filtered.menu("detach_inbox_device");
@@ -1165,7 +1173,7 @@ fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
     assert_eq!(pause["text"], "Pause Inbox");
     assert_eq!(
         pause["tooltip"],
-        "Pause inbox alerts on local across all devices and external channels"
+        "Pause your Hub inbox on local across all devices and external channels; individual destinations stay paired"
     );
     assert!(s.menu(&format!("switch_hub:{id}")).is_null());
     l.control("toggle_inbox");
@@ -1891,6 +1899,19 @@ fn fleet_device_filter_preserves_recency_while_tracking() {
         listening_header(&start),
         "LISTENING SESSIONS · 4 · 1 Offline"
     );
+    // A count-only receipt must redraw the Hub summary without changing the device rows.
+    frame["hubs"][0]["fleet_active_count"] = json!(6);
+    frame["hubs"][0]["fleet_offline_count"] = json!(2);
+    f.send(p, frame.clone());
+    let counted = inspect(&f, p);
+    assert_eq!(
+        order(&counted, "toggle_fleet_host:"),
+        ["this-mac", "a", "z"]
+    );
+    assert_eq!(
+        listening_header(&counted),
+        "LISTENING SESSIONS · 6 · 2 Offline"
+    );
     assert_eq!(
         start.menu("fleet_device_picker").option("this-mac")["title"],
         "This Mac"
@@ -2033,7 +2054,7 @@ fn available_menu_counts_full_daemon_inventory_before_preview() {
                     s["directory_hub"] == "local"
                         && s.directory("directory_summary")["text"]
                             .as_str()
-                            .is_some_and(|text| text.ends_with(" · 50 on this Mac"))
+                            .is_some_and(|text| text.ends_with(&format!(" · {total} on this Mac")))
                 });
                 ui.control("close_directory");
                 ui.send_command(json!({"op":"test_menu_open"}));

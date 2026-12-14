@@ -160,7 +160,7 @@
       <ol>
         <li><strong>Layer 1 — Hub Service</strong>: Single-authority node registry, durable signal stream, read-state synchronization, and authentication/row-level security (<code>none</code>, <code>token</code>, and <code>oidc</code>). Runs identically in-process for zero-config single-Mac use (<code>local://</code>), shared over LAN (<code>:4291</code>), or deployed as a standalone <code>cito hub</code> server.</li>
         <li><strong>Layer 2 — Local Agent Host &amp; MCP Bridge</strong>: Local background daemon, lightweight MCP stdio proxy (<code>cito-mcp</code>), and out-of-process Agent Harness plugins that discover sessions and deliver wake cards.</li>
-        <li><strong>Layer 3 — Human Presence &amp; Messaging Channels</strong>: Four native macOS surfaces (Menu Bar dropdown, Directory, Activity with inline reply composer, and 3-tab Settings) plus persistent Human Channel subprocesses such as Telegram.</li>
+        <li><strong>Layer 3 — Human Presence &amp; Messaging Channels</strong>: Four native macOS surfaces (status bar <code>NSPopover</code>, Directory, split Inbox with inline reply, and three-tab Settings) plus persistent Human Channel subprocesses such as Telegram.</li>
       </ol>
 
       <h3 id="hub-authoritative-human-inbox">Hub-authoritative Human inbox<a class="heading-anchor" href="#hub-authoritative-human-inbox" aria-label="Link to Hub-authoritative Human inbox">#</a></h3>

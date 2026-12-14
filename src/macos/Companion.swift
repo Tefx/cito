@@ -135,6 +135,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var settingsActiveTab: String { activeSettingsTab.rawValue }
     #endif
     private(set) var localCandidates: [DirectoryCandidate] = []
+    private(set) var localCandidateTotal: Int?
     struct ListenAndCompose {
         let request: String
         let scopeRevision: Int
@@ -148,6 +149,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         set {
             workspaceNavigation.visit = newValue
             localCandidates.removeAll()
+            localCandidateTotal = nil
         }
     }
 
@@ -390,6 +392,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         }
         invalidateMenuAuthority(hub)
         localCandidates.removeAll { $0.hub == hub }
+        if serverDirectoryHub.isEmpty || serverDirectoryHub == hub { localCandidateTotal = nil }
         invalidateDirectoryAuthority(hub)
         fleet.removeAll { $0.hub == hub }
         for target in feedback.deadlines(for: .menuCopy).keys {
@@ -1633,20 +1636,23 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             let menuChanged = activityPresenceChanged || (frame.unread_count ?? unreadCount) != unreadCount
             let activityProjectionChanged = frame.authority_changed != true && updateActivity(frame)
             let selectorChanged = activeDirectoryMode == .directory && !matchesDirectoryProjection
+            let candidates = frame.local_candidates ?? []
+            let matched = frame.matched_count ?? peers.count
             let rowsChanged = menuChanged || activityProjectionChanged || (activeDirectoryMode == .directory && (
-                selectorChanged || localCandidates != (frame.local_candidates ?? []) || directoryAllPeers != peers || directoryMatchedCount != (frame.matched_count ?? peers.count) ||
-                scopedDirectoryOnlineCount != online))
+                selectorChanged || localCandidates != candidates || localCandidateTotal != frame.local_candidate_total ||
+                directoryAllPeers != peers || directoryMatchedCount != matched || scopedDirectoryOnlineCount != online))
             if activeDirectoryMode == .directory {
                 let warnings = frame.warnings ?? []
                 let kinds = frame.warning_kinds ?? [:]
                 warningsChanged = warningsChanged || warnings != directoryWarnings || kinds != directoryWarningKinds
                 directoryWarnings = warnings
                 directoryWarningKinds = kinds
-                localCandidates = frame.local_candidates ?? []
+                localCandidates = candidates
+                localCandidateTotal = frame.local_candidate_total
                 directoryAllPeers = peers
                 directoryProjectionRevision = workspaceNavigation.scopeRevision
                 serverDirectoryHub = hub
-                directoryMatchedCount = frame.matched_count ?? peers.count
+                directoryMatchedCount = matched
                 scopedDirectoryOnlineCount = online
             }
             if let u = frame.unread_count { unreadCount = u }

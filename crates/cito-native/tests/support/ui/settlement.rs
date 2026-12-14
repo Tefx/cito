@@ -3143,7 +3143,12 @@ fn every_settings_popover_entry_closes_it_and_advertises_shortcut() {
             control(&f, p, "menu_hub_options");
         }
         let before = inspect(&f, p);
-        assert_eq!(before.menu("open_settings")["tooltip"], "Settings… (⌘,)");
+        assert_eq!(
+            before.menu("open_settings")["accessibility_label"],
+            "Settings"
+        );
+        assert_eq!(before.menu("settings_shortcut_badge")["text"], "⌘,");
+        assert_eq!(before.menu("settings_shortcut_badge")["hidden"], false);
         assert!(!before.menu(id).is_null(), "{id}");
         control(&f, p, id);
         let after = inspect(&f, p);

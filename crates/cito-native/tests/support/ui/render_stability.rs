@@ -278,7 +278,7 @@ fn v45_invite_reading_feedback_settles_without_committing_a_hub() {
     control(&f, p, "paste_hub_invite");
     let request = latest(&f, p, "paste_hub_invite");
     let pending = inspect(&f, p).settings("paste_hub_invite");
-    assert_eq!(pending["text"], "Reading Invite…");
+    assert_eq!(pending["text"], "Reviewing…");
     f.send(p, json!({"op":"hub_invite","source_op":"paste_hub_invite","request_id":request["request_id"],"ok":true,"config":{"name":"shared","url":"https://hub.example.com"}}));
     let reviewed = inspect(&f, p);
     let button = reviewed.settings("paste_hub_invite");

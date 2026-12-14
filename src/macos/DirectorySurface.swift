@@ -1636,9 +1636,10 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         updateDirectoryEmptyState()
         let matched = serverDirectoryHub == directoryHub ? directoryMatchedCount : 0
         let online = serverDirectoryHub == directoryHub ? scopedDirectoryOnlineCount : 0
-        // The daemon caps local rows per Hub. At the cap, the mounted rows cannot tell us the total.
-        let local = !localCandidates.isEmpty && candidatesByHub.values.allSatisfy { $0.count < 50 }
-            ? " · \(localCandidates.count) on this Mac" : ""
+        // Older daemons omit the total. Their row count is exact only below the per-Hub cap.
+        let uncappedCount = candidatesByHub.values.allSatisfy { $0.count < 50 } ? localCandidates.count : 0
+        let localCount = serverDirectoryHub == directoryHub ? localCandidateTotal ?? uncappedCount : 0
+        let local = localCount > 0 ? " · \(localCount) on this Mac" : ""
         directorySummaryLabel?.stringValue = "\(directoryFilteredPeers.count) shown · \(matched) matched · \(online) online\(local)"
         // An invalidated mount has no viewport. Keep the surviving selection,
         // but restore the top instead of scrolling past the section header.

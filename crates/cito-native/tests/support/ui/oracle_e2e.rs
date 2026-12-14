@@ -2531,7 +2531,8 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     let s = inspect(&f, p);
     assert!(s["button_tooltip"].as_str().unwrap().contains("unread"));
     let activity = s.menu("open_activity");
-    assert!(!activity["tooltip"].as_str().unwrap().is_empty());
+    assert_eq!(activity["accessibility_label"], "Inbox, 2 unread");
+    assert_eq!(activity["tooltip"], "");
     assert!(nodes(&activity["children"])
         .iter()
         .all(|child| child["tooltip"].as_str().unwrap_or("").is_empty()));
@@ -2735,6 +2736,10 @@ fn native_panel_navigation_accepts_ime_keys_without_editing_marked_text() {
         key("settings", "command-v", "界", 9)["field_editors"][0]["marked"],
         true
     );
+    let composing = key("settings", "command-1", "界", 18);
+    assert_eq!(composing["settings_tab"], "hubs");
+    assert_eq!(composing["field_editors"][0]["marked"], true);
+    f.send(p, json!({"op":"test_end_editing"}));
     assert_eq!(
         key("settings", "command-1", "界", 18)["settings_tab"],
         "apps"
@@ -2784,6 +2789,14 @@ fn native_panel_navigation_accepts_ime_keys_without_editing_marked_text() {
         .unwrap()
         .iter()
         .any(|editor| editor["id"] == "directory_search" && editor["marked"] == true));
+    let composing = key("directory", "command-2", "界", 19);
+    assert_eq!(composing["directory_mode"], "directory");
+    assert!(composing["field_editors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|editor| editor["id"] == "directory_search" && editor["marked"] == true));
+    f.send(p, json!({"op":"test_end_editing","surface":"directory"}));
     assert_eq!(
         key("directory", "command-2", "界", 19)["directory_mode"],
         "activity"
@@ -4744,6 +4757,8 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
     f.send(p, json!({"op":"settings","settings":cfg}));
     cfg["host_hub"]["running"] = json!(true);
     f.send(p, json!({"op":"settings","settings":cfg}));
+    assert!(inspect(&f, p).settings("host_hub_options_pane").is_null());
+    control(&f, p, "host_hub_options");
     let s = inspect(&f, p);
     let trust = s.settings("host_hub_trust_track");
     assert_eq!(trust["selected_id"], "host_hub_trust:untrusted");
@@ -4783,6 +4798,10 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
         let mode = if enabled { "token" } else { "none" };
         toggled["host_hub"]["auth_mode"] = json!(mode);
         f.send(p, json!({"op":"settings","settings":toggled}));
+        if !enabled {
+            assert!(inspect(&f, p).settings("host_hub_options_pane").is_null());
+            control(&f, p, "host_hub_options");
+        }
         let snapshot = inspect(&f, p);
         assert_eq!(
             snapshot.settings("host_hub_auth_track")["selected_id"],
@@ -4831,7 +4850,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
         );
         control(&f, p, "apply_host_hub_port");
         let s = inspect(&f, p);
-        assert_eq!(s.settings("apply_host_hub_port")["text"], "Apply");
+        assert_eq!(s.settings("apply_host_hub_port")["text"], "Apply Port");
         let error = s.settings("host_hub_error");
         assert_eq!(error["text"], "Port must be an integer from 1 to 65535.");
         assert_eq!(error["hidden"], false);
@@ -4963,7 +4982,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
     let s = inspect(&f, p);
     assert_eq!(
         s.settings("apply_host_hub_port")["text"],
-        "Apply",
+        "Apply Port",
         "An older correlated save must settle without marking the newer draft saved"
     );
     assert_eq!(s.settings("host_hub_port")["text"], "5302");
@@ -4979,7 +4998,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
         json!({"op":"settings","request_id":failed["request_id"],"settings":cfg}),
     );
     let s = inspect(&f, p);
-    assert_eq!(s.settings("apply_host_hub_port")["text"], "Apply");
+    assert_eq!(s.settings("apply_host_hub_port")["text"], "Apply Port");
     assert_eq!(s.settings("host_hub_error")["text"], "Port already in use");
     control(&f, p, "apply_host_hub_port");
     let retry = latest(&f, p, "set_host_hub");
@@ -5761,7 +5780,11 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     f.send(p, json!({"op":"test_settings_input","id":"settings_hub_url","value":"https://hub.example.com"}));
     let s = inspect(&f, p);
     assert_eq!(s.settings("host_hub_card")["height"], 130);
-    assert_eq!(s.settings("add_hub_form")["y"], 8);
+    let form = s.settings("add_hub_form");
+    assert!(
+        form["y"].as_f64().unwrap() + form["height"].as_f64().unwrap()
+            < s.settings("connected_hubs_heading")["y"].as_f64().unwrap()
+    );
     assert_eq!(s.settings("add_hub_form")["height"], 284);
     assert_eq!(
         s.settings("hub_visibility_caption")["text"],
@@ -5866,7 +5889,11 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
         remote.settings("hub_oidc_discovery_summary")["text"],
         "OIDC: id.example.com · Auto-discovered"
     );
-    assert_eq!(remote.settings("add_hub_form")["y"], 8);
+    let form = remote.settings("add_hub_form");
+    assert!(
+        coord(&form, "y") + coord(&form, "height")
+            < coord(&remote.settings("connected_hubs_heading"), "y")
+    );
     capture("settings", "settings_edit_remote");
     control(&f, p, "cancel_add_hub");
     control(&f, p, "settings_tab:apps");
@@ -5920,13 +5947,12 @@ fn generate_site_screenshots() {
         let path = output.join(format!("{name}-dark.png"));
         f.send(
             p,
-            json!({"op":"test_render_png","surface":surface,"path":path,"appearance":"dark",
-                "fit_settings_document":matches!(name, "settings-apps" | "settings-hubs")}),
+            json!({"op":"test_render_png","surface":surface,"path":path,"appearance":"dark"}),
         );
         let (width, height) = match surface {
             "menu" => (680, None), // Expanded native rows determine the height.
             "directory" => (1472, Some(880)),
-            "settings" => (1040, (name == "settings-channels").then_some(920)),
+            "settings" => (1040, Some(920)),
             _ => unreachable!(),
         };
         assert_rendered(&path, width, height);
@@ -5986,22 +6012,31 @@ fn generate_site_screenshots() {
         "os_default": "Studio-Mac.local",
         "environment": null
     });
-    let [channel] = cfg["channels"].as_array_mut().unwrap().as_mut_slice() else {
-        panic!("expected one bundled Human Channel");
-    };
-    assert_eq!(channel["supports_outbound_only"], true);
-    channel["can_configure_hub"] = json!(true);
-    channel["has_hub_service"] = json!(true);
-    channel["hub_ready"] = json!(true);
-    channel["configured"] = json!(true);
-    channel["inbound_mode"] = json!("primary");
-    channel["status"] = json!("ready");
-    channel["display_label"] = json!("@alice");
-    channel["service_label"] = json!("@example_bot");
-    cfg["hubs"][0]["attachments"] = json!([{
-        "channel_id":format!("hub:{}", channel["id"].as_str().unwrap()), "location":"hub",
-        "display_name":channel["display_name"], "availability":"ACTIVE", "is_local":false
-    }]);
+    // Configure a real shared inbox destination through the daemon, with the Bot API confined to loopback.
+    let api = root().join("crates/cito-native/tests/support/telegram-api.py");
+    let server = f.spawn("python3", &[api.to_str().unwrap()], &[]);
+    wait(|| !f.frames(server).is_empty());
+    let endpoint = format!("http://127.0.0.1:{}", f.frames(server)[0]["port"]);
+    let mut telegram = manifest("telegram").clone();
+    telegram["command"] = json!([TELEGRAM]);
+    telegram["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"key":"apiBaseUrl","label":"Test API URL","scope":"hub","type":"string"}));
+    install_builtin_override(&f, "telegram", telegram);
+    let daemon = f.daemon(&[]);
+    f.action_ok(json!({"op":"save_hub_service","channel_id":"telegram","values":{"botToken":"123:test","apiBaseUrl":endpoint}}));
+    f.action_ok(json!({"op":"channel_save","channel_id":"telegram","enabled":true,"display_label":"@alice","values":{"chatId":"123"}}));
+    f.action_ok(json!({"op":"channel_test","channel_id":"telegram"}));
+    let paired = f.snapshot();
+    let channel = &paired["settings"]["channels"][0];
+    assert_eq!(channel["id"], "telegram");
+    assert_eq!(channel["configured"], true, "{channel}");
+    assert_eq!(channel["service_label"], "@example_bot");
+    assert_eq!(channel["display_label"], "@alice");
+    cfg["channels"] = paired["settings"]["channels"].clone();
+    cfg["hubs"][0]["attachments"] = paired["hubs"][0]["attachments"].clone();
+    f.stop(daemon);
     let mut frame = state_with_settings(cfg);
     frame["hubs"][0]["human_state_status"] = json!("current");
     frame["hubs"][0]["attachments"] = frame["settings"]["hubs"][0]["attachments"].clone();
@@ -6034,12 +6069,22 @@ fn generate_site_screenshots() {
     f.send(p, json!({"op":"test_tile_scroll_views","style":"legacy"}));
     f.send(p, json!({"op":"test_appearance","appearance":"dark"}));
     send_companion(&f, p, frame);
+    f.send(p, json!({"op":"test_status_click"}));
     control(&f, p, "toggle_available");
     let menu = inspect_as(&f, p, Some("dark"));
+    assert_eq!(menu["popover_shown"], true);
+    assert_eq!(menu.menu("menu_hub_picker")["kind"], "popup");
+    assert_eq!(
+        menu.menu("menu_hub_picker").option("personal")["title"],
+        "personal"
+    );
+    assert_eq!(menu.menu("menu_hub_picker").option("work")["title"], "work");
+    assert_eq!(menu.menu("fleet_device_picker")["text"], "All Devices");
     assert_eq!(menu.menu("directory_global_shortcut_badge")["text"], "⌃⌥K");
     for id in [
-        "hub:personal",
-        "hub:work",
+        "open_activity",
+        "open_directory",
+        "open_settings",
         "fleet_host_filter",
         "fleet_group:this-mac",
         "fleet_group:laptop",
@@ -6060,6 +6105,7 @@ fn generate_site_screenshots() {
         reload_hint
     );
     capture("menu", "menu");
+    f.send(p, json!({"op":"test_status_click"}));
 
     let peers: Vec<_> = [
         ("personal", "alice", "human", "Inbox"),
@@ -6115,7 +6161,7 @@ fn generate_site_screenshots() {
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":shown_peers,"matched_count":5,"online_count":5,"local_candidates":local_candidates}),
+        json!({"op":"directory","peers":shown_peers,"matched_count":5,"online_count":5,"local_candidates":local_candidates,"local_candidate_total":2}),
     );
     let directory = inspect_as(&f, p, Some("dark"));
     assert_eq!(
@@ -6326,10 +6372,6 @@ fn generate_site_screenshots() {
         } else {
             control(&f, p, &format!("settings_tab:{tab}"));
         }
-        if tab == "hubs" {
-            assert!(inspect(&f, p).settings("host_hub_options_pane").is_null());
-            control(&f, p, "host_hub_options");
-        }
         f.send(p, json!({"op":"test_end_editing"}));
         let snapshot = inspect_as(&f, p, Some("dark"));
         assert_eq!(snapshot["settings_tab"], tab);
@@ -6366,7 +6408,11 @@ fn generate_site_screenshots() {
                         "Agent Apps surfaces: {id}"
                     );
                     let status = if id == reload {
-                        format!("Connected · {reload_hint}")
+                        format!(
+                            "Reload Needed · Run {} in {}, or restart the app.",
+                            manifest(id)["reloadCommand"].as_str().unwrap(),
+                            app["display_name"].as_str().unwrap()
+                        )
                     } else if id == build {
                         "Not Set Up · Click Set Up to connect".to_owned()
                     } else {
@@ -6390,12 +6436,13 @@ fn generate_site_screenshots() {
                 );
                 assert_eq!(
                     snapshot.settings("inbox_control_summary")["text"],
-                    "Telegram · Activity"
+                    "Telegram · Activity on this Mac"
                 );
                 assert_eq!(snapshot.settings("toggle_inbox")["enabled"], true);
                 let ack = snapshot.settings("inbox_ack_on_delivery");
                 assert_eq!(ack["enabled"], true);
                 assert_eq!(ack["accessibility_value"], 1);
+                assert_eq!(snapshot.settings("test_channel:telegram")["enabled"], true);
                 for channel in inventory["settings"]["channels"].as_array().unwrap() {
                     assert_eq!(
                         snapshot.settings(&format!(
@@ -6416,9 +6463,17 @@ fn generate_site_screenshots() {
                     assert_eq!(snapshot.settings(id)["hidden"], false);
                 }
                 assert_eq!(snapshot.settings("host_name")["text"], "studio");
-                for id in ["copy_host_hub_mcp_url", "copy_hub_mcp_url:work"] {
-                    assert_eq!(snapshot.settings(id)["text"], "Copy MCP URL");
-                }
+                let heading = snapshot.settings("connected_hubs_heading");
+                assert_eq!(heading["text"], "CONNECTED HUBS");
+                assert!(
+                    heading["y"].as_f64().unwrap()
+                        > snapshot.settings("host_hub_card")["y"].as_f64().unwrap()
+                );
+                assert!(snapshot.settings("host_hub_options_pane").is_null());
+                assert_eq!(
+                    snapshot.settings("copy_hub_mcp_url:work")["text"],
+                    "Copy MCP URL"
+                );
                 assert_eq!(
                     snapshot.settings("copy_hub_invite")["text"],
                     "Copy Invite Code"
@@ -6625,8 +6680,11 @@ fn correlation_editor_keys_and_modal_escape() {
         s.settings("settings_hub_url")["text"],
         "https://id.example.com"
     );
+    f.send(p, json!({"op":"test_focus_field","id":"settings_hub_url"}));
     f.send(p, json!({"op":"test_settings_key","key":"escape"}));
-    assert!(inspect(&f, p).settings("add_hub_form").is_null());
+    let cancelled = inspect(&f, p);
+    assert_eq!(cancelled["settings_open"], true);
+    assert!(cancelled.settings("add_hub_form").is_null());
 }
 
 #[test]
@@ -7421,7 +7479,11 @@ fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positive
         send_ui_fixture(&f, p, sample);
         let s = inspect_as(&f, p, Some("dark"));
         let presented = format!("personal · {presented}");
-        assert_eq!(s.menu("hub_error:personal")["text"], presented);
-        assert_eq!(s.menu("hub_error:personal")["tooltip"], presented);
+        let drawer = s.menu("drawer:personal");
+        let detail = nodes(&drawer["children"])
+            .into_iter()
+            .find(|view| view["text"] == presented)
+            .expect("attention drawer presents the structured auth status");
+        assert_eq!(detail["tooltip"], "");
     }
 }
