@@ -78268,7 +78268,7 @@ phases:
   - id: v105.fix-design-parity
     name: Reconcile DESIGN.md Contracts with Converged Focus, Static Selectors, Protected
       Activity & Directory Behavior (SHIP-02)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- Close `V105-SHIP02-SUPERSEDED-DESIGN-CONTRACTS` reported by `v105.cutover-gate`\
       \ at `8a0b5ffb` strictly within `docs/DESIGN.md`:\n  1. `[SHIP-02 / Activity\
@@ -78317,3 +78317,5 @@ phases:
     depends_on:
     - v105.fix-docs-schema-and-prompts
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-14T11:28:48.014442Z'
