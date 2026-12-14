@@ -76830,7 +76830,7 @@ phases:
   - id: v105.fix-rename-draft-restart-and-length
     name: Fix Directory Rename Draft Restart Protection & Invalid-Draft Validation
       + Refresh Staged Binaries
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
       \ local:sig_47456098fe98481e9d37213b00d80327\n[REQUIRES_SKILL: dse-closure]\n\
       \nDeliver (closing ONLY these two bounded macOS Directory Rename sheet defects\
@@ -76912,6 +76912,25 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-14T01:48:47.727849Z'
+    done_at: '2026-12-14T02:12:52.238971+00:00'
+    evidence: 'Commit ad2b643716774cee0313bb39179d0d8c28935e42 fast-forwarded onto
+      ux/experience-rebuild; temporary worktree and branch removed; CodeGraph synced.
+      Closed V104-DIRECTORY-RENAME-RESTART-DRAFT (MAC-10, E2E-13 — SurfaceStates.swift:341,367,492,
+      Companion.swift:260,268,1802, DirectorySurface.swift:1982: directoryRenameSheet
+      live editor & IME marked text included in hasUnsavedDrafts and syncLiveDraftEditors;
+      approvedRestart fences input.isEditable = false, calls endEditing, disables
+      Rename through settlement, restores on failure; unchanged input without marked
+      text does not prompt; Cancel preserves draft) and V104-DIRECTORY-RENAME-INVALID-DRAFT
+      (MAC-04 — DirectorySurface.swift:1956,1993: blank/whitespace and >128-scalar
+      submissions keep sheet open with draft editable, show "Title must contain 1
+      to 128 characters.", emit 0 rename_session requests, commit once after valid
+      edit under original authority). Verified: swiftc -typecheck -warnings-as-errors
+      (debug+release) exit 0; cargo fmt --all -- --check exit 0; strict workspace
+      Clippy exit 0; ui::directory 48/48; ui::oracle_e2e 56/56 (1 ignored); ui::settlement
+      41/41; focused rename 12/12; cargo build --locked --release 0 warnings (release
+      cito-ui without HeadlessOracle.swift); codesign --verify --deep --strict exit
+      0; site-clipboard.mjs 41/41; packaging/release.py check 0.32.0; 34705c6c protected-file
+      parity exit 0.'
   - id: v105.verify-cutover-runtime
     name: Independent Cutover Runtime, Installed-App Smoke & Cross-Viewport Browser
       Verification
