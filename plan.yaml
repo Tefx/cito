@@ -78414,7 +78414,7 @@ phases:
   name: 'V106 Menu & Inbox DSE Closure (S-1..S-4, M-1..M-8), Consolidation, Real Captures
     & Independent FULL Gate [REQUIRES_SKILL: contract-and-simplicity] [REQUIRES_SKILL:
     dse-closure]'
-  status: in_progress
+  status: done
   gate: 'All v106 steps DONE (reconciling dbdfff6417f0a9d38bff7f64b080f45ff859a87c
     with all remaining residuals of local:sig_e1880a6ba425495aad90f703a902a5e2 across
     Bucket 2 S-1..S-4 and Bucket 1 M-1..M-8): single-line Menu entrances with inline
@@ -78993,7 +78993,7 @@ phases:
       79df15a3..50356c63 non-plan = 0).
   - id: v106.gate
     name: Independent FULL Acceptance Gate for Menu & Inbox DSE Closure (v106)
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\nphase_ids:\
       \ [\"v106\"]\nauthority_refs: local:sig_e1880a6ba425495aad90f703a902a5e2\n[REQUIRES_SKILL:\
       \ contract-and-simplicity] [REQUIRES_SKILL: dse-closure]\n\nDeliver:\n- Independent\
@@ -79065,3 +79065,13 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-14T18:20:02.479076Z'
+    done_at: '2026-12-14T18:23:47.340120+00:00'
+    evidence: 'Validated gate.report.v2 at /tmp/cito-v106-gate.report.json bound to
+      git:e31bf5bad349a351ed4e5955d2616f2d4459196d (status: PASS, FULL PHASE_GATE,
+      POSITIVE_GATE_EVIDENCE, valid:true, binding_checked:true). All 12 ledger items
+      (S-1..S-4, M-1..M-8) PROVEN with 0 open Bucket 1/2 findings; non-plan diffs
+      79df15a3..50356c63 and 79df15a3..e31bf5ba both exited 0; reused 1,447-test workspace,
+      warning-free 0.32.0 release build (8 refreshed binaries, codesign --verify --deep
+      --strict, 0 HeadlessOracle symbols in nm/strings), packaging 64/64, site-clipboard
+      41/41 (110 IDs), isolated Cito.app smoke, and uiux-auditor live probe/capture
+      receipts; v101..v105 DONE history and main/tags/Pages/live installs untouched.'
