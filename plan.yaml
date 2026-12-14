@@ -78210,7 +78210,7 @@ phases:
   - id: v105.fix-docs-schema-and-prompts
     name: Restore reply_to_external_msg_id String Type & Sync Artwork Guide Settings
       Dimensions (DOC-04, DOC-05)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- Close `DOC-04` and `DOC-05` reported by `doc-reviewer` at `043234b8`\
       \ in one tiny doc-only pass:\n  1. `[DOC-04]` `site/docs/plugins.html:263` —\
@@ -78255,3 +78255,13 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-14T11:15:22.845281Z'
+    done_at: '2026-12-14T11:17:29.170029+00:00'
+    evidence: 'Commit 1d234e177073bca5e1a1c4e4d2e872b7cc78571e fast-forwarded onto
+      ux/experience-rebuild; worktree and branch removed. Closed DOC-04 (site/docs/plugins.html:263
+      restores nonblank single-line JSON string requirement on reply_to_external_msg_id
+      and INVALID_INPUT vs null unthreaded routing while preserving active/retained/same-principal-private
+      routes and both AMBIGUOUS_REPLY rules) and DOC-05 (docs/IMAGEGEN_PROMPTS.md:36-38
+      syncs settings-apps-dark.png and settings-hubs-dark.png to 1040x920 / 1x:520x460
+      and distinguishes initial viewport controls from scroll/expand sections). Verified:
+      site-clipboard.mjs 41/0 (110/110 baseline IDs/paths), packaging/release.py check
+      = 0.32.0, git diff --check = 0, only 2 authorized files touched.'
