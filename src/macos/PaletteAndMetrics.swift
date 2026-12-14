@@ -18,7 +18,6 @@ enum CitoMetrics {
     static let inboxCardHeight: CGFloat = 50
     static let cardInset: CGFloat = 12
     static let cardRadius: CGFloat = 10
-    static let segmentFocusWidth: CGFloat = 2
     static let controlHoverDuration: TimeInterval = 0.09
 }
 
@@ -94,6 +93,20 @@ enum CitoPalette {
         NSColor(srgbRed: 0.71, green: 0.73, blue: 0.76, alpha: 1))
     static let channelCardFill = NSColor.clear
     static let channelCardBorder = NSColor.separatorColor
+
+    enum Status {
+        case neutral, information, success, warning, danger
+
+        var textColor: NSColor {
+            switch self {
+            case .neutral: CitoPalette.secondaryText
+            case .information: CitoPalette.infoText
+            case .success: CitoPalette.successText
+            case .warning: CitoPalette.warningText
+            case .danger: CitoPalette.dangerText
+            }
+        }
+    }
     // Filled controls keep white titles, so their fill stays dark in either appearance.
     static let prominentFill = adaptive(
         NSColor(srgbRed: 0, green: 87.0/255, blue: 191.0/255, alpha: 1),

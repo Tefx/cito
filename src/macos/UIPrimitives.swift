@@ -2,7 +2,26 @@ import AppKit
 
 final class ActionMenuItem: NSMenuItem {
     var selected: (() -> Void)?
-    @objc func choose() { selected?() }
+    @objc func choose() { if isEnabled { selected?() } }
+}
+
+extension NSMenu {
+    /// Add a native command to a menu whose caller owns command availability.
+    @discardableResult
+    func addCommand(_ title: String, id: String? = nil, enabled: Bool = true,
+                    state: NSControl.StateValue = .off, help: String? = nil,
+                    perform: @escaping () -> Void) -> NSMenuItem {
+        autoenablesItems = false
+        let item = ActionMenuItem(title: title, action: #selector(ActionMenuItem.choose), keyEquivalent: "")
+        item.identifier = id.map(NSUserInterfaceItemIdentifier.init(rawValue:))
+        item.target = item
+        item.isEnabled = enabled
+        item.state = state
+        item.toolTip = help
+        item.selected = perform
+        addItem(item)
+        return item
+    }
 }
 
 func safeHTTPSURL(_ raw: String?) -> URL? {
@@ -202,18 +221,40 @@ final class WidthRelayoutView: NSView {
     }
 }
 
-/// Edge packing is the only authority for horizontal bar positions. Item widths
-/// remain intrinsic; flexible content owns the interval between the two edges.
+/// Pack intrinsic or fixed-width items from each edge, leaving the interval
+/// between them to flexible content. Tight bars may give up title padding.
 func layoutBar(in container: NSView, insetLeft: CGFloat = CitoMetrics.cardInset, insetRight: CGFloat = CitoMetrics.cardInset,
                y: CGFloat, height: CGFloat, spacing: CGFloat = CitoMetrics.gap,
                leading: [NSView] = [], flexible: NSView? = nil, trailing: [NSView] = []) {
     let leftItems = leading.filter { !$0.isHidden }
     let rightItems = trailing.filter { !$0.isHidden }
-    for case let control as MenuControl in leftItems + rightItems where !control.label.isHidden
-        && control.subviews.allSatisfy({ $0 === control.label || $0 === control.leadingSymbolView || $0 === control.centerSymbolView }) {
-        control.frame.size.width = control.reservedWidth
-        control.layoutContents()
+    let edges = leftItems + rightItems
+    let flexible = flexible.flatMap { $0.isHidden ? nil : $0 }
+    let available = container.bounds.width - insetLeft - insetRight
+    let gaps = max(0, edges.count + (flexible == nil ? 0 : 1) - 1)
+    var controls: [MenuControl] = []
+    for view in edges {
+        if let control = view as? MenuControl, control.fitsBarByTitle {
+            control.frame.size.width = control.reservedWidth
+            controls.append(control)
+        } else if let picker = view as? InventoryPicker, picker.sizesToContent {
+            picker.frame.size.width = ceil(picker.intrinsicContentSize.width)
+        }
     }
+    // Reclaim decorative padding before truncating a title. The container is
+    // already the available viewport (including a legacy scroller, if any).
+    let overflow = edges.reduce(CGFloat(gaps) * spacing) { $0 + $1.frame.width } - available
+    if overflow > 0 {
+        let trims = controls.map { max(0, $0.frame.width - $0.minimumTitleWidth) }
+        let padding = trims.reduce(0, +)
+        if padding > 0 {
+            let trimFraction = min(1, overflow / padding)
+            for (control, trim) in zip(controls, trims) {
+                control.frame.size.width -= trim * trimFraction
+            }
+        }
+    }
+    for control in controls { control.layoutContents() }
     var left = insetLeft
     var right = container.bounds.width - insetRight
     func place(_ view: NSView, x: CGFloat) {
@@ -228,13 +269,12 @@ func layoutBar(in container: NSView, insetLeft: CGFloat = CitoMetrics.cardInset,
         view.autoresizingMask.insert(.minXMargin)
         right -= view.frame.width; place(view, x: right); right -= spacing
     }
-    if let view = flexible, !view.isHidden {
+    if let view = flexible {
         view.autoresizingMask.remove(.minXMargin)
         view.autoresizingMask.insert(.width)
         let width = max(0, right - left)
         var itemHeight = view.frame.height
-        if let field = view as? NSTextField, !field.isEditable,
-           field.maximumNumberOfLines != 1, field.lineBreakMode == .byWordWrapping {
+        if let field = view as? NSTextField, !field.isEditable, field.cell?.wraps == true {
             itemHeight = min(height, field.measuredHeight(forWidth: width))
         }
         view.frame = NSRect(x: left, y: y + (height - itemHeight) / 2, width: width, height: itemHeight)
@@ -322,10 +362,12 @@ final class InventoryPicker: NSPopUpButton {
     }
 
     weak var scrollReceiver: NSScrollView?
+    fileprivate let sizesToContent: Bool
     private var onChoice: ((String) -> Void)?
 
     init(frame: NSRect, id: String, label: String, choices: [Choice], selected: String,
          onChoice: @escaping (String) -> Void) {
+        sizesToContent = frame.width == 0
         super.init(frame: frame, pullsDown: false)
         identifier = NSUserInterfaceItemIdentifier(id)
         setAccessibilityLabel(label)
@@ -336,6 +378,16 @@ final class InventoryPicker: NSPopUpButton {
         action = #selector(chooseItem)
         self.onChoice = onChoice
         replaceChoices(choices, selected: selected)
+    }
+
+    convenience init<Value: RawRepresentable>(frame: NSRect, id: String, label: String,
+        values: [Value], selected: Value, title: (Value) -> String, help: (Value) -> String? = { _ in nil },
+        onChoice: @escaping (Value) -> Void) where Value.RawValue == String {
+        self.init(frame: frame, id: id, label: label,
+                  choices: values.map { Choice($0.rawValue, title($0), help: help($0)) },
+                  selected: selected.rawValue) { id in
+            if let value = Value(rawValue: id) { onChoice(value) }
+        }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -356,10 +408,26 @@ final class InventoryPicker: NSPopUpButton {
             }
         }
         select(itemArray.first { $0.identifier?.rawValue == selected })
-        toolTip = selectedItem?.toolTip ?? selectedItem?.title
+        invalidateIntrinsicContentSize()
+    }
+
+    override func select(_ item: NSMenuItem?) {
+        super.select(item)
+        updateSelectionHelp()
+    }
+
+    override func accessibilityValue() -> Any? { selectedItem?.title }
+
+    private func updateSelectionHelp() {
+        toolTip = selectedItem.map { item in
+            guard let help = item.toolTip, help != item.title else { return item.title }
+            return item.title + "\n" + help
+        }
+        setAccessibilityHelp(selectedItem?.toolTip)
     }
 
     @objc private func chooseItem() {
+        updateSelectionHelp()
         if let id = selectedItem?.identifier?.rawValue { onChoice?(id) }
     }
 
@@ -430,7 +498,7 @@ extension NSTextField {
 
     var requiredSingleLineWidth: CGFloat {
         // The native cell can retain a narrower cached width after an appearance update.
-        max(cell?.cellSize.width ?? 0, attributedStringValue.size().width)
+        ceil(max(cell?.cellSize.width ?? 0, attributedStringValue.size().width))
     }
 }
 
@@ -466,6 +534,23 @@ class SurfaceView: NSView {
 func roundedView(_ frame: NSRect, radius: CGFloat, color: NSColor, border: NSColor? = nil) -> SurfaceView {
     SurfaceView(frame: frame, radius: radius, color: color, border: border)
 }
+func separator(_ frame: NSRect) -> NSBox {
+    let separator = NSBox(frame: frame)
+    separator.boxType = .separator
+    return separator
+}
+
+func statusLabel(_ text: String, frame: NSRect, status: CitoPalette.Status,
+                 size: CGFloat = CitoMetrics.supportingText) -> NSTextField {
+    let label = textLabel(text, frame, size: size, weight: .medium, color: status.textColor)
+    label.frame.size.width = min(frame.width, label.requiredSingleLineWidth)
+    label.toolTip = text
+    label.setAccessibilityLabel(text)
+    return label
+}
+
+// Settings Channels still uses the first child's stroke as a status-change
+// witness. Keep that overload until the Channels surface adopts semantic status.
 func statusLabel(_ text: String, frame: NSRect, color: NSColor, filled: Bool = true, size: CGFloat = 11) -> SurfaceView {
     var frame=frame
     frame.size.width=min(frame.width,ceil(measureTextWidth(text,font:.systemFont(ofSize:size,weight:.medium)))+16)
@@ -478,8 +563,9 @@ func statusLabel(_ text: String, frame: NSRect, color: NSColor, filled: Bool = t
     return row
 }
 func measureTextWidth(_ text: String, font: NSFont) -> CGFloat {
-    // A borderless label cell reserves two points on each horizontal edge.
-    return ceil((text as NSString).size(withAttributes: [.font: font]).width + 4)
+    let label = NSTextField(labelWithString: text)
+    label.font = font
+    return ceil(label.fittingSize.width)
 }
 
 private let pluginIconCache: NSCache<NSString, NSImage> = {
@@ -723,21 +809,30 @@ final class MenuControl: NSControl {
     override var frame: NSRect { didSet { if oldValue.size != frame.size { layoutContents() } } }
     static func intrinsicWidth(_ title: String, font: NSFont = .systemFont(ofSize: 11, weight: .medium),
                                leadingSymbol: String? = nil, paddingX: CGFloat = 11, minWidth: CGFloat = 0) -> CGFloat {
-        max(minWidth, ceil(measureTextWidth(title, font: font)) + paddingX * 2 + (leadingSymbol == nil ? 0 : 17))
+        let padding = 2 * paddingX
+        // The icon can share the title's padding, but the label must start
+        // after the icon even when all discretionary padding is removed.
+        let chrome = leadingSymbol == nil ? padding : max(leadingTitleInset, padding + symbolSize + CitoMetrics.gap + 1)
+        return max(minWidth, measureTextWidth(title, font: font) + chrome)
     }
+    private static let symbolSize: CGFloat = 12
+    private static let leadingPadding: CGFloat = 6
+    private static let leadingTitleInset = leadingPadding + symbolSize + 1
+
     func layoutContents() {
         exteriorFocusRing?.frame = bounds.insetBy(dx: -2, dy: -2)
         let font = label.font ?? .systemFont(ofSize: 11)
         let cellH = ceil(label.cell?.cellSize.height ?? (font.ascender - font.descender + font.leading))
         let labelY = floor((bounds.height - cellH) / 2)
         let width = bounds.width
-        let symbolSize = min(12, width)
+        let symbolSize = min(Self.symbolSize, width)
         centerSymbolView?.frame = NSRect(x: floor((width - symbolSize) / 2), y: floor((bounds.height - symbolSize) / 2), width: symbolSize, height: symbolSize)
         if !label.isHidden, let icon = leadingSymbolView, !icon.isHidden {
             // Reserve the badge slot even when hidden, so a count update needs no layout.
             let badgeSpace = inlineBadge.map { $0.frame.width + CitoMetrics.gap } ?? 0
-            let textW = max(0, min(width - 17 - badgeSpace, ceil(label.requiredSingleLineWidth) + 4))
-            let preferredX: CGFloat = label.alignment == .left ? 6 : max(6, floor((width - (textW + badgeSpace + 9)) / 2))
+            let textW = max(0, min(width - Self.leadingTitleInset - badgeSpace, label.requiredSingleLineWidth))
+            let preferredX = label.alignment == .left ? Self.leadingPadding :
+                max(Self.leadingPadding, floor((width - (textW + badgeSpace + symbolSize + 1)) / 2))
             let startX = min(preferredX, width - symbolSize)
             icon.frame = NSRect(x: startX, y: floor((bounds.height - symbolSize) / 2), width: symbolSize, height: symbolSize)
             let textX = min(width, startX + symbolSize + 1)
@@ -748,7 +843,7 @@ final class MenuControl: NSControl {
             }
         } else {
             // Leave room for the native cell's text insets, including in fixed-width controls.
-            let inset = min(paddingX, width / 2, max(4, floor((width - label.requiredSingleLineWidth) / 2)))
+            let inset = min(paddingX, max(0, (width - label.requiredSingleLineWidth) / 2))
             label.frame = NSRect(x: inset, y: labelY, width: width - 2 * inset, height: cellH)
         }
     }
@@ -765,12 +860,18 @@ final class MenuControl: NSControl {
     var reservedTitles: [(title: String, symbol: String?)] = []
     var maximumWidth: CGFloat = .greatestFiniteMagnitude
     var reservedWidth: CGFloat { min(maximumWidth, unfittedWidth) }
-    var unfittedWidth: CGFloat {
+    var unfittedWidth: CGFloat { titleWidth(padding: paddingX) }
+    fileprivate var minimumTitleWidth: CGFloat { titleWidth(padding: 0) }
+    fileprivate var fitsBarByTitle: Bool {
+        !label.isHidden && subviews.allSatisfy { $0 === label || $0 === leadingSymbolView }
+    }
+
+    private func titleWidth(padding: CGFloat) -> CGFloat {
         let font = label.font ?? .systemFont(ofSize: 11, weight: .medium)
         let restingSymbol = leadingSymbolView == nil ? nil : symbolName
         let titles = reservedTitles + [(label.stringValue, leadingSymbolView?.isHidden == false ? restingSymbol : nil)]
             + (restingTitle.map { [($0, restingSymbol)] } ?? [])
-        return titles.map { Self.intrinsicWidth($0.0, font: font, leadingSymbol: $0.1, paddingX: paddingX) }.max() ?? 0
+        return titles.map { Self.intrinsicWidth($0.0, font: font, leadingSymbol: $0.1, paddingX: padding) }.max() ?? 0
     }
     func setPending(_ title: String) {
         var pendingFrame = frame
@@ -788,6 +889,8 @@ final class MenuControl: NSControl {
     var restingTitle: String?
     var restingAccessibilityLabel: String?
     private(set) var isHovered = false
+    /// Called once after hover clears and the shared tracking state is updated.
+    var onHoverExit: ((MenuControl) -> Void)?
     private(set) var isPressed = false { didSet {
         if oldValue != isPressed {
             layer?.removeAnimation(forKey: "hover-backgroundColor")
@@ -931,19 +1034,22 @@ final class MenuControl: NSControl {
         super.viewDidMoveToWindow()
         if window == nil && isHovered { setHovered(false) }
     }
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        if superview == nil { setHovered(false) }
+    }
     override func mouseEntered(with event: NSEvent) { setHovered(true) }
     override func mouseExited(with event: NSEvent) { setHovered(false) }
     func setHovered(_ hovered: Bool) {
         let hovered = hovered && isEnabled
-        if hovered {
-            if let previous = MenuControl.activeHovered, previous !== self { previous.setHovered(false) }
-            MenuControl.activeHovered = self
-        } else if MenuControl.activeHovered === self {
-            MenuControl.activeHovered = nil
-        }
-        let changed = isHovered != hovered
+        guard isHovered != hovered else { return }
+        let previous = Self.activeHovered
         isHovered = hovered
-        if changed { applyVisualState(animateHover: !isPressed && Self.allowsMotion) }
+        if hovered { Self.activeHovered = self }
+        else if previous === self { Self.activeHovered = nil }
+        applyVisualState(animateHover: !isPressed && Self.allowsMotion)
+        if hovered { previous?.setHovered(false) }
+        else { onHoverExit?(self) }
     }
     static func clearHoverWhere(_ predicate: (MenuControl) -> Bool) {
         if let control = activeHovered, predicate(control) { control.setHovered(false) }
