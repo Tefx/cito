@@ -78033,7 +78033,7 @@ phases:
   - id: v105.consolidate-and-release-build
     name: Full-Workspace Consolidation, Warning-Free Release Build, Binary Staging
       & Disposable App Smoke (§3)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
       \ local:sig_1fc7244a25ad47d89c746b81bdf3a10b\n[REQUIRES_SKILL: system-rewrite]\
       \ [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Full-workspace consolidation,\
@@ -78097,3 +78097,20 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-14T09:21:59.682257Z'
+    done_at: '2026-12-14T09:54:29.572140+00:00'
+    evidence: 'Commit b040f9915633488b3c685ad2e6f46293d8427ac1 fast-forwarded onto
+      ux/experience-rebuild; worktree and temporary branch removed. Verified with
+      0 source fixes needed: cargo fmt --all -- --check exit 0; cargo clippy --workspace
+      --all-targets -- -D warnings exit 0; cargo test --workspace --locked -- --test-threads=1
+      total 1,436 passed / 0 failed / 10 ignored (cito_native lib 727/0/6, cito-claude-hook
+      4/0, cli 6/0, antigravity 10/0, claude 4/0, codex 1/0, pi 4/0, telegram 34/0,
+      native integration 646/0/4); cargo build --locked --release 0 Rust/Swift warnings
+      at version 0.32.0; all 8 staged binaries refreshed (bin/* & plugins/*/bin/*),
+      signed, arm64; nm & strings oracle scans on bin/cito-ui-darwin-arm64 = 0 matches;
+      Python 3.11.18 packaging/release.py check = 0.32.0 & test_*.py = 64/64; Node
+      v26.15.0 site-clipboard.mjs 41/41 + pi-bridge.mjs 1/1 + producer-driven distribution::listener_app_fences_reordered_host_messages_and_binding_loss
+      1/1 (+ mcp-app.mjs 1/1 with real resource); disposable relocated Cito.app (19,528,759
+      bytes, deep/strict verified) launched against isolated CITO_STATE_DIR, passed
+      --version/GET /health/reopen_ui stdio ack/bundled Pi bridge @self send/get_snapshot/ack_signals/SIGTERM
+      teardown with temp dir cleaned; git diff --exit-code 34705c6c auth/identity
+      exit 0.'
