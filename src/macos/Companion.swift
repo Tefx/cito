@@ -535,7 +535,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     }
 
     var visibleSettingsBanner: Diagnostic? {
-        controlBanner(for: .settings, represents: settingsProjectionRepresents) ?? settingsBanner
+        controlBanner(for: .settings, represents: settingsProjectionRepresents) ??
+            settingsBanner.flatMap { settingsProjectionRepresents($0) ? nil : $0 }
     }
     var visibleMenuBanner: Diagnostic? {
         if let notice = controlBanner(for: .menu, represents: { _ in false }) ?? menuBanner { return notice }
@@ -825,7 +826,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     func windowDidResize(_ notification: Notification) {
         guard let window = notification.object as? KeyWindow else { return }
         window.layoutWindowButtons()
-        if window === directoryPanel, directoryVisible { updateDirectoryWarnings() }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {

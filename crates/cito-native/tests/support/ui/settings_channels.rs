@@ -2164,7 +2164,6 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
         .unwrap();
     let id = row["scoped_id"].as_str().unwrap();
     let more = format!("more:{id}");
-    let rename = format!("rename:{id}");
     let message = format!("msg_dir:{id}");
     f.send(
         cycle.ui,
@@ -2180,10 +2179,9 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
         cycle.ui,
         json!({"op":"test_composer_input","value":"old message draft"}),
     );
-    cycle.control(&more);
     let before = inspect(&f, cycle.ui);
     assert_eq!(before["directory_hub"], "");
-    assert!(before.menu(&rename).is_object());
+    assert_eq!(before.menu(&more).option("rename")["enabled"], true);
     assert_eq!(before.directory("composer_send")["enabled"], true);
     assert_eq!(before.settings(field)["text"], "old account draft");
 
@@ -2223,7 +2221,7 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
     let unchanged = inspect(&f, cycle.ui);
     assert_eq!(unchanged.directory("composer_send")["enabled"], true);
     assert!(unchanged.directory(&message).is_object());
-    assert!(unchanged.menu(&rename).is_object());
+    assert_eq!(unchanged.menu(&more).option("rename")["enabled"], true);
     assert_eq!(unchanged.settings(field)["text"], "old account draft");
     assert_eq!(unchanged.settings(badge)["hidden"], true);
 
@@ -2241,7 +2239,7 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
         .as_str()
         .unwrap()
         .contains("account changed"));
-    assert!(changed.menu(&rename).is_null());
+    assert!(changed.menu(&more).option("rename").is_null());
     cycle.control("settings_tab:channels");
     let fresh = cycle.until(|s| {
         s.settings(field).is_object() && s.directory(&format!("dir_title:{id}")).is_object()
@@ -2252,7 +2250,7 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
     let fresh_badge = fresh.settings(badge);
     assert_eq!(fresh_badge["hidden"], true, "{fresh_badge}");
     assert!(fresh.menu(&more).is_object());
-    assert!(fresh.menu(&rename).is_null());
+    assert!(fresh.menu(&more).option("rename").is_null());
 }
 
 #[test]

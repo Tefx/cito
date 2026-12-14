@@ -727,10 +727,17 @@ fn real_daemon_hub_save_does_not_borrow_readiness_from_the_previous_principal() 
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
     };
-    let save = |user: &str, request: &str| {
+    let save = |ui: usize, user: &str| {
+        if inspect(&f, ui).settings("edit_hub:work").is_null() {
+            control(&f, ui, "hub_options:work");
+        }
+        control(&f, ui, "edit_hub:work");
+        input(&f, ui, "settings_hub_user", user);
+        control(&f, ui, "submit_add_hub");
+        let action = latest(&f, ui, "setup_save_hub");
+        let request = action["request_id"].clone();
         let start = ui_frames(&f).len();
-        let response = f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"work",
-            "name":"work","url":url,"authMode":"token","token":token,"user":user,"request_id":request}));
+        let response = f.action_ok(action);
         assert_eq!(response["committed"], true);
         let mut receipt = Value::Null;
         wait(|| {
@@ -755,7 +762,7 @@ fn real_daemon_hub_save_does_not_borrow_readiness_from_the_previous_principal() 
     // Freeze only the fixture Hub: neither SSE nor RPC can attest Bob's readiness yet.
     let hub_pid = remote.pid(hub) as libc::pid_t;
     assert_eq!(unsafe { libc::kill(hub_pid, libc::SIGSTOP) }, 0);
-    let (swap, bob) = save("bob", "principal-swap");
+    let (swap, bob) = save(cycle.ui, "bob");
     assert!(bob["principal_id"].is_string());
     assert_ne!(bob["principal_id"], alice["principal_id"]);
     assert_eq!(bob["status"], "connecting");
@@ -785,7 +792,7 @@ fn real_daemon_hub_save_does_not_borrow_readiness_from_the_previous_principal() 
     let start = ui_frames(&f).len();
     remote.stop(hub);
     wait_for_state(start, "bob", "disconnected");
-    let (resave, unchanged) = save("bob", "same-token-resave");
+    let (resave, unchanged) = save(cycle.ui, "bob");
     assert_eq!(unchanged["principal_id"], bob["principal_id"]);
     assert_eq!(unchanged["status"], "disconnected");
     f.send(cycle.ui, resave);
@@ -2430,12 +2437,13 @@ fn clipboard_rejoin_rechecks_edits_and_config_drift_before_confirmation() {
         "personal":{"url":format!("http://127.0.0.1:{}", port())},
         "Work":{"url":url,"authMode":"none","user":"alice"}
     }}));
-    let mut ui = ClosedLoop::new(&f);
-    ui.open_panel("settings", None);
+    let mut ui = RelayLoop::new(&f);
+    ui.until(|s| s.menu("header").is_object());
+    ui.control("open_settings");
     ui.control("settings_tab:hubs");
     let invite = format!("cito setup --hub work --url {url} --default");
-    let paste = |ui: &mut ClosedLoop| {
-        ui.send_command(json!({"op":"test_clipboard","text":invite}));
+    let paste = |ui: &mut RelayLoop| {
+        f.send(ui.ui, json!({"op":"test_clipboard","text":invite}));
         ui.control("paste_hub_invite");
         ui.until(|s| s.settings("settings_hub_name")["text"] == "Work")
     };
@@ -3175,6 +3183,13 @@ fn hub_trust_follows_the_committed_endpoint_not_intermediate_url_edits() {
     assert_eq!(save["trust"], "untrusted");
     assert_eq!(save["trust_url"], url);
     control(&f, p, "cancel_add_hub");
+    send_ui_fixture(
+        &f,
+        p,
+        json!({"op":"error","source_op":"setup_save_hub",
+        "request_id":save["request_id"],"error":"Fixture did not commit this save"}),
+    );
+    assert_eq!(inspect(&f, p)["pending_controls"], json!([]));
 
     control(&f, p, "edit_hub:work");
     let draft = "https://hub.example.com/team/";
@@ -3194,7 +3209,9 @@ fn hub_trust_follows_the_committed_endpoint_not_intermediate_url_edits() {
     f.send(p, preview(url));
     selected("trusted");
     control(&f, p, "submit_add_hub");
-    assert!(latest(&f, p, "setup_save_hub").get("trust").is_none());
+    let submitted = latest(&f, p, "setup_save_hub");
+    assert_eq!(submitted["url"], url);
+    assert!(submitted.get("trust").is_none(), "{submitted}");
     control(&f, p, "cancel_add_hub");
 
     control(&f, p, "open_add_hub");
@@ -3291,12 +3308,28 @@ fn automatic_hub_name_treats_idna_full_stops_like_ascii_dots() {
         );
         let before = f.frames_for(p, "setup_save_hub").count();
         control(&f, p, "submit_add_hub");
-        wait(|| f.frames_for(p, "setup_save_hub").count() > before);
+        let submitted = inspect(&f, p);
+        assert!(
+            f.frames_for(p, "setup_save_hub").count() > before,
+            "{url}: submit={}, inline error={}, form={}",
+            submitted.settings("submit_add_hub"),
+            submitted.settings("add_hub_error")["text"],
+            submitted["hub_form"]
+        );
         let action = latest(&f, p, "setup_save_hub");
         assert_eq!(action["name"], "10", "{url}");
         assert_eq!(action["url"], url);
         assert!(action.get("name_explicit").is_none());
         control(&f, p, "cancel_add_hub");
+        // Cancelling the form does not cancel the submitted write. Settle the
+        // attempt before testing another spelling of the same automatic name.
+        send_ui_fixture(
+            &f,
+            p,
+            json!({"op":"error","source_op":"setup_save_hub",
+            "request_id":action["request_id"],"error":"Fixture did not commit this save"}),
+        );
+        assert_eq!(inspect(&f, p)["pending_controls"], json!([]));
     }
 }
 

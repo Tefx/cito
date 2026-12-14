@@ -551,7 +551,6 @@ fn updates_in_settings_settle_progress_and_confirm_major_and_unsaved_drafts() {
 }
 
 const SESSION_MORE: &str = "more:personal:repo-abcdefghijkl";
-const SESSION_RENAME: &str = "rename:personal:repo-abcdefghijkl";
 const RENAME_FIELD: &str = "rename_field:personal:repo-abcdefghijkl";
 
 #[test]
@@ -576,8 +575,7 @@ fn staged_update_keeps_the_menu_rename_across_both_confirmation_prompts() {
     };
     push(&update);
     f.send(p, json!({"op":"test_menu_open"}));
-    control(&f, p, SESSION_MORE);
-    control(&f, p, SESSION_RENAME);
+    pick(&f, p, SESSION_MORE, "rename");
     assert_eq!(inspect(&f, p).menu(RENAME_FIELD)["text"], "Fixture");
     // Opening Rename (or reverting an edit to the actual field seed) is not a draft.
     super::settlement::input(&f, p, RENAME_FIELD, "temporary");
@@ -665,8 +663,7 @@ fn staged_update_observes_live_composition_before_editor_detachment() {
         match field {
             RENAME_FIELD => {
                 f.send(p, json!({"op":"test_menu_open"}));
-                control(&f, p, SESSION_MORE);
-                control(&f, p, SESSION_RENAME);
+                pick(&f, p, SESSION_MORE, "rename");
             }
             "settings_hub_name" => control(&f, p, "open_add_hub"),
             "host_hub_port" => control(&f, p, "host_hub_options"),
@@ -773,8 +770,7 @@ fn staged_update_fences_the_latest_composition_and_restores_it_on_rejection() {
     cfg["host_name"] = json!({"effective":"Studio","configured":"Studio","os_default":"Studio"});
     open_settings(&f, p, &cfg, "hubs");
     f.send(p, json!({"op":"test_menu_open"}));
-    control(&f, p, SESSION_MORE);
-    control(&f, p, SESSION_RENAME);
+    pick(&f, p, SESSION_MORE, "rename");
     let compose = |field, surface, text| {
         f.send(p, json!({"op":"test_focus_field","id":field}));
         f.send(
@@ -1124,10 +1120,12 @@ fn staged_update_rechecks_directory_and_settings_drafts_after_admission() {
             }
         }
         f.send(p, json!({"op":"test_menu_open"}));
-        control(&f, p, SESSION_MORE);
-        assert_eq!(inspect(&f, p).menu(SESSION_RENAME)["enabled"], true);
+        assert_eq!(
+            inspect(&f, p).menu(SESSION_MORE).option("rename")["enabled"],
+            true
+        );
         if draft == "none" {
-            control(&f, p, SESSION_RENAME);
+            pick(&f, p, SESSION_MORE, "rename");
             assert_eq!(
                 inspect(&f, p).menu(RENAME_FIELD)["text"],
                 listener()["title"]
@@ -1176,9 +1174,9 @@ fn staged_update_rechecks_directory_and_settings_drafts_after_admission() {
             push(&update);
             f.send(p, json!({"op":"settings","source_op":"channel_toggle","request_id":"toggle","channel_id":"channel","hub":"personal","committed":true,"authority_changed":true}));
             let frozen = inspect(&f, p);
-            assert_eq!(frozen.menu(SESSION_RENAME)["enabled"], false);
+            assert_eq!(frozen.menu(SESSION_MORE).option("rename")["enabled"], false);
             assert_eq!(frozen.settings("record_global_shortcut")["enabled"], false);
-            control(&f, p, SESSION_RENAME);
+            pick(&f, p, SESSION_MORE, "rename");
             if draft == "none" {
                 assert_eq!(frozen.menu(RENAME_FIELD)["editable"], false);
                 f.send(p, json!({"op":"test_focus_field","id":RENAME_FIELD}));
@@ -1244,8 +1242,11 @@ fn staged_update_rechecks_directory_and_settings_drafts_after_admission() {
         let restored = inspect(&f, p);
         assert_eq!(restored.settings("record_global_shortcut")["enabled"], true);
         if draft != "none" {
-            assert_eq!(restored.menu(SESSION_RENAME)["enabled"], true);
-            control(&f, p, SESSION_RENAME);
+            assert_eq!(
+                restored.menu(SESSION_MORE).option("rename")["enabled"],
+                true
+            );
+            pick(&f, p, SESSION_MORE, "rename");
         }
         assert_eq!(inspect(&f, p).menu(RENAME_FIELD)["editable"], true);
         f.send(p, json!({"op":"test_menu_open"}));
@@ -1774,9 +1775,8 @@ fn daemon_inbox_reader_reaches_the_full_message_in_both_scroller_styles() {
             for id in [
                 "composer_send".into(),
                 button("reader_copy"),
-                button("mark_read_activity"),
                 button("activity_details"),
-                button("reader_remove"),
+                button("reader_actions"),
             ] {
                 let control = bottom.directory(&id);
                 assert_eq!(control["enabled"], true, "{style} {width}: {id}");
@@ -1785,6 +1785,21 @@ fn daemon_inbox_reader_reaches_the_full_message_in_both_scroller_styles() {
                     "{style} {width}: {id}"
                 );
             }
+            let actions = bottom.directory(&button("reader_actions"));
+            let options = actions["options"]
+                .as_array()
+                .expect("native Message Actions menu");
+            for title in ["Mark Read", "Remove…"] {
+                assert!(
+                    options
+                        .iter()
+                        .any(|option| option["title"] == title && option["enabled"] == true),
+                    "{style} {width}: {title}: {options:?}"
+                );
+            }
+            assert!(!options
+                .iter()
+                .any(|option| option["title"] == "Clear History"));
         }
     }
     control(&f, ui, &button("reader_copy"));
@@ -2062,7 +2077,7 @@ fn failed_state_and_directory_receipts_route_errors_before_projection_guards() {
         assert_eq!(warning["hidden"], false);
         assert_eq!(
             warning["text"],
-            "Cannot refresh Directory. Showing the last available results."
+            "Cannot refresh Directory. Previous results are stale."
         );
         assert_eq!(warning["tooltip"], error);
         assert_eq!(
@@ -2131,6 +2146,52 @@ fn partial_settings_keep_channels_and_actions_use_saved_values_and_drafts() {
 }
 
 #[test]
+fn daemon_unread_projection_keeps_exact_accessibility_counts_while_hovered() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let caller = f.provider("delivered_unconfirmed");
+    let mut cycle = ClosedLoop::new(&f);
+    cycle.until(|s| s.menu("header_subtitle")["text"] == "Personal inbox active");
+    cycle.send_command(json!({"op":"test_menu_open"}));
+    let id = "open_activity";
+    cycle.send_command(json!({"op":"test_hover","id":id,"hovered":true}));
+    let initial = cycle.until(|s| s.menu(id)["hovered"] == true);
+    assert_eq!(initial.menu(id)["accessibility_label"], "Inbox, 0 unread");
+    assert_eq!(initial.menu("activity_unread_badge")["hidden"], true);
+
+    let delivery = f.tool(
+        "cito_send",
+        json!({"to":"@self","message":"Review ready"}),
+        caller,
+    );
+    assert_eq!(delivery["ok"], true);
+    let first = cycle.until(|s| s["unread_count"] == 1);
+    assert_eq!(first.menu(id)["accessibility_label"], "Inbox, 1 unread");
+    assert_eq!(first.menu("activity_unread_badge")["text"], "1");
+    assert_eq!(first.menu(id)["instance"], initial.menu(id)["instance"]);
+
+    let db = f.db("state.sqlite");
+    let expires = cito_native::plugins::now_ms() + 120_000;
+    let mut previous = 1;
+    for (count, badge) in [(99, "99"), (100, "99+")] {
+        // Seed the larger batches at the durable input; the daemon still owns
+        // aggregation, scheduling and AppKit delivery.
+        db.execute("WITH RECURSIVE deliveries(n) AS (SELECT ? UNION ALL SELECT n+1 FROM deliveries WHERE n<?) INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) SELECT hub,'unread-'||n,listener_id,1000+n,1,'bob','desktop','Review','Ready','now',?,'RECEIVED',hub_url,principal_id FROM local_listeners CROSS JOIN deliveries WHERE hub='local' AND harness='human' AND status='ACTIVE'", &[json!(previous + 1),json!(count),json!(expires)]).unwrap();
+        let view = cycle.until(|s| s["unread_count"] == count);
+        assert_eq!(
+            view.menu(id)["accessibility_label"],
+            format!("Inbox, {count} unread")
+        );
+        assert_eq!(view.menu("activity_unread_badge")["text"], badge);
+        assert_eq!(view.menu(id)["instance"], initial.menu(id)["instance"]);
+        previous = count;
+    }
+    cycle.send_command(json!({"op":"test_hover_exit"}));
+    let settled = cycle.until(|s| s.menu(id)["instance"] != initial.menu(id)["instance"]);
+    assert_eq!(settled.menu(id)["accessibility_label"], "Inbox, 100 unread");
+}
+
+#[test]
 fn pin_stop_and_auto_listen_settle_through_the_real_daemon_with_semantic_a() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
@@ -2152,15 +2213,17 @@ fn pin_stop_and_auto_listen_settle_through_the_real_daemon_with_semantic_a() {
         })
         .unwrap();
     let stop_id = more_id.replacen("more:", "stop:", 1);
-    let pin_id = more_id.replacen("more:", "pin:", 1);
     let session_id = more_id.replacen("more:", "session:", 1);
     assert!(s.menu(&stop_id).is_null());
-    cycle.control(&more_id);
-    let s = inspect(&f, cycle.ui);
-    assert!(s.menu(&pin_id).is_null(), "Pin is an Auto-Listen action");
+    assert_eq!(s.menu(&more_id).option("stop")["title"], "Stop");
+    assert!(
+        s.menu(&more_id).option("pin").is_null(),
+        "Pin is an Auto-Listen action"
+    );
+    let pin_title = |s: &Value| s.menu(&more_id).option("pin")["title"].clone();
 
     cycle.control("toggle_auto_listen");
-    let s = cycle.until(|s| s.menu(&pin_id)["symbol"] == "pin.fill");
+    let s = cycle.until(|s| pin_title(s) == "Unpin");
     assert!(s.menu("toggle_auto_listen")["tooltip"]
         .as_str()
         .unwrap()
@@ -2171,22 +2234,22 @@ fn pin_stop_and_auto_listen_settle_through_the_real_daemon_with_semantic_a() {
         !s.menu(&session_id).is_null(),
         "Turning Auto-Listen off preserves pinned listeners"
     );
-    assert!(s.menu(&pin_id).is_null());
+    assert!(pin_title(&s).is_null());
 
     cycle.control("toggle_auto_listen");
-    cycle.until(|s| s.menu(&pin_id)["symbol"] == "pin.fill");
-    cycle.control(&pin_id);
-    cycle.until(|s| s.menu(&pin_id)["symbol"] == "pin");
+    cycle.until(|s| pin_title(s) == "Unpin");
+    pick(&f, cycle.ui, &more_id, "pin");
+    cycle.until(|s| pin_title(s) == "Pin");
     assert!(cycle
         .results
         .iter()
         .any(|(a, status, _)| a["op"] == "set_listen_mode"
             && a["listen_mode"] == "auto"
             && *status == 200));
-    cycle.control(&pin_id);
-    cycle.until(|s| s.menu(&pin_id)["symbol"] == "pin.fill");
-    cycle.control(&pin_id);
-    cycle.until(|s| s.menu(&pin_id)["symbol"] == "pin");
+    pick(&f, cycle.ui, &more_id, "pin");
+    cycle.until(|s| pin_title(s) == "Unpin");
+    pick(&f, cycle.ui, &more_id, "pin");
+    cycle.until(|s| pin_title(s) == "Pin");
     cycle.control("toggle_auto_listen");
     cycle.until(|s| {
         s.menu(&session_id).is_null() && s.menu("toggle_auto_listen")["text"] == "Auto-Listen: Off"
@@ -2198,10 +2261,9 @@ fn pin_stop_and_auto_listen_settle_through_the_real_daemon_with_semantic_a() {
         s.menu(&stop_id).is_null(),
         "Re-listening does not restore the action strip"
     );
-    cycle.control(&more_id);
     cycle.control("toggle_auto_listen");
-    cycle.until(|s| s.menu(&pin_id)["symbol"] == "pin.fill");
-    cycle.control(&stop_id);
+    cycle.until(|s| pin_title(s) == "Unpin");
+    pick(&f, cycle.ui, &more_id, "stop");
     let s = cycle.until(|s| s.menu(&session_id).is_null());
     assert_eq!(s.menu("toggle_auto_listen")["text"], "Auto-Listen: On");
     assert_eq!(f.snapshot()["hubs"][0]["auto_listen"], true);
@@ -2463,9 +2525,8 @@ fn text_and_exterior_keyboard_focus_keep_contrast_in_both_appearances() {
     };
     f.send(p, json!({"op":"test_menu_open"}));
     capture("menu", "menu-popover", None);
-    control(&f, p, "more:personal:repo-abcdefghijkl");
+    pick(&f, p, SESSION_MORE, "rename");
     capture("menu", "menu-actions", None);
-    control(&f, p, "rename:personal:repo-abcdefghijkl");
     super::settlement::input(&f, p, "rename_field:personal:repo-abcdefghijkl", "");
     check("rename_field:personal:repo-abcdefghijkl", false);
     f.send(p, json!({"op":"test_menu_key","key":"escape"}));
@@ -5272,9 +5333,7 @@ fn address_validation_and_activity_titles_use_projected_data() {
                 "menu_hub_picker",
                 if human { "personal" } else { "work" },
             );
-            if !human {
-                control(&f, p, "more:personal:repo-abcdefghijkl");
-            } else {
+            if human {
                 control(&f, p, "open_directory");
                 let mut person = peer("invalid-human");
                 person["harness"] = json!("human");
@@ -5708,20 +5767,14 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
             .filter(|n| n["id"].as_str().is_some_and(|id| id.starts_with("stop:")))
             .collect();
         assert!(pauses.is_empty());
-        control(&f, p, "more:personal:repo-abcdefghijkl");
-        let expanded = inspect_as(&f, p, Some(appearance));
-        let copy = expanded.menu("copy:personal:repo-abcdefghijkl");
-        assert_eq!(copy["accessibility_label"], "Copy address");
-        assert!(nodes(&copy["children"]).iter().any(|n| n["width"] == 12));
-        let stop = expanded.menu("stop:personal:repo-abcdefghijkl");
-        assert_eq!(stop["text"], "Stop");
-        assert!(stop["symbol"].is_null());
-        assert_eq!(stop["border_width"], 0);
-        assert_eq!(
-            stop["y"],
-            expanded.menu("rename:personal:repo-abcdefghijkl")["y"]
-        );
-        control(&f, p, "more:personal:repo-abcdefghijkl");
+        let overflow = snapshot.menu(SESSION_MORE);
+        assert_eq!(overflow["accessibility_role"], "AXMenuButton");
+        assert_eq!(overflow.option("copy")["title"], "Copy Address");
+        assert_eq!(overflow.option("copy")["tooltip"], agent_address);
+        for (id, title) in [("stop", "Stop"), ("rename", "Rename")] {
+            assert_eq!(overflow.option(id)["title"], title);
+            assert_eq!(overflow.option(id)["enabled"], true);
+        }
     }
     capture("menu", "menu_active");
     let mut compact_menu = frame.clone();
@@ -6089,6 +6142,40 @@ fn generate_site_screenshots() {
     let capture = |surface: &str, name: &str| {
         let path = output.join(format!("{name}-dark.png"));
         capture_png(&f, p, surface, &path, Some("dark"), None);
+        let Some(matrix) = std::env::var_os("CITO_TEST_SNAPSHOT_DIR") else {
+            return;
+        };
+        let matrix = std::path::PathBuf::from(matrix);
+        let sizes: &[(u32, u32)] = match surface {
+            "menu" => &[(340, 0)],
+            "directory" => &[(736, 440), (480, 420)],
+            "settings" => &[(520, 460), (480, 360)],
+            _ => unreachable!(),
+        };
+        let resize = |width, height| {
+            if height > 0 {
+                f.send(p, json!({"op":"test_resize_panel","surface":surface,"width":width,"height":height}));
+            }
+        };
+        for style in ["overlay", "legacy"] {
+            f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+            for &(width, height) in sizes {
+                resize(width, height);
+                for appearance in ["light", "dark"] {
+                    let path =
+                        matrix.join(format!("{name}-{width}x{height}-{style}-{appearance}.png"));
+                    capture_png(
+                        &f,
+                        p,
+                        surface,
+                        &path,
+                        Some(appearance),
+                        (height > 0).then_some((2 * width, 2 * height)),
+                    );
+                }
+            }
+        }
+        resize(sizes[0].0, sizes[0].1);
     };
 
     let manifests = crate::distribution::bundled_manifests(&root().join("plugins"));
@@ -6223,8 +6310,6 @@ fn generate_site_screenshots() {
         "open_directory",
         "open_settings",
         "fleet_host_filter",
-        "fleet_group:this-mac",
-        "fleet_group:laptop",
         "more:personal:repo-abcdefghijkl",
         "more:laptop:personal:laptop-work",
         &format!("candidate_title:{review}:design"),
@@ -6704,16 +6789,18 @@ fn correlation_editor_keys_and_modal_escape() {
     remote["is_self_principal"] = json!(true);
     frame["remote_fleet_fixture"] = json!([remote]);
     send_ui_fixture(&f, p, frame);
-    assert!(inspect(&f, p).menu("copy:remote:personal:remote").is_null());
-    control(&f, p, "more:remote:personal:remote");
+    let remote_menu = "more:remote:personal:remote";
+    let fleet = inspect(&f, p);
+    assert!(fleet.menu("copy:remote:personal:remote").is_null());
     assert_eq!(
-        inspect(&f, p).menu("copy:remote:personal:remote")["accessibility_label"],
-        "Copy address"
+        fleet.menu(remote_menu).option("copy")["title"],
+        "Copy Address"
     );
-    control(&f, p, "toggle_fleet_host:remote");
-    assert!(inspect(&f, p).menu("copy:remote:personal:remote").is_null());
-    control(&f, p, "toggle_fleet_host:remote");
-    control(&f, p, "copy:remote:personal:remote");
+    assert!(fleet.menu(remote_menu).option("rename").is_null());
+    pick(&f, p, "fleet_device_picker", "this-mac");
+    assert!(inspect(&f, p).menu(remote_menu).is_null());
+    pick(&f, p, "fleet_device_picker", "remote");
+    pick(&f, p, remote_menu, "copy");
     assert_eq!(
         inspect(&f, p)["clipboard"],
         peer("remote")["display_address"]
@@ -6998,6 +7085,9 @@ with open(os.environ['HOME'] + '/ui-frames', 'a') as out:
             == 4
     });
     let frames = frames();
+    let listeners =
+        f.rows("SELECT listener_id FROM local_listeners WHERE hub='local' AND harness='fixture'");
+    assert_eq!(listeners.len(), 1);
     assert_eq!(
         frames
             .iter()
@@ -7009,8 +7099,11 @@ with open(os.environ['HOME'] + '/ui-frames', 'a') as out:
             .unwrap()
             .iter()
             .map(
-                |row| json!({"op":"composer_result","ok":true,"error":null,"request_id":null,
-                "hub":"local","signal_id":format!("local:{}", row["signal_id"].as_str().unwrap())})
+                |row| json!({"op":"composer_result","ok":true,"request_id":null,
+                "hub":"local","signal_id":format!("local:{}", row["signal_id"].as_str().unwrap()),
+                "maintenance_warning":null,"operation":"send_signal",
+                "receipt_authority":{"hub":"local","endpoint":"local://","principal_id":"none#alice"},
+                "target":{"hub":"local","to":listeners[0]["listener_id"]}})
             )
             .collect::<Vec<_>>()
     );
@@ -7529,7 +7622,6 @@ fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positive
     cfg["host_hub"]["running"] = json!(true);
     frame["settings"] = cfg;
     send_ui_fixture(&f, p, frame.clone());
-    control(&f, p, "more:personal:repo-abcdefghijkl");
     control(&f, p, "open_activity");
     control(&f, p, "act_filter:all");
     send_fixture(
@@ -7593,12 +7685,13 @@ fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positive
     assert!(is_green_bg(
         &apps_snapshot.settings("settings_app_status_dot:pi")
     ));
-    assert!(!apps_snapshot
+    assert!(apps_snapshot
         .menu("session_actions_divider:personal:repo-abcdefghijkl")
         .is_null());
-    assert!(!apps_snapshot
-        .menu("rename:personal:repo-abcdefghijkl")
-        .is_null());
+    assert_eq!(
+        apps_snapshot.menu(SESSION_MORE).option("rename")["enabled"],
+        true
+    );
 
     control(&f, p, "settings_tab:hubs");
     for appearance in ["light", "dark"] {

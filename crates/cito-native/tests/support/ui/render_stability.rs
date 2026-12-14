@@ -10,7 +10,6 @@ fn v45_directory_rebuilds_menu_only_for_visible_counters_or_scope_changes() {
     state_frame["hubs"][0]["supports_workspace_scope"] = json!(false);
     state_frame["listeners"][0]["user"] = json!("alice");
     send_ui_fixture(&f, p, state_frame);
-    control(&f, p, "more:personal:repo-abcdefghijkl");
     control(&f, p, "open_directory");
     let mut remote = peer("stable");
     remote["user"] = json!("alice");
@@ -1078,8 +1077,7 @@ fn invalid_rename_shows_banner_without_replacing_the_focused_editor() {
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     f.send(p, json!({"op":"test_menu_open"}));
-    control(&f, p, "more:personal:repo-abcdefghijkl");
-    control(&f, p, "rename:personal:repo-abcdefghijkl");
+    pick(&f, p, "more:personal:repo-abcdefghijkl", "rename");
     f.send(p, json!({"op":"test_settings_input","id":"rename_field:personal:repo-abcdefghijkl","value":"   "}));
     f.send(
         p,
@@ -1117,7 +1115,7 @@ fn invalid_rename_shows_banner_without_replacing_the_focused_editor() {
     let id = "rename_field:personal:repo-abcdefghijkl";
     f.send(p, json!({"op":"test_menu_key","key":"escape"}));
     assert!(inspect(&f, p).menu(id).is_null());
-    control(&f, p, "rename:personal:repo-abcdefghijkl");
+    pick(&f, p, "more:personal:repo-abcdefghijkl", "rename");
     input(&f, p, id, "Example agjpqy");
     f.send(p, json!({"op":"test_focus_field","id":id}));
     f.send(p, json!({"op":"test_menu_key","key":"return"}));
@@ -1237,7 +1235,11 @@ fn channel_save_expiry_preserves_the_active_marked_text_editor() {
     let saved = inspect(&f, p);
     assert_eq!(
         saved.settings("channel_summary:channel")["text"],
-        "Paired · 42 · ✓ Saved"
+        "42 · ✓ Saved"
+    );
+    assert_eq!(
+        saved.settings("settings_channel_status:channel")["text"],
+        "Connected"
     );
     control(&f, p, "edit_user_channel:channel");
     f.send(
@@ -1306,13 +1308,12 @@ fn v45_menu_candidate_timestamp_empty_drawer_and_active_rename_stability() {
     send_ui_fixture(&f, p, frame.clone());
     let session = "personal:repo-abcdefghijkl";
     let id = format!("rename_field:{session}");
-    control(&f, p, &format!("more:{session}"));
-    control(&f, p, &format!("rename:{session}"));
+    pick(&f, p, &format!("more:{session}"), "rename");
     f.send(p, json!({"op":"test_focus_field","id":id}));
     let mounted = inspect(&f, p);
     let field = mounted.menu(&id);
     let detail = mounted.menu(&format!("session_detail:{session}"));
-    let card = mounted.menu(&format!("session_card:{session}"));
+    let card = mounted.menu(&format!("session:{session}"));
     let number = |view: &Value, key: &str| view[key].as_f64().unwrap();
     assert_eq!(field["text"], title);
     assert_eq!(field["font_size"], 12.5);
@@ -1360,7 +1361,7 @@ fn v45_menu_candidate_timestamp_empty_drawer_and_active_rename_stability() {
     assert!(refreshed
         .menu("session:remote:personal:other-host")
         .is_object());
-    control(&f, p, "toggle_fleet_host:remote");
+    pick(&f, p, "fleet_device_picker", "this-mac");
     assert!(inspect(&f, p)
         .menu("session:remote:personal:other-host")
         .is_null());

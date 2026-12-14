@@ -302,7 +302,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
     }
 
-    func layoutWorkspaceChrome() {
+    func layoutWorkspaceChrome(reconcileEmptyState: Bool = true) {
         guard let root = workspaceView, let searchBar = directorySearchField?.superview, let facets = directoryFacetBar else { return }
         let width = root.bounds.width
         directorySearchField?.setEntryPlaceholder(directorySearchPlaceholder)
@@ -325,7 +325,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             picker.frame.size.width = min(250, max(0, available))
         }
         updateDirectoryShortcuts()
-        updateDirectoryWarnings()
+        updateDirectoryWarnings(reconcileEmptyState: reconcileEmptyState)
     }
 
     private func layoutWorkspaceContent(in scroll: NSScrollView, top: CGFloat) {
@@ -370,7 +370,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         root.readerDivider.frame = NSRect(x: listWidth, y: listBottom, width: 1, height: max(0, top - listBottom))
     }
 
-    func updateDirectoryWarnings() {
+    func updateDirectoryWarnings(reconcileEmptyState: Bool = true) {
         guard directoryVisible || renderingForInspection else { directoryDirty = true; return }
         guard let label = directoryWarningLabel, let warning = label.superview, let scroll = directoryScrollView,
               let retry = warning.subviews.first(where: { $0.identifier?.rawValue == "directory_query_retry" }) else { return }
@@ -418,10 +418,14 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         warning.frame.size.height = height
         layoutWorkspaceContent(in: scroll, top: warning.frame.minY)
         updateDirectorySummary()
-        if !matchesCurrentProjection || queryNotice != nil || (activeDirectoryMode == .directory && directoryRows.isEmpty) {
-            updateDirectoryEmptyState()
+        if reconcileEmptyState {
+            if !matchesCurrentProjection || queryNotice != nil || (activeDirectoryMode == .directory && directoryRows.isEmpty) {
+                updateDirectoryEmptyState()
+            } else { updateDirectoryActionAvailability() }
+        } else if let root = workspaceView,
+                  let box: NSView = findView(in: root, id: "directory_empty_state"), !box.isHidden {
+            layoutDirectoryEmptyState(box, in: root.bounds, bottom: scroll.frame.minY, top: scroll.frame.maxY)
         }
-        else { updateDirectoryActionAvailability() }
         refreshDirectoryRenameSheet()
     }
 
@@ -980,7 +984,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         window.contentView = root
         window.styleMask.insert(.resizable)
         window.contentMinSize = NSSize(width: 480, height: 420)
-        root.onResize = { [weak self] in self?.layoutWorkspaceChrome() }
+        root.onResize = { [weak self] in self?.layoutWorkspaceChrome(reconcileEmptyState: false) }
         if let style = testScrollerStyleOverride, scroll.scrollerStyle != style {
             scroll.scrollerStyle = style
             scroll.tile()

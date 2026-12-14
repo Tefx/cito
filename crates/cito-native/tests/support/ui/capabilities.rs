@@ -452,7 +452,7 @@ fn v48_non_admin_channel_authority_and_gateway_health() {
         let s = channels(&f, ui, &cfg);
         assert_eq!(
             s.settings("stratum_hub_title:channel")["text"],
-            "@example_service · Outbound Only · Alerts only"
+            "@example_service · Alerts only"
         );
         assert!(s.settings("edit_hub_service:channel").is_null());
         assert!(s.settings("clear_channel_service:channel").is_null());
@@ -609,8 +609,8 @@ fn v48_team_controls_use_authoritative_capabilities_and_directory_identity() {
     let id = "dir_title:personal:repo-abcdefghijkl";
     assert!(loading.directory(id).is_null());
     assert_eq!(
-        loading.directory("directory_empty_heading")["text"],
-        "Directory results may be incomplete"
+        loading.directory("directory_loading")["text"],
+        "Loading Directory…"
     );
     let mut result = peer("repo-abcdefghijkl");
     result["harness"] = json!("human");
@@ -634,39 +634,31 @@ fn v48_team_controls_use_authoritative_capabilities_and_directory_identity() {
         }
         frame["listeners"][0]["can_set_scope"] = json!(scope_allowed);
         send_ui_fixture(&f, ui, frame.clone());
-        if allowed
-            && inspect(&f, ui)
-                .menu("stop:personal:repo-abcdefghijkl")
-                .is_null()
-        {
-            control(&f, ui, "more:personal:repo-abcdefghijkl");
-        }
         let s = inspect(&f, ui);
-        for (prefix, expected) in [
-            ("more", true),
-            ("session_actions_divider", allowed),
+        let overflow = s.menu("more:personal:repo-abcdefghijkl");
+        assert_eq!(overflow.option("copy")["enabled"], true);
+        for (command, expected) in [
             ("pin", allowed),
             ("rename", allowed),
             ("stop", allowed),
-            ("scope", scope_allowed),
+            ("self", scope_allowed),
+            ("workspace", scope_allowed),
         ] {
-            let n = s.menu(&format!("{prefix}:personal:repo-abcdefghijkl"));
-            assert_eq!(
-                !n.is_null() && n["hidden"] != true,
-                expected,
-                "{prefix} · {status}"
-            );
+            let item = overflow.option(command);
+            if expected {
+                assert_eq!(item["enabled"], true, "{command} · {status}");
+            } else {
+                assert!(item.is_null(), "{command} · {status}");
+            }
         }
-        assert_eq!(
-            s.menu("session:personal:repo-abcdefghijkl")["height"],
-            if allowed { 74 } else { 46 }
-        );
+        assert_eq!(s.menu("session:personal:repo-abcdefghijkl")["height"], 46);
     }
     frame["hubs"][0]["supports_workspace_scope"] = json!(false);
     send_ui_fixture(&f, ui, frame);
-    assert!(inspect(&f, ui)
-        .menu("scope:personal:repo-abcdefghijkl")
-        .is_null());
+    let final_state = inspect(&f, ui);
+    let overflow = final_state.menu("more:personal:repo-abcdefghijkl");
+    assert!(overflow.option("self").is_null());
+    assert!(overflow.option("workspace").is_null());
 }
 
 #[test]

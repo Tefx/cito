@@ -409,7 +409,7 @@ fn update_recovery_retries_the_failed_operation_and_delivery_mode_requires_resta
     control(&f, p, "close_updates");
     control(&f, p, "settings_tab:channels");
     control(&f, p, "edit_hub_service:channel");
-    control(&f, p, "channel_delivery_mode:channel:outbound_only");
+    pick(&f, p, "channel_delivery_mode:channel", "outbound_only");
     control(&f, p, "settings_tab:apps");
     update["progress"] = json!("staged");
     update["restart_request"] = json!("approval");
@@ -1331,8 +1331,10 @@ fn composer_reply_uses_the_latest_live_capability_even_with_unchanged_authority(
     f.send(ui, json!({"op":"test_directory_key","key":"return"}));
     let blocked = inspect(&f, ui);
     assert_eq!(blocked.directory("composer_send")["enabled"], false);
-    let error = blocked.directory("composer_error");
-    let wording = error["text"].as_str().unwrap();
+    assert_eq!(blocked.directory("composer_error_details")["enabled"], true);
+    control(&f, ui, "composer_error_details");
+    let details = inspect_unchecked(&f, ui, None).directory("details_text");
+    let wording = details["text"].as_str().unwrap();
     assert!(wording.contains("Send outcome unknown. This daemon cannot verify it"));
     assert!(wording.contains("Sending again may duplicate the message."));
     assert!(wording.contains(
@@ -1340,6 +1342,7 @@ fn composer_reply_uses_the_latest_live_capability_even_with_unchanged_authority(
     ));
     assert_eq!(blocked.directory("composer_input")["text"], "Approved");
     assert_eq!(f.frames_for(ui, "send_signal").count(), 1);
+    control(&f, ui, "details_done");
 
     receipt.as_object_mut().unwrap().retain(|key, _| {
         matches!(
@@ -2290,7 +2293,6 @@ fn listen_and_message_is_bound_to_search_filter_selection_and_authority() {
                 );
             }
             "composer draft" | "marked composer" => {
-                control(&f, p, "more:remote:personal:existing");
                 control(&f, p, "message:remote:personal:existing");
                 assert_eq!(inspect(&f, p)["composer_target"], "personal:existing");
                 f.send(
@@ -3097,8 +3099,7 @@ fn menu_close_removes_inline_rename_without_a_background_frame() {
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     f.send(p, json!({"op":"test_menu_open"}));
-    control(&f, p, "more:personal:repo-abcdefghijkl");
-    control(&f, p, "rename:personal:repo-abcdefghijkl");
+    pick(&f, p, "more:personal:repo-abcdefghijkl", "rename");
     f.send(
         p,
         json!({"op":"test_focus_field","id":"rename_field:personal:repo-abcdefghijkl"}),
@@ -3119,10 +3120,9 @@ fn menu_close_removes_inline_rename_without_a_background_frame() {
         .menu("rename_field:personal:repo-abcdefghijkl")
         .is_null());
     assert!(reopened.menu("rename:personal:repo-abcdefghijkl").is_null());
-    assert_eq!(
-        reopened.menu("more:personal:repo-abcdefghijkl")["symbol"],
-        "ellipsis"
-    );
+    let overflow = reopened.menu("more:personal:repo-abcdefghijkl");
+    assert_eq!(overflow["accessibility_role"], "AXMenuButton");
+    assert_eq!(overflow.option("rename")["enabled"], true);
     assert!(f.frames_for(p, "rename_session").next().is_none());
 }
 

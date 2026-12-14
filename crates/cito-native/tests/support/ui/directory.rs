@@ -2391,16 +2391,13 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
     send_ui_fixture(&f, p, frame.clone());
     let copy_id = format!("copy:{agent_id}");
     assert!(inspect(&f, p).menu(&copy_id).is_null());
-    control(&f, p, &format!("more:{agent_id}"));
-    control(&f, p, &copy_id);
-    inspect(&f, p);
-    f.send(p, json!({"op":"test_expire_copy_feedback","id":copy_id}));
+    let overflow_id = format!("more:{agent_id}");
+    pick(&f, p, &overflow_id, "copy");
     let restored = inspect(&f, p);
-    assert_eq!(restored.menu(&copy_id)["text"], "Copy");
-    assert_eq!(
-        restored.menu(&copy_id)["accessibility_label"],
-        "Copy address"
-    );
+    let overflow = restored.menu(&overflow_id);
+    assert_eq!(overflow["accessibility_role"], "AXMenuButton");
+    assert_eq!(overflow.option("copy")["title"], "Copy Address");
+    assert_eq!(overflow.option("copy")["tooltip"], full_address);
     assert_eq!(restored["clipboard"], full_address);
     for mode in ["oidc", "token"] {
         frame["hubs"][0]["auth_mode"] = json!(mode);
@@ -2417,12 +2414,9 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
         );
         control(&f, p, "open_settings");
         control(&f, p, "settings_tab:channels");
-        if mode == "oidc" && inspect(&f, p).menu(&format!("scope:{agent_id}")).is_null() {
-            control(&f, p, &format!("more:{agent_id}"));
-        }
         let s = inspect(&f, p);
         let inbox = s.settings("scope:inbox");
-        let agent = s.menu(&format!("scope:{agent_id}"));
+        let agent = s.menu(&overflow_id);
         if mode == "oidc" {
             assert_eq!(inbox["text"], "Everyone");
             assert_eq!(inbox["symbol"], "person.2");
@@ -2430,14 +2424,15 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
                 .as_str()
                 .unwrap()
                 .contains("Any signed-in member"));
-            assert_eq!(agent["text"], "Everyone");
             assert_eq!(agent["kind"], "popup");
-            assert_eq!(agent["selected_id"], "workspace");
-            assert_eq!(agent.option("self")["title"], "Only Me");
-            assert_eq!(agent.option("workspace")["title"], "Everyone");
+            assert_eq!(agent.option("self")["title"], "Scope: Only Me");
+            assert_eq!(agent.option("workspace")["title"], "Scope: Everyone");
+            assert_eq!(agent.option("workspace")["state"], 1);
+            assert_eq!(agent.option("self")["state"], 0);
         } else {
             assert!(inbox.is_null());
-            assert!(agent.is_null());
+            assert!(agent.option("self").is_null());
+            assert!(agent.option("workspace").is_null());
         }
     }
     // A confirmed empty reply owns the result even when state contains listeners.
@@ -2674,7 +2669,7 @@ fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_d
     send_companion(&f, p, frame);
     let remote_snap = inspect(&f, p);
     let remote_detail = remote_snap.menu("session_detail:remote:personal:home");
-    assert_eq!(remote_detail["text"], "~");
+    assert_eq!(remote_detail["text"], "laptop — ~");
     assert_eq!(
         remote_snap.menu("session_title:remote:personal:home")["text"],
         "Release audit"
@@ -2683,9 +2678,8 @@ fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_d
         .as_str()
         .unwrap()
         .contains(agent["display_address"].as_str().unwrap()));
-    control(&f, p, "more:remote:personal:home");
     assert_eq!(
-        inspect(&f, p).menu("copy:remote:personal:home")["tooltip"],
+        remote_snap.menu("more:remote:personal:home").option("copy")["tooltip"],
         agent["display_address"]
     );
     let mut shadow = agent.clone();
@@ -3018,6 +3012,28 @@ fn real_daemon_activity_hides_opaque_human_routes_on_both_sides_of_a_send() {
             rejected.directory("composer_error_details")["enabled"],
             true
         );
+        if let Some(dir) = std::env::var_os("CITO_TEST_SNAPSHOT_DIR") {
+            let dir = std::path::PathBuf::from(dir);
+            for style in ["overlay", "legacy"] {
+                f.send(ui, json!({"op":"test_tile_scroll_views","style":style}));
+                for (width, height) in [(736, 440), (480, 420)] {
+                    f.send(ui, json!({"op":"test_resize_panel","surface":"directory","width":width,"height":height}));
+                    for appearance in ["light", "dark"] {
+                        let path = dir.join(format!(
+                            "activity-diagnostic-{width}x{height}-{style}-{appearance}.png"
+                        ));
+                        capture_png(
+                            f,
+                            ui,
+                            "directory",
+                            &path,
+                            Some(appearance),
+                            Some((2 * width, 2 * height)),
+                        );
+                    }
+                }
+            }
+        }
         control(f, ui, "composer_error_details");
         let details = inspect_unchecked(f, ui, None);
         assert_eq!(details.directory("details_text")["text"], diagnostic);
@@ -5483,7 +5499,8 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
         })
     };
     let mounted = l.until(|s| disclosure(s).is_some());
-    l.control(&disclosure(&mounted).unwrap());
+    let overflow = mounted.menu(&disclosure(&mounted).unwrap());
+    assert_eq!(overflow.option("copy")["enabled"], true);
     let message = "**`Release`**\n\n".to_owned() + &"😀 ".repeat(32_760) + ".";
     let sent = f.tool("cito_send", json!({"to":"@self","message":message}), meta);
     assert_eq!(sent["ok"], true, "{sent}");
@@ -5570,11 +5587,13 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
     l.control(&control_id);
     let address = nodes(&restored["items"])
         .into_iter()
-        .find(|n| n["id"].as_str().is_some_and(|id| id.starts_with("copy:")))
+        .find(|n| n["id"].as_str().is_some_and(|id| id.starts_with("more:")))
         .unwrap();
-    let expected = address["tooltip"].clone();
-    assert_ne!(address["text"], expected);
-    l.control(address["id"].as_str().unwrap());
+    let copy = address.option("copy");
+    let expected = copy["tooltip"].clone();
+    assert_eq!(copy["title"], "Copy Address");
+    assert!(expected.is_string());
+    pick(&f, l.ui, address["id"].as_str().unwrap(), "copy");
     l.pump();
     assert_eq!(
         inspect(&f, l.ui)["clipboard"],
@@ -5612,7 +5631,7 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
         addresses.iter().all(|n| n["text"] != "✓ Copied"),
         "An Activity completion must not decorate reused Directory cells"
     );
-    l.control(address["id"].as_str().unwrap());
+    pick(&f, l.ui, address["id"].as_str().unwrap(), "copy");
     l.control("dir_mode:activity");
     l.until(|s| !s.directory(&control_id).is_null());
     for invalid_receipt in [false, true] {
@@ -5657,16 +5676,15 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
             .contains("Message unavailable"));
         l.control(&control_id);
         let success = l.until(|s| s["clipboard"] == message.trim());
-        assert_eq!(
-            success.directory("reader_text")["text"]
+        assert!(
+            !success.directory("reader_text")["text"]
                 .as_str()
                 .unwrap()
                 .contains("Message unavailable"),
-            false,
             "The successful correlated retry clears the reader error"
         );
         assert_eq!(success.directory("directory_summary")["tooltip"], "");
-        l.control(address["id"].as_str().unwrap());
+        pick(&f, l.ui, address["id"].as_str().unwrap(), "copy");
         assert_eq!(inspect(&f, l.ui)["clipboard"], expected);
     }
     let expand = format!("expand_activity:{identity}");
@@ -5688,7 +5706,7 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
     l.control(&control_id);
     assert_eq!(inspect(&f, l.ui)["clipboard"], message.trim());
     assert_eq!(f.frames_for(l.ui, "copy_activity_message").count(), count);
-    l.control(address["id"].as_str().unwrap());
+    pick(&f, l.ui, address["id"].as_str().unwrap(), "copy");
     l.control("dir_mode:directory");
     l.control("dir_mode:activity");
     l.until(|s| s.directory(&expand)["enabled"] == true);

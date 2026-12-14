@@ -128,7 +128,14 @@ extension Companion {
     func settingsProjectionRepresents(_ diagnostic: Diagnostic) -> Bool {
         guard activeSettingsTab == .hubs, settingsVisible, mountedUpdates == nil else { return false }
         let inline = [hubForm.isOpen ? hubForm.error : nil, hostPort.error].compactMap { $0 }
-        return inline.contains { $0.advisory == diagnostic.advisory && diagnostic.isRepresented(by: $0.owner) }
+        if inline.contains(where: { $0.advisory == diagnostic.advisory && diagnostic.isRepresented(by: $0.owner) }) { return true }
+        // A Hub row may already display this recovery error. Only its own
+        // action and authority can let that row claim the banner.
+        guard !hubForm.isOpen, !diagnostic.advisory, let owner = diagnostic.owner,
+              owner.op == "hub_action", !owner.hub.isEmpty,
+              let row = resolvedSettingsHubs.first(where: { $0.name == owner.hub }),
+              owner.control.map({ $0.authority == ControlAuthority(row) }) ?? (owner.requestID == nil) else { return false }
+        return row.representsSettingsDiagnostic(diagnostic.message.trimmedWhitespace)
     }
 
     func settingsPresentation() -> SettingsPresentation {
@@ -629,9 +636,7 @@ extension Companion {
             }
             layoutSettingsScroll(scroll, top: top)
             switch tab {
-            case .apps:
-                buildAppsTab(in: scroll)
-                mountRemoteMCPDisclosure(in: scroll)
+            case .apps: buildAppsTab(in: scroll)
             case .channels: buildChannelsTab(in: scroll, renderedHub: renderedHub)
             case .hubs: buildHubsTab(in: scroll)
             }
@@ -722,30 +727,6 @@ extension Companion {
         }
     }
 
-
-    private func mountRemoteMCPDisclosure(in scroll: NSScrollView) {
-        guard let root = settingsRoot, let document = scroll.documentView,
-              let card: NSView = findView(in: document, id: "remote_mcp_connectors"),
-              let instructions: NSTextField = findView(in: card, id: "remote_mcp_instructions") else { return }
-        let toggle = MenuControl("Instructions", frame: .zero, paddingX: 7)
-        toggle.identifier = NSUserInterfaceItemIdentifier("remote_mcp_disclosure")
-        toggle.reservedTitles = [("Show Instructions", nil), ("Hide Instructions", nil)]
-        let refresh = { [weak root, weak toggle, weak instructions] in
-            guard let root, let toggle, let instructions else { return }
-            let expanded = root.remoteMCPInstructionsExpanded
-            instructions.isHidden = !expanded
-            let title = expanded ? "Hide Instructions" : "Show Instructions"
-            toggle.clearFeedback(title: title, accessibilityLabel: title)
-            toggle.setAccessibilityValue(expanded ? "Expanded" : "Collapsed")
-        }
-        refresh()
-        toggle.frame = NSRect(x: 14, y: 8, width: toggle.reservedWidth, height: 24)
-        card.addSubview(toggle)
-        toggle.pressed = { [weak root] in
-            root?.remoteMCPInstructionsExpanded.toggle()
-            refresh()
-        }
-    }
 
     private func layoutSettingsScroll(_ scroll: NSScrollView, top: CGFloat, keepTop: Bool = false) {
         let height = top - scroll.frame.minY

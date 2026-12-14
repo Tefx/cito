@@ -35,6 +35,7 @@ private final class RemoteMCPCard: SurfaceView {
     let instructions = textLabel("", .zero, size: 11, color: CitoPalette.secondaryText)
     let configure = MenuControl("Configure Hub…", frame: NSRect(x: 0, y: 0, width: 0, height: 24))
     let guide = MenuControl("Setup Guide ↗", frame: NSRect(x: 0, y: 0, width: 0, height: 24))
+    let disclosure = MenuControl("Instructions", frame: NSRect(x: 0, y: 0, width: 0, height: 24), paddingX: 7)
 
     func setEndpoint(_ url: String?) {
         let usable = url != nil
@@ -66,7 +67,9 @@ private final class RemoteMCPCard: SurfaceView {
         let hubY = bounds.height - Self.headerHeight
         layoutBar(in: self, insetLeft: 14, insetRight: 14, y: hubY, height: 22, leading: [chooseHub], flexible: hubLabel)
         layoutBar(in: self, insetLeft: 14, insetRight: 14, y: endpointY, height: 24, flexible: endpoint, trailing: [copy])
-        layoutBar(in: self, insetRight: 14, y: 8, height: 24, trailing: [configure, guide])
+        fitActionRow([disclosure, configure, guide], width: bounds.width - 28)
+        layoutBar(in: self, insetLeft: 14, insetRight: 14, y: 8, height: 24,
+                  leading: [disclosure], trailing: [configure, guide])
         let width = bounds.width - 28
         let height = instructions.measuredHeight(forWidth: width)
         instructions.frame = NSRect(x: 14, y: hubY + (endpoint.isHidden ? 25 : 0) - height, width: width, height: height)
@@ -148,6 +151,21 @@ extension Companion {
         card.configure.identifier = NSUserInterfaceItemIdentifier("configure_remote_mcp_hub")
         card.guide.identifier = NSUserInterfaceItemIdentifier("open_remote_mcp_guide")
         card.guide.setAccessibilityRole(.link)
+        card.disclosure.identifier = NSUserInterfaceItemIdentifier("remote_mcp_disclosure")
+        card.disclosure.reservedTitles = [("Show Instructions", nil), ("Hide Instructions", nil)]
+        let refreshDisclosure = { [weak root = settingsRoot, weak card] in
+            guard let root, let card else { return }
+            let expanded = root.remoteMCPInstructionsExpanded
+            card.instructions.isHidden = !expanded
+            let title = expanded ? "Hide Instructions" : "Show Instructions"
+            card.disclosure.clearFeedback(title: title, accessibilityLabel: title)
+            card.disclosure.setAccessibilityValue(expanded ? "Expanded" : "Collapsed")
+        }
+        refreshDisclosure()
+        card.disclosure.pressed = { [weak root = settingsRoot] in
+            root?.remoteMCPInstructionsExpanded.toggle()
+            refreshDisclosure()
+        }
         card.hubLabel.identifier = NSUserInterfaceItemIdentifier("remote_mcp_hub")
         card.hubLabel.lineBreakMode = .byTruncatingMiddle
         card.selectHub = { [weak self, weak card] id in
@@ -163,7 +181,7 @@ extension Companion {
         card.guide.pressed = { [weak self] in self?.openExternalHTTPS(self?.remoteMCPGuideDestination?.absoluteString) }
         let rule = separator(NSRect(x: 14, y: 35, width: width - 28, height: 1))
         rule.autoresizingMask = [.width]
-        for view in [title, card.hubLabel, card.chooseHub, card.endpoint, card.copy, card.instructions, rule, card.configure, card.guide] as [NSView] { card.addSubview(view) }
+        for view in [title, card.hubLabel, card.chooseHub, card.endpoint, card.copy, card.instructions, rule, card.disclosure, card.configure, card.guide] as [NSView] { card.addSubview(view) }
         updateConnectorCard(card)
         return card
     }

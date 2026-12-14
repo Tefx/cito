@@ -1024,7 +1024,7 @@ extension Companion {
         inboxActions.append(inboxToggle)
         layoutBar(in: inboxBar, y: (frame.height - 22) / 2, height: 22, trailing: inboxActions)
         let left = CitoMetrics.cardInset
-        let width = inboxActions[0].frame.minX - left - 8
+        let width = max(0, inboxActions[0].frame.minX - left - CitoMetrics.cardInset)
         inboxTitle.frame = NSRect(x: left, y: 26, width: width, height: 14)
         inboxDetail.frame = NSRect(x: left, y: 10, width: width, height: 13)
         for label in [inboxTitle, inboxDetail] { label.autoresizingMask = [.width] }

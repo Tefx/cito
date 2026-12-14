@@ -188,13 +188,15 @@ impl<'a> ClosedLoop<'a> {
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "Closed-loop timeout (menu: {}, selected Hub: {}, tab: {}, Directory: {} / {} / {})",
+                "Closed-loop timeout (menu: {}, selected Hub: {}, tab: {}, Directory: {} / {} / {}, form error: {}, Settings error: {})",
                 s.menu("header_subtitle")["text"],
                 s.menu("menu_hub_picker")["tooltip"],
                 s["settings_tab"],
                 s["directory_mode"],
                 s["directory_hub"],
-                s.directory("directory_empty_heading")["text"]
+                s.directory("directory_empty_heading")["text"],
+                s.settings("add_hub_error")["text"],
+                s.settings("settings_error_label")["text"]
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -352,15 +354,26 @@ fn inspect_mounted(f: &Fixture, p: usize) -> Value {
 fn inspect_command(f: &Fixture, p: usize, op: &str, appearance: Option<&str>) -> Value {
     inspect_frame(f, p, json!({"op":op,"appearance":appearance}))
 }
+#[track_caller]
 fn inspect_frame(f: &Fixture, p: usize, command: Value) -> Value {
     let count = f
         .output(p, true)
         .lines()
         .filter(|l| l.starts_with("cito-ui: menu "))
         .count();
-    f.send(p, command);
+    f.send(p, command.clone());
     wait(|| {
-        f.output(p, true)
+        let output = f.output(p, true);
+        assert!(
+            !f.exited(p),
+            "UI exited while handling {command}: {}",
+            output
+                .lines()
+                .rev()
+                .find(|line| !line.starts_with("cito-ui: menu "))
+                .unwrap_or("")
+        );
+        output
             .lines()
             .filter(|l| l.starts_with("cito-ui: menu "))
             .count()

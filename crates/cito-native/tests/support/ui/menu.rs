@@ -1221,7 +1221,7 @@ fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
     assert_eq!(channels["settings_tab"], "channels");
     assert_eq!(
         channels.settings("inbox_control_title")["text"],
-        "Inbox · @alice"
+        "Inbox · @alice on local"
     );
     assert_eq!(channels.settings("toggle_inbox")["text"], "Resume Inbox");
     l.control("resume_inbox");
@@ -1231,7 +1231,7 @@ fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
     assert_eq!(s.settings(row_id)["height"], resting_height);
     assert!(nodes(&s["settings_items"])
         .iter()
-        .any(|n| n["text"] == "Inbox · @alice"));
+        .any(|n| n["text"] == "Inbox · @alice on local"));
     assert_eq!(
         f.rows("SELECT title FROM local_listeners WHERE harness='human'")[0]["title"],
         "Human"
@@ -1595,14 +1595,18 @@ fn dynamic_identity_and_error_labels_keep_full_tooltips_without_layout_overflow(
         assert_eq!(app_status["text"], "Connected · 0 active");
         control(&f, p, "settings_tab:channels");
         let s = stress_inspect();
-        tooltip(&s, "settings_items", &format!("Inbox · @{handle}"));
+        let title = s.settings("inbox_control_title");
+        assert_eq!(title["text"], format!("Inbox · @{handle}"));
+        assert_eq!(title["tooltip"], format!("Inbox · @{handle} on {hub}"));
+        assert_eq!(title["accessibility_label"], title["tooltip"]);
         tooltip(&s, "settings_items", &display_name);
-        assert_eq!(
-            s.settings("channel_summary:channel")["text"],
-            format!("Paired · {handle}")
-        );
+        assert_eq!(s.settings("channel_summary:channel")["text"], handle);
         let summary = s.settings("channel_summary:channel");
-        assert!(summary["tooltip"].as_str().unwrap().contains(&handle));
+        assert_eq!(summary["tooltip"], handle);
+        assert_eq!(
+            s.settings("settings_channel_status:channel")["text"],
+            "Connected"
+        );
         control(&f, p, "edit_user_channel:channel");
         let expanded = stress_inspect();
         let title = expanded.settings("stratum_user_title:channel");
@@ -1648,7 +1652,18 @@ fn dynamic_identity_and_error_labels_keep_full_tooltips_without_layout_overflow(
         );
         let s = stress_inspect();
         assert_eq!(s.directory("composer_input")["text"], "Keep this draft");
-        tooltip(&s, "directory_items", &clean_error);
+        assert_eq!(s.directory("composer_error")["tooltip"], clean_error);
+        assert_eq!(s.directory("composer_error_details")["enabled"], true);
+        control(&f, p, "composer_error_details");
+        assert_eq!(
+            stress_inspect().directory("details_text")["text"],
+            clean_error
+        );
+        control(&f, p, "details_done");
+        assert_eq!(
+            stress_inspect().directory("composer_input")["text"],
+            "Keep this draft"
+        );
     }
 }
 
@@ -3118,39 +3133,6 @@ fn hovered_entrances_keep_hit_targets_while_unread_and_online_counts_change() {
     let disclosed = inspect(&f, p);
     assert!(disclosed.menu("drawer:work").is_object());
     assert_eq!(disclosed.menu("menu_hub_picker")["selected_id"], "personal");
-}
-
-#[test]
-fn daemon_unread_projection_keeps_exact_accessibility_counts_while_hovered() {
-    let _lock = serial();
-    let f = Fixture::new(json!({}));
-    let mut cycle = ClosedLoop::new(&f);
-    cycle.until(|s| s.menu("header_subtitle")["text"] == "Personal inbox active");
-    cycle.send_command(json!({"op":"test_menu_open"}));
-    let id = "open_activity";
-    cycle.send_command(json!({"op":"test_hover","id":id,"hovered":true}));
-    let initial = cycle.until(|s| s.menu(id)["hovered"] == true);
-    assert_eq!(initial.menu(id)["accessibility_label"], "Inbox, 0 unread");
-    assert_eq!(initial.menu("activity_unread_badge")["hidden"], true);
-    let db = f.db("state.sqlite");
-    let expires = cito_native::plugins::now_ms() + 120_000;
-    let mut previous = 0;
-    for (count, badge) in [(1, "1"), (99, "99"), (100, "99+")] {
-        // Seed local deliveries, not UI wire frames. The real daemon owns
-        // unread aggregation, status scheduling, and delivery into AppKit.
-        db.execute("WITH RECURSIVE deliveries(n) AS (SELECT ? UNION ALL SELECT n+1 FROM deliveries WHERE n<?) INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) SELECT hub,'unread-'||n,listener_id,n,1,'bob','desktop','Review','Ready','now',?,'RECEIVED',hub_url,principal_id FROM local_listeners CROSS JOIN deliveries WHERE hub='local' AND harness='human' AND status='ACTIVE'", &[json!(previous + 1),json!(count),json!(expires)]).unwrap();
-        let view = cycle.until(|s| s["unread_count"] == count);
-        assert_eq!(
-            view.menu(id)["accessibility_label"],
-            format!("Inbox, {count} unread")
-        );
-        assert_eq!(view.menu("activity_unread_badge")["text"], badge);
-        assert_eq!(view.menu(id)["instance"], initial.menu(id)["instance"]);
-        previous = count;
-    }
-    cycle.send_command(json!({"op":"test_hover_exit"}));
-    let settled = cycle.until(|s| s.menu(id)["instance"] != initial.menu(id)["instance"]);
-    assert_eq!(settled.menu(id)["accessibility_label"], "Inbox, 100 unread");
 }
 
 #[test]

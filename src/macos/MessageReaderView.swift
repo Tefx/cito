@@ -309,9 +309,9 @@ final class MessageReaderView: NSView {
             }
             control.isEnabled = command.enabled
             control.menu = command.menu
-            if control.pressed == nil {
-                control.pressed = { [weak control, run = command.run] in if let control { run(control) } }
-            }
+            // Identical action IDs can survive a new query generation or
+            // authority. Keep the mounted control, but replace its binding.
+            control.pressed = { [weak control, run = command.run] in if let control { run(control) } }
         }
         layoutReader()
     }

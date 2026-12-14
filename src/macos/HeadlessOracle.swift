@@ -575,6 +575,8 @@ extension Companion {
                         if let editor = field.currentEditor() as? NSTextView, editor.isEditable {
                             editor.insertText(value, replacementRange: editor.hasMarkedText() ? editor.markedRange() : editor.selectedRange())
                         }
+                    } else if let editor = field.currentEditor() as? NSTextView, editor.isEditable {
+                        editor.insertText(value, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
                     } else if field.isEditable {
                         field.stringValue = value
                         field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
@@ -1704,14 +1706,17 @@ extension Companion {
             if let bar = view as? SegmentBar {
                 result["selected_id"] = bar.selected?.identifier?.rawValue
             }
+            if let menu = view.menu, view is InventoryPicker || view is MenuControl {
+                result["options"] = menu.items.map { item -> [String: Any] in
+                    ["id": item.identifier?.rawValue ?? item.title, "title": item.title, "tooltip": item.toolTip ?? "",
+                     "enabled": item.isEnabled, "state": item.state.rawValue]
+                }
+            }
             if let picker = view as? InventoryPicker {
                 result["kind"] = "popup"
                 result["text"] = picker.titleOfSelectedItem
                 result["selected_id"] = picker.selectedItem?.identifier?.rawValue
                 result["window_y"] = picker.convert(picker.bounds, to: nil).minY
-                result["options"] = picker.itemArray.map { item in
-                    ["id": item.identifier?.rawValue ?? "", "title": item.title, "tooltip": item.toolTip ?? ""]
-                }
                 result["accessibility_role"] = picker.accessibilityRole()?.rawValue
             }
             if let table = view as? NSTableView, table === directoryTableView {
