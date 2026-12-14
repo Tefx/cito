@@ -105,7 +105,6 @@ struct SettingsPresentation {
     var apps: [AppSetupItem]
     var harnesses: [HarnessMeta]
     var activeAppSessions: [String: Int]
-    var reloadRequiredHarnesses: Set<String>
     var appChecks: [String: Date]
     var hostName: HostNameSettings?
     var hostNameEditor: Companion.HostNameEditor
@@ -125,7 +124,7 @@ struct SettingsPresentation {
     func changedTabs(from old: Self) -> Set<SettingsTab> {
         var tabs: Set<SettingsTab> = []
         if apps != old.apps || harnesses != old.harnesses || activeAppSessions != old.activeAppSessions ||
-            reloadRequiredHarnesses != old.reloadRequiredHarnesses || appChecks != old.appChecks || firstSignal != old.firstSignal {
+            appChecks != old.appChecks || firstSignal != old.firstSignal {
             tabs.insert(.apps)
         }
         if hostName != old.hostName || hostNameEditor != old.hostNameEditor ||
@@ -167,7 +166,6 @@ extension Companion {
             pending[tab, default: []].insert(id)
         }
         return SettingsPresentation(apps: resolvedSettingsApps, harnesses: harnesses, activeAppSessions: activeAppSessionCounts,
-            reloadRequiredHarnesses: Set(available.filter { $0.needs_reload == true }.map(\.harness)),
             appChecks: feedback.deadlines(for: .appCheck), hostName: hostNameSettings,
             hostNameEditor: hostNameEditor, hubRows: resolvedSettingsHubs, host: settings?.host_hub, hostNotice: hostError, hubForm: hubForm,
             hostPort: hostPort, hostPortFeedback: feedback.deadline(.init(.hostPort)),
@@ -177,12 +175,6 @@ extension Companion {
 
     func acceptSettings(_ value: SettingsPayload, hub: String? = nil, channelSave: PendingControl? = nil, savedRequest: String? = nil, sourceOp: String? = nil, confirmHubSave: Bool = false, savedHub: String? = nil, projectedHostAction: DiagnosticOwner? = nil) {
         let target = settingsHub(value, hub: hub)
-        if sourceOp == "setup_apply" {
-            let previous = resolvedSettingsApps
-            for app in value.apps where app.isConfigured && previous.contains(where: { $0.id == app.id && $0.status == "not_configured" }) {
-                feedback.set(appSetupHintKey(app.id), until: Date().addingTimeInterval(8))
-            }
-        }
         if projectedHostAction != nil || settings?.host_hub.error != value.host_hub.error {
             projectedHostActionOwner = projectedHostAction
         }
@@ -249,8 +241,7 @@ extension Companion {
            listeners.contains(where: { $0.hub == local.name && $0.harness == app.id }) {
             return .test(hub: local.name)
         }
-        let candidate = available.first { $0.harness == app.id && $0.needs_reload == true }
-        return .listen(name: app.display_name, hub: local?.name, reload: projectedAppReloadHint(for: app, candidate: candidate))
+        return .listen(name: app.display_name, hub: local?.name, reload: appReloadHint(for: app))
     }
 
     func makeFirstSignalGuide(width: CGFloat, allowance: CGFloat) -> NSView? {

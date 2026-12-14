@@ -189,7 +189,11 @@ impl<'a> ClosedLoop<'a> {
                 std::time::Instant::now() < deadline,
                 "Closed-loop timeout (menu: {}, selected Hub: {}, tab: {}, Directory: {} / {} / {})",
                 s.menu("header_subtitle")["text"],
-                s.menu(s.menu("header_hub_strip")["selected_id"].as_str().unwrap_or(""))["tooltip"],
+                s.menu(
+                    s.menu("header_hub_strip")["selected_id"]
+                        .as_str()
+                        .unwrap_or("")
+                )["tooltip"],
                 s["settings_tab"],
                 s["directory_mode"],
                 s["directory_hub"],
@@ -363,9 +367,6 @@ fn inspect_frame(f: &Fixture, p: usize, command: Value) -> Value {
     )
     .unwrap();
     snapshot
-}
-fn contrast_ratio(a: f64, b: f64) -> f64 {
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 fn assert_snapshot_clean(snapshot: &Value) {
     assert_eq!(

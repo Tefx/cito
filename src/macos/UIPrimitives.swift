@@ -31,7 +31,7 @@ extension Companion {
             if let action = recovery.hubAction {
                 self.emit(["op":"hub_action", "hub":hub, "action":action], from: surface)
             } else {
-                if surface == .menu { self.cardMenu.cancelTracking() }
+                if surface == .menu { self.closeStatusPopover() }
                 else if surface == .directory { self.closeDirectoryPanel() }
                 self.openHubSettings(hub: hub, edit: recovery == .editHub)
             }
@@ -130,23 +130,15 @@ func layoutBar(in container: NSView, insetLeft: CGFloat = CitoMetrics.cardInset,
 }
 
 /// Fit a single action row before edge packing. Short actions keep their
-/// intrinsic widths; oversized actions share the remainder and retain full tooltips.
+/// intrinsic widths; oversized actions share the remainder.
 func fitActionRow(_ controls: [MenuControl], width: CGFloat, spacing: CGFloat = CitoMetrics.gap) {
-    let visible = controls.filter { !$0.isHidden }.map { (control: $0, width: $0.reservedWidth) }
+    let visible = controls.filter { !$0.isHidden }.map { (control: $0, width: $0.unfittedWidth) }
         .sorted { $0.width < $1.width }
     var remaining = max(0, width - CGFloat(max(0, visible.count - 1)) * spacing)
     for (index, item) in visible.enumerated() {
         let budget = remaining / CGFloat(visible.count - index)
         let width = min(item.width, floor(budget))
-        if width < item.width {
-            item.control.maximumWidth = width
-            let title = item.control.label.stringValue
-            if let detail = item.control.toolTip, !detail.isEmpty, detail != title {
-                item.control.toolTip = title + " — " + detail
-            } else {
-                item.control.toolTip = title
-            }
-        }
+        item.control.maximumWidth = width < item.width ? width : .greatestFiniteMagnitude
         remaining -= width
     }
 }
@@ -897,43 +889,13 @@ final class KeyWindow: NSWindow {
     }
 }
 
-private enum HoverCoordinator {
-    static private var monitor: Any?
 
-    static func update() {
-        if MenuControl.tracksPhysicalPointer && MenuControl.activeHovered != nil {
-            guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .scrollWheel, .mouseExited, .leftMouseDown, .rightMouseDown]) { event in
-                MenuControl.reconcileActiveHover()
-                return event
-            }
-        } else if let installed = monitor {
-            monitor = nil
-            NSEvent.removeMonitor(installed)
-        }
-    }
-}
-
-/** Menu controls own their clicks so copy and scope changes keep native tracking open. */
 final class MenuTitleField: NSTextField {
     override var stringValue: String { didSet { (superview as? MenuControl)?.setAccessibilityLabel(stringValue) } }
 }
 final class MenuControl: NSControl {
     let label: NSTextField
-    private(set) var innerOutline: CALayer?
-    weak var nativeMenuCommand: NSMenuItem?
-
-    func syncNativeMenuCommand() {
-        guard let item = nativeMenuCommand else { return }
-        item.title = accessibilityLabel() ?? label.stringValue
-        item.toolTip = toolTip
-        item.isEnabled = isEnabled
-    }
-
-    override func setAccessibilityLabel(_ accessibilityLabel: String?) {
-        super.setAccessibilityLabel(accessibilityLabel)
-        syncNativeMenuCommand()
-    }
+    private(set) var exteriorFocusRing: CALayer?
 
     enum Style { case neutral, prominent, subtleHeader, destructiveHover, destructive }
     override var frame: NSRect { didSet { if oldValue.size != frame.size { layoutContents() } } }
@@ -942,7 +904,7 @@ final class MenuControl: NSControl {
         max(minWidth, ceil(measureTextWidth(title, font: font)) + paddingX * 2 + (leadingSymbol == nil ? 0 : 17))
     }
     func layoutContents() {
-        innerOutline?.frame = bounds.insetBy(dx: 1, dy: 1)
+        exteriorFocusRing?.frame = bounds.insetBy(dx: -2, dy: -2)
         let font = label.font ?? .systemFont(ofSize: 11)
         let cellH = ceil(label.cell?.cellSize.height ?? (font.ascender - font.descender + font.leading))
         let labelY = floor((bounds.height - cellH) / 2)
@@ -978,13 +940,13 @@ final class MenuControl: NSControl {
     var normalColor: NSColor = .labelColor { didSet { applyVisualState() } }
     var reservedTitles: [(title: String, symbol: String?)] = []
     var maximumWidth: CGFloat = .greatestFiniteMagnitude
-    var reservedWidth: CGFloat {
+    var reservedWidth: CGFloat { min(maximumWidth, unfittedWidth) }
+    var unfittedWidth: CGFloat {
         let font = label.font ?? .systemFont(ofSize: 11, weight: .medium)
         let restingSymbol = leadingSymbolView == nil ? nil : symbolName
         let titles = reservedTitles + [(label.stringValue, leadingSymbolView?.isHidden == false ? restingSymbol : nil)]
             + (restingTitle.map { [($0, restingSymbol)] } ?? [])
-        let width = titles.map { Self.intrinsicWidth($0.0, font: font, leadingSymbol: $0.1, paddingX: paddingX) }.max() ?? 0
-        return min(maximumWidth, width)
+        return titles.map { Self.intrinsicWidth($0.0, font: font, leadingSymbol: $0.1, paddingX: paddingX) }.max() ?? 0
     }
     func setPending(_ title: String) {
         var pendingFrame = frame
@@ -1009,21 +971,15 @@ final class MenuControl: NSControl {
     private(set) var isPressed = false { didSet {
         if oldValue != isPressed {
             layer?.removeAnimation(forKey: "hover-backgroundColor")
-            layer?.removeAnimation(forKey: "hover-borderColor")
             applyVisualState()
         }
     } }
     private var trackingArea: NSTrackingArea?
     static weak var activeHovered: MenuControl?
-    private static var hoverWatchTimer: Timer?
-    static var hoverWatchActive: Bool { hoverWatchTimer != nil }
-    static var menuTracking = false { didSet { updateHoverWatchTimer() } }
-    // Headless hooks exercise logical transitions without a visible window or physical pointer.
-    static var tracksPhysicalPointer = true
     static var headlessReduceMotion: Bool?
     static var allowsMotion: Bool {
         if let headlessReduceMotion { return !headlessReduceMotion }
-        return tracksPhysicalPointer && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        return !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
     override var wantsUpdateLayer: Bool { true }
     init(_ title: String, frame: NSRect, symbol: String? = nil, leadingSymbol: String? = nil, color: NSColor = .labelColor, radius: CGFloat = 6, paddingX: CGFloat = 11) {
@@ -1033,7 +989,8 @@ final class MenuControl: NSControl {
         super.init(frame: frame)
         wantsLayer = true; layer?.cornerRadius = radius
         layer?.cornerCurve = .continuous
-        focusRingType = .default
+        focusRingType = .none
+        layer?.masksToBounds = false
         label.font = .systemFont(ofSize:11,weight:.medium)
         label.lineBreakMode = .byTruncatingTail; label.maximumNumberOfLines = 1
         label.alignment = .center; label.textColor = color; normalColor = color
@@ -1072,7 +1029,7 @@ final class MenuControl: NSControl {
         applyVisualState()
     }
     override var acceptsFirstResponder: Bool {
-        enclosingMenuItem == nil && isEnabled && pressed != nil && !isHiddenOrHasHiddenAncestor
+        isEnabled && pressed != nil && !isHiddenOrHasHiddenAncestor
     }
     override var canBecomeKeyView: Bool { acceptsFirstResponder }
     override func becomeFirstResponder() -> Bool {
@@ -1086,19 +1043,12 @@ final class MenuControl: NSControl {
         needsDisplay = true
         return true
     }
-    override var focusRingMaskBounds: NSRect { bounds }
-    override func drawFocusRingMask() {
-        let radius = layer?.cornerRadius ?? 0
-        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
-    }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { enclosingMenuItem != nil }
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard !isHiddenOrHasHiddenAncestor && alphaValue > 0.01 else { return nil }
         return frame.contains(point) ? self : nil
     }
     override func mouseDown(with event: NSEvent) {
-        guard let window, visibleRect.contains(convert(event.locationInWindow, from: nil)) else { return }
-        // Capture the release in the custom view rather than letting the menu select the item.
+        guard let window, bounds.intersection(visibleRect).contains(convert(event.locationInWindow, from: nil)) else { return }
         trackWindowPress {
             window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture, inMode: .eventTracking, dequeue: true)
         }
@@ -1109,14 +1059,14 @@ final class MenuControl: NSControl {
         // Ordinary form actions leave the field editor attached. Settlement
         // moves focus explicitly if the action removes the edited form.
         let fieldEditor = (trackingWindow.firstResponder as? NSTextView)?.isFieldEditor == true
-        if enclosingMenuItem == nil && (!fieldEditor || segmentArrow != nil) {
+        if !fieldEditor || segmentArrow != nil {
             trackingWindow.makeFirstResponder(self)
         }
         isPressed = true
         defer { isPressed = false }
         while let event = nextEvent(), event.windowNumber == trackingWindow.windowNumber,
-              window === trackingWindow, isEnabled, !isHiddenOrHasHiddenAncestor, enclosingMenuItem?.isHidden != true {
-            let inside = visibleRect.contains(convert(event.locationInWindow, from: nil))
+              window === trackingWindow, isEnabled, !isHiddenOrHasHiddenAncestor {
+            let inside = bounds.intersection(visibleRect).contains(convert(event.locationInWindow, from: nil))
             if event.type == .leftMouseUp {
                 isPressed = false
                 if capturedToken == gestureToken && inside { performClick(nil) }
@@ -1126,11 +1076,10 @@ final class MenuControl: NSControl {
         }
     }
     override func keyDown(with event: NSEvent) {
-        if enclosingMenuItem == nil, let segmentArrow, [123, 124].contains(event.keyCode),
-           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if let segmentArrow, [123, 124].contains(event.keyCode), modifiers.isEmpty {
             segmentArrow(event.keyCode == 123 ? -1 : 1)
-        } else if enclosingMenuItem == nil, event.characters == " ",
-           event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
+        } else if modifiers.isEmpty && [36, 49, 76].contains(event.keyCode) {
             if !event.isARepeat { performClick(nil) }
         } else {
             super.keyDown(with: event)
@@ -1151,7 +1100,6 @@ final class MenuControl: NSControl {
             trackingArea = area
             addTrackingArea(area)
         }
-        if isHovered { MenuControl.reconcileActiveHover() }
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -1170,33 +1118,9 @@ final class MenuControl: NSControl {
         let changed = isHovered != hovered
         isHovered = hovered
         if changed { applyVisualState(animateHover: !isPressed && Self.allowsMotion) }
-        HoverCoordinator.update()
-        MenuControl.updateHoverWatchTimer()
     }
     static func clearHoverWhere(_ predicate: (MenuControl) -> Bool) {
         if let control = activeHovered, predicate(control) { control.setHovered(false) }
-        updateHoverWatchTimer()
-    }
-    static func reconcileActiveHover() {
-        guard let control = activeHovered else { HoverCoordinator.update(); updateHoverWatchTimer(); return }
-        guard tracksPhysicalPointer else { return }
-        guard let window = control.window, window.isVisible, !control.isHiddenOrHasHiddenAncestor,
-              control.enclosingMenuItem?.isHidden != true else { control.setHovered(false); return }
-        let windowPoint = window.convertPoint(fromScreen: NSEvent.mouseLocation)
-        let localPoint = control.convert(windowPoint, from: nil)
-        if !control.visibleRect.contains(localPoint) { control.setHovered(false) }
-    }
-    private static func updateHoverWatchTimer() {
-        // NSMenu tracking can lose exit events. Panels use mouseExited/resignKey.
-        guard menuTracking, activeHovered?.enclosingMenuItem != nil else {
-            hoverWatchTimer?.invalidate()
-            hoverWatchTimer = nil
-            return
-        }
-        guard hoverWatchTimer == nil else { return }
-        let timer = Timer(timeInterval: 0.08, repeats: true) { _ in reconcileActiveHover() }
-        hoverWatchTimer = timer
-        RunLoop.main.add(timer, forMode: .eventTracking)
     }
     override var isEnabled: Bool {
         didSet {
@@ -1204,7 +1128,6 @@ final class MenuControl: NSControl {
                 invalidatePress()
                 if !isEnabled && isHovered { setHovered(false) }
             }
-            syncNativeMenuCommand()
             applyVisualState()
         }
     }
@@ -1223,7 +1146,6 @@ final class MenuControl: NSControl {
             guard let layer else { return }
             let presentation = layer.presentation() ?? layer
             let oldFill = presentation.backgroundColor
-            let oldBorder = presentation.borderColor
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             // Composite copied ink against a canonical opaque surface, not stacked card tints.
@@ -1234,38 +1156,24 @@ final class MenuControl: NSControl {
             } else {
                 layer.backgroundColor = visual.fill.cgColor
             }
-            let focused = window?.firstResponder === self && isEnabled && !isPressed
-            let inner = isCopied ? (emphasized ? CitoPalette.controlOutline : nil) : visual.innerBorder
-            let increasedContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-            var border = isCopied && !emphasized ? CitoPalette.controlOutline : visual.border
-            if increasedContrast, border != nil, !emphasized { border = .labelColor }
-            if focused, inner == nil, !emphasized { border = CitoPalette.segmentFocus }
-            layer.borderColor = border?.cgColor
-            layer.borderWidth = focused && inner == nil ? CitoMetrics.segmentFocusWidth : (border == nil ? 0 : 1)
-            // A single stroke cannot separate both cobalt and the light track.
-            // The inverse also applies to copied feedback on an emphasized row.
-            // Keep the outside edge and grow the inset over the fill on focus.
-            if let inner {
-                let inset = innerOutline ?? CALayer()
-                if innerOutline == nil { layer.addSublayer(inset); innerOutline = inset }
-                inset.frame = bounds.insetBy(dx: 1, dy: 1)
-                inset.cornerCurve = layer.cornerCurve
-                inset.cornerRadius = max(0, layer.cornerRadius - 1)
-                inset.borderColor = inner.cgColor
-                inset.borderWidth = focused ? 1 + CitoMetrics.segmentFocusWidth : 1
+            if window?.firstResponder === self && isEnabled {
+                let ring = exteriorFocusRing ?? CALayer()
+                if exteriorFocusRing == nil { layer.addSublayer(ring); exteriorFocusRing = ring }
+                ring.frame = bounds.insetBy(dx: -2, dy: -2)
+                ring.cornerCurve = layer.cornerCurve
+                ring.cornerRadius = layer.cornerRadius + 2
+                ring.borderColor = (emphasized ? NSColor.white : CitoPalette.controlFocus).cgColor
+                ring.borderWidth = 1.5
             } else {
-                innerOutline?.removeFromSuperlayer()
-                innerOutline = nil
+                exteriorFocusRing?.removeFromSuperlayer()
+                exteriorFocusRing = nil
             }
             // Destructive hover switches the foreground and fill atomically for contrast.
-            if animateHover && style != .destructiveHover {
-                for (property, old, new) in [("backgroundColor", oldFill, layer.backgroundColor), ("borderColor", oldBorder, layer.borderColor)] {
-                    guard let old, let new, old != new else { continue }
-                    let fade = CABasicAnimation(keyPath: property)
-                    fade.fromValue = old
-                    fade.duration = CitoMetrics.controlHoverDuration
-                    layer.add(fade, forKey: "hover-" + property)
-                }
+            if animateHover && style != .destructiveHover, let oldFill, oldFill != layer.backgroundColor {
+                let fade = CABasicAnimation(keyPath: "backgroundColor")
+                fade.fromValue = oldFill
+                fade.duration = CitoMetrics.controlHoverDuration
+                layer.add(fade, forKey: "hover-backgroundColor")
             }
             CATransaction.commit()
         }
@@ -1318,8 +1226,6 @@ final class MenuControl: NSControl {
 
 private struct ControlVisuals {
     let fill: NSColor
-    let border: NSColor?
-    var innerBorder: NSColor?
     let foreground: NSColor
     let symbol: NSColor
     let accessory: NSColor
@@ -1328,7 +1234,6 @@ private struct ControlVisuals {
         let resolved = style == .destructiveHover && (hovered || pressed) ? MenuControl.Style.destructive : style
         if emphasized && (resolved == .neutral || resolved == .destructiveHover || resolved == .subtleHeader) {
             fill = .black.withAlphaComponent(pressed ? 0.36 : hovered ? 0.28 : 0.20)
-            border = resolved == .subtleHeader ? nil : .white
             foreground = .alternateSelectedControlTextColor; symbol = foreground; accessory = foreground
             return
         }
@@ -1337,18 +1242,14 @@ private struct ControlVisuals {
             let destructive = resolved == .destructive
             fill = destructive ? (pressed ? CitoPalette.destructivePressedFill : CitoPalette.destructiveFill)
                 : (pressed ? CitoPalette.prominentPressedFill : CitoPalette.prominentFill)
-            border = CitoPalette.controlOutline
-            innerBorder = .white
             foreground = .white; symbol = .white; accessory = .white
         case .subtleHeader:
             fill = pressed || hovered ? .labelColor.withAppearanceAlpha(pressed ? 0.18 : 0.10) : .clear
-            border = nil
             foreground = hovered ? .labelColor : normal
             symbol = hovered ? .labelColor : CitoPalette.secondaryText
             accessory = symbol
         case .neutral, .destructiveHover:
-            fill = .labelColor.withAppearanceAlpha(pressed ? 0.24 : hovered ? 0.16 : 0.08)
-            border = CitoPalette.controlOutline
+            fill = pressed || hovered ? .labelColor.withAppearanceAlpha(pressed ? 0.18 : 0.10) : .clear
             foreground = hovered ? .labelColor : normal
             symbol = foreground
             accessory = hovered ? .labelColor : CitoPalette.secondaryText

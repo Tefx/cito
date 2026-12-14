@@ -1,15 +1,6 @@
 #if CITO_HEADLESS_ORACLE
 import AppKit
 
-// Record real tracking cancellation without opening a native menu in tests.
-final class HeadlessMenu: NSMenu {
-    var trackingCancellations = 0
-    override func cancelTracking() {
-        trackingCancellations += 1
-        super.cancelTracking()
-    }
-}
-
 // Route the native Copy/Paste actions to the private pasteboard in the menu probe.
 private final class OracleFieldEditor: NSTextView {
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
@@ -75,7 +66,7 @@ extension Companion {
     }
 
     private func appearanceTargets() -> [any NSAppearanceCustomization] {
-        var targets: [any NSAppearanceCustomization] = cardMenu.items.compactMap { $0.view }
+        var targets: [any NSAppearanceCustomization] = [menuPopover.contentViewController?.view].compactMap { $0 }
         for window in [directoryPanel, settingsPanel, activeUninstallAlert?.window, testWorkspaceSheet?.alert.window].compactMap({ $0 }) {
             targets.append(window)
             if let root = window.contentView { targets.append(root) }
@@ -120,11 +111,10 @@ extension Companion {
                 for (name, flag) in [("command", NSEvent.ModifierFlags.command), ("shift", .shift), ("option", .option), ("control", .control), ("capsLock", .capsLock)] where modifiers.contains(name) { flags.insert(flag) }
                 let surface = object["surface"] as? String
                 if surface == "menu" { flushDirtyViews() }
-                let window = surface == "directory" ? directoryPanel : surface == "settings" ? settingsPanel : nil
-                if let window { makeEventProbeKey(window) }
+                let window = surface == "menu" ? menuPopover.rows.window : surface == "directory" ? directoryPanel : surface == "settings" ? settingsPanel : nil
+                if surface != "menu", let window { makeEventProbeKey(window) }
                 if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window?.windowNumber ?? 0, context: nil, characters: character, charactersIgnoringModifiers: character, isARepeat: object["repeat"] as? Bool == true, keyCode: (object["key_code"] as? UInt16) ?? UInt16.max) {
-                    if surface == "menu" { _ = cardMenu.performKeyEquivalent(with: event) }
-                    else { NSApp.sendEvent(event) }
+                    if surface != "menu" || menuPopover.isShown { NSApp.sendEvent(event) }
                 }
                 return true
             }
@@ -232,7 +222,7 @@ extension Companion {
                 let effects = windows.flatMap { $0.contentView?.subviews.compactMap { $0 as? NSVisualEffectView } ?? [] }
                 let snapshot: [String: Any] = [
                     "menu_open": menuState.isOpen, "menu_dirty": menuState.dirty, "menu_rebuilds": rebuildCount,
-                    "mounted_rename": cardMenu.items.compactMap { $0.view }.contains(where: containsRename),
+                    "mounted_rename": containsRename(menuPopover.rows),
                     "directory_open": directoryVisible, "directory_dirty": directoryDirty, "directory_reloads": directoryReloadCount,
                     "quick_select_return_pid": previousFrontmostApp.map { Int($0.processIdentifier) } ?? 0,
                     "composer_reference": currentComposerReference.map { ["hub": $0.hub, "signal_id": $0.scopedID] as Any } ?? NSNull(),
@@ -249,7 +239,6 @@ extension Companion {
                     ],
                     "settings_launch_at_login": settings?.launch_at_login ?? false,
                     "onboarding_checked": hasCheckedFirstLaunchOnboarding,
-                    "hover_watch_active": MenuControl.hoverWatchActive,
                     "hovered": MenuControl.activeHovered?.identifier?.rawValue ?? "",
                     "panel_effect_states": effects.map { $0.state.rawValue },
                     "panel_uses_window_background": effects.map { $0.material == .windowBackground },
@@ -318,7 +307,7 @@ extension Companion {
             }
             if op.hasPrefix("test_"), !["test_menu_open", "test_menu_close"].contains(op) { flushDirtyViews() }
             if op == "test_inspect" || op == "test_inspect_menu" {
-                observe(in: requestedAppearance()) { inspectMenu(sampleEdge: object["sample_edge"] as? String) }
+                observe(in: requestedAppearance()) { inspectMenu() }
                 return true
             }
             if op == "test_inspect_placeholder", let id = object["id"] as? String,
@@ -361,7 +350,7 @@ extension Companion {
                     }
                     for child in view.subviews { scroll(child) }
                 }
-                for root in cardMenu.items.compactMap({ $0.view }) + [directoryPanel?.contentView].compactMap({ $0 }) { scroll(root) }
+                for root in [menuPopover.rows, directoryPanel?.contentView].compactMap({ $0 }) { scroll(root) }
                 return true
             }
             if op == "test_resize_directory_strip", let width = object["width"] as? CGFloat,
@@ -475,20 +464,24 @@ extension Companion {
                 diagnostic("tracked-row-release")
                 return true
             }
-            if op == "test_menu_open" { menuWillOpen(cardMenu); return true }
-            if op == "test_menu_close" { menuDidClose(cardMenu); return true }
-            if op == "test_menu_command", let id = object["id"] as? String {
-                flushDirtyViews()
-                if let control = cardMenu.items.compactMap(\.view).lazy.compactMap({ self.findView(in: $0, id: id, as: MenuControl.self) }).first,
-                   let command = control.nativeMenuCommand, let menu = command.menu, let index = menu.items.firstIndex(of: command),
-                   command.isEnabled {
-                    menu.performActionForItem(at: index)
-                }
+            if op == "test_menu_open" || op == "test_status_click" {
+                if op == "test_status_click" || !menuPopover.isShown { pressTestStatusButton() }
                 return true
             }
+            if op == "test_menu_close" { closeStatusPopover(); return true }
             if op == "test_hover", let id = object["id"] as? String, let hovered = object["hovered"] as? Bool {
-                let roots = cardMenu.items.compactMap { $0.view } + [directoryPanel?.contentView, settingsPanel?.contentView].compactMap { $0 }
-                roots.lazy.compactMap { self.findView(in: $0, id: id, as: MenuControl.self) }.first?.setHovered(hovered)
+                let roots = [menuPopover.isShown ? menuPopover.rows : nil, directoryPanel?.contentView, settingsPanel?.contentView].compactMap { $0 }
+                if let control = roots.lazy.compactMap({ self.findView(in: $0, id: id, as: MenuControl.self) }).first,
+                   let window = control.window {
+                    control.updateTrackingAreas()
+                    if control.trackingAreas.contains(where: { $0.owner === control && $0.options.contains(.mouseEnteredAndExited) }),
+                       let event = NSEvent.enterExitEvent(with: hovered ? .mouseEntered : .mouseExited,
+                            location: control.convert(NSPoint(x: control.bounds.midX, y: control.bounds.midY), to: nil),
+                            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                            eventNumber: 0, trackingNumber: 0, userData: nil) {
+                        if hovered { control.mouseEntered(with: event) } else { control.mouseExited(with: event) }
+                    }
+                }
                 return true
             }
             if op == "test_directory_query", let query = object["query"] as? String {
@@ -502,7 +495,7 @@ extension Companion {
             if op == "test_editor_marked", let value = object["value"] as? String {
                 let window: NSWindow?
                 switch object["surface"] as? String {
-                case "menu": window = headlessMenuPanel
+                case "menu": window = menuPopover.rows.window
                 case "directory": window = directoryInteractionWindow
                 default: window = settingsPanel
                 }
@@ -517,7 +510,7 @@ extension Companion {
                 return true
             }
             if op == "test_end_editing" {
-                for window in [settingsPanel, headlessMenuPanel, directoryPanel, testWorkspaceSheet?.alert.window].compactMap({ $0 }) { window.makeFirstResponder(nil) }
+                for window in [settingsPanel, menuPopover.rows.window, directoryPanel, testWorkspaceSheet?.alert.window].compactMap({ $0 }) { window.makeFirstResponder(nil) }
                 return true
             }
             if activeUninstallAlert != nil, ["test_settings_scroll", "test_settings_input"].contains(op) { return true }
@@ -530,15 +523,8 @@ extension Companion {
                 rebuildSettingsPanel(syncFields: true)
             }
             if op == "test_focus_field", let id = object["id"] as? String {
-                if id.hasPrefix("rename_field:"), let field = renameField, field.isEditable, let root = cardMenu.items.compactMap({ $0.view }).first(where: { findView(in:$0,id:id,as:NSTextField.self) != nil }) {
-                    let panel = headlessMenuPanel ?? KeyWindow(contentRect:NSRect(x:0,y:0,width:380,height:600),styleMask:[.titled],backing:.buffered,defer:false)
-                    headlessMenuPanel = panel
-                    panel.contentView?.addSubview(root)
-                    panel.makeFirstResponder(field); field.selectText(nil)
-                    return true
-                }
                 if id == "directory_table" { directoryPanel?.makeFirstResponder(directoryTableView); return true }
-                for window in [settingsInteractionWindow, directoryInteractionWindow].compactMap({ $0 }) {
+                for window in [menuPopover.isShown ? menuPopover.rows.window : nil, settingsInteractionWindow, directoryInteractionWindow].compactMap({ $0 }) {
                     if let root = window.contentView, let field: NSTextField = findView(in: root, id: id), field.isSelectable, field.isEnabled {
                         // Hidden panels never receive AppKit's order-front key-loop pass.
                         window.recalculateKeyViewLoop()
@@ -567,10 +553,10 @@ extension Companion {
             }
             if op == "test_settings_input", let id = object["id"] as? String, let value = object["value"] as? String {
                 let directoryField = id == "composer_input" ? composerInputField : testWorkspaceSheet?.alert.accessoryView as? NSTextField
-                if let field = directoryField.flatMap({ $0.identifier?.rawValue == id ? $0 : nil }) ?? settingsFieldControls[id] ?? (settingsPanel?.contentView.flatMap { findView(in: $0, id: id, as: NSTextField.self) }) ?? cardMenu.items.compactMap({ $0.view }).compactMap({ findView(in: $0, id: id, as: NSTextField.self) }).first {
+                if let field = directoryField.flatMap({ $0.identifier?.rawValue == id ? $0 : nil }) ?? settingsFieldControls[id] ?? (settingsPanel?.contentView.flatMap { findView(in: $0, id: id, as: NSTextField.self) }) ?? findView(in: menuPopover.rows, id: id, as: NSTextField.self) {
                     if object["via_editor"] as? Bool == true {
                         if let editor = field.currentEditor() as? NSTextView, editor.isEditable {
-                            editor.insertText(value, replacementRange: editor.selectedRange())
+                            editor.insertText(value, replacementRange: editor.hasMarkedText() ? editor.markedRange() : editor.selectedRange())
                         }
                     } else if field.isEditable {
                         field.stringValue = value
@@ -592,10 +578,12 @@ extension Companion {
                 appPasteboard.setString(text, forType: .string)
                 return true
             }
-            if op == "test_menu_key", let key = object["key"] as? String, let field = renameField {
-                let editor = (field.currentEditor() as? NSTextView) ?? NSTextView()
-                if field.currentEditor() == nil { editor.string = field.stringValue }
-                _ = control(field, textView: editor, doCommandBy: key == "escape" ? #selector(NSResponder.cancelOperation(_:)) : #selector(NSResponder.insertNewline(_:)))
+            if op == "test_menu_key", let key = object["key"] as? String, menuPopover.isShown, let window = menuPopover.rows.window {
+                let escape = key == "escape"
+                let text = escape ? "\u{1b}" : "\r"
+                if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                    isARepeat: false, keyCode: escape ? 53 : 36) { NSApp.sendEvent(event) }
                 return true
             }
             if ["test_settings_key", "test_directory_key"].contains(op), let key = object["key"] as? String {
@@ -634,7 +622,7 @@ extension Companion {
                 return true
             }
             if op == "test_expire_copy_feedback", let id = object["id"] as? String {
-                let roots = cardMenu.items.compactMap { $0.view } + [settingsPanel?.contentView, directoryPanel?.contentView].compactMap { $0 }
+                let roots = [menuPopover.rows, settingsPanel?.contentView, directoryPanel?.contentView].compactMap { $0 }
                 for root in roots {
                     if let control: MenuControl = findView(in: root, id: id), let key = control.feedbackKey {
                         feedback.expire(key)
@@ -646,6 +634,14 @@ extension Companion {
             if op == "test_select_directory_hub", let value = object["value"] as? String {
                 if let pill = directoryFacetControls["dir_hub_filter"], !pill.isHiddenOrHasHiddenAncestor,
                    let menu = pill.menu, let index = menu.items.firstIndex(where: { $0.representedObject as? String == value }) {
+                    menu.performActionForItem(at: index)
+                }
+                return true
+            }
+            if op == "test_settings_menu_command", let id = object["id"] as? String, let title = object["title"] as? String,
+               let root = settingsInteractionWindow?.contentView {
+                if let control: MenuControl = findView(in: root, id: id), control.isEnabled, !control.isHiddenOrHasHiddenAncestor,
+                   let menu = control.menu, let index = menu.items.firstIndex(where: { $0.title == title }) {
                     menu.performActionForItem(at: index)
                 }
                 return true
@@ -698,8 +694,7 @@ extension Companion {
                     openActivitySelection(row, editing: false)
                     return true
                 }
-                roots = cardMenu.items.filter { !$0.isHidden }.compactMap(\.view) +
-                    [directoryVisible ? directoryInteractionWindow?.contentView : nil,
+                roots = [menuPopover.rows, directoryVisible ? directoryInteractionWindow?.contentView : nil,
                      settingsVisible ? settingsInteractionWindow?.contentView : nil].compactMap { $0 }
                 if let control = roots.lazy.compactMap({ self.findView(in: $0, id: id, as: NSControl.self) })
                     .first(where: { !$0.isHiddenOrHasHiddenAncestor }) {
@@ -710,7 +705,7 @@ extension Companion {
                     if let control = control as? MenuControl {
                         if let edge = object["segment_press"] as? String {
                             probeSegmentPress(control, edge: edge, commit: object["commit"] as? Bool == true)
-                        } else if object["pointer"] as? Bool == true, let window = control.window, control.enclosingMenuItem == nil,
+                        } else if object["pointer"] as? Bool == true, let window = control.window,
                            let down = mouseEvent(.leftMouseDown, in: control), let up = mouseEvent(.leftMouseUp, in: control) {
                             makeEventProbeKey(window)
                             if control.superview is SegmentedPillStrip || control.enclosingScrollView is SegmentedPillStrip {
@@ -727,28 +722,29 @@ extension Companion {
                                 NSApp.postEvent(up, atStart: true)
                                 window.sendEvent(down)
                             }
-                        } else if let drag = object["drag"] as? [Bool], let window = control.window, control.enclosingMenuItem == nil {
+                        } else if object["inspect_pressed"] as? Bool == true {
+                            observe(in: requestedAppearance()) {
+                                control.trackWindowPress {
+                                    inspectMenu()
+                                    return nil
+                                }
+                            }
+                        } else if let drag = object["drag"] as? [Bool], let window = control.window {
                             func mouse(_ type: NSEvent.EventType, inside: Bool) -> NSEvent? {
                                 let bounds = control.bounds
                                 let location = control.convert(NSPoint(x: inside ? bounds.midX : bounds.maxX + 5, y: bounds.midY), to: nil)
                                 return NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: 0,
                                     windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)
                             }
-                            if let releasedInside = drag.last, let up = mouse(.leftMouseUp, inside: releasedInside) {
-                                // Feed the tracker directly; a nested run loop could handle the next IPC frame before release.
-                                var events = (drag.compactMap { mouse(.leftMouseDragged, inside: $0) } + [up]).makeIterator()
-                                var inspectPressed = object["inspect_pressed"] as? Bool == true
-                                observe(in: requestedAppearance()) {
-                                    control.trackWindowPress {
-                                        if inspectPressed { inspectPressed = false; inspectMenu() }
-                                        return events.next()
-                                    }
-                                }
+                            if let releasedInside = drag.last {
+                                // Resolve each event after responder changes that can relayout the row.
+                                var events = (drag.map { (NSEvent.EventType.leftMouseDragged, $0) } + [(.leftMouseUp, releasedInside)]).makeIterator()
+                                control.trackWindowPress { events.next().flatMap { mouse($0.0, inside: $0.1) } }
                             }
                         } else {
                             let reduceMotion = object["reduce_motion"] as? Bool
-                            MenuControl.headlessReduceMotion = reduceMotion
-                            defer { MenuControl.headlessReduceMotion = nil }
+                            MenuControl.headlessReduceMotion = reduceMotion ?? true
+                            defer { MenuControl.headlessReduceMotion = true }
                             _ = control.accessibilityPerformPress()
                             if reduceMotion != nil { inspectMenu() }
                         }
@@ -772,6 +768,21 @@ extension Companion {
         return false
     }
 
+    private func pressTestStatusButton() {
+        guard let button = headlessStatusButton else { return }
+        if testStatusAnchor == nil {
+            let frame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1024, height: 768)
+            let rect = NSRect(x: frame.midX, y: frame.maxY - button.bounds.height, width: button.bounds.width, height: button.bounds.height)
+            let panel = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.alphaValue = 0
+            panel.ignoresMouseEvents = true
+            panel.contentView?.addSubview(button)
+            panel.orderFrontRegardless()
+            testStatusAnchor = panel
+        }
+        button.performClick(nil)
+    }
+
     private func makeEventProbeKey(_ window: NSWindow) {
         // Exercise the real in-process key window without taking system-wide foreground focus.
         if let activation = NSEvent.otherEvent(with: .appKitDefined, location: .zero,
@@ -786,16 +797,6 @@ extension Companion {
 
     private func probeSegmentPress(_ control: MenuControl, edge: String, commit: Bool) {
         guard let track = control.superview as? SegmentedPillStrip ?? control.enclosingScrollView as? SegmentedPillStrip else { return }
-        // Custom menu items have no window outside native tracking. Attach just
-        // this row to a nonpresented panel to exercise the same real hit-test tree.
-        let menuItem = cardMenu.items.first { !$0.isHidden && $0.view.map { control.isDescendant(of: $0) } == true }
-        let row = menuItem?.view
-        let frame = row?.frame
-        let probe = row.map { NSPanel(contentRect: $0.bounds, styleMask: .borderless, backing: .buffered, defer: false) }
-        if let row, let probe { menuItem?.view = nil; probe.contentView = row }
-        defer {
-            if let row, let frame { probe?.contentView = nil; row.frame = frame; menuItem?.view = row }
-        }
         let bounds = control.bounds
         let x = edge == "left" ? bounds.minX + 0.5 : edge == "right" ? bounds.maxX - 0.5 : bounds.midX
         let point = NSPoint(x: x, y: bounds.midY)
@@ -825,9 +826,7 @@ extension Companion {
 
     // Headless inspection projects real AppKit objects; it does not synthesize a parallel menu model.
     private func renderPNG(surface: String, path: String, appearance: NSAppearance?, fitSettingsDocument: Bool) {
-        var restored: [(NSMenuItem, NSView, NSView?, NSRect)] = []
         let view: NSView
-        var compositeWindow: NSPanel?
         var restoreSettingsViewport: (() -> Void)?
         if surface == "settings", let window = settingsInteractionWindow, let content = window.contentView {
             view = content
@@ -858,37 +857,9 @@ extension Companion {
             }
         }
         else if surface == "directory", let content = directoryInteractionWindow?.contentView { view = content }
-        else if surface == "menu" {
-            let rows=cardMenu.items.filter { !$0.isHidden }
-            let height=rows.reduce(CGFloat(8)) { $0 + ($1.view?.frame.height ?? 9) }
-            let composite=FlippedView(frame:NSRect(x:0,y:0,width:CitoMetrics.menuWidth,height:height))
-            composite.wantsLayer=true
-            composite.appearance = appearance
-            composite.effectiveAppearance.performAsCurrentDrawingAppearance {
-                composite.layer?.backgroundColor = CitoPalette.surfaceBackground.cgColor
-            }
-            var y:CGFloat=4
-            for row in rows {
-                if let child=row.view {
-                    restored.append((row,child,child.superview,child.frame))
-                    // NSMenu otherwise keeps resetting its custom view's origin to zero.
-                    row.view=nil
-                    composite.addSubview(child); child.frame.origin=NSPoint(x:0,y:y); y+=child.frame.height
-                } else { y+=9 }
-            }
-            let window=NSPanel(contentRect:composite.bounds,styleMask:.borderless,backing:.buffered,defer:false)
-            window.appearance = appearance
-            window.contentView=composite
-            compositeWindow=window
-            view=composite
-        } else { diagnostic("render failed: unavailable surface " + surface); return }
-        defer {
-            for (item,child,parent,frame) in restored {
-                child.removeFromSuperview(); child.frame=frame; item.view=child; parent?.addSubview(child)
-            }
-            compositeWindow?.contentView=nil
-            restoreSettingsViewport?()
-        }
+        else if surface == "menu", let viewport = menuPopover.contentViewController?.view { view = viewport }
+        else { diagnostic("render failed: unavailable surface " + surface); return }
+        defer { restoreSettingsViewport?() }
         if surface == "directory", let table = directoryTableView {
             for row in 0..<min(table.numberOfRows, 100) {
                 _ = table.view(atColumn:0, row:row, makeIfNecessary:true)
@@ -983,7 +954,7 @@ extension Companion {
         catch { diagnostic("render failed: " + error.localizedDescription) }
     }
 
-    private func inspectMenu(sampleEdge: String? = nil) {
+    private func inspectMenu() {
         var truncatedLabels: [String] = []
         var overlappingSiblings: [String] = []
         var clippedViews: [String] = []
@@ -1096,19 +1067,6 @@ extension Companion {
             let a = luminance(foreground), b = luminance(surface)
             return (max(a,b)+0.05)/(min(a,b)+0.05)
         }
-        // Sample the flat top edge of the actual mounted control at 2x. Include
-        // the surrounding surface and the fill, not just the declared stroke.
-        func paintedEdge(_ view: NSView, over base: NSColor) -> [CGFloat] {
-            let w = Int(view.bounds.width * 2), h = Int(view.bounds.height * 2)
-            guard w > 0, h > 9, let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
-                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
-                bytesPerRow: 0, bitsPerPixel: 0) else { return [] }
-            bitmap.size = view.bounds.size
-            view.effectiveAppearance.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: bitmap) }
-            return [luminance(base)] + [0, 2, 4, 8].compactMap { y in
-                bitmap.colorAt(x: w / 2, y: y)?.usingColorSpace(.sRGB).map { luminance(blended($0, over: base)) }
-            }
-        }
         func isGreenStatus(_ color: NSColor?, in appearance: NSAppearance) -> Bool {
             guard let color else { return false }
             let c = resolved(color, in: appearance)
@@ -1137,6 +1095,8 @@ extension Companion {
             return value
         }
         func project(_ view: NSView, visible: Bool = true, background: NSColor? = nil, opacity: CGFloat = 1, enabled: Bool = true) -> [String: Any] {
+            // Offscreen panels may not have received their deferred layer update after a focus change.
+            (view as? MenuControl)?.applyVisualState()
             let visible = visible && !view.isHidden
             let opacity = opacity * view.alphaValue
             let enabled = enabled && ((view as? NSControl)?.isEnabled ?? true)
@@ -1161,22 +1121,19 @@ extension Companion {
             }
             var contrast: CGFloat?
             var placeholderContrast: CGFloat?
-            if visible, enabled, opacity > 0.6, let control = view as? MenuControl, control.pressed != nil,
-               let layer = control.layer, layer.borderWidth > 0, let color = layer.borderColor.flatMap(NSColor.init(cgColor:)) {
-                let outer = contrastRatio(color, over: base, opacity: opacity, in: view.effectiveAppearance)
-                let innerColor = control.innerOutline?.borderColor.flatMap(NSColor.init(cgColor:)) ?? color
-                let inner = contrastRatio(innerColor, over: surface, opacity: opacity, in: view.effectiveAppearance)
-                if min(outer, inner) < 3 {
-                    lowContrastLabels.append("\(name(control)) outline outer/inner: \(String(format: "%.2f/%.2f", outer, inner))")
-                }
+            var focusContrast: CGFloat?
+            if visible, enabled, let control = view as? MenuControl, let ring = control.exteriorFocusRing,
+               let color = ring.borderColor.flatMap(NSColor.init(cgColor:)), ring.frame.insetBy(dx: ring.borderWidth, dy: ring.borderWidth).contains(control.bounds) {
+                focusContrast = contrastRatio(color, over: base, opacity: opacity, in: view.effectiveAppearance)
+                if let focusContrast, focusContrast < 3 { lowContrastLabels.append("\(name(control)): exterior focus ring \(focusContrast)") }
             }
             if visible, enabled, opacity > 0.6, let label = view as? NSTextField,
                !label.stringValue.isEmpty, let color = label.textColor {
                 let ratio = contrastRatio(color, over: surface, opacity: opacity, in: view.effectiveAppearance)
                 contrast = ratio
                 let control = label.superview as? MenuControl
-                let pressedSemanticFill = control?.isPressed == true && (control?.style == .prominent || control?.style == .destructive)
-                if ratio < (pressedSemanticFill ? 7.0 : 4.5) {
+                let large = (label.font?.pointSize ?? 0) >= 24
+                if ratio < (large ? 3.0 : 4.5) {
                     let labelName = control.map(name) ?? name(label)
                     lowContrastLabels.append("\(labelName): \(String(format: "%.2f", Double(ratio)))")
                 }
@@ -1430,8 +1387,7 @@ extension Companion {
                     let addressMatches = address.map { expected in
                         if !directoryCopy {
                             let action = showingFeedback ? control.restingAccessibilityLabel : control.accessibilityLabel()
-                            return control.toolTip == expected && label == "Copy" && action == "Copy address" &&
-                                control.nativeMenuCommand?.title == control.accessibilityLabel()
+                            return control.toolTip == expected && label == "Copy" && action == "Copy address"
                         }
                         let presentation = showDirectoryRowHub ? copyAddress ?? expected : expected
                         return control.toolTip == copyAddress && (label == presentation || label == compactAddressLabel(presentation,
@@ -1543,19 +1499,6 @@ extension Companion {
                         if track.selected == nil && !pills.isEmpty {
                             clippedViews.append(id + ": missing selected pill")
                         }
-                        let inMenu = track.enclosingMenuItem != nil
-                        if id == "header_hub_strip" && inMenu && pills.count > 1 {
-                            // Menu views are not key views. AppKit dispatches through the menu items.
-                            for (action, key) in [(#selector(selectPreviousHubShortcut), "["),
-                                                  (#selector(selectNextHubShortcut), "]")] {
-                                let valid = cardMenu.items.contains { item in
-                                    item.target === self && item.action == action && item.keyEquivalent == key &&
-                                        item.keyEquivalentModifierMask == [.command] && item.isHidden &&
-                                        item.allowsKeyEquivalentWhenHidden && item.isEnabled == (renamingSessionKey == nil)
-                                }
-                                if !valid { clippedViews.append(id + ": invalid Hub shortcut ⌘" + key) }
-                            }
-                        }
                         if overflowing {
                             let directions = [("previous", viewport.minX > parentBounds.minX + 0.5),
                                               ("next", viewport.maxX < parentBounds.maxX - 0.5)]
@@ -1571,7 +1514,7 @@ extension Companion {
                                 let accessible = button.accessibilityRole() == .button && !(button.accessibilityLabel() ?? "").isEmpty
                                 if button.isHidden || button.frame.isEmpty || !track.bounds.contains(button.frame) ||
                                     button.isEnabled != enabled || !accessible || (enabled && !hittable) ||
-                                    (enabled && !inMenu && !button.canBecomeKeyView) ||
+                                    (enabled && !button.canBecomeKeyView) ||
                                     frames.contains(where: { $0.intersects(button.frame) }) {
                                     clippedViews.append(id + ": invalid overflow " + direction + " button")
                                 }
@@ -1793,10 +1736,7 @@ extension Companion {
                 "radius": view.layer?.cornerRadius ?? 0, "hidden": !visible,
                 "children": childViews.map { project($0, visible: visible, background: surface, opacity: opacity, enabled: enabled) }]
             if let effect=view as? NSVisualEffectView { result["material"]=effect.material.rawValue }
-            if visible, enabled, name(view) == sampleEdge {
-                result["edge_luminance"] = paintedEdge(view, over: base)
-                result["dark"] = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            }
+            if let focusContrast { result["focus_contrast"] = focusContrast }
             result["contrast"] = contrast
             result["placeholder_contrast"] = placeholderContrast
             if let hubName = stripPrefix("settings_hub_status_dot:", from: name(view)), let dot = view as? SurfaceView,
@@ -1884,6 +1824,9 @@ extension Companion {
                         : label.textColor == CitoPalette.dangerText ? "error" : "neutral"
                 }
                 result["text"] = label is NSSecureTextField ? "••••" : label.stringValue
+                if name(label).hasPrefix("settings_app_status:") {
+                    result["foreground"] = label.textColor.map { components(resolved($0, in: label.effectiveAppearance)) }
+                }
                 result["font_size"] = label.font?.pointSize
                 if isTextInput(label), let cell = label.cell, let font = label.font,
                    cell.usesSingleLineMode || label.maximumNumberOfLines == 1 || !cell.wraps {
@@ -1957,7 +1900,7 @@ extension Companion {
             }
             if let control = view as? MenuControl {
                 result["text"] = control.label.stringValue; result["tooltip"] = control.toolTip ?? ""
-                if let command = control.nativeMenuCommand, command.menu != nil { result["native_command_title"] = command.title }
+                if name(control).hasPrefix("app_maintenance:") { result["menu_titles"] = control.menu?.items.map(\.title) }
                 result["accessibility_label"] = control.accessibilityLabel() ?? ""
                 result["label_width"] = control.label.frame.width
                 result["label_measured_width"] = measureTextWidth(control.label.stringValue,font:control.label.font ?? .systemFont(ofSize:12))
@@ -2016,15 +1959,11 @@ extension Companion {
             alert.window.layoutIfNeeded()
             alert.window.contentView?.layoutSubtreeIfNeeded()
         }
-        for item in cardMenu.items where !item.isHidden {
-            if let root = item.view { checkHitTests(root,root:root,surface:"menu") }
-        }
+        let menuRoot = menuPopover.rows
+        checkHitTests(menuRoot, root: menuRoot, surface: "menu")
         if let root = settingsInteractionWindow?.contentView { checkHitTests(root,root:root,surface:"settings") }
         if let root = directoryInteractionWindow?.contentView { checkHitTests(root,root:root,surface:"directory") }
-        let items = cardMenu.items.compactMap { item -> [String: Any]? in
-            guard let view = item.view else { return nil }
-            var value = project(view, visible: !item.isHidden); value["hidden"] = item.isHidden; return value
-        }
+        let items = menuRoot.subviews.map { project($0) }
         let directoryItems: [[String: Any]]
         if let rootView = directoryInteractionWindow?.contentView {
             var root = project(rootView)
@@ -2093,7 +2032,9 @@ extension Companion {
         let snapshot: [String: Any] = ["items": items, "tight_padding": tightPadding, "non_anchored_action_bars": nonAnchoredActionBars, "truncated_labels": truncatedLabels, "overlapping_siblings": overlappingSiblings, "clipped_views": clippedViews, "icon_alpha": probes, "count": uniqueSessionCount(for: effectiveTargetHub),
             "home_basename": (NSHomeDirectory() as NSString).lastPathComponent,
             "rename_field_identity": renameField.map { String(describing:ObjectIdentifier($0)) } ?? "",
-            "tracking_cancellations": (cardMenu as? HeadlessMenu)?.trackingCancellations ?? 0,
+            "popover_shown": menuPopover.isShown,
+            "popover_behavior": menuPopover.behavior.rawValue,
+            "menu_responder": (menuRoot.window?.firstResponder as? NSView)?.identifier?.rawValue ?? "",
             "low_contrast_labels": lowContrastLabels, "jargon_leaks":jargonLeaks, "address_mismatches":addressMismatches, "semantic_violations": semanticViolations,
             "edit_menu": NSApp.mainMenu?.items.first(where: { $0.submenu?.title == "Edit" })?.submenu?.items.map { ["title": $0.title, "key": $0.keyEquivalent, "action": $0.action.map(NSStringFromSelector) ?? "", "shift": $0.keyEquivalentModifierMask.contains(.shift)] as [String: Any] } ?? [],
             "window_frames": [settingsPanel, directoryPanel].compactMap { window in
@@ -2120,7 +2061,7 @@ extension Companion {
                         return [rect.minX, content.bounds.maxY - rect.midY]
                     }]
             },
-            "field_editors": [settingsPanel, directoryPanel, headlessMenuPanel, testWorkspaceSheet?.alert.window].compactMap { window -> [String: Any]? in
+            "field_editors": [settingsPanel, directoryPanel, menuPopover.rows.window, testWorkspaceSheet?.alert.window].compactMap { window -> [String: Any]? in
                 guard let editor = window?.firstResponder as? NSTextView else { return nil }
                 return ["id": (editor.delegate as? NSTextField)?.identifier?.rawValue ?? "", "instance": String(describing:ObjectIdentifier(editor)),
                     "marked": editor.hasMarkedText(), "selection_length": editor.selectedRange().length,

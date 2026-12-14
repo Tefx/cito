@@ -99,8 +99,15 @@ enum CitoPalette {
     static let channelCardFill = NSColor.clear
     static let channelCardBorder = NSColor.separatorColor
     // Filled controls keep white titles, so their fill stays dark in either appearance.
-    static let prominentFill = NSColor(srgbRed: 0, green: 87.0/255, blue: 191.0/255, alpha: 1)
-    static let destructiveFill = NSColor(srgbRed: 189.0/255, green: 25.0/255, blue: 36.0/255, alpha: 1)
+    static let prominentFill = adaptive(
+        NSColor(srgbRed: 0, green: 87.0/255, blue: 191.0/255, alpha: 1),
+        NSColor(srgbRed: 49.0/255, green: 117.0/255, blue: 201.0/255, alpha: 1))
+    static let destructiveFill = adaptive(
+        NSColor(srgbRed: 189.0/255, green: 25.0/255, blue: 36.0/255, alpha: 1),
+        NSColor(srgbRed: 213.0/255, green: 57.0/255, blue: 67.0/255, alpha: 1))
+    static let controlFocus = adaptive(
+        NSColor(srgbRed: 0.29, green: 0.16, blue: 0.66, alpha: 1),
+        NSColor(srgbRed: 0.82, green: 0.72, blue: 1.00, alpha: 1))
     // Give small status indicators headroom over the track's stacked hover tint.
     static func segmentInk(_ color: NSColor) -> NSColor {
         NSColor(name: nil) { appearance in

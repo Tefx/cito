@@ -598,6 +598,7 @@ struct AppSetupItem: Decodable, Equatable {
     let configured: Bool?
     var isConfigured: Bool { configured == true }
     var hasCleanInspection: Bool { isConfigured && (status == "ready" || status == "configured") }
+    let needs_reload: Bool?
     let status: String
     let detail: String
     let paths: [String]

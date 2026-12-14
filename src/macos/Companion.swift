@@ -15,11 +15,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var status: NSStatusItem?
     var headlessStatusButton: NSButton?
     var menuState = MenuState()
-    #if CITO_HEADLESS_ORACLE
-    let cardMenu: NSMenu = ProcessInfo.processInfo.environment["CITO_UI_HEADLESS"] == "1" ? HeadlessMenu() : NSMenu()
-    #else
-    let cardMenu = NSMenu()
-    #endif
+    let menuPopover = StatusPopover()
     var inspectingSelectedHubAccount = false
     var dismissedAttentionHubs: Set<String> = []
     var menuHostFilter: String?
@@ -127,7 +123,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var settingsDeferredTabs: Set<SettingsTab> = []
     var settingsRebuildDeferred: Bool { !settingsDeferredTabs.isEmpty }
     #if CITO_HEADLESS_ORACLE
-    var headlessMenuPanel: KeyWindow?
+    var testStatusAnchor: NSPanel?
     var testWorkspaceSheet: (alert: NSAlert, finish: (NSApplication.ModalResponse) -> Void)?
     #endif
     var directoryRenameSheet: DirectoryRenameSheet?
@@ -347,7 +343,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     }
 
     func openQuickSelect() {
-        cardMenu.cancelTracking()
+        closeStatusPopover()
         if directoryVisible, let panel = directoryPanel {
             presentPanel(panel)
             focusDirectorySearch()
@@ -651,7 +647,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         case .awaitingDaemon: return .terminateLater
         case .running:
             quitState = .awaitingDaemon
-            cardMenu.cancelTracking()
+            closeStatusPopover()
             // Quit follows queued actions; the fallback stays live even behind a blocked pipe.
             writeFrame(Data("{\"op\":\"quit\"}\n".utf8))
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
@@ -700,7 +696,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             }
         }
         orderFront()
-        // Status-menu tracking can reclaim key focus as it finishes closing.
+        // A popover can restore its previous key window as it closes.
         DispatchQueue.main.async { [weak self] in
             guard let self,
                   (window === self.settingsPanel && self.settingsVisible) ||
@@ -736,7 +732,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     func handleTextEditShortcut(_ key: String, in window: NSWindow?) -> Bool {
         guard let editor = window?.firstResponder as? NSTextView else { return false }
         let field = editor.delegate as? NSTextField
-        guard headless || (menuState.isOpen && field != nil && field === renameField && field?.enclosingMenuItem?.menu === cardMenu) else { return false }
+        guard headless || (menuState.isOpen && field != nil && field === renameField && window === menuPopover.rows.window) else { return false }
         let key = key.lowercased()
         guard !editor.hasMarkedText(), editor.isEditable || (editor.isSelectable && ["command-a", "command-c"].contains(key)) else { return false }
         if draftEditFenceActive && ["command-v", "command-x", "command-z", "shift-command-z"].contains(key) { return true }
@@ -804,13 +800,32 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         }
         signal(SIGPIPE, SIG_IGN)
-        cardMenu.autoenablesItems = false
-        cardMenu.delegate = self
+        menuPopover.delegate = self
         settingsKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
+            if self.menuPopover.isShown, let window = self.menuPopover.rows.window,
+               (event.window ?? NSApp.keyWindow) === window {
+                let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
+                if event.keyCode == 48, (flags.isEmpty || flags == [.shift]), !(window.firstResponder is NSTextView) {
+                    if flags == [.shift] { window.selectPreviousKeyView(nil) }
+                    else { window.selectNextKeyView(nil) }
+                    if let view = window.firstResponder as? NSView, view.isDescendant(of: self.menuPopover.rows) {
+                        self.menuPopover.reveal(view)
+                    }
+                    return nil
+                }
+                let character = event.charactersIgnoringModifiers?.lowercased()
+                let key = panelShortcutKey(event, includingNative: true)
+                    ?? (flags == [.command] && ["[", "]", "q"].contains(character ?? "") ? character.map { "command-" + $0 } : nil)
+                    ?? (flags.isEmpty && event.keyCode == 53 ? "escape" : nil)
+                if let key, self.handlePopoverKey(key, in: window) || self.handleTextEditShortcut(key, in: window) { return nil }
+                if flags.contains(.command), let character = panelShortcutCharacter(event) ?? character,
+                   [",", "k", "[", "]", "1", "2", "q"].contains(character) { return nil }
+                return event
+            }
             return self.routePanelKeyEvent(event)
         }
-        MenuControl.tracksPhysicalPointer = !headless
+        if headless { MenuControl.headlessReduceMotion = true }
         feedback.didExpire = { [weak self] actions in
             var tabs: Set<SettingsTab> = []
             if actions.contains(.appCheck) { tabs.insert(.apps) }
@@ -818,10 +833,11 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             if !actions.isDisjoint(with: [.channelPair, .channelSave]) { tabs.insert(.channels) }
             if !tabs.isEmpty { self?.rebuildSettingsPanel(preservingEditor: true, tabs: tabs) }
         }
-        if headless { headlessStatusButton = NSButton(frame: .zero) }
-        else {
-            status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-            status?.menu = cardMenu
+        if headless { headlessStatusButton = NSButton(frame: NSRect(x: 0, y: 0, width: 60, height: 24)) }
+        else { status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength) }
+        if let button = status?.button ?? headlessStatusButton {
+            button.target = self
+            button.action = #selector(toggleStatusPopover(_:))
         }
         updateStatusItem()
         startNDJSONReader(

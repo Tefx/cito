@@ -292,23 +292,17 @@ fn local_candidate_sections_and_actions_render_at_both_widths() {
             let s = inspect_frame(
                 &f,
                 ui,
-                json!({"op":"test_inspect_menu","appearance":appearance,"sample_edge":reload}),
+                json!({"op":"test_inspect_menu","appearance":appearance}),
             );
             assert_snapshot_clean(&s);
             assert_eq!(s.directory(reload_row)["selection_emphasized"], true);
             let action = s.directory(reload);
             assert_eq!(action["text"], "✓ Copied");
-            assert_eq!(action["dark"], appearance == "dark");
-            let [base, outer, inner, _, fill]: [f64; 5] =
-                serde_json::from_value(action["edge_luminance"].clone()).unwrap();
-            assert!(
-                contrast_ratio(outer, base) >= 3.0,
-                "{appearance}: {outer} vs {base}"
-            );
-            assert!(
-                contrast_ratio(inner, fill) >= 3.0,
-                "{appearance}: {inner} vs {fill}"
-            );
+            assert_eq!(action["border_width"], 0);
+            assert!(nodes(&action["children"])
+                .iter()
+                .any(|child| child["text"] == "✓ Copied"
+                    && child["contrast"].as_f64().is_some_and(|ratio| ratio >= 4.5)));
         }
         f.send(ui, refreshed);
         let reused = inspect(&f, ui);
@@ -1156,12 +1150,12 @@ r.urlopen(p['redirect_uri'][0] + '?' + u.urlencode({'state': p['state'][0], 'cod
         .as_str()
         .unwrap()
         .contains("work: "));
-    assert!(nodes(&healthy["directory_items"])
-        .iter()
-        .any(|row| row["text"] == "Directory peer"
+    assert!(nodes(&healthy["directory_items"]).iter().any(|row| {
+        row["text"] == "Directory peer"
             && row["id"]
                 .as_str()
-                .is_some_and(|id| id.starts_with("dir_title:personal:"))));
+                .is_some_and(|id| id.starts_with("dir_title:personal:"))
+    }));
 }
 
 #[test]
@@ -2023,7 +2017,7 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
                 .contains("Any signed-in member"));
             assert_eq!(agent["text"], "Everyone");
             assert_eq!(agent["symbol"], "person.2.fill");
-            assert_eq!(agent["border_width"], 1);
+            assert_eq!(agent["border_width"], 0);
         } else {
             assert!(inbox.is_null());
             assert!(agent.is_null());
@@ -3195,7 +3189,7 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
     assert_eq!(preview["text"], "Unread · Approve?");
     assert_eq!(preview["maximum_lines"], 1);
     assert_eq!(s.directory("act_filter:unread")["border_width"], 0);
-    assert_eq!(s.directory("act_filter:me")["border_width"], 1);
+    assert_eq!(s.directory("act_filter:me")["border_width"], 0);
     assert_eq!(s.directory("activity_mark_all_read")["enabled"], false);
     assert_eq!(s.directory("activity_clear")["enabled"], false);
     assert_eq!(
@@ -4368,7 +4362,7 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
         .as_str()
         .unwrap()
         .starts_with("@bob · "));
-    assert_eq!(s.directory("dir_scope:all")["border_width"], 1);
+    assert_eq!(s.directory("dir_scope:all")["border_width"], 0);
     assert_eq!(s.directory("directory_panel")["width"], 736);
     for id in [
         "directory_scope_track",
@@ -5648,7 +5642,9 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
         meta.clone(),
     );
     let human = |hub: &str| {
-        let sql = format!("SELECT listener_id FROM local_listeners WHERE hub='{hub}' AND harness='human' AND status='ACTIVE'");
+        let sql = format!(
+            "SELECT listener_id FROM local_listeners WHERE hub='{hub}' AND harness='human' AND status='ACTIVE'"
+        );
         wait(|| f.rows(&sql).len() == 1);
         f.rows(&sql)[0]["listener_id"].as_str().unwrap().to_owned()
     };
@@ -5691,7 +5687,10 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
     let hub = work.db("hub/hub.sqlite");
     let rows = |db: &cito_native::database::Database, sql: &str| db.query(sql, &[]).unwrap();
     let signals = || {
-        rows(&local, "SELECT hub,signal_id,state,acknowledged_at_ms,activity_hidden FROM local_signals ORDER BY hub,signal_id")
+        rows(
+            &local,
+            "SELECT hub,signal_id,state,acknowledged_at_ms,activity_hidden FROM local_signals ORDER BY hub,signal_id",
+        )
     };
     let pending = || {
         rows(
@@ -5845,14 +5844,13 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
         let stale = latest(&f, cycle.ui, op);
         let unchanged = signals();
         cycle.pump();
-        assert!(cycle
-            .results
-            .iter()
-            .any(|(action, status, result)| *action == stale
+        assert!(cycle.results.iter().any(|(action, status, result)| {
+            *action == stale
                 && *status == 400
                 && result["error"]
                     .as_str()
-                    .is_some_and(|error| error.starts_with("STALE_GENERATION:"))));
+                    .is_some_and(|error| error.starts_with("STALE_GENERATION:"))
+        }));
         assert!(pending().is_empty());
         assert_eq!(signals(), unchanged);
         local.execute("UPDATE local_signals SET message=CASE signal_id WHEN 'replacement' THEN 'Other topic' ELSE 'Review' END WHERE hub='work' AND signal_id IN ('replacement','review:00')", &[]).unwrap();
@@ -5892,14 +5890,13 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
         let remote_stale = latest(&f, ui, op);
         assert_ne!(remote_stale["request_id"], stale["request_id"]);
         cycle.pump();
-        assert!(cycle
-            .results
-            .iter()
-            .any(|(action, status, result)| *action == remote_stale
+        assert!(cycle.results.iter().any(|(action, status, result)| {
+            *action == remote_stale
                 && *status == 400
                 && result["error"]
                     .as_str()
-                    .is_some_and(|error| error.starts_with("STALE_GENERATION:"))));
+                    .is_some_and(|error| error.starts_with("STALE_GENERATION:"))
+        }));
         assert!(pending().is_empty());
         query(&mut cycle, "REVIEW");
         cycle.until(|s| s.directory(button)["enabled"] == true);
@@ -6038,7 +6035,10 @@ fn activity_bulk_fences_confirmations_after_a_same_name_account_switch() {
         json!({"id_token":token,"issuer":issuer,"client_id":"client","expires_at":now+600,
             "verified_user":"alice","verified_principal_id":old,"token_sha256":cito_native::core::identity::hash(&token)}).to_string().as_bytes(), Some(0o600)).unwrap();
     let browser = f.dir.join("browser");
-    script(&browser, "#!/usr/bin/env python3\nimport sys, urllib.parse as u, urllib.request as r\np=u.parse_qs(u.urlparse(sys.argv[1]).query)\nr.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p['nonce'][0]}), timeout=5).read()\n");
+    script(
+        &browser,
+        "#!/usr/bin/env python3\nimport sys, urllib.parse as u, urllib.request as r\np=u.parse_qs(u.urlparse(sys.argv[1]).query)\nr.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p['nonce'][0]}), timeout=5).read()\n",
+    );
     f.env
         .insert("CITO_BROWSER_BIN".into(), browser.display().to_string());
     let meta = f.provider("delivered_unconfirmed");
@@ -6351,7 +6351,7 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
     send_ui_fixture(&f, p, frame.clone());
     let reset_facet = inspect(&f, p);
     assert_eq!(reset_facet["directory_harness"], "all");
-    assert_eq!(reset_facet.directory("dir_harness:all")["border_width"], 1);
+    assert_eq!(reset_facet.directory("dir_harness:all")["border_width"], 0);
 
     // 3. Composer binds @alice target to stable scoped_id, shares blank validation,
     // and ignores Search Return while Search is focused.

@@ -525,7 +525,7 @@ fn directory_arrows_preserve_unaffected_row_views_without_reloading() {
 }
 
 #[test]
-fn panel_hover_uses_exit_and_resign_events_and_menu_fallback_is_tracking_only() {
+fn native_tracking_exits_and_window_close_clear_hover() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let frame = state_with_settings(settings());
@@ -543,7 +543,6 @@ fn panel_hover_uses_exit_and_resign_events_and_menu_fallback_is_tracking_only() 
         f.send(p, json!({"op":"test_hover","id":id,"hovered":true}));
         let hovered = render_state(&f, p);
         assert_eq!(hovered["hovered"], id);
-        assert_eq!(hovered["hover_watch_active"], false);
         f.send(p, json!({"op":"test_panel_resign_key","surface":surface}));
         assert_eq!(render_state(&f, p)["hovered"], "");
         f.send(p, json!({"op":"test_hover","id":id,"hovered":true}));
@@ -552,23 +551,21 @@ fn panel_hover_uses_exit_and_resign_events_and_menu_fallback_is_tracking_only() 
     }
     f.send(p, json!({"op":"test_menu_open"}));
     f.send(p, json!({"op":"test_hover","id":"quit","hovered":true}));
-    assert_eq!(render_state(&f, p)["hover_watch_active"], true);
     f.send(
         p,
         json!({"op":"test_hover","id":"close_settings","hovered":true}),
     );
     let unchanged = render_state(&f, p);
-    assert_eq!(unchanged["hover_watch_active"], true);
     assert_eq!(unchanged["hovered"], "quit");
+    f.send(p, json!({"op":"test_hover_exit"}));
+    assert_eq!(render_state(&f, p)["hovered"], "");
     f.send(
         p,
         json!({"op":"test_hover","id":"settings_tab:apps","hovered":true}),
     );
-    assert_eq!(render_state(&f, p)["hover_watch_active"], false);
     f.send(p, json!({"op":"test_hover","id":"quit","hovered":true}));
     f.send(p, json!({"op":"test_menu_close"}));
     let closed = render_state(&f, p);
-    assert_eq!(closed["hover_watch_active"], false);
     assert_eq!(closed["hovered"], "");
 }
 

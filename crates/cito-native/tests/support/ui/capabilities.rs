@@ -745,7 +745,7 @@ fn v48_centered_channel_bars_bound_long_summaries_and_expanded_controls() {
     let scope = refreshed.settings("scope:new-inbox");
     assert_eq!(scope["text"], "Everyone");
     assert_eq!(scope["symbol"], "person.2");
-    assert_eq!(scope["border_width"], 1);
+    assert_eq!(scope["border_width"], 0);
     assert!(scope["tooltip"]
         .as_str()
         .unwrap()

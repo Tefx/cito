@@ -49,7 +49,6 @@ final class MessageReaderView: NSView {
         let header: CGFloat = back.isHidden ? 0 : 34
         actions.frame = NSRect(x: 0, y: 0, width: bounds.width, height: footer)
         let buttons = actionIDs.compactMap { id in actions.subviews.first { $0.identifier?.rawValue == id } as? MenuControl }
-        for button in buttons { button.maximumWidth = .greatestFiniteMagnitude }
         fitActionRow(buttons, width: max(0, bounds.width - 24))
         layoutBar(in: actions, insetLeft: 12, insetRight: 12, y: 6, height: 24, spacing: 4, leading: buttons)
         back.frame = NSRect(x: 12, y: bounds.height - 32, width: back.reservedWidth, height: 24)

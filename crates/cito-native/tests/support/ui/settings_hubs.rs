@@ -1987,7 +1987,10 @@ fn check_oidc_review_switch(change_mode: bool) {
     )
     .unwrap();
     let browser = f.dir.join("browser");
-    script(&browser, "#!/usr/bin/env python3\nimport sys, urllib.parse as u, urllib.request as r\np=u.parse_qs(u.urlparse(sys.argv[1]).query)\nr.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p['nonce'][0]}), timeout=5).read()\n");
+    script(
+        &browser,
+        "#!/usr/bin/env python3\nimport sys, urllib.parse as u, urllib.request as r\np=u.parse_qs(u.urlparse(sys.argv[1]).query)\nr.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p['nonce'][0]}), timeout=5).read()\n",
+    );
     let mut ui = ClosedLoop::with_env(&f, &[("CITO_BROWSER_BIN", browser.to_str().unwrap())]);
     let hub = || {
         f.snapshot()["hubs"]
@@ -3800,28 +3803,27 @@ fn settings_four_agent_apps_fit_above_remote_connectors() {
                         .find(|child| child["text"] == name)
                         .unwrap();
                     let setup = snapshot.settings(&format!("setup_app:{id}"));
-                    assert_eq!(
-                        setup["text"],
-                        if ready {
-                            "Check & Repair"
-                        } else {
-                            "Checking…"
-                        }
-                    );
-                    let mut header = vec![title, &setup];
+                    let maintenance = snapshot.settings(&format!("app_maintenance:{id}"));
+                    let action = if ready {
+                        assert!(setup.is_null());
+                        assert_eq!(
+                            maintenance["menu_titles"],
+                            json!(["Check & Repair", "Disconnect"])
+                        );
+                        &maintenance
+                    } else {
+                        assert_eq!(setup["text"], "Checking…");
+                        assert!(maintenance.is_null());
+                        &setup
+                    };
+                    assert!(snapshot.settings(&format!("remove_app:{id}")).is_null());
+                    let mut header = vec![title, action];
                     let pill = snapshot.settings(&format!("settings_app_tier:{id}"));
                     if tier == "experimental" {
                         assert_eq!(pill["text"], "Experimental");
                         header.push(&pill);
                     } else {
                         assert!(pill.is_null());
-                    }
-                    let disconnect = snapshot.settings(&format!("remove_app:{id}"));
-                    if ready {
-                        assert_eq!(disconnect["text"], "Disconnect");
-                        header.push(&disconnect);
-                    } else {
-                        assert!(disconnect.is_null());
                     }
                     let mut mids: Vec<_> = header.iter().map(|view| mid_y(view)).collect();
                     mids.sort_by(f64::total_cmp);
@@ -3889,29 +3891,41 @@ fn settings_app_inspection_repair_and_reload_hint_follow_current_state() {
         json!({"op":"settings", "settings":cfg, "ok":true,
         "request_id":action["request_id"], "source_op":"setup_apply"}),
     );
+    let maintenance = "app_maintenance:fixture";
     for appearance in ["light", "dark"] {
         let snapshot = inspect_as(&f, p, Some(appearance));
         assert_eq!(snapshot.settings(status)["text"], "Connected · 1 active");
-        assert_eq!(snapshot.settings(setup)["text"], "Check & Repair");
-        assert_eq!(snapshot.settings(setup)["enabled"], true);
+        assert!(snapshot.settings(setup).is_null());
+        assert_eq!(
+            snapshot.settings(maintenance)["menu_titles"],
+            json!(["Check & Repair", "Disconnect"])
+        );
+        assert_eq!(snapshot.settings(maintenance)["enabled"], true);
     }
     let mut frame = state();
+    // A candidate preview alone cannot claim that the app needs to reload.
     frame["available"] = json!([{
         "harness":"fixture","session_id":"pending","title":"Pending bridge","cwd":"/tmp","needs_reload":true
     }]);
-    send_ui_fixture(&f, p, frame.clone());
-    assert_eq!(
-        inspect(&f, p).settings(status)["text"],
-        "Connected · Reload or restart the app to pick up setup."
-    );
-    frame["available"][0]["needs_reload"] = json!(false);
     send_ui_fixture(&f, p, frame);
+    let connected = inspect(&f, p).settings(status);
+    assert_eq!(connected["text"], "Connected · 1 active");
+    cfg["apps"][0]["needs_reload"] = json!(true);
+    f.send(p, json!({"op":"settings", "settings":cfg}));
+    let pending = inspect(&f, p).settings(status);
     assert_eq!(
-        inspect(&f, p).settings(status)["text"],
-        "Connected · 1 active"
+        pending["text"],
+        "Reload Needed · Reload or restart the app to pick up setup."
     );
+    assert_ne!(pending["foreground"], connected["foreground"]);
+    cfg["apps"][0]["needs_reload"] = json!(false);
+    f.send(p, json!({"op":"settings", "settings":cfg}));
+    assert_eq!(inspect(&f, p).settings(status)["text"], connected["text"]);
 
-    control(&f, p, setup);
+    f.send(
+        p,
+        json!({"op":"test_settings_menu_command","id":maintenance,"title":"Check & Repair"}),
+    );
     let check = latest(&f, p, "setup_apply");
     cfg["apps"][0]["configured"] = Value::Null;
     cfg["apps"][0]["status"] = json!("error");
@@ -3978,19 +3992,14 @@ fn appkit_settings_three_tabs_secure_fields_dirty_only_drafts_and_uninstall_over
         if configured {
             assert_eq!(status["text"], "Connected · 0 active");
         }
-        assert_eq!(
-            s.settings(&format!("setup_app:{id}"))["text"],
-            if configured {
-                "Check & Repair"
-            } else {
-                "Set Up"
-            }
-        );
-        assert_eq!(
-            s.settings(&format!("remove_app:{id}")).is_null(),
-            !configured
-        );
-        control(&f, p, &format!("setup_app:{id}"));
+        if configured {
+            assert!(s.settings(&format!("setup_app:{id}")).is_null());
+            f.send(p, json!({"op":"test_settings_menu_command","id":format!("app_maintenance:{id}"),"title":"Check & Repair"}));
+        } else {
+            assert_eq!(s.settings(&format!("setup_app:{id}"))["text"], "Set Up");
+            control(&f, p, &format!("setup_app:{id}"));
+        }
+        assert!(s.settings(&format!("remove_app:{id}")).is_null());
         wait(|| {
             f.frames(p)
                 .iter()
@@ -3998,7 +4007,7 @@ fn appkit_settings_three_tabs_secure_fields_dirty_only_drafts_and_uninstall_over
         });
     }
     assert_eq!(
-        inspect(&f, p).settings("setup_app:pi")["text"],
+        inspect(&f, p).settings("app_maintenance_feedback:pi")["text"],
         "Checking…",
         "A click remains pending until its correlated receipt"
     );
@@ -4008,10 +4017,16 @@ fn appkit_settings_three_tabs_secure_fields_dirty_only_drafts_and_uninstall_over
         .find(|v| v["op"] == "setup_apply" && v["harness"] == "pi")
         .unwrap();
     f.send(p,json!({"op":"settings","ok":true,"source_op":"setup_apply","request_id":checked["request_id"],"settings":settings()}));
-    assert_eq!(inspect(&f, p).settings("setup_app:pi")["text"], "✓ Checked");
+    assert_eq!(
+        inspect(&f, p).settings("app_maintenance_feedback:pi")["text"],
+        "✓ Checked"
+    );
     assert!(!s.settings("settings_app_tier:cursor").is_null());
     assert!(s.settings("settings_app_tier:pi").is_null());
-    control(&f, p, "remove_app:pi");
+    f.send(
+        p,
+        json!({"op":"test_settings_menu_command","id":"app_maintenance:pi","title":"Disconnect"}),
+    );
     wait(|| {
         f.frames(p)
             .iter()
@@ -4514,7 +4529,18 @@ fn return_on_join_from_clipboard_is_scoped_to_focused_control() {
         p,
         json!({"op":"test_control","id":"paste_hub_invite","drag":[false]}),
     );
-    assert_eq!(inspect(&f, p).settings("paste_hub_invite")["focused"], true);
+    let after_drag = inspect(&f, p);
+    assert_eq!(
+        f.frames_for(p, "paste_hub_invite").count(),
+        0,
+        "the outside release must not activate Join"
+    );
+    assert_eq!(
+        after_drag.settings("paste_hub_invite")["focused"],
+        true,
+        "field editors: {}",
+        after_drag["field_editors"]
+    );
     f.send(p, json!({"op":"test_settings_key","key":"return"}));
     inspect(&f, p);
     assert_eq!(f.frames_for(p, "paste_hub_invite").count(), 1);

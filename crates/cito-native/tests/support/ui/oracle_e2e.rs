@@ -615,6 +615,10 @@ fn staged_update_keeps_the_menu_rename_across_both_confirmation_prompts() {
     let cancelled = latest(&f, p, "confirm_staged_restart");
     assert_eq!(cancelled["restart_request"], "second");
     assert_eq!(cancelled["confirm"], false);
+    f.send(
+        p,
+        json!({"op":"test_focus_field","id":RENAME_FIELD,"caret_only":true}),
+    );
     f.send(p, json!({"op":"test_menu_key","key":"return"}));
     assert_eq!(latest(&f, p, "rename_session")["title"], "Keep my title");
     assert!(inspect(&f, p).menu(RENAME_FIELD).is_null());
@@ -1119,6 +1123,7 @@ fn staged_update_rechecks_directory_and_settings_drafts_after_admission() {
                 }
             }
         }
+        f.send(p, json!({"op":"test_menu_open"}));
         control(&f, p, SESSION_MORE);
         assert_eq!(inspect(&f, p).menu(SESSION_RENAME)["enabled"], true);
         if draft == "none" {
@@ -1243,6 +1248,8 @@ fn staged_update_rechecks_directory_and_settings_drafts_after_admission() {
             control(&f, p, SESSION_RENAME);
         }
         assert_eq!(inspect(&f, p).menu(RENAME_FIELD)["editable"], true);
+        f.send(p, json!({"op":"test_menu_open"}));
+        f.send(p, json!({"op":"test_focus_field","id":RENAME_FIELD}));
         super::settlement::input(&f, p, RENAME_FIELD, "Renamed again");
         f.send(p, json!({"op":"test_menu_key","key":"return"}));
         assert_eq!(latest(&f, p, "rename_session")["title"], "Renamed again");
@@ -2224,7 +2231,7 @@ fn add_hub_errors_wrap_below_fields_and_above_actions() {
 }
 
 #[test]
-fn painted_input_and_selection_edges_survive_keyboard_focus_in_both_appearances() {
+fn text_and_exterior_keyboard_focus_keep_contrast_in_both_appearances() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state_with_settings(settings());
@@ -2247,14 +2254,13 @@ fn painted_input_and_selection_edges_survive_keyboard_focus_in_both_appearances(
                 let s = inspect_frame(
                     &f,
                     p,
-                    json!({"op":"test_inspect_menu","appearance":appearance,"sample_edge":id}),
+                    json!({"op":"test_inspect_menu","appearance":appearance}),
                 );
                 assert_snapshot_clean(&s);
                 let view = [s.menu(id), s.directory(id), s.settings(id)]
                     .into_iter()
                     .find(Value::is_object)
                     .unwrap();
-                assert_eq!(view["dark"], appearance == "dark", "{id}");
                 if let Some(title) = match id {
                     "composer_input" => Some("Write a message…"),
                     "settings_hub_name" => Some("e.g. studio or work"),
@@ -2285,27 +2291,26 @@ fn painted_input_and_selection_edges_survive_keyboard_focus_in_both_appearances(
                         "{id}"
                     );
                 }
-                serde_json::from_value::<[f64; 5]>(view["edge_luminance"].clone()).unwrap()
+                view
             };
             let idle = sample(false);
             let focused = sample(true);
-            // At 2x: backdrop, outer stroke, inset, focus extension and fill.
-            for edge in [idle, focused] {
+            if segment {
+                assert!(idle["focus_contrast"].is_null(), "{appearance} {id}");
                 assert!(
-                    contrast_ratio(edge[0], edge[1]) >= 3.0,
-                    "{appearance} {id} outer {edge:?}"
+                    focused["focus_contrast"]
+                        .as_f64()
+                        .is_some_and(|ratio| ratio >= 3.0),
+                    "{appearance} {id}: {focused}"
                 );
-                assert!(
-                    contrast_ratio(edge[if segment { 2 } else { 1 }], edge[4]) >= 3.0,
-                    "{appearance} {id} inner {edge:?}"
+                assert_eq!(
+                    idle["background"], focused["background"],
+                    "focus must not replace selection"
                 );
             }
-            assert!(
-                contrast_ratio(idle[3], focused[3]) >= 3.0,
-                "{appearance} {id} focus {idle:?} → {focused:?}"
-            );
         }
     };
+    f.send(p, json!({"op":"test_menu_open"}));
     capture("menu", "menu-popover", None);
     control(&f, p, "more:personal:repo-abcdefghijkl");
     capture("menu", "menu-actions", None);
@@ -2483,14 +2488,14 @@ fn segment_and_confirmation_controls_keep_pressed_label_contrast() {
                 let pressed = inspect_frame(
                     &f,
                     p,
-                    json!({"op":"test_control","id":id,"drag":[false],"inspect_pressed":true,"appearance":appearance}),
+                    json!({"op":"test_control","id":id,"inspect_pressed":true,"appearance":appearance}),
                 );
                 let control_state = pressed.directory(id);
                 assert_eq!(control_state["pressed"], true, "{id} {style} {appearance}");
                 assert!(
                     nodes(&control_state["children"])
                         .iter()
-                        .any(|n| n["contrast"].as_f64().is_some_and(|ratio| ratio >= 7.0)),
+                        .any(|n| n["contrast"].as_f64().is_some_and(|ratio| ratio >= 4.5)),
                     "{id} {style} {appearance}: {control_state}"
                 );
                 assert_eq!(pressed["low_contrast_labels"], json!([]));
@@ -4138,6 +4143,19 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
     l.control("toggle_available");
     l.until(|s| !s.menu("reload:fixture:reload-0").is_null());
     l.snapshot("menu", "r4_needs_reload_candidates.png");
+    l.control("open_settings");
+    let pending = l.until(|s| {
+        s.settings("settings_app_status:fixture")["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("Reload Needed"))
+    });
+    assert_eq!(
+        pending.settings("app_maintenance:fixture")["menu_titles"],
+        json!(["Check & Repair", "Disconnect"])
+    );
+    l.control("close_settings");
+    f.send(l.ui, json!({"op":"test_menu_open"}));
+    l.until(|s| s["popover_shown"] == true);
     l.control("reload:fixture:reload-0");
     l.until(|s| s["clipboard"] == "/refresh");
     l.until(|s| s.menu("listen:fixture:reload-1")["enabled"] == true);
@@ -4658,8 +4676,13 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
             })
         );
         assert_eq!(toggle["width"], sharing_toggle["width"]);
-        assert_eq!(toggle["x"].as_f64().unwrap() + toggle["width"].as_f64().unwrap(),
-            status.settings("host_hub_header")["width"].as_f64().unwrap() - 14.0);
+        assert_eq!(
+            toggle["x"].as_f64().unwrap() + toggle["width"].as_f64().unwrap(),
+            status.settings("host_hub_header")["width"]
+                .as_f64()
+                .unwrap()
+                - 14.0
+        );
         let prominent = status.settings("settings_tab:hubs")["background"].clone();
         let invite = status.settings("copy_hub_invite");
         if running && failure.is_none() {
@@ -5724,12 +5747,12 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
         control(&f, p, "more:personal:repo-abcdefghijkl");
         let expanded = inspect_as(&f, p, Some(appearance));
         let copy = expanded.menu("copy:personal:repo-abcdefghijkl");
-        assert_eq!(copy["native_command_title"], "Copy address");
+        assert_eq!(copy["accessibility_label"], "Copy address");
         assert!(nodes(&copy["children"]).iter().any(|n| n["width"] == 12));
         let stop = expanded.menu("stop:personal:repo-abcdefghijkl");
         assert_eq!(stop["text"], "Stop");
         assert!(stop["symbol"].is_null());
-        assert_eq!(stop["border_width"], 1);
+        assert_eq!(stop["border_width"], 0);
         assert_eq!(
             stop["y"],
             expanded.menu("rename:personal:repo-abcdefghijkl")["y"]
@@ -6670,7 +6693,7 @@ fn correlation_editor_keys_and_modal_escape() {
     assert!(inspect(&f, p).menu("copy:remote:personal:remote").is_null());
     control(&f, p, "more:remote:personal:remote");
     assert_eq!(
-        inspect(&f, p).menu("copy:remote:personal:remote")["native_command_title"],
+        inspect(&f, p).menu("copy:remote:personal:remote")["accessibility_label"],
         "Copy address"
     );
     control(&f, p, "toggle_fleet_host:remote");

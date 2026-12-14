@@ -234,7 +234,7 @@ fn pin_states_follow_hub_mode_and_idle_capability_without_squeezing_the_title() 
                         pin["symbol"],
                         if mode == "auto" { "pin" } else { "pin.fill" }
                     );
-                    assert_eq!(pin["border_width"], 1);
+                    assert_eq!(pin["border_width"], 0);
                     assert_eq!(
                         pin["accessibility_label"],
                         if mode == "auto" {
@@ -1473,8 +1473,8 @@ fn dynamic_identity_and_error_labels_keep_full_tooltips_without_layout_overflow(
         let s = stress_inspect();
         tooltip(&s, "settings_items", &display_name);
         let app_status = s.settings("settings_app_status:pi");
-        assert_eq!(app_status["tooltip"], clean_error);
-        assert_eq!(app_status["text"], format!("Connected · {clean_error}"));
+        assert_eq!(app_status["tooltip"], "0 active");
+        assert_eq!(app_status["text"], "Connected · 0 active");
         control(&f, p, "settings_tab:channels");
         let s = stress_inspect();
         tooltip(&s, "settings_items", &format!("Inbox · @{handle}"));
@@ -1608,6 +1608,52 @@ fn long_hub_pills_reveal_the_full_selected_name_and_pairing_warning_wraps() {
     assert!(row["height"].as_f64().unwrap() > 36.0);
 }
 
+fn menu_key_on(f: &Fixture, p: usize, id: &str, character: &str, key_code: u16) {
+    f.send(p, json!({"op":"test_focus_field","id":id}));
+    assert_eq!(inspect(f, p)["menu_responder"], id);
+    f.send(
+        p,
+        json!({"op":"test_key_event","surface":"menu","character":character,"key_code":key_code}),
+    );
+}
+
+#[test]
+fn status_button_toggles_transient_popover_and_native_key_loop() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    send_ui_fixture(&f, p, state());
+    let click = || f.send(p, json!({"op":"test_status_click"}));
+    let key = |character, key_code, modifiers| {
+        f.send(p, json!({"op":"test_key_event","surface":"menu","character":character,"key_code":key_code,"modifiers":modifiers}));
+        inspect(&f, p)
+    };
+    click();
+    let shown = inspect(&f, p);
+    assert_eq!(shown["popover_shown"], true);
+    assert_eq!(shown["popover_behavior"], 1);
+    assert_eq!(shown["menu_responder"], "open_activity");
+    assert_eq!(key("\t", 48, json!([]))["menu_responder"], "open_directory");
+    assert_eq!(
+        key("\t", 48, json!(["shift"]))["menu_responder"],
+        "open_activity"
+    );
+    assert_eq!(key("\u{1b}", 53, json!([]))["popover_shown"], false);
+    click();
+    assert_eq!(inspect(&f, p)["popover_shown"], true);
+    click();
+    assert_eq!(inspect(&f, p)["popover_shown"], false);
+    assert_eq!(f.frames_for(p, "open_menu").count(), 2);
+    assert_eq!(f.frames_for(p, "close_menu").count(), 2);
+    click();
+    let inbox = key("2", 19, json!(["command"]));
+    assert_eq!(inbox["directory_mode"], "activity");
+    assert_eq!(inbox["popover_shown"], false);
+    click();
+    let directory = key("1", 18, json!(["command"]));
+    assert_eq!(directory["directory_mode"], "directory");
+    assert_eq!(directory["popover_shown"], false);
+}
+
 #[test]
 fn menu_hub_shortcuts_reveal_overflow_without_closing_the_menu_or_stealing_rename() {
     let _lock = serial();
@@ -1675,10 +1721,7 @@ fn menu_hub_shortcuts_reveal_overflow_without_closing_the_menu_or_stealing_renam
         let track = after.menu("header_hub_strip");
         assert_eq!(track["selected_id"], *id);
         assert!(fully_visible(&track, &after.menu(id)), "{id}");
-        assert_eq!(
-            after["tracking_cancellations"],
-            initial["tracking_cancellations"]
-        );
+        assert_eq!(after["popover_shown"], true);
         if *id == ids[7] {
             assert!(track["content_x"].as_f64().unwrap() > 0.0);
             assert_eq!(track["overflow"]["buttons"]["previous"]["hittable"], true);
@@ -1688,10 +1731,7 @@ fn menu_hub_shortcuts_reveal_overflow_without_closing_the_menu_or_stealing_renam
     let track = back.menu("header_hub_strip");
     assert_eq!(track["selected_id"], ids[6]);
     assert!(fully_visible(&track, &back.menu(&ids[6])));
-    assert_eq!(
-        back["tracking_cancellations"],
-        initial["tracking_cancellations"]
-    );
+    assert_eq!(back["popover_shown"], true);
     assert_eq!(f.frames_for(p, "close_menu").count(), 0);
 }
 
@@ -2495,22 +2535,17 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     );
     control(&f, p, "hub:personal");
     assert!(inspect(&f, p).menu("account_drawer:personal").is_null());
-    f.send(
-        p,
-        json!({"op":"test_menu_command","id":"more:personal:repo-abcdefghijkl"}),
-    );
+    f.send(p, json!({"op":"test_menu_open"}));
+    menu_key_on(&f, p, "more:personal:repo-abcdefghijkl", " ", 49);
     assert_eq!(
-        inspect(&f, p).menu("copy:personal:repo-abcdefghijkl")["native_command_title"],
+        inspect(&f, p).menu("copy:personal:repo-abcdefghijkl")["accessibility_label"],
         "Copy address"
     );
-    f.send(
-        p,
-        json!({"op":"test_menu_command","id":"copy:personal:repo-abcdefghijkl"}),
-    );
+    menu_key_on(&f, p, "copy:personal:repo-abcdefghijkl", "\r", 36);
     let copied = inspect(&f, p);
     assert_eq!(copied["clipboard"], "alice/fixture#abcd");
     assert_eq!(
-        copied.menu("copy:personal:repo-abcdefghijkl")["native_command_title"],
+        copied.menu("copy:personal:repo-abcdefghijkl")["accessibility_label"],
         "✓ Copied"
     );
     assert_eq!(
@@ -2520,6 +2555,7 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     assert_eq!(copied["truncated_labels"], json!([]));
     for appearance in ["dark", "light"] {
         f.send(p, json!({"op":"test_appearance","appearance":appearance}));
+        f.send(p, json!({"op":"test_menu_open"}));
         f.send(p, json!({"op":"test_hover","id":"quit","hovered":true}));
         let s = inspect(&f, p);
         assert_eq!(s.menu("quit")["hovered"], true);
@@ -2536,6 +2572,7 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     second["listener_id"] = json!("c_workabcdefgh");
     second["display_address"] = json!("work:alice/fixture#abcd");
     next["listeners"] = json!([listener(), second]);
+    f.send(p, json!({"op":"test_menu_open"}));
     let first_copy = "copy:personal:repo-abcdefghijkl";
     assert!(inspect(&f, p).menu(first_copy).is_null());
     control(&f, p, "more:personal:repo-abcdefghijkl");
@@ -2550,7 +2587,7 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     assert_eq!(s.menu(first_copy)["text"], "✓ Copied");
     f.send(p, json!({"op":"test_expire_copy_feedback","id":first_copy}));
     assert_eq!(
-        inspect(&f, p).menu(first_copy)["native_command_title"],
+        inspect(&f, p).menu(first_copy)["accessibility_label"],
         "Copy address"
     );
     assert_eq!(s["count"], 1);
@@ -2594,7 +2631,7 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
         pause["tooltip"],
         "Stop only this session and keep it stopped. Auto-Listen on work stays unchanged."
     );
-    assert_eq!(pause["border_width"], 1);
+    assert_eq!(pause["border_width"], 0);
     assert!(pause["symbol"].is_null());
     next["hubs"][1]["auth_mode"] = json!("token");
     send_companion(&f, p, next.clone());
@@ -2655,27 +2692,43 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
         .menu("rename_field:work:repo-workabcdefgh")
         .is_null());
     control(&f, p, "rename:work:repo-workabcdefgh");
-    f.send(p, json!({"op":"test_settings_input","id":"rename_field:work:repo-workabcdefgh","value":"Backend API"}));
-    f.send(p, json!({"op":"test_menu_open"}));
+    let field = "rename_field:work:repo-workabcdefgh";
+    f.send(p, json!({"op":"test_focus_field","id":field}));
     f.send(
         p,
-        json!({"op":"test_focus_field","id":"rename_field:work:repo-workabcdefgh"}),
+        json!({"op":"test_editor_marked","surface":"menu","value":"編集中"}),
     );
     let editing = inspect(&f, p);
     assert_eq!(editing["field_editors"][0]["attached"], true);
+    assert_eq!(editing["field_editors"][0]["marked"], true);
     next["unread_count"] = json!(1);
     send_companion(&f, p, next);
     let refreshed = inspect(&f, p);
     assert_eq!(refreshed.menu("activity_unread_badge")["text"], "1 unread");
-    assert_eq!(refreshed["field_editors"], editing["field_editors"]);
+    // AppKit may close its automatic undo group between command deliveries.
+    for property in [
+        "id",
+        "instance",
+        "attached",
+        "marked",
+        "selection_location",
+        "selection_length",
+        "can_undo",
+    ] {
+        assert_eq!(
+            refreshed["field_editors"][0][property], editing["field_editors"][0][property],
+            "{property}"
+        );
+    }
     assert_eq!(
         refreshed["rename_field_identity"], editing["rename_field_identity"],
         "A background refresh must retain the native rename field and its editor"
     );
-    assert_eq!(
-        inspect(&f, p).menu("rename_field:work:repo-workabcdefgh")["text"],
-        "Backend API"
+    f.send(
+        p,
+        json!({"op":"test_settings_input","id":field,"value":"Backend API","via_editor":true}),
     );
+    assert_eq!(inspect(&f, p)["field_editors"][0]["marked"], false);
     f.send(p, json!({"op":"test_menu_key","key":"return"}));
     wait(|| f.frames_for(p, "rename_session").next().is_some());
     let renamed = f.frames_for(p, "rename_session").next().unwrap();
@@ -2805,6 +2858,7 @@ fn menu_discloses_named_copy_actions_with_exact_local_and_remote_clipboard_value
     frame["listeners"] = json!([listener(), other, no_fingerprint]);
     frame["remote_fleet_fixture"] = json!([remote, qualified_remote]);
     send_ui_fixture(&f, p, frame);
+    f.send(p, json!({"op":"test_menu_open"}));
     let before = inspect(&f, p);
     assert!(before.menu("copy:personal:other").is_null());
     assert!(before.menu("more:personal:other").is_null());
@@ -2819,18 +2873,16 @@ fn menu_discloses_named_copy_actions_with_exact_local_and_remote_clipboard_value
     ] {
         let more = id.replacen("copy:", "more:", 1);
         assert!(before.menu(id).is_null());
-        assert!(before.menu(&more)["native_command_title"]
+        assert!(before.menu(&more)["accessibility_label"]
             .as_str()
             .unwrap()
             .contains("Copy address"));
-        f.send(p, json!({"op":"test_menu_command","id":more}));
+        menu_key_on(&f, p, &more, " ", 49);
         let chip = inspect(&f, p).menu(id);
         assert_eq!(chip["text"], "Copy", "{id}");
-        for key in ["accessibility_label", "native_command_title"] {
-            assert_eq!(chip[key], "Copy address", "{id}");
-        }
+        assert_eq!(chip["accessibility_label"], "Copy address", "{id}");
         assert_eq!(chip["tooltip"], canonical, "{id}");
-        f.send(p, json!({"op":"test_menu_command","id":id}));
+        menu_key_on(&f, p, id, "\r", 36);
         let copied = inspect(&f, p);
         assert_eq!(copied["clipboard"], canonical, "{id}");
         assert_eq!(copied.menu(id)["width"], chip["width"], "{id}");

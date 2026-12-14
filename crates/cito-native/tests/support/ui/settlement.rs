@@ -3034,7 +3034,7 @@ fn host_port_matching_receipt_settles_normalized_values_and_keeps_new_drafts() {
 }
 
 #[test]
-fn every_settings_menu_entry_cancels_tracking_and_footer_advertises_shortcut() {
+fn every_settings_popover_entry_closes_it_and_advertises_shortcut() {
     let _lock = serial();
     for (id, tab) in [
         ("open_hub_settings:personal", "hubs"),
@@ -3056,11 +3056,9 @@ fn every_settings_menu_entry_cancels_tracking_and_footer_advertises_shortcut() {
         assert!(!before.menu(id).is_null(), "{id}");
         control(&f, p, id);
         let after = inspect(&f, p);
-        assert_eq!(
-            after["tracking_cancellations"].as_u64().unwrap(),
-            before["tracking_cancellations"].as_u64().unwrap() + 1,
-            "{id}"
-        );
+        assert_eq!(before["popover_shown"], true, "{id}");
+        assert_eq!(after["popover_shown"], false, "{id}");
+        assert_eq!(f.frames_for(p, "close_menu").count(), 1, "{id}");
         assert_eq!(render_state(&f, p)["settings_open"], true);
         for candidate in ["apps", "channels", "hubs"] {
             assert_eq!(
@@ -3081,6 +3079,7 @@ fn local_key_monitor_accepts_only_exact_command_shortcuts() {
     for (character, op) in [(",", "open_settings"), ("k", "open_directory")] {
         let count = || f.frames_for(p, op).count();
         let baseline = count();
+        f.send(p, json!({"op":"test_menu_open"}));
         for modifiers in [
             json!([]),
             json!(["command", "shift"]),
@@ -3089,22 +3088,20 @@ fn local_key_monitor_accepts_only_exact_command_shortcuts() {
         ] {
             f.send(
                 p,
-                json!({"op":"test_key_event","character":character,"modifiers":modifiers}),
+                json!({"op":"test_key_event","surface":"menu","character":character,"modifiers":modifiers}),
             );
             render_state(&f, p);
             assert_eq!(count(), baseline, "extra modifiers must not invoke {op}");
         }
         for modifiers in [json!(["command"]), json!(["command", "capsLock"])] {
-            let before = inspect(&f, p)["tracking_cancellations"].as_u64().unwrap();
+            f.send(p, json!({"op":"test_menu_open"}));
+            assert_eq!(inspect(&f, p)["popover_shown"], true);
             f.send(
                 p,
-                json!({"op":"test_key_event","character":character,"modifiers":modifiers}),
+                json!({"op":"test_key_event","surface":"menu","character":character,"modifiers":modifiers}),
             );
             let after = inspect(&f, p);
-            assert_eq!(
-                after["tracking_cancellations"].as_u64().unwrap(),
-                before + 1
-            );
+            assert_eq!(after["popover_shown"], false);
         }
         assert_eq!(
             count(),
@@ -3342,24 +3339,35 @@ fn app_check_pending_uses_checking_label_and_accessibility() {
     let mut cfg = settings();
     cfg["apps"] = json!([{"id":"fixture","display_name":"Fixture","tier":"stable","installed":true,"configured":true,"status":"configured","detail":"Connected","paths":[]}]);
     open_settings(&f, p, &cfg, "apps");
-    control(&f, p, "setup_app:fixture");
-    let button = inspect(&f, p).settings("setup_app:fixture");
-    assert_eq!(button["text"], "Checking…");
-    assert_eq!(button["accessibility_label"], "Checking…");
-    assert_eq!(button["enabled"], false);
+    let maintenance = "app_maintenance:fixture";
+    let status = "app_maintenance_feedback:fixture";
+    let check = || {
+        f.send(
+            p,
+            json!({"op":"test_settings_menu_command","id":maintenance,"title":"Check & Repair"}),
+        )
+    };
+    let idle = inspect(&f, p).settings(maintenance);
+    assert_eq!(idle["accessibility_label"], "Manage Fixture");
+    assert_eq!(idle["accessibility_role"], "AXMenuButton");
+    assert_eq!(idle["menu_titles"], json!(["Check & Repair", "Disconnect"]));
+    check();
+    let pending = inspect(&f, p);
+    assert_eq!(pending.settings(status)["text"], "Checking…");
+    assert_eq!(pending.settings(maintenance)["enabled"], false);
     let request = latest(&f, p, "setup_apply");
     send_ui_fixture(
         &f,
         p,
         json!({"op":"state","source_op":"setup_apply","request_id":request["request_id"],"committed":true,"ok":true}),
     );
-    let unconfirmed = inspect(&f, p).settings("setup_app:fixture");
-    assert_eq!(unconfirmed["text"], "Check & Repair");
-    assert_eq!(unconfirmed["enabled"], true);
-    control(&f, p, "setup_app:fixture");
+    let unconfirmed = inspect(&f, p);
+    assert!(unconfirmed.settings(status).is_null());
+    assert_eq!(unconfirmed.settings(maintenance)["enabled"], true);
+    check();
     let request = latest(&f, p, "setup_apply");
     f.send(p, json!({"op":"settings","source_op":"setup_apply","request_id":request["request_id"],"ok":true,"settings":cfg}));
-    let checked = inspect(&f, p).settings("setup_app:fixture");
-    assert_eq!(checked["text"], "✓ Checked");
-    assert_eq!(checked["enabled"], true);
+    let checked = inspect(&f, p);
+    assert_eq!(checked.settings(status)["text"], "✓ Checked");
+    assert_eq!(checked.settings(maintenance)["enabled"], true);
 }

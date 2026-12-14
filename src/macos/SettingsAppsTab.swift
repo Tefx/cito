@@ -119,10 +119,6 @@ extension Companion {
         updateConnectorCard(card)
     }
 
-    func appSetupHintKey(_ harness: String) -> TransientFeedbackStore.Key {
-        .init(.control, "app-setup-hint", authority: harness)
-    }
-
     var activeAppSessionCounts: [String: Int] {
         Dictionary(grouping: listeners, by: \.harness).mapValues { Set($0.map(\.session_id)).count }
     }
@@ -163,17 +159,15 @@ extension Companion {
     var resolvedSettingsApps: [AppSetupItem] {
         settings?.apps ?? harnesses.map { h in
             AppSetupItem(id: h.id, display_name: h.display_name, tier: h.tier,
-                configured: nil, status: "checking", detail: "", paths: [], surfaces: h.surfaces)
+                configured: nil, needs_reload: nil, status: "checking", detail: "", paths: [], surfaces: h.surfaces)
         }
     }
 
-    func projectedAppReloadHint(for app: AppSetupItem, candidate: Candidate?) -> String {
-        let command = harnesses.first(where: { $0.id == app.id })?.reload_command ?? candidate?.reload_command
-        if let command, !command.isEmpty, candidate?.reload_command.map({ $0 == command }) != false {
+    func appReloadHint(for app: AppSetupItem) -> String {
+        if let command = harnesses.first(where: { $0.id == app.id })?.reload_command, !command.isEmpty {
             return "Run \(command) in \(app.display_name), or restart the app."
         }
-        return candidate?.reload_hint ?? (app.detail.isEmpty || app.detail == "Connected"
-            ? "Reload or restart the app to pick up setup." : app.detail)
+        return "Reload or restart the app to pick up setup."
     }
 
     func buildAppsTab(in scroll: NSScrollView) {
@@ -231,6 +225,8 @@ extension Companion {
             case "checking": (statusText, statusColor) = (checkingTitle, CitoPalette.secondaryText)
             case "error": (statusText, statusColor) = ("Inspection failed", CitoPalette.dangerText)
             case "repair_needed": (statusText, statusColor) = ("Repair Needed", CitoPalette.warningText)
+            case _ where app.isConfigured && app.needs_reload == true:
+                (statusText, statusColor) = ("Reload Needed", CitoPalette.warningText)
             default:
                 (statusText, statusColor) = app.isConfigured ? ("Connected", CitoPalette.successText) : ("Not Set Up", CitoPalette.warningText)
             }
@@ -238,26 +234,12 @@ extension Companion {
             let statusHeight: CGFloat = surfaces == nil ? 18 : 16
             let dot=roundedView(NSRect(x:50,y:statusY+(statusHeight-6)/2,width:6,height:6),radius:3,color:statusColor)
             dot.identifier=NSUserInterfaceItemIdentifier("settings_app_status_dot:\(app.id)"); card.addSubview(dot)
-            let active = counts[app.id] ?? 0
-            let activeText = "\(active) active"
-            let hintKey = appSetupHintKey(app.id)
-            let showActiveCount = app.isConfigured && (app.detail.isEmpty || app.detail == "Connected")
-            let justConfigured = showActiveCount && feedback.deadline(hintKey) != nil
-            let reloadCandidate = available.first { $0.harness == app.id && $0.needs_reload == true }
-            let reloadHint = projectedAppReloadHint(for: app, candidate: reloadCandidate)
-            let detailText = checking ? "" : showActiveCount
-                ? (justConfigured || reloadCandidate != nil ? reloadHint : activeText) : app.detail
+            let detailText = checking ? "" : app.hasCleanInspection
+                ? (app.needs_reload == true ? appReloadHint(for: app) : "\(counts[app.id] ?? 0) active") : app.detail
             let status=textLabel(statusText + (detailText.isEmpty || detailText == statusText ? "" : " · " + detailText),NSRect(x:62,y:statusY,width:cardWidth-74,height:statusHeight),size:11,color:statusColor)
             status.autoresizingMask = [.width]
             status.identifier=NSUserInterfaceItemIdentifier("settings_app_status:\(app.id)"); status.lineBreakMode = .byTruncatingMiddle
             status.toolTip=([detailText]+app.paths).filter { !$0.isEmpty }.joined(separator:"\n"); card.addSubview(status)
-            if justConfigured {
-                feedback.observe(hintKey) { [weak self, weak status] in
-                    guard let self, !self.available.contains(where: { $0.harness == app.id && $0.needs_reload == true }) else { return }
-                    status?.stringValue = "Connected · \(activeText)"
-                    status?.toolTip = ([activeText] + app.paths).joined(separator: "\n")
-                }
-            }
             let checkTitle = "Check & Repair", repairTitle = "Repair", setupTitle = "Set Up", checkedTitle = "✓ Checked"
             let settingUpTitle = "Setting Up…", repairingTitle = "Repairing…"
             let (actionTitle, pendingTitle): (String, String)
@@ -268,16 +250,10 @@ extension Companion {
             default:
                 (actionTitle, pendingTitle) = app.isConfigured ? (checkTitle, checkingTitle) : (setupTitle, settingUpTitle)
             }
-            let btn = MenuControl(actionTitle,frame:NSRect(x:0,y:0,width:0,height:24),paddingX:6)
-            btn.identifier = NSUserInterfaceItemIdentifier("setup_app:\(app.id)")
-            btn.style = app.isConfigured ? .neutral : .prominent
             let applying = isPending("setup_apply", target: app.id)
-            btn.reservedTitles = [checkTitle, repairTitle, setupTitle, checkingTitle, settingUpTitle, repairingTitle, checkedTitle].map { ($0, nil) }
             let disconnecting = isPending("setup_remove_app", target: app.id)
-            btn.isEnabled = !checking && !applying && !disconnecting
-            if applying { btn.setPending(pendingTitle) }
-            else if app.hasCleanInspection { btn.showFeedback(checkedTitle, key: .init(.appCheck, app.id)) }
-            btn.pressed = { [weak self] in
+            let actionable = !checking && !applying && !disconnecting && !isPending("setup_disconnect_all")
+            let apply = { [weak self] in
                 guard let self, let current = resolvedSettingsApps.first(where: { $0.id == app.id }),
                       current.status != "checking", !isPending("setup_disconnect_all"), !isPending("setup_apply", target: app.id),
                       !isPending("setup_remove_app", target: app.id) else { return }
@@ -288,15 +264,63 @@ extension Companion {
                 feedback.expire(.init(.appCheck, current.id))
                 emit(["op":"setup_apply","harness":current.id], appCheck: current.hasCleanInspection)
             }
-            card.addSubview(btn)
-            var trailing: [NSView] = [btn]
-            if canDisconnect {
+            let disconnect = { [weak self] in
+                guard let self, let current = resolvedSettingsApps.first(where: { $0.id == app.id }),
+                      current.isConfigured || current.status == "repair_needed", !isPending("setup_apply", target: app.id),
+                      !isPending("setup_remove_app", target: app.id), !isPending("setup_disconnect_all") else { return }
+                emit(["op":"setup_remove_app","harness":app.id])
+            }
+            var trailing: [NSView] = []
+            if app.hasCleanInspection {
+                let overflow = MenuControl("…", frame: NSRect(x: 0, y: 0, width: 24, height: 24), symbol: "ellipsis")
+                overflow.identifier = NSUserInterfaceItemIdentifier("app_maintenance:\(app.id)")
+                let checkKey = TransientFeedbackStore.Key(.appCheck, app.id)
+                let detail = applying ? pendingTitle : disconnecting ? "Disconnecting…"
+                    : feedback.contains(checkKey) ? checkedTitle : "Manage \(app.display_name)"
+                overflow.toolTip = detail
+                overflow.setAccessibilityLabel("Manage \(app.display_name)")
+                overflow.setAccessibilityHelp(detail)
+                overflow.setAccessibilityRole(.menuButton)
+                overflow.isEnabled = actionable
+                let menu = NSMenu()
+                for (title, action) in [(checkTitle, apply), ("Disconnect", disconnect)] {
+                    let item = ActionMenuItem(title: title, action: #selector(ActionMenuItem.choose), keyEquivalent: "")
+                    item.target = item
+                    item.selected = action
+                    menu.addItem(item)
+                }
+                overflow.menu = menu
+                overflow.pressed = { [weak overflow] in
+                    guard let overflow else { return }
+                    menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -2), in: overflow)
+                }
+                card.addSubview(overflow)
+                trailing.append(overflow)
+                if applying || disconnecting || feedback.contains(checkKey) {
+                    let feedback = textLabel(detail, NSRect(x: 0, y: 0, width: measureTextWidth(detail, font: .systemFont(ofSize: 11)) + 6, height: 16),
+                        color: applying || disconnecting ? CitoPalette.secondaryText : CitoPalette.successText)
+                    feedback.identifier = NSUserInterfaceItemIdentifier("app_maintenance_feedback:\(app.id)")
+                    card.addSubview(feedback)
+                    trailing.insert(feedback, at: 0)
+                }
+            } else {
+                let btn = MenuControl(actionTitle, frame: NSRect(x: 0, y: 0, width: 0, height: 24), paddingX: 6)
+                btn.identifier = NSUserInterfaceItemIdentifier("setup_app:\(app.id)")
+                btn.style = .prominent
+                btn.reservedTitles = [checkTitle, repairTitle, setupTitle, checkingTitle, settingUpTitle, repairingTitle].map { ($0, nil) }
+                btn.isEnabled = actionable
+                if applying { btn.setPending(pendingTitle) }
+                btn.pressed = apply
+                card.addSubview(btn)
+                trailing.append(btn)
+            }
+            if canDisconnect && !app.hasCleanInspection {
                 let remove = MenuControl("Disconnect",frame:NSRect(x:0,y:0,width:0,height:24),paddingX:6)
                 remove.identifier = NSUserInterfaceItemIdentifier("remove_app:\(app.id)"); remove.style = .destructiveHover
-                remove.isEnabled = !applying && !disconnecting
+                remove.isEnabled = actionable
                 remove.reservedTitles = [("Disconnect", nil), ("Disconnecting…", nil)]
                 if disconnecting { remove.setPending("Disconnecting…") }
-                remove.pressed = { [weak self] in self?.emit(["op":"setup_remove_app","harness":app.id]) }
+                remove.pressed = disconnect
                 card.addSubview(remove); trailing.append(remove)
             }
             card.layoutHeader = { [trailing] card in

@@ -874,11 +874,15 @@ fn app_receipt_updates_only_its_tab_while_a_channel_editor_is_composing() {
     send_ui_fixture(&f, p, state_with_settings(cfg.clone()));
     control(&f, p, "open_settings");
     let app = cfg["apps"][0]["id"].as_str().unwrap();
-    let apply = format!("setup_app:{app}");
+    let maintenance = format!("app_maintenance:{app}");
+    let feedback = format!("app_maintenance_feedback:{app}");
     let status = format!("settings_app_status:{app}");
-    control(&f, p, &apply);
+    f.send(
+        p,
+        json!({"op":"test_settings_menu_command","id":maintenance,"title":"Check & Repair"}),
+    );
     let request = latest(&f, p, "setup_apply");
-    assert_eq!(inspect(&f, p).settings(&apply)["text"], "Checking…");
+    assert_eq!(inspect(&f, p).settings(&feedback)["text"], "Checking…");
     control(&f, p, "settings_tab:channels");
     let field = "channel_field:channel:account";
     f.send(p, json!({"op":"test_focus_field","id":field}));
@@ -912,7 +916,7 @@ fn app_receipt_updates_only_its_tab_while_a_channel_editor_is_composing() {
         }
     };
 
-    cfg["apps"][0]["detail"] = json!("Verified installation");
+    cfg["apps"][0]["needs_reload"] = json!(true);
     f.send(p, json!({"op":"settings","ok":true,"source_op":"setup_apply","request_id":request["request_id"],"settings":cfg}));
     let after = inspect(&f, p);
     assert_same_editor(&after);
@@ -927,7 +931,7 @@ fn app_receipt_updates_only_its_tab_while_a_channel_editor_is_composing() {
     assert_eq!(after["pending_app_checks"], json!([]));
     assert_eq!(
         after.settings(&status)["text"],
-        "Connected · Verified installation"
+        "Reload Needed · Reload or restart the app to pick up setup."
     );
     let hub_row = after.settings("settings_hub:personal");
     assert!(hub_row["instance"].is_string());
@@ -1065,7 +1069,7 @@ fn v45_menu_candidate_timestamp_empty_drawer_and_active_rename_stability() {
     assert_eq!(mounted["field_editors"][0]["selection_length"], title.len());
     f.send(
         p,
-        json!({"op":"test_editor_marked","surface":"menu","value":"draft"}),
+        json!({"op":"test_editor_marked","surface":"menu","value":"編集中"}),
     );
     let editing = inspect(&f, p);
     assert_eq!(editing["field_editors"][0]["marked"], true);
