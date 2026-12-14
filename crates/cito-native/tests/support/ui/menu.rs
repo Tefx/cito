@@ -29,6 +29,21 @@ fn shortcut_badge_and_available_updates_fit_the_menu_in_both_appearances() {
         assert_eq!(badge["text"], "⌃⌥K");
         assert!(badge["contrast"].as_f64().unwrap() >= 4.5);
         assert_eq!(dir["tooltip"], "Quick Search (⌘K in Cito · ⌃⌥K anywhere)");
+        assert_eq!(s.menu("open_settings")["tooltip"], "");
+        assert_eq!(s.menu("open_activity")["tooltip"], "");
+        let inbox = s.menu("open_activity_title");
+        for id in ["open_directory_title", "open_settings_title"] {
+            let title = s.menu(id);
+            assert_eq!(title["y"], inbox["y"], "{id}");
+            assert_eq!(title["height"], inbox["height"], "{id}");
+        }
+        let subtitle = s.menu("activity_unread_badge");
+        for id in ["directory_global_shortcut_badge", "settings_shortcut_badge"] {
+            let label = s.menu(id);
+            assert_eq!(label["hidden"], false, "{id}");
+            assert_eq!(label["y"], subtitle["y"], "{id}");
+            assert_eq!(label["height"], subtitle["height"], "{id}");
+        }
     }
     for (owner, status, release, action) in [
         ("unmanaged", "unmanaged", None, None),
@@ -213,14 +228,17 @@ fn pin_states_follow_hub_mode_and_idle_capability_without_squeezing_the_title() 
                     {
                         let button = s.menu(&format!("{action}:{id}"));
                         assert_eq!(button["text"], text);
-                        assert_eq!(button["y"], message["y"]);
+                        let center = |v: &Value| {
+                            v["y"].as_f64().unwrap() + v["height"].as_f64().unwrap() / 2.0
+                        };
+                        assert_eq!(center(&button), center(&message));
                     }
                     let title = s.menu(&format!("session_title:{id}"));
                     assert!(title["width"].as_f64().unwrap() >= 150.0, "{title}");
-                    assert!(title["tooltip"]
-                        .as_str()
-                        .unwrap()
-                        .starts_with(title["text"].as_str().unwrap()));
+                    assert_eq!(
+                        title["tooltip"], title_text,
+                        "The clipped title is recoverable"
+                    );
                     if !hub_auto {
                         control(&f, p, &format!("more:{id}"));
                         assert_eq!(inspect(&f, p).menu(&format!("session:{id}"))["height"], 46);
@@ -268,7 +286,7 @@ fn pin_states_follow_hub_mode_and_idle_capability_without_squeezing_the_title() 
 }
 
 #[test]
-fn compact_session_shows_passive_indicators_and_full_detail_tooltip() {
+fn compact_session_shows_passive_indicators_and_tooltips_only_for_hidden_text() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let id = "personal:repo-abcdefghijkl";
@@ -310,14 +328,34 @@ fn compact_session_shows_passive_indicators_and_full_detail_tooltip() {
     }
     let detail = s.menu(&format!("session_detail:{id}"));
     assert_eq!(detail["text"], "/tmp · main — Schema work");
-    assert_eq!(detail["tooltip"], "Fix\n/tmp\nmain\nSchema work");
+    assert_eq!(detail["tooltip"], "");
+    assert_eq!(title["tooltip"], "");
     assert_eq!(detail["maximum_lines"], 1);
     assert_eq!(detail["truncates_tail"], true);
     let more = s.menu(&format!("more:{id}"));
     assert_eq!(more["symbol"], "ellipsis");
     assert_eq!([&more["width"], &more["height"]], [&json!(22), &json!(22)]);
 
+    let long_title = "A conversational title that cannot fit in this card ".repeat(3);
+    frame["listeners"][0]["title"] = json!(long_title.trim());
+    let long_about = "Detailed work on the schema ".repeat(5);
+    frame["listeners"][0]["display_about"] = json!(long_about.trim());
+    send_ui_fixture(&f, p, frame.clone());
+    let hidden = inspect_unchecked(&f, p, None);
+    assert_eq!(
+        hidden.menu(&format!("session_title:{id}"))["tooltip"],
+        long_title.trim()
+    );
+    let detail = hidden.menu(&format!("session_detail:{id}"));
+    assert_eq!(
+        detail["tooltip"],
+        format!("/tmp · main — {}", long_about.trim())
+    );
+    assert_eq!(hidden["clipped_views"], json!([]));
+
     frame["hubs"][0]["auth_mode"] = json!("token");
+    frame["listeners"][0]["title"] = json!("Fix");
+    frame["listeners"][0]["display_about"] = json!("Schema work");
     frame["listeners"][0]["branch"] = json!("HEAD");
     send_ui_fixture(&f, p, frame);
     control(&f, p, &format!("more:{id}"));
@@ -424,7 +462,10 @@ fn errors_unwrap_protocol_diagnostics_preserve_word_boundaries_and_expand_discov
             })
             .unwrap();
         assert_eq!(label["width"], 282);
-        assert_eq!(label["tooltip"], format!("Fixture · {}", clean.trim()));
+        assert_eq!(
+            label["tooltip"], "",
+            "Fully wrapped diagnostics do not need an echo"
+        );
         assert!(label["height"].as_f64().unwrap() > 26.0);
         assert!(row["height"].as_f64().unwrap() >= label["height"].as_f64().unwrap() + 8.0);
     }
@@ -744,7 +785,24 @@ fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_cha
     cycle.send_command(json!({"op":"test_composer_input","value":"Keep this message"}));
     cycle.until(|s| s.menu(&format!("more:{id}")).is_object());
     cycle.control(&format!("more:{id}"));
-    cycle.until(|s| s.menu(&format!("scope:{id}"))["enabled"] == true);
+    let scope = format!("scope:{id}");
+    let initial = cycle.until(|s| s.menu(&scope)["enabled"] == true);
+    let other_scope = if initial.menu(&scope)["selected_id"] == "self" {
+        "workspace"
+    } else {
+        "self"
+    };
+    cycle.pick(&scope, other_scope);
+    cycle.until(|s| s.menu(&scope)["selected_id"] == other_scope);
+    assert_eq!(
+        f.snapshot()["listeners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["scoped_id"] == id)
+            .unwrap()["scope"],
+        other_scope
+    );
     f.action_ok(json!({"op":"hub_action","action":"login","hub":"work"}));
     let renewed = cycle.until(|s| {
         s.settings("inbox_control_title")["text"] == "Inbox · @renamed"
@@ -945,6 +1003,18 @@ fn menu_stop_and_detach_keep_hub_device_and_session_scopes_distinct() {
     let filtered = ui.inspect();
     assert_eq!(filtered.menu("fleet_device_picker")["selected_id"], device);
     assert!(filtered.menu(&format!("session:{id}")).is_null());
+    let stop = filtered.menu("stop_all");
+    let detach = filtered.menu("detach_inbox_device");
+    assert_eq!(stop["symbol"], "stop.fill");
+    assert_eq!(detach["symbol"], "rectangle.portrait.and.arrow.right");
+    assert!(stop["tooltip"]
+        .as_str()
+        .unwrap()
+        .contains("The inbox and other devices are unchanged."));
+    assert!(detach["tooltip"]
+        .as_str()
+        .unwrap()
+        .contains("Agent sessions, other devices, and channels stay attached."));
     ui.control("stop_all");
     wait(|| agents() == std::slice::from_ref(&pinned));
     assert!(!auto_listen("work"));
@@ -1457,7 +1527,9 @@ fn dynamic_identity_and_error_labels_keep_full_tooltips_without_layout_overflow(
         send_companion(&f, p, frame.clone());
         send_companion(&f, p, json!({"op":"error","error":error}));
         let s = stress_inspect();
-        tooltip(&s, "items", &clean_error);
+        assert!(nodes(&s.menu("menu_error_row")["children"])
+            .iter()
+            .any(|n| n["text"] == clean_error && n["tooltip"] == ""));
         assert!(s.menu("switch_hub:personal:repo-abcdefghijkl").is_null());
         let pill = s.menu("menu_hub_picker").option(&hub);
         assert!(pill["tooltip"].as_str().unwrap().contains(&hub));
@@ -1799,6 +1871,9 @@ fn fleet_device_filter_preserves_recency_while_tracking() {
         let mut row = peer(id);
         row["host_id"] = json!(id);
         row["host_name"] = json!(name);
+        if id == "a" {
+            row["availability"] = json!("DISCONNECTED_RETAINED");
+        }
         fleet.push(fixture_fleet_route(&row, false));
     }
     frame["fleet"] = json!(fleet);
@@ -1813,6 +1888,10 @@ fn fleet_device_filter_preserves_recency_while_tracking() {
     };
     assert_eq!(order(&start, "toggle_fleet_host:"), ["this-mac", "a", "z"]);
     assert_eq!(
+        listening_header(&start),
+        "LISTENING SESSIONS · 4 · 1 Offline"
+    );
+    assert_eq!(
         start.menu("fleet_device_picker").option("this-mac")["title"],
         "This Mac"
     );
@@ -1820,6 +1899,16 @@ fn fleet_device_filter_preserves_recency_while_tracking() {
     let filtered = inspect(&f, p);
     assert_eq!(filtered.menu("fleet_device_picker")["selected_id"], "a");
     assert_eq!(order(&filtered, "toggle_fleet_host:"), ["a"]);
+    assert_eq!(
+        listening_header(&filtered),
+        "LISTENING SESSIONS · 0 · 1 Offline"
+    );
+    assert_eq!(
+        filtered.menu("toggle_fleet_host:a")["text"],
+        "Alpha · 0 · 1 Offline"
+    );
+    let offline = filtered.menu("session_detail:a:personal:a");
+    assert!(offline["text"].as_str().unwrap().starts_with("Offline"));
     pick(&f, p, "fleet_device_picker", "this-mac");
     let filtered = inspect(&f, p);
     assert_eq!(order(&filtered, "toggle_fleet_host:"), ["this-mac"]);
@@ -1918,17 +2007,38 @@ fn available_menu_counts_full_daemon_inventory_before_preview() {
         let header = format!("AVAILABLE ON THIS MAC · {total}");
         let snapshot = ui.until(|s| s.menu("toggle_available")["text"] == header);
         let overflow = snapshot.menu("show_all_available");
-        if total > 8 {
+        if total > 50 {
+            assert_eq!(
+                overflow["text"],
+                format!("Browse in Directory… (up to 50 of {total})")
+            );
+        } else if total > 8 {
             assert_eq!(overflow["text"], format!("Show all {total} in Directory…"));
         } else {
             assert!(overflow.is_null());
         }
     };
-    for total in [8, 60, 0, 9] {
+    for total in [8, 50, 60, 0, 9] {
         let sessions: Vec<_> = (1..=total).map(|i| json!({"harness":"fixture","session_id":format!("session-{i}"),"title":format!("Review {i}"),"cwd":f.home})).collect();
         fs::write(f.state.join("plugins/fixture/options.json"), json!({"session_id":"session-1","status":"alive","outcome":"delivered","sessions":sessions}).to_string()).unwrap();
         f.action_ok(json!({"op":"refresh_available"}));
         check(&mut ui, total);
+        if total >= 50 {
+            let page = f.action_ok(json!({"op":"query_directory","hub":"local","query":"","scope":"all","harness":"all"}));
+            assert_eq!(page["local_candidate_total"], total);
+            assert_eq!(page["local_candidates"].as_array().unwrap().len(), 50);
+            if total > 50 {
+                ui.control("show_all_available");
+                ui.until(|s| {
+                    s["directory_hub"] == "local"
+                        && s.directory("directory_summary")["text"]
+                            .as_str()
+                            .is_some_and(|text| text.ends_with(" · 50 on this Mac"))
+                });
+                ui.control("close_directory");
+                ui.send_command(json!({"op":"test_menu_open"}));
+            }
+        }
         let frame = f.snapshot();
         assert_eq!(frame["available"].as_array().unwrap().len(), total.min(8));
         assert!(frame["hubs"]
@@ -2104,8 +2214,15 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
     assert_eq!(listening_header(&s), "LISTENING SESSIONS");
     assert_eq!(s["available_count"], 5);
     assert_eq!(s.menu("menu_hub_picker").option("work")["title"], "work");
-    assert_eq!(s.menu("toggle_auto_listen")["text"], "Auto-Listen: Off");
+    let checkbox = s.menu("toggle_auto_listen");
+    assert_eq!(checkbox["text"], "Auto-Listen: Off");
+    assert_eq!(checkbox["accessibility_role"], "AXCheckBox");
+    assert_eq!(checkbox["accessibility_value"], 0);
     control(&f, p, "toggle_auto_listen");
+    assert_eq!(
+        inspect(&f, p).menu("toggle_auto_listen")["accessibility_value"],
+        0
+    );
     wait(|| {
         f.frames(p)
             .iter()
@@ -2173,12 +2290,16 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
             toggle["x"].as_f64().unwrap() + toggle["width"].as_f64().unwrap()
                 < auto_after["x"].as_f64().unwrap()
         );
-        for control in [toggle, auto_after] {
-            assert!(
-                control["label_measured_width"].as_f64().unwrap()
-                    <= control["label_width"].as_f64().unwrap()
-            );
-        }
+        assert_eq!(auto_after["accessibility_role"], "AXCheckBox");
+        assert_eq!(auto_after["accessibility_value"], 1);
+        assert!(
+            auto_after["intrinsic_width"].as_f64().unwrap()
+                <= auto_after["width"].as_f64().unwrap()
+        );
+        assert!(
+            toggle["label_measured_width"].as_f64().unwrap()
+                <= toggle["label_width"].as_f64().unwrap()
+        );
         assert_eq!(s["clipped_views"], json!([]), "{appearance}");
         assert_eq!(s["overlapping_siblings"], json!([]), "{appearance}");
         assert_eq!(s.menu("reload:fixture:reload")["text"], "/refresh");
@@ -2201,6 +2322,7 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
     assert!(s.menu("auto_listen_reload_status").is_null());
     assert_eq!(s.menu("toggle_group:fixture")["symbol"], "chevron.down");
     assert_eq!(s.menu("toggle_group:fixture")["text"], "Fixture · 1 recent");
+    assert_eq!(s.menu("toggle_group:fixture")["tooltip"], "");
     let recent = s.menu("listen:fixture:recent");
     assert_eq!(recent["enabled"], false);
     assert_eq!(recent["tooltip"], "Open this session to listen");
@@ -2376,7 +2498,8 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     assert_eq!(s["button_title"], "");
     let candidate = s.menu("candidate_title:fixture:candidate");
     assert_eq!(candidate["text"], "Fixture");
-    assert_eq!(candidate["tooltip"], "Fixture — /tmp");
+    assert_eq!(candidate["tooltip"], "");
+    assert_eq!(s.menu("candidate_cwd:fixture:candidate")["tooltip"], "");
     assert_eq!(
         s.menu("listen:fixture:candidate")["tooltip"],
         "Start listening in Fixture"
@@ -2549,34 +2672,38 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     next["hubs"][1]["auth_mode"] = json!("oidc");
     next["hubs"][1]["supports_workspace_scope"] = json!(true);
     send_companion(&f, p, next.clone());
-    let scope_before = inspect(&f, p).menu("scope:work:repo-workabcdefgh");
-    assert_eq!(scope_before["text"], "Only Me");
-    assert!(scope_before["tooltip"]
-        .as_str()
-        .unwrap()
-        .contains("Click to share with everyone."));
-    control(&f, p, "scope:work:repo-workabcdefgh");
-    wait(|| f.frames_for(p, "set_scope").count() == 1);
-    let scope_after = inspect(&f, p).menu("scope:work:repo-workabcdefgh");
-    assert_eq!(scope_after["width"], scope_before["width"]);
-    assert_eq!(scope_after["x"], scope_before["x"]);
-    let scope_team = scope_after;
-    assert_eq!(scope_team["text"], "Everyone");
-    assert_eq!(scope_team["background"], scope_before["background"]);
-    assert!(scope_team["tooltip"]
-        .as_str()
-        .unwrap()
-        .contains("Click to restrict to Only Me."));
-    control(&f, p, "scope:work:repo-workabcdefgh");
-    let scope_self = inspect(&f, p).menu("scope:work:repo-workabcdefgh");
-    assert_eq!(scope_self["text"], "Only Me");
-    assert_eq!(scope_self["width"], scope_team["width"]);
-    assert_eq!(scope_self["x"], scope_team["x"]);
-    let scopes: Vec<_> = f.frames_for(p, "set_scope").collect();
-    assert!(!scopes.iter().any(|v| v["hub"] == "personal"));
-    assert!(scopes.iter().any(|v| v["hub"] == "work"));
-    assert_eq!(scopes[0]["scope"], "workspace");
-    assert_eq!(scopes[1]["scope"], "self");
+    let scope_id = "scope:work:repo-workabcdefgh";
+    let before = inspect(&f, p).menu(scope_id);
+    assert_eq!(before["kind"], "popup");
+    assert_eq!(before["selected_id"], "self");
+    assert_eq!(before.option("self")["title"], "Only Me");
+    assert_eq!(before.option("workspace")["title"], "Everyone");
+    pick(&f, p, scope_id, "workspace");
+    let rejected = latest(&f, p, "set_scope");
+    assert_eq!(rejected["hub"], "work");
+    assert_eq!(rejected["scope"], "workspace");
+    assert_eq!(inspect(&f, p).menu(scope_id)["selected_id"], "self");
+    pick(&f, p, scope_id, "workspace");
+    assert_eq!(f.frames_for(p, "set_scope").count(), 1);
+    f.send(p, json!({"op":"error","source_op":"set_scope","hub":"work","request_id":rejected["request_id"],"error":"Visibility was not changed."}));
+    assert_eq!(inspect(&f, p).menu(scope_id)["text"], "Only Me");
+    pick(&f, p, scope_id, "workspace");
+    let accepted = latest(&f, p, "set_scope");
+    assert_ne!(accepted["request_id"], rejected["request_id"]);
+    assert_eq!(inspect(&f, p).menu(scope_id)["text"], "Only Me");
+    next["listeners"][1]["scope"] = json!("workspace");
+    let mut receipt = next.clone();
+    receipt["source_op"] = json!("set_scope");
+    receipt["request_id"] = accepted["request_id"].clone();
+    receipt["ok"] = json!(true);
+    receipt["committed"] = json!(true);
+    receipt["hub"] = json!("work");
+    send_companion(&f, p, receipt);
+    let shared = inspect(&f, p).menu(scope_id);
+    assert_eq!(shared["selected_id"], "workspace");
+    assert_eq!(shared["text"], "Everyone");
+    assert_eq!(shared["width"], before["width"]);
+    assert_eq!(shared["x"], before["x"]);
     control(&f, p, "rename:work:repo-workabcdefgh");
     assert!(!inspect(&f, p)
         .menu("rename_field:work:repo-workabcdefgh")
@@ -2596,6 +2723,12 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     let editing = inspect(&f, p);
     assert_eq!(editing["field_editors"][0]["attached"], true);
     assert_eq!(editing["field_editors"][0]["marked"], true);
+    let mut sibling = next["listeners"][1].clone();
+    sibling["listener_id"] = json!("c_sibling");
+    sibling["session_id"] = json!("sibling");
+    sibling["scoped_id"] = json!("work:sibling");
+    next["listeners"].as_array_mut().unwrap().push(sibling);
+    next["available"] = json!([{"harness":"fixture","session_id":"rename-candidate","title":"Other session","cwd":"/tmp","endpoint_pid":4242}]);
     next["unread_count"] = json!(1);
     send_companion(&f, p, next);
     let refreshed = inspect(&f, p);
@@ -2619,6 +2752,37 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
         refreshed["rename_field_identity"], editing["rename_field_identity"],
         "A background refresh must retain the native rename field and its editor"
     );
+    for (toggle, row) in [
+        ("toggle_available", "group:fixture"),
+        ("toggle_group:fixture", "candidate:fixture:rename-candidate"),
+        ("toggle_fleet_host:this-mac", "session:work:sibling"),
+    ] {
+        let visible_before = inspect(&f, p).menu(row).is_object();
+        for visible in [!visible_before, visible_before] {
+            control(&f, p, toggle);
+            let toggled = inspect(&f, p);
+            assert_eq!(toggled.menu(row).is_object(), visible, "{toggle}");
+            assert_eq!(
+                toggled["rename_field_identity"], editing["rename_field_identity"],
+                "{toggle}"
+            );
+            for property in [
+                "instance",
+                "attached",
+                "marked",
+                "selection_location",
+                "selection_length",
+            ] {
+                assert_eq!(
+                    toggled["field_editors"][0][property], editing["field_editors"][0][property],
+                    "{toggle}: {property}"
+                );
+            }
+        }
+        if toggle == "toggle_available" && !visible_before {
+            control(&f, p, toggle);
+        }
+    }
     f.send(
         p,
         json!({"op":"test_settings_input","id":field,"value":"Backend API","via_editor":true}),
@@ -2805,10 +2969,17 @@ fn listening_viewport_accounts_for_host_header_and_reveals_the_expanded_row() {
     assert!(inline.menu("active_scroll").is_null());
     let more_last = "more:personal:session-3";
     f.send(p, json!({"op":"test_menu_open"}));
+    control(&f, p, "toggle_available");
+    let available = inspect(&f, p);
+    assert!(
+        available.menu("active_scroll").is_null(),
+        "Four cards plus the host header fit"
+    );
+    assert!(available.menu("session:personal:session-3").is_object());
     control(&f, p, more_last);
-    let expanded_inline = inspect(&f, p);
-    let scroll = expanded_inline.menu("active_scroll");
-    assert_eq!(scroll["height"], 230);
+    let expanded = inspect(&f, p);
+    let scroll = expanded.menu("active_scroll");
+    assert_eq!(scroll["height"], 162);
     assert_eq!(scroll["document_height"], 236);
     assert!(scroll["fully_visible_rows"]
         .as_array()
@@ -2817,17 +2988,6 @@ fn listening_viewport_accounts_for_host_header_and_reveals_the_expanded_row() {
     control(&f, p, more_last);
     assert!(inspect(&f, p).menu("active_scroll").is_null());
     control(&f, p, "toggle_available");
-    assert_eq!(inspect(&f, p).menu("active_scroll")["height"], 184);
-    let mut three = frame.clone();
-    three["listeners"] = json!(rows[..3]);
-    send_ui_fixture(&f, p, three);
-    assert!(inspect(&f, p).menu("active_scroll").is_null());
-    control(&f, p, "more:personal:session-2");
-    let scroll = inspect(&f, p).menu("active_scroll");
-    assert_eq!(scroll["height"], 184);
-    assert_eq!(scroll["document_height"], 190);
-    control(&f, p, "more:personal:session-2");
-    control(&f, p, "toggle_available");
 
     frame["listeners"] = json!(rows);
     send_ui_fixture(&f, p, frame.clone());
@@ -2835,13 +2995,13 @@ fn listening_viewport_accounts_for_host_header_and_reveals_the_expanded_row() {
     let resting = inspect(&f, p);
     assert_eq!(listening_header(&resting), "LISTENING SESSIONS · 6");
     let scroll = resting.menu("active_scroll");
-    assert_eq!(scroll["height"], 230);
-    assert_eq!(scroll["content_height"], 230);
+    assert_eq!(scroll["height"], 254);
+    assert_eq!(scroll["content_height"], 254);
     assert_eq!(scroll["document_height"], 300);
     assert_eq!(
         scroll["fully_visible_rows"],
         json!(std::iter::once("fleet_group:this-mac".to_owned())
-            .chain((0..4).map(|i| format!("session:personal:session-{i}")))
+            .chain((0..5).map(|i| format!("session:personal:session-{i}")))
             .collect::<Vec<_>>())
     );
     let id = "personal:session-4";
@@ -2851,7 +3011,7 @@ fn listening_viewport_accounts_for_host_header_and_reveals_the_expanded_row() {
     let expanded = inspect(&f, p);
     assert_eq!(expanded.menu(&row)["height"], 74);
     let scroll = expanded.menu("active_scroll");
-    assert_eq!(scroll["height"], 230);
+    assert_eq!(scroll["height"], 208);
     assert!(
         scroll["fully_visible_rows"]
             .as_array()
@@ -2961,7 +3121,7 @@ fn stop_this_mac_applies_to_selected_hub_even_without_local_agent_sessions() {
     assert_eq!(enabled.menu("stop_all")["enabled"], true);
     assert_eq!(
         enabled.menu("stop_all")["tooltip"],
-        "Stop this Mac's agent listeners on work and disable Auto-Listen"
+        "Stop this Mac's agent sessions on work and turn off Auto-Listen. The inbox and other devices are unchanged."
     );
     control(&f, p, "stop_all");
     let action = latest(&f, p, "unlisten_all");
