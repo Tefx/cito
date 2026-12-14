@@ -75041,426 +75041,6 @@ phases:
       cargo build --release --locked (0 warnings, 8 tracked arm64 Mach-O artifacts
       updated), and isolated candidate ZIP/Cito.app/health/status/stdio MCP smoke
       passed with scratch cleaned. Zero version bump, push, tag, or publication.'
-  - id: v104.verify-cutover-runtime
-    name: Independent Cutover Runtime, Installed-App Smoke & Cross-Viewport Browser
-      Verification
-    status: pending
-    description: "step_type: verification\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
-      \ system-rewrite]\n\nDeliver:\n- Independent FULL/DELTA cutover runtime & installed-app\
-      \ verification (`SHIP-01`, `SHIP-03`, `SHIP-04`) bound to post-`v104.fix-rename-refusal-and-unreachable-docs`\
-      \ `HEAD`, incorporating Architect rulings `local:sig_2449232a5d97491ca5cbf61bfb4d962e`,\
-      \ `local:sig_01142bb236b8422898d4497d65d65121`, `local:sig_adb2c72dd9304cf0bf687627fdbba487`,\
-      \ `PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE` `local:sig_4b8161ab5aaa4242b898b0de70a73655`,\
-      \ and Tier 2 remediation ruling `local:sig_dd8766b9eae942498bd57740c7d77d47`\
-      \ as narrowed by `local:sig_0c17b6f606a94f8bac0d546a34fdc040`:\n  1. Confirm\
-      \ OIDC pseudonym-revert baseline files (`crates/cito-native/src/core/auth.rs`,\
-      \ `crates/cito-native/src/core/identity.rs`, `crates/cito-native/tests/hub/auth_cases.rs`,\
-      \ `site/docs/{architecture,guide}.html`) remain byte-identical to `34705c6c`\
-      \ (with `docs/DESIGN.md` differing from `34705c6c` only at line 420 for the\
-      \ unreachable-fallback qualification), while verifying the rebuilt staged binaries\
-      \ (`bin/**`, `plugins/*/bin/**`, version `0.32.0` unchanged) and installed-app\
-      \ smoke runtime on the post-remediation `HEAD`:\n     - Verify the retained\
-      \ authorized remediation scope from `local:sig_dd8766b9eae942498bd57740c7d77d47`\
-      \ as narrowed by `local:sig_0c17b6f606a94f8bac0d546a34fdc040` (`MAC-*` All Hubs\
-      \ rename Hub-scoping + `DELTA-MAC-RENAME-REFUSAL-SETTLEMENT` non-silent disabled-Rename\
-      \ refusal preserving typed title on same-target revocation/authority loss, `Listen\
-      \ -> Compose` `openComposer` conflict check without unrelated Settings draft\
-      \ blocking, unified Directory projection availability/execution without same-scope\
-      \ background-refresh click swallowing, bulk-confirm `Send`/`Cancel`/edit disabled\
-      \ state, and unknown-send duplication & Activity non-proof warning; `CLI` removal\
-      \ of `split_whitespace` secondary re-wrapping and unbadged `compact_cwd` using\
-      \ `sanitize_single_line_text` while keeping `--json` and `[trust:` badge anti-spoofing;\
-      \ `Join` undetermined invite preview returning `\"auto\"` / `\"none\"` for `local://`\
-      \ while preserving explicit/saved modes and discovery fallback; `site-clipboard.mjs`\
-      \ `WEB-01` 110-pair inclusion+uniqueness check not freezing new IDs; `Pi` `cito-bridge.ts:328`\
-      \ pending call card without mechanical `\"Next: Wait for the response.\"`),\
-      \ plus the `wait_oidc` readiness fix (`cli_status_keeps_verified_oidc_identity_in_json_only`)\
-      \ and `40946a18` human-readable `cito status` omitting `Principal ID:` / `OIDC\
-      \ subject:` while `--json` and macOS **Settings → Hubs & Network → More** preserve\
-      \ verified claims. Per `local:sig_0c17b6f606a94f8bac0d546a34fdc040`, do NOT\
-      \ require in-lock `admit_invite_review` deduplication at `http_actions.rs:1936`\
-      \ (`http_actions.rs` remains unchanged from `15def17c`, keeping existing `ACCOUNT_PUBLICATION`\
-      \ lock + `check_review`), rewriting `HeadlessOracle.swift:1229-1287` (`generatedActivityText`),\
-      \ or removing/gating release `DirectoryCell.swift` `activityItem` retention\
-      \ (`HeadlessOracle.swift` only adds minimal `test_directory_menu_command` /\
-      \ `directoryInteractionWindow` / rename-sheet oracle helpers; `DirectoryCell.swift`\
-      \ only updates `DirectoryCandidateCellView.updateActionAvailability`).\n  2.\
-      \ Apply `UX-03` narrowed scope + `SCOPE_BOUNDARY_CLOSE` (`local:sig_4b8161ab5aaa4242b898b0de70a73655`):\
-      \ retain the original, reusable, existing-visibility-bounded public username\
-      \ and route required by OPS even when derived from `sub` in the absence of profile\
-      \ claims; exclude ONLY that necessary public address derivation (`auth.rs:517`\
-      \ `owner_user` / `identity.rs` / `34705c6c` baseline behavior); do NOT exempt\
-      \ extra printing of raw `sub`, `issuer`, `principal_id`, or expanded visibility.\
-      \ Accept on accurate usability of normal addresses and absence of extraneous\
-      \ diagnostic disclosures (no global banned-word grep).\n  3. Real browser verification\
-      \ of `site/` (focused on `site/docs/hosting.html#oidc` delta + `site-clipboard.mjs`\
-      \ + cross-viewport traces across `320/375/390/760/768/1024/1280/1440 px` & `200%`\
-      \ zoom, dark/light, keyboard/focus, no-JS walkthrough deep links, clipboard\
-      \ deny/delay/double-click fallback (`E2E-01`, `E2E-17`)):\n     - [V104-RUNTIME-WEB-01\
-      \ `INTERNAL_CONTRACT_REPAIR`] Map `E2E-17` walkthrough panel 2 directly to `#stage-arrive`\
-      \ (110/110 baseline IDs; no `#stage-escalate` alias).\n     - Confirm `SITE-FOCUS-01`,\
-      \ `SITE-HISTORY-01`, and `SITE-TRACE-01` remain closed.\n  4. [D07 `INTERNAL_CONTRACT_REPAIR`]\
-      \ Verify `packaging/release.py check`, candidate `bundle` compatibility with\
-      \ the rebuilt staged binaries, and offline `packaging/test_release.py` (positive\
-      \ + negative `check_pages_release` commit-matching guard cases) without triggering\
-      \ live GitHub Actions.\n  5. Tag any unavailable browser engine, host app, physical\
-      \ display / Increase Contrast, real Telegram/OIDC provider, or production deployment\
-      \ check honestly as `UNPROVEN`. Note `MAC-CONTRAST-01` is `SCOPE_BOUNDARY_CLOSE`\
-      \ (uncustomized native AppKit checkbox border in offscreen `darkAqua`; no `src/macos/`\
-      \ checkbox override).\n\nBoundary:\n- Read-only (`no_repo_change`); disposable\
-      \ temp directories only; zero host `/Applications` or user `~/.cito` mutation,\
-      \ zero external sends, zero publishing, zero live GitHub Actions triggers.\n\
-      \nAdmit:\n- `verifier.report.v2` bound to final post-`v104.fix-rename-refusal-and-unreachable-docs`\
-      \ `HEAD` with commands, exit codes, rebuilt binary/installed-app smoke proof,\
-      \ targeted verification of the retained `local:sig_dd8766b9eae942498bd57740c7d77d47`\
-      \ / `local:sig_0c17b6f606a94f8bac0d546a34fdc040` remediation scope + `DELTA-MAC-RENAME-REFUSAL-SETTLEMENT`\
-      \ & `wait_oidc` readiness/docs, and honest `UNPROVEN` list.\n\nRecovery:\n-\
-      \ Report blocking cutover defects with exact reproduction steps without altering\
-      \ repo files."
-    verification: Independent FULL cutover runtime & installed-app smoke on rebuilt
-      post-remediation HEAD binaries (verifying retained local:sig_dd8766b9eae942498bd57740c7d77d47
-      remediation mechanisms as narrowed by local:sig_0c17b6f606a94f8bac0d546a34fdc040,
-      wait_oidc readiness fix, 34705c6c OIDC baseline files, site-clipboard.mjs, pi-bridge.mjs,
-      site/docs/hosting.html#oidc browser verification, and packaging/release.py check
-      + offline test_release.py; marking unavailable hosts/browsers UNPROVEN).
-    evidence_template: 'verifier.report.v2: isolated Cito.app smoke, v0.32.0 upgrade/rollback
-      check, E2E-01/17 browser viewport traces, unstubbed host checks, explicit UNPROVEN
-      list.'
-    refs:
-    - docs/EXPERIENCE.md
-    - packaging/release.py
-    - packaging/test_release.py
-    - .github/workflows/pages.yml
-    - site/index.html
-    - crates/cito-native/tests/support/distribution.rs
-    - crates/cito-native/tests/support/site-clipboard.mjs
-    depends_on:
-    - v104.consolidate-and-release-build
-    - v104.fix-site-docs-and-pages-guard
-    - v104.fix-directory-copy-ax-and-design-notes
-    - v104.fix-activity-destination-details-and-captures
-    - v104.fix-oracle-activity-hub-collision
-    - v104.fix-activity-human-fallback-and-oracle
-    - v104.fix-cli-status-provider-subject-disclosure
-    - v104.fix-feedback-raw-output-note
-    - v104.fix-oidc-fallback-owner-user-and-status-test
-    - v104.revert-oidc-pseudonym-keep-readiness-and-note
-    - v104.consolidate-remediation-and-release-build
-    - v104.fix-rename-refusal-and-unreachable-docs
-    agent: integration-verifier
-  - id: v104.audit-site-and-docs
-    name: Independent Cutover Visual & Accessibility Audit (5 Public Pages, Art &
-      Mac Captures)
-    status: pending
-    description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
-      - Independent FULL/DELTA multimodal visual, UX, and accessibility audit of all\
-      \ 5 redesigned public web pages (`site/index.html`, `site/docs/{guide,hosting,plugins,architecture}.html`),\
-      \ refreshed real Mac screenshots, text-free cobalt mountain relay hero illustration,\
-      \ 1200x630 `og-card.png`, and final rebuilt Mac surfaces (`UX-01`, `UX-03`,\
-      \ `UX-04`, `UX-05`, `WEB-01..10`) bound to post-`v104.fix-rename-refusal-and-unreachable-docs`\
-      \ `HEAD`, governed by Architect rulings `local:sig_2449232a5d97491ca5cbf61bfb4d962e`,\
-      \ `local:sig_b47035598b1545ca8e481bdcfa91e7a5`, `local:sig_01142bb236b8422898d4497d65d65121`,\
-      \ `local:sig_adb2c72dd9304cf0bf687627fdbba487`, `PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE`\
-      \ `local:sig_4b8161ab5aaa4242b898b0de70a73655`, and Tier 2 remediation ruling\
-      \ `local:sig_dd8766b9eae942498bd57740c7d77d47`:\n  - Verify genuine redesign\
-      \ (not reskin), 4.5:1/3:1 contrast in dark & light modes, zero horizontal overflow\
-      \ across 320..1440 px & 200% zoom, legible endpoints/signal arc, no mock screenshot\
-      \ acting as control, and full keyboard/focus/no-JS parity (baseline `#stage-send`,\
-      \ `#stage-arrive`, `#stage-reply` IDs; 110/110 paths & IDs intact including\
-      \ `site/docs/hosting.html#oidc` operational note and unreachable-fallback qualification;\
-      \ no `#stage-escalate` alias).\n  - Verify `SITE-FOCUS-01`, `SITE-HISTORY-01`,\
-      \ and `SITE-TRACE-01` remain closed.\n  - [Tier 2 macOS UI remediation — `local:sig_dd8766b9eae942498bd57740c7d77d47`\
-      \ + `DELTA-MAC-RENAME-REFUSAL-SETTLEMENT`]: Verify rebuilt Mac surfaces reflect\
-      \ the authorized UX fixes (bulk-confirm `Send` non-clickable state without modal\
-      \ replacement, clear English unknown-send-outcome duplicate/Activity wording\
-      \ without adding retry, cross-Hub rename draft preservation + disabled `Rename`\
-      \ button / clear English refusal explanation / preserved typed title on same-target\
-      \ `can_rename` revocation or target/authority invalidation while keeping `Cancel`\
-      \ enabled, `Listen -> Compose` conflict behavior, and unified directory projection\
-      \ interaction).\n  - [V104-AX-ACTIVITY-DESTINATION-01 `REVISE` & `PIVOT_PI_DOWN`\
-      \ — Architect rulings `local:sig_b47035598b1545ca8e481bdcfa91e7a5` and `local:sig_01142bb236b8422898d4497d65d65121`]:\
-      \ Verify refreshed real AppKit captures and rebuilt Mac Activity surfaces expose\
-      \ zero system-inserted agent `#fingerprint` or opaque human scoped/public ID\
-      \ (`self-<id>`, `<hub>:self-<id>`) in default Activity rows (`act_title:`) and\
-      \ `MessageReaderView`, preserving readable `@handle`, outbound `\"Human\"` /\
-      \ incoming `\"You\"`, and `Message Details`.\n  - [UX-03 narrowed scope & `SCOPE_BOUNDARY_CLOSE`\
-      \ — `local:sig_4b8161ab5aaa4242b898b0de70a73655`]: Retain the original, reusable,\
-      \ existing-visibility-bounded public username and route required by OPS even\
-      \ when derived from `sub` in the absence of profile claims; exclude ONLY that\
-      \ necessary public address derivation (`auth.rs:517` `owner_user` / `identity.rs`\
-      \ / `34705c6c` baseline behavior); do NOT exempt extra printing of raw `sub`,\
-      \ `issuer`, `principal_id`, or expanded visibility. Accept on accurate usability\
-      \ of normal addresses and absence of extraneous diagnostic disclosures (no global\
-      \ banned-word grep).\n  - [D01] Keep `site/` as target release copy and real\
-      \ refreshed captures without hardcoding stale `0.32.0` prose or permanent \"\
-      next version\" banners; verify `site/index.html` and `site/docs/guide.html`\
-      \ do not directly assert that the existing `v0.32.0` DMG contains unreleased\
-      \ features.\n  - [MAC-CONTRAST-01 `SCOPE_BOUNDARY_CLOSE` exclusion]: Strictly\
-      \ exclude ONLY the uncustomized native AppKit `NSButton(checkboxWithTitle:)`\
-      \ offscreen `darkAqua` indicator border (`1.35:1`, identical to `da9d3856` baseline;\
-      \ `SettingsSurface.swift:19-28, 804-833` confirmed native). Keep measured `1.35:1`\
-      \ vs baseline documented and physical display / Increase Contrast `UNPROVEN`.\n\
-      \nBoundary:\n- Read-only (`no_repo_change`).\n\nAdmit:\n- `verifier.report.v2`\
-      \ bound to final post-`v104.fix-rename-refusal-and-unreachable-docs` `HEAD`\
-      \ with per-page visual/accessibility verdicts (including `site/docs/hosting.html#oidc`\
-      \ and rebuilt Mac surfaces), `UX-03` & `MAC-CONTRAST-01` scoped exclusion disclosures,\
-      \ `UNPROVEN` disclosures, and any blocking defects.\n\nRecovery:\n- Report exact\
-      \ viewport/page/element defects without editing repo files."
-    verification: Visual and accessibility inspection of rendered site pages (dark/light,
-      320..1440px, 200% zoom; SITE-FOCUS-01/HISTORY-01/TRACE-01 closed), refreshed
-      screenshots, og-card.png, and scoped MAC-CONTRAST-01 native checkbox exclusion
-      disclosure.
-    evidence_template: 'verifier.report.v2: 5-page visual/contrast/responsive/a11y
-      audit, hero art & real Mac screenshot check, 110-ID & no-JS walkthrough verdict,
-      blocking defects.'
-    refs:
-    - docs/EXPERIENCE.md
-    - site/index.html
-    - site/docs/guide.html
-    - site/docs/hosting.html
-    - site/docs/plugins.html
-    - site/docs/architecture.html
-    - site/styles/main.css
-    - site/assets/screenshots/activity-dark.png
-    - site/assets/og-card.png
-    depends_on:
-    - v104.consolidate-and-release-build
-    - v104.fix-site-docs-and-pages-guard
-    - v104.fix-directory-copy-ax-and-design-notes
-    - v104.fix-activity-destination-details-and-captures
-    - v104.fix-oracle-activity-hub-collision
-    - v104.fix-activity-human-fallback-and-oracle
-    - v104.fix-cli-status-provider-subject-disclosure
-    - v104.fix-feedback-raw-output-note
-    - v104.fix-oidc-fallback-owner-user-and-status-test
-    - v104.revert-oidc-pseudonym-keep-readiness-and-note
-    - v104.consolidate-remediation-and-release-build
-    - v104.fix-rename-refusal-and-unreachable-docs
-    agent: uiux-auditor
-  - id: v104.verify-docs-parity
-    name: Independent Specification, Operator, Deployment & Reference Documentation
-      Parity Review
-    status: pending
-    description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
-      - Independent FULL/DELTA specification and documentation parity audit across\
-      \ `docs/DESIGN.md`, `docs/EXPERIENCE.md`, `docs/FEEDBACK.md`, `README.md`, `docs/RELEASING.md`,\
-      \ `deploy/hub/README.md`, `.github/workflows/pages.yml`, `packaging/release.py`,\
-      \ `packaging/test_release.py`, and `site/{index.html,docs/{guide,hosting,plugins,architecture}.html}`\
-      \ (`WEB-04..07`, `WEB-10`, `OPS-04..06`, `SHIP-02`, `SHIP-04`) bound to post-`v104.fix-rename-refusal-and-unreachable-docs`\
-      \ `HEAD`, governed by Architect rulings `local:sig_2449232a5d97491ca5cbf61bfb4d962e`,\
-      \ `local:sig_01142bb236b8422898d4497d65d65121`, `local:sig_adb2c72dd9304cf0bf687627fdbba487`,\
-      \ `PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE` `local:sig_4b8161ab5aaa4242b898b0de70a73655`,\
-      \ and Tier 2 remediation ruling `local:sig_dd8766b9eae942498bd57740c7d77d47`:\n\
-      \  - Verify every documented CLI flag, MCP tool signature, plugin manifest example,\
-      \ read default, reply/failure example, shortcut, backup/restore instruction,\
-      \ and compatibility/rollback rule matches real shipped post-remediation producers\
-      \ (including CLI real-data formatting, Join `\"auto\"` invite preview, unreachable-Hub\
-      \ fallback qualification at `docs/DESIGN.md:420` & `site/docs/hosting.html:219`\
-      \ matching `config.rs:1158-1161,1505`, Pi pending card rendering, and macOS\
-      \ unknown-send / bulk-confirm / rename-refusal UX), with zero unshipped promises,\
-      \ zero company/environment-specific names, English-only content, and unchanged\
-      \ crate version (`0.32.0`).\n  - [D02, D03, D04, D05, D06, SITE-TRACE-01, `local:sig_01142bb236b8422898d4497d65d65121`]\
-      \ Verify prior reconciled doc/spec items remain intact.\n  - [`local:sig_adb2c72dd9304cf0bf687627fdbba487`\
-      \ + `local:sig_4b8161ab5aaa4242b898b0de70a73655` — `UX-03` narrowed interpretation\
-      \ & `SCOPE_BOUNDARY_CLOSE` + `DOC-UNREACHABLE-FALLBACK-QUALIFICATION`] Verify:\n\
-      \    1. `site/docs/{architecture,guide}.html` match `34705c6c` byte-for-byte,\
-      \ and `docs/DESIGN.md` differs from `34705c6c` only at line 420 for the unreachable-fallback\
-      \ qualification (zero stale `user-<20hex>` or refresh-migration claims);\n \
-      \   2. `docs/FEEDBACK.md:36` (`FB-20`, `3e9f3115`) retains `RESOLVED (v100)`,\
-      \ both explicit lookup paths (`cito status --hub <hub> --json` and macOS **Settings\
-      \ → Hubs & Network → More**), omitted-in-ordinary-CLI note, and warning not\
-      \ to share raw `--json` or debug output;\n    3. `site/docs/hosting.html#oidc`\
-      \ preserves all 110/110 baseline IDs/paths, English-only/vendor-neutral prose,\
-      \ the concise operational note explaining that when `preferred_username` and\
-      \ a valid email are absent, `sub` may appear as the fallback slug in public\
-      \ addresses visible to authorized Hub members, and the qualified unreachable-Hub\
-      \ fallback wording at line 219 matching `config.rs:1158-1161,1505`.\n  - [D07\
-      \ `INTERNAL_CONTRACT_REPAIR` & D01] Verify `.github/workflows/pages.yml` (`workflow_dispatch`-only),\
-      \ `docs/EXPERIENCE.md:168`, `packaging/release.py:check_pages_release` + `packaging/test_release.py`,\
-      \ and `D01` target-release-copy boundaries remain intact.\n\nBoundary:\n- Read-only\
-      \ (`no_repo_change`).\n\nAdmit:\n- `verifier.report.v2` bound to final post-`v104.fix-rename-refusal-and-unreachable-docs`\
-      \ `HEAD` listing verified doc-to-producer matches across the post-remediation\
-      \ codebase (`site/docs/hosting.html#oidc`, `docs/DESIGN.md:420`, `site/docs/{architecture,guide}.html`,\
-      \ `docs/FEEDBACK.md`, CLI/Join/Pi/macOS surfaces) and any factual drift.\n\n\
-      Recovery:\n- Report exact doc path:line mismatches against producer source without\
-      \ editing files."
-    verification: Cross-check all documented commands, flags, tool schemas, manifests,
-      Pages workflow/guard contract (D07/D01), and D02..D06 fixes against real producer
-      source and offline test outputs.
-    evidence_template: 'verifier.report.v2: doc-to-producer parity matrix across DESIGN.md/README/RELEASING/deploy/site
-      docs, neutral-examples & English-only check, defects.'
-    refs:
-    - docs/EXPERIENCE.md
-    - docs/DESIGN.md
-    - docs/RELEASING.md
-    - README.md
-    - deploy/hub/README.md
-    - packaging/release.py
-    - packaging/test_release.py
-    - .github/workflows/pages.yml
-    - site/index.html
-    - site/docs/guide.html
-    - site/docs/hosting.html
-    - site/docs/plugins.html
-    - site/docs/architecture.html
-    depends_on:
-    - v104.consolidate-and-release-build
-    - v104.fix-site-docs-and-pages-guard
-    - v104.fix-directory-copy-ax-and-design-notes
-    - v104.fix-activity-destination-details-and-captures
-    - v104.fix-oracle-activity-hub-collision
-    - v104.fix-activity-human-fallback-and-oracle
-    - v104.fix-cli-status-provider-subject-disclosure
-    - v104.fix-feedback-raw-output-note
-    - v104.fix-oidc-fallback-owner-user-and-status-test
-    - v104.revert-oidc-pseudonym-keep-readiness-and-note
-    - v104.consolidate-remediation-and-release-build
-    - v104.fix-rename-refusal-and-unreachable-docs
-    agent: doc-reviewer
-  - id: v104.cutover-gate
-    name: Independent FULL Cutover Acceptance Gate (No Publishing)
-    status: pending
-    description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
-      \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Independent\
-      \ **FULL** cutover acceptance gate on the final post-`v104.fix-rename-refusal-and-unreachable-docs`\
-      \ `HEAD` for the entire Cito Experience Rebuild against pinned baseline `v0.32.0`\
-      \ (`da9d385612c1db838bd81e563066ac8b7aada39e`) and `docs/EXPERIENCE.md` (`6d45d40ca2e4a1b18e7ef79997fcb08bafb8b750`,\
-      \ as reconciled by Architect formal rulings `local:sig_2449232a5d97491ca5cbf61bfb4d962e`,\
-      \ `local:sig_b47035598b1545ca8e481bdcfa91e7a5`, `local:sig_01142bb236b8422898d4497d65d65121`,\
-      \ `local:sig_adb2c72dd9304cf0bf687627fdbba487`, `PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE`\
-      \ `local:sig_4b8161ab5aaa4242b898b0de70a73655`, and Tier 2 remediation ruling\
-      \ `local:sig_dd8766b9eae942498bd57740c7d77d47` as narrowed by `local:sig_0c17b6f606a94f8bac0d546a34fdc040`).\n\
-      - Run a unified independent **FULL** review on the final post-remediation `HEAD`,\
-      \ **preserving the two prior `FAIL` reports (`d4cef9c9` and `34705c6c`)** in\
-      \ historical traceability.\n- Synthesize direct cross-version diff (`git diff\
-      \ da9d385612c1db838bd81e563066ac8b7aada39e..HEAD` and `git diff 34705c6c..HEAD`)\
-      \ with post-`v104.fix-rename-refusal-and-unreachable-docs` peer reports (`v104.verify-cutover-runtime`,\
-      \ `v104.audit-site-and-docs`, `v104.verify-docs-parity`), build/test receipts\
-      \ (`v104.consolidate-and-release-build` through `v104.fix-rename-refusal-and-unreachable-docs`),\
-      \ and prior phase gates (`v101.gate`, `v102.gate`, `v103.gate`).\n- Apply formal\
-      \ Architect rulings:\n  1. `MAC-CONTRAST-01` (`SCOPE_BOUNDARY_CLOSE`, `local:sig_2449232a5d97491ca5cbf61bfb4d962e`):\
-      \ strictly limited to the uncustomized native AppKit `NSButton(checkboxWithTitle:)`\
-      \ offscreen `darkAqua` indicator border (`1.35:1`, identical to `da9d3856` baseline;\
-      \ `SettingsSurface.swift:19-28, 804-833` native; zero checkbox override). Confirm\
-      \ measured `1.35:1` vs baseline documented, physical display / Increase Contrast\
-      \ `UNPROVEN`, and never expanded to custom controls or focus rings.\n  2. `D07`\
-      \ (`INTERNAL_CONTRACT_REPAIR`) & `D01`: confirm `.github/workflows/pages.yml`\
-      \ (`workflow_dispatch`-only), `docs/EXPERIENCE.md:168`, `packaging/release.py:check_pages_release`\
-      \ (`HEAD` == dereferenced latest stable tag commit + nonempty DMG & `.sha256`)\
-      \ + offline `packaging/test_release.py`, and `D01` target-release-copy boundaries.\n\
-      \  3. `V104-RUNTIME-WEB-01` (`INTERNAL_CONTRACT_REPAIR`): confirm `E2E-17` panel\
-      \ 2 maps directly to `#stage-arrive` (110/110 baseline `da9d3856` IDs; no `#stage-escalate`\
-      \ alias).\n  4. Confirm closure of all 8 approved site/docs findings (`SITE-FOCUS-01`,\
-      \ `SITE-HISTORY-01`, `SITE-TRACE-01`, `D02..D06`) and `V104-AX-FINGERPRINT-01`.\n\
-      \  5. `V104-AX-ACTIVITY-DESTINATION-01` (`local:sig_b47035598b1545ca8e481bdcfa91e7a5`\
-      \ & `local:sig_01142bb236b8422898d4497d65d65121`): confirm `ActivityItem.readerDestination`,\
-      \ `Message Details`, independent `HeadlessOracle.swift` enforcement, `docs/DESIGN.md:359`,\
-      \ `ui::directory` / `ui::oracle_e2e`, and refreshed AppKit captures remain intact.\n\
-      \  6. `UX-03` Narrowed Interpretation & `SCOPE_BOUNDARY_CLOSE` (`local:sig_adb2c72dd9304cf0bf687627fdbba487`\
-      \ + `local:sig_4b8161ab5aaa4242b898b0de70a73655`, superseding `user-<20hex>`\
-      \ from `local:sig_13516da71e3f4a2bab6e046c908c8e57`):\n     - Confirm the `34705c6c`\
-      \ byte-parity rule holds for the OIDC pseudonym-revert baseline (`crates/cito-native/src/core/auth.rs`,\
-      \ `crates/cito-native/src/core/identity.rs`, `crates/cito-native/tests/hub/auth_cases.rs`,\
-      \ `site/docs/{architecture,guide}.html`), while `docs/DESIGN.md` differs from\
-      \ `34705c6c` only at line 420 for the `DOC-UNREACHABLE-FALLBACK-QUALIFICATION`\
-      \ update, without rewriting pushed history or erasing `9a6245a4`;\n     - Confirm\
-      \ `40946a18` (`cli.rs:format_status` omits `Principal ID:` / `OIDC subject:`\
-      \ from human-readable `cito status`, retaining `Hub administrator: yes/no`,\
-      \ `--json`, and macOS **Settings → Hubs & Network → More**) and `3e9f3115` (`docs/FEEDBACK.md:36`\
-      \ `FB-20` raw `--json`/debug warning) remain intact;\n     - Confirm `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`\
-      \ retains the `wait_oidc` readiness fix for `cli_status_keeps_verified_oidc_identity_in_json_only`\
-      \ and passes serially (`--test-threads=1`);\n     - Confirm `site/docs/hosting.html#oidc`\
-      \ contains the concise English vendor-neutral operational note on fallback `sub`\
-      \ slugs when `preferred_username` and valid email are absent plus the line 219\
-      \ unreachable-fallback qualification (110/110 baseline IDs/paths preserved);\n\
-      \     - Apply narrowed `UX-03` + `SCOPE_BOUNDARY_CLOSE`: retain the original,\
-      \ reusable, existing-visibility-bounded public username and route required by\
-      \ OPS even when derived from `sub` in the absence of profile claims. Exclude\
-      \ ONLY that necessary public address derivation (`auth.rs:517` `owner_user`\
-      \ / `identity.rs` / `34705c6c` baseline behavior); do NOT exempt extra printing\
-      \ of raw `sub`, `issuer`, `principal_id`, or expanded visibility. Accept on\
-      \ accurate usability of normal addresses and absence of extraneous diagnostic\
-      \ disclosures (no global banned-word grep).\n  7. Tier 2 Over-Engineering Cleanup\
-      \ & Targeted Remediation (`local:sig_dd8766b9eae942498bd57740c7d77d47`, narrowed\
-      \ by `local:sig_0c17b6f606a94f8bac0d546a34fdc040` + `e6f628e6` DELTA closure\
-      \ `v104.fix-rename-refusal-and-unreachable-docs`):\n     - Confirm the retained\
-      \ authorized remediation scope + negative counterfactual tests are cleanly landed\
-      \ without weakening any invariants:\n       (a) `MAC-*`: All Hubs rename Hub-scoping\
-      \ + `DELTA-MAC-RENAME-REFUSAL-SETTLEMENT` (disabled `Rename`, enabled `Cancel`,\
-      \ clear English refusal explanation, preserved typed title on same-target `can_rename`\
-      \ revocation or target/authority invalidation, concurrent-submit defense-in-depth\
-      \ fallback, and unrelated Hub `A` submission preserved), `Listen -> Compose`\
-      \ `openComposer` conflict check without unrelated Settings draft blocking, unified\
-      \ Directory projection availability/execution without same-scope background-refresh\
-      \ click swallowing, bulk-confirm `Send`/`Cancel`/edit disabled state, and unknown-send\
-      \ duplication & Activity non-proof warning;\n       (b) `CLI` real-data preservation:\
-      \ removal of `split_whitespace` secondary re-wrapping and unbadged `compact_cwd`\
-      \ using `sanitize_single_line_text` while keeping `--json` and `[trust:` badge\
-      \ anti-spoofing;\n       (c) `Join` undetermined invite preview returning `\"\
-      auto\"` (`\"none\"` for `local://`) while preserving explicit/saved modes and\
-      \ discovery fallback, plus `DOC-UNREACHABLE-FALLBACK-QUALIFICATION` at `docs/DESIGN.md:420`\
-      \ and `site/docs/hosting.html:219`;\n       (d) `WEB-01`: `site-clipboard.mjs`\
-      \ 110-pair inclusion + uniqueness check (not freezing new IDs);\n       (e)\
-      \ `Pi` `cito-bridge.ts:328` pending call card removal of mechanical `\"Next:\
-      \ Wait for the response.\"`;\n     - Withdrawn clauses per `local:sig_0c17b6f606a94f8bac0d546a34fdc040`\
-      \ (do NOT require):\n       1. Do NOT require in-lock `admit_invite_review`\
-      \ deduplication at `http_actions.rs:1936` (`http_actions.rs` remains unchanged\
-      \ from `15def17c`, keeping existing `ACCOUNT_PUBLICATION` lock + `check_review`).\n\
-      \       2. Do NOT require rewriting `HeadlessOracle.swift:1229-1287` (`generatedActivityText`)\
-      \ or removing/gating release `DirectoryCell.swift` `activityItem` retention\
-      \ (`HeadlessOracle.swift` only adds minimal `test_directory_menu_command` /\
-      \ `directoryInteractionWindow` / rename-sheet oracle helpers; `DirectoryCell.swift`\
-      \ only updates `DirectoryCandidateCellView.updateActionAvailability`).\n   \
-      \  - Confirm `bin/**` and `plugins/*/bin/**` are cleanly rebuilt via warning-free\
-      \ `cargo build --locked --release` at version `0.32.0` unchanged, preserving\
-      \ `34705c6c` OIDC pseudonym-revert parity and narrowed `UX-03` + `SCOPE_BOUNDARY_CLOSE`\
-      \ (`local:sig_4b8161ab5aaa4242b898b0de70a73655`).\n- Certify: (1) all 50 obligations\
-      \ (`UX-01..05`, `AG-01..10`, `MAC-01..10`, `TG-01..05`, `OPS-01..06`, `WEB-01..10`,\
-      \ `SHIP-01..04`) and `E2E-01..18` closed under reconciled contracts with genuine\
-      \ UI/UX redesign; (2) complete Explicit Deletion Ledger with zero capability\
-      \ loss or old/new stack residue; (3) complete Parity Map & rollback readiness;\
-      \ (4) honest `UNPROVEN` tagging of unapproved/unavailable live checks; (5) ZERO\
-      \ unauthorized push to `main`, version bump (`0.32.0` unchanged), tag, publishing,\
-      \ deployment, live GitHub Actions trigger, real user contact, production credential\
-      \ use, or host mutation.\n\nBoundary:\n- Read-only (`no_repo_change`).\n\nAdmit:\n\
-      - `gate.report.v2` emitting `PASS` or `FAIL` for independent **FULL** cutover\
-      \ readiness on the final `HEAD` (preserving historical references to prior `FAIL`\
-      \ reports `d4cef9c9` and `34705c6c`; approval to cut over remains a separate\
-      \ decision outside this plan).\n\nRecovery:\n- On `FAIL`, emit minimal grouped\
-      \ repair obligations and defer peer terminal steps without reopening DONE history."
-    verification: 'git diff --exit-code 34705c6c -- crates/cito-native/src/core/auth.rs
-      crates/cito-native/src/core/identity.rs crates/cito-native/tests/hub/auth_cases.rs
-      site/docs/architecture.html site/docs/guide.html && git diff 34705c6c -- docs/DESIGN.md
-      && git diff --stat 34705c6c..HEAD && git diff --stat da9d385612c1db838bd81e563066ac8b7aada39e..HEAD
-      && python3 packaging/release.py check && python3 -m unittest discover -s packaging
-      -p ''test_*.py'' -v  # Note: docs/DESIGN.md differs from 34705c6c only at line
-      420 for the unreachable-fallback qualification'
-    evidence_template: 'gate.report.v2: FULL cutover verdict, cross-version diff vs
-      v0.32.0, 50-obligation & E2E-01..18 closure matrix, deletion/rollback/no-publish
-      check, explicit UNPROVEN list.'
-    refs:
-    - docs/EXPERIENCE.md
-    - docs/DESIGN.md
-    - docs/RELEASING.md
-    - README.md
-    - packaging/release.py
-    - packaging/test_release.py
-    - .github/workflows/pages.yml
-    - site/index.html
-    depends_on:
-    - v104.consolidate-and-release-build
-    - v104.fix-site-docs-and-pages-guard
-    - v104.fix-directory-copy-ax-and-design-notes
-    - v104.fix-activity-destination-details-and-captures
-    - v104.fix-oracle-activity-hub-collision
-    - v104.fix-activity-human-fallback-and-oracle
-    - v104.fix-cli-status-provider-subject-disclosure
-    - v104.fix-feedback-raw-output-note
-    - v104.fix-oidc-fallback-owner-user-and-status-test
-    - v104.revert-oidc-pseudonym-keep-readiness-and-note
-    - v104.consolidate-remediation-and-release-build
-    - v104.fix-rename-refusal-and-unreachable-docs
-    agent: gate-reviewer
   - id: v104.fix-site-docs-and-pages-guard
     name: Fix Site Focus/History/Trace, Docs Parity & Pages Commit Guard
     status: done
@@ -77192,3 +76772,577 @@ phases:
       --release 0 warnings (release companion built without oracle); codesign --verify
       --deep --strict exit 0; site-clipboard.mjs 41/41 (110/110 baseline IDs); packaging/release.py
       check 0.32.0; 34705c6c protected-file parity exit 0.'
+- id: v105
+  name: 'V105 Directory Rename Draft Restart/Validation Closure & Unified Independent
+    FULL Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
+  status: locked
+  gate: 'All v105 steps DONE (v105.fix-rename-draft-restart-and-length + unified independent
+    FULL cutover peer barrier v105.verify-cutover-runtime, v105.audit-site-and-docs,
+    v105.verify-docs-parity, v105.cutover-gate across phase_ids ["v104", "v105"] inheriting
+    all 16 DONE v104 steps and prior v101..v103 gates): V104-DIRECTORY-RENAME-RESTART-DRAFT
+    (MAC-10, E2E-13) and V104-DIRECTORY-RENAME-INVALID-DRAFT (MAC-04) closed with
+    counterfactual tests; 34705c6c OIDC pseudonym-revert baseline intact (auth.rs,
+    identity.rs, auth_cases.rs, site/docs/{architecture,guide}.html byte-identical;
+    docs/DESIGN.md differing only at line 420 for unreachable-fallback qualification)
+    with wait_oidc readiness fix, 40946a18, 3e9f3115, and site/docs/hosting.html#oidc
+    note preserved; all Architect rulings (local:sig_2449232a5d97491ca5cbf61bfb4d962e,
+    local:sig_b47035598b1545ca8e481bdcfa91e7a5, local:sig_01142bb236b8422898d4497d65d65121,
+    local:sig_adb2c72dd9304cf0bf687627fdbba487, local:sig_4b8161ab5aaa4242b898b0de70a73655,
+    local:sig_dd8766b9eae942498bd57740c7d77d47 as narrowed by local:sig_0c17b6f606a94f8bac0d546a34fdc040)
+    and explicit human handoff authorization (local:sig_47456098fe98481e9d37213b00d80327)
+    applied; warning-free release build + refreshed staged binaries (bin/**, plugins/*/bin/**,
+    release cito-ui excluding HeadlessOracle.swift) green at version 0.32.0 unchanged;
+    all four prior FAIL reports (/tmp/cito-v104-cutover-gate.prior-{d4cef9c9,4f78fbb8,34705c6c,e4110d3f}.report.json)
+    preserved; full 68-requirement cutover scope (50 obligations + E2E-01..18) PASS
+    with ZERO publishing, tagging, version bump, external accounts, or push to main.'
+  context: 'Explicit human-authorized Plan handoff (`local:sig_47456098fe98481e9d37213b00d80327`)
+    from `v104` (preserving all 16 `v104` `DONE` steps, all four prior FAIL reports
+    `/tmp/cito-v104-cutover-gate.prior-{d4cef9c9,4f78fbb8,34705c6c,e4110d3f}.report.json`,
+    and all Architect rulings `local:sig_2449232a5d97491ca5cbf61bfb4d962e`, `local:sig_b47035598b1545ca8e481bdcfa91e7a5`,
+    `local:sig_01142bb236b8422898d4497d65d65121`, `local:sig_adb2c72dd9304cf0bf687627fdbba487`,
+    `PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE` `local:sig_4b8161ab5aaa4242b898b0de70a73655`,
+    and Tier 2 remediation `local:sig_dd8766b9eae942498bd57740c7d77d47` narrowed by
+    `local:sig_0c17b6f606a94f8bac0d546a34fdc040`). Closes the two remaining bounded
+    macOS Directory Rename sheet defects surfaced in `e4110d3f` (`V104-DIRECTORY-RENAME-RESTART-DRAFT`
+    [`MAC-10`, `E2E-13`] and `V104-DIRECTORY-RENAME-INVALID-DRAFT` [`MAC-04`]) in
+    `v105.fix-rename-draft-restart-and-length`, refreshes staged release binaries
+    at unchanged version `0.32.0`, and runs the transferred unified independent FULL
+    cutover verification & gate barrier (`v105.verify-cutover-runtime`, `v105.audit-site-and-docs`,
+    `v105.verify-docs-parity`, `v105.cutover-gate`) covering milestone `phase_ids:
+    ["v104", "v105"]` (and prior `v101..v103` gates) against pinned `v0.32.0` baseline
+    `da9d385612c1db838bd81e563066ac8b7aada39e` and `docs/EXPERIENCE.md` (`6d45d40ca2e4a1b18e7ef79997fcb08bafb8b750`).
+    Under `UX-03` narrowed interpretation + `SCOPE_BOUNDARY_CLOSE`: retain the original,
+    reusable, existing-visibility-bounded public username and route required by OPS
+    even when derived from `sub` in the absence of profile claims; exclude ONLY that
+    necessary public address derivation (`auth.rs:517` `owner_user` / `identity.rs`
+    / `34705c6c` baseline behavior), never exempting extra printing of raw `sub`,
+    `issuer`, `principal_id`, or expanded visibility.'
+  depends_on:
+  - v104
+  steps:
+  - id: v105.fix-rename-draft-restart-and-length
+    name: Fix Directory Rename Draft Restart Protection & Invalid-Draft Validation
+      + Refresh Staged Binaries
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
+      \ local:sig_47456098fe98481e9d37213b00d80327\n[REQUIRES_SKILL: dse-closure]\n\
+      \nDeliver (closing ONLY these two bounded macOS Directory Rename sheet defects\
+      \ plus release binary refresh):\n- **`V104-DIRECTORY-RENAME-RESTART-DRAFT` (`MAC-10`,\
+      \ `E2E-13`)**: Reuse existing `hasUnsavedDrafts` (`src/macos/SurfaceStates.swift:363`),\
+      \ `syncLiveDraftEditors` (`src/macos/SurfaceStates.swift`), `approvedRestart`\
+      \ / `draftEditFenceActive` (`src/macos/Companion.swift:251-273`), and `UpdateSurface`\
+      \ draft confirmation (`src/macos/UpdateSurface.swift`) so an edited or IME-marked-text\
+      \ `directoryRenameSheet` (`src/macos/Companion.swift:133`, `src/macos/DirectorySurface.swift:1943-2010`):\n\
+      \  - prompts before staged, ordinary, or major restart;\n  - preserves its draft\
+      \ on Cancel;\n  - stops accepting edits once approved through settlement (`input.isEditable\
+      \ = false`, `endEditing`, `input.delegate = self`, `Rename` disabled);\n  -\
+      \ restores editability on approval failure (`approvedRestart = nil`);\n  - does\
+      \ NOT prompt when unchanged (`== peer.title`, no IME marked text).\n- **`V104-DIRECTORY-RENAME-INVALID-DRAFT`\
+      \ (`MAC-04`)**: Validate `!title.trimmedWhitespace.isEmpty && title.unicodeScalars.count\
+      \ <= 128` BEFORE clearing `directoryRenameSheet = nil` (`src/macos/DirectorySurface.swift:2001-2007`);\
+      \ on invalid input show `\"Title must contain 1 to 128 characters.\"` in place,\
+      \ keep the draft editable in the open sheet, emit zero `rename_session` requests,\
+      \ allow correcting to a valid `1..128` title to commit once under original authority,\
+      \ and keep `Cancel`, target validity, and authority/permission checks (`canCommitDirectoryRename`)\
+      \ intact.\n- **`STAGED-BINARY-REFRESH`** (`bin/**`, `plugins/*/bin/**`): Rebuild\
+      \ staged binaries cleanly via `cargo build --locked --release` (0 Rust/Swift\
+      \ warnings, version `0.32.0` unchanged, release `cito-ui` built without `HeadlessOracle.swift`).\n\
+      \nBoundary:\n- `scope.allowed_paths`: `src/macos/Companion.swift`, `src/macos/DirectorySurface.swift`,\
+      \ `src/macos/SurfaceStates.swift`, `src/macos/HeadlessOracle.swift`, `crates/cito-native/tests/support/ui/directory.rs`,\
+      \ `crates/cito-native/tests/support/ui/oracle_e2e.rs`, `crates/cito-native/tests/support/ui/settlement.rs`,\
+      \ `bin/**`, `plugins/*/bin/**`\n- `scope.blocked_paths`: `plan.yaml`, `crates/cito-native/Cargo.toml`,\
+      \ `Cargo.lock`, `crates/cito-native/src/**`, `docs/**`, `site/**`, `.github/workflows/**`,\
+      \ `packaging/**`\n- Zero Rust production code changes; zero docs/site/workflow/packaging\
+      \ edits; version `0.32.0` unchanged; no push to `main`, tag, release, publish,\
+      \ or deploy.\n\nAdmit:\n- Counterfactual tests in `ui::directory`, `ui::oracle_e2e`,\
+      \ and `ui::settlement` prove both `V104-DIRECTORY-RENAME-RESTART-DRAFT` (edited\
+      \ and IME-marked-text prompt, Cancel preserves draft, approved restart fences\
+      \ edits through settlement with `input.isEditable = false` / `endEditing` /\
+      \ `input.delegate = self` / `Rename` disabled, approval failure restores editability,\
+      \ unchanged title without marked text does not prompt) and `V104-DIRECTORY-RENAME-INVALID-DRAFT`\
+      \ (blank/whitespace and `>128`-scalar titles show `\"Title must contain 1 to\
+      \ 128 characters.\"` in place, keep draft editable in open sheet, emit zero\
+      \ `rename_session` requests, allow fixing to `1..128` scalars to commit once\
+      \ under original authority, and preserve `Cancel` + `canCommitDirectoryRename`\
+      \ target/authority/permission checks).\n- `swiftc -typecheck -warnings-as-errors`\
+      \ (debug with `-DCITO_HEADLESS_ORACLE` and release excluding `HeadlessOracle.swift`),\
+      \ `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked\
+      \ -- -D warnings`, `ui::directory`, `ui::oracle_e2e`, `ui::settlement`, `cargo\
+      \ build --locked --release` (0 warnings, release `cito-ui` without `HeadlessOracle.swift`),\
+      \ `codesign --verify --deep --strict`, `node --test crates/cito-native/tests/support/site-clipboard.mjs`,\
+      \ and `python3 packaging/release.py check` all exit 0; `34705c6c` protected-file\
+      \ parity remains intact.\n\nRecovery:\n- Resolve Swift compile, oracle, settlement,\
+      \ or UI test regressions strictly within `scope.allowed_paths` without weakening\
+      \ rename authorization guards, draft-edit fences, or bumping versions."
+    verification: swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      -DCITO_HEADLESS_ORACLE src/macos/*.swift && swiftc -typecheck -warnings-as-errors
+      -target arm64-apple-macos13.0 $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked
+      -- -D warnings && cargo test --locked --test native ui::directory -- --test-threads=1
+      && cargo test --locked --test native ui::oracle_e2e -- --test-threads=1 && cargo
+      test --locked --test native ui::settlement -- --test-threads=1 && cargo build
+      --locked --release && codesign --verify --deep --strict bin/cito-ui-darwin-arm64
+      && node --test crates/cito-native/tests/support/site-clipboard.mjs && python3
+      packaging/release.py check && git diff --exit-code 34705c6c -- crates/cito-native/src/core/auth.rs
+      crates/cito-native/src/core/identity.rs crates/cito-native/tests/hub/auth_cases.rs
+      site/docs/architecture.html site/docs/guide.html
+    evidence_template: Commit SHA + swiftc debug/release typecheck + cargo fmt/clippy
+      + ui::{directory,oracle_e2e,settlement} pass counts + cargo build --locked --release
+      (0 warnings, release cito-ui without HeadlessOracle.swift) + codesign --verify
+      --deep --strict + site-clipboard.mjs + packaging/release.py check + 34705c6c
+      parity + gaps.
+    refs:
+    - src/macos/Companion.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/SurfaceStates.swift
+    - src/macos/UpdateSurface.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - packaging/release.py
+    agent: frontend-engineer
+  - id: v105.verify-cutover-runtime
+    name: Independent Cutover Runtime, Installed-App Smoke & Cross-Viewport Browser
+      Verification
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\nauthority_refs:\
+      \ local:sig_47456098fe98481e9d37213b00d80327, local:sig_2449232a5d97491ca5cbf61bfb4d962e,\
+      \ local:sig_01142bb236b8422898d4497d65d65121, local:sig_adb2c72dd9304cf0bf687627fdbba487,\
+      \ local:sig_4b8161ab5aaa4242b898b0de70a73655, local:sig_dd8766b9eae942498bd57740c7d77d47,\
+      \ local:sig_0c17b6f606a94f8bac0d546a34fdc040\n[REQUIRES_SKILL: system-rewrite]\n\
+      \nDeliver:\n- Independent FULL/DELTA cutover runtime & installed-app verification\
+      \ (`SHIP-01`, `SHIP-03`, `SHIP-04`) bound to post-`v105.fix-rename-draft-restart-and-length`\
+      \ `HEAD` (inheriting all 16 DONE `v104` steps including `v104.fix-rename-refusal-and-unreachable-docs`),\
+      \ incorporating explicit human handoff authorization `local:sig_47456098fe98481e9d37213b00d80327`\
+      \ and Architect rulings `local:sig_2449232a5d97491ca5cbf61bfb4d962e`, `local:sig_01142bb236b8422898d4497d65d65121`,\
+      \ `local:sig_adb2c72dd9304cf0bf687627fdbba487`, `PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE`\
+      \ `local:sig_4b8161ab5aaa4242b898b0de70a73655`, and Tier 2 remediation ruling\
+      \ `local:sig_dd8766b9eae942498bd57740c7d77d47` as narrowed by `local:sig_0c17b6f606a94f8bac0d546a34fdc040`:\n\
+      \  1. Confirm OIDC pseudonym-revert baseline files (`crates/cito-native/src/core/auth.rs`,\
+      \ `crates/cito-native/src/core/identity.rs`, `crates/cito-native/tests/hub/auth_cases.rs`,\
+      \ `site/docs/{architecture,guide}.html`) remain byte-identical to `34705c6c`\
+      \ (with `docs/DESIGN.md` differing from `34705c6c` only at line 420 for the\
+      \ unreachable-fallback qualification), while verifying the rebuilt staged binaries\
+      \ (`bin/**`, `plugins/*/bin/**`, version `0.32.0` unchanged, release `cito-ui`\
+      \ excluding `HeadlessOracle.swift`) and installed-app smoke runtime on the post-remediation\
+      \ `HEAD`:\n     - Verify `v105.fix-rename-draft-restart-and-length` closure:\
+      \ `V104-DIRECTORY-RENAME-RESTART-DRAFT` (`MAC-10`, `E2E-13`: edited or IME-marked-text\
+      \ `directoryRenameSheet` prompts before staged/ordinary/major restart via `hasUnsavedDrafts`\
+      \ / `syncLiveDraftEditors` / `UpdateSurface`, preserves draft on Cancel, stops\
+      \ accepting edits once approved through settlement with `input.isEditable =\
+      \ false` / `endEditing` / `input.delegate = self` / `Rename` disabled, restores\
+      \ editability on approval failure, and does NOT prompt when unchanged with no\
+      \ marked text) and `V104-DIRECTORY-RENAME-INVALID-DRAFT` (`MAC-04`: validates\
+      \ `!title.trimmedWhitespace.isEmpty && title.unicodeScalars.count <= 128` before\
+      \ clearing `directoryRenameSheet = nil`, shows `\"Title must contain 1 to 128\
+      \ characters.\"` in place while keeping draft editable in the open sheet, emits\
+      \ zero `rename_session` requests, allows correcting to `1..128` to commit once\
+      \ under original authority, and keeps `Cancel`, target validity, and `canCommitDirectoryRename`\
+      \ intact).\n     - Verify the retained authorized remediation scope from `local:sig_dd8766b9eae942498bd57740c7d77d47`\
+      \ as narrowed by `local:sig_0c17b6f606a94f8bac0d546a34fdc040` (`MAC-*` All Hubs\
+      \ rename Hub-scoping + `DELTA-MAC-RENAME-REFUSAL-SETTLEMENT` non-silent disabled-Rename\
+      \ refusal preserving typed title on same-target revocation/authority loss, `Listen\
+      \ -> Compose` `openComposer` conflict check without unrelated Settings draft\
+      \ blocking, unified Directory projection availability/execution without same-scope\
+      \ background-refresh click swallowing, bulk-confirm `Send`/`Cancel`/edit disabled\
+      \ state, and unknown-send duplication & Activity non-proof warning; `CLI` removal\
+      \ of `split_whitespace` secondary re-wrapping and unbadged `compact_cwd` using\
+      \ `sanitize_single_line_text` while keeping `--json` and `[trust:` badge anti-spoofing;\
+      \ `Join` undetermined invite preview returning `\"auto\"` / `\"none\"` for `local://`\
+      \ while preserving explicit/saved modes and discovery fallback; `site-clipboard.mjs`\
+      \ `WEB-01` 110-pair inclusion+uniqueness check not freezing new IDs; `Pi` `cito-bridge.ts:328`\
+      \ pending call card without mechanical `\"Next: Wait for the response.\"`),\
+      \ plus the `wait_oidc` readiness fix (`cli_status_keeps_verified_oidc_identity_in_json_only`)\
+      \ and `40946a18` human-readable `cito status` omitting `Principal ID:` / `OIDC\
+      \ subject:` while `--json` and macOS **Settings → Hubs & Network → More** preserve\
+      \ verified claims. Per `local:sig_0c17b6f606a94f8bac0d546a34fdc040`, do NOT\
+      \ require in-lock `admit_invite_review` deduplication at `http_actions.rs:1936`\
+      \ (`http_actions.rs` remains unchanged from `15def17c`, keeping existing `ACCOUNT_PUBLICATION`\
+      \ lock + `check_review`), rewriting `HeadlessOracle.swift:1229-1287` (`generatedActivityText`),\
+      \ or removing/gating release `DirectoryCell.swift` `activityItem` retention\
+      \ (`HeadlessOracle.swift` only adds minimal `test_directory_menu_command` /\
+      \ `directoryInteractionWindow` / rename-sheet oracle helpers; `DirectoryCell.swift`\
+      \ only updates `DirectoryCandidateCellView.updateActionAvailability`).\n  2.\
+      \ Apply `UX-03` narrowed scope + `SCOPE_BOUNDARY_CLOSE` (`local:sig_4b8161ab5aaa4242b898b0de70a73655`):\
+      \ retain the original, reusable, existing-visibility-bounded public username\
+      \ and route required by OPS even when derived from `sub` in the absence of profile\
+      \ claims; exclude ONLY that necessary public address derivation (`auth.rs:517`\
+      \ `owner_user` / `identity.rs` / `34705c6c` baseline behavior); do NOT exempt\
+      \ extra printing of raw `sub`, `issuer`, `principal_id`, or expanded visibility.\
+      \ Accept on accurate usability of normal addresses and absence of extraneous\
+      \ diagnostic disclosures (no global banned-word grep).\n  3. Real browser verification\
+      \ of `site/` (focused on `site/docs/hosting.html#oidc` delta + `site-clipboard.mjs`\
+      \ + cross-viewport traces across `320/375/390/760/768/1024/1280/1440 px` & `200%`\
+      \ zoom, dark/light, keyboard/focus, no-JS walkthrough deep links, clipboard\
+      \ deny/delay/double-click fallback (`E2E-01`, `E2E-17`)):\n     - [V104-RUNTIME-WEB-01\
+      \ `INTERNAL_CONTRACT_REPAIR`] Map `E2E-17` walkthrough panel 2 directly to `#stage-arrive`\
+      \ (110/110 baseline IDs; no `#stage-escalate` alias).\n     - Confirm `SITE-FOCUS-01`,\
+      \ `SITE-HISTORY-01`, and `SITE-TRACE-01` remain closed.\n  4. [D07 `INTERNAL_CONTRACT_REPAIR`]\
+      \ Verify `packaging/release.py check`, candidate `bundle` compatibility with\
+      \ the rebuilt staged binaries, and offline `packaging/test_release.py` (positive\
+      \ + negative `check_pages_release` commit-matching guard cases) without triggering\
+      \ live GitHub Actions.\n  5. Tag any unavailable browser engine, host app, physical\
+      \ display / Increase Contrast, real Telegram/OIDC provider, or production deployment\
+      \ check honestly as `UNPROVEN`. Note `MAC-CONTRAST-01` is `SCOPE_BOUNDARY_CLOSE`\
+      \ (uncustomized native AppKit checkbox border in offscreen `darkAqua`; no `src/macos/`\
+      \ checkbox override).\n\nBoundary:\n- Read-only (`no_repo_change`); disposable\
+      \ temp directories only; zero host `/Applications` or user `~/.cito` mutation,\
+      \ zero external sends, zero publishing, zero live GitHub Actions triggers.\n\
+      \nAdmit:\n- `verifier.report.v2` bound to final post-`v105.fix-rename-draft-restart-and-length`\
+      \ `HEAD` with commands, exit codes, rebuilt binary/installed-app smoke proof,\
+      \ targeted verification of `V104-DIRECTORY-RENAME-RESTART-DRAFT`, `V104-DIRECTORY-RENAME-INVALID-DRAFT`,\
+      \ the retained `local:sig_dd8766b9eae942498bd57740c7d77d47` / `local:sig_0c17b6f606a94f8bac0d546a34fdc040`\
+      \ remediation scope + `DELTA-MAC-RENAME-REFUSAL-SETTLEMENT` & `wait_oidc` readiness/docs,\
+      \ and honest `UNPROVEN` list.\n\nRecovery:\n- Report blocking cutover defects\
+      \ with exact reproduction steps without altering repo files."
+    verification: Independent FULL cutover runtime & installed-app smoke on rebuilt
+      post-v105.fix-rename-draft-restart-and-length HEAD binaries (verifying V104-DIRECTORY-RENAME-RESTART-DRAFT
+      & V104-DIRECTORY-RENAME-INVALID-DRAFT, retained local:sig_dd8766b9eae942498bd57740c7d77d47
+      remediation mechanisms as narrowed by local:sig_0c17b6f606a94f8bac0d546a34fdc040,
+      wait_oidc readiness fix, 34705c6c OIDC baseline files, site-clipboard.mjs, pi-bridge.mjs,
+      site/docs/hosting.html#oidc browser verification, and packaging/release.py check
+      + offline test_release.py; marking unavailable hosts/browsers UNPROVEN).
+    evidence_template: 'verifier.report.v2: isolated Cito.app smoke, v0.32.0 upgrade/rollback
+      check, E2E-01/17 browser viewport traces, unstubbed host checks, explicit UNPROVEN
+      list.'
+    refs:
+    - docs/EXPERIENCE.md
+    - packaging/release.py
+    - packaging/test_release.py
+    - .github/workflows/pages.yml
+    - site/index.html
+    - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v105.fix-rename-draft-restart-and-length
+    agent: integration-verifier
+  - id: v105.audit-site-and-docs
+    name: Independent Cutover Visual & Accessibility Audit (5 Public Pages, Art &
+      Mac Captures)
+    status: pending
+    description: "step_type: review\nrepo_change_policy: no_repo_change\nauthority_refs:\
+      \ local:sig_47456098fe98481e9d37213b00d80327, local:sig_2449232a5d97491ca5cbf61bfb4d962e,\
+      \ local:sig_b47035598b1545ca8e481bdcfa91e7a5, local:sig_01142bb236b8422898d4497d65d65121,\
+      \ local:sig_adb2c72dd9304cf0bf687627fdbba487, local:sig_4b8161ab5aaa4242b898b0de70a73655,\
+      \ local:sig_dd8766b9eae942498bd57740c7d77d47, local:sig_0c17b6f606a94f8bac0d546a34fdc040\n\
+      \nDeliver:\n- Independent FULL/DELTA multimodal visual, UX, and accessibility\
+      \ audit of all 5 redesigned public web pages (`site/index.html`, `site/docs/{guide,hosting,plugins,architecture}.html`),\
+      \ refreshed real Mac screenshots, text-free cobalt mountain relay hero illustration,\
+      \ 1200x630 `og-card.png`, and final rebuilt Mac surfaces (`UX-01`, `UX-03`,\
+      \ `UX-04`, `UX-05`, `WEB-01..10`) bound to post-`v105.fix-rename-draft-restart-and-length`\
+      \ `HEAD` (inheriting all 16 DONE `v104` steps), governed by explicit human handoff\
+      \ authorization `local:sig_47456098fe98481e9d37213b00d80327` and Architect rulings\
+      \ `local:sig_2449232a5d97491ca5cbf61bfb4d962e`, `local:sig_b47035598b1545ca8e481bdcfa91e7a5`,\
+      \ `local:sig_01142bb236b8422898d4497d65d65121`, `local:sig_adb2c72dd9304cf0bf687627fdbba487`,\
+      \ `PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE` `local:sig_4b8161ab5aaa4242b898b0de70a73655`,\
+      \ and Tier 2 remediation ruling `local:sig_dd8766b9eae942498bd57740c7d77d47`\
+      \ as narrowed by `local:sig_0c17b6f606a94f8bac0d546a34fdc040`:\n  - Verify genuine\
+      \ redesign (not reskin), 4.5:1/3:1 contrast in dark & light modes, zero horizontal\
+      \ overflow across 320..1440 px & 200% zoom, legible endpoints/signal arc, no\
+      \ mock screenshot acting as control, and full keyboard/focus/no-JS parity (baseline\
+      \ `#stage-send`, `#stage-arrive`, `#stage-reply` IDs; 110/110 paths & IDs intact\
+      \ including `site/docs/hosting.html#oidc` operational note and unreachable-fallback\
+      \ qualification; no `#stage-escalate` alias).\n  - Verify `SITE-FOCUS-01`, `SITE-HISTORY-01`,\
+      \ and `SITE-TRACE-01` remain closed.\n  - [Tier 2 macOS UI remediation — `local:sig_dd8766b9eae942498bd57740c7d77d47`\
+      \ + `DELTA-MAC-RENAME-REFUSAL-SETTLEMENT` + `v105.fix-rename-draft-restart-and-length`]:\
+      \ Verify rebuilt Mac surfaces reflect the authorized UX fixes: bulk-confirm\
+      \ `Send` non-clickable state without modal replacement, clear English unknown-send-outcome\
+      \ duplicate/Activity wording without adding retry, cross-Hub rename draft preservation\
+      \ + disabled `Rename` button / clear English refusal explanation / preserved\
+      \ typed title on same-target `can_rename` revocation or target/authority invalidation\
+      \ while keeping `Cancel` enabled, `V104-DIRECTORY-RENAME-RESTART-DRAFT` (`MAC-10`,\
+      \ `E2E-13`: edited/IME-marked rename draft restart prompt, Cancel preservation,\
+      \ approved-restart edit fence, approval-failure restore, no prompt when unchanged),\
+      \ `V104-DIRECTORY-RENAME-INVALID-DRAFT` (`MAC-04`: in-place `\"Title must contain\
+      \ 1 to 128 characters.\"` feedback keeping draft editable in open sheet with\
+      \ zero `rename_session` emitted and clean recovery to valid `1..128` title),\
+      \ `Listen -> Compose` conflict behavior, and unified directory projection interaction.\n\
+      \  - [V104-AX-ACTIVITY-DESTINATION-01 `REVISE` & `PIVOT_PI_DOWN` — Architect\
+      \ rulings `local:sig_b47035598b1545ca8e481bdcfa91e7a5` and `local:sig_01142bb236b8422898d4497d65d65121`]:\
+      \ Verify refreshed real AppKit captures and rebuilt Mac Activity surfaces expose\
+      \ zero system-inserted agent `#fingerprint` or opaque human scoped/public ID\
+      \ (`self-<id>`, `<hub>:self-<id>`) in default Activity rows (`act_title:`) and\
+      \ `MessageReaderView`, preserving readable `@handle`, outbound `\"Human\"` /\
+      \ incoming `\"You\"`, and `Message Details`.\n  - [UX-03 narrowed scope & `SCOPE_BOUNDARY_CLOSE`\
+      \ — `local:sig_4b8161ab5aaa4242b898b0de70a73655`]: Retain the original, reusable,\
+      \ existing-visibility-bounded public username and route required by OPS even\
+      \ when derived from `sub` in the absence of profile claims; exclude ONLY that\
+      \ necessary public address derivation (`auth.rs:517` `owner_user` / `identity.rs`\
+      \ / `34705c6c` baseline behavior); do NOT exempt extra printing of raw `sub`,\
+      \ `issuer`, `principal_id`, or expanded visibility. Accept on accurate usability\
+      \ of normal addresses and absence of extraneous diagnostic disclosures (no global\
+      \ banned-word grep).\n  - [D01] Keep `site/` as target release copy and real\
+      \ refreshed captures without hardcoding stale `0.32.0` prose or permanent \"\
+      next version\" banners; verify `site/index.html` and `site/docs/guide.html`\
+      \ do not directly assert that the existing `v0.32.0` DMG contains unreleased\
+      \ features.\n  - [MAC-CONTRAST-01 `SCOPE_BOUNDARY_CLOSE` exclusion]: Strictly\
+      \ exclude ONLY the uncustomized native AppKit `NSButton(checkboxWithTitle:)`\
+      \ offscreen `darkAqua` indicator border (`1.35:1`, identical to `da9d3856` baseline;\
+      \ `SettingsSurface.swift:19-28, 804-833` confirmed native). Keep measured `1.35:1`\
+      \ vs baseline documented and physical display / Increase Contrast `UNPROVEN`.\n\
+      \nBoundary:\n- Read-only (`no_repo_change`).\n\nAdmit:\n- `verifier.report.v2`\
+      \ bound to final post-`v105.fix-rename-draft-restart-and-length` `HEAD` with\
+      \ per-page visual/accessibility verdicts (including `site/docs/hosting.html#oidc`\
+      \ and rebuilt Mac surfaces covering `V104-DIRECTORY-RENAME-RESTART-DRAFT` &\
+      \ `V104-DIRECTORY-RENAME-INVALID-DRAFT`), `UX-03` & `MAC-CONTRAST-01` scoped\
+      \ exclusion disclosures, `UNPROVEN` disclosures, and any blocking defects.\n\
+      \nRecovery:\n- Report exact viewport/page/element defects without editing repo\
+      \ files."
+    verification: Visual and accessibility inspection of rendered site pages (dark/light,
+      320..1440px, 200% zoom; SITE-FOCUS-01/HISTORY-01/TRACE-01 closed), refreshed
+      screenshots, og-card.png, rebuilt Mac Directory Rename draft-restart/invalid-draft
+      UX, and scoped MAC-CONTRAST-01 native checkbox exclusion disclosure.
+    evidence_template: 'verifier.report.v2: 5-page visual/contrast/responsive/a11y
+      audit, hero art & real Mac screenshot check, 110-ID & no-JS walkthrough verdict,
+      blocking defects.'
+    refs:
+    - docs/EXPERIENCE.md
+    - site/index.html
+    - site/docs/guide.html
+    - site/docs/hosting.html
+    - site/docs/plugins.html
+    - site/docs/architecture.html
+    - site/styles/main.css
+    - site/assets/screenshots/activity-dark.png
+    - site/assets/og-card.png
+    depends_on:
+    - v105.fix-rename-draft-restart-and-length
+    agent: uiux-auditor
+  - id: v105.verify-docs-parity
+    name: Independent Specification, Operator, Deployment & Reference Documentation
+      Parity Review
+    status: pending
+    description: "step_type: review\nrepo_change_policy: no_repo_change\nauthority_refs:\
+      \ local:sig_47456098fe98481e9d37213b00d80327, local:sig_2449232a5d97491ca5cbf61bfb4d962e,\
+      \ local:sig_01142bb236b8422898d4497d65d65121, local:sig_adb2c72dd9304cf0bf687627fdbba487,\
+      \ local:sig_4b8161ab5aaa4242b898b0de70a73655, local:sig_dd8766b9eae942498bd57740c7d77d47,\
+      \ local:sig_0c17b6f606a94f8bac0d546a34fdc040\n\nDeliver:\n- Independent FULL/DELTA\
+      \ specification and documentation parity audit across `docs/DESIGN.md`, `docs/EXPERIENCE.md`,\
+      \ `docs/FEEDBACK.md`, `README.md`, `docs/RELEASING.md`, `deploy/hub/README.md`,\
+      \ `.github/workflows/pages.yml`, `packaging/release.py`, `packaging/test_release.py`,\
+      \ and `site/{index.html,docs/{guide,hosting,plugins,architecture}.html}` (`WEB-04..07`,\
+      \ `WEB-10`, `OPS-04..06`, `SHIP-02`, `SHIP-04`) bound to post-`v105.fix-rename-draft-restart-and-length`\
+      \ `HEAD` (inheriting all 16 DONE `v104` steps), governed by explicit human handoff\
+      \ authorization `local:sig_47456098fe98481e9d37213b00d80327` and Architect rulings\
+      \ `local:sig_2449232a5d97491ca5cbf61bfb4d962e`, `local:sig_01142bb236b8422898d4497d65d65121`,\
+      \ `local:sig_adb2c72dd9304cf0bf687627fdbba487`, `PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE`\
+      \ `local:sig_4b8161ab5aaa4242b898b0de70a73655`, and Tier 2 remediation ruling\
+      \ `local:sig_dd8766b9eae942498bd57740c7d77d47`:\n  - Verify every documented\
+      \ CLI flag, MCP tool signature, plugin manifest example, read default, reply/failure\
+      \ example, shortcut, backup/restore instruction, and compatibility/rollback\
+      \ rule matches real shipped post-remediation producers (including CLI real-data\
+      \ formatting, Join `\"auto\"` invite preview, unreachable-Hub fallback qualification\
+      \ at `docs/DESIGN.md:420` & `site/docs/hosting.html:219` matching `config.rs:1158-1161,1505`,\
+      \ Pi pending card rendering, and macOS unknown-send / bulk-confirm / rename-refusal\
+      \ / rename-draft-restart / rename-length-validation UX), with zero unshipped\
+      \ promises, zero company/environment-specific names, English-only content, and\
+      \ unchanged crate version (`0.32.0`).\n  - [D02, D03, D04, D05, D06, SITE-TRACE-01,\
+      \ `local:sig_01142bb236b8422898d4497d65d65121`] Verify prior reconciled doc/spec\
+      \ items remain intact.\n  - [`local:sig_adb2c72dd9304cf0bf687627fdbba487` +\
+      \ `local:sig_4b8161ab5aaa4242b898b0de70a73655` — `UX-03` narrowed interpretation\
+      \ & `SCOPE_BOUNDARY_CLOSE` + `DOC-UNREACHABLE-FALLBACK-QUALIFICATION`] Verify:\n\
+      \    1. `site/docs/{architecture,guide}.html` match `34705c6c` byte-for-byte,\
+      \ and `docs/DESIGN.md` differs from `34705c6c` only at line 420 for the unreachable-fallback\
+      \ qualification (zero stale `user-<20hex>` or refresh-migration claims);\n \
+      \   2. `docs/FEEDBACK.md:36` (`FB-20`, `3e9f3115`) retains `RESOLVED (v100)`,\
+      \ both explicit lookup paths (`cito status --hub <hub> --json` and macOS **Settings\
+      \ → Hubs & Network → More**), omitted-in-ordinary-CLI note, and warning not\
+      \ to share raw `--json` or debug output;\n    3. `site/docs/hosting.html#oidc`\
+      \ preserves all 110/110 baseline IDs/paths, English-only/vendor-neutral prose,\
+      \ the concise operational note explaining that when `preferred_username` and\
+      \ a valid email are absent, `sub` may appear as the fallback slug in public\
+      \ addresses visible to authorized Hub members, and the qualified unreachable-Hub\
+      \ fallback wording at line 219 matching `config.rs:1158-1161,1505`.\n  - [D07\
+      \ `INTERNAL_CONTRACT_REPAIR` & D01] Verify `.github/workflows/pages.yml` (`workflow_dispatch`-only),\
+      \ `docs/EXPERIENCE.md:168`, `packaging/release.py:check_pages_release` + `packaging/test_release.py`,\
+      \ and `D01` target-release-copy boundaries remain intact.\n\nBoundary:\n- Read-only\
+      \ (`no_repo_change`).\n\nAdmit:\n- `verifier.report.v2` bound to final post-`v105.fix-rename-draft-restart-and-length`\
+      \ `HEAD` listing verified doc-to-producer matches across the post-remediation\
+      \ codebase (`site/docs/hosting.html#oidc`, `docs/DESIGN.md:420`, `site/docs/{architecture,guide}.html`,\
+      \ `docs/FEEDBACK.md`, CLI/Join/Pi/macOS surfaces) and any factual drift.\n\n\
+      Recovery:\n- Report exact doc path:line mismatches against producer source without\
+      \ editing files."
+    verification: Cross-check all documented commands, flags, tool schemas, manifests,
+      Pages workflow/guard contract (D07/D01), and D02..D06 fixes against real producer
+      source and offline test outputs.
+    evidence_template: 'verifier.report.v2: doc-to-producer parity matrix across DESIGN.md/README/RELEASING/deploy/site
+      docs, neutral-examples & English-only check, defects.'
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - docs/RELEASING.md
+    - README.md
+    - deploy/hub/README.md
+    - packaging/release.py
+    - packaging/test_release.py
+    - .github/workflows/pages.yml
+    - site/index.html
+    - site/docs/guide.html
+    - site/docs/hosting.html
+    - site/docs/plugins.html
+    - site/docs/architecture.html
+    depends_on:
+    - v105.fix-rename-draft-restart-and-length
+    agent: doc-reviewer
+  - id: v105.cutover-gate
+    name: Independent FULL Cutover Acceptance Gate (No Publishing)
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\nphase_ids:\
+      \ [\"v104\", \"v105\"]\nauthority_refs: local:sig_47456098fe98481e9d37213b00d80327,\
+      \ local:sig_2449232a5d97491ca5cbf61bfb4d962e, local:sig_b47035598b1545ca8e481bdcfa91e7a5,\
+      \ local:sig_01142bb236b8422898d4497d65d65121, local:sig_adb2c72dd9304cf0bf687627fdbba487,\
+      \ local:sig_4b8161ab5aaa4242b898b0de70a73655, local:sig_dd8766b9eae942498bd57740c7d77d47,\
+      \ local:sig_0c17b6f606a94f8bac0d546a34fdc040\n[REQUIRES_SKILL: system-rewrite]\
+      \ [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Independent **FULL**\
+      \ cutover acceptance gate on the final post-`v105.fix-rename-draft-restart-and-length`\
+      \ `HEAD` covering milestone/inherited FULL acceptance across `phase_ids: [\"\
+      v104\", \"v105\"]` (plus prior phase gates `v101.gate`, `v102.gate`, `v103.gate`\
+      \ and all 16 DONE `v104` steps) for the entire Cito Experience Rebuild against\
+      \ pinned baseline `v0.32.0` (`da9d385612c1db838bd81e563066ac8b7aada39e`) and\
+      \ `docs/EXPERIENCE.md` (`6d45d40ca2e4a1b18e7ef79997fcb08bafb8b750`, as reconciled\
+      \ by explicit human handoff authorization `local:sig_47456098fe98481e9d37213b00d80327`\
+      \ and Architect formal rulings `local:sig_2449232a5d97491ca5cbf61bfb4d962e`,\
+      \ `local:sig_b47035598b1545ca8e481bdcfa91e7a5`, `local:sig_01142bb236b8422898d4497d65d65121`,\
+      \ `local:sig_adb2c72dd9304cf0bf687627fdbba487`, `PIVOT_PI_DOWN + SCOPE_BOUNDARY_CLOSE`\
+      \ `local:sig_4b8161ab5aaa4242b898b0de70a73655`, and Tier 2 remediation ruling\
+      \ `local:sig_dd8766b9eae942498bd57740c7d77d47` as narrowed by `local:sig_0c17b6f606a94f8bac0d546a34fdc040`).\n\
+      - Run a unified independent **FULL** review on the final post-remediation `HEAD`,\
+      \ **preserving all four prior `FAIL` reports** (`/tmp/cito-v104-cutover-gate.prior-d4cef9c9.report.json`,\
+      \ `/tmp/cito-v104-cutover-gate.prior-4f78fbb8.report.json`, `/tmp/cito-v104-cutover-gate.prior-34705c6c.report.json`,\
+      \ `/tmp/cito-v104-cutover-gate.prior-e4110d3f.report.json`) in historical traceability.\n\
+      - Synthesize direct cross-version diff (`git diff da9d385612c1db838bd81e563066ac8b7aada39e..HEAD`\
+      \ and `git diff 34705c6c..HEAD`) with post-`v105.fix-rename-draft-restart-and-length`\
+      \ peer reports (`v105.verify-cutover-runtime`, `v105.audit-site-and-docs`, `v105.verify-docs-parity`),\
+      \ build/test receipts (`v104.consolidate-and-release-build` through `v104.fix-rename-refusal-and-unreachable-docs`\
+      \ and `v105.fix-rename-draft-restart-and-length`), and prior phase gates (`v101.gate`,\
+      \ `v102.gate`, `v103.gate`).\n- Apply formal Architect rulings and human handoff\
+      \ scope:\n  1. `MAC-CONTRAST-01` (`SCOPE_BOUNDARY_CLOSE`, `local:sig_2449232a5d97491ca5cbf61bfb4d962e`):\
+      \ strictly limited to the uncustomized native AppKit `NSButton(checkboxWithTitle:)`\
+      \ offscreen `darkAqua` indicator border (`1.35:1`, identical to `da9d3856` baseline;\
+      \ `SettingsSurface.swift:19-28, 804-833` native; zero checkbox override). Confirm\
+      \ measured `1.35:1` vs baseline documented, physical display / Increase Contrast\
+      \ `UNPROVEN`, and never expanded to custom controls or focus rings.\n  2. `D07`\
+      \ (`INTERNAL_CONTRACT_REPAIR`) & `D01`: confirm `.github/workflows/pages.yml`\
+      \ (`workflow_dispatch`-only), `docs/EXPERIENCE.md:168`, `packaging/release.py:check_pages_release`\
+      \ (`HEAD` == dereferenced latest stable tag commit + nonempty DMG & `.sha256`)\
+      \ + offline `packaging/test_release.py`, and `D01` target-release-copy boundaries.\n\
+      \  3. `V104-RUNTIME-WEB-01` (`INTERNAL_CONTRACT_REPAIR`): confirm `E2E-17` panel\
+      \ 2 maps directly to `#stage-arrive` (110/110 baseline `da9d3856` IDs; no `#stage-escalate`\
+      \ alias).\n  4. Confirm closure of all 8 approved site/docs findings (`SITE-FOCUS-01`,\
+      \ `SITE-HISTORY-01`, `SITE-TRACE-01`, `D02..D06`) and `V104-AX-FINGERPRINT-01`.\n\
+      \  5. `V104-AX-ACTIVITY-DESTINATION-01` (`local:sig_b47035598b1545ca8e481bdcfa91e7a5`\
+      \ & `local:sig_01142bb236b8422898d4497d65d65121`): confirm `ActivityItem.readerDestination`,\
+      \ `Message Details`, independent `HeadlessOracle.swift` enforcement, `docs/DESIGN.md:359`,\
+      \ `ui::directory` / `ui::oracle_e2e`, and refreshed AppKit captures remain intact.\n\
+      \  6. `UX-03` Narrowed Interpretation & `SCOPE_BOUNDARY_CLOSE` (`local:sig_adb2c72dd9304cf0bf687627fdbba487`\
+      \ + `local:sig_4b8161ab5aaa4242b898b0de70a73655`, superseding `user-<20hex>`\
+      \ from `local:sig_13516da71e3f4a2bab6e046c908c8e57`):\n     - Confirm the `34705c6c`\
+      \ byte-parity rule holds for the OIDC pseudonym-revert baseline (`crates/cito-native/src/core/auth.rs`,\
+      \ `crates/cito-native/src/core/identity.rs`, `crates/cito-native/tests/hub/auth_cases.rs`,\
+      \ `site/docs/{architecture,guide}.html`), while `docs/DESIGN.md` differs from\
+      \ `34705c6c` only at line 420 for the `DOC-UNREACHABLE-FALLBACK-QUALIFICATION`\
+      \ update, without rewriting pushed history or erasing `9a6245a4`;\n     - Confirm\
+      \ `40946a18` (`cli.rs:format_status` omits `Principal ID:` / `OIDC subject:`\
+      \ from human-readable `cito status`, retaining `Hub administrator: yes/no`,\
+      \ `--json`, and macOS **Settings → Hubs & Network → More**) and `3e9f3115` (`docs/FEEDBACK.md:36`\
+      \ `FB-20` raw `--json`/debug warning) remain intact;\n     - Confirm `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`\
+      \ retains the `wait_oidc` readiness fix for `cli_status_keeps_verified_oidc_identity_in_json_only`\
+      \ and passes serially (`--test-threads=1`);\n     - Confirm `site/docs/hosting.html#oidc`\
+      \ contains the concise English vendor-neutral operational note on fallback `sub`\
+      \ slugs when `preferred_username` and valid email are absent plus the line 219\
+      \ unreachable-fallback qualification (110/110 baseline IDs/paths preserved);\n\
+      \     - Apply narrowed `UX-03` + `SCOPE_BOUNDARY_CLOSE`: retain the original,\
+      \ reusable, existing-visibility-bounded public username and route required by\
+      \ OPS even when derived from `sub` in the absence of profile claims. Exclude\
+      \ ONLY that necessary public address derivation (`auth.rs:517` `owner_user`\
+      \ / `identity.rs` / `34705c6c` baseline behavior); do NOT exempt extra printing\
+      \ of raw `sub`, `issuer`, `principal_id`, or expanded visibility. Accept on\
+      \ accurate usability of normal addresses and absence of extraneous diagnostic\
+      \ disclosures (no global banned-word grep).\n  7. Tier 2 Over-Engineering Cleanup\
+      \ & Targeted Remediation (`local:sig_dd8766b9eae942498bd57740c7d77d47`, narrowed\
+      \ by `local:sig_0c17b6f606a94f8bac0d546a34fdc040`, plus `e6f628e6` DELTA closure\
+      \ `v104.fix-rename-refusal-and-unreachable-docs`, plus `e4110d3f` handoff closure\
+      \ `v105.fix-rename-draft-restart-and-length` under `local:sig_47456098fe98481e9d37213b00d80327`):\n\
+      \     - Confirm the retained authorized remediation scope + negative counterfactual\
+      \ tests are cleanly landed without weakening any invariants:\n       (a) `MAC-*`:\
+      \ All Hubs rename Hub-scoping + `DELTA-MAC-RENAME-REFUSAL-SETTLEMENT` (disabled\
+      \ `Rename`, enabled `Cancel`, clear English refusal explanation, preserved typed\
+      \ title on same-target `can_rename` revocation or target/authority invalidation,\
+      \ concurrent-submit defense-in-depth fallback, and unrelated Hub `A` submission\
+      \ preserved) + `V104-DIRECTORY-RENAME-RESTART-DRAFT` (`MAC-10`, `E2E-13`: edited/IME-marked-text\
+      \ `directoryRenameSheet` prompts before staged/ordinary/major restart via `hasUnsavedDrafts`\
+      \ / `syncLiveDraftEditors` / `UpdateSurface`, preserves draft on Cancel, fences\
+      \ edits once approved through settlement with `input.isEditable = false` / `endEditing`\
+      \ / `input.delegate = self` / `Rename` disabled, restores editability on approval\
+      \ failure, and does NOT prompt when unchanged with no marked text) + `V104-DIRECTORY-RENAME-INVALID-DRAFT`\
+      \ (`MAC-04`: validates `!title.trimmedWhitespace.isEmpty && title.unicodeScalars.count\
+      \ <= 128` before clearing `directoryRenameSheet = nil`, shows `\"Title must\
+      \ contain 1 to 128 characters.\"` in place while keeping draft editable in open\
+      \ sheet, emits zero `rename_session` requests, allows correcting to `1..128`\
+      \ to commit once under original authority, and keeps `Cancel`, target validity,\
+      \ and `canCommitDirectoryRename` intact), `Listen -> Compose` `openComposer`\
+      \ conflict check without unrelated Settings draft blocking, unified Directory\
+      \ projection availability/execution without same-scope background-refresh click\
+      \ swallowing, bulk-confirm `Send`/`Cancel`/edit disabled state, and unknown-send\
+      \ duplication & Activity non-proof warning;\n       (b) `CLI` real-data preservation:\
+      \ removal of `split_whitespace` secondary re-wrapping and unbadged `compact_cwd`\
+      \ using `sanitize_single_line_text` while keeping `--json` and `[trust:` badge\
+      \ anti-spoofing;\n       (c) `Join` undetermined invite preview returning `\"\
+      auto\"` (`\"none\"` for `local://`) while preserving explicit/saved modes and\
+      \ discovery fallback, plus `DOC-UNREACHABLE-FALLBACK-QUALIFICATION` at `docs/DESIGN.md:420`\
+      \ and `site/docs/hosting.html:219`;\n       (d) `WEB-01`: `site-clipboard.mjs`\
+      \ 110-pair inclusion + uniqueness check (not freezing new IDs);\n       (e)\
+      \ `Pi` `cito-bridge.ts:328` pending call card removal of mechanical `\"Next:\
+      \ Wait for the response.\"`;\n     - Withdrawn clauses per `local:sig_0c17b6f606a94f8bac0d546a34fdc040`\
+      \ (do NOT require):\n       1. Do NOT require in-lock `admit_invite_review`\
+      \ deduplication at `http_actions.rs:1936` (`http_actions.rs` remains unchanged\
+      \ from `15def17c`, keeping existing `ACCOUNT_PUBLICATION` lock + `check_review`).\n\
+      \       2. Do NOT require rewriting `HeadlessOracle.swift:1229-1287` (`generatedActivityText`)\
+      \ or removing/gating release `DirectoryCell.swift` `activityItem` retention\
+      \ (`HeadlessOracle.swift` only adds minimal `test_directory_menu_command` /\
+      \ `directoryInteractionWindow` / rename-sheet oracle helpers; `DirectoryCell.swift`\
+      \ only updates `DirectoryCandidateCellView.updateActionAvailability`).\n   \
+      \  - Confirm `bin/**` and `plugins/*/bin/**` are cleanly rebuilt via warning-free\
+      \ `cargo build --locked --release` at version `0.32.0` unchanged (release `cito-ui`\
+      \ excluding `HeadlessOracle.swift`), preserving `34705c6c` OIDC pseudonym-revert\
+      \ parity and narrowed `UX-03` + `SCOPE_BOUNDARY_CLOSE` (`local:sig_4b8161ab5aaa4242b898b0de70a73655`).\n\
+      - Certify full 68-requirement scope: (1) all 50 obligations (`UX-01..05`, `AG-01..10`,\
+      \ `MAC-01..10`, `TG-01..05`, `OPS-01..06`, `WEB-01..10`, `SHIP-01..04`) and\
+      \ all 18 E2E journeys (`E2E-01..18`) closed under reconciled contracts with\
+      \ genuine UI/UX redesign; (2) complete Explicit Deletion Ledger with zero capability\
+      \ loss or old/new stack residue; (3) complete Parity Map & rollback readiness;\
+      \ (4) honest `UNPROVEN` tagging of unapproved/unavailable live checks; (5) ZERO\
+      \ unauthorized push to `main`, version bump (`0.32.0` unchanged), tag, publishing,\
+      \ deployment, live GitHub Actions trigger, real user contact, production credential\
+      \ use, or host mutation.\n\nBoundary:\n- Read-only (`no_repo_change`).\n\nAdmit:\n\
+      - `gate.report.v2` (`phase_ids: [\"v104\", \"v105\"]` milestone/inherited FULL\
+      \ acceptance) emitting `PASS` or `FAIL` for independent **FULL** cutover readiness\
+      \ on the final post-`v105.fix-rename-draft-restart-and-length` `HEAD` (preserving\
+      \ historical references to all four prior `FAIL` reports `d4cef9c9`, `4f78fbb8`,\
+      \ `34705c6c`, and `e4110d3f`; approval to cut over remains a separate decision\
+      \ outside this plan).\n\nRecovery:\n- On `FAIL`, emit minimal grouped repair\
+      \ obligations and defer peer terminal steps without reopening DONE history."
+    verification: 'git diff --exit-code 34705c6c -- crates/cito-native/src/core/auth.rs
+      crates/cito-native/src/core/identity.rs crates/cito-native/tests/hub/auth_cases.rs
+      site/docs/architecture.html site/docs/guide.html && git diff 34705c6c -- docs/DESIGN.md
+      && git diff --stat 34705c6c..HEAD && git diff --stat da9d385612c1db838bd81e563066ac8b7aada39e..HEAD
+      && python3 packaging/release.py check && python3 -m unittest discover -s packaging
+      -p ''test_*.py'' -v  # Note: docs/DESIGN.md differs from 34705c6c only at line
+      420 for the unreachable-fallback qualification'
+    evidence_template: 'gate.report.v2: FULL cutover verdict, cross-version diff vs
+      v0.32.0, 50-obligation & E2E-01..18 closure matrix, deletion/rollback/no-publish
+      check, explicit UNPROVEN list.'
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - docs/RELEASING.md
+    - README.md
+    - packaging/release.py
+    - packaging/test_release.py
+    - .github/workflows/pages.yml
+    - site/index.html
+    depends_on:
+    - v105.fix-rename-draft-restart-and-length
+    agent: gate-reviewer
