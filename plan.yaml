@@ -79104,7 +79104,7 @@ phases:
   - id: v107.daemon-producers
     name: 'Rust Daemon Producers: Structured Directory Scope/Outcomes, Host/Channel
       Freshness & Receipt Authority (S4 M6 M7 M11 S3)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -79189,6 +79189,16 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-14T19:17:08.604962Z'
+    done_at: '2026-12-14T19:43:17.528760+00:00'
+    evidence: Integrated as ff6384f2 onto ux/experience-rebuild (worktree removed,
+      CodeGraph synced). Emits structured Directory effective_scope/query_outcome/hub_outcomes
+      reusing mcp_protocol::directory_hub_constraint (preserving CLI/MCP schemas &
+      legacy warnings; excluding unrelated outages in All + hub:work), separates live
+      HostHub running/urls/invite from action_error and channel inventory_status (unfetched/stale/current/error)
+      from service health, and correlates receipts with operation/target/receipt_authority
+      and distinct post-commit warnings. Verified Clippy -D warnings, 166 daemon unit
+      tests passed, 111 integration tests passed (1 release-tag-dependent ignored),
+      and post-merge Swift typechecks passed.
   - id: v107.swift-ui-primitives
     name: Swift Shared UI Primitives, Native Pickers/Command Menus, Intrinsic Fit
       & Hover-Exit Hook (S8 S9 M5 M4)
