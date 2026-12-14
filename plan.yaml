@@ -77597,7 +77597,7 @@ phases:
   - id: v105.ui-strips-and-alerts
     name: 'UI Bucket 2 Substrate (Part 2): Strip Sub-Engine Replacement & Unified
       NSAlert Confirmation Sheets (S-3, S-4)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
       \ local:sig_1fc7244a25ad47d89c746b81bdf3a10b\n[REQUIRES_SKILL: contract-and-simplicity]\n\
       \nDeliver:\n- `[S-3]` Strip Sub-Engine Replacement (`src/macos/UIPrimitives.swift`,\
@@ -77666,6 +77666,24 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-14T06:19:08.278361Z'
+    done_at: '2026-12-14T07:17:42.853712+00:00'
+    evidence: 'Commit 93beb725a77fba5942ff6ae94abdcfb3692ae51b fast-forwarded onto
+      ux/experience-rebuild (-879 net lines: 1,155 insertions, 2,034 deletions); temporary
+      worktree and branch removed; CodeGraph synced. Closed S-3 (deleted SegmentedPillStrip
+      & SettingsPillClipView; replaced fixed switchers with full-height non-scrolling
+      static segments and dynamic/overflowing selectors with native NSPopUpButton
+      preserving vertical wheel passthrough and keyboard/AX reachability) and S-4
+      (deleted confirmInline & layoutBulkConfirmation; unified Channel Clear/Unpair,
+      Activity Mark All Read/Clear History, and Hub Remove onto Cancel-first NSAlert
+      confirmation sheets preserving ProtectedActivityBulk separate snapshots, channel_authority/service_identity
+      capture, local-vs-remote Hub removal disclosure, and distinct major-update/draft
+      confirmations). Verified: 0 matches in src/macos/ for SegmentedPillStrip, SettingsPillClipView,
+      confirmInline, layoutBulkConfirmation; Swift debug+release -warnings-as-errors
+      typechecks exit 0; cargo fmt --check exit 0; full serial ui:: suite 331 passed,
+      0 failed, 1 ignored (generate_site_screenshots): capabilities 10/0, directory
+      47/0, lazy_rendering 11/0, menu 37/0, oidc_settlement 15/0, oracle_e2e 55/0/1,
+      render_stability 17/0, settings_channels 38/0, settings_hubs 60/0, settlement
+      41/0.'
   - id: v105.ui-menu-alignment-and-counts
     name: Menu Alignment, Viewport Budget, Conditional Tooltips, State-vs-Command,
       Counts & Rename Preservation (M-4, M-1 Menu)
