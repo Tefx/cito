@@ -79669,7 +79669,7 @@ phases:
   - id: v107.surface-settings-channels
     name: 'Settings Channels Tab: Hierarchy, Freshness-Gated HubServiceState, Non-Admin
       Unpair & Multi-Hub Pending Isolation (S7 M11 M1 M12 M5)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -79746,6 +79746,17 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-14T20:29:08.485634Z'
+    done_at: '2026-12-14T21:21:45.328564+00:00'
+    evidence: Integrated as a6cbad69 onto ux/experience-rebuild (worktree removed,
+      CodeGraph synced). Ordered active Hub/inbox first then personal destinations
+      then shared admin services, gated HubServiceState by inventory freshness (unknown
+      != empty/offline), preserved authorized non-admin Unpair when service unready
+      vs distinct Clear Service, isolated same-ID multi-Hub pending & editor state,
+      replaced status-dot/SurfaceView label hacks with semantic statusLabel & separators,
+      and verified 520x460 & 480x360 overlay/legacy fit. Verified swiftc -typecheck
+      -warnings-as-errors (oracle & shipping) 0 warnings and ui::settings_channels
+      41/41 passing; cross-file old-label assertions in ui::capabilities/settlement
+      routed to v107.consolidate.
   - id: v107.consolidate
     name: 'Consolidation: Cross-Surface Tracers, Docs Sync, Light/Dark Captures, Release
       Build & Sandbox Live Smoke'
