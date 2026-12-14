@@ -79387,7 +79387,7 @@ phases:
   - id: v107.surface-menu
     name: 'Menu Surface: Flat Identity-First Fleet, Management Overflow, Hover-Exit
       Settlement & Legacy Scrollbar Fit (S1 S2 M2 M4 M5)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -79463,10 +79463,12 @@ phases:
     depends_on:
     - v107.swift-shared-core
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-14T20:29:08.484514Z'
   - id: v107.surface-workspace
     name: 'Workspace Surface: Structured Directory Outcomes, Selection/Key Rules,
       Reader-First Inbox & Compact Diagnostics (S4 S5 M6..M10)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -79553,10 +79555,12 @@ phases:
     depends_on:
     - v107.swift-shared-core
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-14T20:29:08.484916Z'
   - id: v107.surface-settings-apps-hubs
     name: 'Settings Apps & Hubs Tabs: Remote MCP Intrinsic Fit, Connected Hubs First
       & Live Host Sharing Separation (S6 S7 M5 M11)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -79630,10 +79634,12 @@ phases:
     depends_on:
     - v107.swift-shared-core
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-14T20:29:08.485286Z'
   - id: v107.surface-settings-channels
     name: 'Settings Channels Tab: Hierarchy, Freshness-Gated HubServiceState, Non-Admin
       Unpair & Multi-Hub Pending Isolation (S7 M11 M1 M12 M5)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -79708,6 +79714,8 @@ phases:
     depends_on:
     - v107.swift-shared-core
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-14T20:29:08.485634Z'
   - id: v107.consolidate
     name: 'Consolidation: Cross-Surface Tracers, Docs Sync, Light/Dark Captures, Release
       Build & Sandbox Live Smoke'
