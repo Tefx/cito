@@ -77162,7 +77162,8 @@ phases:
       \ local:sig_47456098fe98481e9d37213b00d80327, local:sig_2449232a5d97491ca5cbf61bfb4d962e,\
       \ local:sig_b47035598b1545ca8e481bdcfa91e7a5, local:sig_01142bb236b8422898d4497d65d65121,\
       \ local:sig_adb2c72dd9304cf0bf687627fdbba487, local:sig_4b8161ab5aaa4242b898b0de70a73655,\
-      \ local:sig_dd8766b9eae942498bd57740c7d77d47, local:sig_0c17b6f606a94f8bac0d546a34fdc040\n\
+      \ local:sig_dd8766b9eae942498bd57740c7d77d47, local:sig_0c17b6f606a94f8bac0d546a34fdc040,\
+      \ local:sig_1d88dd68681c43e88b665c5d5077514d, local:sig_3ad9246e46e145f08028c13af71791b9\n\
       [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\
       \nDeliver:\n- Independent **FULL** cutover acceptance gate on the final post-`v105.consolidate-and-release-build`\
       \ `HEAD` covering milestone/inherited FULL acceptance across `phase_ids: [\"\
@@ -77170,8 +77171,9 @@ phases:
       \ all 16 DONE `v104` steps, and all `v105` remediation steps) for the Cito Experience\
       \ Rebuild against pinned baseline `v0.32.0` (`da9d385612c1db838bd81e563066ac8b7aada39e`)\
       \ and `docs/EXPERIENCE.md`, governed by upstream architecture handoff `local:sig_1fc7244a25ad47d89c746b81bdf3a10b`\
-      \ and all prior Architect rulings.\n- Preserve all four prior `FAIL` reports\
-      \ (`/tmp/cito-v104-cutover-gate.prior-{d4cef9c9,4f78fbb8,34705c6c,e4110d3f}.report.json`)\
+      \ and all prior Architect rulings (including Decision A `SCOPE_BOUNDARY_CLOSE`:\
+      \ `local:sig_1d88dd68681c43e88b665c5d5077514d`, `local:sig_3ad9246e46e145f08028c13af71791b9`).\n\
+      - Preserve all four prior `FAIL` reports (`/tmp/cito-v104-cutover-gate.prior-{d4cef9c9,4f78fbb8,34705c6c,e4110d3f}.report.json`)\
       \ in historical traceability.\n- Synthesize direct cross-version diff (`git\
       \ diff da9d385612c1db838bd81e563066ac8b7aada39e..HEAD` and `git diff 34705c6c..HEAD`)\
       \ with post-`v105.consolidate-and-release-build` peer reports (`v105.verify-cutover-runtime`,\
@@ -77209,27 +77211,60 @@ phases:
       \ --workspace && cargo build --locked --release` at unchanged version `0.32.0`,\
       \ refreshed `bin/**` & `plugins/*/bin/**`, release `cito-ui` excluding `HeadlessOracle.swift`,\
       \ `packaging/release.py check`, `packaging/test_release.py`, and all Node suites\
-      \ green.\n  5. **Explicit Phase-Gate `exclusions` (`SCOPE_BOUNDARY_CLOSE`, `docs/EXPERIENCE.md:166-167`,\
-      \ `SHIP-04`)**: Exclude ONLY checks blocked by unauthorized external credentials/releases\
-      \ or physical hardware detachment, recorded honestly as scoped `UNPROVEN` (never\
-      \ simulated passes):\n     (a) formal Apple Developer ID signing, notarization,\
-      \ stapling, and public Homebrew Cask tap publication;\n     (b) live GitHub\
-      \ Pages `workflow_dispatch` deployment;\n     (c) live external OIDC IdP / live\
-      \ production Telegram Bot network sends; and\n     (d) physical display hot-unplugging\
-      \ / manual OS VoiceOver audio narration / physical hardware IME keystrokes beyond\
-      \ programmatic `NSTextInputClient` traces (plus `MAC-CONTRAST-01` native AppKit\
-      \ checkbox border).\n     Evaluate `PASS` once all in-envelope obligations (`UX-01..05`,\
-      \ `AG-01..10`, `MAC-01..10`, `TG-01..05`, `OPS-01..06`, `WEB-01..10`, `SHIP-01..04`,\
-      \ `E2E-01..18`) are `PROVEN` and `0 DISPROVEN`.\n\nBoundary:\n- Read-only (`no_repo_change`).\
-      \ Hard prohibitions: ZERO unauthorized merge/push to `main`, version bump (`0.32.0`\
+      \ green.\n  5. **Explicit Phase-Gate exclusions (`SCOPE_BOUNDARY_CLOSE` — Decision\
+      \ A, `local:sig_1d88dd68681c43e88b665c5d5077514d` & `local:sig_3ad9246e46e145f08028c13af71791b9`,\
+      \ `docs/EXPERIENCE.md:166-167`, `SHIP-04`)**: Strictly scoped candidate gate\
+      \ only (NO blanket parity/release claim). Preserve all in-scope obligations\
+      \ and admit ONLY these scoped `UNPROVEN` exclusions (never falsifying them as\
+      \ `PROVEN` and never excluding demonstrated defects):\n     (a) Formal Apple\
+      \ Developer ID signing, notarization, stapling, public Homebrew Cask tap publication,\
+      \ **and global Homebrew-managed Cask install-to-uninstall lifecycle / published\
+      \ signed v0.32.0 original-install rollback** (`OPS-06` live managed leg; while\
+      \ staged `Cito.app` relocation, managed links, daemon version handover, 3-store\
+      \ forward migration, and rebuilt `da9d3856` pre-upgrade snapshot rollback with\
+      \ zero replay remain in scope).\n     (b) Live GitHub Pages `workflow_dispatch`\
+      \ deployment.\n     (c) Live external OIDC IdP / live production Telegram sends,\
+      \ **and actual external HTTPS push callback challenge/delivery/handling over\
+      \ network (including live `push add` challenge/Docker push registration requiring\
+      \ HTTPS egress; `E2E-16` external leg)** — while offline Docker `29.8.2` signal\
+      \ restart & restore, native persisted two-row restart/expiry/wrong-dir/scoped-removal/separate-dir-restore,\
+      \ and `8/8` `event_push` verification/expiry/removal tests remain in scope (`registration\
+      \ != delivery != handling`).\n     (d) Physical display hot-unplugging, manual\
+      \ OS VoiceOver audio narration, physical hardware IME beyond `NSTextInputClient`,\
+      \ **plus OS-global VoiceOver/reduced-effects toggles, OS AX announcement delivery,\
+      \ privileged interactive WindowServer Spaces/compositor contrast, active-window\
+      \ WKWebView system-clipboard & OS focus (`UX-05`, `E2E-03`, `E2E-17` privileged/OS\
+      \ legs), and `MAC-CONTRAST-01` stock darkAqua checkbox border** (while AppKit\
+      \ AX role/name/value/order, keyboard/rendering, 6/6 placement, isolated minimize/restore,\
+      \ single settlement event, Activity-producer census, Chrome focus/clipboard,\
+      \ and `WKWebView` 60/60 zoom/layout + 36/36 no-JS + 12/12 Option-Tab remain\
+      \ in scope).\n     (e) Standalone `Safari.app` proper (`safaridriver /status\
+      \ ready:true`, no interactive session) — `WKWebView` + Chromium matrix accepted\
+      \ strictly for candidate matrix only.\n     (f) Unavailable live vendor desktop\
+      \ hosts (`Codex.app`, `Claude.app`, `Antigravity.app` absent here; Air `/Applications/Antigravity.app\
+      \ 2.39.0` documented separately for Air verification) and authenticated live-account\
+      \ Codex/vendor thread insertion/return/resume (`AG-07`, `AG-08`) — while isolated\
+      \ live `Pi` extension socket, live `codex` CLI `thread/list`, and local Antigravity\
+      \ inspection/dry-run remain in scope.\n     (g) Unavailable human participant\
+      \ trials (`SHIP-01` / `UX-05` independent human baseline-vs-candidate timings,\
+      \ wrong choices, and assistance) — while the 3 observed scripted deterministic\
+      \ task checks (`30.3 ms`, `15.7 ms`, `3.96 ms`) are recorded separately as deterministic\
+      \ automation checks, NOT human user timings.\n     Evaluate `PASS` conditional\
+      \ strictly on `0 DISPROVEN` and `0` remaining non-excluded in-scope gaps across\
+      \ `UX-01..05`, `AG-01..10`, `MAC-01..10`, `TG-01..05`, `OPS-01..06`, `WEB-01..10`,\
+      \ `SHIP-01..04`, `E2E-01..18` (`scoped candidate acceptance only, no blanket\
+      \ parity/release claim`).\n\nBoundary:\n- Read-only (`no_repo_change`). Hard\
+      \ prohibitions: ZERO unauthorized merge/push to `main`, version bump (`0.32.0`\
       \ unchanged), Git tag creation/movement, publishing, Pages/release workflow\
       \ trigger, real external sends, or live `~/.cito` / `/Applications/Cito.app`\
       \ mutation.\n\nAdmit:\n- `gate.report.v2` (`phase_ids: [\"v104\", \"v105\"]`\
-      \ FULL acceptance) emitting `PASS` or `FAIL` on post-`v105.consolidate-and-release-build`\
-      \ `HEAD`, with scoped `exclusions` `(a)-(d)` honestly tagged `UNPROVEN`, `0\
-      \ DISPROVEN`, and historical traceability to prior FAIL reports preserved.\n\
-      \nRecovery:\n- On `FAIL`, emit minimal grouped repair obligations and defer\
-      \ all 4 peer terminal steps together without reopening DONE history."
+      \ FULL acceptance — scoped candidate acceptance only, no blanket parity/release\
+      \ claim) emitting `PASS` or `FAIL` on post-`v105.consolidate-and-release-build`\
+      \ `HEAD`, with scoped `exclusions` `(a)-(g)` honestly tagged `UNPROVEN`, `0\
+      \ DISPROVEN`, `0` remaining non-excluded in-scope gaps, and historical traceability\
+      \ to prior FAIL reports preserved.\n\nRecovery:\n- On `FAIL`, emit minimal grouped\
+      \ repair obligations and defer all 4 peer terminal steps together without reopening\
+      \ DONE history."
     verification: git diff --exit-code 34705c6c -- crates/cito-native/src/core/auth.rs
       crates/cito-native/src/core/identity.rs crates/cito-native/tests/hub/auth_cases.rs
       && git diff --stat da9d385612c1db838bd81e563066ac8b7aada39e..HEAD && python3
