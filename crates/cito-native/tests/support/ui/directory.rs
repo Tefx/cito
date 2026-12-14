@@ -1,6 +1,21 @@
 use super::settlement::latest;
 use super::*;
 
+fn directory_command(f: &Fixture, ui: usize, id: &str, title: &str) {
+    f.send(
+        ui,
+        json!({"op":"test_directory_menu_command","id":id,"title":title}),
+    );
+}
+
+fn list_command(f: &Fixture, ui: usize, title: &str) {
+    directory_command(f, ui, "activity_list_actions", title);
+}
+
+fn message_command(f: &Fixture, ui: usize, identity: &str, title: &str) {
+    directory_command(f, ui, &format!("reader_actions:{identity}"), title);
+}
+
 #[test]
 fn real_daemon_empty_search_placeholder_meets_aa_in_both_modes_and_appearances() {
     let _lock = serial();
@@ -654,6 +669,172 @@ fn local_rows_do_not_turn_incomplete_network_coverage_into_a_no_match() {
         new_total.directory("directory_summary")["text"],
         "0 shown · 0 matched · 12 online · 58 on this Mac"
     );
+}
+
+#[test]
+fn structured_hub_scope_and_failed_refresh_fence_rows_counts_and_rename() {
+    let _lock = serial();
+    let work = Fixture::new(json!({}));
+    let (_, work_port) = work.hub();
+    let personal = Fixture::new(json!({}));
+    let auth_port = port();
+    personal.spawn(
+        NATIVE,
+        &[
+            "hub",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &auth_port.to_string(),
+            "--data-dir",
+            personal.state.to_str().unwrap(),
+            "--auth",
+            "token",
+            "--token",
+            "fixture-token",
+        ],
+        &[],
+    );
+    wait(|| std::net::TcpStream::connect(("127.0.0.1", auth_port)).is_ok());
+    let mut f = Fixture::new(json!({"default_hub":"work","hubs":{
+        "local":{"url":"local://","enabled":false},
+        "work":{"url":format!("http://127.0.0.1:{work_port}"),"authMode":"none"},
+        "personal":{"url":format!("http://127.0.0.1:{auth_port}"),"authMode":"none"}
+    }}));
+    f.env.insert("CITO_UI_RECEIPT_TIMEOUT".into(), "2".into());
+    let meta = f.provider("delivered_unconfirmed");
+    let mut relay = RelayLoop::new(&f);
+    assert_eq!(
+        f.tool(
+            "cito_listen",
+            json!({"hub":"work","title":"Release review","about":"Release review"}),
+            meta
+        )["ok"],
+        true
+    );
+    relay.until(|s| s.menu("header").is_object());
+    relay.control("open_directory");
+    let ui = relay.ui;
+    relay.until(|s| s.directory("directory_warning_label")["hidden"] == false);
+    let search = |text| f.send(ui, json!({"op":"test_directory_query","query":text}));
+    search("hub:work no-such-title");
+    let empty = relay.until(|s| {
+        s.directory("directory_empty_heading")["text"] == "No matching sessions or people"
+    });
+    assert_eq!(empty["directory_hub"], "");
+    assert_eq!(empty.directory("directory_warning_label")["hidden"], true);
+    assert!(empty.directory("dir_empty_sign_in").is_null());
+    let covered = relay
+        .frames
+        .iter()
+        .rev()
+        .find(|frame| frame["query"] == "hub:work no-such-title")
+        .unwrap();
+    assert_eq!(covered["effective_scope"]["searched_hubs"], json!(["work"]));
+    assert_eq!(covered["query_outcome"]["status"], "ok");
+
+    search("hub:work Release review");
+    let live = relay.until(|s| {
+        s["directory_selected_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("work:"))
+    });
+    let id = live["directory_selected_id"].as_str().unwrap();
+    let copy = format!("copy_dir:{id}");
+    let more = format!("more_dir:{id}");
+    assert_eq!(live.directory(&copy)["enabled"], true);
+    directory_command(&f, ui, &more, "Rename…");
+    let rename = "directory_rename_commit";
+    let title = "directory_rename_title";
+    assert_eq!(
+        inspect_unchecked(&f, ui, None).directory(rename)["enabled"],
+        true
+    );
+    super::settlement::input_field_editor(&f, ui, title, "Preserved title");
+
+    let before = f.frames_for(ui, "query_directory").count();
+    search("hub:work Release review");
+    wait(|| f.frames_for(ui, "query_directory").count() > before);
+    let failed = latest(&f, ui, "query_directory");
+    let projection = |request: &Value| {
+        f.action_ok(request.clone());
+        let find = || {
+            ui_frames(&f).into_iter().find(|frame| {
+                frame["op"] == "directory" && frame["request_id"] == request["request_id"]
+            })
+        };
+        wait(|| find().is_some());
+        find().unwrap()
+    };
+    let late = projection(&failed);
+    let mut malformed = late.clone();
+    malformed["peers"] = json!("not an array");
+    f.send(ui, malformed);
+    wait(|| f.frames_for(ui, "query_directory").count() == before + 2);
+    let retry = latest(&f, ui, "query_directory");
+    // The retry has no result projection; it must stop instead of looping.
+    f.send(
+        ui,
+        json!({"op":"directory","request_id":retry["request_id"]}),
+    );
+    f.send(ui, late);
+    let held = inspect_unchecked(&f, ui, None);
+    assert_eq!(held.directory(title)["text"], "Preserved title");
+    assert_eq!(held.directory(rename)["enabled"], false);
+    control(&f, ui, rename);
+    assert_eq!(f.frames_for(ui, "rename_session").count(), 0);
+    assert_eq!(f.frames_for(ui, "query_directory").count(), before + 2);
+    control(&f, ui, "directory_rename_cancel");
+    let stale = inspect(&f, ui);
+    assert_eq!(stale["directory_selected_id"], id);
+    assert_eq!(stale.directory(&copy)["enabled"], false);
+    assert_eq!(stale.directory("directory_query_retry")["enabled"], true);
+    assert!(stale.directory("directory_summary")["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("Stale · "));
+    control(&f, ui, "directory_query_retry");
+    let fresh = latest(&f, ui, "query_directory");
+    f.send(ui, projection(&fresh));
+    let recovered = inspect(&f, ui);
+    assert_eq!(recovered.directory(&copy)["enabled"], true);
+    assert_eq!(
+        recovered.directory("directory_summary")["text"],
+        live.directory("directory_summary")["text"]
+    );
+    let before = f.frames_for(ui, "query_directory").count();
+    search("hub:work Release review");
+    wait(|| {
+        f.frames_for(ui, "query_directory").count() == before + 2
+            && inspect(&f, ui).directory("directory_query_retry")["enabled"] == true
+    });
+    let timed_out = inspect(&f, ui);
+    assert_eq!(timed_out.directory(&copy)["enabled"], false);
+    assert_eq!(timed_out["directory_selected_id"], id);
+    assert_eq!(f.frames_for(ui, "query_directory").count(), before + 2);
+
+    for (hub, query, heading, status) in [
+        ("", "hub:unconfigured", "Search Hub not resolved", "unknown"),
+        (
+            "work",
+            "hub:personal",
+            "Conflicting Hub filters",
+            "conflict",
+        ),
+    ] {
+        pick(&f, ui, "directory_hub_picker", hub);
+        search(query);
+        wait(|| latest(&f, ui, "query_directory")["query"] == query);
+        let result = projection(&latest(&f, ui, "query_directory"));
+        assert_eq!(result["effective_scope"]["constraint"], status, "{result}");
+        f.send(ui, result);
+        let distinct = inspect(&f, ui);
+        assert_eq!(
+            distinct.directory("directory_empty_heading")["text"],
+            heading
+        );
+        assert!(distinct.directory("directory_reset_filters").is_null());
+    }
 }
 
 #[test]
@@ -1779,7 +1960,7 @@ fn v41_directory_copy_drafts_and_activity_confirmation_survive_only_valid_transi
         p,
         json!({"op":"directory","peers":[],"activity_filter":"all","activity_snapshot":"1:fixture","activity_bulk":{"version":1,"clear_history_snapshot":"protected-clear"},"activity_total":1,"activity":[{"hub":"personal","signal_id":"observed","listener_id":"agent","from_user":"bob","from_host_name":"desktop","from_title":"Build","target_harness":"fixture","target_title":"Session","target_scoped_id":"personal:agent","message":"Build ready","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":false}]}),
     );
-    control(&f, p, "activity_clear");
+    list_command(&f, p, "Clear History");
     assert!(!inspect(&f, p).directory("confirmation_accept").is_null());
     f.send(p, json!({"op":"test_directory_query","query":"Build"}));
     assert!(inspect(&f, p).directory("confirmation_accept").is_null());
@@ -1939,11 +2120,16 @@ fn directory_rename_retains_the_draft_until_cancel_close_or_authorized_commit() 
                 );
                 frame["hubs"][0]["authority_epoch"] = json!(2);
                 send_ui_fixture(&f, p, frame);
-                // Do not settle the post-invalidation query first: the surviving
-                // Hub's Rename must remain usable while Directory refreshes.
+                // A stale projection cannot authorize Rename. A fresh
+                // projection of the same destination restores the existing draft.
                 let updated = inspect_unchecked(&f, p, None);
-                assert_eq!(updated.directory(rename)["enabled"], true);
+                assert_eq!(updated.directory(rename)["enabled"], false);
                 assert_eq!(updated.directory(title)["text"], draft);
+                publish("", json!([row]));
+                assert_eq!(
+                    inspect_unchecked(&f, p, None).directory(rename)["enabled"],
+                    true
+                );
                 control(&f, p, rename);
                 assert!(inspect(&f, p).directory(title).is_null());
                 assert_eq!(f.frames_for(p, "rename_session").count(), 1);
@@ -2107,7 +2293,7 @@ fn directory_actions_follow_the_mounted_projection_not_refresh_latency() {
 }
 
 #[test]
-fn directory_copy_feedback_is_keyed_to_the_selected_route_and_survives_reselection() {
+fn directory_copy_feedback_is_keyed_to_the_latest_successful_route() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
@@ -2141,10 +2327,11 @@ fn directory_copy_feedback_is_keyed_to_the_selected_route_and_survives_reselecti
     assert!(long["text"].as_str().unwrap().contains('…'));
     assert_eq!(long["tooltip"], two["display_address"]);
     assert!(long["width"].as_f64().unwrap() <= 220.0);
-    control(&f, p, "copy_dir:personal:two");
     select("up");
     assert_eq!(inspect(&f, p).directory(id)["text"], "✓ Copied");
-    f.send(p, json!({"op":"test_expire_copy_feedback","id":id}));
+    select("down");
+    control(&f, p, "copy_dir:personal:two");
+    select("up");
     let restored = inspect(&f, p).directory(id);
     assert_eq!(restored["width"], resting["width"]);
     assert_eq!(restored["text"], one["display_address"]);
@@ -2282,7 +2469,7 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
         p,
         json!({"op":"directory","peers":[],"activity":[frame["activity"][0]],"activity_filter":"all","activity_query":"Review ready","activity_total":2,"activity_unread_count":2,"activity_bulk":{"version":1,"mark_read_snapshot":"query-read-fence"},"unread_count":3}),
     );
-    control(&f, p, "activity_mark_all_read");
+    list_command(&f, p, "Mark All Read");
     let confirmation = inspect(&f, p).directory("confirmation_sheet");
     assert!(confirmation["informative_text"]
         .as_str()
@@ -2311,7 +2498,7 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
         failed.directory("act_msg:personal:review")["text"],
         "Review ready"
     );
-    assert_eq!(failed.directory("activity_mark_all_read")["enabled"], true);
+    assert_eq!(failed.directory("activity_list_actions")["enabled"], true);
     f.send(
         p,
         json!({"op":"test_directory_query","query":"Build passed"}),
@@ -2323,7 +2510,7 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
     );
     let remaining = inspect(&f, p);
     assert_eq!(
-        remaining.directory("activity_mark_all_read")["enabled"],
+        remaining.directory("activity_list_actions")["enabled"],
         true
     );
 
@@ -2707,8 +2894,11 @@ fn real_daemon_activity_hides_opaque_human_routes_on_both_sides_of_a_send() {
     let route = format!("work:self-{}", id.strip_prefix("c_").unwrap());
     let sender = client("alice");
     wait(|| sender.rows(human).len() == 1);
-    let sent =
-        sender.action_ok(json!({"op":"send_signal","hub":"work","to":id,"message":"Review ready"}));
+    let body = (1..=24)
+        .map(|i| format!("**Review note {i:02}**: check the release checklist before publishing."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let sent = sender.action_ok(json!({"op":"send_signal","hub":"work","to":id,"message":body}));
     let key = sent["signal_id"].as_str().unwrap();
     let signal = key.strip_prefix("work:").unwrap();
     wait(|| {
@@ -2733,6 +2923,7 @@ fn real_daemon_activity_hides_opaque_human_routes_on_both_sides_of_a_send() {
         assert_eq!(item["target_harness"], "human");
         assert_eq!(item["target_display_address"], route);
         assert_eq!(item["target_scoped_id"], route);
+        assert_eq!(item["message_truncated"], true, "{item}");
         f.send(ui, page);
         control(f, ui, &format!("activity_row:{key}"));
         let snapshot = inspect(f, ui);
@@ -2757,6 +2948,94 @@ fn real_daemon_activity_hides_opaque_human_routes_on_both_sides_of_a_send() {
             .unwrap()
             .lines()
             .any(|line| line == format!("To: {route}")));
+        control(f, ui, "details_done");
+        if outbound {
+            continue;
+        }
+
+        f.send(
+            ui,
+            json!({"op":"test_resize_panel","surface":"directory","width":480,"height":420}),
+        );
+        let before = inspect(f, ui);
+        assert_eq!(before["composer_open"], false);
+        assert_eq!(before.directory("reader_back")["hidden"], false);
+        let request = latest(f, ui, "read_activity_message");
+        f.send(ui, f.action_ok(request));
+        for style in ["legacy", "overlay"] {
+            f.send(ui, json!({"op":"test_tile_scroll_views","style":style}));
+            let compact = inspect(f, ui);
+            assert_eq!(
+                compact["directory_selected_activity"],
+                before["directory_selected_activity"]
+            );
+            assert_eq!(compact.directory("reader_back")["hidden"], false);
+            assert_eq!(
+                compact.directory("reader_body_scroll")["scroll_required"],
+                true
+            );
+            let reader = compact.directory("reader_text");
+            assert!(reader["text"].as_str().unwrap().contains("Review note 24"));
+            assert!(reader["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|run| run["text"] == "Review note 24" && run["bold"] == true));
+            f.send(
+                ui,
+                json!({"op":"test_scroll","id":"reader_body_scroll","offset":10000}),
+            );
+            let scrolled = inspect(f, ui);
+            assert!(scrolled.directory("reader_text")["visible_text"]
+                .as_str()
+                .unwrap()
+                .contains("Review note 24"));
+        }
+        assert_eq!(f.frames_for(ui, "ack_signals").count(), 0);
+        control(f, ui, &format!("reader_reply:{key}"));
+        f.send(
+            ui,
+            json!({"op":"test_composer_input","value":"A draft to keep"}),
+        );
+        control(f, ui, "composer_send");
+        let send = latest(f, ui, "send_signal");
+        let diagnostic = (1..=24)
+            .map(|i| format!("Diagnostic line {i:02}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        // Inject a failed transport receipt, not a replacement inbox projection.
+        f.send(ui, json!({"op":"composer_result","request_id":send["request_id"],"ok":false,"committed":false,
+            "outcome_unknown":false,"hub":"work","error":diagnostic}));
+        let rejected = inspect(f, ui);
+        assert_eq!(rejected.directory("reader_back")["hidden"], false);
+        assert!(
+            rejected.directory("reader_body_scroll")["content_height"]
+                .as_f64()
+                .unwrap()
+                > 100.0
+        );
+        assert_eq!(
+            rejected.directory("composer_error_details")["enabled"],
+            true
+        );
+        control(f, ui, "composer_error_details");
+        let details = inspect_unchecked(f, ui, None);
+        assert_eq!(details.directory("details_text")["text"], diagnostic);
+        assert_eq!(
+            details.directory("workspace_details_scroll")["scroll_required"],
+            true
+        );
+        control(f, ui, "details_done");
+        control(f, ui, "reader_back");
+        let list = inspect(f, ui);
+        assert_eq!(
+            list["directory_selected_activity"],
+            before["directory_selected_activity"]
+        );
+        assert_eq!(list.directory("composer_input")["text"], "A draft to keep");
+        assert_eq!(list.directory("directory_scroll")["hidden"], false);
+        assert_eq!(f.frames_for(ui, "send_signal").count(), 1);
+        assert_eq!(f.frames_for(ui, "ack_signals").count(), 0);
     }
 }
 
@@ -3088,7 +3367,7 @@ fn activity_projection_is_atomic_and_only_unread_human_replies_acknowledge() {
         p,
         json!({"op":"directory","peers":[],"activity":[item("manual", "human", true)],"activity_filter":"all"}),
     );
-    control(&f, p, "mark_read_activity:personal:manual");
+    message_command(&f, p, "personal:manual", "Mark Read");
     inspect(&f, p);
     assert_eq!(f.frames_for(p, "ack_signals").count(), 2);
     assert_eq!(latest(&f, p, "ack_signals")["signal_id"], "manual");
@@ -3245,7 +3524,7 @@ fn retained_activity_details_recover_disabled_and_missing_hubs_only_for_the_curr
 }
 
 #[test]
-fn appkit_activity_delete_cancels_a_press_when_a_correlated_refresh_reuses_the_row() {
+fn appkit_activity_copy_cancels_a_press_when_a_correlated_refresh_reuses_the_row() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
@@ -3262,11 +3541,12 @@ fn appkit_activity_delete_cancels_a_press_when_a_correlated_refresh_reuses_the_r
         p,
         json!({"op":"directory","peers":[],"activity":activity(["a", "b", "c"]),"activity_filter":"all","activity_snapshot":"3:fixture"}),
     );
+    f.send(p, json!({"op":"test_clipboard","text":"Unchanged"}));
     control(&f, p, "activity_row:personal:a");
     let original = inspect(&f, p);
     assert_eq!(original["directory_selected_index"], 0);
     assert_eq!(
-        original.directory("reader_remove:personal:a")["hidden"],
+        original.directory("reader_copy:personal:a")["hidden"],
         false
     );
     let request = latest(&f, p, "query_directory");
@@ -3276,15 +3556,16 @@ fn appkit_activity_delete_cancels_a_press_when_a_correlated_refresh_reuses_the_r
     }
     f.send(
         p,
-        json!({"op":"test_tracked_row_press","id":"reader_remove:personal:a","refresh":refresh}),
+        json!({"op":"test_tracked_row_press","id":"reader_copy:personal:a","refresh":refresh}),
     );
     wait(|| f.output(p, true).contains("tracked-row-release"));
     let refreshed = inspect(&f, p);
-    assert!(refreshed.directory("reader_remove:personal:a").is_null());
+    assert!(refreshed.directory("reader_copy:personal:a").is_null());
     assert_eq!(
-        refreshed.directory("reader_remove:personal:b")["enabled"],
+        refreshed.directory("reader_copy:personal:b")["enabled"],
         true
     );
+    assert_eq!(refreshed["clipboard"], "Unchanged");
     assert!(
         f.output(p, true)
             .contains("tracked-row-press true false personal:b"),
@@ -3306,14 +3587,15 @@ fn appkit_activity_delete_cancels_a_press_when_a_correlated_refresh_reuses_the_r
     control(&f, p, "activity_row:personal:b");
     f.send(
         p,
-        json!({"op":"test_tracked_row_press","id":"reader_remove:personal:b"}),
+        json!({"op":"test_tracked_row_press","id":"reader_copy:personal:b"}),
     );
-    wait(|| f.frames_for(p, "clear_activity_history").count() == 1);
+    assert_eq!(inspect(&f, p)["clipboard"], "Approve?");
+    message_command(&f, p, "personal:b", "Remove…");
     assert_eq!(latest(&f, p, "clear_activity_history")["signal_id"], "b");
 }
 
 #[test]
-fn activity_search_and_table_return_reply_only_to_a_replyable_current_result() {
+fn activity_search_and_table_return_read_and_shift_return_replies_only_to_a_current_result() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
@@ -3389,6 +3671,13 @@ fn activity_search_and_table_return_reply_only_to_a_replyable_current_result() {
             assert_eq!(f.frames_for(p, "ack_signals").count(), 0);
         }
         press_return(&[], false);
+        assert_eq!(
+            inspect(&f, p)["composer_open"],
+            false,
+            "Return must only read"
+        );
+        focus(id);
+        press_return(&["shift"], false);
         let reply = inspect(&f, p);
         assert_eq!(reply["composer_open"], true, "{id}");
         assert_eq!(reply["composer_target"], "personal:one");
@@ -3439,11 +3728,10 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
     assert_eq!(preview["maximum_lines"], 1);
     assert_eq!(s.directory("act_filter:unread")["border_width"], 0);
     assert_eq!(s.directory("act_filter:me")["border_width"], 0);
-    assert_eq!(s.directory("activity_mark_all_read")["enabled"], false);
-    assert_eq!(s.directory("activity_clear")["enabled"], false);
+    assert_eq!(s.directory("activity_list_actions")["enabled"], false);
     assert_eq!(
         s.directory("directory_shortcuts")["text"],
-        "↵ Reply    ⎋ Close"
+        "↵ Read    ⎋ Close"
     );
     let row = s.directory("activity_row:personal:personal:sig_unread");
     assert_eq!(row["height"], 52);
@@ -3457,7 +3745,7 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
         .unwrap()
         .contains("Just now"));
     assert_eq!(s.directory("message_reader")["hidden"], false);
-    control(&f, p, "reader_remove:personal:personal:sig_unread");
+    message_command(&f, p, "personal:personal:sig_unread", "Remove…");
     let confirmation = inspect(&f, p).directory("confirmation_sheet");
     assert_eq!(confirmation["default_id"], "confirmation_cancel");
     assert!(confirmation["informative_text"]
@@ -3468,7 +3756,7 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
     control(&f, p, "confirmation_cancel");
     assert!(inspect(&f, p).directory("confirmation_sheet").is_null());
     assert_eq!(f.frames_for(p, "clear_activity_history").count(), 0);
-    control(&f, p, "reader_remove:personal:personal:sig_unread");
+    message_command(&f, p, "personal:personal:sig_unread", "Remove…");
     send_fixture(
         &f,
         p,
@@ -3480,7 +3768,7 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
         "The message changed. Review it and try again."
     );
     assert_eq!(f.frames_for(p, "clear_activity_history").count(), 0);
-    control(&f, p, "reader_remove:personal:personal:sig_unread");
+    message_command(&f, p, "personal:personal:sig_unread", "Remove…");
     control(&f, p, "confirmation_accept");
     wait(|| {
         f.frames(p).iter().any(|v| {
@@ -3621,9 +3909,9 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
     control(&f, p, "act_filter:unread");
     let pending = inspect(&f, p);
     assert!(!pending.directory(long_row).is_null());
-    for id in ["activity_mark_all_read", "activity_clear"] {
-        assert_eq!(pending.directory(id)["enabled"], false, "{id}");
-        control(&f, p, id);
+    assert_eq!(pending.directory("activity_list_actions")["enabled"], false);
+    for title in ["Mark All Read", "Clear History"] {
+        list_command(&f, p, title);
     }
     assert_eq!(f.frames_for(p, "ack_signals").count(), 0);
     assert!(inspect(&f, p).directory("confirmation_accept").is_null());
@@ -3634,8 +3922,7 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
     );
     let unread = inspect(&f, p);
     assert!(unread.directory(long_row).is_null());
-    assert_eq!(unread.directory("activity_mark_all_read")["enabled"], true);
-    assert_eq!(unread.directory("activity_clear")["enabled"], true);
+    assert_eq!(unread.directory("activity_list_actions")["enabled"], true);
     control(&f, p, "reader_reply:personal:personal:sig_unread");
     let s = inspect(&f, p);
     assert_eq!(s["composer_target"], "personal:one");
@@ -3656,7 +3943,7 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
     let send = latest(&f, p, "send_signal");
     f.send(p, json!({"op":"composer_result","ok":true,"request_id":send["request_id"],"hub":"personal","signal_id":"personal:reply"}));
     let queries = f.frames_for(p, "query_directory").count();
-    control(&f, p, "activity_mark_all_read");
+    list_command(&f, p, "Mark All Read");
     control(&f, p, "confirmation_accept");
     let pending = inspect(&f, p);
     assert_eq!(pending["unread_count"], 1);
@@ -3754,6 +4041,8 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
     frame["available"] = json!((0..6).map(|i|json!({"harness":"fixture","session_id":format!("candidate-{i}"),"title":"Review","cwd":"/tmp","endpoint_pid":4242})).collect::<Vec<_>>());
     send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "toggle_available");
+    let available = inspect(&f, p).menu("available_scroll");
+    assert_eq!(available["scroll_required"], true, "{available}");
     // The available document starts with a 28pt group header. Scroll into its first candidate.
     let scrolls = [("active_scroll", 35), ("available_scroll", 48)];
     for (id, offset) in scrolls {
@@ -4066,7 +4355,7 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
     );
     control(&f, p, "open_settings");
     let request = || {
-        control(&f, p, "reader_remove:personal:sig-0");
+        message_command(&f, p, "personal:sig-0", "Remove…");
         control(&f, p, "confirmation_accept");
         inspect(&f, p);
         f.frames_for(p, "clear_activity_history")
@@ -4278,8 +4567,11 @@ fn directory_recovery_and_peer_actions_follow_the_selected_hub_and_peer_authorit
             f.send(p, json!({"op":"error","source_op":"hub_action","request_id":request["request_id"],"error":"Previous Directory visit."}));
             let settled = inspect(&f, p);
             assert_eq!(settled["pending_controls"], json!([]));
+            // Recovery for the current visit must be projected, not repaired by inspection.
+            send_fixture(&f, p, json!({"op":"directory","hub":"work","peers":[]}));
+            let settled = inspect(&f, p);
             let button = settled.directory("dir_empty_sign_in");
-            assert_eq!(button["enabled"], true);
+            assert_eq!(button["enabled"], true, "{reason} / {field}: {button}");
             assert_eq!(button["text"], title);
             assert_eq!(button["width"], 188);
             assert_eq!(settled.directory("directory_warning_label")["hidden"], true);
@@ -5343,10 +5635,11 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
         let status = failed.directory("directory_summary");
         assert!(status["text"].as_str().unwrap().contains("unread"));
         assert_eq!(status["tooltip"], "");
-        assert_eq!(
-            failed.directory("directory_warning_label")["tooltip"],
-            "Message unavailable"
-        );
+        assert!(failed.directory("reader_text")["text"]
+            .as_str()
+            .unwrap()
+            .contains("Message unavailable"));
+        assert_eq!(failed.directory("directory_warning_label")["hidden"], true);
         assert_eq!(status["hidden"], false);
         l.pump();
         assert_eq!(inspect(&f, l.ui)["clipboard"], expected);
@@ -5357,15 +5650,20 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
             .find(|action| action["op"] == "query_directory" || action["op"] == "open_directory")
             .unwrap();
         f.send(l.ui,json!({"op":"directory","request_id":query["request_id"],"query":query["query"],"scope":query["scope"],"harness":query["harness"],"peers":[],"warnings":[]}));
-        let warning = inspect(&f, l.ui).directory("directory_warning_label");
-        assert_eq!(warning["hidden"], false);
-        assert_eq!(warning["tooltip"], "Message unavailable");
+        let reader = inspect(&f, l.ui).directory("reader_text");
+        assert!(reader["text"]
+            .as_str()
+            .unwrap()
+            .contains("Message unavailable"));
         l.control(&control_id);
         let success = l.until(|s| s["clipboard"] == message.trim());
         assert_eq!(
-            success.directory("directory_warning_label")["hidden"],
-            true,
-            "Only the successful correlated retry settles the copy error"
+            success.directory("reader_text")["text"]
+                .as_str()
+                .unwrap()
+                .contains("Message unavailable"),
+            false,
+            "The successful correlated retry clears the reader error"
         );
         assert_eq!(success.directory("directory_summary")["tooltip"], "");
         l.control(address["id"].as_str().unwrap());
@@ -5704,7 +6002,12 @@ fn show_more_reports_only_the_current_rows_failure_or_timeout() {
             json!({"op":"error","source_op":"read_activity_message","request_id":request["request_id"],"error":message}),
         )
     };
-    let warning = |s: &Value| s.directory("directory_warning_label");
+    let reader = |s: &Value| {
+        s.directory("reader_text")["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
     let check = |s: &Value, selected: &str| {
         assert_eq!(s["directory_selected_id"], selected);
         assert_eq!(s["clipboard"], "Unchanged");
@@ -5719,25 +6022,24 @@ fn show_more_reports_only_the_current_rows_failure_or_timeout() {
     f.send(p, json!({"op":"test_directory_key","key":"down"}));
     fail(&obsolete, "Previous selection");
     let deselected = inspect(&f, p);
-    assert_eq!(warning(&deselected)["hidden"], true);
+    assert!(!reader(&deselected).contains("Previous selection"));
     check(&deselected, "two");
     control(&f, p, "activity_row:personal:one");
     let current = start();
     fail(&obsolete, "Superseded request");
-    assert_eq!(warning(&inspect(&f, p))["hidden"], true);
+    assert!(!reader(&inspect(&f, p)).contains("Superseded request"));
     fail(&current, "Message no longer available");
     let failed = inspect(&f, p);
-    assert_eq!(warning(&failed)["text"], "Message no longer available");
+    assert!(reader(&failed).contains("Message no longer available"));
     assert_eq!(failed.directory(expand)["enabled"], true);
     check(&failed, "one");
     fail(&current, "Duplicate failure");
-    assert_eq!(
-        warning(&inspect(&f, p))["text"],
-        "Message no longer available"
-    );
+    let duplicate = reader(&inspect(&f, p));
+    assert!(duplicate.contains("Message no longer available"));
+    assert!(!duplicate.contains("Duplicate failure"));
     start();
     wait(|| {
-        warning(&inspect(&f, p))["text"] == "No confirmation was received. Refresh before retrying."
+        reader(&inspect(&f, p)).contains("No confirmation was received. Refresh before retrying.")
     });
     let expired = inspect(&f, p);
     check(&expired, "one");
@@ -5745,7 +6047,9 @@ fn show_more_reports_only_the_current_rows_failure_or_timeout() {
     let departed = start();
     control(&f, p, "dir_mode:directory");
     fail(&departed, "Previous mode");
-    assert_eq!(warning(&inspect(&f, p))["hidden"], true);
+    let switched = inspect(&f, p);
+    assert!(switched.directory("message_reader")["hidden"] == true);
+    assert!(!reader(&switched).contains("Previous mode"));
 }
 
 #[test]
@@ -5828,7 +6132,7 @@ fn activity_keeps_byte_distinct_signal_ids_through_refresh_and_delayed_actions()
     };
     f.send(ui, json!({"op":"test_clipboard","text":"Unchanged"}));
     let stale = delayed(first);
-    press("mark_read_activity", first.1);
+    message_command(&f, ui, &format!("work:{}", first.1), "Mark Read");
     f.action_ok(capture("ack_signals", first.0));
     let current = delayed(second);
     assert_eq!(inspect(&f, ui)["directory_selected_index"], 1);
@@ -5866,11 +6170,11 @@ fn activity_keeps_byte_distinct_signal_ids_through_refresh_and_delayed_actions()
         .ends_with(&second.2));
     assert!(s["activity_copy_remaining"][format!("work:{}", second.1)].is_number());
     assert!(s["activity_copy_remaining"][format!("work:{}", first.1)].is_null());
-    press("reader_remove", first.1);
+    message_command(&f, ui, &format!("work:{}", first.1), "Remove…");
     press("reader_reply", first.1);
     assert_eq!(inspect(&f, ui)["composer_open"], false);
     assert_eq!(f.frames_for(ui, "clear_activity_history").count(), 0);
-    press("mark_read_activity", second.1);
+    message_command(&f, ui, &format!("work:{}", second.1), "Mark Read");
     f.action_ok(capture("ack_signals", second.0));
     press("reader_reply", second.1);
     f.send(ui, json!({"op":"test_composer_input","value":"Approved"}));
@@ -5885,7 +6189,7 @@ fn activity_keeps_byte_distinct_signal_ids_through_refresh_and_delayed_actions()
     f.send(ui, receipt);
     assert_eq!(inspect(&f, ui)["composer_open"], false);
     assert_eq!(f.frames_for(ui, "ack_signals").count(), 2);
-    press("reader_remove", second.1);
+    message_command(&f, ui, &format!("work:{}", second.1), "Remove…");
     control(&f, ui, "confirmation_accept");
     f.action_ok(capture("clear_activity_history", second.0));
     assert_eq!(
@@ -5922,7 +6226,7 @@ fn activity_selector_disambiguates_the_same_opaque_id_on_two_hubs() {
             format!("Build · @bob → You · {hub}")
         );
     }
-    control(&f, p, "reader_remove:thread:one");
+    message_command(&f, p, "thread:one", "Remove…");
     inspect(&f, p);
     assert_eq!(f.frames_for(p, "clear_activity_history").count(), 0);
     control(&f, p, "activity_row:work:thread:one");
@@ -5930,7 +6234,7 @@ fn activity_selector_disambiguates_the_same_opaque_id_on_two_hubs() {
         inspect(&f, p)["directory_selected_activity"],
         json!({"hub":"work","signal_id":"thread:one"})
     );
-    control(&f, p, "reader_remove:work:thread:one");
+    message_command(&f, p, "work:thread:one", "Remove…");
     let action = latest(&f, p, "clear_activity_history");
     assert_eq!(action["hub"], "work");
     assert_eq!(action["signal_id"], "thread:one");
@@ -6061,10 +6365,7 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
         cycle.until(|s| s["directory_hub"] == "work" && s["directory_query"] == text);
     };
     query(&mut cycle, "Review");
-    cycle.until(|s| {
-        s.directory("activity_mark_all_read")["enabled"] == true
-            && s.directory("activity_clear")["enabled"] == true
-    });
+    cycle.until(|s| s.directory("activity_list_actions")["enabled"] == true);
     let page = cycle
         .frames
         .iter()
@@ -6122,7 +6423,7 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
         json!({"op":"test_pick","id":"directory_hub_picker","choice":"work"}),
     );
     cycle.until(|s| {
-        s["directory_hub"] == "work" && s.directory("activity_mark_all_read")["enabled"] == true
+        s["directory_hub"] == "work" && s.directory("activity_list_actions")["enabled"] == true
     });
 
     // A legacy companion peer emits the same result without the capability envelope.
@@ -6139,24 +6440,27 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
         .remove("activity_bulk")
         .is_some());
     f.send(ui, legacy);
-    for (button, op) in [
-        ("activity_mark_all_read", "mark_activity_read"),
-        ("activity_clear", "clear_activity_history_protected"),
+    for (title, op) in [
+        ("Mark All Read", "mark_activity_read"),
+        ("Clear History", "clear_activity_history_protected"),
     ] {
-        assert_eq!(inspect(&f, ui).directory(button)["enabled"], false);
-        cycle.control(button);
+        assert_eq!(
+            inspect(&f, ui).directory("activity_list_actions")["enabled"],
+            false
+        );
+        list_command(&f, ui, title);
         cycle.control("confirmation_accept");
         assert_eq!(f.frames_for(ui, op).count(), 0);
     }
     query(&mut cycle, "Review");
-    cycle.until(|s| s.directory("activity_mark_all_read")["enabled"] == true);
+    cycle.until(|s| s.directory("activity_list_actions")["enabled"] == true);
 
-    for (button, op) in [
-        ("activity_mark_all_read", "mark_activity_read"),
-        ("activity_clear", "clear_activity_history_protected"),
+    for (title, op) in [
+        ("Mark All Read", "mark_activity_read"),
+        ("Clear History", "clear_activity_history_protected"),
     ] {
         // A matching projected count with different members does not authorize either action.
-        cycle.control(button);
+        list_command(&f, ui, title);
         let old = inspect(&f, cycle.ui).directory("confirmation_sheet")["informative_text"].clone();
         assert!(old.is_string());
         local.execute("UPDATE local_signals SET message=CASE signal_id WHEN 'replacement' THEN 'Review' ELSE 'Other topic' END WHERE hub='work' AND signal_id IN ('replacement','review:00')", &[]).unwrap();
@@ -6191,8 +6495,9 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
             wait(|| signals().iter().any(|r| r["signal_id"] == remote_read));
         }
         query(&mut cycle, if marking { "review" } else { "Review" });
-        cycle.until(|s| s.directory(button)["enabled"] == true);
-        cycle.control(button);
+        cycle.until(|s| s.directory("activity_list_actions")["enabled"] == true);
+        list_command(&f, ui, title);
+        assert!(inspect(&f, ui).directory("confirmation_sheet").is_object());
         let (status, receipt) = http(
             work_port,
             "/v1/rpc",
@@ -6219,8 +6524,9 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
         }));
         assert!(pending().is_empty());
         query(&mut cycle, "REVIEW");
-        cycle.until(|s| s.directory(button)["enabled"] == true);
-        cycle.control(button);
+        cycle.until(|s| s.directory("activity_list_actions")["enabled"] == true);
+        list_command(&f, ui, title);
+        assert!(inspect(&f, ui).directory("confirmation_sheet").is_object());
         let backdated = if op == "mark_activity_read" {
             "late-for-read"
         } else {
@@ -6402,9 +6708,9 @@ fn activity_bulk_fences_confirmations_after_a_same_name_account_switch() {
     wait(|| old_row().len() == 1);
     let before = old_row();
     let mut held = Vec::new();
-    for (button, op) in [
-        ("activity_mark_all_read", "mark_activity_read"),
-        ("activity_clear", "clear_activity_history_protected"),
+    for (title, op) in [
+        ("Mark All Read", "mark_activity_read"),
+        ("Clear History", "clear_activity_history_protected"),
     ] {
         let ui = start(&f);
         f.send(ui, f.snapshot());
@@ -6413,8 +6719,11 @@ fn activity_bulk_fences_confirmations_after_a_same_name_account_switch() {
             json!({"op":"test_open_panel","surface":"directory","mode":"activity"}),
         );
         f.send(ui, f.action_ok(latest(&f, ui, "open_directory")));
-        assert_eq!(inspect(&f, ui).directory(button)["enabled"], true);
-        control(&f, ui, button);
+        assert_eq!(
+            inspect(&f, ui).directory("activity_list_actions")["enabled"],
+            true
+        );
+        list_command(&f, ui, title);
         control(&f, ui, "confirmation_accept");
         let request = latest(&f, ui, op);
         assert!(request["activity_snapshot"].is_string());
@@ -6441,9 +6750,7 @@ fn activity_bulk_fences_confirmations_after_a_same_name_account_switch() {
         assert!(refreshed["activity"].as_array().unwrap().is_empty());
         f.send(ui, refreshed);
         let s = inspect(&f, ui);
-        for button in ["activity_mark_all_read", "activity_clear"] {
-            assert_eq!(s.directory(button)["enabled"], false);
-        }
+        assert_eq!(s.directory("activity_list_actions")["enabled"], false);
         assert!(!s.to_string().contains("Old account inbox"));
     }
     assert_eq!(old_row(), before);
@@ -6544,15 +6851,13 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
         "1 message · 1 unread"
     );
     // A legacy snapshot is not authorization to use the protected actions.
-    for id in ["activity_mark_all_read", "activity_clear"] {
-        assert_eq!(scoped.directory(id)["enabled"], false);
-    }
+    assert_eq!(scoped.directory("activity_list_actions")["enabled"], false);
     send_fixture(
         &f,
         p,
         json!({"op":"directory","hub":"work","peers":[],"activity_hub":"work","activity_filter":"me","activity_query":"","activity_snapshot":"2:fixture","activity":[item],"activity_total":1,"activity_unread_count":1,"activity_bulk":{"version":1,"mark_read_snapshot":"read-fence","clear_history_snapshot":"clear-fence"}}),
     );
-    control(&f, p, "activity_mark_all_read");
+    list_command(&f, p, "Mark All Read");
     assert!(
         inspect(&f, p).directory("confirmation_sheet")["informative_text"]
             .as_str()
@@ -6566,9 +6871,10 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
     assert_eq!(ack["hub"], "work");
     assert_eq!(ack["filter"], "me");
     let stale_action = ack["request_id"].clone();
-    for id in ["activity_mark_all_read", "activity_clear"] {
-        assert_eq!(inspect(&f, p).directory(id)["enabled"], false);
-    }
+    assert_eq!(
+        inspect(&f, p).directory("activity_list_actions")["enabled"],
+        false
+    );
     send_ui_fixture(
         &f,
         p,
@@ -6576,7 +6882,7 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
     );
 
     // While confirmation is open, a new page must not expand the captured set.
-    control(&f, p, "activity_clear");
+    list_command(&f, p, "Clear History");
     let confirmation = inspect(&f, p).directory("confirmation_sheet")["informative_text"].clone();
     let description = confirmation.as_str().unwrap();
     for expected in ["work", "For Me", "1 local", "1 unread"] {
@@ -6793,7 +7099,7 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
         json!({"op":"test_composer_input","value":"Keep this reply"}),
     );
     assert_eq!(inspect(&f, p).directory("composer_send")["enabled"], true);
-    control(&f, p, "activity_clear");
+    list_command(&f, p, "Clear History");
     let confirming = inspect(&f, p);
     assert_eq!(
         confirming.directory("composer_input")["text"],
@@ -6804,7 +7110,7 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
     control(&f, p, "composer_cancel");
     inspect(&f, p);
     assert_eq!(f.frames_for(p, "send_signal").count(), 2);
-    control(&f, p, "reader_remove:work:thread:source");
+    message_command(&f, p, "work:thread:source", "Remove…");
     inspect(&f, p);
     assert_eq!(f.frames_for(p, "clear_activity_history").count(), 0);
     assert_eq!(
@@ -6817,10 +7123,10 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
         f.frames_for(p, "clear_activity_history_protected").count(),
         0
     );
-    control(&f, p, "activity_clear");
+    list_command(&f, p, "Clear History");
     f.send(p, json!({"op":"test_directory_key","key":"escape"}));
     let restored = inspect(&f, p);
-    assert_eq!(restored.directory("activity_clear")["focused"], true);
+    assert_eq!(restored.directory("activity_list_actions")["focused"], true);
     assert_eq!(restored.directory("composer_send")["enabled"], true);
     assert_eq!(restored.directory("composer_cancel")["enabled"], true);
     assert_eq!(
@@ -6833,7 +7139,7 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
     let cancelled = inspect(&f, p);
     assert_eq!(cancelled["composer_open"], false);
     assert_eq!(
-        cancelled.directory("reader_remove:work:thread:source")["enabled"],
+        cancelled.directory("reader_actions:work:thread:source")["enabled"],
         true
     );
     assert_eq!(f.frames_for(p, "ack_signals").count(), 0);
@@ -6846,15 +7152,10 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
     }
     f.send(
         p,
-        json!({"op":"test_tracked_row_press","id":"reader_remove:work:thread:source","refresh":sibling_update}),
+        json!({"op":"test_tracked_row_press","id":"reader_copy:work:thread:source","refresh":sibling_update}),
     );
-    inspect(&f, p);
-    assert_eq!(
-        f.frames_for(p, "clear_activity_history").count(),
-        1,
-        "{}",
-        f.output(p, true)
-    );
+    assert_eq!(inspect(&f, p)["clipboard"], "Hello");
+    message_command(&f, p, "work:thread:source", "Remove…");
     assert_eq!(
         latest(&f, p, "clear_activity_history")["signal_id"],
         "thread:source"
@@ -6880,6 +7181,9 @@ fn inbox_markdown_reader_keeps_raw_copy_and_a_single_reply_editor_across_resizes
         "activity_bulk":{"version":1,"mark_read_snapshot":"fixture-read","clear_history_snapshot":"fixture-clear"}});
     send_fixture(&f, p, page.clone());
     f.send(p, json!({"op":"test_directory_key","key":"return"}));
+    let reading = inspect(&f, p);
+    assert_eq!(reading["composer_open"], false);
+    control(&f, p, "reader_reply:personal:update");
     let s = inspect(&f, p);
     let reader = s.directory("reader_text");
     assert_eq!(reader["selectable"], true);
@@ -7131,8 +7435,7 @@ fn inbox_keeps_the_reader_reachable_under_long_metadata_at_compact_and_split_wid
                     "act_filter:unread",
                     "act_filter:all",
                     "directory_hub_picker",
-                    "activity_mark_all_read",
-                    "activity_clear",
+                    "activity_list_actions",
                 ] {
                     assert_eq!(chrome.directory(id)["enabled"], true, "{style}: {id}");
                     assert_eq!(
@@ -7243,6 +7546,8 @@ fn inbox_keeps_the_reader_reachable_under_long_metadata_at_compact_and_split_wid
                 s
             };
             click("activity_row:personal:stress");
+            assert_eq!(inspect(&f, p)["composer_open"], false);
+            click("reader_reply:personal:stress");
             check_editor();
             f.send(p, json!({"op":"test_key_event","surface":"directory","character":"k","key_code":40,"modifiers":["command"]}));
             let search = inspect(&f, p);
@@ -7253,6 +7558,7 @@ fn inbox_keeps_the_reader_reachable_under_long_metadata_at_compact_and_split_wid
                 true
             );
             enter();
+            click("reader_reply:personal:stress");
             check_editor();
             click("reader_back");
             let list = inspect(&f, p);
@@ -7261,7 +7567,7 @@ fn inbox_keeps_the_reader_reachable_under_long_metadata_at_compact_and_split_wid
                 list.directory("activity_row:personal:stress")["selected"],
                 true
             );
-            assert_eq!(list["composer_open"], false);
+            assert_eq!(list["composer_open"], true);
             enter();
             check_editor();
             f.send(

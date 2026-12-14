@@ -16,7 +16,7 @@ final class DirectoryComposerField: EntryField, NSTextFieldDelegate {
         returnMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, let window = self.window, (event.window ?? NSApp.keyWindow) === window,
                   [36, 76].contains(event.keyCode), let editor = self.currentEditor() as? NSTextView,
-                  window.firstResponder === editor, !editor.hasMarkedText() else { return event }
+                  window.attachedSheet == nil, window.firstResponder === editor, !editor.hasMarkedText() else { return event }
             self.handleReturn(in: editor, modifiers: event.modifierFlags, repeats: event.isARepeat)
             return nil
         }

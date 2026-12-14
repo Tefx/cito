@@ -246,7 +246,7 @@ final class DirectoryNetworkPeerCellView: DirectoryPeerCellView {
             .filter { !$0.isEmpty }.joined(separator: " · ")
         setLabels(title: displayTitle.isEmpty ? visual.name : displayTitle, subtitle: meta, titleID: "dir_title:\(id)",
                   detailID: "dir_meta:\(id)", harness: peer.harness, visual: visual)
-        title.toolTip = [title.stringValue, meta].filter { !$0.isEmpty }.joined(separator: " · ")
+        title.toolTip = [title.stringValue, meta, peer.directoryCopyAddress].filter { !$0.isEmpty }.joined(separator: " · ")
         title.setAccessibilityHelp(title.toolTip)
         self.sessionMenu = sessionMenu
     }

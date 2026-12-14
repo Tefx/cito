@@ -47,21 +47,46 @@ extension Companion {
     }
 
     func activityBulkCount(_ intent: ActivityBulkIntent) -> Int {
-        guard pendingBulkActivityRequest == nil, activeDirectoryMode == .activity, matchesActivityProjection,
+        guard pendingBulkActivityRequest == nil, activeDirectoryMode == .activity, activityResultsUsable,
               intent.token(in: activityProjection.protectedBulk) != nil else { return 0 }
         return intent == .markRead ? activityUnreadCount : activityTotal ?? 0
     }
 
-    func confirmActivityBulk(_ intent: ActivityBulkIntent) {
-        guard let window = directoryPanel, directoryVisible, confirmationSheet == nil,
-              let snapshot = intent.token(in: activityProjection.protectedBulk),
-              activityBulkCount(intent) > 0 else { return }
-        let count = activityBulkCount(intent)
-        let unread = activityUnreadCount
+    func updateActivityBulkMenu(_ control: MenuControl) {
+        let menu = NSMenu(title: "List Actions")
         let authorities = activityAuthorities
         let scope = workspaceNavigation.scope
         let revision = workspaceNavigation.scopeRevision
         let visit = directoryVisitGeneration
+        let unread = activityUnreadCount
+        for intent: ActivityBulkIntent in [.markRead, .clearHistory] {
+            let count = activityBulkCount(intent)
+            let snapshot = intent.token(in: activityProjection.protectedBulk)
+            menu.addCommand(intent.title, enabled: count > 0 && snapshot != nil) { [weak self, weak control] in
+                guard let self, let snapshot, self.activeDirectoryMode == .activity,
+                      self.directoryVisible, self.directoryVisitGeneration == visit, self.workspaceNavigation.scopeRevision == revision,
+                      self.activityResultsUsable, !self.showingCompactReader, self.pendingBulkActivityRequest == nil,
+                      self.activityProjection.protectedBulk?.supported == true, self.hasActivityAuthorities(authorities) else { return }
+                self.confirmActivityBulk(intent, snapshot: snapshot, count: count, unread: unread, authorities: authorities,
+                                         scope: scope, revision: revision, visit: visit, invoker: control)
+            }
+        }
+        control.menu = menu
+        control.isEnabled = menu.items.contains(where: \.isEnabled)
+        control.toolTip = activityProjection.protectedBulk?.supported == true ? "List Actions" :
+            "List actions require a newer Cito daemon. Individual message actions remain available."
+    }
+
+    private func hasActivityAuthorities(_ authorities: [Hub]) -> Bool {
+        let current = activityAuthorities
+        return current.count == authorities.count &&
+            zip(authorities, current).allSatisfy { $0.name == $1.name && $0.sharesChannelAuthority(with: $1) }
+    }
+
+    private func confirmActivityBulk(_ intent: ActivityBulkIntent, snapshot: String, count: Int, unread: Int,
+                                     authorities: [Hub], scope: WorkspaceNavigation.Scope, revision: Int, visit: Int,
+                                     invoker: NSView?) {
+        guard let window = directoryPanel, confirmationSheet == nil else { return }
         let filter = scope.activeActivityFilter == .me ? "For Me" : scope.activeActivityFilter == .unread ? "Unread" : "All Activity"
         let accounts = authorities.map { hub in
             let user = hub.user.flatMap { $0.isEmpty ? nil : $0 } ?? (hub.is_builtin == true ? "local account" : "account not shown")
@@ -73,16 +98,13 @@ extension Companion {
         let description = "Hub and account: \(accounts.isEmpty ? "Unavailable" : accounts.joined(separator: ", "))\nFilter: \(filter) · Search: \(search)\n\(consequence)"
         let alert = makeConfirmationAlert(title: "\(intent.title)?", detail: description,
             confirm: intent.title, destructive: intent == .clearHistory)
-        let invoker = directoryFacetControls[intent == .markRead ? "activity_mark_all_read" : "activity_clear"]
         presentConfirmationSheet(alert, over: window, from: invoker) { [weak self] confirmed in
             guard let self else { return }
             self.refreshMessageReader()
             guard confirmed else { return }
-            guard self.directoryVisible, self.matchesActivityProjection, self.workspaceNavigation.scopeRevision == revision,
+            guard self.directoryVisible, self.activityResultsUsable, self.workspaceNavigation.scopeRevision == revision,
                   self.directoryVisitGeneration == visit, self.pendingBulkActivityRequest == nil,
-                  self.activityProjection.protectedBulk?.supported == true,
-                  self.activityAuthorities.count == authorities.count,
-                  zip(authorities, self.activityAuthorities).allSatisfy({ $0.name == $1.name && $0.sharesChannelAuthority(with: $1) }) else {
+                  self.activityProjection.protectedBulk?.supported == true, self.hasActivityAuthorities(authorities) else {
                 self.settleDirectoryAction("The activity scope changed. Review it and confirm again.")
                 return
             }
@@ -122,7 +144,7 @@ extension Companion {
 
     func backToActivityList() {
         guard (directoryPanel?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return }
-        exitActivityReader()
+        workspaceView?.reading = false
         layoutWorkspaceChrome()
         if let table = directoryTableView, selectedActivity != nil {
             table.scrollRowToVisible(directorySelectedIndex)
@@ -135,10 +157,11 @@ extension Companion {
               activityFilteredItems.indices.contains(row), row == directorySelectedIndex,
               let item = selectedActivity else { return }
         workspaceView?.reading = true
-        if item.message_truncated == true, activityBody?.identity != item.activityIdentity { requestActivityBody(item) }
+        if activityResultsUsable, item.message_truncated == true, activityBody?.identity != item.activityIdentity { requestActivityBody(item) }
         refreshMessageReader()
         layoutWorkspaceChrome()
-        if editing && item.replyTarget != nil && !hasUnsavedComposerText { replyToActivity(item) }
+        if composerRepliesToSelection { directoryPanel?.makeFirstResponder(composerInputField) }
+        else if editing && item.replyTarget != nil && !hasUnsavedComposerText { replyToActivity(item) }
         else if workspaceView?.compact == true { directoryPanel?.makeFirstResponder(workspaceView?.reader.back) }
         updateDirectoryShortcuts()
     }
@@ -151,11 +174,17 @@ extension Companion {
         }
         let item = presentedActivity(selected)
         let identity = item.activityIdentity
+        let visit = directoryVisitGeneration
+        let revision = workspaceNavigation.scopeRevision
+        let authority = hubs.first { $0.name == identity.hub && $0.enabled }
         func command(_ name: String, _ id: String, enabled: Bool = true, style: MenuControl.Style = .neutral,
                      run: @escaping (Companion, ActivityItem, MenuControl) -> Void) -> MessageReaderView.Action {
-            .init(title: name, id: "\(id):\(identity.controlID)", enabled: enabled, style: style) { [weak self] control in
-                guard let self, self.directoryVisible, self.matchesActivityProjection, !self.activityClearConfirm,
+            .init(title: name, id: "\(id):\(identity.controlID)", enabled: enabled && activityResultsUsable, style: style) { [weak self] control in
+                guard let self, self.directoryVisible, self.activityResultsUsable, !self.activityClearConfirm,
+                      self.directoryVisitGeneration == visit, self.workspaceNavigation.scopeRevision == revision,
                       let current = self.selectedActivity, current.activityIdentity == identity else { return }
+                let live = self.hubs.first { $0.name == identity.hub && $0.enabled }
+                guard authority.map({ $0.sharesChannelAuthority(with: live) }) ?? (live == nil) else { return }
                 run(self, self.presentedActivity(current), control)
             }
         }
@@ -165,13 +194,27 @@ extension Companion {
         }
         let canCopy = pendingMessageCopy == nil && (item.message_truncated != true || activitySnapshot != nil)
         commands.append(command("Copy", "reader_copy", enabled: canCopy) { app, item, _ in app.copyActivity(item) })
-        if item.isUnreadHuman {
-            commands.append(command("Mark Read", "mark_read_activity", enabled: canMarkActivityRead) { app, item, _ in app.markActivityRead(item) })
-        }
         commands.append(command("Details", "activity_details") { app, item, _ in app.showActivityDetails(item) })
-        commands.append(command("Remove", "reader_remove", enabled: canDeleteActivity, style: .destructiveHover) { app, item, control in
+        var messageActions = command("Message Actions…", "reader_actions") { _, _, control in
+            control.menu?.popUp(positioning: nil, at: .zero, in: control)
+        }
+        let menu = NSMenu(title: "Message Actions")
+        let menuID = messageActions.id
+        if item.isUnreadHuman {
+            let mark = command("Mark Read", "mark_read_activity", enabled: canMarkActivityRead) { app, item, _ in app.markActivityRead(item) }
+            menu.addCommand(mark.title, enabled: mark.enabled) { [weak reader] in
+                if let control = reader?.commandControl(menuID) { mark.run(control) }
+            }
+        }
+        let remove = command("Remove…", "reader_remove", enabled: canDeleteActivity) { app, item, control in
             app.deleteActivity(item, from: control)
-        })
+        }
+        menu.addCommand(remove.title, enabled: remove.enabled) { [weak reader] in
+            if let control = reader?.commandControl(menuID) { remove.run(control) }
+        }
+        messageActions.menu = menu
+        messageActions.enabled = menu.items.contains(where: \.isEnabled)
+        commands.append(messageActions)
         let waiting: Bool
         if case .pending(let pendingIdentity, _) = activityBody { waiting = pendingIdentity == identity }
         else { waiting = false }

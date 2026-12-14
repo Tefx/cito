@@ -6,6 +6,7 @@ final class MessageReaderView: NSView {
     private let actions = NSView()
     let back = MenuControl("Back", frame: .zero, leadingSymbol: "chevron.left", paddingX: 6)
     private var identity: ActivityIdentity?
+    private var transferNotice: String?
     private var renderedBody: (source: String, text: NSAttributedString)?
     private var parentExcerpt = ActivityExcerpt()
     #if CITO_HEADLESS_ORACLE
@@ -75,13 +76,25 @@ final class MessageReaderView: NSView {
         }
         back.frame = NSRect(x: 12, y: bounds.height - 28, width: back.reservedWidth, height: 24)
         scroll.frame = NSRect(x: 0, y: footer, width: bounds.width, height: max(0, bounds.height - header - footer))
-        text.frame.size.width = scroll.contentSize.width
-        text.sizeToFit()
+        let width = scroll.contentSize.width
+        if text.frame.width != width {
+            text.frame.size.width = width
+            text.sizeToFit()
+        }
+    }
+
+    func commandControl(_ id: String) -> MenuControl? {
+        actions.subviews.first { $0.identifier?.rawValue == id } as? MenuControl
     }
 
     func copyButton(for identity: ActivityIdentity) -> MenuControl? {
         guard self.identity == identity else { return nil }
-        return actions.subviews.first { $0.identifier?.rawValue == "reader_copy:\(identity.controlID)" } as? MenuControl
+        return commandControl("reader_copy:\(identity.controlID)")
+    }
+
+    func setTransferNotice(_ message: String?, for identity: ActivityIdentity) {
+        guard self.identity == identity else { return }
+        transferNotice = message
     }
 
     struct Action {
@@ -89,6 +102,7 @@ final class MessageReaderView: NSView {
         let id: String
         var enabled = true
         var style: MenuControl.Style = .neutral
+        var menu: NSMenu? = nil
         let run: (MenuControl) -> Void
     }
 
@@ -208,6 +222,7 @@ final class MessageReaderView: NSView {
     func show(_ item: ActivityItem?, waiting: Bool, commands: [Action]) {
         let changed = identity != item?.activityIdentity
         identity = item?.activityIdentity
+        if changed { transferNotice = nil }
         toolTip = item?.activityHeldReason.map { "Held: \($0)" }
         if changed || item?.message_truncated == true { renderedBody = nil }
         #if CITO_HEADLESS_ORACLE
@@ -242,10 +257,13 @@ final class MessageReaderView: NSView {
                 line("\n", size: 12, color: CitoPalette.secondaryText)
             }
             if let held = item.activityHeldReason {
-                line("\nHeld: \(held)\nCheck the destination and connection before retrying.\n", size: 12, color: CitoPalette.warningText)
+                line("\nHeld: \(held)\nCheck the destination and connection before retrying.\n", size: 12, color: CitoPalette.Status.warning.textColor)
             }
             if item.replyUnavailable {
-                line("\nNo authorized reply route. Check Hub access in Details or ask the sender to reconnect.\n", size: 12, color: CitoPalette.warningText)
+                line("\nNo authorized reply route. Check Hub access in Details or ask the sender to reconnect.\n", size: 12, color: CitoPalette.Status.warning.textColor)
+            }
+            if let transferNotice {
+                line("\n\(transferNotice)\n", size: 12, color: CitoPalette.Status.danger.textColor)
             }
             line("\n", size: 6)
             if item.message_truncated == true {
@@ -265,7 +283,7 @@ final class MessageReaderView: NSView {
             let selection = text.selectedRange()
             text.textStorage?.setAttributedString(content)
             text.setSelectedRange(changed || NSMaxRange(selection) > content.length ? NSRange(location: 0, length: 0) : selection)
-            if let container = text.textContainer { text.layoutManager?.ensureLayout(for: container) }
+            text.sizeToFit()
             scroll.contentView.scroll(to: changed ? .zero : offset)
             scroll.reflectScrolledClipView(scroll.contentView)
         }
@@ -285,15 +303,14 @@ final class MessageReaderView: NSView {
             }
         }
         for command in commands {
-            guard let control = actions.subviews.first(where: { $0.identifier?.rawValue == command.id }) as? MenuControl else { continue }
+            guard let control = commandControl(command.id) else { continue }
             if control.label.stringValue != command.title && control.label.stringValue != "✓ Copied" {
                 control.clearFeedback(title: command.title, accessibilityLabel: command.title)
             }
             control.isEnabled = command.enabled
-            // The selected identity is part of the control ID. Only a new
-            // command may replace the press target while the mouse is down.
+            control.menu = command.menu
             if control.pressed == nil {
-                control.pressed = { [weak control] in if let control { command.run(control) } }
+                control.pressed = { [weak control, run = command.run] in if let control { run(control) } }
             }
         }
         layoutReader()
