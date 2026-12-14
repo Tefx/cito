@@ -78525,7 +78525,7 @@ phases:
   - id: v106.menu-entrances-and-hover-freshness
     name: Single-Line Menu Entrances, Native MenuControl Layout & Hover-Deferral Freshness
       (S-1, M-3)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
       \ local:sig_e1880a6ba425495aad90f703a902a5e2\n[REQUIRES_SKILL: contract-and-simplicity]\
       \ [REQUIRES_SKILL: dse-closure]\n\nDeliver (Bucket 2 `[S-1]` downward projection\
@@ -78598,6 +78598,18 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-14T16:04:05.767746Z'
+    done_at: '2026-12-14T16:24:23.522248+00:00'
+    evidence: Integrated as 5c26b258 on ux/experience-rebuild (rebased from 9f296d50,
+      worktree cleaned). S-1 collapsed Inbox, Quick Search, and Settings to single-line
+      controls with inline 99+-capped unread badge only when >0 and exact AX unread
+      count, deleted post-layout title/icon coordinate overrides and twin overlapping
+      subtitles, moved online count to status connection context, and exposed shortcuts
+      via setHelp (tooltip + AX help); M-3 removed configureDirectoryShortcutBadge
+      toolTip cache hazard and refreshed unread badge + shortcut help across hover
+      deferral, rollback, and purge without moving hovered hit targets. Both Swift
+      -typecheck -warnings-as-errors & rustfmt --check passed; ui::menu 38, ui::capabilities
+      11, ui::settlement 42, oracle_e2e 55/1 ignored, lazy_rendering 11, render_stability
+      18 passed (0 failures).
   - id: v106.reader-markdown-held-and-oracle
     name: Inbox Markdown Preview, Chrome/User Oracle Ranges, Compact Device Header,
       Async Copy & Held-Reason Rows (S-2, S-4, M-1, M-2, M-5)
