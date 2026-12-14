@@ -76782,7 +76782,7 @@ phases:
 - id: v105
   name: 'V105 Directory Rename Draft Restart/Validation Closure & Unified Independent
     FULL Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
-  status: pending
+  status: in_progress
   gate: 'All v105 steps DONE (v105.fix-rename-draft-restart-and-length + unified independent
     FULL cutover peer barrier v105.verify-cutover-runtime, v105.audit-site-and-docs,
     v105.verify-docs-parity, v105.cutover-gate across phase_ids ["v104", "v105"] inheriting
@@ -76830,7 +76830,7 @@ phases:
   - id: v105.fix-rename-draft-restart-and-length
     name: Fix Directory Rename Draft Restart Protection & Invalid-Draft Validation
       + Refresh Staged Binaries
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
       \ local:sig_47456098fe98481e9d37213b00d80327\n[REQUIRES_SKILL: dse-closure]\n\
       \nDeliver (closing ONLY these two bounded macOS Directory Rename sheet defects\
@@ -76910,6 +76910,8 @@ phases:
     - crates/cito-native/tests/support/site-clipboard.mjs
     - packaging/release.py
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-14T01:48:47.727849Z'
   - id: v105.verify-cutover-runtime
     name: Independent Cutover Runtime, Installed-App Smoke & Cross-Viewport Browser
       Verification
