@@ -7,6 +7,45 @@ use crate::core::{
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::HashMap, path::Path};
 
+pub(super) fn receipt_authority(slot: &crate::core::transport::HubClient) -> Value {
+    json!({"hub":slot.name,"endpoint":slot.endpoint(),"principal_id":slot.identity["principal_id"]})
+}
+
+pub(super) fn correlate_receipt(
+    frame: &mut Value,
+    action: &Value,
+    hub: Option<&str>,
+    authority: Value,
+) {
+    let mut target = serde_json::Map::new();
+    if let Some(hub) = hub.filter(|hub| !hub.is_empty()) {
+        target.insert("hub".into(), json!(hub));
+    }
+    // Copy only correlation fields, never credentials, message text, or config.
+    for key in [
+        "action",
+        "channel_id",
+        "harness",
+        "session_id",
+        "listener_id",
+        "signal_id",
+        "scoped_id",
+        "to",
+        "in_reply_to",
+        "scope",
+        "name",
+        "original_name",
+        "port",
+    ] {
+        if let Some(value) = action.get(key).filter(|v| v.is_string() || v.is_u64()) {
+            target.insert(key.into(), value.clone());
+        }
+    }
+    frame["operation"] = action["op"].clone();
+    frame["target"] = Value::Object(target);
+    frame["receipt_authority"] = authority;
+}
+
 // Legacy action receipts do not carry a sampled Hub capability row.
 pub(super) fn diagnostic(raw: &str, auth_mode: Option<&str>) -> String {
     let message = companion_error(raw);
@@ -195,7 +234,12 @@ pub fn project_companion_frame(frame: &mut Value, process_home: &Path) {
     {
         diagnostics(settings, &["channel_inventory_error"]);
         if let Some(host) = settings.get_mut("host_hub") {
-            diagnostics(host, &["error"]);
+            if host["action_error"].is_string() {
+                // `error` on the legacy settings response is not evidence that
+                // the listener failed. Keep the action diagnostic independently.
+                host["error"] = Value::Null;
+            }
+            diagnostics(host, &["error", "action_error"]);
         }
         for hub in rows(settings, "hubs") {
             hub_diagnostic(hub);

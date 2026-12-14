@@ -265,6 +265,37 @@ impl HubAccess {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum InventoryStatus {
+    Unfetched,
+    Stale,
+    Current,
+    Error,
+}
+
+impl InventoryStatus {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Unfetched => "unfetched",
+            Self::Stale => "stale",
+            Self::Current => "current",
+            Self::Error => "error",
+        }
+    }
+
+    fn observe(inventory: &Value, current: bool) -> Self {
+        if inventory["status"] == "error" {
+            Self::Error
+        } else if !inventory["channels"].is_array() {
+            Self::Unfetched
+        } else if current {
+            Self::Current
+        } else {
+            Self::Stale
+        }
+    }
+}
+
 impl DaemonService {
     pub fn settings(&self) -> Value {
         self.settings_for_hub(self.selected_settings_hub())
@@ -429,29 +460,30 @@ impl DaemonService {
             .collect()
     }
 
-    fn settings_channel_inventory(&self, hub: &str, require_current: bool) -> Value {
-        if let Some(slot) = self.slots.get(hub) {
-            if slot.local.is_some() {
-                slot.rpc("human_channels_list", &json!({}))
-                    .unwrap_or_else(|e| json!({"status":"error","detail":e}))
-            } else {
-                self.hubs
+    fn settings_channel_inventory(&self, hub: &str) -> (Value, InventoryStatus) {
+        let inventory = match self.slots.get(hub) {
+            Some(slot) if slot.local.is_some() => slot
+                .rpc("human_channels_list", &json!({}))
+                .unwrap_or_else(|e| json!({"status":"error","detail":e})),
+            Some(slot) => {
+                return self
+                    .hubs
                     .get(hub)
                     .and_then(|runtime| runtime.channel_inventory.as_ref())
                     .filter(|entry| entry.identity == remote_channels_identity(slot))
                     .and_then(|entry| {
-                        entry.cached.lock().ok().and_then(|cached| {
-                            (!require_current || cached.current_for(slot))
-                                .then(|| cached.value.clone())
-                        })
+                        let cached = entry.cached.lock().ok()?;
+                        let status =
+                            InventoryStatus::observe(&cached.value, cached.current_for(slot));
+                        Some((cached.value.clone(), status))
                     })
-                    .unwrap_or_else(|| json!({"status":"loading"}))
+                    .unwrap_or((Value::Null, InventoryStatus::Unfetched))
             }
-        } else if hub == "local" {
-            self.builtin_channel_inventory()
-        } else {
-            Value::Null
-        }
+            None if hub == "local" => self.builtin_channel_inventory(),
+            None => Value::Null,
+        };
+        let status = InventoryStatus::observe(&inventory, true);
+        (inventory, status)
     }
 
     fn builtin_channel_inventory(&self) -> Value {
@@ -474,14 +506,23 @@ impl DaemonService {
         paused: Option<bool>,
         order: &[String],
         samples: &HashMap<&str, HubSample>,
-    ) -> (Vec<Value>, Option<String>) {
-        let inventory = self.settings_channel_inventory(hub, false);
+    ) -> (Vec<Value>, InventoryStatus, Option<String>) {
+        let (inventory, mut status) = self.settings_channel_inventory(hub);
+        let sample = samples.get(hub);
+        let authorized = sample.is_some_and(|sample| sample.capabilities.auth_valid());
+        if sample.is_some() && !authorized {
+            status = if inventory["channels"].is_array() {
+                InventoryStatus::Stale
+            } else {
+                InventoryStatus::Unfetched
+            };
+        }
         let mut channels = inventory["channels"]
             .as_array()
             .cloned()
             .unwrap_or_default();
         let authority = self.slots.get(hub).filter(|_| {
-            inventory["status"] != "error" && samples.get(hub).is_some_and(|sample| sample.capabilities.auth_valid())
+            matches!(status, InventoryStatus::Current | InventoryStatus::Stale) && authorized
         }).map(|slot| json!({"endpoint":slot.endpoint(),"epoch":self.hub_authority_epoch(hub),
             "principal_id":slot.identity["principal_id"],"auth_mode":configured_auth_mode(&slot.config)}));
         for channel in &mut channels {
@@ -500,15 +541,11 @@ impl DaemonService {
                 super::channels::overlay_inbox_state(channel, inbox_paused);
             }
         }
-        if !samples
-            .get(hub)
-            .is_some_and(|sample| sample.capabilities.auth_valid())
-        {
-            return (channels, None);
-        }
-        if inventory["status"] == "error" {
+        if !authorized || status != InventoryStatus::Current {
             // Retained rows describe the last successful read, not the current service.
-            return (channels, Some(string(&inventory, "detail").to_owned()));
+            let error = (authorized && status == InventoryStatus::Error)
+                .then(|| string(&inventory, "detail").to_owned());
+            return (channels, status, error);
         }
         let mut targets = channels
             .iter_mut()
@@ -528,7 +565,10 @@ impl DaemonService {
                             .get(name.as_str())
                             .is_some_and(|sample| sample.capabilities.status() == "connected")
                 })
-                .map(|name| (name, self.settings_channel_inventory(name, true)))
+                .filter_map(|name| {
+                    let (inventory, status) = self.settings_channel_inventory(name);
+                    (status == InventoryStatus::Current).then_some((name, inventory))
+                })
                 .collect();
             for channel in targets {
                 let reusable_field = |f: &&Value| {
@@ -569,7 +609,7 @@ impl DaemonService {
                 }
             }
         }
-        (channels, None)
+        (channels, status, None)
     }
 
     fn settings_snapshot(
@@ -605,12 +645,11 @@ impl DaemonService {
                     .and_then(|row| row["human_paused"].as_bool())
             })
             .flatten();
-        let (channels, channel_inventory_error) = if include_channels {
-            let (channels, error) = self.channel_settings_snapshot(hub, paused, &order, samples);
-            (Some(channels), error)
-        } else {
-            (None, None)
-        };
+        let projected_channels =
+            include_channels.then(|| self.channel_settings_snapshot(hub, paused, &order, samples));
+        let channel_inventory_error = projected_channels
+            .as_ref()
+            .and_then(|(_, _, error)| error.as_deref());
         let host = &host;
         let running = self.host_server.as_ref().is_some_and(HubServer::is_running);
         let host = if running {
@@ -668,8 +707,13 @@ impl DaemonService {
                 .map(String::from)
         };
         let mut settings = json!({"apps":apps,"settings_hub":hub,"channel_inventory_error":channel_inventory_error,"hubs":hubs,"host_hub":{"enabled":host["enabled"].as_bool().unwrap_or(false),"running":running,"port":port,"endpoint_url":endpoint_url,"mcp_url":mcp(&endpoint_url),"tailscale_mcp_url":tailscale_url.as_deref().and_then(mcp),"lan_mcp_url":mcp(&lan_url),"tailscale_url":tailscale_url,"tailscale_invite_command":tailscale_invite_command,"lan_url":lan_url,"lan_invite_command":lan_invite_command,"token":token,"invite_command":invite_command,"auth_mode":host_hub_auth_mode(host),"trust":host["trust"].as_str().unwrap_or("untrusted"),"error":self.host_hub_error.as_ref().map(super::HostHubError::message)},"launch_at_login":inspect_launch_at_login(&self.config.home_dir)});
-        if let Some(channels) = channels {
+        settings["host_hub"]["action_error"] = json!(self
+            .host_hub_error
+            .as_ref()
+            .and_then(|error| error.action_diagnostic(running)));
+        if let Some((channels, status, _)) = projected_channels {
             settings["channels"] = json!(channels);
+            settings["channel_inventory_status"] = json!(status.wire());
         }
         let raw = self.raw_config().unwrap_or_default();
         self.project_profile_settings(&mut settings, &raw);
@@ -1530,6 +1574,131 @@ impl super::HubAccess {
         json!({"human_can_set_scope":current && can_set_scope,"human_listener_id":record["listener_id"],"human_paused":record["human_paused"].as_bool().unwrap_or(false),"human_ack_on_delivery":record["human_ack_on_delivery"].as_bool().unwrap_or(true),"human_about":record["about"],"human_control_revision":record["human_control_revision"],"human_availability":crate::core::lease::evaluate_node_lease(record,now_ms()),"human_scope":record["scope"],"human_state_status":if current{"current"}else{"stale"}})
     }
 }
+pub(super) enum DirectoryScope {
+    Resolved(Vec<String>),
+    Unknown,
+    Conflict,
+}
+
+impl DirectoryScope {
+    pub(super) fn hubs(&self) -> &[String] {
+        match self {
+            Self::Resolved(hubs) => hubs,
+            Self::Unknown | Self::Conflict => &[],
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum DirectoryStatus {
+    Ok,
+    Partial,
+    Unknown,
+    Conflict,
+    AuthRequired,
+    Unavailable,
+    MissingSlot,
+}
+
+impl DirectoryStatus {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Partial => "partial",
+            Self::Unknown => "unknown",
+            Self::Conflict => "conflict",
+            Self::AuthRequired => "auth_required",
+            Self::Unavailable => "unavailable",
+            Self::MissingSlot => "missing_slot",
+        }
+    }
+}
+
+impl DaemonService {
+    pub(super) fn project_directory_outcome(
+        &self,
+        frame: &mut Value,
+        scope: &DirectoryScope,
+        warnings: &Value,
+        query_error: Option<&str>,
+    ) {
+        use DirectoryStatus::*;
+        let mut searched = Vec::new();
+        let mut outcomes = Vec::new();
+        let mut companion_warnings = Vec::new();
+        let mut warning_kinds = Map::new();
+        let mut record_warning = |hub: &str, status: DirectoryStatus, detail: &str| {
+            let mode = self
+                .slots
+                .get(hub)
+                .and_then(|slot| configured_auth_mode(&slot.config));
+            let detail = super::companion_projection::diagnostic(detail, mode);
+            companion_warnings.push(if hub.is_empty() {
+                detail.clone()
+            } else {
+                format!("{hub}: {detail}")
+            });
+            warning_kinds.insert(hub.into(), json!(status.wire()));
+            detail
+        };
+        let warnings: HashMap<_, _> = warnings
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|warning| (string(warning, "hub"), string(warning, "message")))
+            .collect();
+        let mut statuses = Vec::new();
+        for hub in scope.hubs() {
+            let (status, detail) = if !self.slots.contains_key(hub) {
+                (
+                    MissingSlot,
+                    Some("Hub is configured, but its connection is not available."),
+                )
+            } else if query_error.is_some() {
+                (Unknown, None)
+            } else {
+                searched.push(hub);
+                match warnings.get(hub.as_str()).copied() {
+                    Some(detail)
+                        if super::mcp::requires_auth_retry(detail)
+                            || crate::core::http_boundary::is_oidc_role_denial(detail) =>
+                    {
+                        (AuthRequired, Some(detail))
+                    }
+                    Some(detail) => (Unavailable, Some(detail)),
+                    None => (Ok, None),
+                }
+            };
+            let detail = detail.map(|detail| record_warning(hub, status, detail));
+            outcomes.push(json!({"hub":hub,"status":status.wire(),"detail":detail}));
+            statuses.push(status);
+        }
+        let constraint = match scope {
+            DirectoryScope::Resolved(_) => "resolved",
+            DirectoryScope::Unknown => "unknown",
+            DirectoryScope::Conflict => "conflict",
+        };
+        let status = match scope {
+            DirectoryScope::Unknown => Unknown,
+            DirectoryScope::Conflict => Conflict,
+            DirectoryScope::Resolved(_) if query_error.is_some() => Unknown,
+            DirectoryScope::Resolved(_) => match statuses.first() {
+                None => Unknown,
+                Some(&first) if statuses.iter().all(|&status| status == first) => first,
+                Some(_) if statuses.contains(&Ok) => Partial,
+                Some(_) => Unavailable,
+            },
+        };
+        let detail = query_error.map(|error| record_warning(string(frame, "hub"), status, error));
+        frame["effective_scope"] =
+            json!({"constraint":constraint,"hubs":scope.hubs(),"searched_hubs":searched});
+        frame["query_outcome"] = json!({"status":status.wire(),"detail":detail});
+        frame["hub_outcomes"] = json!(outcomes);
+        frame["warnings"] = json!(companion_warnings);
+        frame["warning_kinds"] = json!(warning_kinds);
+    }
+}
+
 /// Only an explicitly scoped Directory view can reuse the presentation address.
 pub(super) fn project_directory_peers(hub: &str, listeners: Option<&mut Vec<Value>>) -> usize {
     let Some(listeners) = listeners else { return 0 };
@@ -1548,6 +1717,31 @@ pub(super) fn project_directory_peers(hub: &str, listeners: Option<&mut Vec<Valu
 impl DaemonService {
     pub(super) fn emit(&self, mut frame: Value) -> bool {
         self.ui.as_ref().is_some_and(|ui| {
+            // Channel settlement emits under the service guard, after checking
+            // that the captured slot still owns this result. A retired slot's
+            // settings receipt must never borrow its replacement's principal.
+            if let (Some(channel), Some(op)) =
+                (frame["channel_id"].as_str(), frame["source_op"].as_str())
+            {
+                let hub = frame["hub"].as_str().map(str::to_owned);
+                let action = json!({"op":op,"channel_id":channel});
+                let hub_result = frame["committed"].is_boolean() && frame["error_code"].is_null()
+                    || matches!(
+                        frame["op"].as_str(),
+                        Some("pair_code" | "channel_test_result")
+                    );
+                let authority = hub
+                    .as_deref()
+                    .filter(|_| hub_result && frame["authority_changed"] == false)
+                    .and_then(|hub| self.slots.get(hub))
+                    .map_or(Value::Null, super::companion_projection::receipt_authority);
+                super::companion_projection::correlate_receipt(
+                    &mut frame,
+                    &action,
+                    hub.as_deref(),
+                    authority,
+                );
+            }
             super::project_companion_frame(&mut frame, &self.config.home_dir);
             ui.emit(frame)
         })
@@ -1623,7 +1817,7 @@ impl DaemonService {
                 (local || (name == selected && selected == "local")).then(|| {
                     (
                         name.as_str(),
-                        hash(&self.settings_channel_inventory(name, false).to_string()),
+                        hash(&self.settings_channel_inventory(name).0.to_string()),
                     )
                 })
             }));
@@ -1644,7 +1838,7 @@ impl DaemonService {
                 .iter()
                 .filter_map(|(name, hub)| hub.last_error.as_ref().map(|error| (name, error)))
                 .collect::<BTreeMap<_, _>>(),
-            "host_error": self.host_hub_error.as_ref().map(super::HostHubError::message),
+            "host_error": self.host_hub_error.as_ref().map(|error| (error.message(), matches!(error, super::HostHubError::Action(_)))),
             "db_changes": changes,
             "db_data_version": external,
             "hubs": hubs,
@@ -1744,9 +1938,6 @@ impl DaemonService {
     }
 
     pub(super) fn push_ui_result(&self, action: Option<&Value>) {
-        if self.ui.is_none() {
-            return;
-        }
         // Channel mutations already have a correlated settings receipt.
         let receipt = action
             .filter(|action| {
@@ -1758,19 +1949,34 @@ impl DaemonService {
                 if super::http_actions::mutating_action(action) {
                     receipt["committed"] = json!(true);
                 }
+                super::companion_projection::correlate_receipt(&mut receipt, action, action["hub"].as_str(), Value::Null);
                 receipt
             });
-        let fallback = || {
-            if let Some(receipt) = &receipt {
-                self.emit(receipt.clone());
+        self.push_ui_receipt(receipt, action.is_some());
+    }
+
+    pub(super) fn push_ui_receipt(&self, receipt: Option<Value>, refresh: bool) {
+        if self.ui.is_none() {
+            return;
+        }
+        let fallback = |error: &str| {
+            if let Some(mut receipt) = receipt.clone() {
+                if receipt["committed"] == true {
+                    super::mcp::add_warning(
+                        &mut receipt,
+                        "maintenance_warning",
+                        &format!("State refresh failed: {error}"),
+                    );
+                }
+                self.emit(receipt);
             }
         };
         let revision = match self.ui_revision(self.active_settings_hub.as_deref()) {
             Ok(revision) => revision,
-            Err(_) => return fallback(),
+            Err(error) => return fallback(&error),
         };
         let inspections_changed = if let Ok(previous) = self.last_ui_revision.lock() {
-            if action.is_none() && previous.as_ref() == Some(&revision) {
+            if !refresh && previous.as_ref() == Some(&revision) {
                 return;
             }
             previous
@@ -1784,7 +1990,7 @@ impl DaemonService {
             .lock()
             .ok()
             .and_then(|frame| frame.clone());
-        let full = action.is_some()
+        let full = refresh
             || self.menu_open
             || self.directory_open
             || self.active_settings_hub.is_some()
@@ -1794,28 +2000,29 @@ impl DaemonService {
         } else {
             self.status_frame(cached.unwrap_or_default(), inspections_changed)
         };
-        if let Ok(mut frame) = result {
-            let cache_update = (full || inspections_changed).then(|| frame.clone());
-            if let (Some(fields), Some(Value::Object(receipt))) =
-                (frame.as_object_mut(), receipt.as_ref())
-            {
-                fields.extend(receipt.clone());
-            } else if action.is_some() {
-                frame["ok"] = json!(true);
-            }
-            if !self.emit(frame) {
-                return;
-            }
-            if let Some(update) = cache_update {
-                if let Ok(mut cached) = self.last_ui_frame.lock() {
-                    *cached = Some(update);
+        match result {
+            Ok(mut frame) => {
+                let cache_update = (full || inspections_changed).then(|| frame.clone());
+                if let (Some(fields), Some(Value::Object(receipt))) =
+                    (frame.as_object_mut(), receipt.as_ref())
+                {
+                    fields.extend(receipt.clone());
+                } else if refresh {
+                    frame["ok"] = json!(true);
+                }
+                if !self.emit(frame) {
+                    return;
+                }
+                if let Some(update) = cache_update {
+                    if let Ok(mut cached) = self.last_ui_frame.lock() {
+                        *cached = Some(update);
+                    }
+                }
+                if let Ok(mut previous) = self.last_ui_revision.lock() {
+                    *previous = Some(revision);
                 }
             }
-            if let Ok(mut previous) = self.last_ui_revision.lock() {
-                *previous = Some(revision);
-            }
-        } else {
-            fallback();
+            Err(error) => fallback(&error),
         }
     }
 }

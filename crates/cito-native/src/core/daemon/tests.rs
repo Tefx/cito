@@ -652,11 +652,14 @@ fn authoritative_commits_survive_secondary_local_projection_failures() -> Result
         let agent_id = string(&agent, "canonical_listener_id");
         assert!(!agent_id.is_empty(), "{agent}");
         service.state.db.execute("CREATE TRIGGER fail_projection BEFORE UPDATE ON local_listeners BEGIN SELECT RAISE(ABORT,'injected projection failure'); END",&[])?;
-        for action in [
+        let mailbox = Arc::new(UiMailbox::default());
+        service.ui = Some(mailbox.clone());
+        for mut action in [
             json!({"op":"human_inbox_update","scope":"self"}),
             json!({"op":"set_scope","listener_id":id,"scope":"workspace"}),
             json!({"op":"set_scope","listener_id":agent_id,"scope":"workspace"}),
         ] {
+            action["request_id"] = json!(random_uuid_v4());
             let target = action["listener_id"].as_str().unwrap_or(id);
             let original = service
                 .state
@@ -664,6 +667,26 @@ fn authoritative_commits_survive_secondary_local_projection_failures() -> Result
                 .ok_or("Missing local receiver")?;
             let result = service.action(&action)?;
             assert_eq!(result["committed"], true, "{result}");
+            assert!(result.get("receipt_authority").is_none());
+            let mut receipts = Vec::new();
+            while !mailbox.pending.lock().unwrap().is_empty() {
+                let frame: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
+                if frame["request_id"] == action["request_id"] {
+                    receipts.push(frame);
+                }
+            }
+            assert_eq!(receipts.len(), 1, "{receipts:?}");
+            let receipt = &receipts[0];
+            assert_eq!(receipt["operation"], action["op"]);
+            assert_eq!(receipt["target"]["hub"], "local");
+            assert_eq!(receipt["target"]["listener_id"], action["listener_id"]);
+            assert_eq!(
+                receipt["receipt_authority"]["principal_id"],
+                client.identity["principal_id"]
+            );
+            assert_eq!(receipt["receipt_authority"]["endpoint"], "local://");
+            assert!(receipt["error"].is_null());
+            assert!(string(receipt, "warning").contains("injected projection failure"));
             assert!(
                 string(&result, "warning").contains("injected projection failure"),
                 "{result}"
@@ -4225,8 +4248,15 @@ fn set_host_name_commits_and_replies_while_a_hub_cannot_answer() -> Result<(), S
         receipt,
         json!({"op":"state","ok":true,"committed":true,"source_op":"set_host_name","request_id":"rename"})
     );
-    let frame: Value = serde_json::from_slice(&mailbox.next().ok_or("Missing rename receipt")?)
+    let mut frame: Value = serde_json::from_slice(&mailbox.next().ok_or("Missing rename receipt")?)
         .map_err(|e| e.to_string())?;
+    assert_eq!(frame["operation"], "set_host_name");
+    assert_eq!(frame["target"], json!({}));
+    assert!(frame["receipt_authority"].is_null());
+    let fields = frame.as_object_mut().unwrap();
+    for key in ["operation", "target", "receipt_authority"] {
+        fields.remove(key);
+    }
     assert_eq!(frame, receipt);
     assert_eq!(service.raw_config()?["host_name"], " Review Mac ");
     let active = service.state.active()?;
@@ -5475,6 +5505,10 @@ fn channel_inventory_preserves_channels_on_transport_failure() -> Result<(), Str
     );
     service.replace_slot(slot.clone());
     let inventory = service.channel_inventory(&slot);
+    let unfetched = service.settings_for_hub("work");
+    assert_eq!(unfetched["channel_inventory_status"], "unfetched");
+    assert_eq!(unfetched["channels"], json!([]));
+    assert!(unfetched["channel_inventory_error"].is_null());
     let channels = json!([{"id":"fixture","status":"ready","fields":[]}]);
     let server = serve_responses(
         listener,
@@ -5493,13 +5527,24 @@ fn channel_inventory_preserves_channels_on_transport_failure() -> Result<(), Str
     let settings = service.settings_for_hub("work");
     assert_eq!(settings["channels"], json!([]));
     assert_eq!(settings["channel_inventory_error"], error);
+    assert_eq!(settings["channel_inventory_status"], "error");
     assert!(service.settings_for_hub("local")["channel_inventory_error"].is_null());
     inventory.refresh(&slot, 1)?;
+    let current = service.settings_for_hub("work");
+    assert_eq!(current["channel_inventory_status"], "current");
+    assert_eq!(current["channels"][0]["status"], "ready");
+    slot.set_route_trust(crate::core::config::HubTrust::Trusted);
+    let stale = service.settings_for_hub("work");
+    assert_eq!(stale["channel_inventory_status"], "stale");
+    assert_eq!(stale["channels"][0]["status"], "ready");
+    assert!(stale["channel_inventory_error"].is_null());
     for generation in 2..4 {
         let error = inventory.refresh(&slot, generation).unwrap_err();
         let settings = service.settings_for_hub("work");
         assert_eq!(settings["channel_inventory_error"], error);
+        assert_eq!(settings["channel_inventory_status"], "error");
         assert_eq!(settings["channels"][0]["id"], "fixture");
+        assert_eq!(settings["channels"][0]["status"], "ready");
         let cached = inventory.cached.lock().map_err(|e| e.to_string())?;
         assert_eq!(cached.value["channels"], channels);
         assert_eq!(cached.value["status"], "error");
@@ -9240,6 +9285,13 @@ fn directory_warnings_keep_hub_labels_and_only_sanitize_companion_copy() -> Resu
     assert!(!mailbox.pending.lock().unwrap().is_empty());
     let frame: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
     assert_eq!(frame["request_id"], "search");
+    assert!(receipt.get("query_outcome").is_none());
+    assert_eq!(frame["query_outcome"]["status"], "partial");
+    assert!(frame["hub_outcomes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|outcome| { outcome["hub"] == "work" && outcome["status"] == "auth_required" }));
     assert_eq!(
         frame["warnings"],
         json!(["work: Check the Hub access settings in Settings → Hubs & Network."])

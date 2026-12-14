@@ -1327,7 +1327,9 @@ fn committed_action_settles_when_snapshot_storage_is_unavailable() -> Result<(),
     .map_err(|err| err.to_string())?;
     assert_eq!(
         frame,
-        json!({"op":"state","ok":true,"committed":true,"request_id":"default-1","source_op":"setup_set_default_hub"})
+        json!({"op":"state","ok":true,"committed":true,"request_id":"default-1","source_op":"setup_set_default_hub",
+            "operation":"setup_set_default_hub","target":{"hub":"work"},"receipt_authority":null,
+            "maintenance_warning":"App database is unavailable. Check the app and its data location."})
     );
     f.service.state.db.execute(
         "ALTER TABLE unavailable_signals RENAME TO local_signals",
@@ -1633,6 +1635,33 @@ fn ui_directory_open_is_async_and_superseded_without_blocking_close_directory() 
         assert_ne!(frame["request_id"], "open-1", "{frame}");
         assert_ne!(frame["op"], "directory", "{frame}");
     }
+    // Keep the profile enabled but retire its slot before a new query is
+    // admitted. No remote read can occur, and this is not a healthy empty page.
+    {
+        let mut s = service.lock().unwrap();
+        s.remove_slot("work")?;
+    }
+    http_actions::dispatch_action(
+        &service,
+        &json!({"op":"query_directory","query":"hub:work","request_id":"missing-slot"}),
+        Some(ui_gen),
+    )?;
+    let worker = service.lock().unwrap().directory_worker.take();
+    if let Some(worker) = worker {
+        worker.join().unwrap();
+    }
+    let mut received = false;
+    while !mailbox.pending.lock().unwrap().is_empty() {
+        let frame: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
+        if frame["request_id"] == "missing-slot" {
+            received = true;
+            assert_eq!(frame["effective_scope"]["hubs"], json!(["work"]));
+            assert_eq!(frame["effective_scope"]["searched_hubs"], json!([]));
+            assert_eq!(frame["query_outcome"]["status"], "missing_slot");
+            assert_eq!(frame["hub_outcomes"][0]["status"], "missing_slot");
+        }
+    }
+    assert!(received, "Missing query receipt");
     service.lock().unwrap().shutdown();
     Ok(())
 }

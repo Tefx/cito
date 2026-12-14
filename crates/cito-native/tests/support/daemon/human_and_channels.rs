@@ -473,6 +473,15 @@ fn large_committed_channel_values_get_complete_settings_receipts() {
         assert_eq!(receipt["action"], op);
         assert_eq!(receipt["source_op"], op);
         assert_eq!(receipt["authority_changed"], false);
+        assert_eq!(receipt["operation"], op);
+        assert_eq!(
+            receipt["target"],
+            json!({"hub":"local","channel_id":"channel"})
+        );
+        assert_eq!(receipt["receipt_authority"]["hub"], "local");
+        assert_eq!(receipt["receipt_authority"]["endpoint"], "local://");
+        assert!(receipt["receipt_authority"]["principal_id"].is_string());
+        assert!(response.get("receipt_authority").is_none());
         assert!(receipt.get("warning").is_none(), "{op}");
         assert!(receipt.get("maintenance_warning").is_none(), "{op}");
         let settings = &receipt["settings"];
@@ -1071,7 +1080,7 @@ fn selected_remote_channel_refresh_is_nonblocking_and_recovers_invalidated_slots
         json!({"hubs":{"local":{"url":"local://"},"shared":{"url":format!("http://127.0.0.1:{proxy_port}"),"user":"alice"}},"default_hub":"local"}),
     );
     f.inventory_proxy(proxy_port, hub_port);
-    f.daemon(&[]);
+    f.recording_daemon();
     assert_eq!(f.action(json!({"op":"channel_save","hub":"shared","channel_id":"remote-channel","enabled":true,"values":{"credential":"saved","address":"room"}})).1["channels"][0]["status"], "ready");
     f.action_ok(json!({"op":"open_settings","hub":"shared"}));
     let hub_db = host.db("hub/hub.sqlite");
@@ -1167,6 +1176,11 @@ fn selected_remote_channel_refresh_is_nonblocking_and_recovers_invalidated_slots
     // Switching from trusted-network to token auth creates a new authority,
     // even when the displayed username is unchanged. Its list is still held.
     assert_eq!(snapshot["settings"]["channels"], json!([]));
+    assert_eq!(
+        snapshot["settings"]["channel_inventory_status"],
+        "unfetched"
+    );
+    assert!(snapshot["settings"]["channel_inventory_error"].is_null());
     // Replace the slot again while Alice's response is in flight. Bob must never
     // receive Alice's configured personal binding, including after its late reply.
     config["hubs"]["shared"]["user"] = json!("bob");
@@ -1244,7 +1258,7 @@ fn selected_remote_channel_refresh_is_nonblocking_and_recovers_invalidated_slots
     gate("unpair-post", "bob", "next-credential", false);
     gate("replacement", "charlie", "replacement-credential", false);
     let channel = &snapshot["settings"]["channels"][0];
-    let unpair = json!({"op":"channel_unpair","hub":"shared","channel_id":"remote-channel",
+    let unpair = json!({"op":"channel_unpair","hub":"shared","channel_id":"remote-channel","request_id":"stale-unpair",
         "expected_authority":channel["channel_authority"],"expected_service_identity":channel["service_identity"]});
     std::thread::scope(|scope| {
         let request = unpair.clone();
@@ -1269,6 +1283,24 @@ fn selected_remote_channel_refresh_is_nonblocking_and_recovers_invalidated_slots
             .unwrap()
             .contains("authority changed"));
     });
+    let receipt = || {
+        ui_frames(&f)
+            .into_iter()
+            .find(|frame| frame["op"] == "settings" && frame["request_id"] == "stale-unpair")
+    };
+    wait(|| receipt().is_some());
+    let receipt = receipt().unwrap();
+    assert_eq!(
+        receipt["target"],
+        json!({"hub":"shared","channel_id":"remote-channel"})
+    );
+    assert_eq!(receipt["operation"], "channel_unpair");
+    assert_eq!(receipt["committed"], true);
+    assert_eq!(receipt["authority_changed"], true);
+    assert!(receipt["receipt_authority"].is_null());
+    assert!(receipt["settings"].is_null());
+    assert!(receipt["error"].is_null());
+    assert!(receipt["maintenance_warning"].is_string());
     assert_eq!(local("/health")["ok"], true);
     release("replacement");
     wait(|| f.snapshot()["settings"]["channels"][0]["status"] == "hub_ready");
@@ -2113,10 +2145,28 @@ fn human_desktop_replies_commit_publication_and_ack_atomically_then_reconcile_lo
         "{result}"
     );
     wait(|| {
-        ui_results().iter().any(|r| {
-            r["request_id"] == "failed-maintenance" && r["warning"] == result["maintenance_warning"]
-        })
+        ui_results()
+            .iter()
+            .any(|r| r["request_id"] == "failed-maintenance")
     });
+    let receipts = ui_results();
+    let receipt = receipts
+        .iter()
+        .find(|r| r["request_id"] == "failed-maintenance")
+        .unwrap();
+    assert_eq!(receipt["committed"], true);
+    assert_eq!(receipt["operation"], "send_signal");
+    assert_eq!(receipt["target"]["hub"], "work");
+    assert_eq!(receipt["target"]["to"], target["listener_id"]);
+    assert_eq!(receipt["target"]["in_reply_to"], args["in_reply_to"]);
+    assert_eq!(receipt["receipt_authority"]["principal_id"], "none#alice");
+    assert_eq!(receipt["warning"], result["maintenance_warning"]);
+    assert_eq!(
+        receipt["maintenance_warning"],
+        result["maintenance_warning"]
+    );
+    assert!(receipt["error"].is_null());
+    assert!(result.get("receipt_authority").is_none());
     let committed = hub.query("SELECT seq,signal_id FROM hub_signals WHERE json_extract(CAST(data AS TEXT),'$.in_reply_to')=?", &[json!(recovered)]).unwrap();
     assert_eq!(committed.len(), 1);
     assert_eq!(result["seq"], committed[0]["seq"]);

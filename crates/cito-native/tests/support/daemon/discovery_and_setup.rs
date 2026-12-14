@@ -1965,7 +1965,14 @@ fn setup_refresh_preserves_cached_settings_without_blocking_hub_or_mcp_and_fence
 #[test]
 fn directory_reports_the_filtered_local_total_beyond_its_display_cap() {
     let _lock = serial();
-    let f = Fixture::new(json!({}));
+    let host = Fixture::new(json!({}));
+    let (_, work) = host.hub();
+    let unavailable = port();
+    let f = Fixture::new(json!({"default_hub":"local","hubs":{
+        "local":{"url":"local://"},
+        "work":{"url":format!("http://127.0.0.1:{work}")},
+        "offline":{"url":format!("http://127.0.0.1:{unavailable}")}
+    }}));
     f.provider("delivered");
     let options = f.state.join("plugins/fixture/options.json");
     let mut config = read_json(&options);
@@ -1976,7 +1983,7 @@ fn directory_reports_the_filtered_local_total_beyond_its_display_cap() {
         )
         .collect::<Vec<_>>());
     fs::write(options, config.to_string()).unwrap();
-    f.daemon(&[]);
+    f.recording_daemon();
     f.action_ok(json!({"op":"setup_apply","harness":"fixture"}));
     let query = |query| {
         f.action_ok(json!({"op":"query_directory","hub":"local","harness":"fixture","query":query}))
@@ -2000,6 +2007,65 @@ fn directory_reports_the_filtered_local_total_beyond_its_display_cap() {
             "{page}"
         );
     }
+    let directory = |request, hub, query| {
+        let raw = f.action_ok(
+            json!({"op":"query_directory","request_id":request,"hub":hub,"query":query}),
+        );
+        assert!(raw.get("effective_scope").is_none(), "{raw}");
+        let receipt = || {
+            ui_frames(&f)
+                .into_iter()
+                .find(|frame| frame["op"] == "directory" && frame["request_id"] == request)
+        };
+        wait(|| receipt().is_some());
+        (raw, receipt().unwrap())
+    };
+    let (raw, all) = directory("all-hubs", "", "");
+    assert!(raw["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|warning| warning.as_str().unwrap().starts_with("offline:")));
+    assert_eq!(all["query_outcome"]["status"], "partial");
+    assert!(!all["peers"].as_array().unwrap().is_empty());
+    assert!(all["hub_outcomes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["hub"] == "offline" && row["status"] == "unavailable"));
+    let (_, work) = directory("work-only", "", "hub:WORK archive");
+    assert_eq!(
+        work["effective_scope"],
+        json!({"constraint":"resolved","hubs":["work"],"searched_hubs":["work"]})
+    );
+    assert_eq!(work["query_outcome"]["status"], "ok");
+    assert_eq!(work["warnings"], json!([]));
+    assert_eq!(work["warning_kinds"], json!({}));
+    assert_eq!(work["matched_count"], 0);
+    assert_eq!(work["local_candidate_total"], 3);
+    assert!(work["local_candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["hub"] == "work"));
+    for (request, hub, query, expected) in [
+        ("conflict", "local", "hub:work", "conflict"),
+        ("unknown", "", "hub:unknown", "unknown"),
+    ] {
+        let (_, frame) = directory(request, hub, query);
+        assert_eq!(frame["effective_scope"]["constraint"], expected);
+        assert_eq!(frame["query_outcome"]["status"], expected);
+        assert_eq!(frame["hub_outcomes"], json!([]));
+        assert_eq!(frame["peers"], json!([]));
+        assert_eq!(frame["local_candidates"], json!([]));
+    }
+    let mcp = f.tool("cito_find", json!({}), json!({}));
+    assert!(mcp.get("query_outcome").is_none());
+    assert!(mcp["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|warning| warning["hub"] == "offline"));
 }
 
 #[test]

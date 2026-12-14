@@ -1452,7 +1452,7 @@ fn lifecycle_hub_edit_keeps_disabled_state_default_and_host_error_rollback() {
     let f = Fixture::new(
         json!({"hubs":{"local":{"url":"local://"},"work":{"url":"http://127.0.0.1:1","authMode":"token","token":"saved","enabled":false,"clientSecret":"retained"}},"default_hub":"local"}),
     );
-    f.daemon(&[]);
+    f.recording_daemon();
     let before = fs::read(&f.config).unwrap();
     let mut edit = json!({"op":"setup_save_hub","edit":true,"original_name":"work","name":"renamed","url":"http://127.0.0.1:2","auth_mode":"token","token":"","clientSecret":""});
     let (status, result) = f.action(edit.clone());
@@ -1491,14 +1491,43 @@ fn lifecycle_hub_edit_keeps_disabled_state_default_and_host_error_rollback() {
     let blocked = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = blocked.local_addr().unwrap().port();
     assert_eq!(
-        f.action(json!({"op":"set_host_hub","enabled":true,"port":port}))
-            .0,
+        f.action(
+            json!({"op":"set_host_hub","enabled":true,"port":port,"request_id":"occupied-port"})
+        )
+        .0,
         400
     );
     let failed = f.snapshot()["settings"]["host_hub"].clone();
     assert_eq!(failed["port"], running["port"]);
     assert!(failed["error"].is_string());
     assert_eq!(failed["running"], true);
+    let receipt = || {
+        ui_frames(&f)
+            .into_iter()
+            .find(|frame| frame["request_id"] == "occupied-port" && frame["op"] == "settings")
+    };
+    wait(|| receipt().is_some());
+    let receipt = receipt().unwrap();
+    assert_eq!(receipt["operation"], "set_host_hub");
+    assert_eq!(receipt["target"], json!({"hub":"local","port":port}));
+    assert_eq!(receipt["ok"], false);
+    assert_eq!(receipt["committed"], false);
+    assert!(receipt["warning"].is_null());
+    let host = &receipt["settings"]["host_hub"];
+    assert!(host["error"].is_null());
+    assert!(host["action_error"].is_string());
+    assert_eq!(receipt["error"], host["action_error"]);
+    for field in [
+        "running",
+        "port",
+        "endpoint_url",
+        "mcp_url",
+        "lan_mcp_url",
+        "tailscale_mcp_url",
+        "invite_command",
+    ] {
+        assert_eq!(host[field], running[field], "{field}");
+    }
     f.action_ok(json!({"op":"set_host_hub","enabled":true,"port":0,"auth_mode":"token"}));
     let success = f.snapshot()["settings"]["host_hub"].clone();
     assert!(success["error"].is_null());

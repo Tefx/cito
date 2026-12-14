@@ -1,5 +1,6 @@
 use super::{
     channels::{channel_action_kind, dispatch_channel_action},
+    companion_projection::{correlate_receipt, receipt_authority},
     host_hub::{
         admit_hub_invite, admit_invite_review, host_hub_server_config, prepare_host_hub_server,
         validate_hub_endpoints,
@@ -16,7 +17,7 @@ use crate::core::{
         same_effective_hub_config_ignoring_trust, HubNameUse,
     },
     database::Connection,
-    http_boundary::{coded_error, is_oidc_role_denial, ErrorCode},
+    http_boundary::{coded_error, ErrorCode},
     identity::{listener_id, resolve_explicit_hub_name, string},
 };
 use crate::plugins::{
@@ -467,6 +468,7 @@ fn settle_action(
         };
         if !has_receipt {
             let mut frame = json!({"op":"error","error":error,"request_id":action["request_id"],"hub":action["hub"]});
+            correlate_receipt(&mut frame, action, action["hub"].as_str(), Value::Null);
             if committed_error {
                 frame["committed"] = json!(true);
             }
@@ -499,7 +501,7 @@ fn run_directory_action(
     request: u64,
 ) {
     let outcome = (|| -> Result<(), String> {
-        let (work, access) = {
+        let (work, scope, access) = {
             let mut guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
             if guard.check_action(ui_generation).is_err()
                 || !guard.directory_open
@@ -509,8 +511,8 @@ fn run_directory_action(
             }
             // Periodic maintenance owns slot reconciliation. Keystrokes use
             // the installed authority and recheck it before publishing.
-            let work = guard.prepare_directory_call(action)?;
-            (work, guard.access.clone())
+            let (work, scope) = guard.prepare_directory_call(action)?;
+            (work, scope, guard.access.clone())
         };
         let mut result = run_captured(service, access.clone(), &work);
         let guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
@@ -521,13 +523,8 @@ fn run_directory_action(
         {
             return Ok(());
         }
-        if let ToolCall::Find {
-            harness,
-            candidate_hubs,
-            ..
-        } = work
-        {
-            guard.directory_result(action, harness.as_deref(), &candidate_hubs, result)?;
+        if let ToolCall::Find { harness, .. } = work {
+            guard.directory_result(action, harness.as_deref(), Some(&scope), result)?;
         }
         guard.push_ui();
         Ok(())
@@ -789,30 +786,49 @@ fn run_login(
     if !current || attempt.cancelled.load(Ordering::SeqCst) || s.closing || shutdown_requested() {
         return Err("OIDC_LOGIN_TIMEOUT: OIDC login cancelled".into());
     }
-    s.reload_slots()?;
-    if !s
-        .slots
-        .get(&hub)
-        .is_some_and(|slot| same_profile_authority(config, &slot.config))
-    {
+    let reload = s.reload_slots();
+    if !authority_current() {
         return Err("OIDC_LOGIN_TIMEOUT: Hub changed during login".into());
     }
     let (token, identity) = result?;
-    s.remove_slot(&hub)?;
-    for row in s.state.active()?.into_iter().filter(|row| {
-        row["hub"] == hub
-            && !crate::core::auth::principal_ids_equal(
-                string(row, "principal_id"),
-                string(&identity, "principal_id"),
-            )
-    }) {
-        s.state.fence_listener_for(&row, "fenced_before_dispatch")?;
-    }
-    s.reload_slots()?;
-    s.push_ui_result(Some(action));
-    Ok(
-        json!({"ok":true,"committed":true,"user":identity["owner_user"],"authenticated":!token.is_empty()}),
-    )
+    // The credential cache has been published. Local reconciliation can fail
+    // without turning a completed sign-in into a second login attempt.
+    let maintenance = reload.and_then(|()| {
+        if !s
+            .slots
+            .get(&hub)
+            .is_some_and(|slot| same_profile_authority(config, &slot.config))
+        {
+            return Err("Hub authority changed after sign-in".into());
+        }
+        let fenced = s.remove_slot(&hub).and_then(|()| {
+            for row in s.state.active()?.into_iter().filter(|row| {
+                row["hub"] == hub
+                    && !crate::core::auth::principal_ids_equal(
+                        string(row, "principal_id"),
+                        string(&identity, "principal_id"),
+                    )
+            }) {
+                s.state.fence_listener_for(&row, "fenced_before_dispatch")?;
+            }
+            Ok(())
+        });
+        let reload = s.reload_slots();
+        fenced.and(reload)
+    });
+    let receipt = committed_projection(
+        json!({"ok":true,"user":identity["owner_user"],"authenticated":!token.is_empty()}),
+        maintenance,
+    );
+    let mut frame = json!({"op":"state","ok":true,"committed":true,"source_op":action["op"],"request_id":action["request_id"],"warning":receipt["warning"]});
+    correlate_receipt(
+        &mut frame,
+        action,
+        Some(&hub),
+        json!({"hub":hub,"endpoint":canonical_hub_endpoint(configured_hub_url(config)).ok(),"principal_id":identity["principal_id"]}),
+    );
+    s.push_ui_receipt(Some(frame), true);
+    Ok(receipt)
 }
 
 fn save_hub_base(
@@ -1071,7 +1087,12 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
     if let Err(error) = s.check_action(ui) {
         let result = Err(error);
         if send {
-            s.emit_composer_result(action, &result, s.validate_ui_generation(ui).is_err());
+            s.emit_composer_result(
+                action,
+                &result,
+                s.validate_ui_generation(ui).is_err(),
+                Value::Null,
+            );
         } else if op == "set_host_hub" && s.validate_ui_generation(ui).is_ok() {
             s.emit_settings_receipt(action, &result, None);
         }
@@ -1116,7 +1137,9 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         receipt["op"] = json!("state");
         receipt["source_op"] = action["op"].clone();
         receipt["request_id"] = action["request_id"].clone();
-        s.emit(receipt.clone());
+        let mut frame = receipt.clone();
+        correlate_receipt(&mut frame, action, None, Value::Null);
+        s.emit(frame);
         return Ok(receipt);
     }
     if matches!(op, "setup_save_hub" | "paste_hub_invite") {
@@ -1300,7 +1323,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             guard,
             action,
             &submitted,
-            resolved.as_deref(),
+            (resolved.as_deref(), Value::Null),
             None,
             result,
         );
@@ -1323,14 +1346,26 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         && lifecycle
             .as_ref()
             .is_some_and(|snapshot| configured_hubs(snapshot).is_err());
-    let (result, authority_changed) = match s.prepare_action(action, ui, recover) {
-        Ok(ToolCall::Ready(value)) => (Ok(value), false),
+    let prepared =
+        if matches!(op, "open_directory" | "query_directory") && action["mode"] != "activity" {
+            s.reload_slots().and_then(|()| {
+                s.begin_directory_request(action);
+                s.prepare_directory_call(action)
+                    .map(|(work, scope)| (work, Some(scope)))
+            })
+        } else {
+            s.prepare_action(action, ui, recover)
+                .map(|work| (work, None))
+        };
+    let mut authority = Value::Null;
+    let (result, authority_changed) = match prepared {
+        Ok((ToolCall::Ready(value), _)) => (Ok(value), false),
         Err(error) => (Err(error), false),
         // The dispatcher may have reloaded a different profile since submission.
         Ok(_) if send && !s.composer_authority_current(action) => {
             (Err(super::mcp::STALE_HUB.into()), true)
         }
-        Ok(work) => {
+        Ok((work, directory_scope)) => {
             let access = s.access.clone();
             let request = s.directory_request;
             drop(guard);
@@ -1340,6 +1375,19 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             } else {
                 run_captured(owner, access.clone(), &work)
             };
+            let result_hub = result.as_ref().ok().and_then(|value| value["hub"].as_str());
+            let target_hub = result_hub.or_else(|| match &work {
+                ToolCall::Send { hub, args, .. } => Some(
+                    string(args, "to")
+                        .split_once(':')
+                        .map_or(hub.as_str(), |(prefix, _)| prefix),
+                ),
+                ToolCall::Listen { hub, .. } | ToolCall::HubControl { hub, .. } => Some(hub),
+                _ => action["hub"].as_str(),
+            });
+            authority = target_hub
+                .and_then(|hub| access.slots.get(hub))
+                .map_or(Value::Null, receipt_authority);
             guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
             let s = (*guard).borrow_mut();
             let ui_current = s.check_action(ui).is_ok();
@@ -1361,16 +1409,11 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                         break 'settle Err("STALE_GENERATION: Listener retirement started; setup operation was not completed".into());
                     }
                 }
-                if let ToolCall::Find {
-                    harness,
-                    candidate_hubs,
-                    ..
-                } = &work
-                {
+                if let (ToolCall::Find { harness, .. }, Some(scope)) = (&work, directory_scope) {
                     if stale || !s.directory_open || request != s.directory_request {
                         break 'settle Err("STALE_GENERATION: Directory query superseded".into());
                     }
-                    s.directory_result(action, harness.as_deref(), candidate_hubs, result)
+                    s.directory_result(action, harness.as_deref(), Some(&scope), result)
                 } else if stale {
                     work.degraded(result, super::mcp::STALE_HUB)
                 } else {
@@ -1392,16 +1435,19 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         }
     };
     if send {
-        (*guard)
-            .borrow_mut()
-            .emit_composer_result(action, &result, authority_changed);
+        (*guard).borrow_mut().emit_composer_result(
+            action,
+            &result,
+            authority_changed,
+            authority.clone(),
+        );
     }
     DaemonService::finish_action(
         owner,
         guard,
         action,
         action,
-        None,
+        (None, authority),
         lifecycle.as_ref(),
         result,
     )
@@ -2107,7 +2153,7 @@ impl DaemonService {
         mut guard: std::sync::MutexGuard<'a, S>,
         action: &Value,
         operation: &Value,
-        resolved_hub: Option<&str>,
+        (resolved_hub, authority): (Option<&str>, Value),
         lifecycle: Option<&ConfigSnapshot>,
         result: Result<Value, String>,
     ) -> Result<Value, String> {
@@ -2253,47 +2299,50 @@ impl DaemonService {
                 receipt["public_id"] = json!(scoped.split_once(':').map_or(scoped, |(_, id)| id));
                 receipt["scoped_id"] = receipt["listener_id"].take();
                 receipt["listener_id"] = receipt["canonical_listener_id"].clone();
-                s.emit(json!({"op":"state", "source_op":"listen_session", "request_id":receipt["request_id"],
+                let mut frame = json!({"op":"state", "source_op":"listen_session", "request_id":receipt["request_id"],
                     "ok":true, "committed":true, "hub":receipt["hub"], "listener_id":receipt["listener_id"],
                     "public_id":receipt["public_id"], "scoped_id":receipt["scoped_id"],
                     "display_address":receipt["display_address"], "warning":receipt["warning"],
-                    "authority_changed":receipt["authority_changed"]}));
+                    "authority_changed":receipt["authority_changed"]});
+                correlate_receipt(&mut frame, action, receipt["hub"].as_str(), authority);
+                frame["target"]["listener_id"] = receipt["listener_id"].clone();
+                s.emit(frame);
                 s.push_ui();
                 return Ok(receipt);
             }
         }
         s.record_hub_result(operation, &result, resolved_hub);
-        if action["op"] == "set_host_hub" || (operation["op"] == "setup_save_hub" && result.is_ok())
-        {
+        let settings_receipt = action["op"] == "set_host_hub"
+            || (operation["op"] == "setup_save_hub" && result.is_ok());
+        if settings_receipt {
             s.emit_settings_receipt(action, &result, resolved_hub);
         }
-        if action["op"] != "paste_hub_invite"
-            && (action["op"] != "send_signal" || !action["request_id"].is_string())
-            && !refreshes_setup(action)
-        {
-            if let Some(warning) = result
-                .as_ref()
-                .ok()
-                .filter(|value| value["ok"] != false)
-                .and_then(|value| {
-                    value
-                        .get("warning")
-                        .or_else(|| value.get("maintenance_warning"))
-                })
-                .and_then(Value::as_str)
-                .filter(|value| !value.is_empty())
-            {
-                s.emit(json!({"op":"state","ok":true,"committed":true,"source_op":action["op"],"request_id":action["request_id"],"warning":warning}));
+        // Keep the legacy state refresh paired with Settings receipts. Only
+        // Settings owns their advisory; Composer uses its dedicated receipt.
+        let state_receipt = result.as_ref().ok().filter(|value| {
+            value["committed"] == true
+                && value["ok"] != false
+                && action["op"] != "send_signal"
+                && !refreshes_setup(action)
+        });
+        if let Some(value) = state_receipt {
+            let mut frame = json!({"op":"state","ok":true,"committed":true,"source_op":action["op"],"request_id":action["request_id"]});
+            if !settings_receipt {
+                for key in ["warning", "maintenance_warning", "authority_changed"] {
+                    if let Some(field) = value.get(key) {
+                        frame[key] = field.clone();
+                    }
+                }
             }
-        }
-        // Composer already supplied the terminal receipt, including its authority fence.
-        if result
-            .as_ref()
-            .is_ok_and(|value| value["committed"] == true)
-            && action["op"] != "send_signal"
-            && !refreshes_setup(action)
-        {
-            s.push_ui_result(Some(action));
+            let hub = resolved_hub
+                .or_else(|| value["hub"].as_str())
+                .or_else(|| authority["hub"].as_str())
+                .or_else(|| action["hub"].as_str())
+                .or_else(|| action["name"].as_str())
+                .or_else(|| (action["op"] == "set_host_hub").then_some("local"))
+                .map(str::to_owned);
+            correlate_receipt(&mut frame, action, hub.as_deref(), authority);
+            s.push_ui_receipt(Some(frame), true);
         } else {
             s.push_ui();
         }
@@ -2306,11 +2355,16 @@ impl DaemonService {
         result: &Result<Value, String>,
         saved_hub: Option<&str>,
     ) {
-        let mut frame = json!({"op":"settings", "ok":result.is_ok(), "source_op":action["op"], "request_id":action["request_id"], "settings":self.settings()});
+        let ok = result.as_ref().is_ok_and(|value| value["ok"] != false);
+        let mut frame = json!({"op":"settings", "ok":ok, "committed":false, "source_op":action["op"], "request_id":action["request_id"], "settings":self.settings()});
         match result {
             Ok(value) => {
-                frame["committed"] = json!(true);
-                frame["warning"] = value["warning"].clone();
+                frame["committed"] = json!(value["committed"] == true);
+                for key in ["warning", "maintenance_warning", "error"] {
+                    if let Some(field) = value.get(key) {
+                        frame[key] = field.clone();
+                    }
+                }
                 if action["op"] == "setup_apply" {
                     frame["harness"] = action["harness"].clone();
                     frame["post_setup_hint"] = value["post_setup_hint"].clone();
@@ -2321,6 +2375,14 @@ impl DaemonService {
             }
             Err(error) => frame["error"] = json!(error),
         }
+        let hub = saved_hub
+            .or_else(|| (action["op"] == "set_host_hub").then_some("local"))
+            .or_else(|| action["hub"].as_str());
+        let original_hub = edited_hub(action);
+        let hub = hub.or(original_hub.as_deref());
+        // Configuration commits are local. A live slot under this name can
+        // belong to the previous profile if post-save reconciliation failed.
+        correlate_receipt(&mut frame, action, hub, Value::Null);
         self.emit(frame);
     }
 
@@ -2342,6 +2404,7 @@ impl DaemonService {
         action: &Value,
         result: &Result<Value, String>,
         authority_changed: bool,
+        authority: Value,
     ) {
         let mut frame =
             json!({"op":"composer_result","request_id":action["request_id"],"ok":result.is_ok()});
@@ -2368,8 +2431,10 @@ impl DaemonService {
         }
         match result {
             Ok(value) => {
-                frame["error"] = value["error"].clone();
                 frame["hub"] = value["hub"].clone();
+                if let Some(warning) = value.get("maintenance_warning") {
+                    frame["maintenance_warning"] = warning.clone();
+                }
                 frame["signal_id"] = value["scoped_signal_id"].clone();
                 if let Some(warning) = value["maintenance_warning"]
                     .as_str()
@@ -2381,6 +2446,12 @@ impl DaemonService {
             }
             Err(error) => frame["error"] = json!(error),
         }
+        let hub = frame["hub"]
+            .as_str()
+            .or_else(|| authority["hub"].as_str())
+            .or_else(|| action["hub"].as_str())
+            .map(str::to_owned);
+        correlate_receipt(&mut frame, action, hub.as_deref(), authority);
         self.emit(frame);
     }
 
@@ -2478,7 +2549,11 @@ impl DaemonService {
         };
     }
 
-    fn prepare_directory_call(&mut self, action: &Value) -> Result<ToolCall, String> {
+    fn prepare_directory_call(
+        &mut self,
+        action: &Value,
+    ) -> Result<(ToolCall, super::projection::DirectoryScope), String> {
+        use super::projection::DirectoryScope;
         let hub = Self::directory_hub(action)?;
         let query = string(action, "query");
         let enabled = self.directory_enabled_hubs();
@@ -2495,10 +2570,11 @@ impl DaemonService {
         if let Ok(Some(name)) = route {
             args["hub"] = json!(name);
         }
-        let candidate_hubs = match route {
-            Ok(Some(target)) => vec![target.to_owned()],
-            Ok(None) => enabled,
-            Err(_) => Vec::new(),
+        let scope = match route {
+            Ok(Some(target)) => DirectoryScope::Resolved(vec![target.to_owned()]),
+            Ok(None) => DirectoryScope::Resolved(enabled),
+            Err(mcp_protocol::HubConstraintError::UnknownOrAmbiguous) => DirectoryScope::Unknown,
+            Err(mcp_protocol::HubConstraintError::Conflict) => DirectoryScope::Conflict,
         };
         validate_tool_input("cito_find", &args)?;
         let id = action["harness"].as_str();
@@ -2514,51 +2590,41 @@ impl DaemonService {
         }
         .map(str::to_owned);
         self.set_activity_selector(action, hub);
-        Ok(ToolCall::Find {
-            args,
-            harness,
-            candidate_hubs,
-            mine: matches!(action["scope"].as_str(), Some("mine" | "self")),
-        })
+        Ok((
+            ToolCall::Find {
+                args,
+                harness,
+                candidate_hubs: scope.hubs().to_vec(),
+                mine: matches!(action["scope"].as_str(), Some("mine" | "self")),
+            },
+            scope,
+        ))
     }
     fn directory_result(
         &self,
         action: &Value,
         harness: Option<&str>,
-        candidate_hubs: &[String],
+        scope: Option<&super::projection::DirectoryScope>,
         result: Result<Value, String>,
     ) -> Result<Value, String> {
         let hub = &self.activity_hub;
+        let query_error = result.as_ref().err().cloned();
         let mut result = result.unwrap_or_else(|error| json!({"listeners":[],"matched_count":0,"online_count":0,"warnings":[{"hub":hub,"message":error}]}));
         let shown =
             super::projection::project_directory_peers(hub, result["listeners"].as_array_mut());
-        let mut warnings = Vec::new();
-        let mut companion_warnings = Vec::new();
-        let mut warning_kinds = Map::new();
-        for warning in result["warnings"].as_array().into_iter().flatten() {
-            let name = string(warning, "hub");
-            let message = string(warning, "message");
-            let mode = self
-                .slots
-                .get(name)
-                .and_then(|s| crate::core::hub::configured_auth_mode(&s.config));
-            let diagnostic = super::companion_projection::diagnostic(message, mode);
-            let kind = if super::mcp::requires_auth_retry(message) || is_oidc_role_denial(message) {
-                "auth_required"
-            } else {
-                "unavailable"
-            };
-            warnings.push(format!("{name}: {message}"));
-            companion_warnings.push(format!("{name}: {diagnostic}"));
-            warning_kinds.insert(name.into(), json!(kind));
-        }
+        let warnings: Vec<_> = result["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|warning| format!("{}: {}", string(warning, "hub"), string(warning, "message")))
+            .collect();
         let mut frame = json!({"op":"directory","hub":hub,"request_id":action["request_id"],"query":string(action,"query"),"scope":action["scope"].as_str().unwrap_or("all"),"harness":action["harness"].as_str().unwrap_or("all"),"matched_count":result["matched_count"],"online_count":result["online_count"],"shown_count":shown,"peers":result["listeners"],"warnings":warnings});
         if let Some(mode @ ("all" | "human" | "plugin")) = action["harness_mode"].as_str() {
             frame["harness_mode"] = json!(mode);
         }
         let samples = self.hub_samples();
         let (local_candidates, local_candidate_total) = self.directory_local_candidates(
-            candidate_hubs,
+            scope.map_or(&[], super::projection::DirectoryScope::hubs),
             &samples,
             string(action, "query"),
             harness,
@@ -2567,8 +2633,16 @@ impl DaemonService {
         frame["local_candidate_total"] = json!(local_candidate_total);
         self.project_activity_from(&mut frame, &self.address_book(), &samples)?;
         let mut projection = frame.clone();
-        projection["warnings"] = json!(companion_warnings);
-        projection["warning_kinds"] = Value::Object(warning_kinds);
+        if let Some(scope) = scope {
+            self.project_directory_outcome(
+                &mut projection,
+                scope,
+                &result["warnings"],
+                query_error.as_deref(),
+            );
+        } else {
+            projection["warning_kinds"] = json!({});
+        }
         self.emit(projection);
         Ok(frame)
     }
@@ -2686,7 +2760,7 @@ impl DaemonService {
                     .directory_result(
                         action,
                         None,
-                        &[],
+                        None,
                         Ok(json!({"listeners":[],"matched_count":0,"online_count":0})),
                     )
                     .map(ToolCall::Ready);
@@ -2897,11 +2971,19 @@ impl DaemonService {
                         self.host_server.as_ref().map(|server| server.address),
                     )
                 })?;
-                if !enabled {
+                let maintenance = if !enabled {
                     self.cancel_hub_interaction(&hub);
+                    Ok(())
                 } else if op == "hub_action" && action["action"] == "reconnect" {
-                    self.remove_slot(&hub)?;
-                }
+                    self.remove_slot(&hub)
+                } else {
+                    Ok(())
+                };
+                let reload = self.reload_slots();
+                return Ok(ToolCall::Ready(committed_projection(
+                    json!({"ok":true}),
+                    maintenance.and(reload),
+                )));
             }
             "setup_remove_hub" => {
                 let hub = action_hub(action)?.to_owned();
@@ -3096,10 +3178,6 @@ impl DaemonService {
                 }
                 return Ok(ToolCall::Listen { hub, args, caller });
             }
-            "open_directory" | "query_directory" => {
-                self.begin_directory_request(action);
-                return self.prepare_directory_call(action);
-            }
             "set_host_hub" => {
                 let mut prepared = None;
                 let mut applied = None;
@@ -3208,10 +3286,7 @@ impl DaemonService {
             }
             _ => return Err(format!("INVALID_INPUT: Unknown UI action: {op}")),
         }
-        if matches!(
-            op,
-            "setup_toggle_hub" | "hub_action" | "set_host_hub" | "setup_set_default_hub"
-        ) {
+        if matches!(op, "set_host_hub" | "setup_set_default_hub") {
             let reload = self.reload_slots();
             return Ok(ToolCall::Ready(committed_projection(
                 json!({"ok":true}),
@@ -3626,7 +3701,9 @@ fn directory_forbidden_warnings_do_not_request_credential_refresh() -> Result<()
         fixture.service.directory_result(
             &json!({"request_id":"search"}),
             None,
-            &[],
+            Some(&super::projection::DirectoryScope::Resolved(vec![
+                "work".into()
+            ])),
             Ok(json!({"warnings":[{"hub":"work","message":error}]})),
         )?;
         assert!(!mailbox.pending.lock().unwrap().is_empty());

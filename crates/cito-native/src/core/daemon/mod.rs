@@ -217,6 +217,14 @@ impl HostHubError {
             Self::Reload(s) | Self::Action(s) => s,
         }
     }
+
+    fn action_diagnostic(&self, running: bool) -> Option<&str> {
+        match self {
+            Self::Action(error) => Some(error),
+            Self::Reload(error) if running => Some(error),
+            Self::Reload(_) => None,
+        }
+    }
 }
 
 /// Immutable request view. Cloned clients share the live authority's close fence;
