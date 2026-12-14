@@ -5,6 +5,18 @@ extension RemotePeer {
 }
 
 extension String {
+    fileprivate var activityPreview: String {
+        // Only inspect a short first line, never the full message or other rows.
+        var line = String(prefix(256)).singleLineActivityText
+        if let marker = line.firstIndex(of: " "), ["-", "+", "*", ">", "#", "##", "###", "####", "#####", "######"].contains(line[..<marker]) {
+            line = String(line[line.index(after: marker)...])
+        }
+        guard line.contains(where: { "*`[_~".contains($0) }),
+              let inline = try? AttributedString(markdown: line, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)),
+              !inline.characters.isEmpty else { return line }
+        return String(inline.characters)
+    }
+
     var singleLineActivityText: String {
         components(separatedBy: .newlines).lazy.map(\.trimmedWhitespace).first { !$0.isEmpty } ?? ""
     }
@@ -261,6 +273,7 @@ final class DirectoryActivityCellView: DirectoryPeerCellView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        title.lineBreakMode = .byTruncatingMiddle
         time.alignment = .right
         time.maximumNumberOfLines = 1
         addSubview(time)
@@ -299,7 +312,7 @@ final class DirectoryActivityCellView: DirectoryPeerCellView {
         inspectionId = "activity_row:\(id)"
         let harness = item.from_harness ?? item.target_harness
         let headline = "\(item.senderPrefix)\(item.readerDestination) · \(item.hub)"
-        let excerpt = item.message.singleLineActivityText
+        let excerpt = item.message.activityPreview
         setLabels(title: headline, subtitle: excerpt, titleID: "act_title:\(id)", detailID: "act_msg:\(id)",
                   harness: harness, visual: resolveHarnessVisual(harness, harnesses: harnesses))
         time.identifier = NSUserInterfaceItemIdentifier("act_time:\(id)")

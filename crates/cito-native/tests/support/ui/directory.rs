@@ -1535,7 +1535,12 @@ fn activity_reply_blocks_cross_recipient_drafts_before_acknowledging() {
     );
     let draft = inspect(&f, p);
     assert_eq!(draft["composer_target"], "personal:one");
+    assert!(draft.directory("reader_reply:personal:one").is_null());
     control(&f, p, "activity_row:personal:two");
+    assert_eq!(
+        inspect(&f, p).directory("reader_reply:personal:two")["enabled"],
+        true
+    );
     control(&f, p, "reader_reply:personal:two");
     let blocked = inspect(&f, p);
     assert_eq!(blocked["composer_reply_signal_id"], "one");
@@ -2637,7 +2642,7 @@ fn real_daemon_activity_hides_opaque_human_routes_on_both_sides_of_a_send() {
             ),
             (
                 "reader_text".to_owned(),
-                format!("\nTo: {destination}\nwork · "),
+                format!(" → {destination}\nwork · "),
             ),
         ] {
             let node = snapshot.directory(&view);
@@ -2828,9 +2833,9 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
         assert_eq!(row["tooltip"], row["text"]);
         assert_eq!(reader["accessibility_label"], "Message content");
         let text = reader["text"].as_str().unwrap();
-        assert!(text.starts_with(&format!("{sender}\nTo: {destination}\n{hub} · ")));
+        assert!(text.starts_with(&format!("{sender} → {destination}\n{hub} · ")));
         assert!(text.contains(&format!("In reply to: See #beef {collision}")));
-        assert_eq!(text.contains("From device: "), scoped != collision);
+        assert!(!text.contains("From device: "));
         let message = format!("{id} #issue-123\nKeep #dead {collision}");
         assert!(text.ends_with(&message));
         for view in [&row, &reader] {
@@ -2861,10 +2866,15 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
             _ if address == scoped => format!("To: {address}"),
             _ => format!("To: {address}\nTarget ID: {scoped}"),
         };
+        let device = if scoped == collision {
+            ""
+        } else {
+            "\nFrom device: laptop"
+        };
         assert_eq!(
             details["text"],
             format!(
-                "Hub: {hub}\nSignal ID: {id}\nFrom: {sender}\n{routes}\nTime: 2030-01-01T00:00:00Z"
+                "Hub: {hub}\nSignal ID: {id}\nFrom: {sender}\n{routes}{device}\nTime: 2030-01-01T00:00:00Z\n\nOriginal message:\n{message}"
             )
         );
         control(&f, p, "details_done");
@@ -5366,7 +5376,10 @@ fn matching_activity_search_repaints_the_pending_body_before_and_after_refresh()
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
     f.tool("cito_listen", json!({"about":"Review"}), meta.clone());
-    let message = "Review the changes. ".repeat(90) + "End.";
+    let message = format!(
+        "**Review the changes.**\n\n- `check` {}End.",
+        "Review the changes. ".repeat(90)
+    );
     f.tool("cito_send", json!({"to":"@self","message":message}), meta);
     wait(|| !f.rows("SELECT signal_id FROM local_signals").is_empty());
 
@@ -5388,6 +5401,14 @@ fn matching_activity_search_repaints_the_pending_body_before_and_after_refresh()
     let check = |enabled: bool| {
         let s = inspect(&f, ui);
         assert_eq!(s.directory(&expand)["enabled"], enabled);
+        let reader = s.directory("reader_text");
+        let text = reader["text"].as_str().unwrap();
+        assert!(text.contains(item["message"].as_str().unwrap()));
+        assert!(text.contains(if enabled {
+            "This is a preview"
+        } else {
+            "Loading the full message"
+        }));
         assert!(s.directory(&label)["text"]
             .as_str()
             .unwrap()
@@ -5422,6 +5443,13 @@ fn matching_activity_search_repaints_the_pending_body_before_and_after_refresh()
     f.send(ui, f.action_ok(fresh));
     let full = inspect(&f, ui);
     assert!(full.directory(&expand).is_null());
+    assert!(full.directory("reader_text")["text"]
+        .as_str()
+        .unwrap()
+        .ends_with(&format!(
+            "Review the changes.\n\n• check {}End.",
+            "Review the changes. ".repeat(90)
+        )));
     assert!(
         full.directory(&label)["text"].as_str().unwrap().len() < message.len(),
         "Fetching the full body must not turn the list into a reader"
@@ -6616,6 +6644,197 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
         latest(&f, p, "clear_activity_history")["signal_id"],
         "thread:source"
     );
+}
+
+#[test]
+fn inbox_markdown_reader_keeps_raw_copy_and_a_single_reply_editor_across_resizes() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    send_ui_fixture(&f, p, state());
+    f.send(
+        p,
+        json!({"op":"test_open_panel","mode":"activity","width":736}),
+    );
+    let cjk = "更新已完成，请检查版本号和会话切换是否正常。\n".repeat(30);
+    let raw = format!("**`package@^0.10.0` update and `session_switch` completed**\n\n- **Version**: `0.10.0`\n\n{cjk}End.");
+    let rows = [("update", "bob", &raw[..]), ("review", "alice", "## Release review"), ("notes", "bob", "- **Checks** passed")]
+        .map(|(id, user, body)| json!({"hub":"personal","signal_id":id,"listener_id":"inbox","from_user":user,
+            "from_host_name":"laptop","from_harness":"fixture","from_scoped_id":format!("personal:{user}"),"from_display_address":format!("@{user}"),
+            "target_harness":"human","target_title":"Inbox","message":body,"created_at":"2030-01-01T00:00:00Z","unread":id == "update","can_reply":true}));
+    let page = json!({"op":"directory","peers":[],"activity":rows,"activity_unread_count":1,"activity_snapshot":"3:fixture",
+        "activity_bulk":{"version":1,"mark_read_snapshot":"fixture-read","clear_history_snapshot":"fixture-clear"}});
+    send_fixture(&f, p, page.clone());
+    f.send(p, json!({"op":"test_directory_key","key":"return"}));
+    let s = inspect(&f, p);
+    let reader = s.directory("reader_text");
+    assert_eq!(reader["selectable"], true);
+    assert_eq!(reader["editable"], false);
+    assert_eq!(reader["rich_text"], true);
+    assert!(reader["text"].as_str().unwrap().ends_with(&format!(
+        "package@^0.10.0 update and session_switch completed\n\n• Version: 0.10.0\n\n{cjk}End."
+    )));
+    let runs = reader["runs"].as_array().unwrap();
+    for (text, mono, bold) in [
+        ("package@^0.10.0", true, true),
+        ("session_switch", true, true),
+        (" update and ", false, true),
+        ("Version", false, true),
+        ("0.10.0", true, false),
+    ] {
+        assert!(
+            runs.iter()
+                .any(|r| r["text"] == text && r["bold"] == bold && r["monospace"] == mono),
+            "{text}: {runs:?}"
+        );
+    }
+    for (id, expected) in [
+        (
+            "update",
+            "package@^0.10.0 update and session_switch completed",
+        ),
+        ("review", "Release review"),
+        ("notes", "Checks passed"),
+    ] {
+        assert_eq!(
+            s.directory(&format!("act_msg:personal:{id}"))["text"],
+            expected
+        );
+    }
+    assert_eq!(s.directory("act_msg:personal:update")["tooltip"], raw);
+    let pane = s.directory("message_reader");
+    assert!((0.56..=0.60).contains(&(pane["width"].as_f64().unwrap() / 736.0)));
+    assert_eq!(s.directory("directory_composer")["width"], pane["width"]);
+    assert_eq!(s.directory("composer_send")["enabled"], true);
+    assert_eq!(s.directory("reader_body_scroll")["scroll_required"], true);
+    assert!(s.directory("reader_reply:personal:update").is_null());
+    for appearance in ["light", "dark"] {
+        render_png_as(
+            &f,
+            p,
+            "directory",
+            &format!("cito-inbox-reader-{appearance}-736x440.png"),
+            Some(appearance),
+        );
+    }
+    f.send(
+        p,
+        json!({"op":"test_editor_marked","surface":"directory","value":"Draft"}),
+    );
+    for width in [719, 720, 1024, 736] {
+        f.send(
+            p,
+            json!({"op":"test_resize_panel","width":width,"height":440}),
+        );
+        let resized = inspect(&f, p);
+        assert_eq!(resized.directory("directory_scroll")["hidden"], width < 720);
+        assert_eq!(resized.directory("reader_back")["hidden"], width >= 720);
+        assert_eq!(resized.directory("message_reader")["hidden"], false);
+        assert_eq!(
+            resized.directory("reader_text")["instance"],
+            reader["instance"]
+        );
+        assert_eq!(resized["field_editors"][0]["marked"], true);
+        assert_eq!(resized["composer_reply_signal_id"], "update");
+        assert!(resized.directory("reader_reply:personal:update").is_null());
+    }
+    f.send(p, json!({"op":"test_cancel_marked"}));
+    f.send(p, json!({"op":"test_composer_input","value":""}));
+    control(&f, p, "composer_cancel");
+    assert_eq!(
+        inspect(&f, p).directory("reader_reply:personal:update")["enabled"],
+        true
+    );
+    f.send(p, json!({"op":"test_focus_field","id":"reader_text"}));
+    f.send(
+        p,
+        json!({"op":"test_scroll","id":"reader_body_scroll","offset":100}),
+    );
+    let selected = inspect(&f, p);
+    assert!(
+        selected.directory("reader_body_scroll")["content_y"]
+            .as_f64()
+            .unwrap()
+            > 0.0
+    );
+    let mut refreshed = page;
+    refreshed["activity"][1]["message"] = json!("Review finished");
+    send_fixture(&f, p, refreshed);
+    control(&f, p, "reader_copy:personal:update");
+    let copied = inspect(&f, p);
+    assert_eq!(copied["clipboard"], raw);
+    assert_eq!(
+        copied.directory("reader_text")["selection_length"],
+        reader["text"].as_str().unwrap().encode_utf16().count()
+    );
+    assert_eq!(
+        copied.directory("reader_body_scroll")["content_y"],
+        selected.directory("reader_body_scroll")["content_y"]
+    );
+    control(&f, p, "activity_details:personal:update");
+    assert!(inspect(&f, p).directory("details_text")["text"]
+        .as_str()
+        .unwrap()
+        .ends_with(&raw));
+}
+
+#[test]
+fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    send_ui_fixture(&f, p, state());
+    control(&f, p, "open_activity");
+    let show = |message: &str| {
+        send_fixture(
+            &f,
+            p,
+            json!({"op":"directory","peers":[],"activity":[{"hub":"personal","signal_id":"one","listener_id":"inbox","from_user":"alice","from_host_name":"desktop","from_scoped_id":"personal:sender","can_reply":true,"target_harness":"human","target_title":"Inbox","message":message,"created_at":"2030-01-01T00:00:00Z","unread":false}]}),
+        );
+        inspect(&f, p).directory("reader_text")
+    };
+    let raw = "Ordinary first line\nsoft  \nhard\n\n# Heading\n\n3. first\n4. second\n\n> quoted\n\n```swift\nlet token = `x`\n  **literal**\n```\n\n    indented\n    again\n\n[docs](https://id.example.com) [file](file:///tmp/example) [custom](example:open) [script](javascript:void(0)) ![diagram](https://id.example.com/image)";
+    let body = show(raw);
+    let actual = body["text"].as_str().unwrap();
+    assert!(actual.ends_with("Ordinary first line\nsoft\nhard\n\nHeading\n\n3. first\n4. second\n\n▎ quoted\n\nlet token = `x`\n  **literal**\n\nindented\nagain\n\ndocs file custom script diagram"),"{actual}");
+    let runs = body["runs"].as_array().unwrap();
+    let style = |part: &str| {
+        runs.iter()
+            .find(|r| r["text"].as_str().unwrap().contains(part))
+            .unwrap()
+    };
+    assert_eq!(style("Ordinary")["size"], 16);
+    assert!(style("Heading")["size"].as_f64().unwrap() > 16.0);
+    assert_eq!(style("**literal**")["monospace"], true);
+    assert_eq!(style("indented")["monospace"], true);
+    assert_eq!(style("docs")["link"], "https://id.example.com");
+    assert_eq!(runs.iter().filter(|r| r["link"] != "").count(), 1);
+    assert!(runs.iter().all(|r| r["attachment"] == false));
+    let alternate = show(
+        "Heading\n=======\n\nLine one\\\nLine two\n\n- item\n  - nested\n\n> first\n>\n> second",
+    );
+    assert!(
+        alternate["text"].as_str().unwrap().ends_with(
+            "Heading\n\nLine one\nLine two\n\n• item\n  • nested\n\n▎ first\n\n▎ second"
+        ),
+        "{alternate}"
+    );
+    for message in [
+        "**unterminated [text](link",
+        "  plain\n  whitespace\n",
+        "```swift\nline\nnot closed ```",
+        "```swift\nlet x = **unfinished**",
+        "**Title**\n\n~~~code",
+        "[reference]: https://id.example.com\n\nKeep this",
+        "x\0y",
+        "a_b #dead <plain> 👩‍💻",
+    ] {
+        let literal = show(message);
+        assert!(
+            literal["text"].as_str().unwrap().ends_with(message),
+            "{literal}"
+        );
+        control(&f, p, "reader_copy:personal:one");
+        assert_eq!(inspect(&f, p)["clipboard"], message);
+    }
 }
 
 #[test]

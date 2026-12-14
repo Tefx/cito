@@ -6326,7 +6326,7 @@ fn generate_site_screenshots() {
         assert_eq!(body["hidden"], false);
         assert_eq!(body["selectable"], true);
         let text = body["text"].as_str().unwrap();
-        assert!(text.starts_with(&format!("{sender}\nTo: {to}\n{hub} · ")));
+        assert!(text.starts_with(&format!("{sender} → {to}\n{hub} · ")));
         assert!(text.ends_with(&format!("\n\n{message}")));
         for view in [&title, &body] {
             assert_eq!(view["accessibility_value"], view["text"]);

@@ -9,7 +9,7 @@ final class WorkspaceView: NSView {
     var onWindowUpdate: (() -> Void)?
     var reading = false
     var compact: Bool { bounds.width < 720 }
-    var listWidth: CGFloat { min(480, (bounds.width * 0.54).rounded()) }
+    var listWidth: CGFloat { min(480, max(308, (bounds.width * 0.43).rounded())) }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         let center = NotificationCenter.default
@@ -154,19 +154,19 @@ extension Companion {
                 run(self, self.presentedActivity(current), control)
             }
         }
-        var commands = [
-            command("Copy", "reader_copy", enabled: pendingMessageCopy == nil && (item.message_truncated != true || activitySnapshot != nil)) { app, item, _ in app.copyActivity(item) },
-            command("Details", "activity_details") { app, item, _ in app.showActivityDetails(item) },
-            command("Remove", "reader_remove", enabled: canDeleteActivity, style: .destructiveHover) { app, item, control in
-                app.deleteActivity(item, from: control)
-            }
-        ]
-        if item.isIncomingHuman {
-            commands.insert(command("Reply", "reader_reply", enabled: item.replyTarget != nil, style: .prominent) { app, item, _ in app.replyToActivity(item) }, at: 0)
+        var commands: [MessageReaderView.Action] = []
+        if item.isIncomingHuman && composerState.draft?.replyIdentity != identity {
+            commands.append(command("Reply", "reader_reply", enabled: item.replyTarget != nil, style: .prominent) { app, item, _ in app.replyToActivity(item) })
         }
+        let canCopy = pendingMessageCopy == nil && (item.message_truncated != true || activitySnapshot != nil)
+        commands.append(command("Copy", "reader_copy", enabled: canCopy) { app, item, _ in app.copyActivity(item) })
         if item.isUnreadHuman {
-            commands.insert(command("Mark Read", "mark_read_activity", enabled: canMarkActivityRead) { app, item, _ in app.markActivityRead(item) }, at: 2)
+            commands.append(command("Mark Read", "mark_read_activity", enabled: canMarkActivityRead) { app, item, _ in app.markActivityRead(item) })
         }
+        commands.append(command("Details", "activity_details") { app, item, _ in app.showActivityDetails(item) })
+        commands.append(command("Remove", "reader_remove", enabled: canDeleteActivity, style: .destructiveHover) { app, item, control in
+            app.deleteActivity(item, from: control)
+        })
         var waiting = false
         if item.message_truncated == true {
             if case .pending = activityBody { waiting = true }
@@ -182,8 +182,12 @@ extension Companion {
         let details = ["Hub: \(item.hub)", "Signal ID: \(item.signal_id)", "From: \(item.from_scoped_id ?? item.readerSender)",
                        "To: \(address ?? scopedID ?? item.readerDestination)",
                        address != nil && scopedID != address ? scopedID.map { "Target ID: \($0)" } : nil,
+                       item.from_scoped_id == nil ? nil : "Sender: \(item.readerSender)",
+                       item.from_host_name.isEmpty ? nil : "From device: \(item.from_host_name)",
                        "Time: \(item.created_at)",
-                       item.in_reply_to.map { "Parent: \($0.wrappedValue)" }].compactMap { $0 }.joined(separator: "\n")
+                       item.in_reply_to.map { "Parent: \($0.wrappedValue)" },
+                       item.message_truncated == true ? "\nMessage preview:" : "\nOriginal message:",
+                       item.message].compactMap { $0 }.joined(separator: "\n")
         let recovery: (() -> Void)?
         if item.activityHeldReason != nil || item.replyUnavailable {
             // Retained mail may outlive the live connection or the configured profile.

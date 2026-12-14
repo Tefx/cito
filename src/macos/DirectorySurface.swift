@@ -1033,6 +1033,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                                         authority: hubs.first { $0.name == targetHub && $0.enabled }))
         }
         updateComposerTargetPresentation()
+        refreshMessageReader()
         updateDirectoryShortcuts()
         updateDirectoryWarnings()
         directoryScrollView?.layoutSubtreeIfNeeded()
@@ -1110,6 +1111,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         composerState = .closed
         composerInputField?.stringValue = ""
         layoutComposer()
+        refreshMessageReader()
         updateDirectoryShortcuts()
         updateDirectoryWarnings()
         guard restoringFocus else { return }
@@ -2091,8 +2093,6 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             if pendingMessageCopy?.requestId == latestDirectoryActionRequestId { directoryActionOwner = nil }
             pendingMessageCopy = nil
             exitActivityReader()
-            layoutComposer()
-            refreshMessageReader()
         }
         updateDirectoryFacetStyles()
         updateDirectorySelectionActions()

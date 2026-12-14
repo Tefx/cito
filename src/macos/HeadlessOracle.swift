@@ -524,6 +524,11 @@ extension Companion {
             if op == "test_focus_field", let id = object["id"] as? String {
                 if id == "directory_table" { directoryPanel?.makeFirstResponder(directoryTableView); return true }
                 for window in [menuPopover.isShown ? menuPopover.rows.window : nil, settingsInteractionWindow, directoryInteractionWindow].compactMap({ $0 }) {
+                    if let root = window.contentView, let text: NSTextView = findView(in: root, id: id), text.isSelectable {
+                        window.makeFirstResponder(text)
+                        text.selectAll(nil)
+                        return true
+                    }
                     if let root = window.contentView, let field: NSTextField = findView(in: root, id: id), field.isSelectable, field.isEnabled {
                         // Hidden panels never receive AppKit's order-front key-loop pass.
                         window.recalculateKeyViewLoop()
@@ -1176,7 +1181,7 @@ extension Companion {
                 return text.range(of: jargonPattern, options: .regularExpression) != nil
             }
             func generatedActivityText(_ text: String, item: ActivityItem, reader: Bool) -> String {
-                let prefix = reader ? "\(item.readerSender)\nTo: " : item.senderPrefix
+                let prefix = item.senderPrefix
                 let separator = reader ? "\n" : " · "
                 let human = item.target_harness == "human"
                 let title = item.target_title.singleLineActivityText
@@ -1212,14 +1217,12 @@ extension Companion {
                     }
                     guard reader else { return generated }
                     // A pasted address in the original message or quote is user data.
-                    if let body = generated.range(of: "\n\n" + item.message, options: .backwards) {
+                    let message = workspaceView?.reader.renderedBody?.text.string ?? item.message
+                    if let body = generated.range(of: "\n\n" + message, options: .backwards) {
                         generated.replaceSubrange(body, with: "\n\n")
                     }
                     if let quote = item.reply_preview ?? item.in_reply_to?.wrappedValue {
                         generated = generated.replacingOccurrences(of: "\nIn reply to: \(quote)\n", with: "\n")
-                    }
-                    if !item.from_host_name.isEmpty {
-                        generated = generated.replacingOccurrences(of: "\nFrom device: \(item.from_host_name)\n", with: "\n")
                     }
                     return generated
                 }
@@ -1714,6 +1717,22 @@ extension Companion {
             if let reader = view as? NSTextView, ["reader_text", "details_text"].contains(name(view)) {
                 result["text"] = reader.string
                 result["selectable"] = reader.isSelectable
+                result["editable"] = reader.isEditable
+                result["rich_text"] = reader.isRichText
+                result["selection_length"] = reader.selectedRange().length
+                if name(view) == "reader_text", let storage = reader.textStorage {
+                    var runs: [[String: Any]] = []
+                    storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attributes, range, _ in
+                        let font = attributes[.font] as? NSFont
+                        var run: [String: Any] = ["text": (storage.string as NSString).substring(with: range),
+                            "attachment": attributes[.attachment] != nil, "link": attributes[.link].map(String.init(describing:)) ?? ""]
+                        run["size"] = font?.pointSize
+                        run["bold"] = font?.fontDescriptor.symbolicTraits.contains(.bold)
+                        run["monospace"] = font?.isFixedPitch
+                        runs.append(run)
+                    }
+                    result["runs"] = runs
+                }
             }
             if let label = view as? NSTextField {
                 if ["settings_error_label", "host_hub_error", "directory_warning_label", "channel_inventory_error"].contains(name(label)) ||

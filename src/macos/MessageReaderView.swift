@@ -4,9 +4,9 @@ final class MessageReaderView: NSView {
     private let scroll = NSScrollView()
     private let text = NSTextView()
     private let actions = NSView()
-    let back = MenuControl("Back to Inbox", frame: .zero, leadingSymbol: "chevron.left")
+    let back = MenuControl("Back", frame: .zero, leadingSymbol: "chevron.left", paddingX: 6)
     private var identity: ActivityIdentity?
-    private var renderedText: NSAttributedString?
+    private(set) var renderedBody: (source: String, text: NSAttributedString)?
     private var actionIDs: [String] = []
 
     override init(frame: NSRect) {
@@ -25,9 +25,12 @@ final class MessageReaderView: NSView {
         text.setAccessibilityLabel("Message content")
         text.isEditable = false
         text.isSelectable = true
-        text.isRichText = false
+        text.isRichText = true
+        text.importsGraphics = false
+        text.isAutomaticLinkDetectionEnabled = false
+        text.linkTextAttributes = [.foregroundColor: CitoPalette.infoText, .underlineStyle: NSUnderlineStyle.single.rawValue]
         text.drawsBackground = false
-        text.textContainerInset = NSSize(width: 16, height: 12)
+        text.textContainerInset = NSSize(width: 12, height: 10)
         text.isVerticallyResizable = true
         text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         text.autoresizingMask = [.width]
@@ -60,13 +63,13 @@ final class MessageReaderView: NSView {
         }
         let footer: CGFloat = rows.isEmpty ? 0 : 8 + CGFloat(rows.count) * 28
         actions.isHidden = rows.isEmpty
-        let header: CGFloat = back.isHidden ? 0 : 34
+        let header: CGFloat = back.isHidden ? 0 : 28
         actions.frame = NSRect(x: 0, y: 0, width: bounds.width, height: footer)
         for (index, row) in rows.reversed().enumerated() {
             fitActionRow(row, width: available, spacing: gap)
             layoutBar(in: actions, insetLeft: 12, insetRight: 12, y: 6 + CGFloat(index) * 28, height: 24, spacing: gap, leading: row)
         }
-        back.frame = NSRect(x: 12, y: bounds.height - 32, width: back.reservedWidth, height: 24)
+        back.frame = NSRect(x: 12, y: bounds.height - 28, width: back.reservedWidth, height: 24)
         scroll.frame = NSRect(x: 0, y: footer, width: bounds.width, height: max(0, bounds.height - header - footer))
         text.frame.size.width = scroll.contentSize.width
         text.sizeToFit()
@@ -85,21 +88,123 @@ final class MessageReaderView: NSView {
         let run: (MenuControl) -> Void
     }
 
+    // Foundation flattens blocks and replaces soft breaks with spaces. Rebuild
+    // their boundaries from the parser's intents, importing no HTML or attachments.
+    private static func messageBody(_ source: String) -> NSAttributedString {
+        let base = NSFont.systemFont(ofSize: CitoMetrics.readerText)
+        func literal() -> NSAttributedString {
+            NSAttributedString(string: source, attributes: [.font: base, .foregroundColor: NSColor.labelColor])
+        }
+        let options = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: false, interpretedSyntax: .full,
+            failurePolicy: .throwError, appliesSourcePositionAttributes: true)
+        guard !source.utf8.contains(0), let parsed = try? AttributedString(markdown: source, options: options),
+              parsed.runs.contains(where: { run in
+                  let components = run.presentationIntent?.components
+                  return components?.count != 1 || components?.first?.kind != .paragraph || run.link != nil ||
+                      run.imageURL != nil || !(run.inlinePresentationIntent ?? []).subtracting(.softBreak).isEmpty
+              }) else { return literal() }
+        let lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let result = NSMutableAttributedString(string: "")
+        var previous: PresentationIntent?
+        var lastLine = 0
+        for run in parsed.runs {
+            guard let intent = run.presentationIntent, let block = intent.components.first else { return literal() }
+            let inline = run.inlinePresentationIntent ?? []
+            var value = String(String.UnicodeScalarView(parsed[run.range].unicodeScalars))
+            if inline.contains(.softBreak) { value = String(repeating: "\n", count: value.count) }
+            if run.imageURL != nil && value == "\u{fffc}" { value = "[Image]" }
+            let position = run.markdownSourcePosition
+            let quoted = intent.components.contains { $0.kind == .blockQuote }
+            if let position {
+                guard position.startLine > 0, position.startLine <= position.endLine, position.endLine <= lines.count else { return literal() }
+                // Unrepresented lines (e.g. a reference definition) must not disappear.
+                if position.startLine > lastLine + 1, lines[lastLine..<(position.startLine - 1)].contains(where: { line in
+                    !line.allSatisfy { $0.isWhitespace || (quoted && $0 == ">") }
+                }) { return literal() }
+            }
+            var size = CitoMetrics.readerText
+            var bold = inline.contains(.stronglyEmphasized)
+            var code = inline.contains(.code)
+            switch block.kind {
+            case .header(let level):
+                size = max(17, 23 - CGFloat(level) * 2)
+                bold = true
+            case .codeBlock:
+                code = true
+                // CommonMark accepts EOF as a closing fence. Keep incomplete input literal.
+                guard let position, position.startColumn > 0 else { return literal() }
+                let start = lines[position.startLine - 1].dropFirst(position.startColumn - 1)
+                if let marker = start.first, marker == "`" || marker == "~" {
+                    let fence = start.prefix(while: { $0 == marker })
+                    let end = lines[position.endLine - 1].drop(while: { $0.isWhitespace || (quoted && $0 == ">") })
+                    if fence.count >= 3 && !end.hasPrefix(fence) { return literal() }
+                }
+                if value.last == "\n" { value.removeLast() }
+            case .paragraph: break
+            default: return literal()
+            }
+            if previous != intent {
+                let gap = (position?.startLine ?? lastLine + 1) - lastLine
+                if previous != nil {
+                    result.append(NSAttributedString(string: String(repeating: "\n", count: max(1, gap)), attributes: [.font: base]))
+                }
+                var prefix = quoted ? "▎ " : ""
+                for (item, list) in zip(intent.components, intent.components.dropFirst()) {
+                    guard case let .listItem(ordinal) = item.kind else { continue }
+                    if previous?.components.contains(item) == true { prefix = "  " + prefix }
+                    else { prefix += list.kind == .orderedList ? "\(ordinal). " : "• " }
+                }
+                if !prefix.isEmpty {
+                    result.append(NSAttributedString(string: prefix, attributes: [.font: base, .foregroundColor: CitoPalette.secondaryText]))
+                }
+                previous = intent
+            }
+            if let position {
+                lastLine = max(lastLine, position.endLine)
+                switch block.kind {
+                case .codeBlock:
+                    // Indented code spans trailing blank lines that aren't in its text.
+                    while lastLine > position.startLine && lines[lastLine - 1].allSatisfy(\.isWhitespace) { lastLine -= 1 }
+                case .header(let level) where lastLine < lines.count:
+                    let underline = lines[lastLine].trimmingCharacters(in: .whitespaces)
+                    if !underline.isEmpty && underline.allSatisfy({ $0 == (level == 1 ? "=" : "-") }) { lastLine += 1 }
+                default: break
+                }
+            } else if inline.contains(.lineBreak) || inline.contains(.softBreak) {
+                lastLine += value.count
+            }
+            let weight: NSFont.Weight = bold ? .bold : .regular
+            let font = code ? NSFont.monospacedSystemFont(ofSize: size - 1, weight: weight) : NSFont.systemFont(ofSize: size, weight: weight)
+            var attributes: [NSAttributedString.Key: Any] = [
+                .font: inline.contains(.emphasized) ? NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) : font,
+                .foregroundColor: quoted ? CitoPalette.secondaryText : NSColor.labelColor
+            ]
+            if code { attributes[.backgroundColor] = NSColor.labelColor.withAppearanceAlpha(0.07) }
+            if inline.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            if let url = run.link, let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+               url.host?.isEmpty == false, run.imageURL == nil { attributes[.link] = url }
+            result.append(NSAttributedString(string: value, attributes: attributes))
+        }
+        guard result.length > 0, lines.dropFirst(lastLine).allSatisfy({ $0.allSatisfy(\.isWhitespace) }) else { return literal() }
+        return result
+    }
+
     func show(_ item: ActivityItem?, waiting: Bool, commands: [Action]) {
         let changed = identity != item?.activityIdentity
         identity = item?.activityIdentity
         toolTip = item?.activityHeldReason.map { "Held: \($0)" }
+        if changed || item?.message_truncated == true { renderedBody = nil }
         let content = NSMutableAttributedString(string: "")
         func line(_ value: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor = .labelColor) {
             content.append(NSAttributedString(string: value, attributes: [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color]))
         }
         if let item {
-            line("\(item.readerSender)\n", size: 15, weight: .semibold)
+            line("\(item.senderPrefix)\(item.readerDestination)\n", size: 14, weight: .semibold)
             let time = activityDate(item.created_at)?.formatted(date: .abbreviated, time: .shortened) ?? item.created_at
-            line("To: \(item.readerDestination)\n\(item.hub) · \(time)\n", size: 12, color: CitoPalette.secondaryText)
-            if !item.from_host_name.isEmpty {
-                line("From device: \(item.from_host_name)\n", size: 12, color: CitoPalette.secondaryText)
-            }
+            line("\(item.hub) · \(time)\n", size: 12, color: CitoPalette.secondaryText)
+            let header = NSMutableParagraphStyle()
+            header.lineBreakMode = .byTruncatingMiddle
+            content.addAttribute(.paragraphStyle, value: header, range: NSRange(location: 0, length: content.length))
             if let context = item.reply_preview ?? item.in_reply_to?.wrappedValue {
                 line("\nIn reply to: \(context)\n", size: 12, color: CitoPalette.secondaryText)
             }
@@ -109,25 +214,24 @@ final class MessageReaderView: NSView {
             if item.replyUnavailable {
                 line("\nNo authorized reply route. Check Hub access in Details or ask the sender to reconnect.\n", size: 12, color: CitoPalette.warningText)
             }
-            line("\n", size: CitoMetrics.readerText)
-            if item.isIncomingHuman {
-                let bodyStart = item.message.firstIndex(where: \.isNewline) ?? item.message.endIndex
-                line(String(item.message[..<bodyStart]), size: CitoMetrics.questionText, weight: .medium)
-                line(String(item.message[bodyStart...]), size: CitoMetrics.readerText)
-            } else {
-                line(item.message, size: CitoMetrics.readerText)
-            }
+            line("\n", size: 6)
             if item.message_truncated == true {
+                line(item.message, size: CitoMetrics.readerText)
                 line(waiting ? "\n\nLoading the full message…" : "\n\nThis is a preview. Choose Load Full Message to retrieve the original.", size: 12, color: CitoPalette.secondaryText)
+            } else {
+                if renderedBody?.source.utf8.elementsEqual(item.message.utf8) != true {
+                    renderedBody = (item.message, Self.messageBody(item.message))
+                }
+                if let renderedBody { content.append(renderedBody.text) }
             }
         } else {
             line("Select a message", size: CitoMetrics.questionText, weight: .semibold)
         }
-        if changed || content != renderedText {
+        if changed || text.textStorage?.isEqual(to: content) != true {
             let offset = scroll.contentView.bounds.origin
+            let selection = text.selectedRange()
             text.textStorage?.setAttributedString(content)
-            renderedText = content
-            if changed { text.setSelectedRange(NSRange(location: 0, length: 0)) }
+            text.setSelectedRange(changed || NSMaxRange(selection) > content.length ? NSRange(location: 0, length: 0) : selection)
             if let container = text.textContainer { text.layoutManager?.ensureLayout(for: container) }
             scroll.contentView.scroll(to: changed ? .zero : offset)
             scroll.reflectScrolledClipView(scroll.contentView)

@@ -616,6 +616,9 @@ fn activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply() {
         .unwrap()
         .ends_with("Full message for review"));
     control(&f, p, "reader_reply:personal:review");
+    assert!(inspect(&f, p)
+        .directory("reader_reply:personal:review")
+        .is_null());
     f.send(p, json!({"op":"test_composer_input","value":"Approved"}));
     control(&f, p, "composer_send");
     let reply = latest(&f, p, "send_signal");
@@ -631,7 +634,12 @@ fn activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply() {
         json!({"op":"composer_result","request_id":reply["request_id"],"ok":true}),
     );
     assert_eq!(latest(&f, p, "ack_signals")["signal_id"], "review");
-    assert_eq!(inspect(&f, p)["composer_open"], false);
+    let sent = inspect(&f, p);
+    assert_eq!(sent["composer_open"], false);
+    assert_eq!(
+        sent.directory("reader_reply:personal:review")["enabled"],
+        true
+    );
 }
 
 #[test]
