@@ -10,6 +10,13 @@ struct WorkspaceNavigation {
         var activeDirectoryScope: DirectoryScopeFilter = .all
         var directoryHarnessFilter: DirectoryHarnessSelection = .all
         var directoryHub: String = ""
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.activeDirectoryMode == rhs.activeDirectoryMode && lhs.activeActivityFilter == rhs.activeActivityFilter &&
+                lhs.directoryQuery.utf8.elementsEqual(rhs.directoryQuery.utf8) &&
+                lhs.activeDirectoryScope == rhs.activeDirectoryScope && lhs.directoryHarnessFilter == rhs.directoryHarnessFilter &&
+                lhs.directoryHub == rhs.directoryHub
+        }
     }
     private(set) var scope = Scope()
     private(set) var scopeRevision = 0
@@ -45,7 +52,9 @@ struct ActivityProjection {
         // Legacy frames without these coordinates can only supply all-Hubs history.
         if frame.activity_hub != nil {
             guard frame.activity_filter == scope.activeActivityFilter.rawValue,
-                  query == (scope.activeDirectoryMode == .activity ? scope.directoryQuery : "") else { return (self, false) }
+                  query.utf8.elementsEqual((scope.activeDirectoryMode == .activity ? scope.directoryQuery : "").utf8) else {
+                return (self, false)
+            }
         }
         let next = Self(scopeRevision: navigation.scopeRevision, visit: navigation.visit, activityAllItems: items, activityTotal: frame.activity_total,
                         activityUnreadCount: frame.activity_unread_count ?? 0, serverActivityHub: hub,
@@ -53,7 +62,7 @@ struct ActivityProjection {
                         serverActivityQuery: query, activitySnapshot: frame.activity_snapshot,
                         protectedBulk: frame.activity_bulk.flatMap { $0.supported ? $0 : nil })
         let changed = scopeRevision != next.scopeRevision || visit != next.visit || activityAllItems != items || activityTotal != next.activityTotal || activityUnreadCount != next.activityUnreadCount ||
-            serverActivityHub != hub || serverActivityFilter != next.serverActivityFilter || serverActivityQuery != query ||
+            serverActivityHub != hub || serverActivityFilter != next.serverActivityFilter || !serverActivityQuery.utf8.elementsEqual(query.utf8) ||
             activitySnapshot != next.activitySnapshot || protectedBulk != next.protectedBulk
         return (next, changed)
     }
@@ -166,6 +175,20 @@ struct ComposerAttempts {
 }
 
 extension Companion {
+    // Callers bind both spellings to the same Hub before comparing. Never
+    // rewrite the submitted target: the daemon binds it to the retry intent.
+    static func sameReplyTarget(_ projected: String?, _ submitted: String, in hub: String) -> Bool {
+        guard let projected else { return false }
+        func localTarget(_ target: String) -> Substring? {
+            guard let separator = target.firstIndex(of: ":") else { return target[...] }
+            guard target[..<separator] == hub else { return nil }
+            let raw = target[target.index(after: separator)...]
+            return raw.contains(":") ? nil : raw
+        }
+        guard let projected = localTarget(projected), let submitted = localTarget(submitted) else { return false }
+        return projected.utf8.elementsEqual(submitted.utf8)
+    }
+
     private func selectWorkspace<Value>(_ key: WritableKeyPath<WorkspaceNavigation.Scope, Value>, _ value: Value) {
         var scope = workspaceNavigation.scope
         scope[keyPath: key] = value
@@ -377,7 +400,7 @@ extension Companion {
             if let ack = submission.replyAck, activityAllItems.contains(where: {
                 $0.activityIdentity == ack.identity && $0.listener_id == ack.listenerID &&
                     (submission.authority.human_listener_id == nil || $0.listener_id == submission.authority.human_listener_id) &&
-                    $0.replyTarget == ack.target && $0.isUnreadHuman
+                    Self.sameReplyTarget($0.replyTarget, ack.target, in: ack.identity.hub) && $0.isUnreadHuman
             }) {
                 emit(["op":"ack_signals", "hub":ack.identity.hub, "signal_id":ack.identity.signalID], userInitiated: false, from: .directory)
             }

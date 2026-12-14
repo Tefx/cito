@@ -1670,6 +1670,157 @@ fn saved_panel_placement_is_constrained_and_reopen_preserves_editing() {
 }
 
 #[test]
+fn daemon_inbox_reader_reaches_the_full_message_in_both_scroller_styles() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let caller = f.provider("delivered_unconfirmed");
+    f.recording_daemon();
+    f.tool(
+        "cito_listen",
+        json!({"title":"Review","about":"Review"}),
+        caller.clone(),
+    );
+    let tail = "TERMINAL-SENTINEL";
+    let raw = format!(
+        "**Review** `build`\n\n{}\n\n{tail}",
+        "- 更新已完成，请检查版本号和会话切换是否正常。\n".repeat(120)
+    );
+    f.tool("cito_send", json!({"to":"@self","message":raw}), caller);
+    wait(|| !f.rows("SELECT signal_id FROM local_signals").is_empty());
+    let ui = start(&f);
+    f.send(ui, f.snapshot());
+    f.send(
+        ui,
+        json!({"op":"test_open_panel","mode":"activity","width":1200}),
+    );
+    let page = f.action_ok(latest(&f, ui, "open_directory"));
+    let item = &page["activity"][0];
+    let parent = item["signal_id"].as_str().unwrap();
+    let target = &item["from_scoped_id"];
+    assert_eq!(item["message_truncated"], true);
+    assert_eq!(item["unread"], true);
+    let button = |action: &str| format!("{action}:local:{parent}");
+    f.send(ui, page.clone());
+    control(&f, ui, &button("activity_row"));
+    let pending = inspect(&f, ui);
+    assert_eq!(
+        pending.directory(&button("expand_activity"))["enabled"],
+        false
+    );
+    let preview = pending.directory("reader_text");
+    assert!(preview["text"]
+        .as_str()
+        .unwrap()
+        .ends_with("Loading the full message…"));
+    assert!(!preview["text"].as_str().unwrap().contains(tail));
+    let body = f.action_ok(latest(&f, ui, "read_activity_message"));
+    assert_eq!(body["message"], raw);
+    f.send(ui, body);
+    let full = inspect(&f, ui);
+    let reader = full.directory("reader_text");
+    assert_eq!(reader["instance"], preview["instance"]);
+    assert!(reader["text"]
+        .as_str()
+        .unwrap()
+        .contains("Review build\n\n• 更新"));
+    assert!(full.directory(&button("expand_activity")).is_null());
+    control(&f, ui, &button("reader_reply"));
+    let draft = "Approved\nSecond line";
+    f.send(ui, json!({"op":"test_composer_input","value":draft}));
+    let editor = inspect(&f, ui)["field_editors"][0]["instance"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (style, native_style) in [("overlay", 1), ("legacy", 0)] {
+        f.send(ui, json!({"op":"test_tile_scroll_views","style":style}));
+        for width in [1200, 480, 1024, 736, 719, 736] {
+            f.send(
+                ui,
+                json!({"op":"test_resize_panel","width":width,"height":440}),
+            );
+            f.send(
+                ui,
+                json!({"op":"test_scroll","id":"reader_body_scroll","offset":0}),
+            );
+            let top = inspect(&f, ui);
+            let scroll = top.directory("reader_body_scroll");
+            assert_eq!(scroll["scroller_style"], native_style);
+            assert_eq!(scroll["scroll_required"], true);
+            assert!(!top.directory("reader_text")["visible_text"]
+                .as_str()
+                .unwrap()
+                .contains(tail));
+            f.send(ui, json!({"op":"test_scroll","id":"reader_body_scroll","offset":scroll["document_height"]}));
+            let bottom = inspect(&f, ui);
+            let text = bottom.directory("reader_text");
+            assert!(
+                text["visible_text"].as_str().unwrap().ends_with(tail),
+                "{style} at {width}"
+            );
+            assert_eq!(text["instance"], reader["instance"]);
+            assert_eq!(bottom.directory("directory_panel")["width"], width);
+            assert_eq!(bottom.directory("directory_scroll")["hidden"], width < 720);
+            assert_eq!(bottom.directory("reader_back")["hidden"], width >= 720);
+            assert_eq!(
+                bottom["directory_selected_activity"],
+                json!({"hub":"local","signal_id":parent})
+            );
+            assert_eq!(bottom["composer_reply_signal_id"], parent);
+            assert_eq!(bottom.directory("composer_input")["text"], draft);
+            assert_eq!(bottom["field_editors"][0]["id"], "composer_input");
+            assert_eq!(bottom["field_editors"][0]["attached"], true);
+            assert_eq!(bottom["field_editors"][0]["instance"], editor);
+            assert!(bottom.directory(&button("reader_reply")).is_null());
+            for id in [
+                "composer_send".into(),
+                button("reader_copy"),
+                button("mark_read_activity"),
+                button("activity_details"),
+                button("reader_remove"),
+            ] {
+                let control = bottom.directory(&id);
+                assert_eq!(control["enabled"], true, "{style} {width}: {id}");
+                assert_eq!(
+                    control["can_become_key_view"], true,
+                    "{style} {width}: {id}"
+                );
+            }
+        }
+    }
+    control(&f, ui, &button("reader_copy"));
+    assert_eq!(inspect(&f, ui)["clipboard"], raw);
+    assert_eq!(f.frames_for(ui, "copy_activity_message").count(), 0);
+    control(&f, ui, &button("activity_details"));
+    assert!(inspect(&f, ui).directory("details_text")["text"]
+        .as_str()
+        .unwrap()
+        .ends_with(&format!("\nOriginal message:\n{raw}")));
+    control(&f, ui, "details_done");
+    assert_eq!(f.frames_for(ui, "ack_signals").count(), 0);
+    control(&f, ui, "composer_send");
+    let reply = latest(&f, ui, "send_signal");
+    assert_eq!(&reply["to"], target);
+    assert_eq!(reply["in_reply_to"], format!("local:{parent}"));
+    assert_eq!(reply["message"], draft);
+    assert_eq!(f.action_ok(reply.clone())["committed"], true);
+    let receipt = || {
+        ui_frames(&f).into_iter().find(|frame| {
+            frame["op"] == "composer_result" && frame["request_id"] == reply["request_id"]
+        })
+    };
+    wait(|| receipt().is_some());
+    f.send(ui, receipt().unwrap());
+    let accepted = inspect(&f, ui);
+    assert_eq!(accepted["composer_open"], false);
+    assert_eq!(accepted.directory(&button("reader_reply"))["enabled"], true);
+    assert_eq!(
+        f.frames_for(ui, "ack_signals").count(),
+        0,
+        "The daemon already ACKed the reply"
+    );
+}
+
+#[test]
 fn scroller_style_retiles_expanded_oidc_while_composing() {
     assert_settings_retile("hubs", "settings_hub_url");
 }

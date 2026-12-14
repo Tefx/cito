@@ -589,6 +589,73 @@ fn mounted_peer_menu_tracks_hub_policy_without_replacing_the_row() {
 }
 
 #[test]
+fn settled_empty_workspace_refits_the_mounted_recovery_control_on_resize() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    f.recording_daemon();
+    let ui = start(&f);
+    f.send(ui, f.snapshot());
+    for (mode, recovery) in [
+        ("directory", "directory_reset_filters"),
+        ("activity", "act_reset_search"),
+    ] {
+        f.send(ui, json!({"op":"test_open_panel","mode":mode,"width":1200}));
+        f.send(
+            ui,
+            json!({"op":"test_resize_panel","width":1200,"height":440}),
+        );
+        f.send(
+            ui,
+            json!({"op":"test_directory_query","query":"nonexistent-result"}),
+        );
+        f.send(ui, f.action_ok(latest(&f, ui, "query_directory")));
+        let wide = inspect(&f, ui);
+        let mounted = wide.directory("directory_empty_state")["instance"].clone();
+        let queries = f.frames_for(ui, "query_directory").count();
+        let panel = wide.directory("directory_panel")["instance"].clone();
+        for width in [1200.0_f64, 480.0, 1024.0] {
+            f.send(
+                ui,
+                json!({"op":"test_resize_panel","width":width,"height":440}),
+            );
+            let s = inspect(&f, ui);
+            assert_eq!(s.directory("directory_panel")["instance"], panel);
+            let empty = s.directory("directory_empty_state");
+            assert_eq!(empty["instance"], mounted);
+            assert_eq!(empty["hidden"], false);
+            let box_width = width.min(520.0);
+            let box_x = (width - box_width) / 2.0;
+            assert_eq!(empty["width"], box_width);
+            assert_eq!(empty["x"], box_x);
+            for id in ["directory_empty_heading", "directory_empty_detail"] {
+                let label = s.directory(id);
+                assert_eq!(label["width"], box_width - 40.0);
+                assert_eq!(label["hidden"], false);
+            }
+            let button = s.directory(recovery);
+            let x = button["x"].as_f64().unwrap();
+            let w = button["width"].as_f64().unwrap();
+            assert!(x >= 0.0 && x + w <= box_width);
+            assert!((box_x + x + w / 2.0 - width / 2.0).abs() < 1.0);
+            assert_eq!(button["can_become_key_view"], true);
+            assert_eq!(button["enabled"], true);
+            assert_eq!(f.frames_for(ui, "query_directory").count(), queries);
+        }
+        f.send(
+            ui,
+            json!({"op":"test_resize_panel","width":480,"height":440}),
+        );
+        f.send(
+            ui,
+            json!({"op":"test_control","id":recovery,"focus_only":true}),
+        );
+        assert_eq!(inspect(&f, ui).directory(recovery)["focused"], true);
+        f.send(ui, json!({"op":"test_directory_key","key":"return"}));
+        assert_eq!(latest(&f, ui, "query_directory")["query"], "");
+    }
+}
+
+#[test]
 fn activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply() {
     let _lock = serial();
     let (f, p) = ui_fixture();

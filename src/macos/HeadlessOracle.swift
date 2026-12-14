@@ -304,11 +304,13 @@ extension Companion {
                 // Save the override before any dirty or not-yet-open surface mounts.
                 testScrollerStyleOverride = style
                 flushDirtyViews()
-                if let scroll = directoryScrollView {
+                let readerScroll: NSScrollView? = workspaceView.flatMap { findView(in: $0.reader, id: "reader_body_scroll") }
+                for scroll in [directoryScrollView, readerScroll].compactMap({ $0 }) {
                     scroll.scrollerStyle = style
                     scroll.tile()
                     scroll.layoutSubtreeIfNeeded()
                 }
+                workspaceView?.reader.layoutReader()
                 rebuildSettingsPanel(preservingEditor: true, scrollerStyle: style)
                 renderingForInspection = true
                 defer { renderingForInspection = false }
@@ -352,7 +354,9 @@ extension Companion {
             if op == "test_scroll", let id = object["id"] as? String, let offset = object["offset"] as? Double {
                 func scroll(_ view: NSView) {
                     if let target = view as? NSScrollView, target.identifier?.rawValue == id {
-                        target.contentView.scroll(to:NSPoint(x:0,y:CGFloat(offset)))
+                        var proposed = target.contentView.bounds
+                        proposed.origin = NSPoint(x: 0, y: CGFloat(offset))
+                        target.contentView.scroll(to: target.contentView.constrainBoundsRect(proposed).origin)
                         target.reflectScrolledClipView(target.contentView)
                     }
                     for child in view.subviews { scroll(child) }
@@ -1727,6 +1731,12 @@ extension Companion {
                 result["rich_text"] = reader.isRichText
                 result["selection_length"] = reader.selectedRange().length
                 if name(view) == "reader_text", let storage = reader.textStorage {
+                    if let layout = reader.layoutManager, let container = reader.textContainer {
+                        let visible = reader.visibleRect.offsetBy(dx: -reader.textContainerOrigin.x, dy: -reader.textContainerOrigin.y)
+                        let glyphs = layout.glyphRange(forBoundingRect: visible, in: container)
+                        let characters = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+                        result["visible_text"] = (storage.string as NSString).substring(with: characters)
+                    }
                     var runs: [[String: Any]] = []
                     storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attributes, range, _ in
                         let font = attributes[.font] as? NSFont

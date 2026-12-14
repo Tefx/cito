@@ -1632,7 +1632,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         } else if frame.op == "directory", let peers = frame.peers {
             let hub = frame.hub ?? ""
             guard frame.request_id == directoryQueryOwner?.requestID, directoryQueryOwner?.scope == bannerScope(.directory), hub == directoryHub,
-                  frame.query == directoryQuery, frame.scope == activeDirectoryScope.rawValue,
+                  let query = frame.query, query.utf8.elementsEqual(directoryQuery.utf8), frame.scope == activeDirectoryScope.rawValue,
                   frame.harness == directoryHarnessFilter.wireHarness else { return }
             // Older receipts have no mode. Their reserved strings cannot identify a plugin.
             let mode = frame.harness_mode ?? (frame.harness == "all" || frame.harness == "human" ? frame.harness : "plugin")

@@ -278,8 +278,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let width = root.bounds.width
         let listWidth = split ? root.listWidth : width
         let readerX = split ? listWidth + 1 : 0
-        let replyingToSelection = selectedActivity.map { $0.activityIdentity == composerState.draft?.replyIdentity } == true
-        let composerX = split && replyingToSelection ? readerX : 0
+        let composerX = split && composerRepliesToSelection ? readerX : 0
         let footer: CGFloat = 28
         let hasComposer = composerState.draft != nil
         if let composer = directoryComposerBar {
@@ -302,7 +301,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         scroll.isHidden = reading || (activity ? activityFilteredItems.isEmpty : directoryRows.isEmpty)
         if let empty = root.subviews.first(where: { $0.identifier?.rawValue == "directory_empty_state" }) {
             empty.isHidden = !scroll.isHidden || reading || split
-            empty.frame.origin.y = listBottom + max(0, (top - listBottom - empty.frame.height) / 2)
+            if !empty.isHidden { layoutDirectoryEmptyState(empty, in: root.bounds, bottom: listBottom, top: top) }
         }
         scroll.frame = NSRect(x: 0, y: listBottom, width: listWidth, height: max(0, top - listBottom))
         root.reader.isHidden = !(reading || split)
@@ -543,10 +542,13 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func updateDirectoryQuery(_ query: String) {
-        directoryQuery = query
-        // Keep the last daemon rows mounted; a draft query cannot change the result set.
-        updateDirectoryEmptyState()
-        updateDirectoryFacetStyles()
+        if !query.utf8.elementsEqual(directoryQuery.utf8) {
+            directoryQuery = query
+            // Keep the last daemon rows mounted; a draft query cannot change the result set.
+            updateDirectoryEmptyState()
+            updateDirectoryFacetStyles()
+        }
+        // A same-query refresh still needs a new receipt, not a new scope.
         queryDirectory()
     }
 
@@ -568,7 +570,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         target.isHidden = authorityChanged
         input.isHidden = authorityChanged
         input.isEditable = !authorityChanged && canEdit
-        let otherReply = draft.replySignalId != nil && selectedActivity?.activityIdentity != draft.replyIdentity
+        let otherReply = draft.replySignalId != nil && !composerRepliesToSelection
         let error = availabilityError ?? draft.error
         let message = error.isEmpty && otherReply ? "This reply belongs to a different message. The destination has not changed." : error
         composerErrorLabel?.textColor = error.isEmpty ? CitoPalette.secondaryText : CitoPalette.dangerText
@@ -1015,7 +1017,10 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         guard !draftEditFenceActive, !activityClearConfirm else { return false }
         let targetHub = hub.isEmpty ? (directoryHub.isEmpty ? resolvedDefaultHub(requireEnabled: true) ?? effectiveTargetHub : directoryHub) : hub
         let reply = replySignalId.map { ActivityIdentity(hub: targetHub, signalID: $0) }
-        let sameDraft = composerState.draft.map { targetHub == $0.hub && target == $0.target && reply == $0.replyIdentity } == true
+        let sameDraft = composerState.draft.map { draft in
+            guard targetHub == draft.hub && reply == draft.replyIdentity else { return false }
+            return reply != nil ? Self.sameReplyTarget(target, draft.target, in: targetHub) : target == draft.target
+        } == true
         if composerState.draft != nil, !sameDraft, hasUnsavedComposerText {
             setComposerStatus("Send or press Esc to discard your current draft first.")
             if composerInputField?.currentEditor() == nil { directoryPanel?.makeFirstResponder(composerInputField) }
@@ -1164,7 +1169,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         var replyAck: PendingComposerSend.ReplyAck?
         if let reply = submission.replyIdentity, !reply.signalID.isEmpty {
             let current = activityAllItems.first { $0.activityIdentity == reply }
-            if let current, current.replyTarget != submission.target {
+            if let current, !Self.sameReplyTarget(current.replyTarget, submission.target, in: reply.hub) {
                 setComposerStatus("This message’s reply route is no longer available. Your draft is preserved.")
                 return
             }
@@ -1249,7 +1254,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     var matchesActivityProjection: Bool {
         activityProjection.scopeRevision == workspaceNavigation.scopeRevision && activityProjection.visit == directoryVisitGeneration &&
-            serverActivityHub == directoryHub && serverActivityFilter == activeActivityFilter && serverActivityQuery == directoryQuery
+            serverActivityHub == directoryHub && serverActivityFilter == activeActivityFilter &&
+            serverActivityQuery.utf8.elementsEqual(directoryQuery.utf8)
     }
 
     private var matchesCurrentProjection: Bool {
@@ -1296,20 +1302,41 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         refreshMessageReader()
     }
 
+    private func layoutDirectoryEmptyState(_ box: NSView, in bounds: NSRect, bottom: CGFloat, top: CGFloat) {
+        let width = min(520, bounds.width)
+        let labelWidth = max(0, width - 40)
+        var y: CGFloat = 18
+        // Mount order is heading, detail, recovery. Lay out from the bottom
+        // so rewrapping text never pushes the recovery control out of reach.
+        for child in box.subviews.reversed() {
+            if let field = child as? NSTextField {
+                let height = max(22, field.measuredHeight(forWidth: labelWidth))
+                field.frame = NSRect(x: 20, y: y, width: labelWidth, height: height)
+            } else {
+                let buttonWidth = min(188, labelWidth)
+                child.frame = NSRect(x: (width - buttonWidth) / 2, y: y, width: buttonWidth, height: 26)
+            }
+            y = child.frame.maxY + 10
+        }
+        let height = max(140, y + 8)
+        box.frame = NSRect(x: bounds.midX - width / 2, y: bottom + max(0, (top - bottom - height) / 2),
+                           width: width, height: height)
+    }
+
     func updateDirectoryEmptyState() {
-        guard let root=directoryPanel?.contentView else{return}
+        guard let root = workspaceView else { return }
         updateDirectoryActionAvailability()
-        root.subviews.filter{$0.identifier?.rawValue=="directory_empty_state"}.forEach{$0.removeFromSuperview()}
+        root.subviews.first { $0.identifier?.rawValue == "directory_empty_state" }?.removeFromSuperview()
         let empty = activeDirectoryMode == .directory
             ? directoryFilteredPeers.isEmpty && localCandidates.isEmpty : activityFilteredItems.isEmpty
-        let width = min(520, root.bounds.width)
-        let bottom = directoryScrollView?.frame.minY ?? 28
-        let top = directoryScrollView?.frame.maxY ?? root.bounds.height - 78
-        let box = NSView(frame: NSRect(x: (root.bounds.width - width) / 2,
-                                      y: bottom + max(0, (top - bottom - 140) / 2), width: width, height: 140))
-        box.identifier=NSUserInterfaceItemIdentifier("directory_empty_state")
+        let box = NSView()
+        box.identifier = NSUserInterfaceItemIdentifier("directory_empty_state")
         box.isHidden = !empty
         root.addSubview(box)
+        defer {
+            layoutDirectoryEmptyState(box, in: root.bounds, bottom: directoryScrollView?.frame.minY ?? 28,
+                                      top: directoryScrollView?.frame.maxY ?? root.bounds.height - 78)
+        }
         guard empty else { return }
         let names = enabledDirectoryHubs
         let selected = directoryHub.isEmpty && names.count == 1 ? names[0] : directoryHub
@@ -1321,7 +1348,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         if !matchesCurrentProjection && unavailable == nil && !partial {
             if currentDirectoryQueryNotice == nil {
                 let loading = textLabel(activeDirectoryMode == .activity ? "Loading Activity…" : "Loading Directory…",
-                                        NSRect(x: 20, y: 96, width: width - 40, height: 22), size: 15, weight: .semibold)
+                                        .zero, size: 15, weight: .semibold)
                 loading.identifier = NSUserInterfaceItemIdentifier("directory_loading")
                 loading.alignment = .center
                 box.addSubview(loading)
@@ -1386,9 +1413,9 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             id="act_empty_open_channels"; label="Configure Human Channels…"
             action={ [weak self] in self?.closeDirectoryPanel(); self?.openSettingsPanel(tab: .channels) }
         }
-        let heading = textLabel(title,NSRect(x:20,y:96,width:width - 40,height:22),size:15,weight:.semibold,
+        let heading = textLabel(title, .zero, size: 15, weight: .semibold,
                                 color: unavailable?.readiness.color ?? .labelColor)
-        let detail = textLabel(subtitle,NSRect(x:20,y:54,width:width - 40,height:34),size:12,color:CitoPalette.secondaryText)
+        let detail = textLabel(subtitle, .zero, size: 12, color: CitoPalette.secondaryText)
         detail.identifier = NSUserInterfaceItemIdentifier("directory_empty_detail")
         heading.identifier = NSUserInterfaceItemIdentifier("directory_empty_heading")
         heading.alignment = .center; detail.alignment = .center
@@ -1396,7 +1423,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         detail.lineBreakMode = .byWordWrapping
         detail.toolTip = subtitle
         box.addSubview(heading); box.addSubview(detail)
-        let frame = NSRect(x: (width - 188) / 2, y: 18, width: 188, height: 26)
+        let frame = NSRect(x: 0, y: 0, width: 188, height: 26)
         let button: MenuControl
         if let hub = unavailable, let recovery = hub.readiness.recovery {
             button = makeHubRecoveryControl(hub: hub.name, recovery: recovery, id: id, frame: frame, from: .directory)
@@ -1686,7 +1713,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let editor = directorySearchField?.currentEditor() as? NSTextView
         guard directoryVisible, !activityClearConfirm, composerState.draft == nil, matchesCurrentProjection,
               editor?.hasMarkedText() != true, (directoryPanel?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
-              (editor?.string ?? directorySearchField?.stringValue ?? directoryQuery) == directoryQuery else { return }
+              (editor?.string ?? directorySearchField?.stringValue ?? directoryQuery).utf8.elementsEqual(directoryQuery.utf8) else { return }
         if activeDirectoryMode == .activity {
             if !shift, let row = selectedDirectoryTableRow { openActivitySelection(row, editing: true) }
             return

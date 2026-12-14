@@ -1285,6 +1285,107 @@ r.urlopen(p['redirect_uri'][0] + '?' + u.urlencode({'state': p['state'][0], 'cod
 }
 
 #[test]
+fn reply_route_survives_real_hub_membership_changes_and_legacy_spelling() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    let f = Fixture::new(json!({}));
+    let caller = f.provider("delivered_unconfirmed");
+    f.recording_daemon();
+    f.tool(
+        "cito_listen",
+        json!({"title":"Review","about":"Review"}),
+        caller.clone(),
+    );
+    f.tool(
+        "cito_send",
+        json!({"to":"@self","message":"Review?"}),
+        caller,
+    );
+    wait(|| !f.rows("SELECT signal_id FROM local_signals").is_empty());
+    let ui = start(&f);
+    f.send(ui, f.snapshot());
+    f.send(ui, json!({"op":"test_open_panel","mode":"activity"}));
+    let local = f.action_ok(latest(&f, ui, "open_directory"));
+    let parent = local["activity"][0]["signal_id"].as_str().unwrap();
+    let bare = local["activity"][0]["from_scoped_id"].as_str().unwrap();
+    assert!(!bare.contains(':'));
+    let qualified = format!("local:{bare}");
+    f.send(ui, local.clone());
+    let membership = |multi: bool| {
+        if multi {
+            let saved = f.action_ok(json!({"op":"setup_save_hub","name":"work","name_explicit":true,"enabled":true,"url":format!("http://127.0.0.1:{port}"),"auth_mode":"none"}));
+            assert_eq!(saved["ok"], true, "{saved}");
+        } else {
+            f.action_ok(json!({"op":"setup_remove_hub","hub":"work"}));
+        }
+        let state = f.snapshot();
+        assert_eq!(
+            state["hubs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h["name"] == "work" && h["enabled"] == true),
+            multi
+        );
+        f.send(ui, state);
+        let page = f.action_ok(latest(&f, ui, "query_directory"));
+        assert_eq!(
+            page["activity"][0]["from_scoped_id"], bare,
+            "Current daemon keeps local sender spelling stable"
+        );
+        assert_eq!(page["activity"][0]["signal_id"], parent);
+        assert_eq!(page["activity"][0]["unread"], true);
+        page
+    };
+    // Before c805af50 the producer used scoped(hub, id), qualifying this one
+    // field when a second Hub was present. Exercise that legacy wire spelling
+    // on the genuine multi-Hub page; all identity and authority data stay real.
+    let mut multi = membership(true);
+    multi["activity"][0]["from_scoped_id"] = json!(qualified);
+    f.send(ui, multi);
+    control(&f, ui, &format!("reader_reply:local:{parent}"));
+    f.send(ui, json!({"op":"test_composer_input","value":"Approved"}));
+    f.send(ui, membership(false));
+    let rebased = inspect(&f, ui);
+    assert_eq!(rebased["composer_reply_signal_id"], parent);
+    assert_eq!(rebased.directory("composer_input")["text"], "Approved");
+    control(&f, ui, "composer_send");
+    let send = latest(&f, ui, "send_signal");
+    assert_eq!(send["to"], qualified);
+    assert_eq!(send["in_reply_to"], format!("local:{parent}"));
+    assert!(send["idempotency_key"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+    f.send(ui, membership(true));
+    f.send(ui, membership(false));
+    assert_eq!(
+        inspect(&f, ui).directory("composer_send")["text"],
+        "Sending…"
+    );
+    assert_eq!(f.frames_for(ui, "ack_signals").count(), 0);
+    assert_eq!(f.action_ok(send.clone())["committed"], true);
+    let receipt = || {
+        ui_frames(&f).into_iter().find(|frame| {
+            frame["op"] == "composer_result" && frame["request_id"] == send["request_id"]
+        })
+    };
+    wait(|| receipt().is_some());
+    // Legacy composer acceptance had no publication reference and left ACK to
+    // the UI. Modern acceptance is exercised unchanged in the neighboring test.
+    let mut legacy = receipt().unwrap();
+    for key in ["hub", "signal_id", "committed"] {
+        legacy.as_object_mut().unwrap().remove(key);
+    }
+    f.send(ui, legacy);
+    let ack = latest(&f, ui, "ack_signals");
+    assert_eq!(ack["hub"], "local");
+    assert_eq!(ack["signal_id"], parent);
+    assert_eq!(f.frames_for(ui, "ack_signals").count(), 1);
+    assert_eq!(inspect(&f, ui)["composer_open"], false);
+}
+
+#[test]
 fn real_reply_commit_and_authority_switch_settle_in_either_pipe_order() {
     let _lock = serial();
     for receipt_first in [true, false] {
@@ -4231,6 +4332,115 @@ fn directory_recovery_and_peer_actions_follow_the_selected_hub_and_peer_authorit
     assert_eq!(edit["directory_open"], false);
     assert_eq!(edit["settings_tab"], "hubs");
     assert_eq!(edit["field_editors"][0]["id"], "settings_hub_url");
+}
+
+#[test]
+fn unicode_query_bytes_are_preserved_and_stale_receipts_are_rejected_in_both_modes() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    let f = Fixture::new(
+        json!({"hubs":{"local":{"url":"local://"},"work":{"url":format!("http://127.0.0.1:{port}"),"authMode":"none"}}}),
+    );
+    let forms = ["café", "cafe\u{301}", "İ", "I\u{307}"];
+    for (i, form) in forms.iter().enumerate() {
+        register_search_peer(
+            port,
+            &format!("{i:016x}"),
+            &format!("Result {form}"),
+            "",
+            "",
+        );
+    }
+    let caller = f.provider("delivered_unconfirmed");
+    f.recording_daemon();
+    f.tool(
+        "cito_listen",
+        json!({"hub":"local","title":"Search","about":"Search"}),
+        caller.clone(),
+    );
+    for form in forms {
+        f.tool(
+            "cito_send",
+            json!({"to":"local:@self","message":format!("Result {form}")}),
+            caller.clone(),
+        );
+    }
+    wait(|| f.rows("SELECT signal_id FROM local_signals").len() >= forms.len());
+    let ui = start(&f);
+    f.send(ui, f.snapshot());
+    for mode in ["directory", "activity"] {
+        f.send(ui, json!({"op":"test_open_panel","mode":mode}));
+        f.send(ui, f.action_ok(latest(&f, ui, "open_directory")));
+        let mut previous_query = None;
+        for index in [0, 1, 0, 2, 3, 2] {
+            let form = forms[index];
+            let count = f.frames_for(ui, "query_directory").count();
+            f.send(ui, json!({"op":"test_directory_query","query":form}));
+            let request = latest(&f, ui, "query_directory");
+            assert_eq!(f.frames_for(ui, "query_directory").count(), count + 1);
+            assert_eq!(request["query"], form);
+            if let Some(previous) = previous_query {
+                let mut stale_request = request.clone();
+                // Keep the current request ID to discriminate the byte guard
+                // from the ordinary rejection of out-of-order request IDs.
+                stale_request["query"] = json!(previous);
+                f.send(ui, f.action_ok(stale_request));
+                let unsettled = inspect(&f, ui);
+                assert_eq!(unsettled["directory_query"], form);
+                assert_eq!(
+                    unsettled.directory(if mode == "activity" {
+                        "message_reader"
+                    } else {
+                        "directory_scroll"
+                    })["hidden"],
+                    mode == "activity"
+                );
+                assert!(!unsettled.directory("directory_shortcuts")["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains('↵'));
+            }
+            let page = f.action_ok(request);
+            let found = if mode == "activity" {
+                &page["activity"]
+            } else {
+                &page["peers"]
+            };
+            let matches = found.as_array().unwrap().len();
+            assert_eq!(
+                matches,
+                if index < 2 { 1 } else { 2 },
+                "{mode} {form}: {found}"
+            );
+            if index < 2 {
+                assert_eq!(
+                    found[0][if mode == "activity" {
+                        "message"
+                    } else {
+                        "title"
+                    }],
+                    format!("Result {form}")
+                );
+            }
+            f.send(ui, page);
+            let settled = inspect(&f, ui);
+            if mode == "activity" {
+                assert_eq!(settled.directory("message_reader")["hidden"], false);
+                assert!(settled.directory("reader_text")["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(if index < 2 { form } else { "Result" }));
+            } else {
+                assert_eq!(settled["directory_matched_count"], matches);
+                assert!(settled.directory("directory_shortcuts")["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains('↵'));
+            }
+            previous_query = Some(form);
+        }
+    }
 }
 
 #[test]

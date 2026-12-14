@@ -106,6 +106,11 @@ extension Companion {
         return activityFilteredItems[directorySelectedIndex]
     }
 
+    var composerRepliesToSelection: Bool {
+        guard let selectedActivity else { return false }
+        return composerState.draft?.replyIdentity == selectedActivity.activityIdentity
+    }
+
     var showingCompactReader: Bool {
         workspaceView?.compact == true && workspaceView?.reading == true && selectedActivity != nil && matchesActivityProjection
     }
@@ -155,7 +160,7 @@ extension Companion {
             }
         }
         var commands: [MessageReaderView.Action] = []
-        if item.isIncomingHuman && composerState.draft?.replyIdentity != identity {
+        if item.isIncomingHuman && !composerRepliesToSelection {
             commands.append(command("Reply", "reader_reply", enabled: item.replyTarget != nil, style: .prominent) { app, item, _ in app.replyToActivity(item) })
         }
         let canCopy = pendingMessageCopy == nil && (item.message_truncated != true || activitySnapshot != nil)
