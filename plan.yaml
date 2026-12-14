@@ -74694,7 +74694,7 @@ phases:
   name: 'V104 Public Website Redesign, Real Captures, Operator/Reference Docs, Packaging
     & Full Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL:
     contract-and-simplicity]'
-  status: in_progress
+  status: done
   gate: All v104 steps DONE; all 5 public site pages redesigned (110/110 baseline
     path/ID parity, real refreshed Mac screenshots, cobalt mountain relay art, no-JS
     walkthrough, and `site/docs/hosting.html#oidc` fallback operational note), operator/reference/release
@@ -74736,6 +74736,13 @@ phases:
   depends_on:
   - v102
   - v103
+  evidence: 'All 16 implementation/remediation steps of phase v104 are DONE on ux/experience-rebuild
+    (commit cdbe7176 / non-Plan HEAD e4110d3f, verified on remote 9d1e43b0). Under
+    explicit human authorization (local:sig_47456098fe98481e9d37213b00d80327), the
+    4 pending terminal acceptance steps and their full 68-requirement acceptance criteria
+    were cleanly handed off via Vectl into phase v105 (depends_on: [v104]), preserving
+    all v104 DONE history, Architect rulings, and prior FAIL reports (/tmp/cito-v104-cutover-gate.prior-{d4cef9c9,4f78fbb8,34705c6c,e4110d3f}.report.json).
+    Phase v104 completed cleanly to unlock v105 cutover closure.'
   steps:
   - id: v104.site-redesign-and-assets
     name: Public Website Redesign (5 Pages, 110-ID Parity, Cobalt Relay Art & Real
@@ -76775,7 +76782,7 @@ phases:
 - id: v105
   name: 'V105 Directory Rename Draft Restart/Validation Closure & Unified Independent
     FULL Cutover Certification [REQUIRES_SKILL: system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]'
-  status: locked
+  status: pending
   gate: 'All v105 steps DONE (v105.fix-rename-draft-restart-and-length + unified independent
     FULL cutover peer barrier v105.verify-cutover-runtime, v105.audit-site-and-docs,
     v105.verify-docs-parity, v105.cutover-gate across phase_ids ["v104", "v105"] inheriting
