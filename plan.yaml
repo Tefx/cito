@@ -78613,7 +78613,7 @@ phases:
   - id: v106.reader-markdown-held-and-oracle
     name: Inbox Markdown Preview, Chrome/User Oracle Ranges, Compact Device Header,
       Async Copy & Held-Reason Rows (S-2, S-4, M-1, M-2, M-5)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nauthority_refs:\
       \ local:sig_e1880a6ba425495aad90f703a902a5e2\n[REQUIRES_SKILL: contract-and-simplicity]\
       \ [REQUIRES_SKILL: dse-closure]\n\nDeliver (Reconciling `dbdfff6417f0a9d38bff7f64b080f45ff859a87c`\
@@ -78709,6 +78709,18 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-14T16:24:36.377348Z'
+    done_at: '2026-12-14T16:46:11.664883+00:00'
+    evidence: Integrated as 1340a9b2fa433491590c16265678395882b29172 on ux/experience-rebuild
+      (worktree removed, CodeGraph synced). Closed S-2 unified Foundation Markdown
+      + ActivityExcerpt across reader, list excerpts, and parent reply_preview with
+      malformed/HTML/image literal fallback and exact Details/Copy preservation; S-4
+      explicit UTF-16 userTextRanges in MessageReaderView replacing string-stripping
+      in HeadlessOracle; M-1 compact hub·device·time header restoring from_host_name;
+      M-2 truncated/loading/failure/full-body replacement + async copy clipboard/selection
+      fence; M-5 non-color accessible held-reason indicator in DirectoryActivityCellView
+      with held->clean reuse reset. Both Swift -typecheck -warnings-as-errors & rustfmt
+      --check passed; ui::directory 51, render_stability 18, targeted oracle_e2e 4
+      passed (0 failures).
   - id: v106.workspace-reply-empty-identity-and-query
     name: Derived Reply Relation, Empty-State Refit, Hub-Canonical Reply Identity,
       UTF-8 Query Alignment & E2E Matrix (S-3, M-4, M-6, M-7, M-8)
