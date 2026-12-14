@@ -77367,7 +77367,7 @@ phases:
   - id: v105.core-authority-and-cross-client
     name: Core Channel Authority Binding, Directory/Activity Seams & Cross-Client
       Sibling Honesty (M-2/M-4/M-5 core, S-5 verify, M-7)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -77480,6 +77480,23 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-14T05:13:47.721979Z'
+    done_at: '2026-12-14T05:45:12.103061+00:00'
+    evidence: 'Commit ad307342fb2f4df0e3aad13377e45787b5d0e5b3 fast-forwarded onto
+      ux/experience-rebuild; worktree and branch removed; CodeGraph synced. Closed
+      M-2 (channels.rs, hub.rs, http_boundary.rs, projection.rs: captured channel_authority
+      + expected_service_identity required on disconnect_human_channel/channel_unpair,
+      rejecting stale/retargeted Hub mutations with HTTP 409 / CHANNEL_AUTHORITY_MISMATCH
+      committed=false), M-4 (session_activity.rs, projection.rs: exact local_candidate_total
+      alongside 50-row per-Hub cap + hubs[] fleet_active_count / fleet_offline_count
+      separation), M-5 (state/activity.rs: single-item unread Remove acknowledged_count
+      & exact hub/signal_id/activity_snapshot semantics with ProtectedActivityBulk
+      intact), S-5 (projection.rs needs_reload transitions verified), and M-7 (plugins/pi/cito-bridge.ts
+      removed===0 "Cito was not listening" + "Only Me"/"Everyone"; mcp_app.rs:104
+      "Prepare Draft Again"). Verified: cargo fmt --all -- --check exit 0; strict
+      workspace Clippy exit 0; cargo test --locked --lib 727/0/6; core::hub:: 156/0/1;
+      daemon::human_and_channels 23/0; discovery_and_setup 46/0; mcp_and_inbox 75/0;
+      config_and_hubs 41/0/1; pi-bridge.mjs 1/0; listener_app_fences_reordered_host_messages_and_binding_loss
+      1/0; 34705c6c OIDC baseline parity exit 0.'
   - id: v105.ui-popover-and-chrome
     name: 'UI Bucket 2 Substrate (Part 1): Status Bar NSPopover, Control Chrome/Focus
       Ring & fitActionRow/needs_reload (S-1, S-2, S-5)'
