@@ -411,19 +411,11 @@ extension Companion {
     }
 
     func presentUninstallAlert() {
-        guard let window = settingsPanel, activeUninstallAlert == nil, !isPending("setup_disconnect_all") else { return }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Disconnect Agent Apps?"
-        alert.informativeText = "This disconnects all Agent Apps from Cito. Local data and Hub settings are kept unless you choose to delete them."
-        let cancel = alert.addButton(withTitle: "Cancel")
-        cancel.identifier = NSUserInterfaceItemIdentifier("cancel_uninstall_all")
-        cancel.keyEquivalent = "\u{1b}"
-        let confirm = alert.addButton(withTitle: "Disconnect Apps")
-        confirm.identifier = NSUserInterfaceItemIdentifier("confirm_disconnect_all")
-        confirm.keyEquivalent = ""
-        confirm.hasDestructiveAction = true
-        confirm.toolTip = "Disconnect all Agent Apps and keep Cito running"
+        guard let window = settingsPanel, !isPending("setup_disconnect_all") else { return }
+        let alert = makeConfirmationAlert(title: "Disconnect Agent Apps?",
+            detail: "This disconnects all Agent Apps from Cito. Local data and Hub settings are kept unless you choose to delete them.",
+            confirm: "Disconnect Apps", destructive: true)
+        alert.buttons[1].toolTip = "Disconnect all Agent Apps and keep Cito running"
         alert.showsSuppressionButton = true
         if let purge = alert.suppressionButton {
             purge.identifier = NSUserInterfaceItemIdentifier("uninstall_purge_data")
@@ -432,27 +424,21 @@ extension Companion {
             purge.target = self
             purge.action = #selector(updateUninstallPurge(_:))
         }
-        guard window.makeFirstResponder(nil) else { return }
-        activeUninstallAlert = alert
-        if headless {
-            alert.window.appearance = testAppearance
-            alert.layout()
-            alert.window.layoutIfNeeded()
-            alert.window.contentView?.layoutSubtreeIfNeeded()
-            alert.window.contentView?.identifier = NSUserInterfaceItemIdentifier("uninstall_alert_sheet")
-            for button in alert.buttons {
-                button.target = self
-                button.action = #selector(pressOffscreenAlertButton(_:))
+        presentConfirmationSheet(alert, over: window) { [weak self] confirmed in
+            guard let self else { return }
+            if confirmed && !isPending("setup_disconnect_all") {
+                emit(["op": "setup_disconnect_all", "purge_data": alert.suppressionButton?.state == .on])
+                rebuildSettingsPanel(preservingEditor: true, tabs: [.apps])
             }
-        } else {
-            alert.beginSheetModal(for: window) { [weak self, weak alert] response in
-                if let alert { self?.finishUninstallAlert(alert, confirmed: response == .alertSecondButtonReturn) }
+            if settingsVisible, let request = draftRestartRequest,
+               updateState?.progress == .staged, updateState?.restart_request == request {
+                showUpdates(openSettings: false)
             }
         }
     }
 
     @objc private func updateUninstallPurge(_ sender: NSButton) {
-        guard let alert = activeUninstallAlert, sender === alert.suppressionButton else { return }
+        guard let alert = confirmationSheet?.alert, sender === alert.suppressionButton else { return }
         let purge = sender.state == .on
         let confirm = alert.buttons[1]
         confirm.title = purge ? "Disconnect & Delete Data" : "Disconnect Apps"
@@ -460,24 +446,6 @@ extension Companion {
         alert.layout()
         alert.window.layoutIfNeeded()
         alert.window.contentView?.layoutSubtreeIfNeeded()
-    }
-
-    @objc private func pressOffscreenAlertButton(_ sender: NSButton) {
-        guard let alert = activeUninstallAlert else { return }
-        finishUninstallAlert(alert, confirmed: sender === alert.buttons[1])
-    }
-
-    func finishUninstallAlert(_ alert: NSAlert, confirmed: Bool) {
-        guard activeUninstallAlert === alert else { return }
-        activeUninstallAlert = nil
-        if confirmed && !isPending("setup_disconnect_all") {
-            emit(["op": "setup_disconnect_all", "purge_data": alert.suppressionButton?.state == .on])
-            rebuildSettingsPanel(preservingEditor: true, tabs: [.apps])
-        }
-        if settingsVisible, let request = draftRestartRequest,
-           updateState?.progress == .staged, updateState?.restart_request == request {
-            showUpdates(openSettings: false)
-        }
     }
 
 }

@@ -4,7 +4,6 @@ struct MenuState {
     var isOpen = false
     var dirty = true
     var rebuildDeferred = false
-    weak var hubStrip: SegmentedPillStrip?
     var frozenFleetOrder: [Companion.FleetRoute]?
 }
 
@@ -80,14 +79,18 @@ extension Companion: NSPopoverDelegate {
         switch key {
         case "command-k": openDirectoryShortcut()
         case "command-1":
-            guard activeUninstallAlert == nil else { return true }
+            guard confirmationSheet == nil else { return true }
             closeStatusPopover()
             openDirectoryPanel(mode: .directory)
         case "command-2": openMenuInbox()
         case "command-comma": openSettingsShortcut()
         case "command-q": NSApp.terminate(nil)
         case "command-[", "command-]":
-            if renamingSessionKey == nil { menuState.hubStrip?.selectAdjacent(key == "command-[" ? -1 : 1) }
+            if renamingSessionKey == nil, showsMenuHubControls, hubs.count > 1,
+               let index = hubs.firstIndex(where: { $0.name == effectiveTargetHub }) {
+                let step = key == "command-[" ? -1 : 1
+                selectMenuHub(hubs[(index + hubs.count + step) % hubs.count].name)
+            }
         case "escape":
             guard !(window?.firstResponder is NSTextView) else { return false }
             if renamingSessionKey != nil {
@@ -377,7 +380,7 @@ extension Companion: NSPopoverDelegate {
         message.isEnabled = !draftEditFenceActive && listener.can_message
         message.toolTip = listener.can_message ? "Message this session" : "Restore access to \(listener.hub) to message this session"
         message.pressed = { [weak self] in
-            guard let self, !self.draftEditFenceActive, self.activeUninstallAlert == nil, listener.can_message else { return }
+            guard let self, !self.draftEditFenceActive, self.confirmationSheet == nil, listener.can_message else { return }
             self.closeStatusPopover()
             self.openDirectoryPanel()
             self.openComposer(target: listener.scoped_id, hub: listener.hub, displayTarget: listener.display_address)
@@ -405,7 +408,7 @@ extension Companion: NSPopoverDelegate {
         let entries: [(String, String, String, () -> Void)] = [
             ("open_activity", "Inbox", "tray", { [weak self] in self?.openMenuInbox() }),
             ("open_directory", "Quick Search", "magnifyingglass", { [weak self] in
-                guard let self, self.activeUninstallAlert == nil else { return }
+                guard let self, self.confirmationSheet == nil else { return }
                 self.closeStatusPopover()
                 self.openDirectoryPanel()
                 self.focusDirectorySearch()
@@ -457,22 +460,19 @@ extension Companion: NSPopoverDelegate {
         return row
     }
 
-    private func updateMenuHubPill(_ pill: MenuControl, hub: Hub) {
-        let singleDefault = hubs.count == 1 && hub.is_builtin == true
-        if singleDefault {
-            pill.label.stringValue = hub.readiness == .connected ? hub.user ?? hub.readiness.label : hub.readiness.label
-            pill.layoutContents()
+    private func selectMenuHub(_ name: String) {
+        guard name != effectiveTargetHub, hubs.contains(where: { $0.name == name }) else { return }
+        selectedTargetHub = name
+        rebuild(allowMovingTrackedActions: true)
+    }
+
+    private func menuHubChoices() -> [InventoryPicker.Choice] {
+        hubs.map { hub in
+            let singleLocal = hubs.count == 1 && hub.is_builtin == true
+            let status = hub.readiness.label
+            let title = singleLocal ? (hub.readiness == .connected ? hub.user ?? status : status) : hub.name
+            return .init(hub.name, title, help: "\(hub.name) · \(status)")
         }
-        let status = singleDefault && hub.readiness == .connected ? "Connected · \(hub.user ?? "local")" : "\(hub.name) · \(hub.readiness.label)"
-        let detail = pill.accessorySymbolView != nil && !needsAttention(hub) ? status + " · Inspect account and Hub options" : status
-        pill.toolTip = detail
-        pill.setAccessibilityLabel(detail)
-        pill.segmentIndicatorColor = CitoPalette.segmentInk(hub.readiness.color)
-        // The selected track is blue in both appearances; use light status ink on it.
-        NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance {
-            pill.selectedSegmentIndicatorColor = hub.readiness.color.blended(withFraction: 0.48, of: .white) ?? .white
-        }
-        pill.applyVisualState()
     }
 
     private func configureMenuUnreadBadge(in button: MenuControl) {
@@ -527,12 +527,8 @@ extension Companion: NSPopoverDelegate {
                 control.invalidatePress()
             }
             refreshMenuUnreadBadge()
-            // Keep readiness truthful without repacking or retargeting the Hub track.
-            if let strip = menuState.hubStrip {
-                for hub in hubs {
-                    guard let pill: MenuControl = findView(in: strip, id: "hub:\(hub.name)") else { continue }
-                    updateMenuHubPill(pill, hub: hub)
-                }
+            if let picker: InventoryPicker = findView(in: menuPopover.rows, id: "menu_hub_picker") {
+                picker.replaceChoices(menuHubChoices(), selected: effectiveTargetHub)
             }
             return
         }
@@ -560,7 +556,7 @@ extension Companion: NSPopoverDelegate {
         // Keep the focused field's entire mounted ancestry, not just the NSTextField.
         // Moving the field across a clip view would end IME editing.
         let root = menuPopover.rows
-        let focusedID = (root.window?.firstResponder as? MenuControl)?.identifier?.rawValue
+        let focusedID = (root.window?.firstResponder as? NSControl)?.identifier?.rawValue
         let editingField = preservingEditor && renameField?.currentEditor() != nil ? renameField : nil
         let editingCard = editingField?.superview
         let editingRow = editingCard?.superview
@@ -574,8 +570,6 @@ extension Companion: NSPopoverDelegate {
         let renameEditor = existingRenameField?.currentEditor() as? NSTextView
         let renameSelection = renameEditor?.selectedRange()
         if discardMountedMenuScroll { discardMountedMenuScroll = false } else { captureScrollOffsets() }
-        let hubStripHandoff = menuState.hubStrip?.capture()
-        let hostStripHandoff = sameHub ? findView(in: root, id: "fleet_host_strip", as: SegmentedPillStrip.self)?.capture() : nil
         for row in root.subviews where row !== retainedRoot { row.removeFromSuperview() }
         var previousRoot: NSView?
         func insert(_ row: NSView) {
@@ -641,16 +635,11 @@ extension Companion: NSPopoverDelegate {
             if scroll.documentView !== doc { scroll.documentView = doc }
             host(scroll, id: id)
         }
-        let btnFont = NSFont.systemFont(ofSize: 11, weight: .medium)
         let header = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 40))
         header.addSubview(textLabel("Cito", NSRect(x: 12, y: 12, width: 32, height: 18), size: 13, weight: .bold))
         let humanHub = hubs.first { $0.name == targetHub }
         let targetReadiness = humanHub?.readiness ?? .offline(nil)
         let compactHeader = hubs.count > 1 && targetReadiness == .connected && humanHub?.human_paused != true && humanHub?.error == nil
-        let hubGap: CGFloat = 4
-        func hubPillWidth(_ title: String) -> CGFloat { measureTextWidth(title, font: btnFont) + 24 }
-        let hubPillNaturalWidths = hubs.map { hubPillWidth($0.name) }
-        let pairWidth = PillTrackGeometry.trailingWidth(widths: Array(hubPillNaturalWidths.sorted(by: >).prefix(2)), spacing: hubGap)
         let subWidth: CGFloat
         if compactHeader {
             subWidth = 0
@@ -662,7 +651,7 @@ extension Companion: NSPopoverDelegate {
             else if !sortedFleet.isEmpty { subtitleText = "Sessions listening" }
             else if humanListening { subtitleText = "Personal inbox active" }
             else { subtitleText = "Not listening" }
-            let limit: CGFloat = hubs.count > 1 ? min(246, max(84, CitoMetrics.menuWidth - CitoMetrics.menuInset - 54 - pairWidth)) : 246
+            let limit: CGFloat = showsMenuHubControls ? 150 : 246
             let font = NSFont.systemFont(ofSize: 11.5)
             subWidth = min(limit, measureTextWidth(subtitleText, font: font) + 8)
             let height = max(17, measureWrappedHeight(subtitleText, width: subWidth, font: font))
@@ -730,66 +719,29 @@ extension Companion: NSPopoverDelegate {
             }
             host(drawer, id: "\(account ? "account_drawer" : "drawer"):\(hub.name)")
         }
-        let stripX = subWidth == 0 ? 48 : max(138, 54 + subWidth)
-        let stripWidth = max(44, CitoMetrics.menuWidth - CitoMetrics.menuInset - stripX)
-        let fullCap = stripWidth - 2 * PillTrackGeometry.inset
-        let pairBudget = fullCap - hubGap
-        let geometry = CitoMetrics.hubSegments
-        var hubPills: [MenuControl] = []
-        for (index, hub) in hubs.enumerated() where showHubControls {
-            let isSingleDefault = hubs.count == 1 && hub.is_builtin == true
-            let title: String
-            if isSingleDefault {
-                title = hub.readiness == .connected ? hub.user ?? hub.readiness.label : hub.readiness.label
-            } else {
-                title = hub.name
+        if showHubControls, let hub = humanHub {
+            let details = MenuControl("Hub Options", frame: NSRect(x: 0, y: 0, width: 22, height: 22), symbol: "ellipsis.circle")
+            details.identifier = NSUserInterfaceItemIdentifier("menu_hub_options")
+            let help = "\(hub.name) · \(hub.readiness.label) · Inspect account and Hub options"
+            details.setAccessibilityLabel(help)
+            details.toolTip = help
+            details.pressed = { [weak self] in
+                guard let self, let current = hubs.first(where: { $0.name == self.effectiveTargetHub }) else { return }
+                if needsAttention(current) {
+                    if dismissedAttentionHubs.remove(current.name) == nil { dismissedAttentionHubs.insert(current.name) }
+                } else { inspectingSelectedHubAccount.toggle() }
+                rebuild(preservingEditor: true, allowMovingTrackedActions: true)
             }
-            let selected = hub.name == targetHub
-            let natural = isSingleDefault ? hubPillWidth(title) : hubPillNaturalWidths[index]
-            let width: CGFloat
-            if !compactHeader && hubs.count == 2 {
-                // Keep a short label intact and give the other pill the remaining rail.
-                let other = hubPillNaturalWidths[1 - index]
-                width = min(natural, pairBudget - min(other, pairBudget / 2))
-            } else {
-                width = natural
+            let x = max(48, 56 + subWidth)
+            let width = CitoMetrics.menuWidth - CitoMetrics.menuInset - x - 26
+            let picker = InventoryPicker(frame: NSRect(x: x, y: 8, width: width, height: 24),
+                id: "menu_hub_picker", label: "Menu Hub", choices: menuHubChoices(), selected: targetHub) { [weak self] in
+                self?.selectMenuHub($0)
             }
-            let pill = MenuControl(title, frame: NSRect(x: 0, y: 0, width: width, height: geometry.pillHeight), radius: geometry.pillRadius)
-            pill.identifier = NSUserInterfaceItemIdentifier("hub:\(hub.name)")
-            if hubs.count == 1 { pill.style = hub.readiness == .connected && hub.error == nil ? .prominent : .neutral }
-            pill.label.font = btnFont
-            pill.label.lineBreakMode = .byTruncatingMiddle
-            pill.segmentIndicatorColor = CitoPalette.segmentInk(hub.readiness.color)
-            let dot = roundedView(.zero, radius: 3, color: pill.segmentIndicatorColor)
-            pill.addSubview(dot)
-            pill.segmentIndicator = dot
-            if selected && !needsAttention(hub) {
-                let chevron = NSImageView(frame: NSRect(x: 5, y: 3, width: 8, height: 5))
-                chevron.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)
-                chevron.contentTintColor = CitoPalette.secondaryText
-                pill.addSubview(chevron)
-                pill.accessorySymbolView = chevron
-            }
-            updateMenuHubPill(pill, hub: hub)
-            pill.pressed = { [weak self] in
-                guard let self else { return }
-                let alreadySelected = self.effectiveTargetHub == hub.name
-                if !alreadySelected {
-                    self.selectedTargetHub = hub.name
-                } else if self.needsAttention(hub) {
-                    if self.dismissedAttentionHubs.remove(hub.name) == nil { self.dismissedAttentionHubs.insert(hub.name) }
-                } else {
-                    self.inspectingSelectedHubAccount.toggle()
-                }
-                self.rebuild(preservingEditor: alreadySelected, allowMovingTrackedActions: true)
-            }
-            hubPills.append(pill)
-        }
-        if !hubPills.isEmpty {
-            menuState.hubStrip = SegmentedPillStrip.mount(in: header,
-                frame: NSRect(x: stripX, y: 7, width: stripWidth, height: geometry.trackHeight),
-                id: "header_hub_strip", alignment: .trailing, spacing: hubGap, geometry: geometry, pills: hubPills,
-                selected: hubPills.first { $0.identifier?.rawValue == "hub:\(targetHub)" }, handoff: hubStripHandoff)
+            picker.isEnabled = hubs.count > 1
+            header.addSubview(picker)
+            header.addSubview(details)
+            layoutBar(in: header, y: 8, height: 24, trailing: [details])
         }
         var activeRows: [(id: String, view: NSView)] = []
         let targetHubObj = humanHub
@@ -853,7 +805,7 @@ extension Companion: NSPopoverDelegate {
         let sectionTitle = visibleCount == 0 ? "LISTENING SESSIONS" : "LISTENING SESSIONS · \(visibleCount)"
         agentHeader.addSubview(textLabel(sectionTitle,NSRect(x:16,y:3,width:CitoMetrics.menuWidth - 32,height:16),size:10,weight:.semibold,color:CitoPalette.secondaryText))
         host(agentHeader,id:"listening_sessions_header")
-        let allHostsTitle = "All"
+        let allHostsTitle = "All Devices"
         let byName = Dictionary(grouping: hosts, by: { $0.title.lowercased() })
         var usedNames = Set(byName.keys)
         usedNames.insert(allHostsTitle.lowercased())
@@ -878,30 +830,24 @@ extension Companion: NSPopoverDelegate {
         let labels = Dictionary(uniqueKeysWithValues: hostLabels)
         if showHostFilter {
             let filter = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 30))
-            let options: [(id: String?, title: String)] = [(nil, allHostsTitle)] + hostLabels.map { ($0.0, $0.1) }
-            let pills = options.map { option in
-                let pill = MenuControl(option.title, frame: NSRect(x: 0, y: 0, width: hubPillWidth(option.title), height: geometry.pillHeight))
-                pill.identifier = NSUserInterfaceItemIdentifier(option.id.map { "fleet_host:\($0)" } ?? "fleet_all_hosts")
-                pill.label.font = btnFont
-                pill.pressed = { [weak self] in
-                    guard let self, self.menuHostFilter != option.id else { return }
-                    self.menuHostFilter = option.id
-                    if let hostID = option.id, let key = self.renamingSessionKey,
-                       !localFleet.contains(where: { $0.host_id == hostID && rowID($0) == key }) {
-                        self.cancelSessionRename()
-                    }
-                    self.captureScrollOffsets()
-                    self.discardMountedMenuScroll = true
-                    self.menuScrollOffsets.removeValue(forKey: "active_scroll:\(targetHub)")
-                    self.menuScrollAnchors.removeValue(forKey: "active_scroll:\(targetHub)")
-                    self.rebuild(preservingEditor: true, allowMovingTrackedActions: true)
+            let choices: [InventoryPicker.Choice] = [.init("", "All Devices")] + hostLabels.map { .init($0.0, $0.1) }
+            let picker = InventoryPicker(frame: NSRect(x: CitoMetrics.menuInset, y: 3, width: CitoMetrics.menuRailWidth, height: 24),
+                id: "fleet_device_picker", label: "Device", choices: choices, selected: menuHostFilter ?? "") { [weak self] id in
+                guard let self else { return }
+                let hostID = id.isEmpty ? nil : id
+                guard menuHostFilter != hostID else { return }
+                menuHostFilter = hostID
+                if let hostID, let key = renamingSessionKey,
+                   !localFleet.contains(where: { $0.host_id == hostID && rowID($0) == key }) {
+                    cancelSessionRename()
                 }
-                return pill
+                captureScrollOffsets()
+                discardMountedMenuScroll = true
+                menuScrollOffsets.removeValue(forKey: "active_scroll:\(targetHub)")
+                menuScrollAnchors.removeValue(forKey: "active_scroll:\(targetHub)")
+                rebuild(preservingEditor: true, allowMovingTrackedActions: true)
             }
-            _ = SegmentedPillStrip.mount(in: filter, frame: filter.bounds.insetBy(dx: CitoMetrics.menuInset, dy: 2),
-                id: "fleet_host_strip", geometry: geometry, pills: pills,
-                selected: zip(options, pills).first { $0.0.id == menuHostFilter }?.1, handoff: hostStripHandoff)
-            for pill in pills { pill.label.lineBreakMode = .byTruncatingMiddle }
+            filter.addSubview(picker)
             host(filter, id: "fleet_host_filter")
         }
         let rowHeight = CitoMetrics.sessionCardHeight + CitoMetrics.sessionRowGap
@@ -1463,17 +1409,17 @@ extension Companion: NSPopoverDelegate {
         }
         let screen = status?.button?.window?.screen ?? NSScreen.main
         menuPopover.layoutRows(maxHeight: (screen?.visibleFrame.height ?? 720) - 40)
-        if let focusedID, let control: MenuControl = findView(in: root, id: focusedID), control.canBecomeKeyView {
+        if let focusedID, let control: NSControl = findView(in: root, id: focusedID), control.canBecomeKeyView {
             root.window?.makeFirstResponder(control)
         }
     }
     @objc func openDirectoryShortcut() {
         closeStatusPopover()
         if directoryVisible && (directoryPanel?.isKeyWindow == true || headless) { focusDirectorySearch() }
-        else if activeUninstallAlert == nil { openDirectoryPanel() }
+        else if confirmationSheet == nil { openDirectoryPanel() }
     }
     @objc func openMenuInbox() {
-        guard activeUninstallAlert == nil else { return }
+        guard confirmationSheet == nil else { return }
         closeStatusPopover()
         openDirectoryPanel(mode: .activity)
     }

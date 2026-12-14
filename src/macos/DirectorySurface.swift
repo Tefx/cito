@@ -128,6 +128,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     private func dismissDirectorySheet() {
         directoryRenameSheet = nil
+        dismissActivityBulkConfirmation()
         if let panel = directoryPanel, let sheet = panel.attachedSheet { panel.endSheet(sheet, returnCode: .abort) }
         #if CITO_HEADLESS_ORACLE
         testWorkspaceSheet = nil
@@ -136,7 +137,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     func resetDirectoryActionContext() {
         exitActivityReader()
-        activityClearConfirmation = nil
+        dismissActivityBulkConfirmation()
         listenAndCompose = nil
         removeAddressFallback()
         pendingMessageCopy = nil
@@ -241,20 +242,19 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         directorySearchField?.setEntryPlaceholder(directorySearchPlaceholder)
         searchBar.frame = NSRect(x: 0, y: root.bounds.height - 46, width: width, height: 46)
         searchBar.subviews.first(where: { $0 is SurfaceView })?.frame.size.width = width
-        if let track = searchBar.subviews.first(where: { $0 is SegmentedPillStrip }), let field = directorySearchField {
+        if let track = searchBar.subviews.first(where: { $0 is SegmentBar }), let field = directorySearchField {
             layoutBar(in: searchBar, insetLeft: 78, insetRight: 14, y: 9, height: 28, leading: [track], flexible: field)
         }
         let reading = showingCompactReader
         let track = facets.subviews.first { $0.identifier?.rawValue == "activity_filter_track" }
-        let hub = directoryFacetControls["dir_hub_filter"]
+        let hub = facets.subviews.first { $0.identifier?.rawValue == "directory_hub_picker" && !$0.isHidden } as? InventoryPicker
         let bulk = ["activity_mark_all_read", "activity_clear"].compactMap { directoryFacetControls[$0] }
-        let trailing = ([hub].compactMap { $0 } + bulk).filter { !$0.isHidden }
-        let trailingWidth = trailing.reduce(CGFloat.zero) { $0 + $1.reservedWidth + 4 }
+        let trailing = ([hub].compactMap { $0 as NSView? } + bulk).filter { !$0.isHidden }
+        let trailingWidth = trailing.reduce(CGFloat.zero) { $0 + (($1 as? MenuControl)?.reservedWidth ?? $1.frame.width) + 4 }
         let wrap = track?.isHidden == false && (track?.frame.maxX ?? 0) + trailingWidth + 16 > width
-        let height: CGFloat = activityClearConfirm ? 112 : reading ? 0 : Self.facetRowHeight * (wrap ? 2 : 1)
+        let height: CGFloat = reading ? 0 : Self.facetRowHeight * (wrap ? 2 : 1)
         facets.isHidden = height == 0
         facets.frame = NSRect(x: 0, y: searchBar.frame.minY - height, width: width, height: height)
-        layoutBulkConfirmation(in: facets)
         track?.frame.origin.y = 3 + (wrap ? Self.facetRowHeight : 0)
         if wrap {
             layoutBar(in: facets, insetRight: 16, y: Self.facetRowHeight + 5, height: 22, trailing: [hub].compactMap { $0 })
@@ -263,10 +263,9 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             layoutBar(in: facets, insetRight: 16, y: 5, height: 22, spacing: 4, trailing: trailing)
         }
         if let warning = directoryWarningLabel?.superview { warning.frame.size.width = width }
-        if let strip = facets.subviews.first(where: { $0.identifier?.rawValue == "directory_harness_scroll" }) as? SegmentedPillStrip {
-            let hub = directoryFacetControls["dir_hub_filter"]
-            let available = max(0, width - 16 - strip.frame.minX - (hub?.isHidden == false ? Self.directoryHubPillMaximumWidth + 6 : 0))
-            strip.frame.size.width = min(available, strip.documentView?.frame.width ?? available)
+        if let picker = facets.subviews.first(where: { $0.identifier?.rawValue == "directory_type_picker" }) as? InventoryPicker {
+            let available = width - 16 - picker.frame.minX - (hub.map { $0.frame.width + 6 } ?? 0)
+            picker.frame.size.width = min(250, max(0, available))
         }
         updateDirectoryShortcuts()
         updateDirectoryWarnings()
@@ -300,10 +299,10 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             layoutBar(in: actionBar, insetLeft: 16, insetRight: 16, y: 34, height: 24, flexible: fallback)
         }
         let listBottom = composerX > 0 ? footer : actionBar.frame.maxY
-        scroll.isHidden = activityClearConfirm || reading || (activity ? activityFilteredItems.isEmpty : directoryRows.isEmpty)
-        root.subviews.first { $0.identifier?.rawValue == "directory_empty_state" }?.isHidden = activityClearConfirm || !scroll.isHidden || reading || split
+        scroll.isHidden = reading || (activity ? activityFilteredItems.isEmpty : directoryRows.isEmpty)
+        root.subviews.first { $0.identifier?.rawValue == "directory_empty_state" }?.isHidden = !scroll.isHidden || reading || split
         scroll.frame = NSRect(x: 0, y: listBottom, width: listWidth, height: max(0, top - listBottom))
-        root.reader.isHidden = activityClearConfirm || !(reading || split)
+        root.reader.isHidden = !(reading || split)
         root.reader.back.isHidden = !reading
         root.reader.frame = NSRect(x: readerX, y: composerTop, width: width - readerX, height: max(0, top - composerTop))
         root.reader.layoutReader()
@@ -548,7 +547,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let draft = composerState.draft
         bar.isHidden = draft == nil
         guard let draft else { return }
-        let canEdit = !draftEditFenceActive && !activityClearConfirm
+        let canEdit = !draftEditFenceActive
         cancel.isEnabled = canEdit
         cancel.label.stringValue=draft.replySignalId == nil ? "Close" : "Cancel"
         cancel.frame.size.width=MenuControl.intrinsicWidth(cancel.label.stringValue)
@@ -659,8 +658,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let facetBar = NSView(frame: NSRect(x: 0, y: searchBar.frame.minY - Self.facetRowHeight,
                                            width: width, height: Self.facetRowHeight))
         facetBar.identifier = NSUserInterfaceItemIdentifier("directory_facet_bar")
-        let facetFrame = facetBar.bounds.insetBy(dx: 16, dy: 0)
-        let geometry = Self.directoryFacetGeometry
+        let facetFrame = NSRect(x: 16, y: 3, width: width - 32, height: 26)
         let scopePills = [(DirectoryScopeFilter.all, "All Nodes"), (.mine, "Mine")].map { value, title in
             directoryFacetPill(title, id: "dir_scope:\(value.rawValue)") { [weak self] in
                 guard let self else { return }
@@ -670,8 +668,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                 self.queryDirectory()
             }
         }
-        let scopeTrack = SegmentedPillStrip.mount(in: facetBar, frame: facetFrame, id: "directory_scope_track",
-                                                  geometry: geometry, pills: scopePills,
+        let scopeTrack = SegmentBar.mount(in: facetBar, frame: facetFrame, id: "directory_scope_track",
+                                                  segments: scopePills,
                                                   selected: directoryFacetControls["dir_scope:\(activeDirectoryScope.rawValue)"])
         let facetSeparator = roundedView(NSRect(x: scopeTrack.frame.maxX + 6, y: 9, width: 1, height: 14), radius: 0, color: .separatorColor)
         facetSeparator.identifier = NSUserInterfaceItemIdentifier("directory_facet_separator")
@@ -686,18 +684,15 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                 self.queryDirectory()
             }
         }
-        let activityTrack = SegmentedPillStrip.mount(in: facetBar, frame: facetFrame, id: "activity_filter_track",
-                                                     geometry: geometry, pills: actPills,
+        let activityTrack = SegmentBar.mount(in: facetBar, frame: facetFrame, id: "activity_filter_track",
+                                                     segments: actPills,
                                                      selected: directoryFacetControls["act_filter:\(activeActivityFilter.rawValue)"])
         activityTrack.isHidden = true
-        let hubPill = directoryFacetPill("All Hubs ⌄", id: "dir_hub_filter") {}
-        hubPill.maximumWidth = Self.directoryHubPillMaximumWidth
-        hubPill.label.lineBreakMode = .byTruncatingMiddle
-        hubPill.pressed = { [weak self, weak hubPill] in
-            guard self?.headless == false, let hubPill else { return }
-            hubPill.menu?.popUp(positioning: nil, at: .zero, in: hubPill)
+        let hubPicker = InventoryPicker(frame: NSRect(x: width - 136, y: 4, width: 120, height: 24),
+            id: "directory_hub_picker", label: "Directory Hub", choices: [], selected: directoryHub) { [weak self] in
+            self?.setDirectoryHub($0)
         }
-        facetBar.addSubview(hubPill)
+        facetBar.addSubview(hubPicker)
         let markReadBtn = MenuControl("Mark All Read", frame: NSRect(x: 390, y: 5, width: 88, height: 22), radius: 11)
         markReadBtn.identifier = NSUserInterfaceItemIdentifier("activity_mark_all_read")
         markReadBtn.label.font = .systemFont(ofSize: 11, weight: .medium)
@@ -748,6 +743,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         scroll.documentView = table
         directoryTableView = table
         directoryScrollView = scroll
+        hubPicker.scrollReceiver = scroll
         root.addSubview(scroll)
         let warning = NSView(frame: NSRect(x: 0, y: 362, width: root.bounds.width, height: 0))
         warning.identifier = NSUserInterfaceItemIdentifier("directory_warning")
@@ -883,8 +879,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let canReply = activityFilteredItems.indices.contains(directorySelectedIndex) &&
             activityFilteredItems[directorySelectedIndex].replyTarget != nil
         let escape = hasDirectorySearch ? "⎋ Clear Search" : showingCompactReader ? "⎋ Back to Inbox" : "⎋ Close"
-        if activityClearConfirm { directoryShortcutsLabel?.stringValue = "⎋ Cancel Confirmation" }
-        else if composerState.draft != nil {
+        if composerState.draft != nil {
             directoryShortcutsLabel?.stringValue = composerReplySignalId == nil ? "↵ Send    ⎋ Close Draft" : "↵ Send    ⎋ Cancel Reply"
         } else if activeDirectoryMode == .activity {
             directoryShortcutsLabel?.stringValue = canReply ? "↵ Reply    \(escape)" : escape
@@ -910,26 +905,16 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         layoutBar(in: footer, insetLeft: 16, insetRight: 16, y: 6, height: 16, leading: [shortcuts], flexible: summary)
     }
 
-    private static let directoryFacetGeometry = PillTrackGeometry(pillHeight: 22, pillRadius: 11)
-    private static let directoryHubPillMaximumWidth: CGFloat = 106
-
-    private func directoryPill(_ title: String, id: String, font: NSFont, geometry: PillTrackGeometry,
-                               paddingX: CGFloat = 11, action: @escaping () -> Void) -> MenuControl {
-        let width = MenuControl.intrinsicWidth(title, font: font, paddingX: paddingX)
-        let pill = MenuControl(title, frame: NSRect(x: 0, y: 0, width: width, height: geometry.pillHeight), radius: geometry.pillRadius, paddingX: paddingX)
-        pill.identifier = NSUserInterfaceItemIdentifier(id)
-        pill.label.font = font
-        pill.layoutContents()
-        pill.pressed = action
-        return pill
-    }
-
     private func directoryFacetPill(_ title: String, id: String, action: @escaping () -> Void) -> MenuControl {
-        let pill = directoryPill(title, id: id, font: .systemFont(ofSize: 11, weight: .medium),
-                                 geometry: Self.directoryFacetGeometry, paddingX: 8, action: action)
-        pill.toolTip = title
-        directoryFacetControls[id] = pill
-        return pill
+        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        let width = MenuControl.intrinsicWidth(title, font: font, paddingX: 8)
+        let segment = MenuControl(title, frame: NSRect(x: 0, y: 0, width: width, height: 26), radius: 7, paddingX: 8)
+        segment.identifier = NSUserInterfaceItemIdentifier(id)
+        segment.label.font = font
+        segment.layoutContents()
+        segment.pressed = action
+        directoryFacetControls[id] = segment
+        return segment
     }
 
     func updateDirectoryModePills() {
@@ -938,26 +923,23 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         guard let search = directorySearchField, let bar = search.superview else { return }
         search.setEntryPlaceholder(directorySearchPlaceholder)
         let actTitle = unreadCount > 0 ? "Inbox · \(min(unreadCount, 99))\(unreadCount > 99 ? "+" : "")" : "Inbox"
-        let previous = bar.subviews.compactMap { $0 as? SegmentedPillStrip }.first
-        if let previous, let dir = directoryModeDirPill, let act = directoryModeActPill, act.label.stringValue == actTitle {
-            previous.select(activeDirectoryMode == .activity ? act : dir)
-            return
+        let track: SegmentBar
+        if let existing: SegmentBar = findView(in: bar, id: "directory_mode_track") {
+            track = existing
+        } else {
+            let segments = [(DirectoryMode.directory, "Directory"), (.activity, "Inbox")].map { mode, title in
+                let segment = MenuControl(title, frame: NSRect(x: 0, y: 0, width: 84, height: 28), radius: 7)
+                segment.identifier = NSUserInterfaceItemIdentifier("dir_mode:\(mode.rawValue)")
+                segment.pressed = { [weak self] in self?.switchDirectoryMode(mode) }
+                return segment
+            }
+            track = SegmentBar.mount(in: bar, frame: NSRect(x: 78, y: 9, width: 168, height: 28),
+                                     id: "directory_mode_track", segments: segments, selected: nil)
         }
-        let handoff = previous?.capture()
-        previous?.removeFromSuperview()
-        let geometry = PillTrackGeometry(pillHeight: 24, pillRadius: 7)
-        let font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-        let dir = directoryPill("Directory", id: "dir_mode:directory", font: font, geometry: geometry) { [weak self] in
-            self?.switchDirectoryMode(.directory)
+        if let inbox: MenuControl = findView(in: track, id: "dir_mode:activity"), inbox.label.stringValue != actTitle {
+            inbox.clearFeedback(title: actTitle, accessibilityLabel: actTitle)
         }
-        let act = directoryPill(actTitle, id: "dir_mode:activity", font: font, geometry: geometry) { [weak self] in
-            self?.switchDirectoryMode(.activity)
-        }
-        directoryModeDirPill = dir
-        directoryModeActPill = act
-        let track = SegmentedPillStrip.mount(in: bar, frame: NSRect(x: 78, y: 9, width: bar.bounds.width - 92, height: 28),
-                                             id: "directory_mode_track", geometry: geometry, pills: [dir, act],
-                                             selected: activeDirectoryMode == .activity ? act : dir, handoff: handoff)
+        track.select(findView(in: track, id: "dir_mode:\(activeDirectoryMode.rawValue)"))
         layoutBar(in: bar, insetLeft: 78, insetRight: 14, y: 9, height: 28, spacing: 4, leading: [track], flexible: search)
     }
 
@@ -1183,29 +1165,34 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             return
         }
         lastDirectoryFacetSignature = signature
-        let previous = facetBar.subviews.first { $0.identifier?.rawValue == "directory_harness_scroll" } as? SegmentedPillStrip
-        let handoff = previous?.capture()
-        previous?.removeFromSuperview()
-        for key in directoryFacetControls.keys where key.hasPrefix("dir_harness:") {
-            directoryFacetControls.removeValue(forKey: key)
-        }
-
-        let choices: [(DirectoryHarnessSelection, String)] = [(.all, "All"), (.human, "People")]
+        let choices: [(DirectoryHarnessSelection, String)] = [(.all, "All Types"), (.human, "People")]
             + signature.map { (.plugin($0.id), $0.display_name) }
-        let pills = choices.map { selection, title in
-            directoryFacetPill(title, id: selection.controlID) { [weak self] in
+        let items = choices.map { InventoryPicker.Choice($0.controlID, $1) }
+        if let picker = facetBar.subviews.first(where: { $0.identifier?.rawValue == "directory_type_picker" }) as? InventoryPicker {
+            picker.replaceChoices(items, selected: directoryHarnessFilter.controlID)
+        } else {
+            let picker = InventoryPicker(frame: NSRect(x: separator.frame.maxX + 6, y: 4, width: 200, height: 24),
+                id: "directory_type_picker", label: "Directory Type", choices: items, selected: directoryHarnessFilter.controlID) { [weak self] id in
                 guard let self else { return }
-                self.directoryHarnessFilter = selection
-                self.updateDirectoryFacetStyles()
-                self.updateDirectoryEmptyState()
-                self.queryDirectory()
+                let selection: DirectoryHarnessSelection
+                switch id {
+                case DirectoryHarnessSelection.all.controlID: selection = .all
+                case DirectoryHarnessSelection.human.controlID: selection = .human
+                default:
+                    guard let provider = lastDirectoryFacetSignature?.first(where: {
+                        DirectoryHarnessSelection.plugin($0.id).controlID == id
+                    }) else { return }
+                    selection = .plugin(provider.id)
+                }
+                guard directoryHarnessFilter != selection else { return }
+                directoryHarnessFilter = selection
+                updateDirectoryFacetStyles()
+                updateDirectoryEmptyState()
+                queryDirectory()
             }
+            picker.scrollReceiver = directoryScrollView
+            facetBar.addSubview(picker)
         }
-        let x = separator.frame.maxX + 6
-        let selected = directoryFacetControls[directoryHarnessFilter.controlID]
-        let hubAllowance = enabledDirectoryHubs.count > 1 ? Self.directoryHubPillMaximumWidth + 6 : 0
-        _ = SegmentedPillStrip.mount(in: facetBar, frame: NSRect(x: x, y: 0, width: max(0, facetBar.bounds.width - 16 - x - hubAllowance), height: Self.facetRowHeight),
-                                 id: "directory_harness_scroll", geometry: Self.directoryFacetGeometry, pills: pills, selected: selected, handoff: handoff)
         updateDirectoryFacetStyles()
     }
 
@@ -1235,36 +1222,24 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         bar.subviews.first { $0.identifier?.rawValue == "directory_facet_separator" }?.isHidden = isActivity
         for (trackID, selectionID, hidden) in [
             ("directory_scope_track", "dir_scope:\(activeDirectoryScope.rawValue)", isActivity),
-            ("directory_harness_scroll", directoryHarnessFilter.controlID, isActivity),
-            ("activity_filter_track", "act_filter:\(activeActivityFilter.rawValue)", !isActivity || activityClearConfirm)
+            ("activity_filter_track", "act_filter:\(activeActivityFilter.rawValue)", !isActivity)
         ] {
-            let strip = bar.subviews.first { $0.identifier?.rawValue == trackID } as? SegmentedPillStrip
-            strip?.isHidden = hidden
-            if let selected = directoryFacetControls[selectionID] { strip?.select(selected) }
+            let segments = bar.subviews.first { $0.identifier?.rawValue == trackID } as? SegmentBar
+            segments?.isHidden = hidden
+            segments?.select(directoryFacetControls[selectionID])
         }
-        if let hub = directoryFacetControls["dir_hub_filter"], let markRead = directoryFacetControls["activity_mark_all_read"], let clear = directoryFacetControls["activity_clear"] {
-            let hubs = enabledDirectoryHubs
-            hub.isHidden = hubs.count <= 1 || activityClearConfirm
-            let title = directoryHub.isEmpty ? "All Hubs" : directoryHub
-            let shown = "\(title) ⌄"
-            if !hub.isHidden, (hub.label.stringValue != shown || hub.menu?.items.compactMap { $0.representedObject as? String } != [""] + hubs) {
-                hub.label.stringValue = shown
-                hub.toolTip = "Hub: \(title)"
-                hub.setAccessibilityLabel("Hub: \(title)")
-                let menu = NSMenu()
-                for name in [""] + hubs {
-                    let item = ActionMenuItem(title: name.isEmpty ? "All Hubs" : name, action: #selector(ActionMenuItem.choose), keyEquivalent: "")
-                    item.target = item
-                    item.representedObject = name
-                    item.state = name == directoryHub ? .on : .off
-                    item.selected = { [weak self] in self?.setDirectoryHub(name) }
-                    menu.addItem(item)
-                }
-                hub.menu = menu
-            }
-            markRead.isHidden = !isActivity || activityClearConfirm
-            clear.isHidden = markRead.isHidden
+        if let picker = bar.subviews.first(where: { $0.identifier?.rawValue == "directory_type_picker" }) as? InventoryPicker {
+            picker.isHidden = isActivity
+            picker.select(picker.itemArray.first { $0.identifier?.rawValue == directoryHarnessFilter.controlID })
+            picker.scrollReceiver = directoryScrollView
         }
+        if let hub = bar.subviews.first(where: { $0.identifier?.rawValue == "directory_hub_picker" }) as? InventoryPicker {
+            let names = enabledDirectoryHubs
+            hub.isHidden = names.count <= 1
+            hub.replaceChoices([.init("", "All Hubs")] + names.map { .init($0, $0) }, selected: directoryHub)
+        }
+        directoryFacetControls["activity_mark_all_read"]?.isHidden = !isActivity
+        directoryFacetControls["activity_clear"]?.isHidden = !isActivity
         layoutComposer()
         layoutWorkspaceChrome()
         refreshMessageReader()
@@ -1467,7 +1442,6 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             pendingMessageCopy = nil
             if selectionChanged {
                 exitActivityReader()
-                activityClearConfirmation = nil
             }
         }
         activityFilteredItems = items
@@ -1527,7 +1501,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         ensureDirectoryPanel()
         if !directoryVisible || activeDirectoryMode != mode {
             prepareDirectoryMode(mode)
-            activityClearConfirmation = nil
+            dismissActivityBulkConfirmation()
             directoryVisible = true
             refreshDirectoryViews()
             updateDirectoryFacetStyles()
@@ -1658,15 +1632,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     func handleDirectoryKey(_ key: String) {
         let key = key.lowercased()
-        if activityClearConfirm {
-            if key == "return", let confirm = directoryPanel?.firstResponder as? MenuControl,
-               confirm.identifier?.rawValue == "activity_clear_confirm_commit" {
-                confirm.performClick(nil)
-                return
-            }
-            if key == "escape" { dismissActivityBulkConfirmation() }
-            return
-        }
+        guard !activityClearConfirm else { return }
         guard allowPanelKey(key, in: directoryPanel), !handleTextEditShortcut(key, in: directoryPanel) else { return }
         if (key == "up" || key == "down"), let editor = composerInputField?.currentEditor(),
            directoryPanel?.firstResponder === editor { return }
@@ -1690,7 +1656,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             }
         case "return":
             if let focused = directoryPanel?.firstResponder as? NSControl,
-               (focused is MenuControl || focused is NSButton), !focused.isHiddenOrHasHiddenAncestor,
+               (focused is MenuControl || focused is NSButton || focused is InventoryPicker), !focused.isHiddenOrHasHiddenAncestor,
                !focused.visibleRect.isEmpty {
                 if focused.isEnabled { focused.performClick(nil) }
                 return
@@ -2033,7 +1999,6 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             activityBody = nil
             if pendingMessageCopy?.requestId == latestDirectoryActionRequestId { directoryActionOwner = nil }
             pendingMessageCopy = nil
-            activityClearConfirmation = nil
             exitActivityReader()
             layoutComposer()
             refreshMessageReader()

@@ -18,11 +18,7 @@ enum CitoMetrics {
     static let inboxCardHeight: CGFloat = 50
     static let cardInset: CGFloat = 12
     static let cardRadius: CGFloat = 10
-    static let hubSegments = PillTrackGeometry(pillHeight: 22, pillRadius: 11)
-    static let segmentRailHitHeight: CGFloat = 5
-    static let segmentRailMinimumThumb: CGFloat = 12
     static let segmentFocusWidth: CGFloat = 2
-    static let segmentSlideDuration: TimeInterval = 0.18
     static let controlHoverDuration: TimeInterval = 0.09
 }
 
@@ -108,17 +104,6 @@ enum CitoPalette {
     static let controlFocus = adaptive(
         NSColor(srgbRed: 0.29, green: 0.16, blue: 0.66, alpha: 1),
         NSColor(srgbRed: 0.82, green: 0.72, blue: 1.00, alpha: 1))
-    // Give small status indicators headroom over the track's stacked hover tint.
-    static func segmentInk(_ color: NSColor) -> NSColor {
-        NSColor(name: nil) { appearance in
-            let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            var ink = color
-            appearance.performAsCurrentDrawingAppearance {
-                ink = color.blended(withFraction: 0.22, of: dark ? .white : .black) ?? color
-            }
-            return ink
-        }
-    }
     static let segmentFocus = infoText
     static let prominentPressedFill = NSColor(srgbRed: 0, green: 64.0/255, blue: 145.0/255, alpha: 1)
     static let destructivePressedFill = NSColor(srgbRed: 151.0/255, green: 20.0/255, blue: 29.0/255, alpha: 1)

@@ -71,7 +71,7 @@ fn settings_banners_follow_the_originating_tab_and_hub() {
     super::settlement::open_settings(&f, p, &cfg, "channels");
     control(&f, p, "pair_channel:channel");
     let action = latest(&f, p, "channel_pair");
-    control(&f, p, "channel_hub_selector:work");
+    pick(&f, p, "channel_hub_picker", "work");
     f.send(p, json!({"op":"settings","source_op":"channel_pair","request_id":action["request_id"],"hub":action["hub"],"channel_id":"channel","ok":false,"error":"Pairing failed on the previous Hub."}));
     let switched = inspect(&f, p);
     assert_eq!(switched["pending_controls"], json!([]));
@@ -83,7 +83,7 @@ fn settings_banners_follow_the_originating_tab_and_hub() {
         inspect(&f, p).settings("settings_error_label")["text"],
         "Could not refresh setup."
     );
-    control(&f, p, "channel_hub_selector:personal");
+    pick(&f, p, "channel_hub_picker", "personal");
     assert!(inspect(&f, p).settings("settings_error_banner").is_null());
 
     control(&f, p, "pair_channel:channel");
@@ -135,7 +135,7 @@ fn alternating_channel_inventories_do_not_rebuild_global_surfaces() {
         personal.settings("channel_inventory_error")["text"],
         "Personal inventory unavailable"
     );
-    control(&f, p, "channel_hub_selector:work");
+    pick(&f, p, "channel_hub_picker", "work");
     let work = inspect(&f, p);
     assert!(work.settings("settings_channel:channel-work").is_object());
     assert_eq!(
@@ -739,26 +739,19 @@ fn v45_activity_copy_survives_cell_replacement_and_confirmation_stays_mounted() 
     send_fixture(&f, p, frame.clone());
     control(&f, p, "reader_copy:personal:stable");
     control(&f, p, "activity_clear");
-    f.send(
-        p,
-        json!({"op":"test_hover","id":"activity_clear_confirm_cancel","hovered":true}),
-    );
     let before = inspect(&f, p);
-    let confirm = before.directory("activity_clear_confirm_cancel");
+    let confirm = before.directory("confirmation_cancel");
     frame["activity"][0]["message"] = json!("Build ready with details");
     send_fixture(&f, p, frame.clone());
     let after = inspect(&f, p);
     assert_eq!(
-        after.directory("activity_clear_confirm_cancel")["instance"],
+        after.directory("confirmation_cancel")["instance"],
         confirm["instance"]
     );
-    assert_eq!(
-        after.directory("activity_clear_confirm_cancel")["hovered"],
-        true
-    );
+    assert_eq!(after.directory("confirmation_cancel")["focused"], true);
     let underlying = after.directory("reader_copy:personal:stable");
-    assert!(underlying.is_null() || underlying["enabled"] == false);
-    control(&f, p, "activity_clear_confirm_cancel");
+    assert_eq!(underlying["hidden"], false);
+    control(&f, p, "confirmation_cancel");
     assert_eq!(
         inspect(&f, p).directory("reader_copy:personal:stable")["text"],
         "✓ Copied"

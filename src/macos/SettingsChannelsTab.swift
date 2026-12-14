@@ -67,12 +67,6 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
     var settlementFocus: [String]?
     private weak var companion: Companion?
     private var actionRefreshes: [() -> Void] = []
-    private struct InlineConfirmation {
-        let control: MenuControl
-        let title: String
-        let help: String?
-    }
-    private var inlineConfirmation: InlineConfirmation?
     fileprivate var deliveryModes: [String: ChannelDeliveryMode] = [:]
 
     init(hub: String, authority: Hub?, channels: [ChannelSetupItem], companion: Companion) {
@@ -406,33 +400,42 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
         if companion.mountedChannelsSettings === self { refreshMountedActions() }
     }
 
-    fileprivate func confirmInline(_ control: MenuControl, as title: String, perform: @escaping () -> Void) {
-        // The second activation is required on the same mounted, authorized control.
-        control.reservedTitles.append((title, nil))
-        control.pressed = { [weak self, weak control] in
-            guard let self, let control, let companion, companion.mountedChannelsSettings === self,
-                  companion.settingsVisible, companion.activeSettingsTab == .channels, companion.mountedUpdates == nil,
-                  ownsAuthority(in: companion) else { return }
-            if inlineConfirmation?.control === control {
-                cancelInlineConfirmation()
-                perform()
-            } else {
-                cancelInlineConfirmation()
-                inlineConfirmation = .init(control: control, title: control.label.stringValue, help: control.toolTip)
-                control.clearFeedback(title: title, accessibilityLabel: title)
-                control.toolTip = "Activate again to confirm, or press Escape to cancel."
-            }
+    fileprivate enum ResetIntent {
+        case clearService, unpair
+
+        var operation: String { self == .clearService ? "disconnect_human_channel" : "channel_unpair" }
+        var title: String { self == .clearService ? "Clear Service" : "Unpair" }
+
+        func allowed(_ row: ChannelSetupItem, _ app: Companion) -> Bool {
+            !app.draftEditFenceActive && row.channel_authority != nil &&
+                (self == .clearService ? row.can_clear_hub == true : row.can_unpair == true)
         }
     }
 
-    @discardableResult
-    func cancelInlineConfirmation(restoringFocus: Bool = false) -> Bool {
-        guard let confirmation = inlineConfirmation else { return false }
-        inlineConfirmation = nil
-        confirmation.control.clearFeedback(title: confirmation.title, accessibilityLabel: confirmation.title)
-        confirmation.control.toolTip = confirmation.help
-        if restoringFocus { window?.makeFirstResponder(confirmation.control) }
-        return true
+    fileprivate func confirmReset(_ intent: ResetIntent, channel id: String) {
+        guard let companion, let window = companion.settingsPanel,
+              companion.mountedChannelsSettings === self, companion.settingsVisible,
+              companion.activeSettingsTab == .channels, companion.mountedUpdates == nil, canAct(in: companion),
+              let row = currentChannel(id, in: companion), intent.allowed(row, companion),
+              let captured = row.channel_authority else { return }
+        let account = companion.channelsPresentation(hub: hub).user
+        let target = "\(row.display_name) on \(hub)"
+        let scope = intent == .clearService
+            ? "Clear the shared service configuration for \(target). It will stop serving this Hub until configured again. Personal bindings are kept."
+            : "Remove the personal binding for @\(account) from \(target). The shared Hub service and other accounts are not changed."
+        let hub = self.hub
+        companion.presentConfirmationSheet(companion.makeConfirmationAlert(title: "\(intent.title): \(target)?",
+            detail: scope, confirm: intent.title, destructive: true), over: window) { [weak companion] confirmed in
+            guard let companion, confirmed, companion.settingsVisible,
+                  companion.activeSettingsTab == .channels, companion.mountedUpdates == nil,
+                  let mounted = companion.mountedChannelsSettings, mounted.hub == hub, mounted.canAct(in: companion), !companion.isPending(intent.operation, hub: hub, target: id),
+                  let current = mounted.currentChannel(id, in: companion), intent.allowed(current, companion),
+                  current.channel_authority == captured, current.service_identity == row.service_identity else { return }
+            companion.emit(["op": intent.operation, "hub": hub, "channel_id": id,
+                            "reset_hub": intent == .clearService, "reset_user": intent == .unpair,
+                            "expected_authority": captured.wireValue,
+                            "expected_service_identity": row.service_identity as Any? ?? NSNull()])
+        }
     }
 
     func settleFocus(channel id: String, scope: String) {
@@ -787,7 +790,7 @@ extension Companion {
         emit(action)
     }
 
-    func mountChannelHubBar(in root: NSView, top: CGFloat, renderedHub: String, handoff: SegmentedPillStrip.Handoff?) {
+    func mountChannelHubBar(in root: NSView, top: CGFloat, renderedHub: String) {
         let hubs = enabledChannelHubs
         guard hubs.count > 1 else { return }
         let height = CitoMetrics.settingsHubBarHeight
@@ -802,28 +805,19 @@ extension Companion {
                                    color: .labelColor.withAppearanceAlpha(0.08))
         divider.autoresizingMask = [.width]
         bar.addSubview(divider)
-        let stripX = inset + 34
-        let stripWidth = bar.bounds.width - stripX - inset
-        let pills = hubs.map { name in
-            let shown = compactAddressLabel(name, maxWidth: stripWidth - 4, font: .systemFont(ofSize: 11, weight: .medium), paddingX: 11, leadingSymbol: nil)
-            let pill = MenuControl(shown, frame: NSRect(x: 0, y: 0, width: max(64, MenuControl.intrinsicWidth(shown)), height: 22), radius: 11)
-            pill.toolTip = name; pill.setAccessibilityLabel(name)
-            pill.identifier = NSUserInterfaceItemIdentifier("channel_hub_selector:\(name)")
-            pill.pressed = { [weak self] in
-                guard let self, settingsChannels.selectedHub != name else { return }
-                disarmSettingsConfirmations()
-                settingsChannels.selectedHub = name
-                emit(["op": "open_settings", "hub": name])
-                rebuildSettingsPanel(preservingEditor: false, tabs: [.channels])
-            }
-            return pill
+        let x = inset + 34
+        let picker = InventoryPicker(frame: NSRect(x: x, y: (height - 24) / 2, width: bar.bounds.width - x - inset, height: 24),
+            id: "channel_hub_picker", label: "Settings Hub",
+            choices: hubs.map { .init($0, $0) }, selected: renderedHub) { [weak self] name in
+            guard let self, effectiveChannelHub != name, enabledChannelHubs.contains(name) else { return }
+            disarmSettingsConfirmations()
+            settingsChannels.selectedHub = name
+            emit(["op": "open_settings", "hub": name])
+            rebuildSettingsPanel(preservingEditor: false, tabs: [.channels])
         }
+        picker.autoresizingMask = [.width]
+        bar.addSubview(picker)
         root.addSubview(bar)
-        mountSettingsPills(in: bar, frame: NSRect(x: stripX, y: (height - 26) / 2, width: stripWidth, height: 26),
-            id: "channel_hub_strip", geometry: CitoMetrics.hubSegments, pills: pills,
-            selected: pills.first { $0.identifier?.rawValue == "channel_hub_selector:\(renderedHub)" }, handoff: handoff)
-        let strip: SegmentedPillStrip? = findView(in: bar, id: "channel_hub_strip")
-        strip?.autoresizingMask.insert(.width)
     }
 
     private func makeInboxScopeControl(id: String, inbox: ChannelsPresentation, enabled: Bool, pending: Bool) -> MenuControl {
@@ -1115,10 +1109,9 @@ extension Companion {
                 clear.reservedTitles = [(clearTitle, nil), (clearingTitle, nil)]
                 clear.style = .destructiveHover
                 clear.identifier=NSUserInterfaceItemIdentifier("clear_channel_service:\(ch.id)")
-                channelsView.confirmInline(clear, as: "Confirm Clear") { [weak self] in
-                    self?.emit(["op":"disconnect_human_channel","hub":renderedHub,"channel_id":chId,"reset_hub":true,"reset_user":false])
-                }
-                channelsView.bindAction(clear, channel: chId, operation: "disconnect_human_channel", pendingTitle: clearingTitle) { row, ui in !ui.draftEditFenceActive && row.can_clear_hub == true }
+                clear.pressed = { [weak channelsView] in channelsView?.confirmReset(.clearService, channel: chId) }
+                channelsView.bindAction(clear, channel: chId, operation: ChannelsSettingsView.ResetIntent.clearService.operation, pendingTitle: clearingTitle,
+                                        allows: ChannelsSettingsView.ResetIntent.clearService.allowed)
                 hubStratum.addSubview(clear)
                 gatewayLeading.append(clear)
             }
@@ -1246,9 +1239,9 @@ extension Companion {
                     }
                     return pill
                 }
-                mountSettingsPills(in: hubStratum, frame: NSRect(x: 12, y: 35, width: stratumTextWidth - allowance, height: 26),
-                    id: "channel_delivery_mode_track:\(ch.id)", geometry: CitoMetrics.hubSegments, pills: pills,
-                    selected: pills.first { $0.identifier?.rawValue == "channel_delivery_mode:\(ch.id):\(selected.rawValue)" }, handoff: nil)
+                SegmentBar.mount(in: hubStratum, frame: NSRect(x: 12, y: 35, width: stratumTextWidth - allowance, height: 26),
+                    id: "channel_delivery_mode_track:\(ch.id)", segments: pills,
+                    selected: pills.first { $0.identifier?.rawValue == "channel_delivery_mode:\(ch.id):\(selected.rawValue)" })
             }
             if disclosure && !personalCollapsed && gatewayActive {
                 let hideTitle = "▾ Hide manual entry"
@@ -1276,7 +1269,7 @@ extension Companion {
                 let pairBtn = MenuControl(pairTitle, frame: NSRect(x: 12, y: 6, width: 0, height: 24), leadingSymbol: pairSymbol, radius: 6, paddingX: pairingActionPadding)
                 if personalCollapsed { pairBtn.label.font = .systemFont(ofSize: 10.5) }
                 pairBtn.reservedTitles = [(pairTitle, pairSymbol), ("Pairing…", nil)]
-                pairBtn.toolTip = ch.pairing_help_text
+                pairBtn.toolTip = ch.pairing_help_text ?? pairTitle
                 pairBtn.identifier = NSUserInterfaceItemIdentifier("pair_channel:\(ch.id)")
                 pairBtn.pressed = { [weak channelsView] in channelsView?.submit(.pair, channel: chId) }
                 channelsView.bindAction(pairBtn, channel: chId, operation: "channel_pair", pendingTitle: "Pairing…") { row, _ in
@@ -1354,11 +1347,10 @@ extension Companion {
                 unpair.reservedTitles = [("Unpair", nil), ("Unpairing…", nil)]
                 unpair.style = .destructiveHover
                 unpair.identifier=NSUserInterfaceItemIdentifier("unpair_channel:\(ch.id)")
-                channelsView.confirmInline(unpair, as: "Confirm Unpair") { [weak self] in
-                    self?.emit(["op":"channel_unpair","hub":renderedHub,"channel_id":chId,"reset_user":true])
-                }
+                unpair.pressed = { [weak channelsView] in channelsView?.confirmReset(.unpair, channel: chId) }
                 unpair.isHidden = !canUnpair
-                channelsView.bindAction(unpair, channel: chId, operation: "channel_unpair", pendingTitle: "Unpairing…") { row, ui in !ui.draftEditFenceActive && row.can_unpair == true }
+                channelsView.bindAction(unpair, channel: chId, operation: ChannelsSettingsView.ResetIntent.unpair.operation, pendingTitle: "Unpairing…",
+                                        allows: ChannelsSettingsView.ResetIntent.unpair.allowed)
                 if gatewayActive {
                     userStratum.addSubview(unpair); personalActions.append(unpair)
                 } else {

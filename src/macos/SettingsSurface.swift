@@ -31,7 +31,6 @@ final class SettingsCheckbox: NSButton {
 final class SettingsRootView: NSView {
     var sharingOptionsExpanded = false
     var hubMenu: String?
-    var hubRemoval: Hub?
     var layoutChrome: (() -> Void)?
 
     override func resizeSubviews(withOldSize oldSize: NSSize) {
@@ -72,23 +71,6 @@ private final class SettingsScrollView: NSScrollView {
             if document.frame.size != size { document.setFrameSize(size) }
         }
     }
-}
-
-private final class SettingsPillClipView: NSClipView {
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        if let hit = super.hitTest(point) { return hit }
-        // A sibling Settings document scroll can leave AppKit's clip hit test
-        // without a target even though the pills still occupy this viewport.
-        let local = convert(point, from: superview)
-        guard !isHiddenOrHasHiddenAncestor, bounds.contains(local) else { return nil }
-        return documentView?.hitTest(local)
-    }
-}
-
-func mountSettingsPills(in container: NSView, frame: NSRect, id: String, geometry: PillTrackGeometry,
-                       pills: [MenuControl], selected: MenuControl?, handoff: SegmentedPillStrip.Handoff?) {
-    _ = SegmentedPillStrip.mount(in: container, frame: frame, id: id, spacing: 4,
-        geometry: geometry, pills: pills, selected: selected, handoff: handoff, clipView: SettingsPillClipView(frame: .zero))
 }
 
 // Reserve wrapping height at the narrowest supported viewport, including
@@ -403,7 +385,8 @@ extension Companion {
 
     func handleSettingsKey(_ key: String) {
         let key = key.lowercased()
-        guard allowPanelKey(key, in: settingsPanel), !handleTextEditShortcut(key, in: settingsPanel) else { return }
+        guard confirmationSheet?.parent !== settingsPanel || confirmationSheet == nil,
+              allowPanelKey(key, in: settingsPanel), !handleTextEditShortcut(key, in: settingsPanel) else { return }
         switch key {
         case "command-comma": openSettingsPanel()
         case "command-w": if headless && settingsVisible { settingsPanel?.performClose(nil) }
@@ -412,12 +395,7 @@ extension Companion {
             guard let tab: SettingsTab = ["command-1": .apps, "command-2": .channels, "command-3": .hubs][key] else { return }
             navigateSettings(to: tab)
         case "escape":
-            if let hub = settingsRoot?.hubRemoval {
-                settingsRoot?.hubRemoval = nil
-                repaintHubOptions(focus: "remove_hub:\(hub.name)")
-            } else if mountedChannelsSettings?.cancelInlineConfirmation(restoringFocus: true) == true {
-                return
-            } else if let updates = mountedUpdates {
+            if let updates = mountedUpdates {
                 if !updates.cancelConfirmation() { closeUpdates() }
             }
             else if !draftEditFenceActive && activeSettingsTab == .hubs && hubForm.isOpen {
@@ -426,7 +404,7 @@ extension Companion {
             else if !draftEditFenceActive && activeSettingsTab == .channels, let mounted = mountedChannelsSettings { cancelChannelEditing(in: mounted) }
             else { closeSettingsPanel() }
         case "return":
-            if let focused = settingsPanel?.firstResponder as? MenuControl {
+            if let focused = settingsPanel?.firstResponder as? NSControl, focused is MenuControl || focused is InventoryPicker {
                 if !focused.isHiddenOrHasHiddenAncestor { focused.performClick(nil) }
                 return
             }
@@ -567,13 +545,7 @@ extension Companion {
         settingsDirty = false
         settingsDeferredTabs.subtract(targets)
         let replaceChrome = full && targets == allTabs
-        let stripIDs = ["settings_tab_track", "channel_hub_strip", "host_hub_addr_track", "settings_hub_auth_track",
-                        "host_hub_trust_track", "settings_hub_trust_track", "host_hub_auth_track"]
         let focusedControl = window.firstResponder as? NSControl
-        let handoffs = Dictionary(uniqueKeysWithValues: stripIDs.compactMap { id -> (String, SegmentedPillStrip.Handoff)? in
-            let strip: SegmentedPillStrip? = findView(in: root, id: id)
-            return strip.map { (id, $0.capture()) }
-        })
         let replacingEditor = targets.contains(active)
         let focused = replacingEditor ? settingsFieldControls.first { $0.value.currentEditor() != nil && $0.value.currentEditor() === window.firstResponder } : nil
         let focusedId = focused?.key
@@ -594,7 +566,7 @@ extension Companion {
 
         let header: NSView? = findView(in: root, id: "settings_header")
         if header == nil {
-            mountSettingsChrome(in: root, handoff: handoffs["settings_tab_track"])
+            mountSettingsChrome(in: root)
         }
         // Size replacement documents against the mounted chrome before updating its height.
         let mountedTop = settingsContentTop(in: root)
@@ -610,7 +582,7 @@ extension Companion {
                 oldBar.removeFromSuperview()
             }
             if active == .channels {
-                mountChannelHubBar(in: root, top: mountedTop, renderedHub: renderedHub, handoff: handoffs["channel_hub_strip"])
+                mountChannelHubBar(in: root, top: mountedTop, renderedHub: renderedHub)
             }
         }
         let hubBar = channelHubBar()
@@ -627,7 +599,7 @@ extension Companion {
             switch tab {
             case .apps: buildAppsTab(in: scroll)
             case .channels: buildChannelsTab(in: scroll, renderedHub: renderedHub, previous: previousChannels)
-            case .hubs: buildHubsTab(in: scroll, handoffs: handoffs)
+            case .hubs: buildHubsTab(in: scroll)
             }
             retileSettingsScroll(scroll, style: testScrollerStyleOverride ?? scroll.scrollerStyle)
         }
@@ -739,7 +711,7 @@ extension Companion {
         let width = root.bounds.width
         if let header: NSView = findView(in: root, id: "settings_header") {
             header.frame = NSRect(x: 0, y: root.bounds.height - 48, width: width, height: 48)
-            if let track: SegmentedPillStrip = findView(in: header, id: "settings_tab_track") {
+            if let track: SegmentBar = findView(in: header, id: "settings_tab_track") {
                 track.frame.origin.x = max(78, floor((width - track.frame.width) / 2))
             }
         }
@@ -762,13 +734,14 @@ extension Companion {
         }
         for case let scroll as SettingsScrollView in root.subviews {
             let channels = scroll.identifier?.rawValue == SettingsTab.channels.scrollId
+            if channels, let hubBar, let picker: InventoryPicker = findView(in: hubBar, id: "channel_hub_picker") { picker.scrollReceiver = scroll }
             layoutSettingsScroll(scroll, top: channels ? hubBar?.frame.minY ?? top : top,
                                  keepTop: keepAppsAtTop && scroll.identifier?.rawValue == SettingsTab.apps.scrollId)
         }
         mountedUpdates?.frame = NSRect(x: 0, y: 44, width: width, height: top - 44)
     }
 
-    private func mountSettingsChrome(in root: NSView, handoff: SegmentedPillStrip.Handoff?) {
+    private func mountSettingsChrome(in root: NSView) {
         // Header & Segmented Tab Bar (520 × 48 pt, y: 412)
         let header = NSView(frame: NSRect(x: 0, y: 412, width: 520, height: 48))
         header.identifier = NSUserInterfaceItemIdentifier("settings_header")
@@ -784,11 +757,11 @@ extension Companion {
             pill.pressed = { [weak self] in self?.navigateSettings(to: tab) }
             return pill
         }
-        let width = PillTrackGeometry.trailingWidth(widths: pills.map { $0.frame.width }, spacing: 4)
+        let width = pills.reduce(0) { $0 + $1.frame.width }
         root.addSubview(header)
-        mountSettingsPills(in: header, frame: NSRect(x: max(78, floor((520 - width) / 2)), y: 10, width: width, height: 28),
-            id: "settings_tab_track", geometry: PillTrackGeometry(pillHeight: 24, pillRadius: 7), pills: pills,
-            selected: pills.first { $0.identifier?.rawValue == "settings_tab:\(activeSettingsTab.rawValue)" }, handoff: handoff)
+        SegmentBar.mount(in: header, frame: NSRect(x: max(78, floor((520 - width) / 2)), y: 10, width: width, height: 28),
+            id: "settings_tab_track", segments: pills,
+            selected: pills.first { $0.identifier?.rawValue == "settings_tab:\(activeSettingsTab.rawValue)" })
         let headerDivider = roundedView(NSRect(x: 0, y: 0, width: 520, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08))
         headerDivider.autoresizingMask = [.width]
         header.addSubview(headerDivider)
@@ -814,7 +787,7 @@ extension Companion {
     }
 
     private func updateSettingsChrome(in root: NSView) -> Bool {
-        if let track: SegmentedPillStrip = findView(in: root, id: "settings_tab_track"),
+        if let track: SegmentBar = findView(in: root, id: "settings_tab_track"),
            let selected: MenuControl = findView(in: track, id: "settings_tab:\(activeSettingsTab.rawValue)") {
             track.select(selected)
         }
@@ -877,8 +850,7 @@ extension Companion {
 
     func disarmSettingsConfirmations() {
         settingsRoot?.hubMenu = nil
-        settingsRoot?.hubRemoval = nil
-        _ = mountedChannelsSettings?.cancelInlineConfirmation()
+        cancelConfirmationSheet(for: settingsPanel)
     }
 
     func closeSettingsPanel() {
@@ -894,12 +866,6 @@ extension Companion {
         settingsChannels.subscribedHub = ""
         settingsBannerError = nil; hostPort.error = nil
         if !hubForm.isOpen { hubForm.error = nil }
-        if let alert = activeUninstallAlert {
-            finishUninstallAlert(alert, confirmed: false)
-            if !headless, settingsPanel?.attachedSheet === alert.window {
-                settingsPanel?.endSheet(alert.window, returnCode: .abort)
-            }
-        }
         settingsDirty = true
         settingsPanel?.orderOut(nil)
         restoreAccessoryPolicyIfNoWindows()

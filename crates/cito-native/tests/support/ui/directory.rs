@@ -521,7 +521,7 @@ fn local_candidates_recover_their_resolved_hub_without_listening() {
             control(&f, p, &recovery);
             let s = inspect(&f, p);
             assert_eq!(s["directory_hub"], "");
-            assert_eq!(s.menu("header_hub_strip")["selected_id"], "hub:personal");
+            assert_eq!(s.menu("menu_hub_picker")["selected_id"], "personal");
             if let Some(intent) = action {
                 let request = latest(&f, p, "hub_action");
                 assert_eq!(f.frames_for(p, "hub_action").count(), actions + 1);
@@ -677,8 +677,12 @@ fn local_candidate_quick_select_and_correlated_listen_promote_without_sending() 
         ui,
         json!({"op":"test_open_panel","surface":"directory","quick_select":true}),
     );
-    cycle.until(|s| s.directory("dir_harness:fixture").is_object());
-    control(&f, ui, "dir_harness:fixture");
+    cycle.until(|s| {
+        s.directory("directory_type_picker")
+            .option("dir_harness:fixture")
+            .is_object()
+    });
+    pick(&f, ui, "directory_type_picker", "dir_harness:fixture");
     f.send(
         ui,
         json!({"op":"test_directory_query","query":"#session-1"}),
@@ -960,7 +964,7 @@ fn directory_warning_tooltip_keeps_the_hub_name_but_not_raw_auth_diagnostics() {
     let f = Fixture::new(json!({"hubs":{"local":{"url":"local://"},
         "work":{"url":format!("http://127.0.0.1:{hub_port}"),"authMode":"none"}}}));
     let mut cycle = RelayLoop::new(&f);
-    cycle.until(|s| s.menu("hub:work").is_object());
+    cycle.until(|s| s.menu("menu_hub_picker").option("work").is_object());
     cycle.control("open_directory");
     let s = cycle.until(|s| s.directory("directory_warning_label")["hidden"] == false);
     assert_eq!(
@@ -1033,7 +1037,7 @@ r.urlopen(p['redirect_uri'][0] + '?' + u.urlencode({'state': p['state'][0], 'cod
         meta.clone(),
     );
     f.action_ok(json!({"op":"hub_action","hub":"work","action":"login"}));
-    cycle.until(|s| s.menu("hub:work").is_object());
+    cycle.until(|s| s.menu("menu_hub_picker").option("work").is_object());
     wait(|| {
         f.snapshot()["hubs"].as_array().unwrap().iter().any(|hub| {
             hub["name"] == "work" && hub["capabilities"]["auth_reason"] == "oidc_role_denied"
@@ -1046,7 +1050,7 @@ r.urlopen(p['redirect_uri'][0] + '?' + u.urlencode({'state': p['state'][0], 'cod
     cycle.until(|s| s["directory_open"] == true);
     f.send(
         cycle.ui,
-        json!({"op":"test_select_directory_hub","value":""}),
+        json!({"op":"test_pick","id":"directory_hub_picker","choice":""}),
     );
     let request = latest(&f, cycle.ui, "query_directory");
     f.action_ok(request.clone());
@@ -1548,13 +1552,9 @@ fn v41_directory_copy_drafts_and_activity_confirmation_survive_only_valid_transi
         json!({"op":"directory","peers":[],"activity_filter":"all","activity_snapshot":"1:fixture","activity_bulk":{"version":1,"clear_history_snapshot":"protected-clear"},"activity_total":1,"activity":[{"hub":"personal","signal_id":"observed","listener_id":"agent","from_user":"bob","from_host_name":"desktop","from_title":"Build","target_harness":"fixture","target_title":"Session","target_scoped_id":"personal:agent","message":"Build ready","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":false}]}),
     );
     control(&f, p, "activity_clear");
-    assert!(!inspect(&f, p)
-        .directory("activity_clear_confirm_commit")
-        .is_null());
+    assert!(!inspect(&f, p).directory("confirmation_accept").is_null());
     f.send(p, json!({"op":"test_directory_query","query":"Build"}));
-    assert!(inspect(&f, p)
-        .directory("activity_clear_confirm_commit")
-        .is_null());
+    assert!(inspect(&f, p).directory("confirmation_accept").is_null());
     f.send(p, json!({"op":"test_directory_key","key":"return"}));
     inspect(&f, p);
     assert!(f.frames_for(p, "ack_signals").next().is_none());
@@ -1607,7 +1607,7 @@ fn directory_rename_retains_the_draft_until_cancel_close_or_authorized_commit() 
         if !initial_hub.is_empty() {
             f.send(
                 p,
-                json!({"op":"test_select_directory_hub","value":initial_hub}),
+                json!({"op":"test_pick","id":"directory_hub_picker","choice":initial_hub}),
             );
         }
         publish(initial_hub, json!([row]));
@@ -2053,13 +2053,16 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
         json!({"op":"directory","peers":[],"activity":[frame["activity"][0]],"activity_filter":"all","activity_query":"Review ready","activity_total":2,"activity_unread_count":2,"activity_bulk":{"version":1,"mark_read_snapshot":"query-read-fence"},"unread_count":3}),
     );
     control(&f, p, "activity_mark_all_read");
-    let confirmation = inspect(&f, p).directory("activity_clear_confirm_label");
-    assert!(confirmation["text"]
+    let confirmation = inspect(&f, p).directory("confirmation_sheet");
+    assert!(confirmation["informative_text"]
         .as_str()
         .unwrap()
         .contains("Review ready"));
-    assert!(confirmation["text"].as_str().unwrap().contains("2 unread"));
-    control(&f, p, "activity_clear_confirm_commit");
+    assert!(confirmation["informative_text"]
+        .as_str()
+        .unwrap()
+        .contains("2 unread"));
+    control(&f, p, "confirmation_accept");
     let ack = latest(&f, p, "mark_activity_read");
     assert_eq!(ack["activity_snapshot"], "query-read-fence");
     assert_eq!(ack["query"], "Review ready");
@@ -2108,7 +2111,7 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
     control(&f, p, "open_uninstall_confirm");
     control(&f, p, "uninstall_purge_data");
     let purge = inspect(&f, p);
-    assert!(purge.settings("confirm_disconnect_all")["tooltip"]
+    assert!(purge.settings("confirmation_accept")["tooltip"]
         .as_str()
         .unwrap()
         .contains("delete local data and Hub settings"));
@@ -2157,7 +2160,10 @@ fn v39_reload_hint_retains_full_tooltip_and_activity_reset_requeries() {
     assert_eq!(s["activity_filter"], "all");
     let query = f.frames_for(p, "query_directory").next_back().unwrap();
     assert_eq!(query["filter"], "all");
-    f.send(p, json!({"op":"test_select_directory_hub","value":"work"}));
+    f.send(
+        p,
+        json!({"op":"test_pick","id":"directory_hub_picker","choice":"work"}),
+    );
     control(&f, p, "act_filter:unread");
     send_fixture(
         &f,
@@ -3177,13 +3183,9 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
     );
     let s = inspect(&f, p);
     assert_eq!(s["directory_mode"], "activity");
-    assert!(
-        (s.directory("activity_filter_track")["background"][3]
-            .as_f64()
-            .unwrap()
-            - 0.06)
-            .abs()
-            < 0.001
+    assert_eq!(
+        s.directory("activity_filter_track")["selected_id"],
+        "act_filter:me"
     );
     let preview = s.directory("act_msg:personal:personal:sig_unread");
     assert_eq!(preview["text"], "Unread · Approve?");
@@ -3346,9 +3348,7 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
         control(&f, p, id);
     }
     assert_eq!(f.frames_for(p, "ack_signals").count(), 0);
-    assert!(inspect(&f, p)
-        .directory("activity_clear_confirm_commit")
-        .is_null());
+    assert!(inspect(&f, p).directory("confirmation_accept").is_null());
     send_fixture(
         &f,
         p,
@@ -3379,7 +3379,7 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
     f.send(p, json!({"op":"composer_result","ok":true,"request_id":send["request_id"],"hub":"personal","signal_id":"personal:reply"}));
     let queries = f.frames_for(p, "query_directory").count();
     control(&f, p, "activity_mark_all_read");
-    control(&f, p, "activity_clear_confirm_commit");
+    control(&f, p, "confirmation_accept");
     let pending = inspect(&f, p);
     assert_eq!(pending["unread_count"], 1);
     assert_eq!(
@@ -3911,7 +3911,10 @@ fn directory_recovery_and_peer_actions_follow_the_selected_hub_and_peer_authorit
         inspect(&f, p).directory("directory_warning_label")["text"],
         "Some Hubs are unavailable or require authentication. Results may be incomplete."
     );
-    f.send(p, json!({"op":"test_select_directory_hub","value":"work"}));
+    f.send(
+        p,
+        json!({"op":"test_pick","id":"directory_hub_picker","choice":"work"}),
+    );
     let submit = |action: &str| {
         control(&f, p, "dir_empty_sign_in");
         let view = inspect(&f, p);
@@ -3971,10 +3974,10 @@ fn directory_recovery_and_peer_actions_follow_the_selected_hub_and_peer_authorit
                 json!({"op":"test_control","id":"dir_mode:directory"}),
             ),
             (
-                json!({"op":"test_select_directory_hub","value":"personal"}),
+                json!({"op":"test_pick","id":"directory_hub_picker","choice":"personal"}),
                 "directory_hub",
                 json!("personal"),
-                json!({"op":"test_select_directory_hub","value":"work"}),
+                json!({"op":"test_pick","id":"directory_hub_picker","choice":"work"}),
             ),
             (
                 json!({"op":"test_directory_key","key":"command-w"}),
@@ -4005,7 +4008,7 @@ fn directory_recovery_and_peer_actions_follow_the_selected_hub_and_peer_authorit
     }
     for change in [
         json!({"op":"test_control","id":"dir_mode:activity"}),
-        json!({"op":"test_select_directory_hub","value":"personal"}),
+        json!({"op":"test_pick","id":"directory_hub_picker","choice":"personal"}),
     ] {
         let request = submit("switch_account");
         f.send(p, change);
@@ -4015,7 +4018,10 @@ fn directory_recovery_and_peer_actions_follow_the_selected_hub_and_peer_authorit
             true
         );
         control(&f, p, "dir_mode:directory");
-        f.send(p, json!({"op":"test_select_directory_hub","value":"work"}));
+        f.send(
+            p,
+            json!({"op":"test_pick","id":"directory_hub_picker","choice":"work"}),
+        );
     }
     frame["hubs"][1]["status"] = json!("disconnected");
     send_ui_fixture(&f, p, frame);
@@ -4069,7 +4075,7 @@ fn in_flight_directory_query_keeps_daemon_rows_until_correlated_reply() {
     assert_eq!(initial["directory_matched_count"], 7);
     let previous = latest(&f, p, "open_directory");
     control(&f, p, "dir_scope:mine");
-    control(&f, p, "dir_harness:fixture");
+    pick(&f, p, "directory_type_picker", "dir_harness:fixture");
     f.send(p, json!({"op":"test_directory_query","query":"missing"}));
     f.send(p, json!({"op":"directory","request_id":previous["request_id"],"query":"","scope":"all","harness":"all","peers":[],"matched_count":0,"online_count":7}));
     let searching = inspect(&f, p);
@@ -4103,7 +4109,9 @@ fn directory_facets_distinguish_display_names_containing_separators() {
     send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_directory");
     assert_eq!(
-        inspect(&f, p).directory("dir_harness:fixture")["text"],
+        inspect(&f, p)
+            .directory("directory_type_picker")
+            .option("dir_harness:fixture")["title"],
         "First|other:Second"
     );
     first["display_name"] = json!("First");
@@ -4113,8 +4121,16 @@ fn directory_facets_distinguish_display_names_containing_separators() {
     frame["harnesses"] = json!([first, other]);
     send_ui_fixture(&f, p, frame);
     let two = inspect(&f, p);
-    assert_eq!(two.directory("dir_harness:fixture")["text"], "First");
-    assert_eq!(two.directory("dir_harness:other")["text"], "Second");
+    assert_eq!(
+        two.directory("directory_type_picker")
+            .option("dir_harness:fixture")["title"],
+        "First"
+    );
+    assert_eq!(
+        two.directory("directory_type_picker")
+            .option("dir_harness:other")["title"],
+        "Second"
+    );
 }
 
 #[test]
@@ -4126,42 +4142,23 @@ fn directory_stock_facets_fit_and_people_requests_human_rows() {
     send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_directory");
     let initial = inspect(&f, p);
-    let track = initial.directory("directory_harness_scroll");
-    assert_eq!(track["content_x"], 0);
-    assert_eq!(track["document_width"], track["content_width"]);
-    let mut choices = vec![
-        ("dir_harness:all".to_owned(), "All"),
-        ("dir_harness:human".to_owned(), "People"),
-    ];
-    choices.extend(frame["harnesses"].as_array().unwrap().iter().map(|app| {
-        (
-            format!("dir_harness:{}", app["id"].as_str().unwrap()),
-            app["display_name"].as_str().unwrap(),
-        )
-    }));
-    for (id, title) in choices {
-        let pill = initial.directory(&id);
-        assert_eq!(pill["text"], title);
-        assert_eq!(pill["tooltip"], title);
-        assert!(
-            pill["x"].as_f64().unwrap() + pill["width"].as_f64().unwrap()
-                <= track["content_width"].as_f64().unwrap()
-        );
-        let label = &pill["children"][0];
-        assert!(
-            label["label_measured_width"].as_f64().unwrap()
-                <= label["label_width"].as_f64().unwrap()
-        );
+    let track = initial.directory("directory_type_picker");
+    assert_eq!(track["kind"], "popup");
+    assert_eq!(track.option("dir_harness:all")["title"], "All Types");
+    assert_eq!(track.option("dir_harness:human")["title"], "People");
+    for app in frame["harnesses"].as_array().unwrap() {
+        let id = format!("dir_harness:{}", app["id"].as_str().unwrap());
+        assert_eq!(track.option(&id)["title"], app["display_name"]);
     }
-    let hub = initial.directory("dir_hub_filter");
-    assert_eq!(hub["text"], "All Hubs ⌄");
+    let hub = initial.directory("directory_hub_picker");
+    assert_eq!(hub["text"], "All Hubs");
     assert!(
         track["x"].as_f64().unwrap() + track["width"].as_f64().unwrap()
             < hub["x"].as_f64().unwrap()
     );
-    control(&f, p, "dir_harness:human");
+    pick(&f, p, "directory_type_picker", "dir_harness:human");
     assert_eq!(
-        inspect(&f, p).directory("directory_harness_scroll")["selected_id"],
+        inspect(&f, p).directory("directory_type_picker")["selected_id"],
         "dir_harness:human"
     );
     assert_eq!(
@@ -4221,7 +4218,7 @@ fn directory_copies_projected_all_hubs_address_without_expanding_row_title() {
     control(&f, p, id);
     f.send(
         p,
-        json!({"op":"test_select_directory_hub","value":"personal"}),
+        json!({"op":"test_pick","id":"directory_hub_picker","choice":"personal"}),
     );
     inspect(&f, p);
     row.as_object_mut().unwrap().remove("copy_address");
@@ -4234,112 +4231,24 @@ fn directory_copies_projected_all_hubs_address_without_expanding_row_title() {
 }
 
 #[test]
-fn directory_keeps_full_display_names_in_an_overflowing_app_strip() {
+fn directory_type_picker_retains_long_titles_at_minimum_width() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
-    let apps = [
-        ("review", "Review Studio"),
-        ("build", "Build Workbench"),
-        ("write", "Writer Workspace"),
-        ("draft", "Drafting and Publishing"),
-        ("design", "Design Workshop (Experimental)"),
-    ];
-    frame["harnesses"] = json!(apps
-        .iter()
-        .enumerate()
-        .map(|(order, (id, display_name))| json!({"id":id,"display_name":display_name,"sf_symbol":"terminal","tint":"blue","tier":"stable","order":order}))
-        .collect::<Vec<_>>());
+    let title = "Application for ".to_owned() + &"design and development ".repeat(12);
+    frame["harnesses"][0]["display_name"] = json!(title);
     send_ui_fixture(&f, p, frame);
-    control(&f, p, "open_directory");
-    let initial = inspect(&f, p);
-    for (id, display_name) in apps {
-        let pill = initial.directory(&format!("dir_harness:{id}"));
-        assert_eq!(pill["text"], display_name);
-        assert_eq!(pill["accessibility_label"], display_name);
-    }
-    const TRACK: &str = "directory_harness_scroll";
-    const LAST: &str = "dir_harness:design";
-    assert_eq!(initial.directory(TRACK)["content_x"], 0);
-    control(&f, p, LAST);
-    let selected = inspect(&f, p);
-    let track = selected.directory(TRACK);
-    let pill = selected.directory(LAST);
-    assert_eq!(track["selected_id"], LAST);
-    let number = |view: &Value, key: &str| view[key].as_f64().unwrap();
-    let offset = number(&track, "content_x");
-    let width = number(&track, "content_width");
-    let x = number(&pill, "x");
-    assert!(offset > 0.0 && x >= offset && x + number(&pill, "width") <= offset + width);
-    assert_eq!(
-        f.frames_for(p, "query_directory").next_back().unwrap()["harness"],
-        "design"
+    f.send(
+        p,
+        json!({"op":"test_open_panel","surface":"directory","width":490}),
     );
-}
-
-#[test]
-fn directory_app_pill_fits_or_truncates_and_reveals_its_full_frame() {
-    let _lock = serial();
-    let (f, p) = ui_fixture();
-    let plugin_dir = f.home.join("fixture");
-    fs::create_dir(&plugin_dir).unwrap();
-    let mut frame = state();
-    frame["listeners"] = json!([]);
-    const TRACK: &str = "directory_harness_scroll";
-    const APP: &str = "dir_harness:fixture";
-    const ALL: &str = "dir_harness:all";
-    let number = |view: &Value, key: &str| view[key].as_f64().unwrap();
-    let right = |view: &Value| number(view, "x") + number(view, "width");
-    for (bytes, title) in [
-        (9, "Wide Work"),
-        (
-            59,
-            "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
-        ),
-    ] {
-        assert_eq!(title.len(), bytes);
-        fs::write(plugin_dir.join("plugin.json"), json!({"id":"fixture","kind":"agent-harness","displayName":title,"command":["./fixture"]}).to_string()).unwrap();
-        let app = cito_native::plugins::parse_manifest_dir(&plugin_dir, false).unwrap();
-        frame["harnesses"][0]["display_name"] = json!(app.display_name);
-        send_ui_fixture(&f, p, frame.clone());
-        if bytes == 9 {
-            control(&f, p, "open_directory");
-        }
-        control(&f, p, ALL);
-        let initial = inspect(&f, p);
-        assert_eq!(initial.directory(TRACK)["selected_id"], ALL);
-        assert_eq!(initial.directory(TRACK)["content_x"], 0);
-        control(&f, p, APP);
-        let selected = inspect(&f, p); // Also rejects unexpected truncation and clipping.
-        let track = selected.directory(TRACK);
-        let pill = selected.directory(APP);
-        let all = selected.directory(ALL);
-        let label = &pill["children"][0];
-        let offset = number(&track, "content_x");
-        let width = number(&track, "content_width");
-        let doc_width = number(&track, "document_width");
-        assert_eq!(selected["directory_harness"], "fixture");
-        assert_eq!(track["selected_id"], APP);
-        assert_eq!(pill["text"], title);
-        assert_eq!(pill["tooltip"], title);
-        assert_eq!(all["x"], 2);
-        let people = selected.directory("dir_harness:human");
-        assert_eq!(number(&people, "x"), right(&all) + 4.0);
-        assert_eq!(number(&pill, "x"), right(&people) + 4.0);
-        assert_eq!(right(&pill), doc_width - 2.0);
-        assert!(number(&pill, "x") >= offset && right(&pill) <= offset + width);
-        if bytes == 59 {
-            assert!(doc_width > width && offset > 0.0);
-            assert_eq!(number(&pill, "width"), width - 4.0);
-            assert_eq!(right(&pill) + 2.0, offset + width);
-            assert!(number(label, "label_measured_width") > number(label, "label_width"));
-            assert_eq!(label["truncates_tail"], true);
-        } else {
-            assert_eq!(doc_width, width);
-            assert_eq!(offset, 0.0);
-            assert!(number(label, "label_measured_width") <= number(label, "label_width"));
-        }
-    }
+    let picker = inspect(&f, p).directory("directory_type_picker");
+    assert_eq!(picker.option("dir_harness:fixture")["title"], title);
+    pick(&f, p, "directory_type_picker", "dir_harness:fixture");
+    assert_eq!(
+        inspect(&f, p).directory("directory_type_picker")["selected_id"],
+        "dir_harness:fixture"
+    );
 }
 
 #[test]
@@ -4357,20 +4266,21 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
     assert_eq!(s["directory_open"], true);
     assert_eq!(s["directory_selected_id"], "personal:one");
     assert_eq!(s.directory("dir_scope:mine")["border_width"], 0);
-    assert_eq!(s.directory("dir_harness:fixture")["border_width"], 0);
     assert!(s.directory("dir_meta:personal:one")["tooltip"]
         .as_str()
         .unwrap()
         .starts_with("@bob · "));
     assert_eq!(s.directory("dir_scope:all")["border_width"], 0);
     assert_eq!(s.directory("directory_panel")["width"], 736);
-    for id in [
-        "directory_scope_track",
-        "directory_harness_scroll",
-        "directory_mode_track",
-    ] {
-        assert!((s.directory(id)["background"][3].as_f64().unwrap() - 0.06).abs() < 0.001);
-    }
+    assert_eq!(
+        s.directory("directory_mode_track")["selected_id"],
+        "dir_mode:directory"
+    );
+    assert_eq!(
+        s.directory("directory_scope_track")["selected_id"],
+        "dir_scope:all"
+    );
+    assert_eq!(s.directory("directory_type_picker")["kind"], "popup");
     for membership in ["listeners", "hubs"] {
         let queries = f.frames_for(p, "query_directory").count();
         let mut changed = state();
@@ -5736,7 +5646,7 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
     cycle.until(|s| s["directory_mode"] == "activity");
     f.send(
         cycle.ui,
-        json!({"op":"test_select_directory_hub","value":"work"}),
+        json!({"op":"test_pick","id":"directory_hub_picker","choice":"work"}),
     );
     cycle.control("act_filter:all");
     let query = |cycle: &mut RelayLoop, text| {
@@ -5784,7 +5694,7 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
     });
     f.send(
         ui,
-        json!({"op":"test_select_directory_hub","value":"personal"}),
+        json!({"op":"test_pick","id":"directory_hub_picker","choice":"personal"}),
     );
     cycle.until(|s| {
         s["directory_selected_activity"] == json!({"hub":"personal","signal_id":shared})
@@ -5800,7 +5710,10 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
     );
     cycle.control(&format!("reader_copy:personal:{shared}"));
     cycle.until(|s| s["clipboard"] == personal_body.trim());
-    f.send(ui, json!({"op":"test_select_directory_hub","value":"work"}));
+    f.send(
+        ui,
+        json!({"op":"test_pick","id":"directory_hub_picker","choice":"work"}),
+    );
     cycle.until(|s| {
         s["directory_hub"] == "work" && s.directory("activity_mark_all_read")["enabled"] == true
     });
@@ -5825,7 +5738,7 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
     ] {
         assert_eq!(inspect(&f, ui).directory(button)["enabled"], false);
         cycle.control(button);
-        cycle.control("activity_clear_confirm_commit");
+        cycle.control("confirmation_accept");
         assert_eq!(f.frames_for(ui, op).count(), 0);
     }
     query(&mut cycle, "Review");
@@ -5837,10 +5750,10 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
     ] {
         // A matching projected count with different members does not authorize either action.
         cycle.control(button);
-        let old = inspect(&f, cycle.ui).directory("activity_clear_confirm_label")["text"].clone();
+        let old = inspect(&f, cycle.ui).directory("confirmation_sheet")["informative_text"].clone();
         assert!(old.is_string());
         local.execute("UPDATE local_signals SET message=CASE signal_id WHEN 'replacement' THEN 'Review' ELSE 'Other topic' END WHERE hub='work' AND signal_id IN ('replacement','review:00')", &[]).unwrap();
-        cycle.control("activity_clear_confirm_commit");
+        cycle.control("confirmation_accept");
         let stale = latest(&f, cycle.ui, op);
         let unchanged = signals();
         cycle.pump();
@@ -5886,7 +5799,7 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
                 .iter()
                 .any(|r| r["signal_id"] == remote_read && r["acknowledged_at_ms"].is_number())
         });
-        cycle.control("activity_clear_confirm_commit");
+        cycle.control("confirmation_accept");
         let remote_stale = latest(&f, ui, op);
         assert_ne!(remote_stale["request_id"], stale["request_id"]);
         cycle.pump();
@@ -5912,8 +5825,8 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
         local.execute("UPDATE local_signals SET created_at='2020-01-01T00:00:00.000Z' WHERE hub='work' AND signal_id=?", &[json!(backdated)]).unwrap();
         hub.execute("CREATE TRIGGER hold_device_ack BEFORE UPDATE OF acked_at_ms ON hub_signals BEGIN SELECT RAISE(ABORT,'Hold delivery of device ACKs'); END", &[]).unwrap();
         let before = f.frames_for(cycle.ui, op).count();
-        cycle.control("activity_clear_confirm_commit");
-        cycle.control("activity_clear_confirm_commit");
+        cycle.control("confirmation_accept");
+        cycle.control("confirmation_accept");
         let action = latest(&f, cycle.ui, op);
         assert_ne!(action["request_id"], stale["request_id"]);
         assert_eq!(f.frames_for(cycle.ui, op).count(), before + 1);
@@ -6095,7 +6008,7 @@ fn activity_bulk_fences_confirmations_after_a_same_name_account_switch() {
         f.send(ui, f.action_ok(latest(&f, ui, "open_directory")));
         assert_eq!(inspect(&f, ui).directory(button)["enabled"], true);
         control(&f, ui, button);
-        control(&f, ui, "activity_clear_confirm_commit");
+        control(&f, ui, "confirmation_accept");
         let request = latest(&f, ui, op);
         assert!(request["activity_snapshot"].is_string());
         held.push((ui, request));
@@ -6147,10 +6060,18 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
     control(&f, p, "open_directory");
     let initial = inspect(&f, p);
     assert_eq!(
-        initial["directory_hub_options"],
-        json!(["", "personal", "work"])
+        initial.directory("directory_hub_picker")["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["", "personal", "work"]
     );
-    assert_eq!(initial.directory("dir_hub_filter")["text"], "All Hubs ⌄");
+    assert_eq!(
+        initial.directory("directory_hub_picker")["text"],
+        "All Hubs"
+    );
     let first = latest(&f, p, "open_directory");
     assert_eq!(first["hub"], "");
 
@@ -6159,7 +6080,12 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
     send_ui_fixture(&f, p, passive.clone());
     let requery = latest(&f, p, "query_directory");
     assert_ne!(requery["request_id"], first["request_id"]);
-    let choose = |value: &str| f.send(p, json!({"op":"test_select_directory_hub","value":value}));
+    let choose = |value: &str| {
+        f.send(
+            p,
+            json!({"op":"test_pick","id":"directory_hub_picker","choice":value}),
+        )
+    };
     choose("work");
     let work_query = latest(&f, p, "query_directory");
     assert_eq!(work_query["hub"], "work");
@@ -6221,12 +6147,12 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
     );
     control(&f, p, "activity_mark_all_read");
     assert!(
-        inspect(&f, p).directory("activity_clear_confirm_label")["text"]
+        inspect(&f, p).directory("confirmation_sheet")["informative_text"]
             .as_str()
             .unwrap()
             .contains("1 unread")
     );
-    control(&f, p, "activity_clear_confirm_commit");
+    control(&f, p, "confirmation_accept");
     let ack = latest(&f, p, "mark_activity_read");
     assert_eq!(ack["activity_snapshot"], "read-fence");
     assert_eq!(ack["ack_all"], Value::Null);
@@ -6244,7 +6170,7 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
 
     // While confirmation is open, a new page must not expand the captured set.
     control(&f, p, "activity_clear");
-    let confirmation = inspect(&f, p).directory("activity_clear_confirm_label")["text"].clone();
+    let confirmation = inspect(&f, p).directory("confirmation_sheet")["informative_text"].clone();
     let description = confirmation.as_str().unwrap();
     for expected in ["work", "For Me", "1 local", "1 unread"] {
         assert!(description.contains(expected), "{description}");
@@ -6272,10 +6198,10 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
         "2 messages · 0 unread"
     );
     assert_eq!(
-        tracking.directory("activity_clear_confirm_label")["text"],
+        tracking.directory("confirmation_sheet")["informative_text"],
         confirmation
     );
-    control(&f, p, "activity_clear_confirm_commit");
+    control(&f, p, "confirmation_accept");
     let cleared = latest(&f, p, "clear_activity_history_protected");
     assert_eq!(cleared["bulk"], Value::Null);
     assert_eq!(cleared["hub"], "work");
@@ -6297,7 +6223,7 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
     send_ui_fixture(&f, p, passive);
     let reset = inspect(&f, p);
     assert_eq!(reset["directory_hub"], "");
-    assert_eq!(reset.directory("dir_hub_filter")["hidden"], true);
+    assert_eq!(reset.directory("directory_hub_picker")["hidden"], true);
     assert_eq!(latest(&f, p, "query_directory")["hub"], "");
 }
 
@@ -6345,13 +6271,16 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
     assert!(context["text"].as_str().unwrap().ends_with("Schema work"));
 
     // 2. Removed external App facet resets to "all".
-    control(&f, p, "dir_harness:external-app");
+    pick(&f, p, "directory_type_picker", "dir_harness:external-app");
     assert_eq!(inspect(&f, p)["directory_harness"], "external-app");
     frame["harnesses"] = json!([frame["harnesses"][0].clone()]);
     send_ui_fixture(&f, p, frame.clone());
     let reset_facet = inspect(&f, p);
     assert_eq!(reset_facet["directory_harness"], "all");
-    assert_eq!(reset_facet.directory("dir_harness:all")["border_width"], 0);
+    assert_eq!(
+        reset_facet.directory("directory_type_picker")["selected_id"],
+        "dir_harness:all"
+    );
 
     // 3. Composer binds @alice target to stable scoped_id, shares blank validation,
     // and ignores Search Return while Search is focused.
@@ -6459,29 +6388,29 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
     assert_eq!(inspect(&f, p).directory("composer_send")["enabled"], true);
     control(&f, p, "activity_clear");
     let confirming = inspect(&f, p);
-    assert_eq!(confirming.directory("composer_send")["enabled"], false);
-    assert_eq!(confirming.directory("composer_cancel")["enabled"], false);
-    assert_eq!(confirming.directory("composer_input")["editable"], false);
+    assert_eq!(
+        confirming.directory("composer_input")["text"],
+        "Keep this reply"
+    );
+    assert_eq!(confirming.directory("directory_scroll")["hidden"], false);
     control(&f, p, "composer_send");
     control(&f, p, "composer_cancel");
     inspect(&f, p);
     assert_eq!(f.frames_for(p, "send_signal").count(), 2);
-    assert_eq!(
-        inspect(&f, p).directory("reader_remove:work:thread:source")["enabled"],
-        false
-    );
     control(&f, p, "reader_remove:work:thread:source");
     inspect(&f, p);
     assert_eq!(f.frames_for(p, "clear_activity_history").count(), 0);
     assert_eq!(
-        inspect(&f, p).directory("activity_clear_confirm_cancel")["focused"],
+        inspect(&f, p).directory("confirmation_cancel")["focused"],
         true
     );
     f.send(p, json!({"op":"test_directory_key","key":"return"}));
+    assert!(inspect(&f, p).directory("confirmation_sheet").is_null());
     assert_eq!(
-        inspect(&f, p).directory("activity_clear_confirm_commit")["enabled"],
-        true
+        f.frames_for(p, "clear_activity_history_protected").count(),
+        0
     );
+    control(&f, p, "activity_clear");
     f.send(p, json!({"op":"test_directory_key","key":"escape"}));
     let restored = inspect(&f, p);
     assert_eq!(restored.directory("activity_clear")["focused"], true);
@@ -6580,7 +6509,7 @@ fn inbox_keeps_the_reader_reachable_under_long_metadata_at_compact_and_split_wid
                     "act_filter:me",
                     "act_filter:unread",
                     "act_filter:all",
-                    "dir_hub_filter",
+                    "directory_hub_picker",
                     "activity_mark_all_read",
                     "activity_clear",
                 ] {

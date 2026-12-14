@@ -409,7 +409,6 @@ extension Companion {
                 hubForm = HubFormState()
                 if hub?.enabled == false {
                     // Enable lives in the row's options, not in the edit form.
-                    settingsRoot?.hubRemoval = nil
                     settingsRoot?.hubMenu = name
                     repaintHubOptions(focus: "toggle_hub:\(name)")
                     return

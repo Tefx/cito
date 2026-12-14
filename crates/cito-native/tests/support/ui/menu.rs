@@ -144,9 +144,8 @@ fn appearance_overrides_are_scoped_to_one_observation() {
     f.send(p, json!({"op":"test_appearance","appearance":"light"}));
     settlement::open_settings(&f, p, &settings(), "apps");
 
-    let track = |snapshot: Value| snapshot.menu("header_hub_strip");
+    let track = |snapshot: Value| snapshot.settings("settings_panel");
     let baseline = track(inspect(&f, p));
-    assert!(baseline["background"][0].as_f64().unwrap() < 0.1);
     let png = |name: &str, appearance| {
         let path = f.home.join(name);
         capture_png(&f, p, "settings", &path, appearance, None);
@@ -155,7 +154,7 @@ fn appearance_overrides_are_scoped_to_one_observation() {
     let light = png("light.png", None);
     for op in ["test_inspect", "test_inspect_menu"] {
         let dark = track(inspect_command(&f, p, op, Some("dark")));
-        assert!(dark["background"][0].as_f64().unwrap() > 0.9, "{op}");
+        assert_eq!(dark["instance"], baseline["instance"], "{op}");
         assert_eq!(dark["instance"], baseline["instance"], "{op}");
         let after = track(inspect(&f, p));
         assert_eq!(after["instance"], baseline["instance"], "{op}");
@@ -167,7 +166,6 @@ fn appearance_overrides_are_scoped_to_one_observation() {
     assert!(dark != light, "The PNG override must be visible");
     assert!(png("after_png.png", None) == light, "PNG override leaked");
     f.send(p, json!({"op":"test_appearance","appearance":"dark"}));
-    assert_eq!(track(inspect(&f, p))["background"][0], 1.0);
     assert!(png("dark_baseline.png", None) == dark);
 }
 
@@ -493,8 +491,8 @@ fn menu_banner_follows_visible_drawer_copy_not_the_selected_hub() {
     assert!(nodes(&closed.menu("menu_error_row")["children"])
         .iter()
         .any(|n| n["text"] == guidance));
-    control(&f, p, "hub:work");
-    control(&f, p, "hub:work");
+    pick(&f, p, "menu_hub_picker", "work");
+    control(&f, p, "menu_hub_options");
     assert!(inspect(&f, p).menu("menu_error_row").is_null());
 }
 
@@ -507,7 +505,7 @@ fn work_sign_in_banner_is_not_owned_by_the_personal_drawer() {
     frame["hubs"][1]["auth_mode"] = json!("oidc");
     frame["hubs"][1]["can_login"] = json!(true);
     send_companion(&f, p, frame.clone());
-    control(&f, p, "hub:work");
+    pick(&f, p, "menu_hub_picker", "work");
     control(&f, p, "login:work");
     let receipt = settlement::rejected_work_sign_in(&f, p);
     let error = receipt["error"].as_str().unwrap();
@@ -611,8 +609,8 @@ fn real_anonymous_denial_keeps_menu_diagnostic_and_status_button_actionable() {
         "work":{"url":format!("http://127.0.0.1:{hub_port}"),"authMode":"none"}}}),
     );
     let mut cycle = ClosedLoop::new(&f);
-    cycle.until(|s| s.menu("hub:work").is_object());
-    cycle.control("hub:work");
+    cycle.until(|s| s.menu("menu_hub_picker").option("work").is_object());
+    cycle.pick("menu_hub_picker", "work");
     let denied = cycle.until(|s| s.menu("header_subtitle")["text"] == "Authentication required");
     let drawer = denied.menu("drawer:work");
     assert_eq!(drawer["hidden"], false);
@@ -626,7 +624,7 @@ fn real_anonymous_denial_keeps_menu_diagnostic_and_status_button_actionable() {
     );
     assert!(denied.menu("login:work").is_null());
     assert_eq!(
-        denied.menu("hub:work")["tooltip"],
+        denied.menu("menu_hub_picker").option("work")["tooltip"],
         "work · Authentication required"
     );
     assert_eq!(denied.menu("open_hub_settings:work")["text"], "Edit Hub…");
@@ -687,8 +685,8 @@ fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_cha
         "#!/usr/bin/env python3\nimport sys, urllib.parse as u, urllib.request as r\np=u.parse_qs(u.urlparse(sys.argv[1]).query)\nr.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0],'code':p['nonce'][0]}),timeout=5).read()\n",
     );
     let mut cycle = ClosedLoop::with_env(&f, &[("CITO_BROWSER_BIN", opener.to_str().unwrap())]);
-    cycle.until(|s| s.menu("hub:work").is_object());
-    cycle.control("hub:work");
+    cycle.until(|s| s.menu("menu_hub_picker").option("work").is_object());
+    cycle.pick("menu_hub_picker", "work");
     cycle.until(|s| {
         s.menu("login:work")["text"] == "Sign In…"
             && s.menu("header_subtitle")["text"] == "Sign-in required"
@@ -735,7 +733,7 @@ fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_cha
     let id = project("connected", true);
     cycle.control("open_settings");
     cycle.control("settings_tab:channels");
-    cycle.control("channel_hub_selector:work");
+    cycle.pick("channel_hub_picker", "work");
     cycle.until(|s| s.settings("inbox_control_title")["text"] == "Inbox · @alice");
     cycle.open_panel("directory", None);
     cycle.until(|s| s.directory(&format!("dir_title:{id}")).is_object());
@@ -900,8 +898,8 @@ fn menu_stop_and_detach_keep_hub_device_and_session_scopes_distinct() {
         .as_str()
         .unwrap()
         .to_owned();
-    ui.until(|s| s.menu("hub:work").is_object());
-    ui.control("hub:work");
+    ui.until(|s| s.menu("menu_hub_picker").option("work").is_object());
+    ui.pick("menu_hub_picker", "work");
     ui.control("toggle_auto_listen");
     ui.until(|s| s.menu("toggle_auto_listen")["text"] == "Auto-Listen: On");
     ui.control(&format!("more:{id}"));
@@ -943,12 +941,9 @@ fn menu_stop_and_detach_keep_hub_device_and_session_scopes_distinct() {
         .as_str()
         .unwrap()
         .to_owned();
-    ui.control(&format!("fleet_host:{device}"));
+    ui.pick("fleet_device_picker", &device);
     let filtered = ui.inspect();
-    assert_eq!(
-        filtered.menu("fleet_host_strip")["selected_id"],
-        format!("fleet_host:{device}")
-    );
+    assert_eq!(filtered.menu("fleet_device_picker")["selected_id"], device);
     assert!(filtered.menu(&format!("session:{id}")).is_null());
     ui.control("stop_all");
     wait(|| agents() == std::slice::from_ref(&pinned));
@@ -1016,9 +1011,9 @@ fn v41_menu_pid_bound_group_counts_discovery_and_scoped_pending_stop() {
     assert_eq!(s.menu("toggle_group:fixture")["text"], "Fixture · 1 open");
     assert!(!s.menu("candidate:fixture:recent").is_null());
     control(&f, p, "toggle_group:fixture");
-    control(&f, p, "target_hub:work");
+    pick(&f, p, "menu_hub_picker", "work");
     assert!(!inspect(&f, p).menu("candidate:fixture:recent").is_null());
-    control(&f, p, "target_hub:personal");
+    pick(&f, p, "menu_hub_picker", "personal");
     assert!(inspect(&f, p).menu("candidate:fixture:recent").is_null());
     frame["harnesses"][0]["pid_bound"] = json!(true);
     frame["available"][0]["endpoint_pid"] = json!(123);
@@ -1068,7 +1063,7 @@ fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
     assert_eq!(s["count"], 0);
     assert_eq!(s["button_title"], "");
     assert_eq!(s.menu("header_subtitle")["text"], "Personal inbox active");
-    assert!(s.menu("header_hub_strip").is_null());
+    assert!(s.menu("menu_hub_picker").is_null());
     assert!(s.menu("drawer:local").is_null());
     assert!(s.menu("stop_all").is_null());
     assert_eq!(s.menu("open_settings")["text"], "Settings");
@@ -1122,7 +1117,7 @@ fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
     l.control("hub_options:archive");
     let archive = inspect(&f, l.ui);
     assert_eq!(archive.settings("toggle_hub:archive")["text"], "Enable");
-    assert!(archive.menu("hub:archive").is_null());
+    assert!(archive.menu("menu_hub_picker").option("archive").is_null());
     l.control("hub_options:local");
     let local = inspect(&f, l.ui);
     assert!(local.settings("toggle_hub:local").is_null());
@@ -1132,7 +1127,10 @@ fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
     l.control("cancel_add_hub");
     l.control("settings_tab:channels");
     let channels = inspect(&f, l.ui);
-    assert!(channels.settings("channel_hub_selector:archive").is_null());
+    assert!(channels
+        .settings("channel_hub_picker")
+        .option("archive")
+        .is_null());
     l.control("close_settings");
     for appearance in ["light", "dark"] {
         let s = inspect_as(&f, l.ui, Some(appearance));
@@ -1262,14 +1260,9 @@ fn c1_c3_c5_agent_counter_semantic_contrast_and_explicit_entries_in_both_appeara
     assert_eq!(s["button_title"], " 3");
     assert!(s.menu("header_subtitle").is_null());
     assert_eq!(listening_header(&s), "LISTENING SESSIONS · 1");
-    let strip = s.menu("header_hub_strip");
+    let picker = s.menu("menu_hub_picker");
     for hub in ["personal", "work"] {
-        let pill = s.menu(&format!("hub:{hub}"));
-        assert!(pill["x"].as_f64().unwrap() >= 0.0);
-        assert!(
-            pill["x"].as_f64().unwrap() + pill["width"].as_f64().unwrap()
-                <= strip["width"].as_f64().unwrap()
-        );
+        assert_eq!(picker.option(hub)["title"], hub);
     }
     frame["unread_count"] = json!(0);
     send_ui_fixture(&f, p, frame.clone());
@@ -1466,7 +1459,7 @@ fn dynamic_identity_and_error_labels_keep_full_tooltips_without_layout_overflow(
         let s = stress_inspect();
         tooltip(&s, "items", &clean_error);
         assert!(s.menu("switch_hub:personal:repo-abcdefghijkl").is_null());
-        let pill = s.menu(&format!("hub:{hub}"));
+        let pill = s.menu("menu_hub_picker").option(&hub);
         assert!(pill["tooltip"].as_str().unwrap().contains(&hub));
         assert!(pill["tooltip"].as_str().unwrap().contains("Connected"));
         control(&f, p, "open_settings");
@@ -1535,7 +1528,7 @@ fn dynamic_identity_and_error_labels_keep_full_tooltips_without_layout_overflow(
 }
 
 #[test]
-fn long_hub_pills_reveal_the_full_selected_name_and_pairing_warning_wraps() {
+fn hub_popup_preserves_full_names_and_pairing_warning_wraps() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let wide = format!("{}{}", "m".repeat(15), "w".repeat(16));
@@ -1551,29 +1544,16 @@ fn long_hub_pills_reveal_the_full_selected_name_and_pairing_warning_wraps() {
     frame["settings"] = cfg;
     send_ui_fixture(&f, p, frame);
     for name in names {
-        control(&f, p, &format!("hub:{name}"));
+        pick(&f, p, "menu_hub_picker", name);
         let snapshot = inspect(&f, p);
-        let strip = snapshot.menu("header_hub_strip");
+        let picker = snapshot.menu("menu_hub_picker");
         assert!(snapshot.menu("header_subtitle").is_null());
-        assert_eq!(strip["width"], 280);
-        assert_eq!(strip["selected_id"], format!("hub:{name}"));
-        let offset = strip["content_x"].as_f64().unwrap();
-        let selected = snapshot.menu(&format!("hub:{name}"));
-        let x = selected["x"].as_f64().unwrap();
-        let right = x + selected["width"].as_f64().unwrap();
-        assert!(
-            x >= offset && right <= offset + strip["width"].as_f64().unwrap(),
-            "{selected}"
-        );
+        assert_eq!(picker["selected_id"], name);
+        assert_eq!(picker["accessibility_role"], "AXPopUpButton");
         for name in names {
-            let pill = snapshot.menu(&format!("hub:{name}"));
-            assert!(pill["accessibility_label"].as_str().unwrap().contains(name));
-            let measured = pill["label_measured_width"].as_f64().unwrap();
-            if name == wide {
-                assert!(measured >= 295.0, "{pill}");
-            }
-            assert!(pill["tooltip"].as_str().unwrap().starts_with(name));
-            assert!(pill["label_width"].as_f64().unwrap() >= 250.0, "{pill}");
+            let option = picker.option(name);
+            assert_eq!(option["title"], name);
+            assert!(option["tooltip"].as_str().unwrap().starts_with(name));
         }
     }
     control(&f, p, "open_settings");
@@ -1655,16 +1635,12 @@ fn status_button_toggles_transient_popover_and_native_key_loop() {
 }
 
 #[test]
-fn menu_hub_shortcuts_reveal_overflow_without_closing_the_menu_or_stealing_rename() {
+fn menu_hub_shortcuts_reach_every_option_without_closing_the_menu_or_stealing_rename() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     send_ui_fixture(&f, p, frame.clone());
     f.send(p, json!({"op":"test_menu_open"}));
-    let two = inspect(&f, p).menu("header_hub_strip");
-    assert_eq!(two["document_width"], two["content_width"]);
-    assert!(two["overflow"].is_null());
-
     let hubs = frame["hubs"].as_array_mut().unwrap();
     let template = hubs[1].clone();
     for index in 3..=8 {
@@ -1674,24 +1650,14 @@ fn menu_hub_shortcuts_reveal_overflow_without_closing_the_menu_or_stealing_renam
     }
     let ids: Vec<_> = hubs
         .iter()
-        .map(|hub| format!("hub:{}", hub["name"].as_str().unwrap()))
+        .map(|hub| hub["name"].as_str().unwrap().to_owned())
         .collect();
     send_ui_fixture(&f, p, frame);
     let initial = inspect(&f, p);
-    let track = initial.menu("header_hub_strip");
+    let track = initial.menu("menu_hub_picker");
     assert_eq!(track["selected_id"], ids[0]);
-    assert_eq!(track["content_x"], 0);
-    assert_eq!(track["overflow"]["thumb_visible"], true);
-    assert_eq!(track["overflow"]["buttons"]["previous"]["enabled"], false);
-    assert_eq!(track["overflow"]["buttons"]["next"]["hittable"], true);
-
-    let fully_visible = |track: &Value, pill: &Value| {
-        let x = pill["x"].as_f64().unwrap();
-        let offset = track["content_x"].as_f64().unwrap();
-        x >= offset
-            && x + pill["width"].as_f64().unwrap() <= offset + track["width"].as_f64().unwrap()
-    };
-    assert!(!fully_visible(&track, &initial.menu(&ids[7])));
+    assert_eq!(track["options"].as_array().unwrap().len(), ids.len());
+    assert_eq!(track.option(&ids[7])["title"], ids[7]);
 
     let key = |character, key_code| {
         f.send(
@@ -1708,7 +1674,7 @@ fn menu_hub_shortcuts_reveal_overflow_without_closing_the_menu_or_stealing_renam
     assert!(!editing.menu(&format!("rename_field:{session}")).is_null());
     for (character, code) in [("[", 33), ("]", 30)] {
         let after = key(character, code);
-        assert_eq!(after.menu("header_hub_strip")["selected_id"], ids[0]);
+        assert_eq!(after.menu("menu_hub_picker")["selected_id"], ids[0]);
         assert_eq!(
             after["rename_field_identity"],
             editing["rename_field_identity"]
@@ -1718,80 +1684,16 @@ fn menu_hub_shortcuts_reveal_overflow_without_closing_the_menu_or_stealing_renam
 
     for id in &ids[1..] {
         let after = key("]", 30);
-        let track = after.menu("header_hub_strip");
+        let track = after.menu("menu_hub_picker");
         assert_eq!(track["selected_id"], *id);
-        assert!(fully_visible(&track, &after.menu(id)), "{id}");
+        assert_eq!(track.option(id)["title"], *id);
         assert_eq!(after["popover_shown"], true);
-        if *id == ids[7] {
-            assert!(track["content_x"].as_f64().unwrap() > 0.0);
-            assert_eq!(track["overflow"]["buttons"]["previous"]["hittable"], true);
-        }
     }
     let back = key("[", 33);
-    let track = back.menu("header_hub_strip");
+    let track = back.menu("menu_hub_picker");
     assert_eq!(track["selected_id"], ids[6]);
-    assert!(fully_visible(&track, &back.menu(&ids[6])));
     assert_eq!(back["popover_shown"], true);
     assert_eq!(f.frames_for(p, "close_menu").count(), 0);
-}
-
-#[test]
-fn two_hub_pills_share_unused_width_in_either_order() {
-    let _lock = serial();
-    let (f, p) = ui_fixture();
-    let long = "engineering-and-research-group";
-    for names in [["work", long], [long, "work"]] {
-        let mut frame = state();
-        frame["listeners"] = json!([]);
-        for (index, name) in names.iter().enumerate() {
-            frame["hubs"][index]["name"] = json!(name);
-        }
-        send_ui_fixture(&f, p, frame);
-        let s = inspect(&f, p);
-        let strip = s.menu("header_hub_strip");
-        assert_eq!(strip["content_x"], 0);
-        let wide = s.menu(&format!("hub:{long}"))["width"].as_f64().unwrap();
-        let narrow = s.menu("hub:work")["width"].as_f64().unwrap();
-        let budget = strip["width"].as_f64().unwrap() - 8.0;
-        assert!(wide > budget / 2.0);
-        assert!(wide + narrow <= budget);
-        assert!(
-            s.menu(&format!("hub:{long}"))["label_measured_width"].as_f64()
-                <= s.menu(&format!("hub:{long}"))["label_width"].as_f64()
-        );
-    }
-}
-
-#[test]
-fn narrow_header_fits_both_hub_pills_without_squeezing_the_short_name() {
-    let _lock = serial();
-    let (f, p) = ui_fixture();
-    let long = "w".repeat(32);
-    for names in [["work", long.as_str()], [long.as_str(), "work"]] {
-        let mut frame = state();
-        frame["hub"] = json!("work");
-        frame["listeners"] = json!([]);
-        for (index, name) in names.iter().enumerate() {
-            frame["hubs"][index]["name"] = json!(name);
-            frame["hubs"][index]["human_paused"] = json!(true);
-        }
-        send_ui_fixture(&f, p, frame);
-        let s = inspect(&f, p);
-        let strip = s.menu("header_hub_strip");
-        let short = s.menu("hub:work");
-        let wide = s.menu(&format!("hub:{long}"));
-        let width = |n: &Value| n["width"].as_f64().unwrap();
-        assert_eq!(width(&strip), 190.0);
-        assert_eq!(strip["content_x"], 0);
-        assert_eq!(strip["document_width"], strip["content_width"]);
-        assert!(short["label_measured_width"].as_f64() <= short["label_width"].as_f64());
-        assert!(width(&wide) > (width(&strip) - 8.0) / 2.0);
-        assert_eq!(width(&wide) + width(&short) + 8.0, width(&strip));
-        assert!(wide["accessibility_label"]
-            .as_str()
-            .unwrap()
-            .contains(&long));
-    }
 }
 
 #[test]
@@ -1833,7 +1735,7 @@ fn fleet_host_labels_reserve_all_and_literal_suffixes() {
     let (f, p) = ui_fixture();
     let mut frame = state();
     let hosts = [
-        ("all", "aLl", "aLl (1)"),
+        ("all", "aLl dEViCeS", "aLl dEViCeS (1)"),
         ("first", "laptop", "laptop (2)"),
         ("second", "laptop", "laptop (3)"),
         ("literal", "laptop (1)", "laptop (1)"),
@@ -1850,21 +1752,26 @@ fn fleet_host_labels_reserve_all_and_literal_suffixes() {
     frame["fleet"] = json!(fleet);
     send_ui_fixture(&f, p, frame);
     let initial = inspect(&f, p);
-    assert_eq!(initial.menu("fleet_all_hosts")["text"], "All");
+    assert_eq!(
+        initial.menu("fleet_device_picker").option("")["title"],
+        "All Devices"
+    );
     for (id, _, label) in hosts {
-        let pill = format!("fleet_host:{id}");
         let heading = format!("toggle_fleet_host:{id}");
-        assert_eq!(initial.menu(&pill)["text"], label);
+        assert_eq!(
+            initial.menu("fleet_device_picker").option(id)["title"],
+            label
+        );
         assert_eq!(initial.menu(&heading)["text"], format!("{label} · 1"));
-        control(&f, p, &pill);
+        pick(&f, p, "fleet_device_picker", id);
         let filtered = inspect(&f, p);
-        assert_eq!(filtered.menu("fleet_host_strip")["selected_id"], pill);
+        assert_eq!(filtered.menu("fleet_device_picker")["selected_id"], id);
         assert_eq!(filtered.menu(&heading)["text"], format!("{label} · 1"));
     }
 }
 
 #[test]
-fn fleet_host_filter_hit_edges_and_freeze_recency_while_tracking() {
+fn fleet_device_filter_preserves_recency_while_tracking() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
@@ -1905,16 +1812,15 @@ fn fleet_host_filter_hit_edges_and_freeze_recency_while_tracking() {
             .collect::<Vec<_>>()
     };
     assert_eq!(order(&start, "toggle_fleet_host:"), ["this-mac", "a", "z"]);
-    assert_eq!(start.menu("fleet_host:this-mac")["text"], "This Mac");
-    assert_segment_press(&f, p, "hub:work", "center", false);
-    assert_segment_press(&f, p, "fleet_host:a", "left", true);
-    let filtered = inspect(&f, p);
     assert_eq!(
-        filtered.menu("fleet_host_strip")["selected_id"],
-        "fleet_host:a"
+        start.menu("fleet_device_picker").option("this-mac")["title"],
+        "This Mac"
     );
+    pick(&f, p, "fleet_device_picker", "a");
+    let filtered = inspect(&f, p);
+    assert_eq!(filtered.menu("fleet_device_picker")["selected_id"], "a");
     assert_eq!(order(&filtered, "toggle_fleet_host:"), ["a"]);
-    assert_segment_press(&f, p, "fleet_host:this-mac", "right", true);
+    pick(&f, p, "fleet_device_picker", "this-mac");
     let filtered = inspect(&f, p);
     assert_eq!(order(&filtered, "toggle_fleet_host:"), ["this-mac"]);
     assert_eq!(
@@ -1980,7 +1886,7 @@ fn hub_drawer_wraps_status_when_packed_actions_need_the_width() {
     let (f, p) = ui_fixture();
     let mut frame = state();
     send_ui_fixture(&f, p, frame.clone());
-    control(&f, p, "hub:personal");
+    control(&f, p, "menu_hub_options");
     let short = inspect(&f, p);
     assert_eq!(short.menu("account_drawer:personal")["height"], 54);
     assert_eq!(short.menu("menu_account_status")["wraps"], true);
@@ -2037,7 +1943,7 @@ fn available_menu_counts_full_daemon_inventory_before_preview() {
         caller,
     );
     check(&mut ui, 8);
-    ui.control("hub:work");
+    ui.pick("menu_hub_picker", "work");
     check(&mut ui, 9);
 }
 
@@ -2106,13 +2012,13 @@ fn appkit_available_scroll_restores_each_hubs_own_viewport() {
     };
     scroll_to(100);
     inspect_scroll("fixture", "second", 100);
-    control(&f, p, "hub:work");
+    pick(&f, p, "menu_hub_picker", "work");
     inspect_scroll("second", "fixture", 0);
     scroll_to(18);
     inspect_scroll("second", "fixture", 18);
-    control(&f, p, "hub:personal");
+    pick(&f, p, "menu_hub_picker", "personal");
     inspect_scroll("fixture", "second", 100);
-    control(&f, p, "hub:work");
+    pick(&f, p, "menu_hub_picker", "work");
     inspect_scroll("second", "fixture", 18);
 }
 
@@ -2127,7 +2033,7 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
         inspect(&f, p).menu("toggle_available")["text"],
         "AVAILABLE ON THIS MAC · 0"
     );
-    control(&f, p, "target_hub:work");
+    pick(&f, p, "menu_hub_picker", "work");
     let expanded = inspect(&f, p);
     assert_eq!(expanded.menu("available_header")["height"], 26);
     assert_eq!(
@@ -2197,7 +2103,7 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
     assert!(s.menu("header_subtitle").is_null());
     assert_eq!(listening_header(&s), "LISTENING SESSIONS");
     assert_eq!(s["available_count"], 5);
-    assert_eq!(s.menu("hub:work")["text"], "work");
+    assert_eq!(s.menu("menu_hub_picker").option("work")["title"], "work");
     assert_eq!(s.menu("toggle_auto_listen")["text"], "Auto-Listen: Off");
     control(&f, p, "toggle_auto_listen");
     wait(|| {
@@ -2211,23 +2117,12 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
             v["op"] == "listen_session" && v["hub"] == "work" && v["session_id"] == "candidate-0"
         })
     });
-    assert_eq!(s.menu("header_hub_strip")["radius"], 13);
-    assert_eq!(s.menu("hub:work")["radius"], 11);
-    assert_eq!(s.menu("hub:personal")["border_width"], 0);
-    // A semantic track fill must follow the view's appearance without rebuilding.
-    for (appearance, dark) in [("dark", true), ("light", false), ("dark", true)] {
-        let snapshot = inspect_as(&f, p, Some(appearance));
-        let track = snapshot.menu("header_hub_strip");
-        assert_eq!(track["draws_background"], true);
-        let background = track["background"].clone();
-        let red = background[0].as_f64().unwrap();
-        assert!(
-            if dark { red > 0.9 } else { red < 0.1 },
-            "{appearance} Hub track: {background}"
-        );
-        assert!((background[3].as_f64().unwrap() - 0.06).abs() < 0.001);
+    for appearance in ["dark", "light"] {
+        let picker = inspect_as(&f, p, Some(appearance)).menu("menu_hub_picker");
+        assert_eq!(picker["kind"], "popup");
+        assert_eq!(picker["selected_id"], "work");
     }
-    control(&f, p, "target_hub:personal");
+    pick(&f, p, "menu_hub_picker", "personal");
     control(&f, p, "toggle_available");
     assert!(!inspect(&f, p).menu("available_empty_target").is_null());
     control(&f, p, "toggle_available");
@@ -2247,7 +2142,7 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
     assert!(inspect(&f, p)
         .menu("switch_hub:personal:repo-abcdefghijkl")
         .is_null());
-    control(&f, p, "hub:work");
+    pick(&f, p, "menu_hub_picker", "work");
     assert!(inspect(&f, p)
         .menu("session:personal:repo-abcdefghijkl")
         .is_null());
@@ -2364,7 +2259,7 @@ fn auto_listen_reload_notice_uses_full_count_for_the_selected_hub() {
         caption(&inspect(&f, p)),
         "Run /restart in 9 sessions to finish connecting with Auto-Listen."
     );
-    control(&f, p, "hub:work");
+    pick(&f, p, "menu_hub_picker", "work");
     assert_eq!(
         caption(&inspect(&f, p)),
         "Reload 3 sessions to finish connecting with Auto-Listen."
@@ -2405,7 +2300,7 @@ fn available_preview_interleaves_after_scoping_and_routes_empty_channels_to_that
         "harness":"second","session_id":"second","title":"Test","cwd":"/tmp","endpoint_pid":43
     }));
     send_ui_fixture(&f, p, frame.clone());
-    control(&f, p, "hub:work");
+    pick(&f, p, "menu_hub_picker", "work");
     control(&f, p, "toggle_available");
     let preview = inspect(&f, p);
     assert!(preview.menu("candidate:fixture:session-0").is_null());
@@ -2527,13 +2422,13 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     assert_eq!(s.menu("header")["height"], 40);
     assert_eq!(s.menu("footer")["height"], 36);
     assert!(s.menu("account_drawer:personal").is_null());
-    control(&f, p, "hub:personal");
+    control(&f, p, "menu_hub_options");
     assert_eq!(
         inspect(&f, p).menu("account_drawer:personal")["hidden"],
         false,
         "The selected healthy Hub must expose its account drawer"
     );
-    control(&f, p, "hub:personal");
+    control(&f, p, "menu_hub_options");
     assert!(inspect(&f, p).menu("account_drawer:personal").is_null());
     f.send(p, json!({"op":"test_menu_open"}));
     menu_key_on(&f, p, "more:personal:repo-abcdefghijkl", " ", 49);
@@ -2593,7 +2488,7 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     assert_eq!(s["count"], 1);
     assert!(s.menu("session:work:repo-workabcdefgh").is_null());
     assert!(!s.menu("session:personal:repo-abcdefghijkl").is_null());
-    control(&f, p, "hub:work");
+    pick(&f, p, "menu_hub_picker", "work");
     let switched = inspect(&f, p);
     assert!(!switched.menu("session:work:repo-workabcdefgh").is_null());
     assert!(switched
@@ -2602,7 +2497,7 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     control(&f, p, "more:work:repo-workabcdefgh");
     control(&f, p, "copy:work:repo-workabcdefgh");
     assert_eq!(inspect(&f, p)["clipboard"], "work:alice/fixture#abcd");
-    control(&f, p, "hub:personal");
+    pick(&f, p, "menu_hub_picker", "personal");
     assert!(!inspect(&f, p)
         .menu("session:personal:repo-abcdefghijkl")
         .is_null());
@@ -2611,7 +2506,7 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     assert_eq!(inspect(&f, p)["clipboard"], "alice/fixture#abcd");
     next["hubs"][1]["supports_workspace_scope"] = json!(false);
     send_companion(&f, p, next.clone());
-    control(&f, p, "hub:work");
+    pick(&f, p, "menu_hub_picker", "work");
     assert!(!inspect(&f, p)
         .menu("session:work:repo-workabcdefgh")
         .is_null());
@@ -2801,7 +2696,7 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     addresses["listeners"] = json!([long]);
     addresses["remote_fleet_fixture"] = json!([remote.clone()]);
     send_companion(&f, p, addresses);
-    control(&f, p, "target_hub:work");
+    pick(&f, p, "menu_hub_picker", "work");
     render_png(&f, p, "menu", "r2_long_address_menu.png");
     for id in ["copy:work:long", "copy:remote:work:long-remote"] {
         assert!(inspect(&f, p).menu(id).is_null());
@@ -2977,8 +2872,8 @@ fn listening_viewport_accounts_for_host_header_and_reveals_the_expanded_row() {
         control(&f, p, &more);
         assert_eq!(inspect(&f, p).menu(&row)["height"], 74);
         if reset == "hub" {
-            control(&f, p, "hub:work");
-            control(&f, p, "hub:personal");
+            pick(&f, p, "menu_hub_picker", "work");
+            pick(&f, p, "menu_hub_picker", "personal");
         } else {
             f.send(p, json!({"op":"test_menu_close"}));
             f.send(p, json!({"op":"test_menu_open"}));
@@ -3047,7 +2942,7 @@ fn stop_this_mac_applies_to_selected_hub_even_without_local_agent_sessions() {
     frame["hubs"][1]["auto_listen"] = json!(true);
     send_ui_fixture(&f, p, frame.clone());
     assert!(inspect(&f, p).menu("stop_all").is_null());
-    control(&f, p, "hub:work");
+    pick(&f, p, "menu_hub_picker", "work");
     let available = inspect(&f, p);
     assert_eq!(available.menu("stop_all")["text"], "Stop This Mac · work");
     assert_eq!(available.menu("stop_all")["enabled"], true);
@@ -3129,7 +3024,7 @@ fn status_only_frame_uses_live_non_first_default_hub_without_refreshed_settings(
     assert_eq!(listening_header(&updated), "LISTENING SESSIONS · 1");
 
     // Explicit user selection must still be preserved across status-only updates.
-    control(&f, p, "target_hub:personal");
+    pick(&f, p, "menu_hub_picker", "personal");
     send_ui_fixture(&f, p, frame);
     let selected = inspect(&f, p);
     assert!(selected.menu("session:work:repo-abcdefghijkl").is_null());

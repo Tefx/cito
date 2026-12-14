@@ -14,7 +14,7 @@ fn deferred_channel_editor_keeps_its_rendered_hub_across_passive_reselection() {
     send_ui_fixture(&f, p, frame);
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:channels");
-    control(&f, p, "channel_hub_selector:personal");
+    pick(&f, p, "channel_hub_picker", "personal");
     let input = |value: &str| {
         f.send(
             p,
@@ -159,7 +159,7 @@ fn work_banner_is_not_owned_by_the_personal_channel_diagnostic() {
     assert_eq!(unscoped.settings(inventory_error)["text"], error);
     assert!(unscoped.settings(banner).is_null());
 
-    control(&f, p, "channel_hub_selector:work");
+    pick(&f, p, "channel_hub_picker", "work");
     cfg["settings_hub"] = json!("work");
     send_companion(&f, p, json!({"op":"settings","settings":cfg}));
     send_ui_fixture(&f, p, receipt);
@@ -170,7 +170,7 @@ fn work_banner_is_not_owned_by_the_personal_channel_diagnostic() {
 }
 
 #[test]
-fn pinned_hub_strip_keeps_its_window_y_and_isolates_each_hubs_scroll_offset() {
+fn pinned_hub_picker_keeps_its_window_y_and_isolates_each_hubs_scroll_offset() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
@@ -184,23 +184,23 @@ fn pinned_hub_strip_keeps_its_window_y_and_isolates_each_hubs_scroll_offset() {
     cfg["channels"][2]["id"] = json!("updates");
     open_settings(&f, p, &cfg, "channels");
     let before = inspect(&f, p);
-    let track = before.settings("channel_hub_strip");
+    let track = before.settings("channel_hub_picker");
     let bar = before.settings("settings_channel_hub_bar");
     assert_eq!(bar["height"], 38);
     assert_eq!(before.settings("settings_channel_hub_label")["text"], "Hub");
     let y = track["window_y"].as_f64().unwrap();
-    assert_eq!(y, 380.0);
+    assert_eq!(y, 381.0);
     let number = |node: &Value, key: &str| node[key].as_f64().unwrap();
     let assert_pinned = |snapshot: &Value| {
         let bar = snapshot.settings("settings_channel_hub_bar");
-        let strip = snapshot.settings("channel_hub_strip");
+        let strip = snapshot.settings("channel_hub_picker");
         let scroll = snapshot.settings("settings_channels_tab");
         assert!(nodes(&bar["children"])
             .iter()
-            .any(|n| n["id"] == "channel_hub_strip"));
+            .any(|n| n["id"] == "channel_hub_picker"));
         assert!(!nodes(&scroll["children"])
             .iter()
-            .any(|n| n["id"] == "channel_hub_strip"));
+            .any(|n| n["id"] == "channel_hub_picker"));
         assert_eq!(number(&strip, "window_y") - y, 0.0);
         assert_eq!(
             number(&scroll, "y") + number(&scroll, "height"),
@@ -244,7 +244,7 @@ fn pinned_hub_strip_keeps_its_window_y_and_isolates_each_hubs_scroll_offset() {
     assert_pinned(&inspect(&f, p));
     scroll_from_top(40.0);
     assert_eq!(offset(&inspect(&f, p)), 40.0);
-    control(&f, p, "channel_hub_selector:work");
+    pick(&f, p, "channel_hub_picker", "work");
     f.send(
         p,
         json!({"op":"settings","hub":"work","settings":cfg.clone()}),
@@ -255,11 +255,11 @@ fn pinned_hub_strip_keeps_its_window_y_and_isolates_each_hubs_scroll_offset() {
     assert_pinned(&work);
     scroll_from_top(70.0);
     assert_eq!(offset(&inspect(&f, p)), 70.0);
-    control(&f, p, "channel_hub_selector:personal");
+    pick(&f, p, "channel_hub_picker", "personal");
     let personal = inspect(&f, p);
     assert_eq!(offset(&personal), 40.0);
     assert_pinned(&personal);
-    control(&f, p, "channel_hub_selector:work");
+    pick(&f, p, "channel_hub_picker", "work");
     let work = inspect(&f, p);
     assert_eq!(offset(&work), 70.0);
     assert_pinned(&work);
@@ -271,7 +271,7 @@ fn pinned_hub_strip_keeps_its_window_y_and_isolates_each_hubs_scroll_offset() {
         json!({"op":"settings","hub":"work","settings":cfg.clone()}),
     );
     assert_eq!(offset(&inspect(&f, p)), 70.0);
-    control(&f, p, "channel_hub_selector:personal");
+    pick(&f, p, "channel_hub_picker", "personal");
     f.send(
         p,
         json!({"op":"settings","hub":"personal","settings":cfg.clone()}),
@@ -290,12 +290,12 @@ fn pinned_hub_strip_keeps_its_window_y_and_isolates_each_hubs_scroll_offset() {
     cfg["hubs"][0]["principal_id"] = json!("oidc:https://id.example.com|subject-three");
     f.send(p, json!({"op":"settings","hub":"personal","settings":cfg}));
     assert_eq!(offset(&inspect(&f, p)), 0.0);
-    control(&f, p, "channel_hub_selector:work");
+    pick(&f, p, "channel_hub_picker", "work");
     assert_eq!(offset(&inspect(&f, p)), 70.0);
 
     scroll_from_top(0.0);
-    let pill = "channel_hub_selector:work";
-    f.send(p, json!({"op":"test_control","id":pill,"pointer":true}));
+    let pill = "channel_hub_picker";
+    f.send(p, json!({"op":"test_control","id":pill,"focus_only":true}));
     assert_eq!(inspect(&f, p).settings(pill)["focused"], true);
     f.send(p, json!({"op":"test_tab","surface":"settings"}));
     assert_eq!(
@@ -526,7 +526,7 @@ for line in sys.stdin:
     f.action_ok(json!({"op":"setup_toggle_hub","hub":"local","enabled":false}));
     // Dispatch from the still-mounted old generation before pumping its refresh.
     cycle.control("unpair_channel:channel");
-    cycle.control("unpair_channel:channel");
+    cycle.control("confirmation_accept");
     let removed = cycle.until(|s| {
         s.settings("settings_channel:channel").is_null() && s["pending_controls"] == json!([])
     });
@@ -1194,9 +1194,9 @@ fn v41_inbox_bar_deduplicates_attachments_and_fits_paused_remote_defaults() {
                     scroll["scroll_required"], false,
                     "{local}/{remotes}/{paused}"
                 );
-                let track = s.settings("channel_hub_strip");
+                let track = s.settings("channel_hub_picker");
                 if multi_hub {
-                    assert_eq!(track["window_y"], 380.0);
+                    assert_eq!(track["window_y"], 381.0);
                 } else {
                     assert!(track.is_null());
                 }
@@ -1418,16 +1418,12 @@ fn long_manifest_actions_fit_gateway_and_pairing_rows() {
 }
 
 #[test]
-fn channel_hub_strip_keyboard_and_accessibility_reach_offscreen_hubs() {
+fn channel_hub_picker_reaches_every_hub_and_passes_vertical_wheel_events() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     open_settings(&f, p, &cfg, "channels");
-    let track = "channel_hub_strip";
-    let before = inspect(&f, p).settings(track);
-    assert_eq!(before["content_width"], before["document_width"]);
-    assert_eq!(before["content_x"], 0);
-
+    let track = "channel_hub_picker";
     let names: Vec<_> = (0..9)
         .map(|index| format!("workspace-{index:02}"))
         .collect();
@@ -1439,60 +1435,33 @@ fn channel_hub_strip_keyboard_and_accessibility_reach_offscreen_hubs() {
     }));
     cfg["hubs"] = json!(hubs);
     f.send(p, json!({"op":"settings","settings":cfg}));
+    control(&f, p, "edit_hub_service:channel");
     let start = inspect(&f, p);
-    let strip = start.settings(track);
-    let width = strip["content_width"].as_f64().unwrap();
-    assert_eq!(strip["content_width"], strip["width"]);
-    assert!(strip["document_width"].as_f64().unwrap() > width);
-    let last_id = format!("channel_hub_selector:{}", names.last().unwrap());
-    assert!(start.settings(&last_id)["x"].as_f64().unwrap() > width);
+    let picker = start.settings(track);
+    assert_eq!(picker["accessibility_role"], "AXPopUpButton");
+    assert_eq!(picker["options"].as_array().unwrap().len(), 11);
+    let last = names.last().unwrap();
+    assert_eq!(picker.option(last)["title"], *last);
 
-    let first_id = "channel_hub_selector:personal";
-    f.send(p, json!({"op":"test_control","id":first_id,"pointer":true}));
-    assert_eq!(inspect(&f, p).settings(first_id)["focused"], true);
-    let assert_last_revealed = |snapshot: &Value| {
-        let strip = snapshot.settings(track);
-        assert_eq!(strip["selected_id"], last_id);
-        let offset = strip["content_x"].as_f64().unwrap();
-        let last = snapshot.settings(&last_id);
-        let x = last["x"].as_f64().unwrap();
-        assert!(
-            offset > 0.0 && x >= offset && x + last["width"].as_f64().unwrap() <= offset + width
-        );
-        assert_eq!(last["accessibility_role"], "AXRadioButton");
-        assert_eq!(snapshot["settings_channel_hub"], *names.last().unwrap());
-    };
-    f.send(
-        p,
-        json!({"op":"test_key_event","character":"\u{f702}","key_code":123}),
-    );
-    assert_last_revealed(&inspect(&f, p));
-    f.send(
-        p,
-        json!({"op":"test_key_event","character":"\u{f703}","key_code":124}),
-    );
-    let back = inspect(&f, p);
-    assert_eq!(back.settings(track)["selected_id"], first_id);
-    assert_eq!(back.settings(track)["content_x"], 0);
-    control(&f, p, &last_id);
-    assert_last_revealed(&inspect(&f, p));
-
-    // The overflow rail is also a keyboard target. It browses without
-    // activating a different hub, unlike the pill's Left/Right shortcuts.
-    f.send(p, json!({"op":"test_control","id":last_id,"pointer":true}));
-    let end = inspect(&f, p);
-    assert_eq!(end.settings(&last_id)["focused"], true);
-    f.send(p, json!({"op":"test_tab"}));
-    f.send(
-        p,
-        json!({"op":"test_settings_key","key":"space","via":"responder"}),
-    );
-    let paged = inspect_unchecked(&f, p, None);
-    assert_eq!(paged.settings(track)["selected_id"], last_id);
+    let origin = start.settings("settings_channels_tab")["content_y"]
+        .as_f64()
+        .unwrap();
+    f.send(p, json!({"op":"test_picker_wheel","id":track,"dy":-6}));
+    let scrolled = inspect(&f, p);
     assert!(
-        paged.settings(track)["content_x"].as_f64().unwrap()
-            < end.settings(track)["content_x"].as_f64().unwrap()
+        scrolled.settings("settings_channels_tab")["content_y"]
+            .as_f64()
+            .unwrap()
+            < origin
     );
+    assert_eq!(
+        scrolled.settings(track)["selected_id"],
+        picker["selected_id"]
+    );
+    pick(&f, p, track, last);
+    let selected = inspect(&f, p);
+    assert_eq!(selected.settings(track)["selected_id"], *last);
+    assert_eq!(selected["settings_channel_hub"], *last);
 }
 
 #[test]
@@ -1548,7 +1517,7 @@ fn inbox_recovery_keeps_compact_geometry_and_reveals_the_affected_hub() {
         send_ui_fixture(&f, p, frame.clone());
         control(&f, p, "open_settings");
         control(&f, p, "settings_tab:channels");
-        control(&f, p, "channel_hub_selector:work");
+        pick(&f, p, "channel_hub_picker", "work");
         let inbox = inspect_as(&f, p, Some("dark"));
         let summary = inbox.settings("inbox_control_summary");
         assert_eq!(summary["text"], label);
@@ -1631,7 +1600,7 @@ fn inbox_recovery_preserves_an_unsaved_add_or_edit_draft_on_another_tab() {
         control(&f, p, open);
         input(&f, p, field, value);
         control(&f, p, "settings_tab:channels");
-        control(&f, p, "channel_hub_selector:work");
+        pick(&f, p, "channel_hub_picker", "work");
         control(&f, p, "open_inbox_hub_settings");
         let settings = inspect(&f, p);
         assert_eq!(settings["settings_tab"], "hubs");
@@ -2224,14 +2193,14 @@ fn v39_manifest_pairing_first_correlates_copy_and_preserves_feedback_on_refresh(
     cfg["channels"][0]["pairing_instruction"] = json!("Send the work command");
     cfg["channels"][0]["pairing_command"] = json!("/start work-code");
     f.send(p, json!({"op":"settings","settings":cfg}));
-    control(&f, p, "channel_hub_selector:work");
+    pick(&f, p, "channel_hub_picker", "work");
     assert_eq!(
         inspect(&f, p).settings("copy_pair_command:channel")["text"],
         "Copy Command"
     );
     control(&f, p, "copy_pair_command:channel");
     assert_eq!(inspect(&f, p)["clipboard"], "/start work-code");
-    control(&f, p, "channel_hub_selector:personal");
+    pick(&f, p, "channel_hub_picker", "personal");
     control(&f, p, "copy_pair_command:channel");
     assert_eq!(inspect(&f, p)["clipboard"], "/start cito-example");
 }
@@ -2351,7 +2320,7 @@ fn v39_personal_edit_unpair_repair_and_cancel_reset_transient_ui() {
     }
     control(&f, p, "edit_user_channel:channel");
     control(&f, p, "unpair_channel:channel");
-    control(&f, p, "unpair_channel:channel");
+    control(&f, p, "confirmation_accept");
     confirm_channel_action(&f, p, "channel_unpair");
     cfg["channels"][0]["configured"] = json!(false);
     cfg["channels"][0]["status"] = json!("hub_ready");
@@ -2419,11 +2388,11 @@ fn a_pending_pair_survives_a_refresh_and_a_committed_cancel_rejects_late_codes()
     cfg["channels"][0]["status"] = json!("ready");
     f.send(p, json!({"op":"settings","settings":cfg}));
     let code = json!({"op":"pair_code","hub":pair["hub"],"channel_id":"channel","request_id":pair["request_id"],"instruction":"Link your account","pairing_command":"/link example"});
-    control(&f, p, "channel_hub_selector:work");
+    pick(&f, p, "channel_hub_picker", "work");
     f.send(p, json!({"op":"test_clipboard","text":"Work draft"}));
     send_ui_fixture(&f, p, code.clone());
     assert_eq!(inspect(&f, p)["clipboard"], "Work draft");
-    control(&f, p, "channel_hub_selector:personal");
+    pick(&f, p, "channel_hub_picker", "personal");
     control(&f, p, "copy_pair_command:channel");
     assert_eq!(inspect(&f, p)["clipboard"], "/link example");
     control(&f, p, "cancel_pair_channel:channel");
@@ -2756,7 +2725,7 @@ fn shared_human_inbox_survives_local_detach_and_disables_mutations_while_offline
     let active = inspect(&f, p);
     assert!(active.menu("human_inbox_card").is_null());
     assert!(active.menu("inbox_paused_notice").is_null());
-    control(&f, p, "target_hub:work");
+    pick(&f, p, "menu_hub_picker", "work");
     let remote = inspect(&f, p);
     assert_eq!(remote.menu("header_subtitle")["text"], "Inbox paused");
     assert_eq!(remote.menu("inbox_paused_notice")["text"], "Inbox paused");
@@ -2765,7 +2734,7 @@ fn shared_human_inbox_survives_local_detach_and_disables_mutations_while_offline
     assert_eq!(remote.menu("resume_inbox")["enabled"], true);
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:channels");
-    control(&f, p, "channel_hub_selector:work");
+    pick(&f, p, "channel_hub_picker", "work");
     let selected = inspect(&f, p);
     assert_eq!(selected["settings_channel_hub"], "work");
     assert_eq!(selected.settings("toggle_inbox")["text"], "Resume Inbox");
@@ -2993,7 +2962,7 @@ fn assert_channel_lifecycle(style: &str, scroller_style: u8) {
     );
     control(&f, p, "toggle_channel:channel");
     control(&f, p, "unpair_channel:channel");
-    control(&f, p, "unpair_channel:channel");
+    control(&f, p, "confirmation_accept");
     wait(|| {
         f.frames(p)
             .iter()
@@ -3035,7 +3004,7 @@ fn channel_cancel_unpair_and_clear_discard_only_their_scope_drafts() {
     let mut remote = cfg.clone();
     remote["settings_hub"] = json!("work");
     f.send(p, json!({"op":"settings","hub":"work","settings":remote}));
-    control(&f, p, "channel_hub_selector:work");
+    pick(&f, p, "channel_hub_picker", "work");
     control(&f, p, "edit_hub_service:channel");
     control(&f, p, "edit_user_channel:channel");
     for (field, value) in [("secret", "escape-work"), ("account", "keep-work")] {
@@ -3043,7 +3012,7 @@ fn channel_cancel_unpair_and_clear_discard_only_their_scope_drafts() {
     }
     f.send(p, json!({"op":"test_settings_key","key":"escape"}));
     for hub in ["work", "personal"] {
-        control(&f, p, &format!("channel_hub_selector:{hub}"));
+        pick(&f, p, "channel_hub_picker", hub);
         control(&f, p, "edit_hub_service:channel");
         control(&f, p, "save_hub_service:channel");
         inspect(&f, p);
@@ -3070,7 +3039,7 @@ fn channel_cancel_unpair_and_clear_discard_only_their_scope_drafts() {
         json!({"account":"keep-personal"})
     );
     control(&f, p, "unpair_channel:channel");
-    control(&f, p, "unpair_channel:channel");
+    control(&f, p, "confirmation_accept");
     confirm_channel_action(&f, p, "channel_unpair");
     f.send(p, json!({"op":"settings","settings":cfg}));
     assert!(inspect(&f, p)
@@ -3085,7 +3054,7 @@ fn channel_cancel_unpair_and_clear_discard_only_their_scope_drafts() {
         f.send(p, json!({"op":"test_settings_input","id":format!("channel_field:channel:{field}"),"value":value}));
     }
     control(&f, p, "clear_channel_service:channel");
-    control(&f, p, "clear_channel_service:channel");
+    control(&f, p, "confirmation_accept");
     confirm_channel_action(&f, p, "disconnect_human_channel");
     cfg["channels"][0]["hub_ready"] = json!(false);
     cfg["channels"][0]["configured"] = json!(false);

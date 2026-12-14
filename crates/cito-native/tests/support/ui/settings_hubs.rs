@@ -386,28 +386,19 @@ fn host_name_receipts_preserve_a_newer_scalar_distinct_draft() {
 }
 
 #[test]
-fn settings_tab_press_and_slide_keep_geometry_and_white_symbol_mask() {
+fn settings_tabs_accept_full_height_press_and_keyboard_navigation() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     open_settings(&f, p, &settings(), "apps");
-    for appearance in ["light", "dark"] {
-        let initial = inspect(&f, p);
-        let next = if initial["settings_tab"] == "apps" {
-            "hubs"
-        } else {
-            "apps"
-        };
+    for (next, edge) in [("hubs", "top"), ("apps", "bottom")] {
         let id = format!("settings_tab:{next}");
-        assert_segment_press(&f, p, &id, "center", false);
-        let moving = inspect_frame(
-            &f,
-            p,
-            json!({"op":"test_control","id":id,"reduce_motion":false,"appearance":appearance}),
+        assert_segment_press(&f, p, &id, edge, true);
+        let snapshot = inspect(&f, p);
+        assert_eq!(snapshot.settings("settings_tab_track")["selected_id"], id);
+        assert_eq!(
+            snapshot.settings(&id)["height"],
+            snapshot.settings("settings_tab_track")["height"]
         );
-        let strip = moving.settings("settings_tab_track");
-        assert_eq!(strip["selected_id"], id);
-        assert_eq!(strip["sliding"], true);
-        assert_eq!(strip["white_slide_symbols"], 3, "{appearance}: {strip}");
     }
 
     f.send(
@@ -933,7 +924,7 @@ fn hub_order_controls_follow_authoritative_order_and_default_receipts() {
     assert_eq!(order(&s), ["work", "personal", "relay"]);
     assert_eq!(s.settings("move_hub_up:work")["enabled"], false);
     assert_eq!(s.settings("move_hub_down:work")["enabled"], true);
-    assert_eq!(s.menu("hub:work")["x"], 2);
+    assert_eq!(s.menu("menu_hub_picker")["options"][0]["id"], "work");
     let geometry = |snapshot: &Value, title, enabled| {
         let button = snapshot.settings("set_default_hub:work");
         assert_eq!(button["text"], title);
@@ -1377,24 +1368,45 @@ fn remove_hub_confirms_local_effects_but_cannot_remove_the_last_enabled_hub() {
     control(&f, p, "remove_hub:work");
     let review = inspect(&f, p);
     assert_eq!(f.frames_for(p, "setup_remove_hub").count(), 0);
-    let text = review.settings("remove_hub_confirmation:work");
-    assert!(text["text"]
+    let text = review.settings("confirmation_sheet");
+    assert_eq!(text["message_text"], "Remove work?");
+    assert_eq!(text["default_id"], "confirmation_cancel");
+    assert_eq!(review.settings("confirmation_cancel")["focused"], true);
+    assert_eq!(review.settings("settings_hub:work")["hidden"], false);
+    f.send(p, json!({"op":"test_tab","surface":"settings"}));
+    assert_eq!(
+        inspect(&f, p).settings("confirmation_accept")["focused"],
+        true
+    );
+    f.send(
+        p,
+        json!({"op":"test_tab","surface":"settings","backward":true}),
+    );
+    assert_eq!(
+        inspect(&f, p).settings("confirmation_cancel")["focused"],
+        true
+    );
+    assert!(text["informative_text"]
         .as_str()
         .unwrap()
         .contains("Remote Hub data is untouched"));
     f.send(p, json!({"op":"test_settings_key","key":"escape"}));
     let cancelled = inspect(&f, p);
-    assert!(cancelled.settings("confirm_remove_hub:work").is_null());
+    assert!(cancelled.settings("confirmation_accept").is_null());
     assert_eq!(cancelled.settings("remove_hub:work")["focused"], true);
     assert_eq!(cancelled["settings_tab"], "hubs");
     control(&f, p, "remove_hub:work");
-    cfg["hubs"][1]["authority_epoch"] = json!(2);
-    f.send(p, json!({"op":"settings","settings":cfg}));
-    assert!(inspect(&f, p).settings("confirm_remove_hub:work").is_null());
-    control(&f, p, "confirm_remove_hub:work");
+    f.send(p, json!({"op":"test_settings_key","key":"return"}));
+    assert!(inspect(&f, p).settings("confirmation_sheet").is_null());
     assert_eq!(f.frames_for(p, "setup_remove_hub").count(), 0);
     control(&f, p, "remove_hub:work");
-    control(&f, p, "confirm_remove_hub:work");
+    cfg["hubs"][1]["authority_epoch"] = json!(2);
+    f.send(p, json!({"op":"settings","settings":cfg}));
+    assert!(inspect(&f, p).settings("confirmation_accept").is_object());
+    control(&f, p, "confirmation_accept");
+    assert_eq!(f.frames_for(p, "setup_remove_hub").count(), 0);
+    control(&f, p, "remove_hub:work");
+    control(&f, p, "confirmation_accept");
     assert_eq!(latest(&f, p, "setup_remove_hub")["hub"], "work");
     cfg["hubs"][0]["enabled"] = json!(false);
     f.send(p, json!({"op":"settings","settings":cfg}));
@@ -2736,10 +2748,10 @@ fn joined_hub_order_sharing_and_removal_preserve_both_stores() {
     }
     cycle.control("remove_hub:work");
     assert!(inspect(&f, cycle.ui)
-        .settings("confirm_remove_hub:work")
+        .settings("confirmation_accept")
         .is_object());
     assert_eq!(f.frames_for(cycle.ui, "setup_remove_hub").count(), 0);
-    cycle.control("confirm_remove_hub:work");
+    cycle.control("confirmation_accept");
     cycle.until(|s| s.settings("settings_hub:work").is_null());
     assert!(read_json(&f.config)["hubs"].get("work").is_none());
     assert_eq!(signals(), remote_signals);
@@ -2909,12 +2921,12 @@ fn v39_invite_parse_receipts_stay_in_the_form_and_modal_return_cannot_submit() {
     );
     control(&f, p, "settings_tab:apps");
     control(&f, p, "open_uninstall_confirm");
-    assert!(inspect(&f, p).settings("uninstall_alert_sheet").is_object());
+    assert!(inspect(&f, p).settings("confirmation_sheet").is_object());
     let before = f.frames_for(p, "setup_save_hub").count();
     f.send(p, json!({"op":"test_settings_key","key":"return"}));
     inspect(&f, p);
     assert_eq!(f.frames_for(p, "setup_save_hub").count(), before);
-    control(&f, p, "cancel_uninstall_all");
+    control(&f, p, "confirmation_cancel");
     control(&f, p, "settings_tab:hubs");
     f.send(p, json!({"op":"test_focus_field","id":"settings_hub_url"}));
     f.send(p, json!({"op":"test_settings_key","key":"return"}));
@@ -3353,13 +3365,16 @@ fn settings_navigation_after_setup_keeps_channel_selection_current() {
         }
     }
     control(&f, p, "settings_tab:channels");
-    control(&f, p, "channel_hub_selector:work");
+    pick(&f, p, "channel_hub_picker", "work");
     let mut disabled = settings();
     disabled["hubs"][1]["enabled"] = json!(false);
     disabled["settings_hub"] = json!("personal");
     f.send(p, json!({"op":"settings","settings":disabled}));
     let channels = inspect(&f, p);
-    assert!(channels.settings("channel_hub_selector:work").is_null());
+    assert!(channels
+        .settings("channel_hub_picker")
+        .option("work")
+        .is_null());
     assert!(!channels.settings("stratum_user:channel").is_null());
     wait(|| {
         f.frames(p)
@@ -3525,15 +3540,12 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
     control(&f, p, "settings_tab:apps");
     control(&f, p, "open_uninstall_confirm");
     let modal = inspect(&f, p);
+    assert_eq!(modal.settings("confirmation_accept")["native_button"], true);
     assert_eq!(
-        modal.settings("confirm_disconnect_all")["native_button"],
-        true
-    );
-    assert_eq!(
-        modal.settings("confirm_disconnect_all")["text"],
+        modal.settings("confirmation_accept")["text"],
         "Disconnect Apps"
     );
-    control(&f, p, "confirm_disconnect_all");
+    control(&f, p, "confirmation_accept");
     let disconnect = latest(&f, p, "setup_disconnect_all");
     assert_eq!(disconnect["purge_data"], false);
     assert_eq!(
@@ -3541,7 +3553,7 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
         false
     );
     control(&f, p, "open_uninstall_confirm");
-    assert!(inspect(&f, p).settings("uninstall_alert_sheet").is_null());
+    assert!(inspect(&f, p).settings("confirmation_sheet").is_null());
     assert_eq!(f.frames_for(p, "setup_disconnect_all").count(), 1);
     send_ui_fixture(
         &f,
@@ -3555,10 +3567,10 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
     control(&f, p, "open_uninstall_confirm");
     control(&f, p, "uninstall_purge_data");
     assert_eq!(
-        inspect(&f, p).settings("confirm_disconnect_all")["text"],
+        inspect(&f, p).settings("confirmation_accept")["text"],
         "Disconnect & Delete Data"
     );
-    control(&f, p, "confirm_disconnect_all");
+    control(&f, p, "confirmation_accept");
     wait(|| {
         f.frames(p)
             .iter()
@@ -3567,7 +3579,8 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
     assert!(f.frames_for(p, "setup_uninstall_all").next().is_none());
     assert_eq!(inspect(&f, p)["settings_open"], true);
     control(&f, p, "close_settings");
-    control(&f, p, "hub:personal");
+    pick(&f, p, "menu_hub_picker", "personal");
+    control(&f, p, "menu_hub_options");
     control(&f, p, "login:personal");
     control(&f, p, "reconnect:work");
     wait(|| f.frames(p).iter().any(|v| v["action"] == "switch_account"));
@@ -4041,7 +4054,7 @@ fn appkit_settings_three_tabs_secure_fields_dirty_only_drafts_and_uninstall_over
     let s = inspect(&f, p);
     assert_eq!(s.settings("channel_field:channel:secret")["secure"], true);
     assert_eq!(s.settings("channel_field:channel:secret")["text"], "••••");
-    control(&f, p, "channel_hub_selector:work");
+    pick(&f, p, "channel_hub_picker", "work");
     wait(|| {
         f.frames(p)
             .iter()
@@ -4075,18 +4088,18 @@ fn appkit_settings_three_tabs_secure_fields_dirty_only_drafts_and_uninstall_over
     control(&f, p, "settings_tab:apps");
     control(&f, p, "open_uninstall_confirm");
     let s = inspect(&f, p);
-    assert_eq!(s.settings("uninstall_alert_sheet")["on_screen"], false);
+    assert_eq!(s.settings("confirmation_sheet")["on_screen"], false);
     assert_eq!(s.settings("settings_apps_tab")["hidden"], false);
     assert!(f.frames_for(p, "setup_uninstall_all").next().is_none());
     control(&f, p, "settings_tab:hubs");
     let modal = inspect(&f, p);
     assert_eq!(modal["settings_tab"], "apps");
     assert_eq!(modal.settings("settings_tab:hubs")["enabled"], true);
-    assert!(!modal.settings("uninstall_alert_sheet").is_null());
-    control(&f, p, "cancel_uninstall_all");
+    assert!(!modal.settings("confirmation_sheet").is_null());
+    control(&f, p, "confirmation_cancel");
     control(&f, p, "settings_tab:hubs");
     let s = inspect(&f, p);
-    assert!(s.settings("uninstall_alert_sheet").is_null());
+    assert!(s.settings("confirmation_sheet").is_null());
     assert_eq!(s.settings("settings_hubs_tab")["hidden"], false);
     f.send(
         p,
@@ -4438,7 +4451,7 @@ fn same_name_hub_url_save_restores_human_channels_subscription() {
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     open_settings(&f, p, &cfg, "channels");
-    control(&f, p, "channel_hub_selector:work");
+    pick(&f, p, "channel_hub_picker", "work");
     inspect(&f, p);
     let before = f
         .frames_for(p, "open_settings")
@@ -4479,7 +4492,7 @@ fn same_login_oidc_subject_change_refreshes_only_the_current_channel_subscriptio
     cfg["hubs"][1]["auth_mode"] = json!("oidc");
     cfg["hubs"][1]["principal_id"] = json!("oidc:https://id.example.com|subject-one");
     open_settings(&f, p, &cfg, "channels");
-    control(&f, p, "channel_hub_selector:work");
+    pick(&f, p, "channel_hub_picker", "work");
     inspect(&f, p);
     let subscriptions = |hub: &str| {
         f.frames_for(p, "open_settings")

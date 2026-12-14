@@ -1963,7 +1963,7 @@ fn partial_settings_keep_channels_and_actions_use_saved_values_and_drafts() {
         json!({"account":"draft-account","gateway":"saved-gateway"})
     );
     control(&f, p, "unpair_channel:channel");
-    control(&f, p, "unpair_channel:channel");
+    control(&f, p, "confirmation_accept");
     let s = inspect(&f, p);
     let action = f.frames_for(p, "channel_unpair").next_back().unwrap();
     assert_eq!(s["pending_channel_resets"], json!([action["request_id"]]));
@@ -2116,8 +2116,8 @@ fn inbox_summary_truncates_while_channel_diagnostics_wrap_without_displacing_con
         assert_eq!(summary["maximum_lines"], 1);
         assert!(summary["tooltip"].as_str().unwrap().contains("workgroup 7"));
         assert_eq!(
-            s.settings("channel_hub_strip")["window_y"],
-            ready.settings("channel_hub_strip")["window_y"]
+            s.settings("channel_hub_picker")["window_y"],
+            ready.settings("channel_hub_picker")["window_y"]
         );
         let diagnostic = s.settings("settings_channel_detail:channel");
         assert_eq!(diagnostic["wraps"], true);
@@ -2357,7 +2357,10 @@ fn text_and_exterior_keyboard_focus_keep_contrast_in_both_appearances() {
     control(&f, p, "settings_tab:channels");
     check("settings_tab:channels", true);
     capture("settings", "focused-channels", None);
-    check("channel_hub_selector:personal", true);
+    assert_eq!(
+        inspect(&f, p).settings("channel_hub_picker")["accessibility_role"],
+        "AXPopUpButton"
+    );
     capture("settings", "focused-channel-hub", None);
     check("channel_field:channel:account", false);
     control(&f, p, "edit_hub_service:channel");
@@ -2445,19 +2448,24 @@ fn segment_and_confirmation_controls_keep_pressed_label_contrast() {
     let activity = json!([{"hub":"personal","signal_id":"review","listener_id":"me","from_user":"bob","from_host_name":"laptop","from_title":"Review","target_harness":"human","target_title":"Me","message":"Ready","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":true}]);
     send_ui_fixture(&f, p, frame);
     let initial = inspect(&f, p);
-    assert_eq!(initial.menu("hub:Work-Internal")["text"], "Work-Internal");
-    assert_eq!(initial.menu("hub:ACTIVE")["text"], "ACTIVE");
+    assert_eq!(
+        initial.menu("menu_hub_picker").option("Work-Internal")["title"],
+        "Work-Internal"
+    );
+    assert_eq!(
+        initial.menu("menu_hub_picker").option("ACTIVE")["title"],
+        "ACTIVE"
+    );
     control(&f, p, "open_directory");
-    for (id, reduce_motion) in [("dir_mode:activity", false), ("dir_mode:directory", true)] {
-        let snapshot = inspect_frame(
-            &f,
-            p,
-            json!({"op":"test_control","id":id,"reduce_motion":reduce_motion}),
+    for (id, edge) in [
+        ("dir_mode:activity", "bottom"),
+        ("dir_mode:directory", "top"),
+    ] {
+        assert_segment_press(&f, p, id, edge, true);
+        assert_eq!(
+            inspect(&f, p).directory("directory_mode_track")["selected_id"],
+            id
         );
-        let track = snapshot.directory("directory_mode_track");
-        assert_eq!(track["selected_id"], id);
-        assert_eq!(track["sliding"], !reduce_motion);
-        assert_eq!(snapshot["clipped_views"], json!([]));
     }
     control(&f, p, "dir_mode:activity");
     send_fixture(
@@ -2475,34 +2483,13 @@ fn segment_and_confirmation_controls_keep_pressed_label_contrast() {
         f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
         for appearance in ["light", "dark"] {
             inspect_as(&f, p, Some(appearance));
-            for id in ["dir_mode:activity", "activity_clear_confirm_commit"] {
-                if id == "activity_clear_confirm_commit" {
-                    control(&f, p, "activity_clear");
-                }
-                let target = inspect(&f, p).directory(id);
-                assert_eq!(
-                    target["enabled"], true,
-                    "{id} {style} {appearance}: {target}"
-                );
-                assert_eq!(target["hidden"], false, "{id} {style} {appearance}");
-                let pressed = inspect_frame(
-                    &f,
-                    p,
-                    json!({"op":"test_control","id":id,"inspect_pressed":true,"appearance":appearance}),
-                );
-                let control_state = pressed.directory(id);
-                assert_eq!(control_state["pressed"], true, "{id} {style} {appearance}");
-                assert!(
-                    nodes(&control_state["children"])
-                        .iter()
-                        .any(|n| n["contrast"].as_f64().is_some_and(|ratio| ratio >= 4.5)),
-                    "{id} {style} {appearance}: {control_state}"
-                );
-                assert_eq!(pressed["low_contrast_labels"], json!([]));
-                if id == "activity_clear_confirm_commit" {
-                    control(&f, p, "activity_clear_confirm_cancel");
-                }
-            }
+            let pressed = inspect_frame(
+                &f,
+                p,
+                json!({"op":"test_control","id":"dir_mode:activity","inspect_pressed":true,"appearance":appearance}),
+            );
+            assert_eq!(pressed.directory("dir_mode:activity")["pressed"], true);
+            assert_eq!(pressed["low_contrast_labels"], json!([]));
         }
     }
     assert_eq!(f.frames_for(p, "clear_activity_history").count(), 0);
@@ -2597,17 +2584,19 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     let reply = inspect(&f, p);
     assert_eq!(reply["composer_open"], true);
     assert_eq!(f.frames_for(p, "ack_signals").count(), 0);
+    // The destructive Activity sheet cannot replace a pending Composer discard sheet.
+    f.send(p, json!({"op":"test_composer_input","value":""}));
     control(&f, p, "composer_cancel");
     inspect(&f, p);
     assert_eq!(f.frames_for(p, "ack_signals").count(), 0);
     control(&f, p, "activity_clear");
     let confirm = inspect(&f, p);
-    let text = confirm.directory("activity_clear_confirm_label");
-    let text = text["text"].as_str().unwrap();
+    let text = confirm.directory("confirmation_sheet");
+    let text = text["informative_text"].as_str().unwrap();
     assert!(text.contains("Filter: All Activity · Search: None"));
     assert!(text.contains("Remove 3 local history records"));
-    assert!(!confirm.directory("activity_clear_confirm_commit").is_null());
-    control(&f, p, "activity_clear_confirm_cancel");
+    assert!(!confirm.directory("confirmation_accept").is_null());
+    control(&f, p, "confirmation_cancel");
     inspect(&f, p);
     assert!(f
         .frames_for(p, "clear_activity_history_protected")
@@ -2621,20 +2610,18 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     assert!(!cached.directory("activity_row:personal:build").is_null());
     assert_eq!(cached.directory("activity_clear")["enabled"], false);
     control(&f, p, "activity_clear");
-    assert!(inspect(&f, p)
-        .directory("activity_clear_confirm_label")
-        .is_null());
+    assert!(inspect(&f, p).directory("confirmation_sheet").is_null());
     send_fixture(
         &f,
         p,
         json!({"op":"directory","peers":[],"activity":[activity_items[1]],"activity_total":2,"activity_filter":"all","activity_query":"Build passed","activity_bulk":{"version":1,"clear_history_snapshot":"3:fixture"}}),
     );
     control(&f, p, "activity_clear");
-    let text = inspect(&f, p).directory("activity_clear_confirm_label");
-    let text = text["text"].as_str().unwrap();
+    let text = inspect(&f, p).directory("confirmation_sheet");
+    let text = text["informative_text"].as_str().unwrap();
     assert!(text.contains("Search: Build passed"));
     assert!(text.contains("Remove 2 local history records"));
-    control(&f, p, "activity_clear_confirm_cancel");
+    control(&f, p, "confirmation_cancel");
     f.send(
         p,
         json!({"op":"test_directory_query","query":"Build passed on"}),
@@ -2645,11 +2632,11 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
         json!({"op":"directory","peers":[],"activity":[activity_items[1]],"activity_total":1,"activity_filter":"all","activity_query":"Build passed on","activity_bulk":{"version":1,"clear_history_snapshot":"3:fixture"}}),
     );
     control(&f, p, "activity_clear");
-    let text = inspect(&f, p).directory("activity_clear_confirm_label");
-    let text = text["text"].as_str().unwrap();
+    let text = inspect(&f, p).directory("confirmation_sheet");
+    let text = text["informative_text"].as_str().unwrap();
     assert!(text.contains("Search: Build passed on"));
     assert!(text.contains("Remove 1 local history record"));
-    control(&f, p, "activity_clear_confirm_cancel");
+    control(&f, p, "confirmation_cancel");
     send_fixture(
         &f,
         p,
@@ -2658,7 +2645,7 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     control(&f, p, "act_reset_search");
     let reset = inspect(&f, p);
     assert_eq!(reset["directory_query"], "");
-    assert!(reset.directory("activity_clear_confirm_commit").is_null());
+    assert!(reset.directory("confirmation_accept").is_null());
     assert_eq!(reset.directory("activity_clear")["enabled"], false);
     assert!(f
         .frames_for(p, "clear_activity_history_protected")
@@ -2673,11 +2660,9 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     f.send(p, json!({"op":"test_directory_key","key":"escape"}));
     let cancelled = inspect(&f, p);
     assert_eq!(cancelled["directory_open"], true);
-    assert!(cancelled
-        .directory("activity_clear_confirm_commit")
-        .is_null());
+    assert!(cancelled.directory("confirmation_accept").is_null());
     control(&f, p, "activity_clear");
-    control(&f, p, "activity_clear_confirm_commit");
+    control(&f, p, "confirmation_accept");
     inspect(&f, p);
     let cleared = f
         .frames_for(p, "clear_activity_history_protected")
@@ -2768,7 +2753,7 @@ fn native_panel_navigation_accepts_ime_keys_without_editing_marked_text() {
         json!({"op":"test_key_event","character":"界","key_code":40,"modifiers":["command"]}),
     );
     assert_eq!(inspect(&f, p)["directory_open"], false);
-    control(&f, p, "cancel_uninstall_all");
+    control(&f, p, "confirmation_cancel");
     assert_eq!(
         key("settings", "command-2", "界", 19)["settings_tab"],
         "channels"
@@ -4017,7 +4002,7 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
         );
         l.control("cancel_add_hub");
         l.control(&format!("remove_hub:{canonical}"));
-        l.control(&format!("confirm_remove_hub:{canonical}"));
+        l.control("confirmation_accept");
         l.until(|s| s.settings(&format!("settings_hub:{canonical}")).is_null());
     }
     l.control("open_add_hub");
@@ -4126,7 +4111,7 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
     for hub in ["pasted", "scratch"] {
         l.control(&format!("hub_options:{hub}"));
         l.control(&format!("remove_hub:{hub}"));
-        l.control(&format!("confirm_remove_hub:{hub}"));
+        l.control("confirmation_accept");
         l.until(|s| s.settings(&format!("settings_hub:{hub}")).is_null());
     }
     l.control("close_settings");
@@ -4391,7 +4376,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
         unavailable["hubs"][0]["status"] = json!(status);
         unavailable["settings"]["hubs"][0]["status"] = json!(status);
         send_ui_fixture(&f, p, unavailable);
-        control(&f, p, "target_hub:local");
+        pick(&f, p, "menu_hub_picker", "local");
         let snapshot = inspect(&f, p);
         assert_eq!(snapshot.menu("header_subtitle")["text"], expected);
         assert_eq!(snapshot.settings("toggle_inbox")["enabled"], false);
@@ -4433,7 +4418,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
     }
     send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_settings");
-    control(&f, p, "channel_hub_selector:local");
+    pick(&f, p, "channel_hub_picker", "local");
     control(&f, p, "settings_tab:apps");
     let s = inspect(&f, p);
     assert!(s.settings("onboarding_banner").is_null());
@@ -4446,7 +4431,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
         control(&f, p, &format!("settings_tab:{tab}"));
         let s = inspect(&f, p);
         assert!(s.settings("onboarding_banner").is_null());
-        let height = if s.settings("channel_hub_strip").is_object() {
+        let height = if s.settings("channel_hub_picker").is_object() {
             330
         } else {
             368
@@ -4820,13 +4805,24 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
     }
     f.send(p, json!({"op":"settings","settings":cfg}));
     let snapshot = inspect(&f, p);
-    for id in [
-        "settings_tab_track",
-        "host_hub_addr_track",
-        "host_hub_trust_track",
-    ] {
-        assert!((snapshot.settings(id)["background"][3].as_f64().unwrap() - 0.06).abs() < 0.001);
-    }
+    assert_eq!(
+        snapshot.settings("settings_tab_track")["selected_id"],
+        "settings_tab:hubs"
+    );
+    assert_eq!(
+        snapshot.settings("host_hub_addr_track")["children"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        snapshot.settings("host_hub_trust_track")["children"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     for invalid in ["0", "65536", "word", ""] {
         let before = f.frames(p).len();
         f.send(
@@ -5095,7 +5091,12 @@ fn address_validation_and_activity_titles_use_projected_data() {
             // The projected address violates the ontology/routing rule.
             invalid["listeners"][0]["display_address"] = json!("alice/fixture#abcd");
             send_ui_fixture(&f, p, invalid);
-            control(&f, p, if human { "hub:personal" } else { "hub:work" });
+            pick(
+                &f,
+                p,
+                "menu_hub_picker",
+                if human { "personal" } else { "work" },
+            );
             if !human {
                 control(&f, p, "more:personal:repo-abcdefghijkl");
             } else {
@@ -5342,148 +5343,23 @@ fn projected_plugin_badges_fall_back_when_the_artwork_is_unavailable() {
 }
 
 #[test]
-fn directory_builtin_display_names_fit_every_pill_with_two_hubs() {
+fn directory_type_picker_lists_all_builtin_app_names_and_people() {
     let _lock = serial();
     let (f, p) = ui_fixture();
-    let mut frame = state();
     let inventory = builtin_inventory(&f);
-    let apps = inventory["harnesses"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|app| {
-            (
-                app["id"].as_str().unwrap(),
-                app["display_name"].as_str().unwrap(),
-            )
-        });
+    let mut frame = state();
     frame["harnesses"] = inventory["harnesses"].clone();
     send_ui_fixture(&f, p, frame);
     control(&f, p, "open_directory");
-    const TRACK: &str = "directory_harness_scroll";
     for appearance in ["light", "dark"] {
-        control(&f, p, "dir_harness:all");
-        let snapshot = inspect_as(&f, p, Some(appearance));
-        let track = snapshot.directory(TRACK);
-        assert_eq!(track["content_x"], 0);
-        let mut right = 0.0;
-        assert_eq!(track["content_width"], track["document_width"]);
-        assert!(track["overflow"].is_null());
-        for (id, title) in [("all", "All"), ("human", "People")]
-            .into_iter()
-            .chain(apps.clone())
-        {
-            let pill = snapshot.directory(&format!("dir_harness:{id}"));
-            assert_eq!(pill["text"], title);
-            assert_eq!(pill["accessibility_label"], title);
-            let x = pill["x"].as_f64().unwrap();
-            assert!(x >= right, "{appearance} {pill}");
-            right = x + pill["width"].as_f64().unwrap();
-            assert!(
-                right <= track["content_width"].as_f64().unwrap(),
-                "{appearance} {pill}"
-            );
-            let label = &pill["children"][0];
-            assert!(
-                label["label_measured_width"].as_f64().unwrap()
-                    <= label["label_width"].as_f64().unwrap()
-            );
+        let picker = inspect_as(&f, p, Some(appearance)).directory("directory_type_picker");
+        assert_eq!(picker["accessibility_role"], "AXPopUpButton");
+        assert_eq!(picker.option("dir_harness:human")["title"], "People");
+        for app in inventory["harnesses"].as_array().unwrap() {
+            let id = format!("dir_harness:{}", app["id"].as_str().unwrap());
+            assert_eq!(picker.option(&id)["title"], app["display_name"]);
         }
-        // A different selection must not hide any of the other default pills.
-        let (last, _) = apps.clone().next_back().unwrap();
-        let id = format!("dir_harness:{last}");
-        control(&f, p, &id);
-        let selected = inspect_as(&f, p, Some(appearance));
-        let track = selected.directory(TRACK);
-        let pill = selected.directory(&id);
-        let offset = track["content_x"].as_f64().unwrap();
-        let x = pill["x"].as_f64().unwrap();
-        assert_eq!(track["selected_id"], id);
-        assert_eq!(offset, 0.0);
-        assert!(
-            x >= offset
-                && x + pill["width"].as_f64().unwrap()
-                    <= offset + track["content_width"].as_f64().unwrap()
-        );
     }
-
-    // Force one unselected stock pill out of view without disturbing the selection.
-    control(&f, p, "dir_harness:all");
-    let before = inspect(&f, p).directory(TRACK);
-    let width = before["content_width"].as_f64().unwrap() - 14.0;
-    f.send(p, json!({"op":"test_resize_directory_strip","width":width}));
-    let clipped = inspect_unchecked(&f, p, None);
-    let (last, _) = apps.clone().next_back().unwrap();
-    assert_eq!(clipped.directory(TRACK)["selected_id"], "dir_harness:all");
-    assert!(clipped["clipped_views"]
-        .as_array()
-        .unwrap()
-        .contains(&json!(format!(
-            "{TRACK}: pill is not fully visible: dir_harness:{last}"
-        ))));
-    assert!(!clipped["clipped_views"]
-        .as_array()
-        .unwrap()
-        .contains(&json!(format!(
-            "{TRACK}: pill is not fully visible: dir_harness:all"
-        ))));
-}
-
-#[test]
-fn overflowing_directory_rail_reaches_unselected_pills() {
-    let _lock = serial();
-    let (f, p) = ui_fixture();
-    let mut frame = state();
-    frame["harnesses"] = json!((0..7).map(|i| json!({"id":format!("fixture-{i}"),
-        "display_name":format!("Workbench {i}"),"sf_symbol":"terminal","tint":"blue","tier":"stable","order":i}))
-        .collect::<Vec<_>>());
-    send_ui_fixture(&f, p, frame);
-    control(&f, p, "open_directory");
-    const TRACK: &str = "directory_harness_scroll";
-    let track = || inspect(&f, p).directory(TRACK);
-    let offset = |view: &Value| view["content_x"].as_f64().unwrap();
-    let initial = track();
-    assert_eq!(offset(&initial), 0.0);
-    assert_eq!(initial["overflow"]["thumb_visible"], true);
-    assert_eq!(initial["overflow"]["buttons"]["previous"]["enabled"], false);
-    assert_eq!(
-        initial["overflow"]["buttons"]["next"],
-        json!({"enabled":true,"hittable":true,"accessible":true,"focused":false})
-    );
-
-    f.send(
-        p,
-        json!({"op":"test_control","id":format!("{TRACK}:next"),"pointer":true}),
-    );
-    let advanced = track();
-    assert!(offset(&advanced) > 0.0);
-    assert_eq!(advanced["selected_id"], "dir_harness:all");
-    f.send(
-        p,
-        json!({"op":"test_control","id":format!("{TRACK}:next"),"focus_only":true}),
-    );
-    assert_eq!(track()["overflow"]["buttons"]["next"]["focused"], true);
-    f.send(
-        p,
-        json!({"op":"test_directory_key","key":"space","via":"responder"}),
-    );
-    let paged = track();
-    assert!(offset(&paged) > offset(&advanced));
-    // The usual test-control path invokes the actual accessibility press action.
-    control(&f, p, &format!("{TRACK}:previous"));
-    assert!(offset(&track()) < offset(&paged));
-
-    control(&f, p, "dir_harness:fixture-6");
-    let selected = inspect(&f, p);
-    let track = selected.directory(TRACK);
-    let pill = selected.directory("dir_harness:fixture-6");
-    let x = pill["x"].as_f64().unwrap();
-    assert!(
-        x >= offset(&track)
-            && x + pill["width"].as_f64().unwrap()
-                <= offset(&track) + track["content_width"].as_f64().unwrap()
-    );
-    assert_eq!(track["overflow"]["buttons"]["next"]["enabled"], false);
 }
 
 #[test]
@@ -5506,15 +5382,18 @@ fn all_named_plugin_has_an_independent_selection_and_receipt() {
     frame["harnesses"] = inventory["harnesses"].clone();
     send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_directory");
-    let track = "directory_harness_scroll";
+    let track = "directory_type_picker";
     let all = "dir_harness:all";
     let plugin = "dir_harness:plugin:all";
     let initial = inspect(&f, p);
-    assert_eq!(initial.directory(all)["text"], "All");
-    assert_eq!(initial.directory(plugin)["text"], "Build Studio");
+    assert_eq!(initial.directory(track).option(all)["title"], "All Types");
+    assert_eq!(
+        initial.directory(track).option(plugin)["title"],
+        "Build Studio"
+    );
     assert_eq!(initial.directory(track)["selected_id"], all);
     assert_eq!(initial["directory_harness_mode"], "all");
-    control(&f, p, plugin);
+    pick(&f, p, track, plugin);
     let selected = inspect(&f, p);
     assert_eq!(selected.directory(track)["selected_id"], plugin);
     assert_eq!(selected["directory_harness"], "all");
@@ -5536,12 +5415,12 @@ fn all_named_plugin_has_an_independent_selection_and_receipt() {
     assert!(inspect(&f, p)
         .directory("dir_peer:personal:build")
         .is_object());
-    control(&f, p, all);
+    pick(&f, p, track, all);
     assert_eq!(inspect(&f, p).directory(track)["selected_id"], all);
     let unfiltered = f.frames_for(p, "query_directory").next_back().unwrap();
     assert_eq!(unfiltered["harness"], "all");
     assert_eq!(unfiltered["harness_mode"], "all");
-    control(&f, p, plugin);
+    pick(&f, p, track, plugin);
     frame["harnesses"]
         .as_array_mut()
         .unwrap()
@@ -5561,96 +5440,6 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let capture = |surface: &str, state: &str| {
-        let snapshot = inspect(&f, p);
-        let strip = match surface {
-            "menu" => {
-                let subtitle = snapshot.menu("header_subtitle");
-                let allocated = subtitle["width"]
-                    .as_f64()
-                    .map_or(280.0, |width| (328.0 - (54.0 + width).max(138.0)).max(44.0));
-                Some(("items", "header_hub_strip", 4.0, allocated))
-            }
-            "directory" => {
-                let separator = snapshot.directory("directory_facet_separator");
-                let start =
-                    separator["x"].as_f64().unwrap() + separator["width"].as_f64().unwrap() + 6.0;
-                let hub_allowance = if snapshot.directory("dir_hub_filter")["hidden"] == false {
-                    112.0
-                } else {
-                    0.0
-                };
-                Some((
-                    "directory_items",
-                    "directory_harness_scroll",
-                    4.0,
-                    snapshot.directory("directory_panel")["width"]
-                        .as_f64()
-                        .unwrap()
-                        - 16.0
-                        - start
-                        - hub_allowance,
-                ))
-            }
-            "settings" => snapshot.settings("settings_channel_hub_bar")["width"]
-                .as_f64()
-                .map(|width| ("settings_items", "channel_hub_strip", 4.0, width - 66.0)),
-            _ => None,
-        };
-        if let Some((tree, id, spacing, allocated)) = strip {
-            let view = node(&snapshot, tree, id);
-            if !view.is_null() && view["hidden"] == false {
-                let pills: Vec<_> = view["children"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|p| p["hidden"] == false)
-                    .collect();
-                let intrinsic = pills
-                    .iter()
-                    .map(|p| p["width"].as_f64().unwrap())
-                    .sum::<f64>()
-                    + spacing * pills.len().saturating_sub(1) as f64
-                    + if pills.is_empty() { 0.0 } else { 4.0 };
-                let width = view["width"].as_f64().unwrap();
-                assert!(
-                    width <= allocated + 0.5,
-                    "{id} exceeds its allocation: {view}"
-                );
-                assert!(
-                    (width - intrinsic.min(allocated)).abs() < 0.5,
-                    "{id} must hug its pills without an empty tail: {view}"
-                );
-                if let Some(first) = pills.first() {
-                    assert!((first["x"].as_f64().unwrap() - 2.0).abs() < 0.5);
-                    let end = pills
-                        .iter()
-                        .map(|pill| pill["x"].as_f64().unwrap() + pill["width"].as_f64().unwrap())
-                        .fold(0.0, f64::max);
-                    assert!(
-                        (intrinsic - end - 2.0).abs() < 0.5,
-                        "{id} must have exactly 2pt trailing padding: {view}"
-                    );
-                }
-                let x = view["x"].as_f64().unwrap();
-                match surface {
-                    "menu" => assert!((x + width - 328.0).abs() < 0.5),
-                    "directory" => {
-                        let separator = snapshot.directory("directory_facet_separator");
-                        assert!(
-                            x > separator["x"].as_f64().unwrap()
-                                + separator["width"].as_f64().unwrap()
-                        );
-                    }
-                    "settings" => assert_eq!(x, 54.0),
-                    _ => unreachable!(),
-                }
-            }
-        }
-        if surface == "directory" {
-            for id in ["dir_mode:directory", "dir_mode:activity"] {
-                assert_eq!(snapshot.directory(id)["radius"], 7);
-            }
-        }
         for appearance in ["light", "dark"] {
             render_png_as(
                 &f,
@@ -5934,17 +5723,11 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
         } else if tab == "channels" {
             for appearance in ["light", "dark"] {
                 let snapshot = inspect_as(&f, p, Some(appearance));
-                let track = snapshot.settings("channel_hub_strip");
+                let track = snapshot.settings("channel_hub_picker");
                 let bar = snapshot.settings("settings_channel_hub_bar");
                 assert!(track["width"].as_f64().unwrap() <= bar["width"].as_f64().unwrap() - 66.0);
-                let mut right = 0.0;
                 for hub in ["local", "work"] {
-                    let pill = snapshot.settings(&format!("channel_hub_selector:{hub}"));
-                    let x = pill["x"].as_f64().unwrap();
-                    assert!(x >= right);
-                    right = x + pill["width"].as_f64().unwrap();
-                    assert!(right <= track["width"].as_f64().unwrap());
-                    assert!(pill["height"].as_f64().unwrap() <= track["height"].as_f64().unwrap());
+                    assert_eq!(track.option(hub)["title"], hub);
                 }
             }
             for channel in channels {
@@ -6089,13 +5872,13 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     control(&f, p, "settings_tab:apps");
     control(&f, p, "open_uninstall_confirm");
     let s = inspect(&f, p);
-    let sheet = s.settings("uninstall_alert_sheet");
+    let sheet = s.settings("confirmation_sheet");
     assert!(sheet["width"].as_f64().unwrap() > 0.0);
     assert_eq!(sheet["on_screen"], false);
     assert_eq!(sheet["attached"], false);
     assert_eq!(s.settings("settings_footer")["hidden"], false);
     capture("settings", "settings_uninstall_modal");
-    control(&f, p, "cancel_uninstall_all");
+    control(&f, p, "confirmation_cancel");
     control(&f, p, "close_settings");
     assert_eq!(inspect(&f, p)["settings_open"], false);
 }
@@ -6351,14 +6134,32 @@ fn generate_site_screenshots() {
         directory.directory(&format!("copy_reload:personal:{reload}:build@1"))["text"],
         manifest(reload)["reloadCommand"]
     );
-    assert_eq!(directory.directory("dir_hub_filter")["text"], "All Hubs ⌄");
-    assert_eq!(directory.directory("dir_harness:human")["text"], "People");
+    assert_eq!(
+        directory.directory("directory_hub_picker")["text"],
+        "All Hubs"
+    );
+    assert_eq!(
+        directory
+            .directory("directory_type_picker")
+            .option("dir_harness:human")["title"],
+        "People"
+    );
     for app in apps {
-        let pill = directory.directory(&format!("dir_harness:{}", app["id"].as_str().unwrap()));
-        assert_eq!(pill["text"], app["display_name"]);
+        let option = directory
+            .directory("directory_type_picker")
+            .option(&format!("dir_harness:{}", app["id"].as_str().unwrap()));
+        assert_eq!(option["title"], app["display_name"]);
     }
-    assert_eq!(directory.directory("dir_harness:pi")["text"], "Pi");
-    assert!(directory.directory("directory_harness_scroll")["overflow"].is_null());
+    assert_eq!(
+        directory
+            .directory("directory_type_picker")
+            .option("dir_harness:pi")["title"],
+        "Pi"
+    );
+    assert_eq!(
+        directory.directory("directory_type_picker")["kind"],
+        "popup"
+    );
     for row in shown_peers {
         assert_eq!(
             directory.directory(&format!("dir_peer:{}", row["scoped_id"].as_str().unwrap()))
@@ -6705,11 +6506,11 @@ fn correlation_editor_keys_and_modal_escape() {
         peer("remote")["display_address"]
     );
     control(&f, p, "open_directory");
-    control(&f, p, "dir_harness:agent-5");
+    pick(&f, p, "directory_type_picker", "dir_harness:agent-5");
     let overflow = inspect(&f, p);
     assert_eq!(overflow["directory_harness"], "agent-5");
-    assert!(!overflow.directory("directory_harness_scroll").is_null());
-    control(&f, p, "dir_harness:all");
+    assert!(!overflow.directory("directory_type_picker").is_null());
+    pick(&f, p, "directory_type_picker", "dir_harness:all");
     let mut canonical = peer("one");
     canonical["listener_id"] = json!("c_abcd123456789012");
     canonical["public_id"] = json!("bob-abcd123456789012");
@@ -6793,10 +6594,7 @@ fn correlation_editor_keys_and_modal_escape() {
     control(&f, p, "open_uninstall_confirm");
     let modal = inspect(&f, p);
     assert_eq!(modal.settings("settings_tab:apps")["enabled"], true);
-    assert_eq!(
-        modal.settings("cancel_uninstall_all")["native_button"],
-        true
-    );
+    assert_eq!(modal.settings("confirmation_cancel")["native_button"], true);
     assert!(!modal["field_editors"]
         .as_array()
         .unwrap()
@@ -6814,12 +6612,12 @@ fn correlation_editor_keys_and_modal_escape() {
     control(&f, p, "settings_tab:hubs");
     let s = inspect(&f, p);
     assert_eq!(s["settings_tab"], "apps");
-    assert_eq!(modal.settings("uninstall_alert_sheet")["on_screen"], false);
+    assert_eq!(modal.settings("confirmation_sheet")["on_screen"], false);
     assert_eq!(modal.settings("settings_footer")["hidden"], false);
     f.send(p, json!({"op":"test_settings_key","key":"escape"}));
     let s = inspect(&f, p);
     assert_eq!(s["settings_open"], true);
-    assert!(s.settings("uninstall_alert_sheet").is_null());
+    assert!(s.settings("confirmation_sheet").is_null());
     assert_eq!(f.frames_for(p, "setup_disconnect_all").count(), 0);
     control(&f, p, "settings_tab:hubs");
     let s = inspect(&f, p);
@@ -7116,14 +6914,13 @@ fn assert_row(cycle: &mut ClosedLoop<'_>, state: HubMatrixState) {
         HubMatrixState::OidcMissing | HubMatrixState::OidcRoleForbidden
     );
     if enabled {
-        let initial = cycle.until(|s| !s.menu("hub:work").is_null());
-        if initial.menu("header_hub_strip")["selected_id"] != "hub:work" {
-            cycle.control("hub:work");
+        let initial = cycle.until(|s| !s.menu("menu_hub_picker").option("work").is_null());
+        if initial.menu("menu_hub_picker")["selected_id"] != "work" {
+            cycle.pick("menu_hub_picker", "work");
         }
         let menu = cycle.until(|s| match state {
             HubMatrixState::Connected => {
-                s.menu("hub:work")["tooltip"]
-                    == "work · Connected · Inspect account and Hub options"
+                s.menu("menu_hub_picker").option("work")["tooltip"] == "work · Connected"
                     && s.menu("drawer:work").is_null()
             }
             HubMatrixState::OidcMissing | HubMatrixState::OidcRoleForbidden => {
@@ -7133,13 +6930,17 @@ fn assert_row(cycle: &mut ClosedLoop<'_>, state: HubMatrixState) {
             | HubMatrixState::AnonymousRejected
             | HubMatrixState::Offline => {
                 s.menu("open_hub_settings:work")["text"] == action
-                    && s.menu("hub:work")["tooltip"] == format!("work · {label}")
+                    && s.menu("menu_hub_picker").option("work")["tooltip"]
+                        == format!("work · {label}")
             }
             HubMatrixState::Disabled => unreachable!(),
         });
         assert_eq!(menu["semantic_violations"], json!([]));
         if state != HubMatrixState::Connected {
-            assert_eq!(menu.menu("hub:work")["tooltip"], format!("work · {label}"));
+            assert_eq!(
+                menu.menu("menu_hub_picker").option("work")["tooltip"],
+                format!("work · {label}")
+            );
         }
         if state != HubMatrixState::Connected {
             assert!(nodes(&menu.menu("drawer:work")["children"])
@@ -7151,13 +6952,13 @@ fn assert_row(cycle: &mut ClosedLoop<'_>, state: HubMatrixState) {
         }
         assert_eq!(!menu.menu("login:work").is_null(), oidc);
     } else {
-        let menu = cycle.until(|s| s.menu("hub:work").is_null());
+        let menu = cycle.until(|s| s.menu("menu_hub_picker").option("work").is_null());
         assert_eq!(menu["semantic_violations"], json!([]));
     }
 
     cycle.open_panel("directory", Some("directory"));
     if enabled {
-        cycle.send_command(json!({"op":"test_select_directory_hub","value":"work"}));
+        cycle.send_command(json!({"op":"test_pick","id":"directory_hub_picker","choice":"work"}));
         let dir = cycle.until(|s| {
             s["directory_mode"] == "directory"
                 && s["directory_hub"] == "work"
@@ -7200,14 +7001,15 @@ fn assert_row(cycle: &mut ClosedLoop<'_>, state: HubMatrixState) {
     } else {
         let dir = cycle.until(|s| s["directory_mode"] == "directory");
         assert_eq!(dir["semantic_violations"], json!([]));
-        assert!(!dir["directory_hub_options"]
-            .as_array()
-            .is_some_and(|o| o.iter().any(|v| v == "work")));
+        assert!(dir
+            .directory("directory_hub_picker")
+            .option("work")
+            .is_null());
     }
 
     cycle.open_panel("directory", Some("activity"));
     if enabled {
-        cycle.send_command(json!({"op":"test_select_directory_hub","value":"work"}));
+        cycle.send_command(json!({"op":"test_pick","id":"directory_hub_picker","choice":"work"}));
         let act = cycle.until(|s| {
             s["directory_mode"] == "activity"
                 && s["directory_hub"] == "work"
@@ -7232,9 +7034,10 @@ fn assert_row(cycle: &mut ClosedLoop<'_>, state: HubMatrixState) {
     } else {
         let act = cycle.until(|s| s["directory_mode"] == "activity");
         assert_eq!(act["semantic_violations"], json!([]));
-        assert!(!act["directory_hub_options"]
-            .as_array()
-            .is_some_and(|o| o.iter().any(|v| v == "work")));
+        assert!(act
+            .directory("directory_hub_picker")
+            .option("work")
+            .is_null());
     }
 
     let edit_recovery = action == "Edit Hub…";
@@ -7271,7 +7074,7 @@ fn assert_row(cycle: &mut ClosedLoop<'_>, state: HubMatrixState) {
 
     cycle.control("settings_tab:channels");
     if enabled {
-        cycle.control("channel_hub_selector:work");
+        cycle.pick("channel_hub_picker", "work");
         let ch = cycle.until(|s| {
             s["settings_channel_hub"] == "work"
                 && s.settings("toggle_inbox")["enabled"] == (state == HubMatrixState::Connected)
@@ -7311,7 +7114,7 @@ fn assert_row(cycle: &mut ClosedLoop<'_>, state: HubMatrixState) {
     } else {
         let ch = cycle.inspect();
         assert_eq!(ch["semantic_violations"], json!([]));
-        assert!(ch.settings("channel_hub_selector:work").is_null());
+        assert!(ch.settings("channel_hub_picker").option("work").is_null());
     }
 }
 
@@ -7344,7 +7147,7 @@ fn closed_loop_matrix_connected_covers_menu_directory_activity_and_settings() {
     cycle.control("toggle_inbox");
     cycle.until(|s| s.settings("toggle_inbox")["text"] == "Resume Inbox");
     cycle.open_panel("directory", Some("activity"));
-    cycle.send_command(json!({"op":"test_select_directory_hub","value":"work"}));
+    cycle.send_command(json!({"op":"test_pick","id":"directory_hub_picker","choice":"work"}));
     let act = cycle.until(|s| s["directory_selected_activity"]["hub"] == "work");
     let copy_id = nodes(&act["directory_items"])
         .into_iter()
@@ -7448,8 +7251,7 @@ fn closed_loop_matrix_token_and_anonymous_rejections_cover_four_surfaces_and_rec
         cycle.control("submit_add_hub");
         cycle.until(|s| {
             s.settings("add_hub_form").is_null()
-                && s.menu("hub:work")["tooltip"]
-                    == "work · Connected · Inspect account and Hub options"
+                && s.menu("menu_hub_picker").option("work")["tooltip"] == "work · Connected"
                 && s.settings("settings_hub_status_dot:work")["matches_live_status"] == true
         });
         assert_eq!(
@@ -7480,7 +7282,7 @@ fn closed_loop_matrix_offline_and_disabled_cover_four_surfaces_and_toggle() {
     }
     cycle.control("toggle_hub:work");
     let reenabled = cycle.until(|s| s.settings("toggle_hub:work")["text"] == "Disable");
-    assert!(!reenabled.menu("hub:work").is_null());
+    assert!(!reenabled.menu("menu_hub_picker").option("work").is_null());
 }
 
 #[test]

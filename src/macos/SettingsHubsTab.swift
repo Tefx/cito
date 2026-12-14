@@ -361,7 +361,7 @@ extension Companion {
             }
         }
         selectMountedTrust(in: card, id: "host_hub_trust", trust: HubTrust(projected: settings?.host_hub.trust))
-        if let access: SegmentedPillStrip = findView(in: card, id: "host_hub_auth_track"), let host = settings?.host_hub {
+        if let access: SegmentBar = findView(in: card, id: "host_hub_auth_track"), let host = settings?.host_hub {
             let current = host.auth_mode ?? (host.token.isEmpty ? "none" : "token")
             for mode in ["none", "token"] {
                 if let pill: MenuControl = findView(in: access, id: "host_hub_auth:\(mode)") {
@@ -612,7 +612,7 @@ extension Companion {
     }
 
     private func mountTrustPills(in card: NSView, id: String, title: String, x: CGFloat, y: CGFloat,
-                                 allowance: CGFloat, enabled: Bool = true, selected: HubTrust, handoff: SegmentedPillStrip.Handoff?,
+                                 allowance: CGFloat, enabled: Bool = true, selected: HubTrust,
                                  changed: @escaping (HubTrust) -> Void) {
         let label = textLabel(title, NSRect(x: 14, y: y + 6, width: x - 20, height: 14),
                               size: 10, weight: .semibold, color: CitoPalette.secondaryText)
@@ -628,13 +628,13 @@ extension Companion {
             pill.pressed = { changed(trust) }
             return pill
         }
-        mountSettingsPills(in: card, frame: NSRect(x: x, y: y, width: card.bounds.width - x - 14 - allowance, height: 26),
-                           id: id + "_track", geometry: CitoMetrics.hubSegments, pills: pills,
-                           selected: pills.first { $0.identifier?.rawValue == "\(id):\(selected.rawValue)" }, handoff: handoff)
+        SegmentBar.mount(in: card, frame: NSRect(x: x, y: y, width: card.bounds.width - x - 14 - allowance, height: 26),
+                           id: id + "_track", segments: pills,
+                           selected: pills.first { $0.identifier?.rawValue == "\(id):\(selected.rawValue)" })
     }
 
     private func selectMountedTrust(in root: NSView, id: String, trust: HubTrust) {
-        if let track: SegmentedPillStrip = findView(in: root, id: id + "_track"),
+        if let track: SegmentBar = findView(in: root, id: id + "_track"),
            let pill: MenuControl = findView(in: track, id: "\(id):\(trust.rawValue)") { track.select(pill) }
     }
 
@@ -646,7 +646,7 @@ extension Companion {
         if let root = settingsPanel?.contentView { selectMountedTrust(in: root, id: "settings_hub_trust", trust: displayedFormTrust) }
     }
 
-    func buildHubsTab(in scroll: NSScrollView, handoffs: [String: SegmentedPillStrip.Handoff]) {
+    func buildHubsTab(in scroll: NSScrollView) {
         let inset = CitoMetrics.settingsInset
         let cardWidth = scroll.contentSize.width - 2 * inset
         let fieldWidth = cardWidth - 28
@@ -742,7 +742,7 @@ extension Companion {
         if hostOptionsVisible {
         hostCard.addSubview(optionsPane)
         mountTrustPills(in: optionsPane, id: "host_hub_trust", title: "Prompt Guard", x: 96, y: 94,
-                        allowance: allowance, selected: HubTrust(projected: hostHub.trust), handoff: handoffs["host_hub_trust_track"]) { [weak self, weak hostCard] trust in
+                        allowance: allowance, selected: HubTrust(projected: hostHub.trust)) { [weak self, weak hostCard] trust in
             guard let self, let hostCard else { return }
             let committed = HubTrust(projected: self.settings?.host_hub.trust)
             guard trust != committed, !self.isPending("set_host_hub", target: "trust") else {
@@ -763,9 +763,9 @@ extension Companion {
                 pill.pressed = { [weak self] in self?.hostHubAddress = mode; self?.rebuildSettingsPanel() }
                 return pill
             }
-            mountSettingsPills(in: addressBar, frame: NSRect(x: 14, y: 28, width: fieldWidth - allowance, height: 26),
-                id: "host_hub_addr_track", geometry: PillTrackGeometry(pillHeight: 22, pillRadius: 6), pills: pills,
-                selected: pills[selectedLan ? 1 : 0], handoff: handoffs["host_hub_addr_track"])
+            SegmentBar.mount(in: addressBar, frame: NSRect(x: 14, y: 28, width: fieldWidth - allowance, height: 26),
+                id: "host_hub_addr_track", segments: pills,
+                selected: pills[selectedLan ? 1 : 0])
         }
         let authMode=hostHub.auth_mode ?? (hostHub.token.isEmpty ? "none" : "token")
         let endpointLabel = textLabel("", NSRect(x: 0, y: 0, width: 0, height: 16), size: 11.5, weight: .medium)
@@ -797,15 +797,15 @@ extension Companion {
                 guard let self, let hostCard, !isPending("set_host_hub", target: "access") else { return }
                 let host = settings?.host_hub ?? hostHub
                 let current = host.auth_mode ?? (host.token.isEmpty ? "none" : "token")
-                if let track: SegmentedPillStrip = findView(in: hostCard, id: "host_hub_auth_track"),
+                if let track: SegmentBar = findView(in: hostCard, id: "host_hub_auth_track"),
                    let committed: MenuControl = findView(in: track, id: "host_hub_auth:\(current)") { track.select(committed) }
                 if mode != current { emit(["op":"set_host_hub", "auth_mode":mode]) }
             }
             return pill
         }
-        mountSettingsPills(in: optionsPane, frame: NSRect(x: 96, y: 66, width: fieldWidth - 82 - allowance, height: 26),
-            id: "host_hub_auth_track", geometry: CitoMetrics.hubSegments, pills: authPills,
-            selected: authPills[authMode == "token" ? 1 : 0], handoff: handoffs["host_hub_auth_track"])
+        SegmentBar.mount(in: optionsPane, frame: NSRect(x: 96, y: 66, width: fieldWidth - 82 - allowance, height: 26),
+            id: "host_hub_auth_track", segments: authPills,
+            selected: authPills[authMode == "token" ? 1 : 0])
         let apply=MenuControl("Apply",frame:NSRect(x:394,y:12,width:0,height:24),radius:6)
         apply.identifier=NSUserInterfaceItemIdentifier("apply_host_hub_port")
         apply.reservedTitles = [("Apply", nil), ("Applying…", nil), ("✓ Saved", nil)]
@@ -949,12 +949,11 @@ extension Companion {
                     }
                     return pill
                 }
-                mountSettingsPills(in: form, frame: NSRect(x: 68, y: 150, width: cardWidth - 82 - allowance, height: 26),
-                    id: "settings_hub_auth_track", geometry: CitoMetrics.hubSegments, pills: authPills,
-                    selected: authPills.first { $0.identifier?.rawValue == "settings_hub_auth:\(hubForm.authMode.rawValue)" },
-                    handoff: handoffs["settings_hub_auth_track"])
+                SegmentBar.mount(in: form, frame: NSRect(x: 68, y: 150, width: cardWidth - 82 - allowance, height: 26),
+                    id: "settings_hub_auth_track", segments: authPills,
+                    selected: authPills.first { $0.identifier?.rawValue == "settings_hub_auth:\(hubForm.authMode.rawValue)" })
                 mountTrustPills(in: form, id: "settings_hub_trust", title: "Prompt Guard", x: 96, y: 118,
-                                allowance: allowance, enabled: !draftEditFenceActive, selected: displayedFormTrust, handoff: handoffs["settings_hub_trust_track"]) { [weak self] trust in
+                                allowance: allowance, enabled: !draftEditFenceActive, selected: displayedFormTrust) { [weak self] trust in
                     guard let self else { return }
                     self.syncAddHubFieldsFromControls()
                     let url = self.hubForm.effectiveURL
@@ -1261,8 +1260,6 @@ extension Companion {
             let readiness = hub.readiness
             let canDisable = !hub.enabled || enabledCount > 1
             let menuOpen = settingsRoot?.hubMenu == name
-            let removal = settingsRoot?.hubRemoval
-            let confirming = menuOpen && canDisable && removal?.formProfile == hub.formProfile && removal?.sharesChannelAuthority(with: hub) == true
             let row = roundedView(NSRect(x: inset, y: 0, width: cardWidth, height: 0), radius: 9,
                 color: CitoPalette.channelCardFill, border: CitoPalette.channelCardBorder)
             row.identifier = NSUserInterfaceItemIdentifier("settings_hub:\(name)")
@@ -1279,13 +1276,8 @@ extension Companion {
                 let button = action(title, id) { [weak self] in
                     guard let self, !isPending(op, hub: name), let live = resolvedSettingsHubs.first(where: { $0.name == name }),
                           live.formProfile == hub.formProfile else { return }
-                    if op == "setup_toggle_hub" || op == "setup_remove_hub" {
+                    if op == "setup_toggle_hub" {
                         guard !live.enabled || resolvedSettingsHubs.filter(\.enabled).count > 1 else { return }
-                    }
-                    if op == "setup_remove_hub" {
-                        guard live.is_builtin != true, let removal = settingsRoot?.hubRemoval,
-                              removal.formProfile == live.formProfile, removal.sharesChannelAuthority(with: live) else { return }
-                        settingsRoot?.hubRemoval = nil
                     }
                     emit(fields.merging(["op":op, "hub":name]) { _, value in value }, from: .settings)
                     if op == "set_auto_listen" { rebuildSettingsPanel(tabs: [.hubs]) }
@@ -1299,7 +1291,6 @@ extension Companion {
             let overflow = action(menuOpen ? "Close Options" : "⋯", "hub_options") { [weak self] in
                 guard let self, settingsPanel?.makeFirstResponder(nil) == true else { return }
                 settingsRoot?.hubMenu = menuOpen ? nil : name
-                settingsRoot?.hubRemoval = nil
                 repaintHubOptions(focus: "hub_options:\(name)")
             }
             overflow.setAccessibilityLabel(menuOpen ? "Close options for \(name)" : "More options for \(name)")
@@ -1356,30 +1347,25 @@ extension Companion {
                     maintenance.append(mutation(hub.enabled ? "Disable" : "Enable", "toggle_hub", "setup_toggle_hub", fields: ["enabled": !hub.enabled]))
                     if hub.is_builtin != true {
                         let remove = action("Remove…", "remove_hub") { [weak self] in
-                            self?.settingsRoot?.hubRemoval = hub
-                            self?.repaintHubOptions(focus: "cancel_remove_hub:\(name)")
+                            guard let self, let window = settingsPanel, settingsVisible, activeSettingsTab == .hubs else { return }
+                            let alert = makeConfirmationAlert(title: "Remove \(name)?",
+                                detail: "Local history, listeners, and credentials for this Hub on this Mac will be removed. Remote Hub data is untouched.",
+                                confirm: "Remove Hub", destructive: true)
+                            let invoker: MenuControl? = window.contentView.flatMap { self.findView(in: $0, id: "remove_hub:\(name)") }
+                            presentConfirmationSheet(alert, over: window, from: invoker) { [weak self] confirmed in
+                                guard let self, confirmed, settingsVisible, activeSettingsTab == .hubs,
+                                      !isPending("setup_remove_hub", hub: name),
+                                      let live = resolvedSettingsHubs.first(where: { $0.name == name }),
+                                      live.is_builtin != true, live.formProfile == hub.formProfile,
+                                      live.sharesChannelAuthority(with: hub),
+                                      !live.enabled || resolvedSettingsHubs.filter(\.enabled).count > 1 else { return }
+                                emit(["op": "setup_remove_hub", "hub": name], from: .settings)
+                            }
                         }
                         remove.style = .destructiveHover
                         remove.isEnabled = !isPending("setup_remove_hub", hub: name)
                         maintenance.append(remove)
                     }
-                }
-                if confirming {
-                    let warning = "Remove \(name)? Local history, listeners, and credentials on this Mac will be removed. Remote Hub data is untouched."
-                    let width = cardWidth - 28
-                    let height = measureWrappedHeight(warning, width: width - allowance, font: .systemFont(ofSize: 11))
-                    let text = textLabel(warning, NSRect(x: 14, y: 36, width: width, height: height), size: 11, color: CitoPalette.dangerText)
-                    text.identifier = NSUserInterfaceItemIdentifier("remove_hub_confirmation:\(name)")
-                    text.maximumNumberOfLines = 0; text.lineBreakMode = .byWordWrapping; text.autoresizingMask = [.width]
-                    row.addSubview(text)
-                    let cancel = action("Cancel", "cancel_remove_hub") { [weak self] in
-                        self?.settingsRoot?.hubRemoval = nil
-                        self?.repaintHubOptions(focus: "remove_hub:\(name)")
-                    }
-                    let confirm = mutation("Remove Hub", "confirm_remove_hub", "setup_remove_hub")
-                    confirm.style = .destructive
-                    layoutBar(in: row, y: 8, height: 22, trailing: [cancel, confirm])
-                    detailHeight += 40 + height
                 }
                 // Keep the keyboard order and label widths stable in the legacy scroller viewport.
                 let groups = [Array(maintenance.prefix(3)), Array(maintenance.dropFirst(3))]

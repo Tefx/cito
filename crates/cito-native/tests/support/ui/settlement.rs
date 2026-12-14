@@ -833,7 +833,7 @@ fn menu_card_failure_stays_on_menu_and_is_scoped_to_its_hub_and_retry() {
     control(&f, p, "toggle_auto_listen");
     wait(|| f.frames_for(p, "set_auto_listen").count() == 4);
     let late = f.frames_for(p, "set_auto_listen").next_back().unwrap();
-    control(&f, p, "hub:work");
+    pick(&f, p, "menu_hub_picker", "work");
     f.send(p, json!({"op":"error","source_op":"set_auto_listen","request_id":late["request_id"],"error":"Previous Hub failed."}));
     let switched = inspect(&f, p);
     assert_eq!(switched["pending_controls"], json!([]));
@@ -2690,11 +2690,11 @@ fn hub_only_disconnect_discards_only_its_submitted_gateway_draft() {
     );
     control(&f, p, "clear_channel_service:channel");
     assert_eq!(
-        inspect(&f, p).settings("clear_channel_service:channel")["text"],
-        "Confirm Clear"
+        inspect(&f, p).settings("confirmation_accept")["text"],
+        "Clear Service"
     );
     assert_eq!(f.frames_for(p, "disconnect_human_channel").count(), 0);
-    control(&f, p, "clear_channel_service:channel");
+    control(&f, p, "confirmation_accept");
     confirm_channel_action(&f, p, "disconnect_human_channel");
     let after = inspect(&f, p);
     assert_eq!(after["pending_channel_resets"], json!([]));
@@ -2746,11 +2746,11 @@ fn channel_receipts_without_channel_ids_settle_resets_and_retire_only_committed_
         let before = f.frames_for(p, "channel_unpair").count();
         control(&f, p, "unpair_channel:channel");
         assert_eq!(
-            inspect(&f, p).settings("unpair_channel:channel")["text"],
-            "Confirm Unpair"
+            inspect(&f, p).settings("confirmation_accept")["text"],
+            "Unpair"
         );
         assert_eq!(f.frames_for(p, "channel_unpair").count(), before);
-        control(&f, p, "unpair_channel:channel");
+        control(&f, p, "confirmation_accept");
         inspect(&f, p);
         let reset = latest("channel_unpair");
         f.send(p, json!({"op":"settings","action":"channel_unpair","request_id":reset["request_id"],"committed":true,"authority_changed":fenced}));
@@ -3049,7 +3049,7 @@ fn every_settings_popover_entry_closes_it_and_advertises_shortcut() {
         send_ui_fixture(&f, p, frame);
         f.send(p, json!({"op":"test_menu_open"}));
         if id == "open_hub_settings:personal" {
-            control(&f, p, "hub:personal");
+            control(&f, p, "menu_hub_options");
         }
         let before = inspect(&f, p);
         assert_eq!(before.menu("open_settings")["tooltip"], "Settings… (⌘,)");
@@ -3271,7 +3271,7 @@ fn native_form_accessibility_checkbox_values_and_tab_navigation() {
     let trigger = "open_uninstall_confirm";
     f.send(p, json!({"op":"test_control","id":trigger,"drag":[false]}));
     let canceled = inspect(&f, p);
-    assert!(canceled.settings("uninstall_alert_sheet").is_null());
+    assert!(canceled.settings("confirmation_sheet").is_null());
     assert_eq!(canceled.settings(trigger)["accepts_first_mouse"], false);
     assert_eq!(canceled.settings(trigger)["can_become_key_view"], true);
     assert_eq!(canceled.settings(trigger)["focused"], true);
@@ -3283,8 +3283,8 @@ fn native_form_accessibility_checkbox_values_and_tab_navigation() {
         p,
         json!({"op":"test_settings_key","key":"space","via":"responder"}),
     );
-    assert!(inspect(&f, p).settings("uninstall_alert_sheet").is_object());
-    control(&f, p, "cancel_uninstall_all");
+    assert!(inspect(&f, p).settings("confirmation_sheet").is_object());
+    control(&f, p, "confirmation_cancel");
     f.send(p, json!({"op":"test_settings_scroll","offset":0}));
     f.send(
         p,
@@ -3303,7 +3303,7 @@ fn native_form_accessibility_checkbox_values_and_tab_navigation() {
             control(&f, p, "uninstall_purge_data");
         }
     }
-    control(&f, p, "cancel_uninstall_all");
+    control(&f, p, "confirmation_cancel");
     control(&f, p, "settings_tab:channels");
     f.send(
         p,

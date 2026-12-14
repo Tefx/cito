@@ -39,6 +39,118 @@ extension Companion {
         return control
     }
 }
+final class ConfirmationSheet {
+    let alert: NSAlert
+    weak var parent: NSWindow?
+    weak var invoker: NSView?
+    let finish: (Bool) -> Void
+
+    init(alert: NSAlert, parent: NSWindow, invoker: NSView?, finish: @escaping (Bool) -> Void) {
+        self.alert = alert
+        self.parent = parent
+        self.invoker = invoker ?? parent.firstResponder as? NSView
+        self.finish = finish
+    }
+}
+
+extension Companion {
+    func makeConfirmationAlert(title: String, detail: String, confirm: String, destructive: Bool) -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        if measureWrappedHeight(detail, width: 370, font: .systemFont(ofSize: 13)) > 200 {
+            // A long list of affected accounts must not push the buttons offscreen.
+            let scroll = NSTextView.scrollableTextView()
+            scroll.frame = NSRect(x: 0, y: 0, width: 390, height: 200)
+            if let text = scroll.documentView as? NSTextView {
+                text.string = detail
+                text.font = .systemFont(ofSize: 13)
+                text.isEditable = false
+                text.setAccessibilityLabel("Confirmation scope")
+            }
+            alert.accessoryView = scroll
+        } else {
+            alert.informativeText = detail
+        }
+        let cancel = alert.addButton(withTitle: "Cancel")
+        cancel.identifier = NSUserInterfaceItemIdentifier("confirmation_cancel")
+        cancel.keyEquivalent = "\r"
+        let commit = alert.addButton(withTitle: confirm)
+        commit.identifier = NSUserInterfaceItemIdentifier("confirmation_accept")
+        commit.keyEquivalent = ""
+        commit.hasDestructiveAction = destructive
+        return alert
+    }
+
+    func presentConfirmationSheet(_ alert: NSAlert, over parent: NSWindow, from invoker: NSView? = nil,
+                                  finish: @escaping (Bool) -> Void) {
+        guard confirmationSheet == nil, parent.attachedSheet == nil else { return }
+        let sheet = ConfirmationSheet(alert: alert, parent: parent, invoker: invoker, finish: finish)
+        guard parent.makeFirstResponder(nil) else { return }
+        confirmationSheet = sheet
+        let cancel = alert.buttons[0]
+        if headless {
+            alert.window.appearance = testAppearance
+            alert.layout()
+            alert.window.layoutIfNeeded()
+            alert.window.contentView?.layoutSubtreeIfNeeded()
+            for button in alert.buttons {
+                button.target = self
+                button.action = #selector(pressOffscreenConfirmationButton(_:))
+            }
+        } else {
+            alert.beginSheetModal(for: parent) { [weak self, weak sheet] response in
+                if let sheet { self?.settleConfirmationSheet(sheet, confirmed: response == .alertSecondButtonReturn) }
+            }
+        }
+        alert.window.contentView?.identifier = NSUserInterfaceItemIdentifier("confirmation_sheet")
+        alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
+        alert.window.recalculateKeyViewLoop()
+        alert.window.initialFirstResponder = cancel
+        alert.window.makeFirstResponder(cancel)
+    }
+
+    func handleConfirmationKey(_ event: NSEvent, in window: NSWindow?) -> Bool {
+        guard let sheet = confirmationSheet, let window, window === sheet.alert.window else { return false }
+        let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        if event.keyCode == 53, flags.isEmpty {
+            // AppKit gives the default button a Return equivalent. Route Escape
+            // to that same native Cancel button without removing its default.
+            sheet.alert.buttons[0].performClick(nil)
+            return true
+        }
+        if event.keyCode == 48, flags.isEmpty || flags == [.shift] {
+            var controls: [NSView] = sheet.alert.buttons
+            if let button = sheet.alert.suppressionButton { controls.append(button) }
+            if let detail = (sheet.alert.accessoryView as? NSScrollView)?.documentView { controls.append(detail) }
+            let current = controls.firstIndex { $0 === window.firstResponder } ?? 0
+            let step = flags.isEmpty ? 1 : -1
+            window.makeFirstResponder(controls[(current + controls.count + step) % controls.count])
+            return true
+        }
+        return false
+    }
+
+    @objc private func pressOffscreenConfirmationButton(_ sender: NSButton) {
+        guard let sheet = confirmationSheet, sheet.alert.buttons.contains(where: { $0 === sender }) else { return }
+        settleConfirmationSheet(sheet, confirmed: sender === sheet.alert.buttons[1])
+    }
+
+    func cancelConfirmationSheet(for parent: NSWindow?) {
+        guard let parent, let sheet = confirmationSheet, sheet.parent === parent else { return }
+        if parent.attachedSheet === sheet.alert.window { parent.endSheet(sheet.alert.window, returnCode: .abort) }
+        settleConfirmationSheet(sheet, confirmed: false)
+    }
+
+    private func settleConfirmationSheet(_ sheet: ConfirmationSheet, confirmed: Bool) {
+        guard confirmationSheet === sheet else { return }
+        confirmationSheet = nil
+        if let parent = sheet.parent, let invoker = sheet.invoker, invoker.window === parent,
+           !invoker.isHiddenOrHasHiddenAncestor { parent.makeFirstResponder(invoker) }
+        sheet.finish(confirmed)
+    }
+}
+
 import QuartzCore
 
 enum StatusIconState: Hashable { case active, idle, warning }
@@ -143,408 +255,117 @@ func fitActionRow(_ controls: [MenuControl], width: CGFloat, spacing: CGFloat = 
     }
 }
 
-struct PillTrackGeometry {
-    static let inset: CGFloat = 2
-
-    let pillHeight: CGFloat
-    let pillRadius: CGFloat
-
-    var trackHeight: CGFloat { pillHeight + 2 * Self.inset }
-    var trackRadius: CGFloat { pillRadius + Self.inset }
-
-    static func trailingWidth(widths: [CGFloat], spacing: CGFloat) -> CGFloat {
-        guard !widths.isEmpty else { return 0 }
-        return widths.reduce(0, +) + CGFloat(widths.count - 1) * spacing + 2 * inset
-    }
-}
-
-enum PillAlignment { case leading, trailing }
-
-private func placePillStrip(_ scroll: NSScrollView, in container: NSView, frame: NSRect, id: String,
-                            alignment: PillAlignment, spacing: CGFloat, trackRadius: CGFloat, pills: [MenuControl]) {
-    let visible = pills.filter { !$0.isHidden }
-    let totalWidth = PillTrackGeometry.trailingWidth(widths: visible.map { $0.frame.width }, spacing: spacing)
-    let trackWidth = min(frame.width, totalWidth)
-    let scrollFrame = NSRect(x: alignment == .trailing ? frame.maxX - trackWidth : frame.minX,
-                             y: frame.minY, width: trackWidth, height: frame.height)
-    scroll.automaticallyAdjustsContentInsets = false
-    scroll.frame = scrollFrame
-    scroll.identifier = NSUserInterfaceItemIdentifier(id)
-    scroll.drawsBackground = false
-    scroll.hasHorizontalScroller = false; scroll.hasVerticalScroller = false
-    scroll.wantsLayer = true
-    scroll.backgroundColor = .labelColor.withAppearanceAlpha(0.06)
-    scroll.drawsBackground = true
-    scroll.layer?.cornerRadius = trackRadius
-    scroll.layer?.cornerCurve = .continuous
-    scroll.layer?.masksToBounds = true
-    let doc = NSView(frame: NSRect(x: 0, y: 0, width: max(trackWidth, totalWidth), height: frame.height))
-    var cursorX = PillTrackGeometry.inset
-    for pill in visible {
-        pill.frame.origin = NSPoint(x: cursorX, y: (frame.height - pill.frame.height) / 2)
-        doc.addSubview(pill); cursorX += pill.frame.width + spacing
-    }
-    scroll.documentView = doc; container.addSubview(scroll)
-}
-
-/// The scroll document and thumb share a coordinate space, independent of track alignment.
-final class SegmentedPillStrip: NSScrollView {
-    struct Handoff {
-        fileprivate let offset: NSPoint
-        fileprivate let selectedID: NSUserInterfaceItemIdentifier?
-        fileprivate let focusedID: NSUserInterfaceItemIdentifier?
-        fileprivate let rect: NSRect?
-        fileprivate let motion: Motion?
-    }
-    fileprivate struct Motion {
-        let from: NSRect
-        let to: NSRect
-        let start: TimeInterval
-        let duration: TimeInterval
-        var end: TimeInterval { start + duration }
-    }
-
-    private let pills: [MenuControl]
-    private let geometry: PillTrackGeometry
+/// Fixed choices only. Every segment owns its entire slice of the bar.
+final class SegmentBar: NSView {
     private(set) weak var selected: MenuControl?
-    private var overlay: CALayer?
-    private var motion: Motion?
-    private var overflowButtons: [MenuControl] = []
-    private let overflowThumb = CALayer()
-    var isSliding: Bool { overlay != nil }
-
-    private init(pills: [MenuControl], geometry: PillTrackGeometry) {
-        self.pills = pills; self.geometry = geometry
-        super.init(frame: .zero)
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-    static func mount(in container: NSView, frame: NSRect, id: String, alignment: PillAlignment = .leading,
-                      spacing: CGFloat = 4, geometry: PillTrackGeometry, pills: [MenuControl],
-                      selected: MenuControl?, handoff: Handoff? = nil, clipView: NSClipView? = nil) -> SegmentedPillStrip {
-        let visible = pills.filter { !$0.isHidden }
-        let stripWidth = max(0, frame.width)
-        let pillLimit = max(0, stripWidth - 2 * PillTrackGeometry.inset)
-        for pill in visible {
-            pill.maximumWidth = min(pill.maximumWidth, pillLimit)
-            if pill.frame.width > pill.maximumWidth {
-                pill.label.lineBreakMode = .byTruncatingTail
-                if (pill.toolTip ?? "").isEmpty { pill.toolTip = pill.label.stringValue }
-            }
-            pill.setFrameSize(NSSize(width: min(pill.frame.width, pill.maximumWidth), height: geometry.pillHeight))
-            pill.layoutContents()
-            pill.layer?.cornerRadius = geometry.pillRadius
-            pill.focusRingType = .none
-        }
-        let trackFrame = NSRect(x: frame.minX, y: frame.midY - geometry.trackHeight / 2,
-                                width: stripWidth, height: geometry.trackHeight)
-        let strip = SegmentedPillStrip(pills: visible, geometry: geometry)
-        if let clipView { strip.contentView = clipView }
-        placePillStrip(strip, in: container, frame: trackFrame, id: id, alignment: alignment,
-                       spacing: spacing, trackRadius: geometry.trackRadius, pills: visible)
-        if visible.count > 1 { strip.installOverflowButtons(id: id) }
-        for pill in visible {
-            let action = pill.pressed
-            pill.pressed = { [weak strip, weak pill] in
-                if let pill { strip?.select(pill, userInitiated: true) }
-                action?()
-            }
-            if visible.count > 1 {
-                pill.segmentArrow = { [weak strip, weak pill] direction in
-                    guard let pill else { return }
-                    strip?.selectAdjacent(direction, from: pill)
-                }
-            }
-        }
-        if let handoff, let doc = strip.documentView {
-            if let id = handoff.focusedID, let focused = visible.first(where: { $0.identifier == id }) {
-                let target: MenuControl
-                if let selected, handoff.selectedID != selected.identifier, selected.canBecomeKeyView {
-                    target = selected
-                } else {
-                    target = focused
-                }
-                target.window?.makeFirstResponder(target)
-            }
-            // Restoring the responder can reveal it. Restore the old offset
-            // before applying the selection's reveal policy below.
-            let x = max(0, min(handoff.offset.x, doc.bounds.width - strip.contentView.bounds.width))
-            strip.scrollHorizontally(to: x)
-        }
-        strip.selected = selected
-        strip.applySelection()
-        if let selected {
-            if handoff?.selectedID != selected.identifier || handoff == nil { strip.reveal(selected) }
-            if handoff?.selectedID == selected.identifier, let motion = handoff?.motion {
-                if motion.to == selected.frame { strip.slide(motion) }
-                else if let rect = handoff?.rect {
-                    let now = CACurrentMediaTime()
-                    strip.slide(Motion(from: rect, to: selected.frame, start: now, duration: motion.end - now))
-                }
-            }
-        }
-        return strip
-    }
-
-    func capture() -> Handoff {
-        Handoff(offset: contentView.bounds.origin, selectedID: selected?.identifier,
-                focusedID: pills.first { $0.window?.firstResponder === $0 }?.identifier,
-                rect: thumbRect, motion: motion)
-    }
-
-    private var thumbRect: NSRect? {
-        guard let mask = overlay?.mask else { return selected?.frame }
-        return mask.presentation()?.frame ?? motion?.from
-    }
-
-    func select(_ pill: MenuControl, userInitiated: Bool = false) {
-        guard pills.contains(where: { $0 === pill }) else { return }
-        if selected !== pill || userInitiated { reveal(pill) }
-        if pill.canBecomeKeyView, let window = pill.window,
-           pills.contains(where: { $0 !== pill && window.firstResponder === $0 }) {
-            window.makeFirstResponder(pill)
-        }
-        guard selected !== pill else { return }
-        let previous = thumbRect
-        finishSlide()
-        selected = pill
-        applySelection()
-        if userInitiated, let previous {
-            slide(Motion(from: previous, to: pill.frame, start: CACurrentMediaTime(), duration: CitoMetrics.segmentSlideDuration))
-        }
-    }
 
     @discardableResult
-    func selectAdjacent(_ direction: Int, from focused: MenuControl? = nil) -> Bool {
-        let count = pills.count
-        guard count > 0 else { return false }
-        let step = direction < 0 ? -1 : 1
-        let anchor = focused ?? selected
-        let index = pills.firstIndex { $0 === anchor }
-        let start = index ?? (step > 0 ? count - 1 : 0)
-        let limit = index == nil ? count : count - 1
-        for distance in 0..<limit {
-            let next = pills[(start + count + step * (distance + 1)) % count]
-            guard next.isEnabled else { continue }
-            if next.canBecomeKeyView { next.window?.makeFirstResponder(next) }
-            next.performClick(nil)
-            return true
-        }
-        return false
-    }
-
-    private func installOverflowButtons(id: String) {
-        overflowButtons = [-1, 1].map { direction in
-            let leading = direction < 0
-            let title = leading ? "Scroll to Previous Options" : "Scroll to More Options"
-            let button = MenuControl(title, frame: .zero, radius: 0)
-            button.label.isHidden = true
-            button.style = .subtleHeader
-            button.identifier = NSUserInterfaceItemIdentifier(id + (leading ? ":previous" : ":next"))
-            button.pressed = { [weak self] in self?.step(direction) }
-            addSubview(button, positioned: .above, relativeTo: nil)
-            return button
-        }
-        overflowThumb.zPosition = 1
-        overflowThumb.cornerRadius = 1
-        layer?.addSublayer(overflowThumb)
-        updateOverflowButtons()
-    }
-
-    override func tile() {
-        super.tile()
-        updateOverflowButtons()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateOverflowButtons()
-    }
-
-    override func reflectScrolledClipView(_ clipView: NSClipView) {
-        super.reflectScrolledClipView(clipView)
-        if clipView === contentView { updateOverflowButtons() }
-    }
-
-    private func updateOverflowButtons() {
-        guard overflowButtons.count == 2 else { return }
-        let viewport = documentVisibleRect
-        let documentWidth = documentView?.bounds.width ?? 0
-        let overflow = viewport.width > 0 && documentWidth > viewport.width + 0.5
-        let rail = bounds.insetBy(dx: geometry.trackRadius, dy: 0)
-        let half = max(0, floor(rail.width / 2))
-        let y = isFlipped ? bounds.maxY - CitoMetrics.segmentRailHitHeight : bounds.minY
-        for (index, button) in overflowButtons.enumerated() {
-            let hidden = !overflow || half == 0
-            let frame = NSRect(x: rail.minX + CGFloat(index) * half, y: y,
-                               width: half, height: CitoMetrics.segmentRailHitHeight)
-            let enabled = index == 0 ? viewport.minX > 0.5 : viewport.maxX < documentWidth - 0.5
-            if button.isHidden != hidden { button.isHidden = hidden }
-            if button.frame != frame { button.frame = frame }
-            if button.isEnabled != enabled { button.isEnabled = enabled }
-        }
-        // The rail lives below the label ink, so even a pill as wide as the
-        // viewport remains fully readable. Its thumb also tracks native pan.
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        overflowThumb.isHidden = !overflow || half == 0
-        if !overflowThumb.isHidden {
-            let fraction = min(1, viewport.width / documentWidth)
-            let progress = max(0, min(1, viewport.minX / (documentWidth - viewport.width)))
-            let width = min(rail.width, max(CitoMetrics.segmentRailMinimumThumb, fraction * rail.width))
-            overflowThumb.frame = NSRect(x: rail.minX + progress * (rail.width - width),
-                                         y: isFlipped ? bounds.maxY - 2 : y, width: width, height: 2)
-            effectiveAppearance.performAsCurrentDrawingAppearance {
-                overflowThumb.backgroundColor = NSColor.secondaryLabelColor.cgColor
+    static func mount(in container: NSView, frame: NSRect, id: String,
+                      segments: [MenuControl], selected: MenuControl?) -> SegmentBar {
+        let width = min(frame.width, segments.reduce(0) { $0 + $1.frame.width })
+        let bar = SegmentBar(frame: NSRect(x: frame.minX, y: frame.minY, width: width, height: frame.height))
+        bar.identifier = NSUserInterfaceItemIdentifier(id)
+        var x: CGFloat = 0
+        for (index, segment) in segments.enumerated() {
+            segment.maximumWidth = min(segment.frame.width, width - x)
+            segment.frame = NSRect(x: x, y: 0, width: segment.maximumWidth, height: frame.height)
+            segment.layoutContents()
+            x += segment.frame.width
+            bar.addSubview(segment)
+            segment.setAccessibilityRole(.radioButton)
+            let action = segment.pressed
+            segment.pressed = { [weak bar, weak segment] in
+                if let segment { bar?.select(segment) }
+                action?()
+            }
+            segment.segmentArrow = { [weak bar] direction in
+                guard let bar else { return }
+                for offset in 1..<bar.subviews.count {
+                    let nextIndex = (index + bar.subviews.count + offset * direction) % bar.subviews.count
+                    guard let next = bar.subviews[nextIndex] as? MenuControl, next.isEnabled else { continue }
+                    next.window?.makeFirstResponder(next)
+                    next.performClick(nil)
+                    return
+                }
             }
         }
-        CATransaction.commit()
+        container.addSubview(bar)
+        bar.select(selected)
+        return bar
     }
 
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let local = convert(point, from: superview)
-        guard !isHiddenOrHasHiddenAncestor, bounds.contains(local) else { return nil }
-        // Keep the rail's hit targets above the scroll document.
-        if let button = overflowButtons.first(where: { $0.isEnabled && $0.hitTest(local) != nil }) { return button }
-        return super.hitTest(point)
+    func select(_ segment: MenuControl?) {
+        let prior = selected
+        selected = segment
+        for case let option as MenuControl in subviews {
+            option.style = option === segment ? .prominent : .subtleHeader
+            option.setAccessibilityValue(option === segment ? 1 : 0)
+        }
+        if let prior, prior.window?.firstResponder === prior, let segment, segment.canBecomeKeyView {
+            segment.window?.makeFirstResponder(segment)
+        }
+    }
+}
+
+/// Menu items keep their full titles and identities even when the button is narrow.
+final class InventoryPicker: NSPopUpButton {
+    struct Choice {
+        let id: String
+        let title: String
+        let help: String?
+
+        init(_ id: String, _ title: String, help: String? = nil) {
+            self.id = id
+            self.title = title
+            self.help = help
+        }
+    }
+
+    weak var scrollReceiver: NSScrollView?
+    private var onChoice: ((String) -> Void)?
+
+    init(frame: NSRect, id: String, label: String, choices: [Choice], selected: String,
+         onChoice: @escaping (String) -> Void) {
+        super.init(frame: frame, pullsDown: false)
+        identifier = NSUserInterfaceItemIdentifier(id)
+        setAccessibilityLabel(label)
+        controlSize = .small
+        font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        cell?.lineBreakMode = .byTruncatingMiddle
+        target = self
+        action = #selector(chooseItem)
+        self.onChoice = onChoice
+        replaceChoices(choices, selected: selected)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var acceptsFirstResponder: Bool { isEnabled && !isHiddenOrHasHiddenAncestor }
+    override var canBecomeKeyView: Bool { acceptsFirstResponder }
+
+    func replaceChoices(_ choices: [Choice], selected: String) {
+        if itemArray.count != choices.count || !zip(itemArray, choices).allSatisfy({
+            $0.identifier?.rawValue == $1.id && $0.title == $1.title && $0.toolTip == $1.help
+        }) {
+            removeAllItems()
+            for choice in choices {
+                let item = NSMenuItem(title: choice.title, action: nil, keyEquivalent: "")
+                item.identifier = NSUserInterfaceItemIdentifier(choice.id)
+                item.toolTip = choice.help
+                menu?.addItem(item)
+            }
+        }
+        select(itemArray.first { $0.identifier?.rawValue == selected })
+        toolTip = selectedItem?.toolTip ?? selectedItem?.title
+    }
+
+    @objc private func chooseItem() {
+        if let id = selectedItem?.identifier?.rawValue { onChoice?(id) }
     }
 
     override func scrollWheel(with event: NSEvent) {
-        // A conventional mouse wheel can browse the strip as well as a trackpad.
-        if event.scrollingDeltaX == 0, event.scrollingDeltaY != 0, overflowButtons.last?.isHidden == false {
-            if event.hasPreciseScrollingDeltas {
-                scrollHorizontally(to: contentView.bounds.minX - event.scrollingDeltaY)
-            } else {
-                step(event.scrollingDeltaY < 0 ? 1 : -1)
-            }
-        } else {
-            super.scrollWheel(with: event)
-        }
-    }
-
-    private func step(_ direction: Int) {
-        guard let doc = documentView else { return }
-        let viewport = documentVisibleRect
-        let inset = PillTrackGeometry.inset
-        let target: CGFloat
-        if direction < 0 {
-            target = pills.last { $0.frame.minX - inset < viewport.minX - 0.5 }
-                .map { max(viewport.minX - viewport.width, $0.frame.minX - inset) } ?? doc.bounds.minX
-        } else {
-            target = pills.first { $0.frame.maxX + inset > viewport.maxX + 0.5 }
-                .map { min(viewport.maxX, $0.frame.maxX + inset - viewport.width) } ?? doc.bounds.maxX
-        }
-        scrollHorizontally(to: target)
-    }
-
-    private func scrollHorizontally(to x: CGFloat) {
-        let clip = contentView
-        let maximum = max(0, (documentView?.bounds.width ?? 0) - clip.bounds.width)
-        clip.scroll(to: NSPoint(x: max(0, min(x, maximum)), y: 0))
-        reflectScrolledClipView(clip)
-    }
-
-    fileprivate func reveal(_ pill: MenuControl) {
-        let viewport = contentView.bounds
-        let target = pill.frame.insetBy(dx: -PillTrackGeometry.inset, dy: 0)
-        let x = min(target.minX, max(viewport.minX, target.maxX - viewport.width))
-        if x != viewport.minX || viewport.minY != 0 { scrollHorizontally(to: x) }
-    }
-
-    private func applySelection() {
-        for pill in pills {
-            let active = pill === selected
-            if pills.count > 1 {
-                pill.style = active ? .prominent : .subtleHeader
-                pill.setAccessibilityRole(.radioButton)
-                pill.setAccessibilityValue(active ? 1 : 0)
-            }
-            pill.applyVisualState()
-        }
-    }
-
-    private func slide(_ motion: Motion) {
-        guard MenuControl.allowsMotion, pills.count > 1, motion.end > CACurrentMediaTime(),
-              motion.from != motion.to, let doc = documentView else { return }
-        // The opaque mask hides the resting ink exactly where the moving blue fill
-        // paints white ink. Neither a color crossfade nor a whole-label switch can
-        // maintain contrast as a leading/trailing edge crosses the glyphs.
-        doc.wantsLayer = true
-        let overlay = CALayer()
-        overlay.frame = doc.bounds
-        overlay.zPosition = 1
-        overlay.backgroundColor = CitoPalette.prominentFill.cgColor
-        let mask = CALayer()
-        mask.backgroundColor = NSColor.black.cgColor
-        mask.cornerRadius = geometry.pillRadius; mask.cornerCurve = .continuous
-        mask.frame = motion.to
-        overlay.mask = mask
-        let border = CALayer()
-        border.frame = motion.to
-        border.cornerRadius = geometry.pillRadius; border.cornerCurve = .continuous
-        effectiveAppearance.performAsCurrentDrawingAppearance { border.borderColor = CitoPalette.controlOutline.cgColor }
-        border.borderWidth = 1
-        overlay.addSublayer(border)
-        for pill in pills {
-            func addInk(_ view: NSView, whiteInk: () -> Void, restore: () -> Void) {
-                guard !view.isHidden, !view.bounds.isEmpty,
-                      let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-                whiteInk()
-                view.cacheDisplay(in: view.bounds, to: bitmap)
-                restore()
-                let ink = CALayer(); ink.frame = doc.convert(view.bounds, from: view)
-                ink.contents = bitmap.cgImage
-                overlay.addSublayer(ink)
-            }
-            let label = pill.label
-            let textColor = label.textColor
-            addInk(label, whiteInk: { label.textColor = .white }, restore: { label.textColor = textColor })
-            if let symbol = pill.leadingSymbolView {
-                let tint = symbol.contentTintColor
-                addInk(symbol, whiteInk: { symbol.contentTintColor = .white }, restore: { symbol.contentTintColor = tint })
-            }
-            if let indicator = pill.segmentIndicator {
-                let dot = CALayer(); dot.frame = doc.convert(indicator.bounds, from: indicator)
-                dot.cornerRadius = indicator.cornerRadiusValue; dot.cornerCurve = .continuous
-                dot.backgroundColor = pill.selectedSegmentIndicatorColor.cgColor
-                overlay.addSublayer(dot)
-            }
-            pill.paintsSegmentThumb = false
-        }
-        self.overlay = overlay
-        self.motion = motion
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        CATransaction.setCompletionBlock { [weak self, weak overlay] in
-            if let self, let overlay, self.overlay === overlay { self.finishSlide() }
-        }
-        doc.layer?.addSublayer(overlay)
-        let position = CABasicAnimation(keyPath: "position")
-        position.fromValue = NSPoint(x: motion.from.midX, y: motion.from.midY)
-        position.toValue = NSPoint(x: motion.to.midX, y: motion.to.midY)
-        let bounds = CABasicAnimation(keyPath: "bounds")
-        bounds.fromValue = NSRect(origin: .zero, size: motion.from.size)
-        bounds.toValue = NSRect(origin: .zero, size: motion.to.size)
-        for component in [position, bounds] {
-            component.duration = motion.duration
-            component.timingFunction = CAMediaTimingFunction(name: .linear)
-        }
-        let animation = CAAnimationGroup()
-        animation.animations = [position, bounds]
-        animation.duration = motion.duration
-        animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.18, 1, 0.32, 1)
-        animation.fillMode = .backwards
-        for layer in [mask, border] {
-            animation.beginTime = layer.convertTime(motion.start, from: nil)
-            layer.add(animation, forKey: "slide")
-        }
-        CATransaction.commit()
-    }
-
-    private func finishSlide() {
-        overlay?.removeFromSuperlayer()
-        overlay = nil; motion = nil
-        for pill in pills { pill.paintsSegmentThumb = true }
+        if let scrollReceiver, !scrollReceiver.isHiddenOrHasHiddenAncestor { scrollReceiver.scrollWheel(with: event) }
+        else { nextResponder?.scrollWheel(with: event) }
     }
 }
 
@@ -911,11 +732,7 @@ final class MenuControl: NSControl {
         let width = bounds.width
         let symbolSize = min(12, width)
         centerSymbolView?.frame = NSRect(x: floor((width - symbolSize) / 2), y: floor((bounds.height - symbolSize) / 2), width: symbolSize, height: symbolSize)
-        if let dot = segmentIndicator {
-            let size = min(6, width)
-            dot.frame = NSRect(x: min(8, width - size), y: (bounds.height - size) / 2, width: size, height: size)
-            label.frame = NSRect(x: min(16, width), y: labelY, width: max(0, width - 20), height: cellH)
-        } else if !label.isHidden, let icon = leadingSymbolView, !icon.isHidden {
+        if !label.isHidden, let icon = leadingSymbolView, !icon.isHidden {
             let textW = max(0, min(width - 17, ceil(label.requiredSingleLineWidth) + 4))
             let preferredX: CGFloat = label.alignment == .left ? 6 : max(6, floor((width - (textW + 9)) / 2))
             let startX = min(preferredX, width - symbolSize)
@@ -961,10 +778,6 @@ final class MenuControl: NSControl {
     }
     private(set) var feedbackKey: TransientFeedbackStore.Key?
     var segmentArrow: ((Int) -> Void)?
-    var segmentIndicator: SurfaceView? { didSet { layoutContents(); applyVisualState() } }
-    var segmentIndicatorColor: NSColor = .labelColor
-    var selectedSegmentIndicatorColor: NSColor = .white
-    var paintsSegmentThumb = true { didSet { if oldValue != paintsSegmentThumb { applyVisualState() } } }
     var restingTitle: String?
     var restingAccessibilityLabel: String?
     private(set) var isHovered = false
@@ -1034,7 +847,6 @@ final class MenuControl: NSControl {
     override var canBecomeKeyView: Bool { acceptsFirstResponder }
     override func becomeFirstResponder() -> Bool {
         guard super.becomeFirstResponder() else { return false }
-        if let strip = enclosingScrollView as? SegmentedPillStrip { strip.reveal(self) }
         needsDisplay = true
         return true
     }
@@ -1133,15 +945,13 @@ final class MenuControl: NSControl {
     }
     func applyVisualState(animateHover: Bool = false) {
         alphaValue = isEnabled ? 1 : 0.45
-        let renderedStyle = style == .prominent && !paintsSegmentThumb ? .subtleHeader : style
         let emphasized = (superview as? NSTableCellView)?.backgroundStyle == .emphasized
-        let visual = ControlVisuals(style: renderedStyle, normal: normalColor, hovered: isHovered, pressed: isPressed, emphasized: emphasized)
+        let visual = ControlVisuals(style: style, normal: normalColor, hovered: isHovered, pressed: isPressed, emphasized: emphasized)
         let isCopied = feedbackKey.map(TransientFeedbackStore.shared.contains) == true
         label.textColor = isCopied ? CitoPalette.successText : visual.foreground
         leadingSymbolView?.contentTintColor = visual.symbol
         centerSymbolView?.contentTintColor = visual.symbol
         accessorySymbolView?.contentTintColor = visual.accessory
-        segmentIndicator?.fillColor = renderedStyle == .prominent ? selectedSegmentIndicatorColor : segmentIndicatorColor
         effectiveAppearance.performAsCurrentDrawingAppearance {
             guard let layer else { return }
             let presentation = layer.presentation() ?? layer

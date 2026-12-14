@@ -37,7 +37,7 @@ extension Companion {
 
     func showUpdates(openSettings: Bool = false, confirmingDraftsFor candidate: UpdateCandidate? = nil) {
         if openSettings { ensureSettingsPanel() }
-        guard let window = settingsPanel, let root = window.contentView, activeUninstallAlert == nil else { return }
+        guard let window = settingsPanel, let root = window.contentView, confirmationSheet == nil else { return }
         syncLiveDraftEditors()
         guard window.makeFirstResponder(nil) else { return }
         let wasRecording = recordingGlobalHotKey

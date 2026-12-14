@@ -27,8 +27,13 @@ private final class OracleFieldCell: NSTextFieldCell {
 }
 
 extension Companion {
-    private var settingsInteractionWindow: NSWindow? { activeUninstallAlert?.window ?? settingsPanel }
-    private var directoryInteractionWindow: NSWindow? { testWorkspaceSheet?.alert.window ?? directoryPanel }
+    private var settingsInteractionWindow: NSWindow? {
+        confirmationSheet?.parent === settingsPanel ? confirmationSheet?.alert.window ?? settingsPanel : settingsPanel
+    }
+    private var directoryInteractionWindow: NSWindow? {
+        if let sheet = confirmationSheet, sheet.parent === directoryPanel { return sheet.alert.window }
+        return testWorkspaceSheet?.alert.window ?? directoryPanel
+    }
 
     // Beginning a native sheet would order the hidden parent window on screen.
     func presentOffscreenWorkspaceSheet(_ alert: NSAlert, finish: @escaping (NSApplication.ModalResponse) -> Void) {
@@ -67,7 +72,7 @@ extension Companion {
 
     private func appearanceTargets() -> [any NSAppearanceCustomization] {
         var targets: [any NSAppearanceCustomization] = [menuPopover.contentViewController?.view].compactMap { $0 }
-        for window in [directoryPanel, settingsPanel, activeUninstallAlert?.window, testWorkspaceSheet?.alert.window].compactMap({ $0 }) {
+        for window in [directoryPanel, settingsPanel, confirmationSheet?.alert.window, testWorkspaceSheet?.alert.window].compactMap({ $0 }) {
             targets.append(window)
             if let root = window.contentView { targets.append(root) }
         }
@@ -158,9 +163,14 @@ extension Companion {
                 return true
             }
             if op == "test_tab" {
-                let window = object["surface"] as? String == "directory" ? directoryPanel : settingsInteractionWindow
+                let window = object["surface"] as? String == "directory" ? directoryInteractionWindow : settingsInteractionWindow
                 let backward = object["backward"] as? Bool == true
-                if let editor = window?.firstResponder as? NSTextView {
+                if let sheet = confirmationSheet, window === sheet.alert.window,
+                   let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: backward ? [.shift] : [], timestamp: 0,
+                       windowNumber: sheet.alert.window.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t",
+                       isARepeat: false, keyCode: 48) {
+                    _ = handleConfirmationKey(event, in: window)
+                } else if let editor = window?.firstResponder as? NSTextView {
                     if backward { editor.insertBacktab(nil) } else { editor.insertTab(nil) }
                 } else if let window {
                     window.recalculateKeyViewLoop()
@@ -353,14 +363,6 @@ extension Companion {
                 for root in [menuPopover.rows, directoryPanel?.contentView].compactMap({ $0 }) { scroll(root) }
                 return true
             }
-            if op == "test_resize_directory_strip", let width = object["width"] as? CGFloat,
-               let root = directoryPanel?.contentView,
-               let track: SegmentedPillStrip = findView(in: root, id: "directory_harness_scroll"),
-               (0..<track.bounds.width).contains(width), width > 50 {
-                track.frame.size.width = width
-                track.layoutSubtreeIfNeeded()
-                return true
-            }
             if op == "test_resize_settings_scroll", let width = object["width"] as? CGFloat,
                let root = settingsPanel?.contentView, (400...root.bounds.width).contains(width) {
                 for case let scroll as NSScrollView in root.subviews {
@@ -513,12 +515,12 @@ extension Companion {
                 for window in [settingsPanel, menuPopover.rows.window, directoryPanel, testWorkspaceSheet?.alert.window].compactMap({ $0 }) { window.makeFirstResponder(nil) }
                 return true
             }
-            if activeUninstallAlert != nil, ["test_settings_scroll", "test_settings_input"].contains(op) { return true }
+            if confirmationSheet?.parent === settingsPanel && confirmationSheet != nil, ["test_settings_scroll", "test_settings_input"].contains(op) { return true }
             if (op == "test_focus_field" || (op == "test_settings_input" && object["value"] is String)),
                let id = object["id"] as? String,
                ["settings_hub_issuer", "settings_hub_client_id", "settings_hub_redirect_port"].contains(id),
                settingsActiveTab == "hubs", hubForm.isOpen, hubForm.auth == "oidc", !editingBuiltinHub,
-               activeUninstallAlert == nil, !draftEditFenceActive, !hubForm.oidcManualExpanded {
+               confirmationSheet == nil, !draftEditFenceActive, !hubForm.oidcManualExpanded {
                 hubForm.oidcManualExpanded = true
                 rebuildSettingsPanel(syncFields: true)
             }
@@ -567,7 +569,7 @@ extension Companion {
             }
             if op == "test_composer_input", let value = object["value"] as? String {
                 if let field = composerInputField {
-                    guard field.isEditable else { return true }
+                    guard !activityClearConfirm, field.isEditable else { return true }
                     field.stringValue = value
                     controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
                 }
@@ -587,7 +589,7 @@ extension Companion {
                 return true
             }
             if ["test_settings_key", "test_directory_key"].contains(op), let key = object["key"] as? String {
-                let window: NSWindow? = op == "test_settings_key" ? settingsInteractionWindow : directoryPanel
+                let window: NSWindow? = op == "test_settings_key" ? settingsInteractionWindow : directoryInteractionWindow
                 if object["via"] as? String == "responder", key == "space" {
                     if let window, let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                         windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49) {
@@ -608,7 +610,17 @@ extension Companion {
                     diagnostic("field-key {\"handled\":\(handled)}")
                     return true
                 }
-                if object["via"] as? String == "panel" || window === activeUninstallAlert?.window && activeUninstallAlert != nil {
+                if let sheet = confirmationSheet, window === sheet.alert.window {
+                    let keys: [String: (String, UInt16)] = ["escape": ("\u{1b}", 53), "return": ("\r", 36), "space": (" ", 49)]
+                    if let (text, code) = keys[key], let window,
+                       let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                           windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                           isARepeat: false, keyCode: code) {
+                        if !handleConfirmationKey(event, in: window), !window.performKeyEquivalent(with: event) { window.firstResponder?.keyDown(with: event) }
+                    }
+                    return true
+                }
+                if object["via"] as? String == "panel" {
                     let escape = key == "escape"
                     let character = object["characters"] as? String ?? (escape ? "\u{1b}" : key.hasSuffix("comma") ? "," : String(key.suffix(1)))
                     let flags: NSEvent.ModifierFlags = escape ? [] : key.hasPrefix("shift-") ? [.command, .shift] : [.command]
@@ -631,10 +643,21 @@ extension Companion {
                 }
                 return true
             }
-            if op == "test_select_directory_hub", let value = object["value"] as? String {
-                if let pill = directoryFacetControls["dir_hub_filter"], !pill.isHiddenOrHasHiddenAncestor,
-                   let menu = pill.menu, let index = menu.items.firstIndex(where: { $0.representedObject as? String == value }) {
-                    menu.performActionForItem(at: index)
+            if ["test_pick", "test_picker_wheel"].contains(op), let id = object["id"] as? String {
+                let roots = [menuPopover.rows, directoryVisible ? directoryInteractionWindow?.contentView : nil,
+                             settingsVisible ? settingsInteractionWindow?.contentView : nil].compactMap { $0 }
+                guard let picker = roots.lazy.compactMap({ self.findView(in: $0, id: id, as: InventoryPicker.self) }).first else { return true }
+                if op == "test_pick", picker.isEnabled, let choice = object["choice"] as? String,
+                   let item = picker.itemArray.first(where: { $0.identifier?.rawValue == choice }) {
+                    picker.select(item)
+                    picker.sendAction(picker.action, to: picker.target)
+                } else if op == "test_picker_wheel", let dy = object["dy"] as? Int32, let window = picker.window,
+                          let raw = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: dy, wheel2: 0, wheel3: 0),
+                          let event = NSEvent(cgEvent: raw) {
+                    let point = NSPoint(x: picker.bounds.midX, y: picker.bounds.midY)
+                    if let root = window.contentView, root.hitTest(picker.convert(point, to: root.superview)) === picker {
+                        picker.scrollWheel(with: event)
+                    }
                 }
                 return true
             }
@@ -667,16 +690,15 @@ extension Companion {
                 }
                 return true
             }
-            if op == "test_control", let requestedId = object["id"] as? String {
-                if requestedId == "close_settings" {
-                    if settingsVisible && activeUninstallAlert == nil { settingsPanel?.performClose(nil) }
+            if op == "test_control", let id = object["id"] as? String {
+                if id == "close_settings" {
+                    if settingsVisible && confirmationSheet == nil { settingsPanel?.performClose(nil) }
                     return true
                 }
-                if requestedId == "close_directory" {
+                if id == "close_directory" {
                     if directoryVisible { directoryPanel?.performClose(nil) }
                     return true
                 }
-                let id = requestedId.hasPrefix("target_hub:") ? "hub:" + requestedId.dropFirst("target_hub:".count) : requestedId
                 let roots: [NSView]
                 if let row = activityControlSelection(id) {
                     guard row >= 0, !activityClearConfirm, let table = directoryTableView else { return true }
@@ -708,7 +730,7 @@ extension Companion {
                         } else if object["pointer"] as? Bool == true, let window = control.window,
                            let down = mouseEvent(.leftMouseDown, in: control), let up = mouseEvent(.leftMouseUp, in: control) {
                             makeEventProbeKey(window)
-                            if control.superview is SegmentedPillStrip || control.enclosingScrollView is SegmentedPillStrip {
+                            if control.superview is SegmentBar {
                                 // Drive the real content hit test and pointer tracker without relying on OS activation.
                                 if let root = window.contentView {
                                     let point = root.convert(down.locationInWindow, from: nil)
@@ -796,10 +818,11 @@ extension Companion {
     }
 
     private func probeSegmentPress(_ control: MenuControl, edge: String, commit: Bool) {
-        guard let track = control.superview as? SegmentedPillStrip ?? control.enclosingScrollView as? SegmentedPillStrip else { return }
+        guard control.superview is SegmentBar else { return }
         let bounds = control.bounds
         let x = edge == "left" ? bounds.minX + 0.5 : edge == "right" ? bounds.maxX - 0.5 : bounds.midX
-        let point = NSPoint(x: x, y: bounds.midY)
+        let y = edge == "bottom" ? bounds.minY + 0.5 : edge == "top" ? bounds.maxY - 0.5 : bounds.midY
+        let point = NSPoint(x: x, y: y)
         guard let root = control.window?.contentView,
               let up = mouseEvent(.leftMouseUp, in: control, at: point) else { return }
         let location = root.convert(point, from: control)
@@ -812,7 +835,7 @@ extension Companion {
         control.trackWindowPress {
             guard !measured else { return nil }
             measured = true
-            diagnostic("segment-press \(control.isPressed) \(track.contentView.bounds.minY)")
+            diagnostic("segment-press \(control.isPressed)")
             return commit ? up : nil
         }
     }
@@ -1028,20 +1051,8 @@ extension Companion {
                id.hasPrefix("settings_channel_detail:") || id == "host_hub_error" || id == "inbox_control_summary" { return hasTooltip }
             if id == "inbox_control_title" || isDataRow(label) || id == "hub_oidc_discovery_summary" { return hasTooltip }
             let title = label.stringValue
-            if let pill = label.superview as? MenuControl,
-               let track = pill.enclosingScrollView as? SegmentedPillStrip,
-               pill.toolTip == title, label.lineBreakMode == .byTruncatingTail,
-               pill.frame.width == pill.maximumWidth,
-               pill.frame.width <= track.contentView.bounds.width - 2 * PillTrackGeometry.inset {
-                return true
-            }
-            let parentID = label.superview?.identifier?.rawValue
-            if parentID == "dir_hub_filter", let pill = label.superview as? MenuControl {
-                return pill.frame.width == pill.maximumWidth && pill.toolTip == "Hub: \(directoryHub)"
-            }
-            return (hubs.count > 1 && parentID == "hub:\(title)") ||
-                (label.identifier?.rawValue == "settings_hub_name:\(title)" &&
-                 settingsHubRows.contains(where: { $0.name == title }) && label.toolTip == title)
+            return label.identifier?.rawValue == "settings_hub_name:\(title)" &&
+                settingsHubRows.contains(where: { $0.name == title }) && label.toolTip == title
         }
         func components(_ color: NSColor?) -> [CGFloat] {
             guard let rgb = color?.usingColorSpace(.deviceRGB) else { return [] }
@@ -1076,15 +1087,11 @@ extension Companion {
         func withoutHubSpan(_ value: String, in view: NSView) -> String {
             let owner = (view.superview as? MenuControl) ?? view
             let id = name(owner)
-            for prefix in ["hub:", "channel_hub_selector:", "settings_hub_name:"] where id.hasPrefix(prefix) {
+            for prefix in ["settings_hub_name:"] where id.hasPrefix(prefix) {
                 let hub = String(id.dropFirst(prefix.count))
                 guard knownHubNames.contains(hub) else { break }
                 if value == hub { return "" }
                 if value.hasPrefix(hub + " · ") { return String(value.dropFirst(hub.count)) }
-            }
-            if id == "dir_hub_filter" && knownHubNames.contains(directoryHub) {
-                if value == "\(directoryHub) ⌄" { return "⌄" }
-                if value == "Hub: \(directoryHub)" { return "Hub:" }
             }
             if id == "directory_warning_label" && value == directoryWarnings.joined(separator: "\n") {
                 return directoryWarnings.map { line in
@@ -1316,16 +1323,6 @@ extension Companion {
                     }
                 }
                 let viewID = name(view)
-                if let control = view as? MenuControl {
-                    let hubCheck: (name: String, nonConnected: Bool)? = stripPrefix("hub:", from: viewID).map {
-                        let name = $0
-                        return (name, hubs.first(where: { $0.name == name }).map { !$0.enabled || $0.status != "connected" } ?? false)
-                    } ?? stripPrefix("channel_hub_selector:", from: viewID).map { ($0, channelHubReadiness($0) != .connected) }
-                    if let check = hubCheck, check.nonConnected, let dot = control.segmentIndicator, !dot.isHidden,
-                       isGreenStatus(dot.fillColor, in: dot.effectiveAppearance) {
-                        semanticViolations.append("nonconnected_green_status: \(viewID)")
-                    }
-                }
                 if let hubName = stripPrefix("settings_hub_status_dot:", from: viewID), let surface = view as? SurfaceView {
                     if let hub = settingsHubRows.first(where: { $0.name == hubName }),
                        (!hub.enabled || hub.status != "connected"),
@@ -1455,7 +1452,6 @@ extension Companion {
             } else {
                 childViews = view.subviews.filter { !($0 is DirectoryActionHitView) }
             }
-            var overflowAffordances: [String: Any]?
             if visible {
                 let children = childViews.filter { !$0.isHidden && !($0 is NSVisualEffectView) }
                 let parentBounds = (view as? NSScrollView)?.documentView?.bounds ?? view.bounds
@@ -1466,73 +1462,15 @@ extension Companion {
                 }
                 let edgeItems = children.filter { child in child.frame.height > 5 && (child is NSControl || ["settings_app_tier:","stratum_hub_status:","settings_channel_status:","settings_channel_badge:"].contains { child.identifier?.rawValue.hasPrefix($0) == true }) }
                 let id = name(view)
-                if let track = view as? SegmentedPillStrip {
-                        let pills = children.compactMap { $0 as? MenuControl }
-                        let close: (CGFloat, CGFloat) -> Bool = { abs($0 - $1) < 0.01 }
-                        let trackRadius = track.layer?.cornerRadius ?? 0
-                        if track.layer?.cornerCurve != .continuous || pills.isEmpty || pills.contains(where: { pill in
-                            !close(pill.frame.minY, 2) || !close(parentBounds.maxY - pill.frame.maxY, 2) ||
-                            !close(trackRadius - (pill.layer?.cornerRadius ?? 0), 2) || pill.layer?.cornerCurve != .continuous
-                        }) || !close(pills.map(\.frame.minX).min() ?? 0, 2) {
-                            clippedViews.append(id + ": pills are not concentric with a 2pt inset")
+                if view is SegmentBar {
+                    var x = parentBounds.minX
+                    for segment in children {
+                        if segment.frame.minX != x || segment.frame.minY != parentBounds.minY ||
+                           segment.frame.height != parentBounds.height || !parentBounds.contains(segment.frame) {
+                            clippedViews.append(id + ": segment does not fill its slice: " + name(segment))
                         }
-                        if !close(pills.map(\.frame.maxX).max() ?? 0, parentBounds.width - 2) {
-                            clippedViews.append(id + ": trailing pills are not edge anchored")
-                        }
-                        let viewport = track.contentView.bounds
-                        let overflowing = parentBounds.width > viewport.width + 0.5
-                        // Longer user-provided names can legitimately overflow even at low counts.
-                        let labelWidths = pills.map { $0.label.requiredSingleLineWidth }
-                        let mustFit: Bool
-                        switch id {
-                        case "directory_harness_scroll":
-                            mustFit = pills.count <= 6 && enabledDirectoryHubs.count <= 2 && labelWidths.allSatisfy { $0 <= 96 }
-                        case "header_hub_strip", "channel_hub_strip", "fleet_host_strip":
-                            mustFit = pills.count <= 2 && labelWidths.allSatisfy { $0 <= 64 }
-                        default: mustFit = true
-                        }
-                        if mustFit || !overflowing {
-                            for pill in pills where !viewport.contains(pill.frame) {
-                                clippedViews.append(id + ": pill is not fully visible: " + name(pill))
-                            }
-                        }
-                        if track.selected == nil && !pills.isEmpty {
-                            clippedViews.append(id + ": missing selected pill")
-                        }
-                        if overflowing {
-                            let directions = [("previous", viewport.minX > parentBounds.minX + 0.5),
-                                              ("next", viewport.maxX < parentBounds.maxX - 0.5)]
-                            var buttons: [String: Any] = [:]
-                            var frames: [NSRect] = []
-                            for (direction, enabled) in directions {
-                                guard let button = track.subviews.compactMap({ $0 as? MenuControl }).first(where: { name($0) == id + ":" + direction }) else {
-                                    clippedViews.append(id + ": missing overflow " + direction + " button")
-                                    continue
-                                }
-                                let center = NSPoint(x: button.frame.midX, y: button.frame.midY)
-                                let hittable = track.hitTest(track.convert(center, to: track.superview)) === button
-                                let accessible = button.accessibilityRole() == .button && !(button.accessibilityLabel() ?? "").isEmpty
-                                if button.isHidden || button.frame.isEmpty || !track.bounds.contains(button.frame) ||
-                                    button.isEnabled != enabled || !accessible || (enabled && !hittable) ||
-                                    (enabled && !button.canBecomeKeyView) ||
-                                    frames.contains(where: { $0.intersects(button.frame) }) {
-                                    clippedViews.append(id + ": invalid overflow " + direction + " button")
-                                }
-                                frames.append(button.frame)
-                                buttons[direction] = ["enabled": button.isEnabled, "hittable": hittable, "accessible": accessible,
-                                                      "focused": button.window?.firstResponder === button]
-                            }
-                            // The rail thumb is the raised, standalone layer on the strip, not a view's backing layer.
-                            let thumb = track.layer?.sublayers?.first { $0.zPosition == 1 && $0.delegate == nil }
-                            let rail = track.bounds.insetBy(dx: trackRadius, dy: 0)
-                            let railY = track.isFlipped ? rail.maxY - CitoMetrics.segmentRailHitHeight : rail.minY
-                            let railBounds = NSRect(x: rail.minX, y: railY, width: rail.width, height: CitoMetrics.segmentRailHitHeight)
-                                .insetBy(dx: -0.5, dy: -0.5)
-                            let thumbVisible = thumb.map { !$0.isHidden && $0.opacity > 0 && ($0.backgroundColor?.alpha ?? 0) > 0 &&
-                                !$0.frame.isEmpty && railBounds.contains($0.frame) } ?? false
-                            if !thumbVisible { clippedViews.append(id + ": overflow thumb is missing or clipped") }
-                            overflowAffordances = ["buttons": buttons, "thumb_visible": thumbVisible]
-                        }
+                        x = segment.frame.maxX
+                    }
                 }
                 if id == "settings_channel_hub_bar" {
                     let scroll: NSScrollView? = view.superview.flatMap { findView(in: $0, id: "settings_channels_tab") }
@@ -1604,8 +1542,8 @@ extension Companion {
                     }
                     checkActionRow("copy", items: actionItems(["copy_host_hub_token", "copy_host_hub_mcp_url"]),
                                    midY: 20, rightInset: 14)
-                    let access: SegmentedPillStrip? = findView(in: view, id: "host_hub_auth_track")
-                    let authTitles = access?.documentView?.subviews.compactMap { ($0 as? MenuControl)?.label.stringValue }
+                    let access: SegmentBar? = findView(in: view, id: "host_hub_auth_track")
+                    let authTitles = access?.subviews.compactMap { ($0 as? MenuControl)?.label.stringValue }
                     if authTitles != ["No Auth", "Token"] || actionItems(["host_hub_trust_track"]).count != 1 ||
                         actionItems(["host_hub_port", "apply_host_hub_port", "copy_host_hub_mcp_url"]).count != 3 {
                         clippedViews.append(id + ": expected Port, No Auth / Token, Prompt Guard and Copy MCP URL")
@@ -1648,6 +1586,7 @@ extension Companion {
                 if ["inbox_control_bar","footer","settings_footer","directory_footer"].contains(id) || stratum || ["settings_channel:","settings_hub:","settings_app:"].contains(where: { id.hasPrefix($0) }) || id == "directory_facet_bar" {
                     let barItems = edgeItems.filter { item in
                         if id == "inbox_control_bar" { return item is MenuControl }
+                        if id == "directory_facet_bar", item.identifier?.rawValue == "directory_type_picker" { return false }
                         return (item as? NSTextField).map(isTextInput) != true && name(item) != "manual_hub_oidc" && !name(item).hasPrefix("manual_channel:") && !pairingActions.contains { $0 === item }
                     }
                     if id == "inbox_control_bar", barItems.contains(where: { abs($0.frame.midY-parentBounds.midY)>1.5 }) {
@@ -1771,30 +1710,18 @@ extension Companion {
                     result["fully_visible_rows"] = doc.subviews.filter { viewport.contains($0.frame) }.map(name)
                 }
             }
-            if let track = view as? SegmentedPillStrip {
-                result["selected_id"] = track.selected?.identifier?.rawValue
-                result["sliding"] = track.isSliding
-                if track.isSliding, let document = track.documentView,
-                   let overlay = document.layer?.sublayers?.first(where: { $0.mask?.animation(forKey: "slide") != nil }) {
-                    let symbols = document.subviews.compactMap { ($0 as? MenuControl)?.leadingSymbolView }
-                    result["white_slide_symbols"] = symbols.filter { symbol in
-                        let frame = document.convert(symbol.bounds, from: symbol)
-                        guard let contents = overlay.sublayers?.first(where: { $0.frame == frame })?.contents,
-                              CFGetTypeID(contents as CFTypeRef) == CGImage.typeID else { return false }
-                        let pixels = NSBitmapImageRep(cgImage: contents as! CGImage)
-                        var hasInk = false
-                        for y in 0..<pixels.pixelsHigh {
-                            for x in 0..<pixels.pixelsWide {
-                                guard let color = pixels.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), color.alphaComponent > 0.3 else { continue }
-                                hasInk = true
-                                if min(color.redComponent, color.greenComponent, color.blueComponent) < 0.95 { return false }
-                            }
-                        }
-                        return hasInk
-                    }.count
+            if let bar = view as? SegmentBar {
+                result["selected_id"] = bar.selected?.identifier?.rawValue
+            }
+            if let picker = view as? InventoryPicker {
+                result["kind"] = "popup"
+                result["text"] = picker.titleOfSelectedItem
+                result["selected_id"] = picker.selectedItem?.identifier?.rawValue
+                result["window_y"] = picker.convert(picker.bounds, to: nil).minY
+                result["options"] = picker.itemArray.map { item in
+                    ["id": item.identifier?.rawValue ?? "", "title": item.title, "tooltip": item.toolTip ?? ""]
                 }
-                result["window_y"] = track.convert(track.bounds, to: nil).minY
-                result["overflow"] = overflowAffordances
+                result["accessibility_role"] = picker.accessibilityRole()?.rawValue
             }
             if let table = view as? NSTableView, table === directoryTableView {
                 result["column_width"] = table.tableColumns.first?.width
@@ -1876,14 +1803,14 @@ extension Companion {
             if let button = view as? NSButton {
                 let title = button.attributedTitle
                 let titleFont = title.length > 0 ? title.attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil
-                result["text"] = button.title
+                result["text"] = (button as? InventoryPicker)?.titleOfSelectedItem ?? button.title
                 result["native_button"] = true
                 result["control_size"] = button.controlSize.rawValue
                 result["font_size"] = (titleFont ?? button.font)?.pointSize
                 if let cell = button.cell {
                     let requiredWidth = cell.cellSize.width
                     result["intrinsic_width"] = requiredWidth
-                    if visible, title.length > 0, requiredWidth > button.bounds.width {
+                    if visible, !(button is InventoryPicker), title.length > 0, requiredWidth > button.bounds.width {
                         // AppKit can intentionally lay an alert's title out on multiple lines.
                         let titleRect = cell.titleRect(forBounds: button.bounds)
                         let wrapped = title.boundingRect(with: NSSize(width: titleRect.width, height: .greatestFiniteMagnitude),
@@ -1953,34 +1880,31 @@ extension Companion {
             if field != nil || view is NSButton { return }
             for child in view.subviews { checkHitTests(child,root:root,surface:surface,visible:visible) }
         }
-        if let alert = activeUninstallAlert, headless || !alert.window.isVisible {
-            // Offscreen alerts do not get the window's normal layout pass.
-            alert.layout()
-            alert.window.layoutIfNeeded()
-            alert.window.contentView?.layoutSubtreeIfNeeded()
-        }
         let menuRoot = menuPopover.rows
         checkHitTests(menuRoot, root: menuRoot, surface: "menu")
         if let root = settingsInteractionWindow?.contentView { checkHitTests(root,root:root,surface:"settings") }
         if let root = directoryInteractionWindow?.contentView { checkHitTests(root,root:root,surface:"directory") }
         let items = menuRoot.subviews.map { project($0) }
-        let directoryItems: [[String: Any]]
-        if let rootView = directoryInteractionWindow?.contentView {
+        var directoryItems = directoryPanel?.contentView.map { [project($0)] } ?? []
+        if let alert = testWorkspaceSheet?.alert, let rootView = alert.window.contentView {
             var root = project(rootView)
-            if let alert = testWorkspaceSheet?.alert { root["informative_text"] = alert.informativeText }
+            root["informative_text"] = alert.informativeText
             directoryItems = [root]
-        } else {
-            directoryItems = []
         }
         var settingsItems = settingsPanel?.contentView.map { [project($0)] } ?? []
         if visibleSettingsBanner?.owner?.inlineTarget == .hostPort || visibleMenuBanner?.owner?.inlineTarget == .hostPort {
             semanticViolations.append("duplicate_error_banner: Port Apply belongs to the port control")
         }
-        if let alert = activeUninstallAlert, let root = alert.window.contentView {
+        if let confirmation = confirmationSheet, let root = confirmation.alert.window.contentView {
+            let alert = confirmation.alert
             var sheet = project(root)
             sheet["on_screen"] = alert.window.isVisible
             sheet["attached"] = alert.window.sheetParent != nil
-            settingsItems.append(sheet)
+            sheet["message_text"] = alert.messageText
+            sheet["informative_text"] = ((alert.accessoryView as? NSScrollView)?.documentView as? NSTextView)?.string ?? alert.informativeText
+            sheet["default_id"] = alert.buttons.first { $0.cell === alert.window.defaultButtonCell }?.identifier?.rawValue
+            if confirmation.parent === settingsPanel { settingsItems.append(sheet) }
+            else { directoryItems.append(sheet) }
         }
         let selectedId: String
         if directoryMode == "activity" {
@@ -2079,9 +2003,6 @@ extension Companion {
             "unread_count": unreadCount, "composer_open": !(directoryComposerBar?.isHidden ?? true),
             "composer_target": composerTarget, "composer_reply_signal_id": composerReplySignalId ?? "",
             "directory_hub": directoryHub,
-            "directory_hub_options": directoryFacetControls["dir_hub_filter"].flatMap { pill in
-                pill.isHidden ? nil : pill.menu?.items.compactMap { $0.representedObject as? String }
-            } ?? [],
             "network_online_count": networkOnlineCount, "directory_online_count": scopedDirectoryOnlineCount,
             "directory_matched_count": directoryMatchedCount, "directory_query": directoryQuery,
             "directory_scope": directoryScopeFilter, "directory_harness": directoryHarnessFilter.wireHarness,

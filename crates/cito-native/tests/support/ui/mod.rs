@@ -189,11 +189,7 @@ impl<'a> ClosedLoop<'a> {
                 std::time::Instant::now() < deadline,
                 "Closed-loop timeout (menu: {}, selected Hub: {}, tab: {}, Directory: {} / {} / {})",
                 s.menu("header_subtitle")["text"],
-                s.menu(
-                    s.menu("header_hub_strip")["selected_id"]
-                        .as_str()
-                        .unwrap_or("")
-                )["tooltip"],
+                s.menu("menu_hub_picker")["tooltip"],
                 s["settings_tab"],
                 s["directory_mode"],
                 s["directory_hub"],
@@ -204,6 +200,10 @@ impl<'a> ClosedLoop<'a> {
     }
     fn control(&mut self, id: &str) {
         self.send_command(json!({"op":"test_control","id":id}));
+        self.inspect();
+    }
+    fn pick(&mut self, id: &str, choice: &str) {
+        self.send_command(json!({"op":"test_pick","id":id,"choice":choice}));
         self.inspect();
     }
     fn input(&mut self, id: &str, value: &str) {
@@ -413,6 +413,7 @@ trait SnapshotViews {
     fn menu(&self, id: &str) -> Value;
     fn settings(&self, id: &str) -> Value;
     fn directory(&self, id: &str) -> Value;
+    fn option(&self, id: &str) -> Value;
 }
 impl SnapshotViews for Value {
     fn menu(&self, id: &str) -> Value {
@@ -423,6 +424,13 @@ impl SnapshotViews for Value {
     }
     fn directory(&self, id: &str) -> Value {
         node(self, "directory_items", id)
+    }
+    fn option(&self, id: &str) -> Value {
+        self["options"]
+            .as_array()
+            .and_then(|items| items.iter().find(|item| item["id"] == id))
+            .cloned()
+            .unwrap_or_default()
     }
 }
 fn node(snapshot: &Value, surface: &str, id: &str) -> Value {
@@ -439,6 +447,9 @@ fn node(snapshot: &Value, surface: &str, id: &str) -> Value {
 }
 fn control(f: &Fixture, p: usize, id: &str) {
     f.send(p, json!({"op":"test_control","id":id}));
+}
+fn pick(f: &Fixture, p: usize, id: &str, choice: &str) {
+    f.send(p, json!({"op":"test_pick","id":id,"choice":choice}));
 }
 #[track_caller]
 fn assert_segment_press(f: &Fixture, p: usize, id: &str, edge: &str, commit: bool) {
@@ -463,11 +474,7 @@ fn assert_segment_press(f: &Fixture, p: usize, id: &str, edge: &str, commit: boo
         before + 1,
         "no press sample for {id} at {edge}"
     );
-    let (pressed, y) = after[before]
-        .split_once(' ')
-        .unwrap_or((&after[before], ""));
-    assert_eq!(pressed, "true", "{id} at {edge}");
-    assert_eq!(y.parse::<f64>().unwrap(), 0.0, "{id} at {edge}");
+    assert_eq!(after[before], "true", "{id} at {edge}");
 }
 
 fn listening_header(snapshot: &Value) -> Value {
@@ -586,7 +593,7 @@ fn peer(id: &str) -> Value {
     json!({"hub":"personal","listener_id":format!("c_{id}"),"display_address":format!("bob/fixture#{}", &cito_native::core::identity::hash(id)[..4]),"public_id":id,"scoped_id":format!("personal:{id}"),"user":"bob","host_id":"remote","host_name":"laptop","harness":"fixture","title":id,"about":"Schema work","repo":"acme/service","branch":"main","scope":"workspace","last_seen_at":"2030-01-01T00:00:00Z","is_self_principal":false,"channels":["laptop"]})
 }
 fn settings() -> Value {
-    json!({"apps":[{"id":"pi","display_name":"Pi","tier":"stable","installed":true,"configured":true,"status":"configured","detail":"Connected","paths":["/tmp/settings.json"]},{"id":"codex","display_name":"Codex","tier":"stable","installed":true,"configured":false,"status":"not_configured","detail":"Click Set Up to connect","paths":[]},{"id":"cursor","display_name":"Cursor","tier":"experimental","installed":false,"configured":false,"status":"not_configured","detail":"Click Set Up to connect","paths":[]}],"channels":[{"id":"channel","display_name":"Human Channel","sf_symbol":"paperplane.fill","tint":"blue","enabled":true,"configured":false,"status":"hub_ready","detail":"Ready","hub_provided":false,"pairing_supported":true,"has_hub_service":true,"hub_ready":true,"can_configure_hub":true,"can_clear_hub":true,"can_edit_personal":true,"can_pair":true,"can_test":true,"can_unpair":true,"error_origin":null,"fields":[{"key":"secret","scope":"hub","label":"Secret","type":"secret","required":true,"placeholder":"Token","value":"secret","configured":true},{"key":"account","scope":"user","label":"Account","type":"string","required":true,"placeholder":"Account","value":"","configured":false}]}],"hubs":[{"name":"personal","url":"local://","auth_mode":"none","is_builtin":true,"supports_workspace_scope":false,"can_login":false,"enabled":true,"is_default":true,"status":"connected","user":"alice","error":null},{"name":"work","url":"http://127.0.0.1:4291","auth_mode":"none","is_builtin":false,"supports_workspace_scope":false,"human_can_set_scope":false,"can_login":false,"enabled":true,"is_default":false,"status":"connected","user":"alice","error":null}],"host_hub":{"enabled":false,"running":false,"port":4291,"endpoint_url":"http://127.0.0.1:4291","token":"","invite_command":"","error":null},"launch_at_login":false})
+    json!({"apps":[{"id":"pi","display_name":"Pi","tier":"stable","installed":true,"configured":true,"status":"configured","detail":"Connected","paths":["/tmp/settings.json"]},{"id":"codex","display_name":"Codex","tier":"stable","installed":true,"configured":false,"status":"not_configured","detail":"Click Set Up to connect","paths":[]},{"id":"cursor","display_name":"Cursor","tier":"experimental","installed":false,"configured":false,"status":"not_configured","detail":"Click Set Up to connect","paths":[]}],"channels":[{"id":"channel","display_name":"Human Channel","channel_authority":{"endpoint":"local://","epoch":1,"principal_id":"alice","auth_mode":"none"},"sf_symbol":"paperplane.fill","tint":"blue","enabled":true,"configured":false,"status":"hub_ready","detail":"Ready","hub_provided":false,"pairing_supported":true,"has_hub_service":true,"hub_ready":true,"can_configure_hub":true,"can_clear_hub":true,"can_edit_personal":true,"can_pair":true,"can_test":true,"can_unpair":true,"error_origin":null,"fields":[{"key":"secret","scope":"hub","label":"Secret","type":"secret","required":true,"placeholder":"Token","value":"secret","configured":true},{"key":"account","scope":"user","label":"Account","type":"string","required":true,"placeholder":"Account","value":"","configured":false}]}],"hubs":[{"name":"personal","url":"local://","auth_mode":"none","is_builtin":true,"supports_workspace_scope":false,"can_login":false,"enabled":true,"is_default":true,"status":"connected","user":"alice","error":null},{"name":"work","url":"http://127.0.0.1:4291","auth_mode":"none","is_builtin":false,"supports_workspace_scope":false,"human_can_set_scope":false,"can_login":false,"enabled":true,"is_default":false,"status":"connected","user":"alice","error":null}],"host_hub":{"enabled":false,"running":false,"port":4291,"endpoint_url":"http://127.0.0.1:4291","token":"","invite_command":"","error":null},"launch_at_login":false})
 }
 
 mod capabilities;

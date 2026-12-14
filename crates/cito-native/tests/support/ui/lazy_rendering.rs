@@ -140,7 +140,7 @@ fn closed_settings_reselects_disabled_hub_without_reopening_discovery() {
     send_ui_fixture(&f, p, frame);
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:channels");
-    control(&f, p, "channel_hub_selector:work");
+    pick(&f, p, "channel_hub_picker", "work");
     control(&f, p, "close_settings");
     assert_eq!(render_state(&f, p)["settings_open"], false);
     let before = f.frames(p).len();

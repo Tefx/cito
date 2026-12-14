@@ -543,6 +543,17 @@ struct ReusableChannelBinding: Codable, Equatable {
     let display_label: String
     let values: [String: String]
 }
+struct ChannelAuthority: Decodable, Equatable {
+    let endpoint: String
+    let epoch: UInt64
+    let principal_id: String?
+    let auth_mode: String
+
+    var wireValue: [String: Any] {
+        ["endpoint": endpoint, "epoch": epoch, "principal_id": principal_id as Any? ?? NSNull(), "auth_mode": auth_mode]
+    }
+}
+
 struct ChannelSetupItem: Decodable, Equatable {
     let id: String
     let display_name: String
@@ -584,6 +595,7 @@ struct ChannelSetupItem: Decodable, Equatable {
     @OptionalProjection var inbound_mode: String?
     var service_label: String? = nil
     var service_identity: String? = nil
+    var channel_authority: ChannelAuthority? = nil
     var service_save_label: String? = nil
     var service_change_label: String? = nil
     var service_clear_label: String? = nil

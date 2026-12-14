@@ -365,16 +365,32 @@ fn v48_non_admin_channel_authority_and_gateway_health() {
     );
     control(&f, ui, "edit_hub_service:channel");
     control(&f, ui, "clear_channel_service:channel");
+    let sheet = inspect(&f, ui).settings("confirmation_sheet");
     assert_eq!(
-        inspect(&f, ui).settings("clear_channel_service:channel")["text"],
-        "Confirm Clear"
+        sheet["message_text"],
+        "Clear Service: Human Channel on personal?"
     );
+    assert!(sheet["informative_text"]
+        .as_str()
+        .unwrap()
+        .contains("Personal bindings are kept"));
+    assert_eq!(f.frames_for(ui, "disconnect_human_channel").count(), 0);
+    cfg["channels"][0]["service_identity"] = json!("new-service");
+    channels(&f, ui, &cfg);
+    control(&f, ui, "confirmation_accept");
+    inspect(&f, ui);
     assert_eq!(f.frames_for(ui, "disconnect_human_channel").count(), 0);
     control(&f, ui, "clear_channel_service:channel");
+    control(&f, ui, "confirmation_accept");
     inspect(&f, ui);
     let action = f.frames_for(ui, "disconnect_human_channel").next().unwrap();
     assert_eq!(action["reset_hub"], true);
     assert_eq!(action["reset_user"], false);
+    assert_eq!(
+        action["expected_authority"],
+        cfg["channels"][0]["channel_authority"]
+    );
+    assert_eq!(action["expected_service_identity"], "new-service");
 }
 
 #[test]
@@ -446,8 +462,8 @@ fn v48_team_controls_use_authoritative_capabilities_and_directory_identity() {
     frame["hubs"][0]["auth_mode"] = json!("oidc");
     frame["listeners"][0] = listener();
     send_ui_fixture(&f, ui, frame.clone());
-    control(&f, ui, "hub:work");
-    control(&f, ui, "hub:personal");
+    pick(&f, ui, "menu_hub_picker", "work");
+    pick(&f, ui, "menu_hub_picker", "personal");
     for (status, allowed, scope_allowed) in [
         ("connected", false, false),
         ("auth_required", true, false),
@@ -625,11 +641,11 @@ fn v48_failed_destructive_receipts_preserve_drafts_and_newer_intent() {
         let before = f.frames_for(ui, "channel_unpair").count();
         control(&f, ui, "unpair_channel:channel");
         assert_eq!(
-            inspect(&f, ui).settings("unpair_channel:channel")["text"],
-            "Confirm Unpair"
+            inspect(&f, ui).settings("confirmation_accept")["text"],
+            "Unpair"
         );
         assert_eq!(f.frames_for(ui, "channel_unpair").count(), before);
-        control(&f, ui, "unpair_channel:channel");
+        control(&f, ui, "confirmation_accept");
         inspect(&f, ui);
         let request = f.frames_for(ui, "channel_unpair").next_back().unwrap();
         if ok {

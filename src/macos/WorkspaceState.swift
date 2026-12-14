@@ -265,9 +265,6 @@ extension Companion {
         var anchorRow = NSNotFound
         var deltaY: CGFloat = 0
     }
-    struct ActivityClearConfirmation {
-        let invoker: MenuControl
-    }
     struct PendingComposerSend {
         struct ReplyAck {
             let identity: ActivityIdentity

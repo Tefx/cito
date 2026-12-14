@@ -24,7 +24,7 @@ fn selecting_a_hub_that_needs_oidc_keeps_its_drawer_open_and_disables_listen() {
         .iter()
         .any(|node| node["text"] == "work · Sign-in required"));
 
-    control(&f, p, "hub:work");
+    pick(&f, p, "menu_hub_picker", "work");
     let selected = inspect(&f, p);
     assert_eq!(selected.menu("drawer:work")["hidden"], false);
     assert_eq!(selected.menu("login:work")["text"], "Sign In…");
@@ -896,7 +896,7 @@ fn delayed_inventory_error_settles_origin_without_leaking_into_selected_hub() {
     input(&f, p, "channel_field:channel:account", "personal-account");
     control(&f, p, "save_channel:channel");
     let request = latest(&f, p, "channel_save");
-    control(&f, p, "channel_hub_selector:work");
+    pick(&f, p, "channel_hub_picker", "work");
     cfg["settings_hub"] = json!("work");
     cfg["channel_inventory_error"] = json!("Work inventory unavailable");
     f.send(p, json!({"op":"settings","settings":cfg}));
@@ -913,12 +913,12 @@ fn delayed_inventory_error_settles_origin_without_leaking_into_selected_hub() {
         s.settings("channel_inventory_error")["text"],
         "Work inventory unavailable"
     );
-    control(&f, p, "channel_hub_selector:personal");
+    pick(&f, p, "channel_hub_picker", "personal");
     assert_eq!(
         inspect(&f, p).settings("channel_inventory_error")["text"],
         "Personal inventory unavailable"
     );
-    control(&f, p, "channel_hub_selector:work");
+    pick(&f, p, "channel_hub_picker", "work");
     cfg["settings_hub"] = json!("work");
     cfg["channel_inventory_error"] = Value::Null;
     cfg["channels"][0]["can_configure_hub"] = json!(false);

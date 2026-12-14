@@ -184,8 +184,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var restoringDirectorySelection = false
     var directoryPanel: KeyWindow?
     var directorySearchField: NSSearchField?
-    var directoryModeDirPill: MenuControl?
-    var directoryModeActPill: MenuControl?
     var directoryTableView: NSTableView?
     var directoryScrollView: NSScrollView?
     var directorySummaryLabel: NSTextField?
@@ -194,8 +192,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var serverDirectoryHub = ""
     var matchesDirectoryProjection: Bool { directoryProjectionRevision == workspaceNavigation.scopeRevision }
     var directoryActionsAvailable: Bool { directoryVisible && activeDirectoryMode == .directory && matchesDirectoryProjection }
-    var activityClearConfirmation: ActivityClearConfirmation?
-    var activityClearConfirm: Bool { activityClearConfirmation != nil }
+    var activityClearConfirm: Bool { confirmationSheet != nil && confirmationSheet?.parent === directoryPanel }
     var directoryFacetBar: NSView?
     var lastDirectoryFacetSignature: [(id: String, display_name: String)]?
     var directoryFacetControls: [String: MenuControl] = [:]
@@ -384,8 +381,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             if !hubForm.isInviteDraft { hubForm.parseRequest = "" }
             hubForm.error = .init("Hub account changed. Review the invite again before joining.")
         }
-        if settingsRoot?.hubRemoval?.name == hub { settingsRoot?.hubRemoval = nil }
-        if mountedChannelsSettings?.hub == hub { mountedChannelsSettings?.cancelInlineConfirmation() }
         if let request = composerAttempts.invalidate(hub: hub) {
             receiptTimers.removeValue(forKey: request)?.invalidate()
             updateComposerPendingPresentation()
@@ -435,7 +430,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         return visibleSettingsBanner?.owner == owner
     }
     var hostPort = HostHubPortState()
-    var activeUninstallAlert: NSAlert?
+    var confirmationSheet: ConfirmationSheet?
     var settingsChannels = SettingsChannelsState() { didSet { discardOutOfScopeBanners() } }
     var settingsBannerError: String? {
         get { visibleSettingsBanner?.message }
@@ -803,6 +798,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         menuPopover.delegate = self
         settingsKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
+            if handleConfirmationKey(event, in: event.window ?? NSApp.keyWindow) { return nil }
             if self.menuPopover.isShown, let window = self.menuPopover.rows.window,
                (event.window ?? NSApp.keyWindow) === window {
                 let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
@@ -917,10 +913,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                    let match = findView(in: cell, id: id, as: type) { return match }
             }
             return nil
-        }
-        if let track = view as? SegmentedPillStrip,
-           let control = track.subviews.first(where: { !$0.isHidden && $0.identifier?.rawValue == id }) as? T {
-            return control
         }
         let children = (view as? NSScrollView)?.documentView.map { [$0] } ?? view.subviews
         return children.lazy.compactMap { self.findView(in: $0, id: id, as: type) }.first
