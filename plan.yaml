@@ -77044,7 +77044,7 @@ phases:
     - crates/cito-native/tests/support/distribution.rs
     - crates/cito-native/tests/support/site-clipboard.mjs
     depends_on:
-    - v105.fix-rename-draft-restart-and-length
+    - v105.fix-rename-validation-notice-leak
     agent: integration-verifier
   - id: v105.audit-site-and-docs
     name: Independent Cutover Visual & Accessibility Audit (5 Public Pages, Art &
@@ -77136,7 +77136,7 @@ phases:
     - site/assets/screenshots/activity-dark.png
     - site/assets/og-card.png
     depends_on:
-    - v105.fix-rename-draft-restart-and-length
+    - v105.fix-rename-validation-notice-leak
     agent: uiux-auditor
   - id: v105.verify-docs-parity
     name: Independent Specification, Operator, Deployment & Reference Documentation
@@ -77212,7 +77212,7 @@ phases:
     - site/docs/plugins.html
     - site/docs/architecture.html
     depends_on:
-    - v105.fix-rename-draft-restart-and-length
+    - v105.fix-rename-validation-notice-leak
     agent: doc-reviewer
   - id: v105.cutover-gate
     name: Independent FULL Cutover Acceptance Gate (No Publishing)
@@ -77372,5 +77372,101 @@ phases:
     - .github/workflows/pages.yml
     - site/index.html
     depends_on:
-    - v105.fix-rename-draft-restart-and-length
+    - v105.fix-rename-validation-notice-leak
     agent: gate-reviewer
+  - id: v105.fix-rename-validation-notice-leak
+    name: Fix Directory Rename Sheet Validation & Authority Notice Leak + Refresh
+      Staged Binaries
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver (closing ONLY `V105-DIRECTORY-RENAME-VALIDATION-NOTICE-LEAK` [`UX-04`,
+      `MAC-04`] from `v105.audit-site-and-docs` on `83dd1cd1`):
+
+      - In `src/macos/DirectorySurface.swift` (`presentDirectoryRenameSheet`, lines
+      1995-2013), remove `self.settleDirectoryAction(...)` from both the invalid-title
+      branch (`"Title must contain 1 to 128 characters."`) and the open-sheet authority-loss
+      fallback (`"Rename is unavailable for this session."`) so sheet-local validation
+      and sheet-local authority refusal stay strictly inside the Rename sheet (`refreshDirectoryRenameSheet()`
+      / `alert.informativeText`) without overwriting any unrelated `directoryActionNotice`
+      (e.g., Pin error), clearing `directoryActionOwner`, or leaving a stale red error
+      banner on the parent Directory window after editing or cancelling.
+
+      - Add regression tests in `crates/cito-native/tests/support/ui/directory.rs`
+      verifying that when an independent Directory diagnostic (such as a Pin refusal)
+      is active before opening Rename, submitting an over-limit/blank title, editing
+      it, or cancelling the sheet preserves the independent Directory notice (or no
+      notice if none existed) without leaking `"Title must contain 1 to 128 characters."`
+      into Directory after Cancel or correction.
+
+      - **`STAGED-BINARY-REFRESH`** (`bin/**`, `plugins/*/bin/**`): Rebuild staged
+      binaries cleanly via `cargo build --locked --release` (0 Rust/Swift warnings,
+      version `0.32.0` unchanged, release `cito-ui` without `HeadlessOracle.swift`).
+
+
+      Boundary:
+
+      - `scope.allowed_paths`: `src/macos/DirectorySurface.swift`, `crates/cito-native/tests/support/ui/directory.rs`,
+      `bin/**`, `plugins/*/bin/**`
+
+      - `scope.blocked_paths`: `plan.yaml`, `crates/cito-native/Cargo.toml`, `Cargo.lock`,
+      `crates/cito-native/src/**`, `docs/**`, `site/**`, `.github/workflows/**`, `packaging/**`
+
+      - Zero Rust production code changes; zero docs/site/workflow/packaging edits;
+      version `0.32.0` unchanged; no push to `main`, tag, release, publish, or deploy.
+
+
+      Admit:
+
+      - Regression tests in `ui::directory` prove that submitting an over-limit/blank
+      title, editing it, cancelling the sheet, or hitting open-sheet authority loss
+      keeps feedback strictly inside the Rename sheet (`alert.informativeText`) without
+      clearing `directoryActionOwner`, overwriting an active independent Directory
+      diagnostic (e.g., Pin refusal), or leaking `"Title must contain 1 to 128 characters."`
+      onto the parent Directory window when no prior notice existed.
+
+      - `swiftc -typecheck -warnings-as-errors` (debug with `-DCITO_HEADLESS_ORACLE`
+      and release excluding `HeadlessOracle.swift`), `cargo fmt --all -- --check`,
+      `cargo clippy --workspace --all-targets --locked -- -D warnings`, `ui::directory`,
+      `ui::oracle_e2e`, `ui::settlement`, `cargo build --locked --release` (0 warnings,
+      release `cito-ui` without `HeadlessOracle.swift`), `codesign --verify --deep
+      --strict`, `node --test crates/cito-native/tests/support/site-clipboard.mjs`,
+      and `python3 packaging/release.py check` all exit 0; `34705c6c` protected-file
+      parity remains intact.
+
+
+      Recovery:
+
+      - Resolve Swift compile or UI test regressions strictly within `scope.allowed_paths`
+      without weakening rename validation, authority guards, draft-edit fences, or
+      bumping versions.'
+    verification: swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      -DCITO_HEADLESS_ORACLE src/macos/*.swift && swiftc -typecheck -warnings-as-errors
+      -target arm64-apple-macos13.0 $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked
+      -- -D warnings && cargo test --locked --test native ui::directory -- --test-threads=1
+      && cargo test --locked --test native ui::oracle_e2e -- --test-threads=1 && cargo
+      test --locked --test native ui::settlement -- --test-threads=1 && cargo build
+      --locked --release && codesign --verify --deep --strict bin/cito-ui-darwin-arm64
+      && node --test crates/cito-native/tests/support/site-clipboard.mjs && python3
+      packaging/release.py check && git diff --exit-code 34705c6c -- crates/cito-native/src/core/auth.rs
+      crates/cito-native/src/core/identity.rs crates/cito-native/tests/hub/auth_cases.rs
+      site/docs/architecture.html site/docs/guide.html
+    evidence_template: Commit SHA + swiftc debug/release typecheck + cargo fmt/clippy
+      + ui::{directory,oracle_e2e,settlement} pass counts + cargo build --locked --release
+      (0 warnings, release cito-ui without HeadlessOracle.swift) + codesign --verify
+      --deep --strict + site-clipboard.mjs + packaging/release.py check + 34705c6c
+      parity + gaps.
+    refs:
+    - src/macos/DirectorySurface.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - packaging/release.py
+    depends_on:
+    - v105.fix-rename-draft-restart-and-length
+    agent: frontend-engineer
