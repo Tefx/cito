@@ -77008,7 +77008,7 @@ phases:
     - crates/cito-native/tests/support/distribution.rs
     - crates/cito-native/tests/support/site-clipboard.mjs
     depends_on:
-    - v105.fix-cutover-site-and-docs
+    - v105.fix-docs-schema-and-prompts
     agent: integration-verifier
   - id: v105.audit-site-and-docs
     name: Independent Cutover Visual & Accessibility Audit (5 Public Pages, Art &
@@ -77080,7 +77080,7 @@ phases:
     - site/assets/screenshots/activity-dark.png
     - site/assets/og-card.png
     depends_on:
-    - v105.fix-cutover-site-and-docs
+    - v105.fix-docs-schema-and-prompts
     agent: uiux-auditor
   - id: v105.verify-docs-parity
     name: Independent Specification, Operator, Deployment & Reference Documentation
@@ -77152,7 +77152,7 @@ phases:
     - site/docs/plugins.html
     - site/docs/architecture.html
     depends_on:
-    - v105.fix-cutover-site-and-docs
+    - v105.fix-docs-schema-and-prompts
     agent: doc-reviewer
   - id: v105.cutover-gate
     name: Independent FULL Cutover Acceptance Gate (No Publishing)
@@ -77249,7 +77249,7 @@ phases:
     - .github/workflows/pages.yml
     - site/index.html
     depends_on:
-    - v105.fix-cutover-site-and-docs
+    - v105.fix-docs-schema-and-prompts
     agent: gate-reviewer
   - id: v105.fix-rename-validation-notice-leak
     name: Fix Directory Rename Sheet Validation & Authority Notice Leak + Refresh
@@ -78207,3 +78207,49 @@ phases:
       migration + isolated snapshot rollback). Verified: site-clipboard.mjs 41/0 (110/110),
       packaging/release.py check = 0.32.0, distribution:: 10/0/1, git diff --check
       = 0, 34705c6c auth/identity exit 0.'
+  - id: v105.fix-docs-schema-and-prompts
+    name: Restore reply_to_external_msg_id String Type & Sync Artwork Guide Settings
+      Dimensions (DOC-04, DOC-05)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- Close `DOC-04` and `DOC-05` reported by `doc-reviewer` at `043234b8`\
+      \ in one tiny doc-only pass:\n  1. `[DOC-04]` `site/docs/plugins.html:263` —\
+      \ Restore the explicit optional nonblank, single-line JSON string requirement\
+      \ on `reply_to_external_msg_id` matching `crates/cito-native/src/core/hub.rs:2854-2865,\
+      \ 2888-2892`, while preserving the corrected authorized active or retained (`DISCONNECTED_RETAINED`)\
+      \ and same-principal-private routing, both kinds of `AMBIGUOUS_REPLY` (quoted\
+      \ multi-match within/across bindings and unthreaded duplicate bindings), the\
+      \ 7-day latest-settled rule, and no fallback from invalid quotes.\n  2. `[DOC-05]`\
+      \ `docs/IMAGEGEN_PROMPTS.md:36-38` — Update `settings-apps-dark.png` and `settings-hubs-dark.png`\
+      \ dimensions to `1040 × 920` (`1×: 520 × 460`) matching `crates/cito-native/tests/support/distribution.rs:992-1007`\
+      \ and the actual PNG files, and accurately distinguish visible initial viewport\
+      \ content from controls reached by scrolling (`Remote MCP Connectors`) or expanding\
+      \ (`Sharing Options`).\n\nBoundary:\n- Owner: `frontend-engineer`.\n- scope.allowed_paths:\
+      \ `site/docs/plugins.html`, `docs/IMAGEGEN_PROMPTS.md`.\n- scope.blocked_paths:\
+      \ `plan.yaml`, `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/**`, `src/**`,\
+      \ `crates/**`, `packaging/**`, `site/assets/**`.\n- Hard prohibitions: Preserve\
+      \ version `0.32.0`, 110/110 baseline site paths/HTML IDs (`WEB-01`), and zero\
+      \ diffs in `src/`, `crates/`, `bin/`, `plugins/`, `packaging/` vs `dccdee764ac4ef65a1d83c84f9cc68d58ae90403`;\
+      \ no merge/push `main`, no tags/releases/Pages deploy, no `~/.cito` or `/Applications/Cito.app`\
+      \ mutation, no external sends. English-only, vendor-neutral prose only.\n\n\
+      Admit:\n- `DOC-04` and `DOC-05` closed strictly within `scope.allowed_paths`;\
+      \ `node --test crates/cito-native/tests/support/site-clipboard.mjs`, `python3.11\
+      \ packaging/release.py check`, and `git diff --exit-code dccdee764ac4ef65a1d83c84f9cc68d58ae90403\
+      \ HEAD -- src/ crates/ bin/ plugins/ packaging/` all exit 0.\n\nRecovery:\n\
+      - Fix any doc-parity, HTML anchor/ID, or release-check issue strictly within\
+      \ `scope.allowed_paths` and re-run verification before completing; never touch\
+      \ blocked paths."
+    verification: node --test crates/cito-native/tests/support/site-clipboard.mjs
+      && python3.11 packaging/release.py check && git diff --exit-code dccdee764ac4ef65a1d83c84f9cc68d58ae90403
+      HEAD -- src/ crates/ bin/ plugins/ packaging/
+    refs:
+    - site/docs/plugins.html
+    - docs/IMAGEGEN_PROMPTS.md
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/tests/support/distribution.rs
+    - site/assets/screenshots/settings-apps-dark.png
+    - site/assets/screenshots/settings-hubs-dark.png
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v105.fix-cutover-site-and-docs
+    agent: frontend-engineer
