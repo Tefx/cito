@@ -103,6 +103,7 @@ struct DirectoryRenameSheet {
     let input: EntryField
     let authority: Hub
     let peer: RemotePeer
+    var validationError: String?
 }
 
 extension Companion: NSTableViewDataSource, NSTableViewDelegate {
@@ -1955,8 +1956,10 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     func refreshDirectoryRenameSheet() {
         guard let rename = directoryRenameSheet else { return }
         let enabled = canCommitDirectoryRename(rename)
-        let prompt = enabled ? "Enter a title with 1 to 128 characters." :
-            "Rename is unavailable for this session. Copy your title or cancel to discard it."
+        let prompt: String
+        if draftEditFenceActive { prompt = "Rename is unavailable while Cito prepares to restart." }
+        else if enabled { prompt = rename.validationError ?? "Enter a title with 1 to 128 characters." }
+        else { prompt = "Rename is unavailable for this session. Copy your title or cancel to discard it." }
         if rename.alert.informativeText != prompt {
             rename.alert.informativeText = prompt
             rename.alert.layout()
@@ -1976,6 +1979,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         alert.addButton(withTitle: "Cancel").identifier = NSUserInterfaceItemIdentifier("directory_rename_cancel")
         let input = EntryField(string: peer.title)
         input.identifier = NSUserInterfaceItemIdentifier("directory_rename_title")
+        input.delegate = self
         input.focusRingType = .none
         input.frame = NSRect(x: 0, y: 0, width: 270, height: 24)
         input.cell?.usesSingleLineMode = true
@@ -1991,20 +1995,21 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let finish: (NSApplication.ModalResponse) -> Void = { [weak self, weak alert] response in
             guard let self, let alert, let rename = self.directoryRenameSheet, rename.alert === alert else { return }
             guard response == .alertFirstButtonReturn else { self.directoryRenameSheet = nil; return }
-            guard self.canCommitDirectoryRename(rename), let session = rename.peer.session_id else {
+            if self.canCommitDirectoryRename(rename), let session = rename.peer.session_id {
+                let title = rename.input.currentEditor()?.string ?? rename.input.stringValue
+                if !title.trimmedWhitespace.isEmpty, title.unicodeScalars.count <= 128 {
+                    self.directoryRenameSheet = nil
+                    self.emit(["op":"rename_session", "hub":rename.authority.name, "harness":rename.peer.harness, "session_id":session, "title":title], from: .directory)
+                    return
+                }
+                let error = "Title must contain 1 to 128 characters."
+                self.directoryRenameSheet?.validationError = error
+                self.settleDirectoryAction(error)
+            } else {
                 self.settleDirectoryAction("Rename is unavailable for this session.")
-                // Authority can change between a native button press and sheet completion.
-                // Present the same editor again rather than losing its draft.
-                if let window = self.directoryPanel { self.presentDirectoryRenameSheet(alert, for: window) }
-                return
             }
-            self.directoryRenameSheet = nil
-            let title = rename.input.stringValue
-            guard !title.trimmedWhitespace.isEmpty, title.unicodeScalars.count <= 128 else {
-                self.settleDirectoryAction("Title must contain 1 to 128 characters.")
-                return
-            }
-            self.emit(["op":"rename_session", "hub":rename.authority.name, "harness":rename.peer.harness, "session_id":session, "title":title], from: .directory)
+            // A rejected title or authority change must not discard the editor.
+            if let window = self.directoryPanel { self.presentDirectoryRenameSheet(alert, for: window) }
         }
         #if CITO_HEADLESS_ORACLE
         if headless { presentOffscreenWorkspaceSheet(alert, finish: finish); return }

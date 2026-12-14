@@ -257,6 +257,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             if draftEditFenceActive {
                 recordingGlobalHotKey = false
                 renameField?.window?.endEditing(for: nil)
+                directoryRenameSheet?.alert.window.endEditing(for: nil)
                 if composerInputField?.currentEditor() != nil { directoryPanel?.endEditing(for: nil) }
                 if settingsFieldControls.values.contains(where: { $0.isEditable && $0.currentEditor() != nil }) {
                     settingsPanel?.endEditing(for: nil)
@@ -264,6 +265,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             }
             composerInputField?.isEditable = !draftEditFenceActive
             renameField?.isEditable = !draftEditFenceActive
+            directoryRenameSheet?.input.isEditable = !draftEditFenceActive
             refreshDirectoryRenameSheet()
             layoutComposer()
             rebuild(preservingEditor: !draftEditFenceActive)
@@ -1796,6 +1798,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             }
             return false
         }
+        // Let AppKit handle the rename sheet's keys, not the Directory behind it.
+        if control === directoryRenameSheet?.input { return false }
         if control.window === settingsPanel {
             if commandSelector == #selector(NSResponder.insertNewline(_:)) { handleSettingsKey("return"); return true }
             if commandSelector == #selector(NSResponder.cancelOperation(_:)) {

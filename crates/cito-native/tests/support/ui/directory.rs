@@ -1577,6 +1577,10 @@ fn directory_rename_retains_the_draft_until_cancel_close_or_authorized_commit() 
         "principal changed",
         "target absent",
         "window closed",
+        "overlong then correct",
+        "blank then correct",
+        "blank then cancel",
+        "blank then revoke",
     ] {
         let (f, p) = ui_fixture();
         let mut frame = state();
@@ -1612,14 +1616,58 @@ fn directory_rename_retains_the_draft_until_cancel_close_or_authorized_commit() 
         let rename = "directory_rename_commit";
         let cancel = "directory_rename_cancel";
         let prompt = "Enter a title with 1 to 128 characters.";
-        let draft = "Preserved title";
+        let overlong = "x".repeat(129);
+        let invalid = match transition {
+            "overlong then correct" => Some(overlong.as_str()),
+            "blank then correct" | "blank then cancel" | "blank then revoke" => Some("   "),
+            _ => None,
+        };
+        let draft = invalid.unwrap_or("Preserved title");
         let opened = inspect_unchecked(&f, p, None);
         assert_eq!(opened.directory(title)["text"], "review", "{transition}");
         assert_eq!(opened.directory(rename)["enabled"], true, "{transition}");
         assert_eq!(opened["directory_items"][0]["informative_text"], prompt);
-        super::settlement::input(&f, p, title, draft);
+        if invalid.is_some() {
+            super::settlement::input_field_editor(&f, p, title, draft);
+            control(&f, p, rename);
+            let rejected = inspect_unchecked(&f, p, None);
+            assert_eq!(rejected.directory(title)["text"], draft, "{transition}");
+            assert_eq!(rejected.directory(title)["editable"], true, "{transition}");
+            assert_eq!(rejected.directory(rename)["enabled"], true, "{transition}");
+            assert_eq!(
+                rejected["directory_items"][0]["informative_text"],
+                "Title must contain 1 to 128 characters."
+            );
+            assert_eq!(f.frames_for(p, "rename_session").count(), 0);
+        } else {
+            super::settlement::input(&f, p, title, draft);
+        }
 
         match transition {
+            "overlong then correct" | "blank then correct" => {
+                let corrected = if transition == "overlong then correct" {
+                    "e\u{301}".repeat(64)
+                } else {
+                    "A".into()
+                };
+                super::settlement::input_field_editor(&f, p, title, &corrected);
+                let edited = inspect_unchecked(&f, p, None);
+                assert_eq!(edited["directory_items"][0]["informative_text"], prompt);
+                control(&f, p, rename);
+                assert!(inspect(&f, p).directory(title).is_null());
+                assert_eq!(f.frames_for(p, "rename_session").count(), 1);
+                let action = latest(&f, p, "rename_session");
+                assert_eq!(action["hub"], "work");
+                assert_eq!(action["session_id"], "review-session");
+                assert_eq!(action["title"], corrected);
+                continue;
+            }
+            "blank then cancel" => {
+                control(&f, p, cancel);
+                assert!(inspect(&f, p).directory(title).is_null());
+                assert_eq!(f.frames_for(p, "rename_session").count(), 0);
+                continue;
+            }
             "other Hub" => {
                 frame["hubs"][0]["auto_listen"] = json!(true);
                 send_ui_fixture(&f, p, frame.clone());
@@ -1651,8 +1699,8 @@ fn directory_rename_retains_the_draft_until_cancel_close_or_authorized_commit() 
                 frame["hubs"][1]["enabled"] = json!(false);
                 send_ui_fixture(&f, p, frame.clone());
             }
-            "permission revoked" | "principal changed" => {
-                let key = if transition == "permission revoked" {
+            "permission revoked" | "blank then revoke" | "principal changed" => {
+                let key = if transition != "principal changed" {
                     "can_rename"
                 } else {
                     "is_self_principal"
@@ -1701,7 +1749,12 @@ fn directory_rename_retains_the_draft_until_cancel_close_or_authorized_commit() 
             assert_eq!(restored.directory(title)["text"], draft, "{transition}");
             assert_eq!(restored.directory(rename)["enabled"], true, "{transition}");
             assert_eq!(
-                restored["directory_items"][0]["informative_text"], prompt,
+                restored["directory_items"][0]["informative_text"],
+                if invalid.is_some() {
+                    "Title must contain 1 to 128 characters."
+                } else {
+                    prompt
+                },
                 "{transition}"
             );
         }

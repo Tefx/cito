@@ -500,10 +500,10 @@ extension Companion {
                 return true
             }
             if op == "test_editor_marked", let value = object["value"] as? String {
-                let window: KeyWindow?
+                let window: NSWindow?
                 switch object["surface"] as? String {
                 case "menu": window = headlessMenuPanel
-                case "directory": window = directoryPanel
+                case "directory": window = directoryInteractionWindow
                 default: window = settingsPanel
                 }
                 if let editor = window?.firstResponder as? NSTextView {
@@ -512,12 +512,12 @@ extension Companion {
                 }
                 return true
             }
-            if op == "test_cancel_marked", let editor = directoryPanel?.firstResponder as? NSTextView, editor.hasMarkedText() {
+            if op == "test_cancel_marked", let editor = directoryInteractionWindow?.firstResponder as? NSTextView, editor.hasMarkedText() {
                 editor.insertText("", replacementRange: editor.markedRange())
                 return true
             }
             if op == "test_end_editing" {
-                for window in [settingsPanel, headlessMenuPanel, directoryPanel].compactMap({ $0 }) { window.makeFirstResponder(nil) }
+                for window in [settingsPanel, headlessMenuPanel, directoryPanel, testWorkspaceSheet?.alert.window].compactMap({ $0 }) { window.makeFirstResponder(nil) }
                 return true
             }
             if activeUninstallAlert != nil, ["test_settings_scroll", "test_settings_input"].contains(op) { return true }
@@ -538,7 +538,7 @@ extension Companion {
                     return true
                 }
                 if id == "directory_table" { directoryPanel?.makeFirstResponder(directoryTableView); return true }
-                for window in [settingsInteractionWindow, directoryPanel].compactMap({ $0 }) {
+                for window in [settingsInteractionWindow, directoryInteractionWindow].compactMap({ $0 }) {
                     if let root = window.contentView, let field: NSTextField = findView(in: root, id: id), field.isSelectable, field.isEnabled {
                         // Hidden panels never receive AppKit's order-front key-loop pass.
                         window.recalculateKeyViewLoop()
@@ -568,9 +568,14 @@ extension Companion {
             if op == "test_settings_input", let id = object["id"] as? String, let value = object["value"] as? String {
                 let directoryField = id == "composer_input" ? composerInputField : testWorkspaceSheet?.alert.accessoryView as? NSTextField
                 if let field = directoryField.flatMap({ $0.identifier?.rawValue == id ? $0 : nil }) ?? settingsFieldControls[id] ?? (settingsPanel?.contentView.flatMap { findView(in: $0, id: id, as: NSTextField.self) }) ?? cardMenu.items.compactMap({ $0.view }).compactMap({ findView(in: $0, id: id, as: NSTextField.self) }).first {
-                    guard field.isEditable else { return true }
-                    field.stringValue = value
-                    field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+                    if object["via_editor"] as? Bool == true {
+                        if let editor = field.currentEditor() as? NSTextView, editor.isEditable {
+                            editor.insertText(value, replacementRange: editor.selectedRange())
+                        }
+                    } else if field.isEditable {
+                        field.stringValue = value
+                        field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+                    }
                 }
                 return true
             }
@@ -2115,7 +2120,7 @@ extension Companion {
                         return [rect.minX, content.bounds.maxY - rect.midY]
                     }]
             },
-            "field_editors": [settingsPanel, directoryPanel, headlessMenuPanel].compactMap { window -> [String: Any]? in
+            "field_editors": [settingsPanel, directoryPanel, headlessMenuPanel, testWorkspaceSheet?.alert.window].compactMap { window -> [String: Any]? in
                 guard let editor = window?.firstResponder as? NSTextView else { return nil }
                 return ["id": (editor.delegate as? NSTextField)?.identifier?.rawValue ?? "", "instance": String(describing:ObjectIdentifier(editor)),
                     "marked": editor.hasMarkedText(), "selection_length": editor.selectedRange().length,

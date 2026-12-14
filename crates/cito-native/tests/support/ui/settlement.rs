@@ -13,6 +13,14 @@ pub(super) fn input(f: &Fixture, p: usize, id: &str, value: &str) {
     f.send(p, json!({"op":"test_settings_input","id":id,"value":value}));
 }
 
+pub(super) fn input_field_editor(f: &Fixture, p: usize, id: &str, value: &str) {
+    f.send(p, json!({"op":"test_focus_field","id":id}));
+    f.send(
+        p,
+        json!({"op":"test_settings_input","id":id,"value":value,"via_editor":true}),
+    );
+}
+
 pub(super) fn latest(f: &Fixture, p: usize, op: &str) -> Value {
     inspect(f, p);
     f.frames_for(p, op)

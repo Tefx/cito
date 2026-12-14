@@ -832,6 +832,199 @@ fn staged_update_fences_the_latest_composition_and_restores_it_on_rejection() {
 }
 
 #[test]
+fn updates_prompt_for_directory_rename_drafts_and_fence_restart_approval() {
+    let _lock = serial();
+    let title = "directory_rename_title";
+    let rename = "directory_rename_commit";
+    let warning = "You have unsaved drafts. Updating will restart Cito and may discard them.";
+    for entry in ["staged", "ordinary", "major"] {
+        for draft in ["unchanged", "edited", "marked"] {
+            let (f, p) = ui_fixture();
+            f.daemon(&[]);
+            open_settings(&f, p, &settings(), "apps");
+            control(&f, p, "open_updates");
+            f.send(p, json!({"op":"test_open_panel","surface":"directory"}));
+            let mut row = peer("review");
+            row["session_id"] = json!("review-session");
+            row["is_self_principal"] = json!(true);
+            row["can_rename"] = json!(true);
+            send_fixture(&f, p, json!({"op":"directory","peers":[row]}));
+            f.send(p, json!({"op":"test_directory_menu_command","id":"more_dir:personal:review","title":"Rename…"}));
+            let view = || inspect_unchecked(&f, p, None);
+            assert_eq!(view().directory(title)["text"], "review");
+            let focus = || f.send(p, json!({"op":"test_focus_field","id":title}));
+            let marked = |snapshot: &Value| {
+                snapshot["field_editors"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|editor| {
+                        editor["id"] == title
+                            && editor["attached"] == true
+                            && editor["marked"] == true
+                    })
+            };
+            let text = if draft == "edited" {
+                super::settlement::input_field_editor(&f, p, title, "Keep my title");
+                "Keep my title"
+            } else {
+                focus();
+                if draft == "marked" {
+                    // Same bytes as the baseline: only the IME state can trigger the prompt.
+                    f.send(
+                        p,
+                        json!({"op":"test_editor_marked","surface":"directory","value":"review"}),
+                    );
+                    assert!(marked(&view()));
+                }
+                "review"
+            };
+            let major = entry == "major";
+            let version = if major { "1.0.0" } else { "0.32.1" };
+            let mut update = super::capabilities::update_fixture(
+                &f.snapshot()["update"],
+                "standalone_managed",
+                if major {
+                    "confirmation_required"
+                } else {
+                    "available"
+                },
+                Some(version),
+            );
+            let push = |update: &Value| {
+                let mut frame = state();
+                frame["update"] = update.clone();
+                send_ui_fixture(&f, p, frame);
+            };
+            let check_prompt = || {
+                assert_eq!(
+                    view().settings("update_confirmation")["text"],
+                    warning,
+                    "{entry}: {draft}"
+                );
+            };
+            let cancel = || {
+                control(&f, p, "cancel_update_confirmation");
+                let preserved = view();
+                assert!(preserved.settings("update_confirmation").is_null());
+                assert_eq!(preserved.directory(title)["text"], text);
+                assert_eq!(preserved.directory(title)["editable"], true);
+                assert_eq!(preserved.directory(rename)["enabled"], true);
+                assert_eq!(marked(&preserved), draft == "marked");
+            };
+            if entry != "staged" {
+                push(&update);
+                let request_install = || {
+                    control(&f, p, "install_update");
+                    if major {
+                        assert_eq!(
+                            view().settings("confirm_update")["text"],
+                            "Continue with Major Update"
+                        );
+                        control(&f, p, "confirm_update");
+                    }
+                };
+                request_install();
+                if draft != "unchanged" {
+                    check_prompt();
+                    assert_eq!(f.frames_for(p, "install_update").count(), 0);
+                    cancel();
+                    assert_eq!(f.frames_for(p, "install_update").count(), 0);
+                    request_install();
+                    check_prompt();
+                    control(&f, p, "confirm_update");
+                } else {
+                    assert!(view().settings("update_confirmation").is_null());
+                }
+                let install = latest(&f, p, "install_update");
+                assert_eq!(install["version"], version);
+                assert_eq!(install["confirm_major"], major);
+                assert_eq!(f.frames_for(p, "install_update").count(), 1);
+                assert_eq!(view().directory(title)["editable"], true);
+            }
+
+            update["progress"] = json!("staged");
+            if entry == "staged" && draft != "unchanged" {
+                update["restart_request"] = json!("cancel-restart");
+                push(&update);
+                check_prompt();
+                assert_eq!(f.frames_for(p, "confirm_staged_restart").count(), 0);
+                cancel();
+                let cancelled = latest(&f, p, "confirm_staged_restart");
+                assert_eq!(cancelled["restart_request"], "cancel-restart");
+                assert_eq!(cancelled["confirm"], false);
+            }
+            update["restart_request"] = json!("approve-restart");
+            push(&update);
+            if draft == "unchanged" {
+                assert!(view().settings("update_confirmation").is_null());
+            } else {
+                check_prompt();
+                control(&f, p, "confirm_update");
+                control(&f, p, "confirm_update");
+            }
+            let decision = latest(&f, p, "confirm_staged_restart");
+            assert_eq!(decision["restart_request"], "approve-restart");
+            assert_eq!(decision["confirm"], true);
+            for consumed in [false, true] {
+                if consumed {
+                    update["restart_request"] = Value::Null;
+                    push(&update);
+                }
+                let frozen = view();
+                assert_eq!(frozen.directory(title)["editable"], false);
+                assert_eq!(frozen.directory(rename)["enabled"], false);
+                assert_eq!(
+                    frozen["directory_items"][0]["informative_text"],
+                    "Rename is unavailable while Cito prepares to restart."
+                );
+                if !consumed {
+                    assert!(frozen["field_editors"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|editor| editor["id"] != title || editor["attached"] == false));
+                }
+                super::settlement::input_field_editor(&f, p, title, "Too late");
+                control(&f, p, rename);
+                let unchanged = view();
+                assert_eq!(unchanged.directory(title)["text"], text);
+                assert!(!unchanged["field_editors"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|editor| {
+                        editor["id"] == title
+                            && editor["attached"] == true
+                            && editor["editable"] == true
+                    }));
+                assert_eq!(f.frames_for(p, "rename_session").count(), 0);
+            }
+            if draft == "unchanged" {
+                update["progress"] = json!("idle");
+                push(&update);
+            } else {
+                f.send(p, json!({"op":"error","source_op":decision["op"],"request_id":decision["request_id"],"error":"Restart was rejected"}));
+            }
+            let restored = view();
+            assert_eq!(restored.directory(title)["text"], text);
+            assert_eq!(restored.directory(title)["editable"], true);
+            assert_eq!(restored.directory(rename)["enabled"], true);
+            super::settlement::input_field_editor(&f, p, title, "Renamed again");
+            control(&f, p, rename);
+            assert_eq!(latest(&f, p, "rename_session")["title"], "Renamed again");
+            assert_eq!(f.frames_for(p, "rename_session").count(), 1);
+            assert_eq!(
+                f.frames_for(p, "confirm_staged_restart")
+                    .filter(|frame| frame["confirm"] == true)
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+#[test]
 fn staged_update_rechecks_directory_and_settings_drafts_after_admission() {
     let _lock = serial();
     for (entry, draft, confirm) in [
