@@ -58,16 +58,53 @@ extension Companion {
         return control
     }
 }
+
+extension NSWindow {
+    /// The field editor is transient; capture the text field that owns it.
+    var focusedView: NSView? {
+        if let editor = firstResponder as? NSTextView, editor.isFieldEditor {
+            return editor.delegate as? NSTextField
+        }
+        return firstResponder as? NSView
+    }
+
+    @discardableResult
+    func focusIfAvailable(_ view: NSView?) -> Bool {
+        guard let view, view.window === self, !view.isHiddenOrHasHiddenAncestor,
+              (view as? NSControl)?.isEnabled != false, view.acceptsFirstResponder else { return false }
+        return makeFirstResponder(view)
+    }
+}
+
+extension NSView {
+    /// Keep the invoking control focused while AppKit tracks the menu. A menu
+    /// command may open a sheet or deliberately move focus, so don't reset it afterward.
+    func popUpActionMenu(_ menu: NSMenu) {
+        guard let window, window.focusIfAvailable(self) else { return }
+        let bottom = isFlipped ? bounds.maxY : bounds.minY
+        menu.popUp(positioning: nil, at: NSPoint(x: bounds.minX, y: bottom), in: self)
+    }
+}
+
 final class ConfirmationSheet {
+    struct Binding {
+        /// Compare the captured target and authority with the live projection.
+        let isCurrent: () -> Bool
+        /// Present a visible cancellation notice on the originating surface.
+        let showStaleNotice: () -> Void
+    }
+
     let alert: NSAlert
     weak var parent: NSWindow?
-    weak var invoker: NSView?
+    private(set) weak var invoker: NSView?
+    let binding: Binding?
     let finish: (Bool) -> Void
 
-    init(alert: NSAlert, parent: NSWindow, invoker: NSView?, finish: @escaping (Bool) -> Void) {
+    init(alert: NSAlert, parent: NSWindow, invoker: NSView?, binding: Binding?, finish: @escaping (Bool) -> Void) {
         self.alert = alert
         self.parent = parent
-        self.invoker = invoker ?? parent.firstResponder as? NSView
+        self.invoker = invoker ?? parent.focusedView
+        self.binding = binding
         self.finish = finish
     }
 }
@@ -77,13 +114,14 @@ extension Companion {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = title
-        if measureWrappedHeight(detail, width: 370, font: .systemFont(ofSize: 13)) > 200 {
+        let detailFont = NSFont.systemFont(ofSize: CitoMetrics.rowText)
+        if measureWrappedHeight(detail, width: 370, font: detailFont) > 200 {
             // A long list of affected accounts must not push the buttons offscreen.
             let scroll = NSTextView.scrollableTextView()
             scroll.frame = NSRect(x: 0, y: 0, width: 390, height: 200)
             if let text = scroll.documentView as? NSTextView {
                 text.string = detail
-                text.font = .systemFont(ofSize: 13)
+                text.font = detailFont
                 text.isEditable = false
                 text.setAccessibilityLabel("Confirmation scope")
             }
@@ -102,9 +140,14 @@ extension Companion {
     }
 
     func presentConfirmationSheet(_ alert: NSAlert, over parent: NSWindow, from invoker: NSView? = nil,
-                                  finish: @escaping (Bool) -> Void) {
+                                  binding: ConfirmationSheet.Binding? = nil, finish: @escaping (Bool) -> Void) {
         guard confirmationSheet == nil, parent.attachedSheet == nil else { return }
-        let sheet = ConfirmationSheet(alert: alert, parent: parent, invoker: invoker, finish: finish)
+        if let binding, !binding.isCurrent() {
+            finish(false)
+            binding.showStaleNotice()
+            return
+        }
+        let sheet = ConfirmationSheet(alert: alert, parent: parent, invoker: invoker, binding: binding, finish: finish)
         guard parent.makeFirstResponder(nil) else { return }
         confirmationSheet = sheet
         let cancel = alert.buttons[0]
@@ -119,7 +162,7 @@ extension Companion {
             }
         } else {
             alert.beginSheetModal(for: parent) { [weak self, weak sheet] response in
-                if let sheet { self?.settleConfirmationSheet(sheet, confirmed: response == .alertSecondButtonReturn) }
+                if let sheet { self?.completeConfirmationSheet(sheet, accepted: response == .alertSecondButtonReturn) }
             }
         }
         alert.window.contentView?.identifier = NSUserInterfaceItemIdentifier("confirmation_sheet")
@@ -152,21 +195,42 @@ extension Companion {
 
     @objc private func pressOffscreenConfirmationButton(_ sender: NSButton) {
         guard let sheet = confirmationSheet, sheet.alert.buttons.contains(where: { $0 === sender }) else { return }
-        settleConfirmationSheet(sheet, confirmed: sender === sheet.alert.buttons[1])
+        completeConfirmationSheet(sheet, accepted: sender === sheet.alert.buttons[1])
     }
 
     func cancelConfirmationSheet(for parent: NSWindow?) {
         guard let parent, let sheet = confirmationSheet, sheet.parent === parent else { return }
-        if parent.attachedSheet === sheet.alert.window { parent.endSheet(sheet.alert.window, returnCode: .abort) }
-        settleConfirmationSheet(sheet, confirmed: false)
+        settleConfirmationSheet(sheet, as: .cancelled, endAttachedSheet: true)
     }
 
-    private func settleConfirmationSheet(_ sheet: ConfirmationSheet, confirmed: Bool) {
+    /// Call after applying a new projection; unrelated updates leave the sheet and its focus alone.
+    func revalidateConfirmationSheet(for parent: NSWindow?) {
+        guard let parent, let sheet = confirmationSheet, sheet.parent === parent,
+              sheet.binding?.isCurrent() == false else { return }
+        settleConfirmationSheet(sheet, as: .stale, endAttachedSheet: true)
+    }
+
+    private enum ConfirmationOutcome { case confirmed, cancelled, stale }
+
+    private func completeConfirmationSheet(_ sheet: ConfirmationSheet, accepted: Bool) {
         guard confirmationSheet === sheet else { return }
-        confirmationSheet = nil
-        if let parent = sheet.parent, let invoker = sheet.invoker, invoker.window === parent,
-           !invoker.isHiddenOrHasHiddenAncestor { parent.makeFirstResponder(invoker) }
-        sheet.finish(confirmed)
+        // Recheck at acceptance even if no refresh explicitly revalidated the sheet.
+        let outcome: ConfirmationOutcome = accepted ? (sheet.binding?.isCurrent() == false ? .stale : .confirmed) : .cancelled
+        settleConfirmationSheet(sheet, as: outcome)
+    }
+
+    private func settleConfirmationSheet(_ sheet: ConfirmationSheet, as outcome: ConfirmationOutcome,
+                                         endAttachedSheet: Bool = false) {
+        guard confirmationSheet === sheet else { return }
+        confirmationSheet = nil // Ignore the native completion of a sheet ended below.
+        if let parent = sheet.parent {
+            if endAttachedSheet, parent.attachedSheet === sheet.alert.window {
+                parent.endSheet(sheet.alert.window, returnCode: .abort)
+            }
+            parent.focusIfAvailable(sheet.invoker)
+        }
+        sheet.finish(outcome == .confirmed)
+        if outcome == .stale { sheet.binding?.showStaleNotice() }
     }
 }
 
@@ -444,13 +508,22 @@ func makeAccessible(_ element: NSView, role: NSAccessibility.Role, name: String,
     if let value { element.setAccessibilityValue(value) }
 }
 
+extension NSControl {
+    /// Measure a native control or single-line field after setting its font and content.
+    /// Fit wrapped labels with `measuredHeight(forWidth:)` instead.
+    var measuredIntrinsicHeight: CGFloat {
+        let height = intrinsicContentSize.height
+        return ceil(height == NSView.noIntrinsicMetric ? fittingSize.height : height)
+    }
+}
+
 func textLabel(_ title: String, _ frame: NSRect, size: CGFloat = CitoMetrics.supportingText, weight: NSFont.Weight = .regular,
                color: NSColor = .labelColor) -> NSTextField {
     let label = NSTextField(labelWithString: title)
     label.frame = frame; label.font = .systemFont(ofSize: size, weight: weight); label.textColor = color
     label.lineBreakMode = .byTruncatingTail; label.maximumNumberOfLines = 1
     // An empty zero-height label can be an unallocated diagnostic slot.
-    if frame.height == 0 && !title.isEmpty { label.frame.size.height = ceil(label.cell?.cellSize.height ?? 0) }
+    if frame.height == 0 && !title.isEmpty { label.frame.size.height = label.measuredIntrinsicHeight }
     return label
 }
 
@@ -808,8 +881,7 @@ final class MenuControl: NSControl {
 
     func layoutContents() {
         exteriorFocusRing?.frame = bounds.insetBy(dx: -2, dy: -2)
-        let font = label.font ?? .systemFont(ofSize: 11)
-        let cellH = ceil(label.cell?.cellSize.height ?? (font.ascender - font.descender + font.leading))
+        let cellH = label.measuredIntrinsicHeight
         let labelY = floor((bounds.height - cellH) / 2)
         let width = bounds.width
         let symbolSize = min(Self.symbolSize, width)

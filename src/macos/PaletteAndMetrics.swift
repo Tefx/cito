@@ -1,16 +1,27 @@
 import AppKit
 
 enum CitoMetrics {
-    static let gap: CGFloat = 4
     static let supportingText: CGFloat = 11
+    static let supportingBodyText: CGFloat = 12
     static let rowText: CGFloat = 13
+    static var sectionFont: NSFont { .systemFont(ofSize: rowText, weight: .semibold) }
+    static let primaryText: CGFloat = 17
     static let readerText: CGFloat = 16
+
+    // From parts of one control to separate sections of a surface.
+    static let inlineGap: CGFloat = 4
+    static let relatedGap: CGFloat = 8
+    static let groupGap: CGFloat = 12
+    static let sectionGap: CGFloat = 16
+    static let majorSectionGap: CGFloat = 24
+
+    static let gap = inlineGap // Compatibility for existing inline layouts.
     static let questionText: CGFloat = 20
     static let menuWidth: CGFloat = 340
     static let menuInset: CGFloat = 12
     static let menuRailWidth = menuWidth - 2 * menuInset
     static let sessionCardHeight: CGFloat = 42
-    static let sessionRowGap: CGFloat = 4
+    static let sessionRowGap = inlineGap
     static let sessionViewportHeight = 5 * (sessionCardHeight + sessionRowGap)
     static let settingsInset: CGFloat = 20
     static let settingsHubBarHeight: CGFloat = 38
