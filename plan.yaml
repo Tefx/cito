@@ -80916,3 +80916,953 @@ phases:
       build + strict codesign + 0/0 HeadlessOracle matches, packaging 64/64 + release.py
       check, site-clipboard 41/41, and isolated Cito.app 0.32.0 @self smoke (0->1->0
       + persisted ACK).'
+- id: v108
+  name: 'V108 Authority & Continuity Closure (F01..F10), Structural Simplification
+    (S01..S06), Full Native Typography/Hierarchy Redesign (S07) & Independent FULL
+    Gate [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]'
+  status: pending
+  gate: All F01..F10 and S01..S07 contract invariants pass on the same HEAD with zero
+    UI shadow layout/diff engine, zero flag soup, and zero weakened assertions; cargo
+    test --workspace --locked, Clippy -D warnings, both Swift -warnings-as-errors
+    typechecks, packaging/Node checks, and cargo build --locked --release pass at
+    unchanged version 0.32.0 with strict codesign verification and 0/0 HeadlessOracle
+    symbols in shipping bin/cito-ui-darwin-arm64; real SSE continuity and adverse
+    timing/negative-case tests pass; docs/DESIGN.md and docs/EXPERIENCE.md are aligned
+    in English with vendor-neutral examples; light/dark Retina overlay+legacy scroller
+    captures (including 520x460 stock resting fit, compact 480x360 reflow/scroll,
+    enlarged Settings, 340 popover, and 736x440/480x420/enlarged Workspace) and isolated
+    daemon<->AppKit smoke pass (tracked site/assets/screenshots/*.png refreshed with
+    deterministic parity if layout changed; unreachable OS/privileged checks marked
+    UNPROVEN; D01-05 remain advisory-only); zero prohibited mutations (branch ux/experience-rebuild
+    only, main untouched, version stays 0.32.0, no deployment/tags/release/Pages/Homebrew/live-install
+    edits, no real device/account changes or external sends, config/history/credentials/pairings/new
+    writes protected, no human notifications from workers/orchestrator); v108.verify-runtime,
+    v108.verify-visual, and independent FULL v108.gate (no_repo_change) all PASS.
+  context: 'Base commit: 96d78f6ad5dba91fbbf359dc7a55651e9bd3f704 on branch ux/experience-rebuild
+    (v1..v107 DONE and strictly immutable; zero backward dependency injection). Scope:
+    native AppKit in src/macos and Rust daemon/core in crates/cito-native only — no
+    rewrite, no UI shadow layout/diff engine, no flag soup, no duplicate discovery
+    audit step. Locked Requirements Ledger (preserve IDs verbatim): Bucket 1 Shared
+    Mechanism MUST_FIX (F01, F02, F03, F04, F06, F07); Bucket 2 Shared/Simplify (S01,
+    S02, S03, S04, S05, S06); Bucket 1 Policy/Surface MUST_FIX (F05, F08, F09); Bucket
+    2 Full Typography/Spacing & Hierarchy Redesign across all native surfaces (S07,
+    with D01-05 advisory-only and non-blocking); Verification, Harness & Independent
+    Gate (F10). Strict Boundaries & Prohibitions: branch ux/experience-rebuild only
+    (never main); crates/cito-native/Cargo.toml version stays 0.32.0; zero deployment,
+    tags, release, Pages, /Applications, ~/Applications/Cito Candidates, ~/.cito,
+    or Homebrew edits; zero real device/account changes or external test messages;
+    protect config, history, credentials, pairings, and new writes; English-only with
+    vendor-neutral examples (personal, work, alice, bob, acme/service, https://id.example.com);
+    zero human notifications from workers/orchestrator (report to upstream architect
+    local:tefx-52de705d4a410f75 over Cito).'
+  depends_on:
+  - v107
+  steps:
+  - id: v108.daemon-authority-and-detach
+    name: Rust Daemon Authority, Channel Validity, Target-Fenced Detach & Scoped Directory
+      Revision (F01, F03, F04, F05, F06, F07, S05)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [F01] `crates/cito-native/src/core/transport.rs:event_revision` -> `crates/cito-native/src/core/daemon/channels.rs:current_for`,
+      `crates/cito-native/src/core/daemon/mod.rs:tick`, `crates/cito-native/src/core/daemon/projection.rs:settings_channel_inventory`:
+      decouple unrelated SSE data/revalidation ticks from channel inventory validity
+      so still-valid health, permission, reuse links, enabled controls, and geometry
+      do not flap on unrelated SSE traffic. Explicitly distinguish actual expiry,
+      disconnect, reconnect authority change, failed reads, and revocation; fail closed
+      with zero false green and zero debounce workaround.
+
+      - [F03] `crates/cito-native/src/core/daemon/projection.rs:channel_settings_snapshot`
+      + `crates/cito-native/src/core/daemon/channels.rs` + `crates/cito-native/src/core/daemon/http_actions.rs`:
+      ensure current authorized reuse-source recovery supersedes obsolete failure
+      while later revocation wins; revalidate chosen reuse source and target service
+      at execution time with no arbitrary cross-Hub clock ordering and no silent source
+      switching.
+
+      - [F04] `crates/cito-native/src/core/daemon/projection.rs:settings_snapshot`
+      + `crates/cito-native/src/core/daemon/channels.rs:overlay_inbox_state`: order
+      comparable directory and shared Inbox observations/commits within their authority
+      so stale directory samples never overwrite newer shared Inbox evidence or vice
+      versa, keeping status, delivery, and controls consistent.
+
+      - [F05] `crates/cito-native/src/core/registration.rs:register_human_device`
+      (+ `register_automatic_human_locked`, `attach_human_device`) + `crates/cito-native/src/core/daemon/{http_actions.rs,projection.rs,companion_projection.rs}`:
+      project explicit local This Mac Human binding state (never inferred from device
+      counts) and support bidirectional attach/detach from Human Channels even when
+      detached. Preserve auto-attach defaults, durable opt-out across restart, offline
+      local detach with pending remote cleanup, and fresh explicit reattach. Keep
+      This Mac attachment strictly independent of shared Inbox Pause/Resume, individual
+      destination Pause, other Macs, and agent sessions.
+
+      - [F06] `crates/cito-native/src/core/daemon/{ui_ipc.rs,http_actions.rs,channels.rs,companion_projection.rs}`:
+      validate client-bound target endpoint, principal, authority, and applicable
+      binding/service generation at commit for detach/stop/pause/link and sibling
+      actions; correlate late receipts strictly to their origin rather than a replacement
+      authority/target; preserve local offline autonomy.
+
+      - [F07] `crates/cito-native/src/core/daemon/mcp.rs:Detaches/ToolCall::Drain`
+      + `crates/cito-native/src/core/daemon/mod.rs:reconcile_unlistened_locked` +
+      `crates/cito-native/src/core/state.rs`: separate target-specific local commit
+      from pending remote cleanup so an unrelated Hub/target failure remains independent
+      and fenced retries can never retire a newer binding generation or owner.
+
+      - [S05] `crates/cito-native/src/core/daemon/projection.rs:ui_revision`: emit
+      scoped Directory invalidation revision covering same-count swaps, renames, permission
+      changes, status changes, and local candidate changes rather than relying on
+      activity field/count heuristics.
+
+      - Add discriminating unit and daemon integration tests covering F01, F03, F04,
+      F05 (all four This Mac x Inbox pause combinations plus destination pause and
+      restart opt-out), F06, F07 (mixed detach results and fenced retries), and S05.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Grounded witnesses: `channels.rs:24-28` (`current_for`) invalidates on every
+      `slot.event_revision()` bump from unrelated SSE frames; `projection.rs:618-650`
+      and `channels.rs:130-140` (`overlay_inbox_state`) apply directory-derived pause
+      state without authority-scoped observation ordering; `mcp.rs:169-195` (`Detaches`)
+      tracks only Hub names in a `BTreeSet<String>` rather than target-fenced detach
+      outcomes. Preserve all CLI/MCP public contracts and existing local SQLite schema
+      compatibility (`PRAGMA user_version` unchanged).
+
+
+      Boundary:
+
+      - scope.allowed_paths: `crates/cito-native/src/core/transport.rs`, `crates/cito-native/src/core/transport_tests.rs`,
+      `crates/cito-native/src/core/registration.rs`, `crates/cito-native/src/core/state.rs`,
+      `crates/cito-native/src/core/state_tests.rs`, `crates/cito-native/src/core/daemon/mod.rs`,
+      `crates/cito-native/src/core/daemon/channels.rs`, `crates/cito-native/src/core/daemon/projection.rs`,
+      `crates/cito-native/src/core/daemon/companion_projection.rs`, `crates/cito-native/src/core/daemon/http_actions.rs`,
+      `crates/cito-native/src/core/daemon/ui_ipc.rs`, `crates/cito-native/src/core/daemon/mcp.rs`,
+      `crates/cito-native/src/core/daemon/tests.rs`, `crates/cito-native/src/core/daemon/event_tests.rs`,
+      `crates/cito-native/tests/support/daemon/human_and_channels.rs`, `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`,
+      `crates/cito-native/tests/support/daemon/config_and_hubs.rs`, `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `src/macos/**`,
+      `docs/**`, `bin/**`, `plugins/*/bin/**`, `site/**`, `~/.cito/**`, `/Applications/**`,
+      `~/Applications/Cito Candidates/**`
+
+
+      Admit:
+
+      - Targeted Rust unit and daemon integration tests pass with zero warnings (`cargo
+      clippy --workspace --all-targets -- -D warnings` clean on touched crates); CLI/MCP
+      schemas and existing Swift compilation remain intact.
+
+
+      Recovery:
+
+      - Revert worktree changes cleanly if blocked; do not touch Swift files, docs,
+      or version `0.32.0`, and never weaken existing assertions.'
+    verification: cargo test --workspace --lib -- core::transport core::state core::daemon
+      -q && cargo test --workspace --test native -- daemon::human_and_channels daemon::discovery_and_setup
+      daemon::config_and_hubs daemon::mcp_and_inbox -q
+    evidence_template: Commands run, targeted test counts, clippy/warning status,
+      F01/F03/F04/F05/F06/F07/S05 proof summary, and any gaps.
+    refs:
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/transport_tests.rs
+    - crates/cito-native/src/core/registration.rs
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state_tests.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/channels.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/companion_projection.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/ui_ipc.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    agent: software-engineer
+  - id: v108.swift-metrics-and-primitives
+    name: Swift Typography/Spacing Tokens, Native Measured-Fit & Confirmation/Focus
+      Primitives (S07 Foundation, F08 Primitives)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [S07] `src/macos/PaletteAndMetrics.swift:CitoMetrics` + `src/macos/UIPrimitives.swift`:
+      define the canonical typography scale and spacing rhythm tokens for the full
+      native redesign (advisory `13pt` rows/body, `11-12pt` supporting, `12-13pt`
+      semibold sections, `17pt` primary, retain `16pt` reader; `4/8/12/16-24` spacing
+      by relationship) and native measured-fit layout helpers (`measureWrappedHeight`,
+      intrinsic control/single-line native height measurement) with zero fixed-frame
+      shrink-to-fit, zero shadow layout engine, and zero fake platform controls.
+
+      - [F08] `src/macos/UIPrimitives.swift`: provide clean native confirmation/focus
+      primitives so keyboard-reachable overflow/destructive triggers and confirmation
+      sheets preserve focus targets, visibly cancel when a bound target becomes stale,
+      and restore focus to the invoking control on `Escape`.
+
+      - Preserve full compile compatibility for all existing `src/macos/*.swift` callers
+      so Wave 2 and parallel Wave 3 surface tracks can adopt the new scale and primitives
+      incrementally without regressions.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Grounded witness: `PaletteAndMetrics.swift:3-21` currently defines only a
+      minimal `CitoMetrics` subset (`gap = 4`, `supportingText = 11`, `rowText = 13`,
+      `readerText = 16`) without canonical section/primary/relationship-spacing constants,
+      while several views rely on fixed single-line heights (`height: 14/15/18/22`).
+      Keep primitives lean and AppKit-native (`Pi_down`).
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/PaletteAndMetrics.swift`, `src/macos/UIPrimitives.swift`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/**`, `src/macos/Companion.swift`,
+      `src/macos/SettingsSurface.swift`, `src/macos/MenuSurface.swift`, `src/macos/DirectorySurface.swift`,
+      `docs/**`, `bin/**`, `plugins/*/bin/**`, `site/**`, `~/.cito/**`, `/Applications/**`,
+      `~/Applications/Cito Candidates/**`
+
+
+      Admit:
+
+      - Both Swift `-warnings-as-errors` typechecks (oracle and shipping) pass with
+      zero warnings; existing `ui::capabilities` and `ui::render_stability` suites
+      stay green.
+
+
+      Recovery:
+
+      - Revert worktree changes cleanly if blocked; do not edit Rust core, surface
+      files, docs, or version `0.32.0`.'
+    verification: swiftc -typecheck -warnings-as-errors -DCITO_HEADLESS_ORACLE src/macos/*.swift
+      && swiftc -typecheck -warnings-as-errors $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && cargo test --workspace --test native -- ui::capabilities ui::render_stability
+      -q
+    evidence_template: Swift oracle+shipping -warnings-as-errors typecheck receipts,
+      targeted UI test results, S07/F08 primitive summary, and any gaps.
+    refs:
+    - src/macos/PaletteAndMetrics.swift
+    - src/macos/UIPrimitives.swift
+    agent: frontend-engineer
+  - id: v108.swift-shared-settlement
+    name: Swift Shared Coordinator, Subscription Settlement, Scoped Invalidation &
+      Retained Settings Chrome (F02, F05, F06, F08, S01, S02, S04, S05, S07)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [F02] `src/macos/Companion.swift:refreshChannelSettingsIfNeeded/receive`:
+      settle initial channel subscription failures and standalone errors consistently;
+      ensure unrelated passive frames can never replay failed actions while explicit
+      recovery and relevant authority changes still trigger cleanly and bounded query
+      settlement is preserved.
+
+      - [F05] `src/macos/{Models.swift,SurfaceStates.swift,Companion.swift}`: decode
+      and expose explicit local This Mac Human binding state from daemon projections
+      (independent of device counts, shared Inbox Pause/Resume, and personal destination
+      Pause).
+
+      - [F06] `src/macos/{Models.swift,SurfaceStates.swift,Companion.swift}`: bind
+      displayed target (endpoint, principal, authority, and applicable binding/service
+      generation) before queuing detach/stop/pause/link and sibling actions; correlate
+      late receipts strictly to their origin rather than a replacement target/authority;
+      preserve local offline autonomy.
+
+      - [F08] `src/macos/{SettingsSurface.swift,Companion.swift}`: preserve active
+      confirmation sheets across unrelated passive refreshes, visibly cancel on stale
+      target with zero silent confirm loss, and restore focus cleanly on `Escape`.
+
+      - [S01] `src/macos/{SettingsSurface.swift:changedTabs,SurfaceStates.swift}`:
+      consolidate effective channel/settings validity and keep health distinct from
+      read/fetch outcome across `SettingsPresentation` and `changedTabs`.
+
+      - [S02] `src/macos/SettingsSurface.swift:rebuildSettingsPanel`: retain mounted
+      native chrome, pickers, and controls when structure is unchanged rather than
+      needlessly tearing down and remounting views.
+
+      - [S04] `src/macos/Companion.swift:receive`: scope actual inputs and menu/window
+      badges strictly to changed dependencies with zero stale targets and zero stacked
+      handlers.
+
+      - [S05] `src/macos/{Companion.swift:receive,WorkspaceState.swift,Models.swift}`:
+      consume daemon''s scoped Directory invalidation revision (not activity field/count
+      alone) so same-count swaps, renames, permission changes, status changes, and
+      candidate updates invalidate accurately without unnecessary churn.
+
+      - [S07] `src/macos/SettingsSurface.swift`: adopt `CitoMetrics` typography/spacing
+      hierarchy (`13pt`/`11-12pt`/`12-13pt`/`17pt`, `4/8/12/16-24` spacing, native
+      measured fit) for Settings window chrome, headers, footers, and banners.
+
+      - Keep `src/macos/HeadlessOracle.swift` compile-compatible if shared model/coordinator
+      signatures change (full F10 oracle expansion happens in `v108.oracle-and-continuity-harness`).
+      Add discriminating settlement, OIDC, lazy rendering, and render-stability tests.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Grounded witnesses: `Companion.swift:1063-1068, 1545-1565` clears `failedSubscriptionHub`
+      and re-enters `refreshChannelSettingsIfNeeded` across passive frames; `SettingsSurface.swift:536-640`
+      (`rebuildSettingsPanel`) unconditionally rebuilds tab subtrees on tab invalidations.
+      Keep Wave 3 surface files compiling without rewriting their tab-local policy.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/Models.swift`, `src/macos/SurfaceStates.swift`,
+      `src/macos/WorkspaceState.swift`, `src/macos/Companion.swift`, `src/macos/SettingsSurface.swift`,
+      `src/macos/HeadlessOracle.swift`, `crates/cito-native/tests/support/ui/settlement.rs`,
+      `crates/cito-native/tests/support/ui/oidc_settlement.rs`, `crates/cito-native/tests/support/ui/render_stability.rs`,
+      `crates/cito-native/tests/support/ui/lazy_rendering.rs`, `crates/cito-native/tests/support/ui/capabilities.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `crates/cito-native/src/**`,
+      `src/macos/SettingsChannelsTab.swift`, `src/macos/MenuSurface.swift`, `src/macos/DirectorySurface.swift`,
+      `src/macos/SettingsAppsTab.swift`, `src/macos/SettingsHubsTab.swift`, `src/macos/UpdateSurface.swift`,
+      `docs/**`, `bin/**`, `plugins/*/bin/**`, `site/**`, `~/.cito/**`, `/Applications/**`,
+      `~/Applications/Cito Candidates/**`
+
+
+      Admit:
+
+      - Both Swift `-warnings-as-errors` typechecks pass; `ui::settlement`, `ui::oidc_settlement`,
+      `ui::render_stability`, `ui::lazy_rendering`, and `ui::capabilities` pass with
+      zero warnings and zero weakened assertions.
+
+
+      Recovery:
+
+      - Revert worktree changes cleanly if blocked; keep edits out of Wave 3 surface
+      files and Rust core.'
+    verification: swiftc -typecheck -warnings-as-errors -DCITO_HEADLESS_ORACLE src/macos/*.swift
+      && swiftc -typecheck -warnings-as-errors $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && cargo test --workspace --test native -- ui::settlement ui::oidc_settlement
+      ui::render_stability ui::lazy_rendering ui::capabilities -q
+    evidence_template: Swift oracle+shipping typecheck receipts, targeted UI suite
+      counts, F02/F05/F06/F08/S01/S02/S04/S05/S07 shared-layer summary, and any gaps.
+    refs:
+    - src/macos/Models.swift
+    - src/macos/SurfaceStates.swift
+    - src/macos/WorkspaceState.swift
+    - src/macos/Companion.swift
+    - src/macos/SettingsSurface.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/ui/oidc_settlement.rs
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    - crates/cito-native/tests/support/ui/lazy_rendering.rs
+    - crates/cito-native/tests/support/ui/capabilities.rs
+    depends_on:
+    - v108.daemon-authority-and-detach
+    - v108.swift-metrics-and-primitives
+    agent: frontend-engineer
+  - id: v108.surface-channels
+    name: 'Settings Channels Surface: Bidirectional This Mac Binding, Reuse/Confirmation
+      Closure & S07 Redesign (F02, F03, F05, F06, F08, S01, S02, S03, S07)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [F02] `src/macos/SettingsChannelsTab.swift:reconcileChannelSettings`: settle
+      initial subscription failures and standalone errors consistently without replaying
+      failed actions on unrelated passive frames; keep explicit recovery and relevant
+      authority changes working.
+
+      - [F03] `src/macos/SettingsChannelsTab.swift:canReuseChannel/buildChannelsTab`:
+      let current authorized source recovery supersede obsolete failure while later
+      revocation wins; revalidate chosen source and target service at execution with
+      no arbitrary cross-Hub clock ordering and no silent source switching.
+
+      - [F05] `src/macos/SettingsChannelsTab.swift`: expose discoverable bidirectional
+      This Mac Attach/Detach in Human Channels even when detached, driven strictly
+      by explicit local binding (never device counts). Keep it independent of shared
+      Inbox Pause/Resume, individual destination Pause, other Macs, and agent sessions,
+      preserving auto defaults, opt-out across restart, offline local detach vs pending
+      cleanup, and fresh explicit reattach.
+
+      - [F06] `src/macos/SettingsChannelsTab.swift`: bind displayed target (endpoint,
+      principal, authority, applicable binding/service generation) before queuing
+      detach/pause/link/save/reset actions and correlate late receipts strictly to
+      origin.
+
+      - [F08] `src/macos/SettingsChannelsTab.swift:confirmReset`: preserve confirmation
+      across unrelated refreshes, visibly cancel on stale target with zero silent
+      confirm loss, ensure keyboard-reachable More/Unpair in both ready and unavailable
+      service states, and restore focus on `Escape`.
+
+      - [S01 S02 S03] `src/macos/SettingsChannelsTab.swift:ChannelsPresentation/refreshMountedInbox`:
+      consolidate effective validity (separating health from read outcome), retain
+      native chrome/picker/controls for unchanged structure, and scope page actions
+      strictly to the affected tab.
+
+      - [S07] `src/macos/SettingsChannelsTab.swift`: implement the full Channels typography/spacing
+      and hierarchy redesign (`13pt` rows/body, `11-12pt` supporting, `12-13pt` semibold
+      sections, `17pt` primary, `4/8/12/16-24` spacing, native measured fit): pinned
+      scoped Hub, Inbox identity, explicit This Mac vs shared pause vs personal destinations,
+      ack policy, Hub services, quiet healthy states, Send Test accessible, destructive
+      actions in overflow with confirmation, while preserving OIDC visibility/admin
+      and recovery across `520x460` stock resting fit, compact `480x360` reflow/scroll,
+      and enlarged viewports under overlay and legacy scrollers.
+
+      - Extend `crates/cito-native/tests/support/ui/settings_channels.rs` to test
+      all four This Mac x Inbox pause combinations plus destination pause, F02/F03/F06/F08/S01-S03
+      invariants, and S07 geometry.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/SettingsChannelsTab.swift`, `crates/cito-native/tests/support/ui/settings_channels.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `crates/cito-native/src/**`,
+      `docs/**`, `bin/**`, `plugins/*/bin/**`, `site/**`, `~/.cito/**`, `/Applications/**`,
+      `~/Applications/Cito Candidates/**`
+
+
+      Admit:
+
+      - Both Swift `-warnings-as-errors` typechecks pass; `ui::settings_channels`
+      passes with zero warnings and zero weakened assertions.
+
+
+      Recovery:
+
+      - Keep all edits strictly inside `SettingsChannelsTab.swift` and `settings_channels.rs`;
+      route any cross-surface oracle updates to `v108.oracle-and-continuity-harness`.'
+    verification: swiftc -typecheck -warnings-as-errors -DCITO_HEADLESS_ORACLE src/macos/*.swift
+      && swiftc -typecheck -warnings-as-errors $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && cargo test --workspace --test native -- ui::settings_channels -q
+    evidence_template: Swift typecheck receipts, ui::settings_channels counts, F02/F03/F05/F06/F08/S01-S03/S07
+      Channels proof summary, and any gaps.
+    refs:
+    - src/macos/SettingsChannelsTab.swift
+    - crates/cito-native/tests/support/ui/settings_channels.rs
+    depends_on:
+    - v108.swift-shared-settlement
+    agent: frontend-engineer
+  - id: v108.surface-menu
+    name: 'Menu Surface: Bound Target Actions, Scoped Inputs/Badges & S07 Redesign
+      (F05, F06, S04, S07)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [F05] `src/macos/MenuSurface.swift`: reflect explicit local This Mac Human
+      binding (never inferred from device counts), keeping This Mac attachment independent
+      of shared Inbox Pause/Resume, individual destination Pause, other Macs, and
+      agent sessions, with discoverable path to Human Channels and offline local autonomy
+      preserved.
+
+      - [F06] `src/macos/MenuSurface.swift`: bind displayed target (endpoint, principal,
+      authority, applicable binding/service generation) before queuing detach/stop/pause/link
+      and sibling actions; correlate late receipts strictly to origin rather than
+      replacement; preserve local offline autonomy.
+
+      - [S04] `src/macos/MenuSurface.swift:rebuild`: scope actual inputs and badges
+      cleanly with zero stale targets and zero stacked handlers.
+
+      - [S07] `src/macos/MenuSurface.swift`: implement the Menu typography/spacing
+      and hierarchy redesign (`13pt` rows/body, `11-12pt` supporting, `12-13pt` semibold
+      sections, `4/8/12/16-24` spacing, native measured fit): light entrances, clear
+      listening vs available distinction, clear title/detail gap, preserving all existing
+      features, shortcuts, and accessibility under both overlay (`302`) and legacy
+      (`287`) scrollbars.
+
+      - Extend `crates/cito-native/tests/support/ui/menu.rs` to prove F05, F06, S04,
+      and S07 Menu invariants.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/MenuSurface.swift`, `crates/cito-native/tests/support/ui/menu.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `crates/cito-native/src/**`,
+      `docs/**`, `bin/**`, `plugins/*/bin/**`, `site/**`, `~/.cito/**`, `/Applications/**`,
+      `~/Applications/Cito Candidates/**`
+
+
+      Admit:
+
+      - Both Swift `-warnings-as-errors` typechecks pass; `ui::menu` passes with zero
+      warnings and zero weakened assertions.
+
+
+      Recovery:
+
+      - Keep all edits strictly inside `MenuSurface.swift` and `menu.rs`; defer cross-surface
+      assertions to `v108.oracle-and-continuity-harness`.'
+    verification: swiftc -typecheck -warnings-as-errors -DCITO_HEADLESS_ORACLE src/macos/*.swift
+      && swiftc -typecheck -warnings-as-errors $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && cargo test --workspace --test native -- ui::menu -q
+    evidence_template: Swift typecheck receipts, ui::menu counts, F05/F06/S04/S07
+      Menu proof summary, and any gaps.
+    refs:
+    - src/macos/MenuSurface.swift
+    - crates/cito-native/tests/support/ui/menu.rs
+    depends_on:
+    - v108.swift-shared-settlement
+    agent: frontend-engineer
+  - id: v108.surface-directory-and-inbox
+    name: 'Workspace Surface: Mounted Directory/Empty-State Reuse, IME/Edit Continuity
+      & S07 Redesign (S05, S06, S07)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [S05] `src/macos/DirectorySurface.swift`: consume scoped Directory invalidation
+      cleanly for same-count swaps, renames, permission changes, status changes, and
+      local candidates without activity field/count heuristics.
+
+      - [S06] `src/macos/DirectorySurface.swift:updateDirectoryEmptyState/refreshDirectoryViews`:
+      reuse mounted facets, rows, empty state, and native table diff with safe fallback
+      rather than removing and recreating view subtrees on refresh. Preserve focus,
+      mouse tracking, keyboard, undo, IME, selection, scroll position, and drafts
+      across refresh and resize; settle receipts cleanly during active edits. Zero
+      UI shadow layout/diff engine and zero flag soup.
+
+      - [S07] `src/macos/{DirectorySurface.swift,DirectoryCell.swift,InboxSurface.swift,MessageReaderView.swift,ComposerView.swift}`:
+      implement full Workspace typography/spacing and hierarchy redesign (`13pt` rows/body,
+      `11-12pt` supporting, `12-13pt` semibold sections, `17pt` primary, retain `16pt`
+      reader, `4/8/12/16-24` spacing, native measured fit): search-first Directory/Quick
+      Search groups and selection actions; Inbox list filters vs reading/reply clarity;
+      Composer drafts; preserving all existing features, shortcuts, and accessibility
+      across `736x440`, compact `480x420`, and enlarged viewports under both overlay
+      and legacy scrollbars.
+
+      - Extend `crates/cito-native/tests/support/ui/directory.rs` with continuity,
+      IME/undo/focus/scroll/draft preservation, same-count swap/rename invalidation,
+      and S07 geometry assertions.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/DirectorySurface.swift`, `src/macos/DirectoryCell.swift`,
+      `src/macos/InboxSurface.swift`, `src/macos/MessageReaderView.swift`, `src/macos/ComposerView.swift`,
+      `crates/cito-native/tests/support/ui/directory.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `crates/cito-native/src/**`,
+      `docs/**`, `bin/**`, `plugins/*/bin/**`, `site/**`, `~/.cito/**`, `/Applications/**`,
+      `~/Applications/Cito Candidates/**`
+
+
+      Admit:
+
+      - Both Swift `-warnings-as-errors` typechecks pass; `ui::directory` passes with
+      zero warnings and zero weakened assertions.
+
+
+      Recovery:
+
+      - Keep all edits strictly inside workspace surface files and `directory.rs`;
+      never introduce a shadow layout or diff engine.'
+    verification: swiftc -typecheck -warnings-as-errors -DCITO_HEADLESS_ORACLE src/macos/*.swift
+      && swiftc -typecheck -warnings-as-errors $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && cargo test --workspace --test native -- ui::directory -q
+    evidence_template: Swift typecheck receipts, ui::directory counts, S05/S06/S07
+      Workspace proof summary, and any gaps.
+    refs:
+    - src/macos/DirectorySurface.swift
+    - src/macos/DirectoryCell.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/MessageReaderView.swift
+    - src/macos/ComposerView.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    depends_on:
+    - v108.swift-shared-settlement
+    agent: frontend-engineer
+  - id: v108.surface-settings-apps-hubs-updates
+    name: 'Settings Apps, Hubs & Updates Surfaces: Pre-Submit Non-Hover Clarity, Tab
+      Scoping & S07 Redesign (F09, S03, S07)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [F09] `src/macos/SettingsHubsTab.swift:hubNamePlaceholder` + `src/macos/SettingsAppsTab.swift`:
+      display full default Hub name, saved-token instructions, and pre-submit diagnostics
+      directly without requiring hover; never expose secrets or saved token values.
+
+      - [S03] `src/macos/SettingsHubsTab.swift`: scope page actions strictly to the
+      affected tab so Hubs actions do not gratuitously invalidate or rebuild unaffected
+      tabs.
+
+      - [S07] `src/macos/{SettingsAppsTab.swift,SettingsHubsTab.swift,UpdateSurface.swift}`:
+      implement full typography/spacing and hierarchy redesign (`13pt` rows/body,
+      `11-12pt` supporting, `12-13pt` semibold sections, `17pt` primary, `4/8/12/16-24`
+      spacing, native measured fit with zero fixed-frame shrink-to-fit): clear Apps
+      grouping, progressive Hubs management, and clear Updates primary action, preserving
+      all existing features, shortcuts, and accessibility across `520x460` stock resting
+      fit, compact `480x360` reflow/scroll, and enlarged viewports under both overlay
+      and legacy scrollbars.
+
+      - Extend `crates/cito-native/tests/support/ui/settings_hubs.rs` to verify F09
+      non-hover pre-submit clarity & secret safety, S03 tab scoping, and S07 Apps/Hubs/Updates
+      geometry.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/SettingsAppsTab.swift`, `src/macos/SettingsHubsTab.swift`,
+      `src/macos/UpdateSurface.swift`, `crates/cito-native/tests/support/ui/settings_hubs.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `crates/cito-native/src/**`,
+      `docs/**`, `bin/**`, `plugins/*/bin/**`, `site/**`, `~/.cito/**`, `/Applications/**`,
+      `~/Applications/Cito Candidates/**`
+
+
+      Admit:
+
+      - Both Swift `-warnings-as-errors` typechecks pass; `ui::settings_hubs` passes
+      with zero warnings and zero weakened assertions.
+
+
+      Recovery:
+
+      - Keep all edits strictly inside `SettingsAppsTab.swift`, `SettingsHubsTab.swift`,
+      `UpdateSurface.swift`, and `settings_hubs.rs`.'
+    verification: swiftc -typecheck -warnings-as-errors -DCITO_HEADLESS_ORACLE src/macos/*.swift
+      && swiftc -typecheck -warnings-as-errors $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && cargo test --workspace --test native -- ui::settings_hubs -q
+    evidence_template: Swift typecheck receipts, ui::settings_hubs counts, F09/S03/S07
+      Apps/Hubs/Updates proof summary, and any gaps.
+    refs:
+    - src/macos/SettingsAppsTab.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/UpdateSurface.swift
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    depends_on:
+    - v108.swift-shared-settlement
+    agent: frontend-engineer
+  - id: v108.oracle-and-continuity-harness
+    name: Adversarial Harness & Real-SSE Continuity / Negative-Case Tracers (F10 Core)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [F10]\
+      \ `src/macos/HeadlessOracle.swift` + `crates/cito-native/src/core/daemon/event_tests.rs`\
+      \ + `crates/cito-native/tests/support/ui/{oracle_e2e,render_stability,settlement,settings_channels,settings_hubs,directory,menu,mod}.rs`:\n\
+      \  - Exercise real active SSE reader with controlled response ordering;\n  -\
+      \ Record intermediate frames AND mounted geometry/control continuity (control\
+      \ identity, geometry stability, enabled state, focus, IME, confirmation preservation)\
+      \ across unrelated SSE/revalidation events vs genuine invalidation (`F01`, `S02`,\
+      \ `S06`);\n  - Prove failure/recovery (`F02`, `F03`, `F04`), queued swaps and\
+      \ authority/generation mismatches (`F06`), mixed detach results and fenced retries\
+      \ (`F07`), restart opt-out and all four This Mac x Inbox pause combinations\
+      \ plus destination pause (`F05`), IME/confirmation survival and visible stale-target\
+      \ cancel plus keyboard More/Unpair in ready/unavailable states and `Escape`\
+      \ focus restore (`F08`), pre-submit non-hover default name/saved-token/diagnostics\
+      \ (`F09`), and single-line native height negative cases (`S07`, `F10`) demonstrating\
+      \ that fixed-frame shrink-to-fit clipping is actively caught by the oracle.\n\
+      \  - Reconcile any cross-surface UI test assertions affected by Wave 3 typography/hierarchy\
+      \ updates without weakening any assertion or making `HeadlessOracle` repair\
+      \ dirty views during passive observation.\n\nBoundary:\n- scope.allowed_paths:\
+      \ `src/macos/HeadlessOracle.swift`, `crates/cito-native/src/core/daemon/event_tests.rs`,\
+      \ `crates/cito-native/tests/support/ui/**`, `src/macos/**` (only minimal cross-surface\
+      \ compatibility/bug fixes exposed by F10 adverse tracers)\n- scope.blocked_paths:\
+      \ `plan.yaml`, `crates/cito-native/Cargo.toml`, `docs/**`, `bin/**`, `plugins/*/bin/**`,\
+      \ `site/**`, `~/.cito/**`, `/Applications/**`, `~/Applications/Cito Candidates/**`\n\
+      \nAdmit:\n- Both Swift `-warnings-as-errors` typechecks pass; `daemon::event_tests`\
+      \ and all `ui::*` suites pass under passive non-repairing `HeadlessOracle` with\
+      \ zero warnings and zero weakened assertions.\n\nRecovery:\n- Fix real cross-surface\
+      \ defects directly without weakening oracle assertions or adding debounce/repair\
+      \ workarounds."
+    verification: 'swiftc -typecheck -warnings-as-errors -DCITO_HEADLESS_ORACLE src/macos/*.swift
+      && swiftc -typecheck -warnings-as-errors $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && cargo test --workspace --lib daemon::event_tests -q && cargo test --workspace
+      --test native -- ui:: -q'
+    evidence_template: Real-SSE continuity & negative-case test receipts, daemon::event_tests
+      + ui::* pass counts, and F01..F10/S01..S07 tracer matrix.
+    refs:
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/ui/settings_channels.rs
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/menu.rs
+    - crates/cito-native/tests/support/ui/mod.rs
+    depends_on:
+    - v108.surface-channels
+    - v108.surface-menu
+    - v108.surface-directory-and-inbox
+    - v108.surface-settings-apps-hubs-updates
+    agent: software-engineer
+  - id: v108.consolidate-docs-captures-release
+    name: 'Consolidation: Docs Alignment, Retina Light/Dark Captures, Full Workspace/Packaging
+      Regression, Locked 0.32.0 Release & Isolated Smoke (S07, F10)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [S07] Sync `docs/DESIGN.md` and `docs/EXPERIENCE.md`\
+      \ (English-only, vendor-neutral examples: `personal`, `work`, `alice`, `bob`,\
+      \ `acme/service`, `https://id.example.com`) with the landed F01..F10 and S01..S07\
+      \ contracts, typography/spacing scale, and full surface hierarchy. Keep observations\
+      \ `D01-05` advisory-only (non-blocking).\n- [F10] Generate real isolated AppKit\
+      \ visual captures and dynamic interaction evidence in `target/v108-captures/`\
+      \ covering:\n  - Normal `520x460` stock resting fit, compact `480x360` reflow/scroll,\
+      \ and enlarged Settings (Apps, Channels including attached/detached/paused/confirmation\
+      \ states, Hubs including pre-submit non-hover form clarity, Updates);\n  - `340`\
+      \ Menu popover (`302` overlay / `287` legacy);\n  - `736x440`, compact `480x420`,\
+      \ and enlarged Workspace (Directory, Quick Search, Inbox, Composer);\n  - Light\
+      \ and dark appearances, Retina (`2x`), and both legacy and overlay scrollers.\n\
+      \  - Refresh tracked `site/assets/screenshots/*.png` with deterministic export\
+      \ parity if visual layout changed.\n- [F10] Execute full consolidation barrier\
+      \ on the exact HEAD:\n  - `cargo fmt --check`, `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`, both Swift `-warnings-as-errors` typechecks;\n  - `cargo\
+      \ test --workspace --locked` (full workspace regression, zero failures, zero\
+      \ weakened assertions);\n  - Packaging & Node checks (`packaging/test_release.py`,\
+      \ `site-clipboard.mjs`, `pi-bridge.mjs`, `mcp-app.mjs`);\n  - `cargo build --locked\
+      \ --release` keeping `crates/cito-native/Cargo.toml` at `0.32.0`, staging signed\
+      \ `bin/` and `plugins/*/bin/`, verifying `codesign --verify --deep --strict`,\
+      \ and proving `0/0` `HeadlessOracle` symbols (`nm` / `strings`) in shipping\
+      \ `bin/cito-ui-darwin-arm64`;\n  - Real isolated daemon<->AppKit smoke under\
+      \ a temp `CITO_STATE_DIR` (zero writes to `~/.cito`, `/Applications`, `~/Applications/Cito\
+      \ Candidates`, Homebrew, or external channels; zero OS prompts/new permissions).\n\
+      - Record complete `F01..F10` / `S01..S07` witness table, HEAD SHA, capture inventory,\
+      \ command receipts, and explicit `UNPROVEN` exclusions for unreachable OS/privileged\
+      \ checks.\n\nBoundary:\n- scope.allowed_paths: `docs/DESIGN.md`, `docs/EXPERIENCE.md`,\
+      \ `site/assets/screenshots/**`, `bin/**`, `plugins/*/bin/**`, `crates/cito-native/tests/support/ui/**`,\
+      \ `src/macos/**` (only minimal polish/capture-determinism fixes if discovered)\n\
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `~/.cito/**`,\
+      \ `/Applications/**`, `~/Applications/Cito Candidates/**`\n\nAdmit:\n- Full\
+      \ locked workspace regression, packaging/Node checks, and locked `0.32.0` release\
+      \ build pass with zero warnings, strict `codesign`, `0/0` `HeadlessOracle` symbols,\
+      \ passing isolated daemon<->AppKit smoke, complete `target/v108-captures/` matrix,\
+      \ synced docs, and clean `git status`.\n\nRecovery:\n- Repair any cross-surface/capture/build\
+      \ regression directly without weakening assertions or touching prohibited paths/version\
+      \ `0.32.0`."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && cargo test --workspace --locked && cargo build --locked --release
+      && python3 -m unittest packaging/test_release.py
+    evidence_template: HEAD SHA, full workspace/clippy/Swift/packaging/Node/release
+      receipts, codesign + 0/0 HeadlessOracle proof, isolated smoke transcript, capture
+      paths, F01..F10/S01..S07 witness table, and explicit UNPROVEN list.
+    refs:
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    - packaging/test_release.py
+    - site/assets/screenshots/menu-dark.png
+    - site/assets/screenshots/directory-dark.png
+    - site/assets/screenshots/activity-dark.png
+    - site/assets/screenshots/settings-apps-dark.png
+    - site/assets/screenshots/settings-channels-dark.png
+    - site/assets/screenshots/settings-hubs-dark.png
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    depends_on:
+    - v108.oracle-and-continuity-harness
+    agent: software-engineer
+  - id: v108.verify-runtime
+    name: Independent Runtime, Real-SSE Continuity, Keyboard/AX & Isolated Smoke Verification
+      (F10, no_repo_change)
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
+      Deliver:\n- Independent read-only runtime, real-SSE continuity, keyboard/AX,\
+      \ release-artifact, and isolated sandbox daemon<->AppKit live smoke verification\
+      \ on the post-`v108.consolidate-docs-captures-release` HEAD (zero repo writes,\
+      \ zero OS prompts/new permissions, zero writes to `~/.cito`, `/Applications`,\
+      \ `~/Applications/Cito Candidates`, or Homebrew).\n- Independently verify:\n\
+      \  - `F01`: real SSE reader active, unrelated SSE data/revalidation does not\
+      \ flap valid health, permission, reuse links, enabled controls, or geometry,\
+      \ while expiry/disconnect/reconnect authority/failed read/revocation fail closed\
+      \ with no debounce workaround;\n  - `F02..F04`: initial subscription failure/standalone\
+      \ error settlement without passive replay; authorized reuse recovery vs later\
+      \ revocation & execution-time revalidation; directory vs shared Inbox observation\
+      \ ordering;\n  - `F05`: bidirectional This Mac Attach/Detach in Human Channels\
+      \ even when detached, explicit local binding, auto defaults, opt-out across\
+      \ restart, offline local detach vs pending cleanup, fresh explicit reattach,\
+      \ and all four This Mac x Inbox pause combinations plus destination pause;\n\
+      \  - `F06..F07`: bound displayed target & commit-time endpoint/principal/authority/generation\
+      \ validation, late receipt origin correlation, local offline autonomy, target-specific\
+      \ local commit vs pending remote cleanup, independent failures, and fenced retries;\n\
+      \  - `F08..F09`: confirmation survival across unrelated refresh, visible stale-target\
+      \ cancel, keyboard More/Unpair in ready & unavailable states, `Escape` focus\
+      \ restore, pre-submit non-hover default name/saved-token/diagnostics with zero\
+      \ secret exposure;\n  - `S01..S06` & `F10`: passive non-repairing `HeadlessOracle`,\
+      \ mounted geometry/control continuity, single-line native height negative cases,\
+      \ `codesign --verify --deep --strict`, `0/0` `HeadlessOracle` symbols in shipping\
+      \ `bin/cito-ui-darwin-arm64`, unchanged version `0.32.0`, and isolated daemon<->AppKit\
+      \ live smoke.\n- Mark unreachable OS/privileged gaps explicitly `UNPROVEN` (privileged\
+      \ VoiceOver traversal/announcements, full physical Tab traversal, live WindowServer\
+      \ material compositing, cross-app foreground activation, physical mouse click\
+      \ vs `/ui` ACK).\n- Report to upstream architect `local:tefx-52de705d4a410f75`\
+      \ via orchestrator only (zero human notifications).\n\nBoundary:\n- scope.allowed_paths:\
+      \ (read-only; `no_repo_change`)\n- scope.blocked_paths: `plan.yaml`, `src/**`,\
+      \ `crates/**`, `docs/**`, `site/**`, `bin/**`, `plugins/**`, `~/.cito/**`, `/Applications/**`,\
+      \ `~/Applications/Cito Candidates/**`\n\nAdmit:\n- Emit `verifier.report.v2`\
+      \ bound to exact HEAD SHA with executed commands, real-SSE/continuity/negative-case\
+      \ & isolated smoke receipts, F01..F10/S01..S06 proof table, and explicit `UNPROVEN`\
+      \ exclusions; `git status --porcelain` remains clean.\n\nRecovery:\n- Report\
+      \ concrete counterexamples with exact reproduction steps if any invariant fails;\
+      \ do not modify repository files."
+    verification: Read-only execution of targeted real-SSE/continuity/negative-case
+      tests, codesign + 0/0 HeadlessOracle symbol checks, and isolated sandbox daemon<->AppKit
+      smoke against HEAD; git status --porcelain must remain clean.
+    evidence_template: Validated verifier.report.v2 path, HEAD SHA, PROVEN/UNPROVEN/DISPROVEN
+      counts, codesign + 0/0 HeadlessOracle proof, isolated smoke receipt, and clean
+      git status.
+    refs:
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v108.consolidate-docs-captures-release
+    agent: integration-verifier
+  - id: v108.verify-visual
+    name: Independent Visual, Typography/Hierarchy & Retina Capture Audit (S07, F10,
+      no_repo_change)
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
+      Deliver:\n- Independent read-only multimodal visual, typography/spacing (`S07`),\
+      \ contrast, hierarchy, and `docs/EXPERIENCE.md` / `docs/DESIGN.md` conformance\
+      \ audit on the post-`v108.consolidate-docs-captures-release` HEAD across actual\
+      \ rendered PNG captures in `target/v108-captures/` and refreshed tracked `site/assets/screenshots/*.png`:\n\
+      \  - Full type scale & spacing rhythm (`13pt` rows/body, `11-12pt` supporting,\
+      \ `12-13pt` semibold sections, `17pt` primary, retained `16pt` reader; `4/8/12/16-24`\
+      \ spacing by relationship; native measured fit with zero fixed-frame shrink-to-fit\
+      \ clipping);\n  - All native surfaces: Channels (pinned scoped Hub, Inbox identity,\
+      \ explicit This Mac Attach/Detach even when detached vs shared pause vs personal\
+      \ destinations, ack policy, Hub services, quiet healthy states, Send Test accessible,\
+      \ destructive actions in overflow with confirmation, OIDC visibility/admin &\
+      \ recovery), Menu (light entrances, listening vs available, clear title/detail\
+      \ gap), Directory/Quick Search (search-first groups & selection actions), Inbox\
+      \ (list filters vs reading/reply) & Composer drafts, Apps grouping, Hubs progressive\
+      \ management (including `F09` full default name, saved-token instructions, and\
+      \ pre-submit diagnostics without hover and zero secret exposure), and Updates\
+      \ primary action;\n  - Viewport & appearance matrix: normal `520x460` stock\
+      \ resting fit, compact `480x360` reflow/scroll, enlarged Settings, `340` Menu\
+      \ (`302`/`287`), `736x440` / compact `480x420` / enlarged Workspace, light and\
+      \ dark appearances, Retina (`2x`), and both legacy and overlay scrollers;\n\
+      \  - Verify deterministic byte parity for any updated `site/assets/screenshots/*.png`.\n\
+      - Treat observations `D01-05` as advisory-only (non-blocking) and explicitly\
+      \ mark unreachable OS/privileged checks `UNPROVEN` (privileged VoiceOver, physical\
+      \ Tab traversal, live WindowServer material compositing, cross-app foreground\
+      \ activation, physical mouse click vs `/ui` ACK). Zero human notifications.\n\
+      \nBoundary:\n- scope.allowed_paths: (read-only; `no_repo_change`)\n- scope.blocked_paths:\
+      \ `plan.yaml`, `src/**`, `crates/**`, `docs/**`, `site/**`, `bin/**`, `plugins/**`,\
+      \ `~/.cito/**`, `/Applications/**`, `~/Applications/Cito Candidates/**`\n\n\
+      Admit:\n- Emit `verifier.report.v2` bound to exact HEAD SHA with inspected capture\
+      \ list, per-surface `S07`/`F05`/`F08`/`F09`/`F10` light/dark & overlay/legacy\
+      \ visual audit, deterministic site screenshot parity verdict, advisory `D01-05`\
+      \ disposition, and explicit `UNPROVEN` exclusions; `git status --porcelain`\
+      \ remains clean.\n\nRecovery:\n- Report concrete visual/layout/contrast counterexamples\
+      \ with exact capture paths and measurements; do not modify repository files."
+    verification: Read-only multimodal inspection of light/dark Retina overlay+legacy
+      PNG captures in target/v108-captures/ and site/assets/screenshots/ against S07,
+      docs/EXPERIENCE.md, and docs/DESIGN.md; git status --porcelain must remain clean.
+    evidence_template: Validated verifier.report.v2 path, HEAD SHA, inspected capture
+      count, per-surface S07/F05/F08/F09/F10 verdict, site PNG parity check, advisory
+      D01-05 note, and explicit UNPROVEN list.
+    refs:
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    - src/macos/PaletteAndMetrics.swift
+    - site/assets/screenshots/menu-dark.png
+    - site/assets/screenshots/directory-dark.png
+    - site/assets/screenshots/activity-dark.png
+    - site/assets/screenshots/settings-apps-dark.png
+    - site/assets/screenshots/settings-channels-dark.png
+    - site/assets/screenshots/settings-hubs-dark.png
+    depends_on:
+    - v108.consolidate-docs-captures-release
+    agent: uiux-auditor
+  - id: v108.gate
+    name: Independent FULL Acceptance Gate (v108, no_repo_change)
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
+      \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Independent\
+      \ FULL acceptance gate (`gate.report.v2`) for phase `v108` on the consolidated\
+      \ HEAD, reviewing the complete `96d78f6ad5dba91fbbf359dc7a55651e9bd3f704..HEAD`\
+      \ diff alongside `v108.consolidate-docs-captures-release`, `v108.verify-runtime`,\
+      \ and `v108.verify-visual` evidence:\n  1. Complete Bucket 1 (`F01..F10`) and\
+      \ Bucket 2 (`S01..S07`) closure across Rust core/daemon and native AppKit surfaces\
+      \ with zero rewrite, zero UI shadow layout/diff engine, zero flag soup, zero\
+      \ debounce workarounds, and zero weakened assertions;\n  2. Honest passive `HeadlessOracle`,\
+      \ real active SSE continuity and single-line native height negative cases, warning-free\
+      \ locked workspace regression + packaging/Node checks + locked `0.32.0` release\
+      \ build (`codesign --verify --deep --strict`, `0/0` `HeadlessOracle` symbols\
+      \ in shipping `bin/cito-ui-darwin-arm64`), and isolated daemon<->AppKit live\
+      \ smoke;\n  3. Full `S07` typography/spacing/hierarchy redesign parity across\
+      \ Channels, Menu, Directory/Quick Search, Inbox/Composer, Apps, Hubs, and Updates,\
+      \ aligned with English-only vendor-neutral `docs/DESIGN.md` and `docs/EXPERIENCE.md`\
+      \ (`D01-05` advisory-only, non-blocking);\n  4. Hard prohibitions & boundaries\
+      \ audit: branch `ux/experience-rebuild` only (`main` untouched), `crates/cito-native/Cargo.toml`\
+      \ version remains `0.32.0`, zero deployment/tags/release/Pages/Homebrew/live-install\
+      \ edits (`~/.cito`, `/Applications`, `~/Applications/Cito Candidates`), zero\
+      \ real device/account changes or external sends, config/history/credentials/pairings/new\
+      \ writes protected, `v1..v107` DONE steps strictly untouched, and zero human\
+      \ notifications from workers/orchestrator (report to upstream architect `local:tefx-52de705d4a410f75`\
+      \ over Cito).\n  5. Explicit `UNPROVEN` exclusions for unreachable OS/privileged\
+      \ checks preserved without simulated passes.\n\nBoundary:\n- scope.allowed_paths:\
+      \ (read-only; `no_repo_change`)\n- scope.blocked_paths: `plan.yaml`, `src/**`,\
+      \ `crates/**`, `docs/**`, `site/**`, `bin/**`, `plugins/**`, `~/.cito/**`, `/Applications/**`,\
+      \ `~/Applications/Cito Candidates/**`\n\nAdmit:\n- Emit `gate.report.v2` with\
+      \ PASS/FAIL verdict bound to exact HEAD SHA, complete `F01..F10` / `S01..S07`\
+      \ witness table, prohibition audit, and explicit `UNPROVEN` exclusions; `git\
+      \ status --porcelain` remains clean.\n\nRecovery:\n- On FAIL, list every blocking\
+      \ counterexample with exact `path:line` and smallest replaceable cut-set; do\
+      \ not edit repository files."
+    verification: Read-only FULL gate review of 96d78f6ad5dba91fbbf359dc7a55651e9bd3f704..HEAD
+      diff, v108.consolidate-docs-captures-release + v108.verify-runtime + v108.verify-visual
+      evidence, and all prohibition/boundary checks; git status --porcelain must remain
+      clean.
+    evidence_template: Validated gate.report.v2 path, PASS/FAIL verdict, HEAD SHA,
+      F01..F10 & S01..S07 witness table, prohibition audit, and explicit UNPROVEN
+      list.
+    refs:
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    - src/macos/Companion.swift
+    - src/macos/HeadlessOracle.swift
+    - src/macos/PaletteAndMetrics.swift
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/registration.rs
+    - crates/cito-native/src/core/daemon/channels.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    depends_on:
+    - v108.consolidate-docs-captures-release
+    - v108.verify-runtime
+    - v108.verify-visual
+    agent: gate-reviewer
