@@ -79976,7 +79976,7 @@ phases:
     claimed_at: '2026-12-15T01:46:43.386710Z'
   - id: v107.gate
     name: Independent FULL Acceptance Gate (v107, no_repo_change)
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent FULL acceptance gate (`gate.report.v2`) for phase `v107` on the\
       \ consolidated HEAD (peer terminal acceptance barrier alongside `v107.verify-runtime`\
@@ -80015,5 +80015,3 @@ phases:
     depends_on:
     - v107.consolidate
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-15T01:46:43.387038Z'
