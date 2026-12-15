@@ -80180,7 +80180,7 @@ phases:
   - id: v107.fix-gate-closure
     name: 'Close v107.gate Blocking Findings (G1..G4, V107-V3-SIBLING, G6) & Refresh
       Site Assets [REQUIRES_SKILL: dse-closure]'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver ([REQUIRES_SKILL: dse-closure]):\n- Close all 6 blocking findings from\
       \ `v107.gate` (`/tmp/cito-v107-gate.report.json`) with exact Producer-Consumer\
@@ -80313,3 +80313,21 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-15T03:05:47.687040Z'
+    done_at: '2026-12-15T04:01:07.125083+00:00'
+    evidence: 'Integrated as 232a1b92651e509cd95474930522b4b3d9bfbf3a onto ux/experience-rebuild
+      (worktree removed, CodeGraph synced, target/v107-captures refreshed). Closed
+      all 6 v107.gate findings with positive & negative regressions: G1-TARGET-OWNERSHIP
+      (removed prose-matching fallback in SettingsSurface.swift), G2-COMPOSER-ADVISORY
+      (normalized warning/maintenance_warning alias at ReceiptEnvelope/daemon seam
+      so maintenance warning renders/announces once), G3-QUERY-ERROR-IS-NOT-EMPTY
+      (emits terminal failed companion query on query-wide Err preserving stale rows/counts/draft
+      & fencing Rename), G4-ACTIVITY-ASSERTION-PARITY (native Message Actions menu
+      sets & More->Remove race alongside Copy race), V107-V3-SIBLING (deleted dead
+      expandedSessionActions/divider oracle & synced DESIGN.md §8.1), G6-RETIRED-CHANNEL-ORACLE
+      (mounted readiness label state text + foreground oracle & deleted legacy statusLabel
+      overload). Refreshed site/assets/screenshots/{settings-channels,activity}-dark.png;
+      verified 1,471/1,471 default workspace tests (including 368 UI; 10 default ignores;
+      screenshot opt-in passed separately), both Swift -warnings-as-errors typechecks,
+      fmt, Clippy -D warnings, locked 0.32.0 release build + codesign (0/0 HeadlessOracle
+      symbols), packaging 64/64, site-clipboard 41/41, and isolated Cito.app 0.32.0
+      @self smoke (0->1->0).'
