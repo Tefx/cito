@@ -80961,7 +80961,7 @@ phases:
   - id: v108.daemon-authority-and-detach
     name: Rust Daemon Authority, Channel Validity, Target-Fenced Detach & Scoped Directory
       Revision (F01, F03, F04, F05, F06, F07, S05)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -81089,6 +81089,18 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-15T15:45:11.029244Z'
+    done_at: '2026-12-15T16:23:24.386991+00:00'
+    evidence: Integrated as 6346cab55cf7cebc1599f882cf24a1dd6e0d0da6 onto ux/experience-rebuild
+      (worktree removed, CodeGraph synced). Implemented F01 (event_revision decoupled
+      from channel_inventory validity), F03 (reuse-source authority recovery vs revocation
+      & execution revalidation requiring explicit source authority), F04 (authority-scoped
+      directory vs Inbox observation ordering), F05 (explicit local This Mac Human
+      attach/detach independent of Inbox/destination pause, offline local detach +
+      pending cleanup, restart opt-out), F06 (target endpoint/principal/authority/generation
+      validation at commit & late receipt correlation), F07 (target-specific local
+      detach commit vs fenced pending remote cleanup), and S05 (scoped Directory invalidation
+      ui_revision). Verified cargo fmt --check, Clippy -D warnings, 259/259 unit tests,
+      and 188/188 native daemon integration tests (1 ignored v0.24.0 compat).
   - id: v108.swift-metrics-and-primitives
     name: Swift Typography/Spacing Tokens, Native Measured-Fit & Confirmation/Focus
       Primitives (S07 Foundation, F08 Primitives)
