@@ -169,7 +169,9 @@ extension Companion {
         if let status = value.channel_inventory_status {
             settingsChannels.inventoryStatus[target] = status
             if status == .unfetched { settingsChannels.inventory.removeValue(forKey: target) }
-            settingsChannels.errors[target] = value.channel_inventory_error
+        }
+        if value.channel_inventory_status != nil || value.channels != nil || value.channel_inventory_error != nil {
+            settingsChannels.errors[target] = value.inventoryFailure
         }
         if value.channel_inventory_status != .unfetched {
             reconcileChannelSettings(value, target: target, channelSave: channelSave, sourceOp: sourceOp)

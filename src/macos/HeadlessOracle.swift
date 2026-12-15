@@ -1387,8 +1387,19 @@ extension Companion {
                         valid = text == channels.statusSummary.text && green == (channels.inboxCurrent && !channels.paused)
                     } else if let id = stripPrefix("settings_channel_status:", from: viewID) {
                         let unavailable = channels.readiness == .connected ? "Status Unknown" : channels.readiness.availabilityLabel
-                        let ready = current && channels.inventory.contains { $0.id == id && $0.status == "ready" }
+                        let row = channels.inventory.first { $0.id == id }
+                        let ready = current && row?.status == "ready"
                         valid = (current || text == unavailable) && (text != "Connected" || ready) && green == (text == "Connected")
+                        if let row, row.has_hub_service == true, row.hub_ready == true, let root = mountedChannelsSettings {
+                            let title: NSTextField? = findView(in: root, id: "stratum_hub_title:\(id)")
+                            let picker: InventoryPicker? = findView(in: root, id: "channel_delivery_mode:\(id)")
+                            let mode = row.inbound_mode == "outbound_only" ? "Alerts only" : "Replies enabled"
+                            let suffix = picker == nil ? " · \(mode)" : " · Current: \(mode)"
+                            if title?.isHiddenOrHasHiddenAncestor != false || title?.stringValue.hasSuffix(suffix) != true ||
+                                text.contains("Outbound Only") || text.contains(mode) {
+                                semanticViolations.append("channel_delivery: \(id)(\(channels.hub))")
+                            }
+                        }
                     } else {
                         // Service labels are visible only for actionable diagnostics.
                         valid = current && !green && ["Service Token Required", "Service needs attention"].contains(text)
@@ -1407,31 +1418,22 @@ extension Companion {
             }
             if visible, let control = view as? MenuControl {
                 let id = control.identifier?.rawValue ?? ""
-                let scope = ["copy:", "copy_dir:"].first { id.hasPrefix($0) }
-                if let prefix = scope {
-                    let scoped = String(id.dropFirst(prefix.count))
-                    let directoryCopy = prefix == "copy_dir:"
-                    let peer = directoryCopy ? directoryAllPeers.first { $0.scoped_id == scoped } : nil
-                    let entry = directoryCopy ? nil : fleetEntry(for: scoped)
-                    let address = entry?.display_address ?? peer?.display_address
-                    let copyAddress = peer?.directoryCopyAddress ?? address
+                if let scoped = stripPrefix("copy_dir:", from: id) {
+                    let peer = directoryAllPeers.first { $0.scoped_id == scoped }
                     let showingFeedback = control.feedbackKey.map(feedback.contains) == true
                     let label = showingFeedback ? (control.restingTitle ?? "") : control.label.stringValue
                     if showingFeedback && control.accessibilityLabel() != control.label.stringValue { addressMismatches.append(id + ": stale accessibility label") }
-                    let hub = entry?.hub ?? peer?.hub ?? ""
-                    let harness = entry?.harness ?? peer?.harness ?? ""
-                    let defaultHub = resolvedDefaultHub() ?? hubs.first?.name ?? ""
-                    let addressMatches = address.map { expected in
-                        if !directoryCopy {
-                            let action = showingFeedback ? control.restingAccessibilityLabel : control.accessibilityLabel()
-                            return control.toolTip == expected && label == "Copy" && action == "Copy address"
-                        }
-                        let presentation = showDirectoryRowHub ? copyAddress ?? expected : expected
-                        return control.toolTip == copyAddress && (label == presentation || label == compactAddressLabel(presentation,
-                            maxWidth: control.frame.width, font: control.label.font ?? .systemFont(ofSize:11), paddingX: control.paddingX))
+                    let addressMatches = peer.map { peer in
+                        let full = peer.directoryCopyAddress
+                        let hub = peer.hub ?? ""
+                        let defaultHub = resolvedDefaultHub() ?? hubs.first?.name ?? ""
+                        let presentation = showDirectoryRowHub ? full : peer.display_address
+                        return control.toolTip == full && (peer.harness != "human" || full.contains("@")) &&
+                            (hub.isEmpty || hub == defaultHub || full.hasPrefix("\(hub):")) &&
+                            (label == presentation || label == compactAddressLabel(presentation,
+                                maxWidth: control.frame.width, font: control.label.font ?? .systemFont(ofSize:11), paddingX: control.paddingX))
                     } ?? false
-                    let full = copyAddress ?? ""
-                    if label.isEmpty || !addressMatches || (harness == "human" && !full.contains("@")) || (!hub.isEmpty && hub != defaultHub && !full.hasPrefix("\(hub):")) { addressMismatches.append(id) }
+                    if label.isEmpty || !addressMatches { addressMismatches.append(id) }
                 }
             }
             if visible, let scroll = view as? NSScrollView {

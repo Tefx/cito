@@ -265,27 +265,27 @@ impl HubAccess {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 enum InventoryStatus {
     Unfetched,
     Stale,
     Current,
-    Error,
+    Error { test_request: Option<String> },
 }
 
 impl InventoryStatus {
-    fn wire(self) -> &'static str {
+    fn wire(&self) -> &'static str {
         match self {
             Self::Unfetched => "unfetched",
             Self::Stale => "stale",
             Self::Current => "current",
-            Self::Error => "error",
+            Self::Error { .. } => "error",
         }
     }
 
-    fn observe(inventory: &Value, current: bool) -> Self {
+    fn observe(inventory: &Value, current: bool, test_request: Option<String>) -> Self {
         if inventory["status"] == "error" {
-            Self::Error
+            Self::Error { test_request }
         } else if !inventory["channels"].is_array() {
             Self::Unfetched
         } else if current {
@@ -473,8 +473,11 @@ impl DaemonService {
                     .filter(|entry| entry.identity == remote_channels_identity(slot))
                     .and_then(|entry| {
                         let cached = entry.cached.lock().ok()?;
-                        let status =
-                            InventoryStatus::observe(&cached.value, cached.current_for(slot));
+                        let status = InventoryStatus::observe(
+                            &cached.value,
+                            cached.current_for(slot),
+                            cached.failed_test_refresh.clone(),
+                        );
                         Some((cached.value.clone(), status))
                     })
                     .unwrap_or((Value::Null, InventoryStatus::Unfetched))
@@ -482,7 +485,7 @@ impl DaemonService {
             None if hub == "local" => self.builtin_channel_inventory(),
             None => Value::Null,
         };
-        let status = InventoryStatus::observe(&inventory, true);
+        let status = InventoryStatus::observe(&inventory, true, None);
         (inventory, status)
     }
 
@@ -543,7 +546,7 @@ impl DaemonService {
         }
         if !authorized || status != InventoryStatus::Current {
             // Retained rows describe the last successful read, not the current service.
-            let error = (authorized && status == InventoryStatus::Error)
+            let error = (authorized && matches!(status, InventoryStatus::Error { .. }))
                 .then(|| string(&inventory, "detail").to_owned());
             return (channels, status, error);
         }
@@ -714,6 +717,12 @@ impl DaemonService {
         if let Some((channels, status, _)) = projected_channels {
             settings["channels"] = json!(channels);
             settings["channel_inventory_status"] = json!(status.wire());
+            if let InventoryStatus::Error {
+                test_request: Some(request),
+            } = status
+            {
+                settings["channel_inventory_test_request_id"] = json!(request);
+            }
         }
         let raw = self.raw_config().unwrap_or_default();
         self.project_profile_settings(&mut settings, &raw);
@@ -1789,7 +1798,12 @@ impl DaemonService {
                             .slots
                             .get(name)
                             .is_some_and(|slot| cached.current_for(slot));
-                        json!([name, current, hash(&cached.value.to_string())])
+                        json!([
+                            name,
+                            current,
+                            hash(&cached.value.to_string()),
+                            cached.failed_test_refresh
+                        ])
                     })
                     .map_err(|_| "Channel inventory lock poisoned")
             })

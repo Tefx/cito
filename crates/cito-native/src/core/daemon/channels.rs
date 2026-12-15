@@ -15,6 +15,7 @@ pub(super) struct ChannelInventory {
 pub(super) struct CachedChannelInventory {
     pub(super) value: Value,
     pub(super) completed_gen: u64,
+    pub(super) failed_test_refresh: Option<String>,
     refreshed_at: Instant,
     event_revision: u64,
 }
@@ -46,6 +47,7 @@ impl ChannelInventory {
             cached: Mutex::new(CachedChannelInventory {
                 value: json!({"status":"loading"}),
                 completed_gen: 0,
+                failed_test_refresh: None,
                 refreshed_at: Instant::now(),
                 event_revision: 0,
             }),
@@ -59,7 +61,7 @@ impl ChannelInventory {
             return Ok(());
         }
         if current == observed_gen {
-            self.fetch_locked(slot)?;
+            self.fetch_locked(slot, None)?;
         }
         Ok(())
     }
@@ -76,13 +78,16 @@ impl ChannelInventory {
         let mut result = run_channel_action(slot, plugins, action)?;
         // A Hub result (including a delivered test failure) can change inventory.
         // Preflight and admission errors never reach this post-operation read.
-        if let Err(error) = self.fetch_locked(slot) {
+        let test_request = action["request_id"]
+            .as_str()
+            .filter(|_| action["op"] == "channel_test" && result["ok"] != false);
+        if let Err(error) = self.fetch_locked(slot, test_request) {
             super::mcp::add_warning(&mut result, "maintenance_warning", &error);
         }
         Ok(result)
     }
     // Both callers hold serial; cached is never held across remote I/O.
-    fn fetch_locked(&self, slot: &HubClient) -> Result<(), String> {
+    fn fetch_locked(&self, slot: &HubClient, test_request: Option<&str>) -> Result<(), String> {
         if slot.closed.load(Ordering::SeqCst) || shutdown_requested() {
             return Err("HUB_UNAVAILABLE: Channel request cancelled".into());
         }
@@ -102,7 +107,10 @@ impl ChannelInventory {
         if result.is_err() && !slot.auth_valid() {
             return Ok(());
         }
+        // Bind provenance to this observation under the cache lock. A later
+        // read may replace it before the mutation's settings receipt is emitted.
         let refresh_error = result.as_ref().err().cloned();
+        cached.failed_test_refresh = refresh_error.as_ref().and(test_request).map(str::to_owned);
         cached.value = match result {
             Ok(value) => value,
             Err(error) => {

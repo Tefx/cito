@@ -451,7 +451,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         if case .settings(.channels, _) = settingsBanner?.owner?.scope,
            settingsBanner?.owner?.hub == hub || settingsBanner?.owner?.scope.hub == hub { settingsBanner = nil }
         if settingsChannels.subscribedHub == hub { settingsChannels.subscription = nil }
-        if settingsChannels.failedSubscription?.hub == hub { settingsChannels.failedSubscription = nil }
+        if settingsChannels.failedSubscriptionHub == hub { settingsChannels.failedSubscriptionHub = nil }
         for channel in settingsChannels.inventory.removeValue(forKey: hub) ?? [] {
             feedback.expire(channelSaveFeedbackKey(channelEditorKey(hub: hub, channel: channel.id), scope: "hub"))
         }
@@ -1086,7 +1086,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     private func channelInventoryChanged(_ value: SettingsPayload, hub: String?) -> Bool {
         let target = settingsHub(value, hub: hub)
         return (value.channel_inventory_status.map { settingsChannels.inventoryStatus[target] != $0 } ?? false) ||
-            settingsChannels.errors[target] != value.channel_inventory_error ||
+            settingsChannels.errors[target] != value.inventoryFailure ||
             (value.channels.map { settingsChannels.inventory[target] != $0 } ?? false)
     }
 
@@ -1500,7 +1500,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         }
         if let hub = failedSubscription {
             settingsChannels.subscription = nil
-            if let message = envelope.error { settingsChannels.errors[hub] = message }
+            if let message = envelope.error { settingsChannels.errors[hub] = .init(message: message, testRequestID: nil) }
         }
         var revealHubError = false
         var revealPairingChannel: String?
@@ -1541,11 +1541,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             if failedSubscription == nil { refreshChannelSettingsIfNeeded() }
             // Release after this frame's refresh check to avoid an immediate retry,
             // but before the run loop can deliver the next shortcut or frame.
-            if let failed = settingsChannels.failedSubscription {
-                settingsChannels.failedSubscription = nil
-                if settingsChannels.subscribedHub == failed.hub,
-                   settingsChannels.inventory[failed.hub]?.isEmpty != false,
-                   settingsChannels.errors[failed.hub] == failed.error {
+            if let hub = settingsChannels.failedSubscriptionHub {
+                settingsChannels.failedSubscriptionHub = nil
+                if settingsChannels.subscribedHub == hub, settingsChannels.inventory[hub]?.isEmpty != false,
+                   settingsChannels.errors[hub] != nil {
                     settingsChannels.subscription = nil
                 }
             }
@@ -1738,13 +1737,13 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             let key = channelEditorKey(hub: receiptHub ?? effectiveChannelHub, channel: id)
             guard frame.request_id == nil || pendingReceipt?.channelEditor == key else { return }
             let ok = frame.ok == true
-            let warning = ok ? envelope.channelTestWarning : nil
+            let warning = ok ? envelope.channelTestWarning?.trimmedWhitespace : nil
             var detail = frame.detail ?? frame.error ?? (ok ? "Test sent" : "Test failed")
             // The correlated producer's display detail already incorporates its
             // maintenance warning. Legacy replies carried only the standalone field.
             if let warning, frame.target == nil || frame.detail == nil { detail += "; \(warning)" }
             settingsChannels.editors[key, default: ChannelUiState()].testResult = .init(
-                tone: ok ? (warning == nil ? .success : .advisory) : .failure, detail: detail, warning: warning)
+                tone: ok ? (warning == nil ? .success : .advisory) : .failure, detail: detail, requestID: frame.request_id)
             settingsChannels.editors[key, default: ChannelUiState()].testResultIsLatest = true
             return
         }

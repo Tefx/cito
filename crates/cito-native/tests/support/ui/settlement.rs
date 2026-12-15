@@ -2848,9 +2848,19 @@ fn identical_channel_and_operation_diagnostics_keep_separate_owners() {
         assert_eq!(view.settings(id)["text"], *text);
         assert_eq!(view.settings("settings_error_label")["text"], *text);
     }
+    // The delivery summary is not evidence of an inventory read, even with identical copy.
+    cfg["channel_inventory_error"] = mounted.settings("inbox_control_summary")["text"].clone();
     cfg["channels"][0]["warning"] = json!(false);
     send_companion(&f, p, json!({"op":"settings","settings":cfg}));
     let changed = inspect(&f, p);
+    assert_eq!(
+        changed.settings("channel_inventory_error")["text"],
+        cfg["channel_inventory_error"]
+    );
+    assert_eq!(
+        changed.settings("inbox_control_summary")["text"],
+        cfg["channel_inventory_error"]
+    );
     assert!(changed
         .settings("settings_channel_detail:channel")
         .is_null());

@@ -252,10 +252,10 @@ extension Companion {
         var selectedHub = ""
         var subscription: (hub: String, request: String)?
         var subscribedHub: String { subscription?.hub ?? "" }
-        var failedSubscription: (hub: String, error: String)?
+        var failedSubscriptionHub: String?
         var inventory: [String: [ChannelSetupItem]] = [:]
         var inventoryStatus: [String: ChannelInventoryStatus] = [:]
-        var errors: [String: String] = [:]
+        var errors: [String: ChannelInventoryFailure] = [:]
         var editors: [String: ChannelUiState] = [:]
     }
     struct ControlAuthority: Hashable {

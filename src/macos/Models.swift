@@ -740,11 +740,21 @@ struct DirectoryCoverage: Equatable {
     let hubs: [HubOutcome]
 }
 
+struct ChannelInventoryFailure: Equatable {
+    let message: String
+    let testRequestID: String?
+}
+
 struct SettingsPayload: Decodable, Equatable {
     var apps: [AppSetupItem]
     let settings_hub: String?
     var channels: [ChannelSetupItem]?
     var channel_inventory_error: String? = nil
+    @OptionalProjection var channel_inventory_test_request_id: String?
+    var inventoryFailure: ChannelInventoryFailure? {
+        guard let message = channel_inventory_error, !message.isEmpty else { return nil }
+        return .init(message: message, testRequestID: channel_inventory_test_request_id)
+    }
     @OptionalProjection var channel_inventory_status: ChannelInventoryStatus?
     var hubs: [Hub]
     let host_hub: HostHubSummary
@@ -1108,7 +1118,7 @@ struct ChannelUiState: Equatable {
         enum Tone { case success, advisory, failure }
         let tone: Tone
         let detail: String
-        var warning: String? = nil
+        let requestID: String?
     }
     var testResult: TestResult?
     var testResultIsLatest = false

@@ -980,11 +980,12 @@ server.serve_forever()
         before.settings("channel_field:channel:address").is_object(),
         expand_target
     );
-    let assert_still_editing = |s: &Value| {
+    let assert_still_editing = |s: &Value, initial: &Value| {
+        let field_editor = &initial["field_editors"][0];
         assert_eq!(s["settings_rebuild_deferred"], true);
         assert_eq!(
             s.settings(&field)["instance"],
-            before.settings(&field)["instance"]
+            initial.settings(&field)["instance"]
         );
         for key in [
             "id",
@@ -999,11 +1000,10 @@ server.serve_forever()
     cycle.control(test_id);
     let request = latest(&f, cycle.ui, "channel_test");
     wait(|| {
-        cycle.pump();
-        cycle
-            .frames
-            .iter()
-            .any(|frame| frame["request_id"] == request["request_id"] && frame["op"] == "settings")
+        cycle.pump_through(|frame| {
+            frame["op"] == "state"
+                && frame["settings"]["channel_inventory_test_request_id"] == request["request_id"]
+        })
     });
     let matched = inspect(&f, cycle.ui);
     let receipts: Vec<_> = cycle
@@ -1013,14 +1013,21 @@ server.serve_forever()
         .collect();
     assert_eq!(receipts[0]["op"], "channel_test_result");
     assert_eq!(receipts[0]["ok"], true);
-    let warning = receipts[0]["maintenance_warning"].as_str().unwrap();
+    let warning = receipts[0]["maintenance_warning"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(warning.contains("Inventory refresh failed."));
     assert_eq!(receipts[1]["op"], "settings");
     assert_eq!(receipts[1]["source_op"], "channel_test");
     assert_eq!(receipts[1]["settings"]["channel_inventory_error"], warning);
+    assert_eq!(
+        receipts[1]["settings"]["channel_inventory_test_request_id"],
+        request["request_id"]
+    );
     assert_eq!(receipts[1]["settings"]["channels"][0]["status"], "ready");
     let detail = receipts[0]["detail"].clone();
-    let assert_single_owner = |s: &Value| {
+    let assert_advisory = |s: &Value| {
         let label = s.settings(detail_id);
         assert_eq!(label["text"], detail);
         assert_eq!(label["tooltip"], detail);
@@ -1038,12 +1045,12 @@ server.serve_forever()
             card["y"].as_f64().unwrap()
                 >= service["y"].as_f64().unwrap() + service["height"].as_f64().unwrap()
         );
-        assert!(s.settings(error_id).is_null());
         assert!(s.settings("settings_error_banner").is_null());
         assert_eq!(s.settings(test_id)["enabled"], false);
     };
-    assert_single_owner(&matched);
-    assert_still_editing(&matched);
+    assert_advisory(&matched);
+    assert!(matched.settings(error_id).is_null());
+    assert_still_editing(&matched, &before);
     let card = "settings_channel:channel";
     let growth = if expand_target { 0.0 } else { 14.0 };
     assert_eq!(
@@ -1062,6 +1069,38 @@ server.serve_forever()
     assert_eq!(matched.settings("unpair_channel:channel")["enabled"], false);
     assert_eq!(matched["pending_controls"], json!([]));
 
+    // Rebuilding the document without another read must not lose ownership.
+    let initial = if editor == "channel" {
+        f.send(cycle.ui, json!({"op":"test_end_editing"}));
+        let flushed = inspect(&f, cycle.ui);
+        assert_eq!(flushed["settings_rebuild_deferred"], false);
+        assert_advisory(&flushed);
+        assert!(flushed.settings(error_id).is_null());
+        f.send(cycle.ui, json!({"op":"test_focus_field","id":field}));
+        inspect(&f, cycle.ui)
+    } else {
+        before
+    };
+    // The first autonomous retry changes only provenance, not the diagnostic or rows.
+    let assert_independent = |s: &Value| {
+        assert_advisory(s);
+        assert_eq!(s.settings(error_id)["text"], warning);
+        assert_eq!(s.settings(error_id)["diagnostic_tone"], "error");
+        assert_eq!(s.settings(error_id)["hidden"], false);
+    };
+    let repeated = cycle.until(|s| s.settings(error_id)["text"] == warning);
+    assert_independent(&repeated);
+    assert_still_editing(&repeated, &initial);
+    let independent = cycle
+        .frames
+        .iter()
+        .rev()
+        .find(|frame| {
+            frame["settings"]["channel_inventory_error"] == warning && frame["request_id"].is_null()
+        })
+        .unwrap();
+    assert!(independent["settings"]["channel_inventory_test_request_id"].is_null());
+
     let distinct = "Another inventory check failed.";
     let replacement = f.dir.join("next-inventory-fault");
     fs::write(&replacement, distinct).unwrap();
@@ -1071,7 +1110,7 @@ server.serve_forever()
             .as_str()
             .is_some_and(|text| text.contains(distinct))
     });
-    assert_still_editing(&unmatched);
+    assert_still_editing(&unmatched, &initial);
     let error = unmatched.settings(error_id);
     let card = unmatched.settings("settings_channel:channel");
     assert_eq!(error["diagnostic_tone"], "error");
@@ -1083,13 +1122,17 @@ server.serve_forever()
     assert_eq!(unmatched.settings(test_id)["enabled"], false);
 
     fs::write(&fault, "Inventory refresh failed.").unwrap();
-    let restored = cycle.until(|s| s.settings(error_id).is_null());
-    assert_single_owner(&restored);
-    assert_still_editing(&restored);
+    let restored = cycle.until(|s| s.settings(error_id)["text"] == warning);
+    assert_independent(&restored);
+    assert_still_editing(&restored, &initial);
     f.send(cycle.ui, json!({"op":"test_end_editing"}));
     let flushed = inspect(&f, cycle.ui);
     assert_eq!(flushed["settings_rebuild_deferred"], false);
-    assert_single_owner(&flushed);
+    assert_independent(&flushed);
+    assert_eq!(f.frames_for(cycle.ui, "channel_test").count(), 1);
+    fs::remove_file(&fault).unwrap();
+    let recovered = cycle.until(|s| s.settings(test_id)["enabled"] == true);
+    assert!(recovered.settings(error_id).is_null());
 }
 
 #[test]
@@ -1222,7 +1265,7 @@ fn committed_channel_test_warnings_stay_advisory_with_or_without_detail() {
 
     control(&f, p, "test_channel:channel");
     let test = latest(&f, p, "channel_test");
-    // Mount a regular inventory diagnostic before the owning test result arrives.
+    // An existing inventory diagnostic cannot belong to a subsequent test.
     cfg["channel_inventory_error"] = json!(format!("  {warning}  "));
     f.send(p, json!({"op":"settings","hub":"personal","settings":cfg}));
     assert_eq!(
@@ -1253,7 +1296,14 @@ fn committed_channel_test_warnings_stay_advisory_with_or_without_detail() {
             "Error"
         );
         assert!(snapshot.settings("settings_error_banner").is_null());
-        assert!(snapshot.settings("channel_inventory_error").is_null());
+        assert_eq!(
+            snapshot.settings("channel_inventory_error")["text"],
+            cfg["channel_inventory_error"]
+        );
+        assert_eq!(
+            snapshot.settings("channel_inventory_error")["diagnostic_tone"],
+            "error"
+        );
         assert_eq!(snapshot.settings("test_channel:channel")["enabled"], false);
     };
     assert_advisory(&mounted);
@@ -2262,6 +2312,35 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
     let edit = "edit_hub_service:channel";
     let save_service = "save_hub_service:channel";
     let mode = "channel_delivery_mode:channel";
+    let heading = "stratum_hub_title:channel";
+    let assert_mode = |committed: &str, draft: Option<&str>| {
+        let mounted = inspect_mounted(&f, p);
+        assert_snapshot_clean(&mounted);
+        let status = mounted.settings("settings_channel_status:channel");
+        assert_eq!(status["text"], "Connected");
+        assert!(is_green(&status, "foreground"));
+        let title = mounted.settings(heading);
+        assert_eq!(title["hidden"], false);
+        let prefix = if draft.is_some() { "Current: " } else { "" };
+        let (expected, opposite) = match committed {
+            "primary" => ("Replies enabled", "Alerts only"),
+            "outbound_only" => ("Alerts only", "Replies enabled"),
+            _ => panic!("Unexpected delivery mode: {committed}"),
+        };
+        assert_eq!(title["text"], format!("@studio_bot · {prefix}{expected}"));
+        assert_eq!(title["tooltip"], title["text"]);
+        assert_eq!(mounted.settings(mode)["selected_id"], json!(draft));
+        let probe = inspect_frame(
+            &f,
+            p,
+            json!({"op":"test_inspect_status","id":heading,
+            "text":format!("@studio_bot · {prefix}{opposite}")}),
+        );
+        assert_eq!(
+            probe["semantic_violations"],
+            json!(["channel_delivery: channel(personal)"])
+        );
+    };
     let link = "reuse_channel_binding:channel";
     assert_eq!(s.settings(link)["tooltip"], "Link @alice (from 'work')");
     let mut source = cfg.clone();
@@ -2317,16 +2396,11 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
     f.send(p, json!({"op":"settings","hub":"personal","request_id":save["request_id"],"source_op":"channel_save","ok":true,"settings":cfg}));
     let s = inspect(&f, p);
     assert!(s.settings(link).is_null());
-    assert_eq!(
-        s.settings("settings_channel_status:channel")["text"],
-        "Connected"
-    );
+    assert_mode("primary", None);
     control(&f, p, edit);
+    assert_mode("primary", Some("primary"));
     pick(&f, p, mode, "outbound_only");
-    assert_eq!(
-        inspect(&f, p).settings(mode)["selected_id"],
-        "outbound_only"
-    );
+    assert_mode("primary", Some("outbound_only"));
     assert_eq!(f.frames_for(p, "save_hub_service").count(), 0);
     control(&f, p, "settings_tab:apps");
     control(&f, p, "settings_tab:channels");
@@ -2343,20 +2417,42 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
     cfg["channels"][0]["inbound_mode"] = json!("outbound_only");
     cfg["channels"][0]["can_pair"] = json!(false);
     f.send(p, json!({"op":"settings","hub":"personal","request_id":change["request_id"],"source_op":"save_hub_service","ok":true,"settings":cfg}));
-    let s = inspect(&f, p);
-    assert_eq!(
-        s.settings("settings_channel_status:channel")["text"],
-        "Connected"
-    );
-    assert_eq!(
-        s.settings("stratum_hub_title:channel")["text"],
-        "@studio_bot · Alerts only"
-    );
+    assert_mode("outbound_only", None);
     control(&f, p, edit);
+    assert_mode("outbound_only", Some("outbound_only"));
     pick(&f, p, mode, "primary");
+    assert_mode("outbound_only", Some("primary"));
+    render_png(&f, p, "settings", "settings-channels-primary-draft.png");
     control(&f, p, save_service);
-    inspect(&f, p);
-    assert_eq!(latest(&f, p, "save_hub_service")["inbound_mode"], "primary");
+    let attempted = latest(&f, p, "save_hub_service");
+    assert_eq!(attempted["inbound_mode"], "primary");
+    f.send(p, json!({"op":"settings","hub":"personal","request_id":attempted["request_id"],
+        "source_op":"save_hub_service","channel_id":"channel","ok":false,"error":"Service save failed.","settings":cfg}));
+    assert_mode("outbound_only", Some("primary"));
+    let failed = inspect(&f, p);
+    assert_eq!(
+        failed.settings("settings_error_label")["text"],
+        "Service save failed."
+    );
+    assert_eq!(failed.settings(save_service)["enabled"], true);
+    render_png(&f, p, "settings", "settings-channels-mode-save-failed.png");
+
+    // A passive commit must update the mounted heading without replacing the editor.
+    let secret = "channel_field:channel:secret";
+    f.send(p, json!({"op":"test_focus_field","id":secret}));
+    let before = inspect_mounted(&f, p);
+    cfg["channels"][0]["inbound_mode"] = json!("primary");
+    f.send(p, json!({"op":"settings","hub":"personal","settings":cfg}));
+    assert_mode("primary", Some("primary"));
+    let deferred = inspect_mounted(&f, p);
+    assert_eq!(deferred["settings_rebuild_deferred"], true);
+    assert_eq!(deferred["field_editors"][0]["id"], secret);
+    assert_eq!(
+        deferred["field_editors"][0]["instance"],
+        before["field_editors"][0]["instance"]
+    );
+    f.send(p, json!({"op":"test_end_editing"}));
+    assert_mode("primary", Some("primary"));
 }
 
 #[test]

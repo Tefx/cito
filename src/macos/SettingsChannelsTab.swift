@@ -1,14 +1,8 @@
 import AppKit
 
 private func channelTestResult(_ channel: ChannelSetupItem, ui: ChannelUiState?) -> ChannelUiState.TestResult? {
-    guard channel.warning != true || ui?.testResultIsLatest == true, let result = ui?.testResult else { return nil }
-    guard let warning = result.warning, !warning.isEmpty else { return result }
-    let trimmed = warning.trimmedWhitespace
-    // Legacy receipts append the standalone warning verbatim, including whitespace.
-    let detail = result.detail.hasSuffix(warning)
-        ? [String(result.detail.dropLast(warning.count)).trimmedWhitespace, trimmed].filter { !$0.isEmpty }.joined(separator: " ")
-        : result.detail
-    return .init(tone: result.tone, detail: detail, warning: trimmed)
+    guard channel.warning != true || ui?.testResultIsLatest == true else { return nil }
+    return ui?.testResult
 }
 
 private func channelDetailColor(_ channel: ChannelSetupItem?, result: ChannelUiState.TestResult?) -> NSColor {
@@ -51,6 +45,14 @@ private enum HubServiceState {
         } else {
             self = channel.hub_ready == true || channel.error_origin == "hub" ? .readOnly : .hidden
         }
+    }
+
+    func title(_ channel: ChannelSetupItem) -> String {
+        let name = channel.service_label.flatMap { $0.trimmedWhitespace.isEmpty ? nil : $0 } ?? channel.display_name
+        guard channel.hub_ready == true else { return "\(channel.display_name) Service" }
+        let delivery = channel.projectedDeliveryMode == .outboundOnly ? "Alerts only" : "Replies enabled"
+        let editingMode = self == .editor && channel.supports_outbound_only == true
+        return editingMode ? "\(name) · Current: \(delivery)" : "\(name) · \(delivery)"
     }
 
     func status(_ channel: ChannelSetupItem?, readiness: HubReadiness,
@@ -164,15 +166,16 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
 
     fileprivate func refreshInventoryDiagnostic(_ inbox: ChannelsPresentation, allowance: CGFloat) {
         guard let companion, let heading: NSTextField = companion.findView(in: self, id: "external_channels_heading") else { return }
-        let diagnostic = inbox.inventoryDiagnostic.flatMap { error -> String? in
-            let warning = error.trimmedWhitespace
+        let diagnostic = inbox.error.flatMap { error -> String? in
+            guard let request = error.testRequestID else { return error.message }
+            // bindCard has already refreshed the mounted detail, even during an editor freeze.
             let owned = inbox.inventory.contains { channel in
                 guard let result = channelTestResult(channel, ui: inbox.editors[editorKey(channel.id, in: companion)]),
-                      result.tone == .advisory, result.warning == warning,
+                      result.tone == .advisory, result.requestID == request,
                       let label: NSTextField = companion.findView(in: self, id: "settings_channel_detail:\(channel.id)") else { return false }
-                return !label.isHiddenOrHasHiddenAncestor && label.textColor == CitoPalette.warningText && label.stringValue == result.detail
+                return !label.isHiddenOrHasHiddenAncestor
             }
-            return owned ? nil : error
+            return owned ? nil : error.message
         }
         let id = diagnostic == nil ? "channels_managed_notice" : "channel_inventory_error"
         let message = diagnostic ?? inbox.inventoryNotice
@@ -265,11 +268,16 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
         actionRefreshes.append(refresh)
     }
 
-    fileprivate func bindServiceStatus(_ label: NSTextField, channel id: String, state: HubServiceState,
+    fileprivate func bindServiceStatus(_ label: NSTextField, title: NSTextField, channel id: String, state: HubServiceState,
                                        layout: @escaping () -> Void) {
         actionRefreshes.append { [weak self, weak label] in
             guard let self, let companion, let label else { return }
-            let status = state.status(currentChannel(id, in: companion), readiness: companion.channelHubReadiness(hub),
+            let current = currentChannel(id, in: companion)
+            if let current {
+                title.stringValue = state.title(current)
+                title.toolTip = title.stringValue
+            }
+            let status = state.status(current, readiness: companion.channelHubReadiness(hub),
                                       freshness: companion.channelFreshness(hub))
             label.isHidden = status == nil
             if let (text, tone) = status { updateChannelStatus(label, text, tone) }
@@ -509,7 +517,7 @@ struct ChannelsPresentation: Equatable {
     let inventory: [ChannelSetupItem]
     let freshness: ChannelInventoryStatus
     let readyReuseSources: Set<String>
-    let error: String?
+    let error: ChannelInventoryFailure?
     let editors: [String: ChannelUiState]
     let feedbackDeadlines: [TransientFeedbackStore.Key: Date]
     let user: String
@@ -518,7 +526,6 @@ struct ChannelsPresentation: Equatable {
     let ackOnDelivery: Bool
     let attachments: [ChannelAttachment]
     let readiness: HubReadiness
-    let representedAuthDiagnostic: String?
     let signingIn: Bool
     let inboxCurrent: Bool
     let scope: String
@@ -527,11 +534,6 @@ struct ChannelsPresentation: Equatable {
 
     var visibleChannels: [ChannelSetupItem] {
         inventory.filter { $0.can_configure_hub == true || $0.hub_ready == true || $0.can_unpair == true }
-    }
-
-    var inventoryDiagnostic: String? {
-        guard let error, !error.isEmpty else { return nil }
-        return representsStatus(error.trimmedWhitespace) ? nil : error
     }
 
     var inventoryNotice: String? {
@@ -548,12 +550,6 @@ struct ChannelsPresentation: Equatable {
         }
     }
 
-    private func representsStatus(_ text: String) -> Bool {
-        let summary = statusSummary
-        return [summary.text, summary.tooltip, readiness.label, representedAuthDiagnostic].contains(text) ||
-            (readiness.requiresAuthentication && text == readiness.detail)
-    }
-
     var statusSummary: (text: String, tooltip: String, tone: CitoPalette.Status) {
         if inboxCurrent {
             let delivery = inboxDeliveryDetail(attachments)
@@ -562,10 +558,7 @@ struct ChannelsPresentation: Equatable {
         switch readiness {
         case .connected: return ("Waiting for inbox status…", "Waiting for inbox status…", .warning)
         case .offline(let detail):
-            // If the inventory reports the same failure, keep it readable in the inbox summary.
-            let unavailable = readiness.availabilityLabel
-            let text = detail == error ? (detail ?? unavailable) : unavailable
-            return (text, detail ?? text, .neutral)
+            return (readiness.availabilityLabel, detail ?? readiness.availabilityLabel, .neutral)
         default:
             let text = readiness.availabilityLabel
             return (text, readiness.requiresAuthentication ? readiness.labelAndDetail : text, readiness.requiresAuthentication ? .warning : .neutral)
@@ -620,17 +613,13 @@ extension Companion {
     }
 
     func channelHubReadiness(_ hub: String) -> HubReadiness {
-        channelReadinessRow(hub)?.readiness ?? .offline(nil)
-    }
-
-    private func channelReadinessRow(_ hub: String) -> Hub? {
         let config = settings?.hubs.first { $0.name == hub }
         let live = hubs.first { $0.name == hub }
         // A state-only loss of readiness must veto a cached Settings projection.
-        if let config, !config.enabled { return config }
-        if let live, live.readiness != .connected { return live }
-        if let config, let principal = live?.authenticatedPrincipal, config.authenticatedPrincipal != principal { return nil }
-        return config ?? live
+        if let config, !config.enabled { return config.readiness }
+        if let live, live.readiness != .connected { return live.readiness }
+        if let config, let principal = live?.authenticatedPrincipal, config.authenticatedPrincipal != principal { return .offline(nil) }
+        return (config ?? live)?.readiness ?? .offline(nil)
     }
 
     private func normalizedChannelFieldValue(_ raw: String?, type: String) -> String {
@@ -643,7 +632,7 @@ extension Companion {
         if let status = settingsChannels.inventoryStatus[hub] { return status }
         // Older daemons omit the envelope; an actual inventory (not connectivity)
         // is their evidence of a completed read.
-        if !(settingsChannels.errors[hub] ?? "").isEmpty { return .error }
+        if settingsChannels.errors[hub] != nil { return .error }
         return settingsChannels.inventory[hub] == nil ? .unfetched : .current
     }
 
@@ -660,8 +649,7 @@ extension Companion {
         let runtimeHub = hubs.first { $0.name == hub }
         let inventory = settingsChannels.inventory[hub] ?? []
         let user = metadata?.user ?? "local"
-        let readinessRow = channelReadinessRow(hub)
-        let readiness = readinessRow?.readiness ?? .offline(nil)
+        let readiness = channelHubReadiness(hub)
         let scopeEnabled = metadata?.supports_workspace_scope == true && metadata?.human_can_set_scope == true
         let editors = settingsChannels.editors.filter { $0.key.hasPrefix("\(hub)|\(channelPrincipal(for: hub))|") }
         var feedbackDeadlines: [TransientFeedbackStore.Key: Date] = [:]
@@ -678,7 +666,6 @@ extension Companion {
             user: user, principalID: metadata?.principal_id, paused: metadata?.human_paused ?? false,
             ackOnDelivery: metadata?.human_ack_on_delivery ?? runtimeHub?.human_ack_on_delivery ?? true,
             attachments: metadata?.attachments ?? [], readiness: readiness,
-            representedAuthDiagnostic: readiness.requiresAuthentication ? readinessRow?.diagnostic : nil,
             signingIn: hubSignInPending(hub),
             inboxCurrent: readiness == .connected && metadata?.human_state_status == "current" &&
                 runtimeHub?.human_state_status != "stale" && runtimeHub?.human_state_status != "unknown",
@@ -693,12 +680,8 @@ extension Companion {
 
     func reconcileChannelSettings(_ value: SettingsPayload, target: String, channelSave: PendingControl?, sourceOp: String?) {
         let previousChannels = settingsChannels.inventory[target]
-        if value.channels != nil || value.channel_inventory_error != nil {
-            settingsChannels.errors[target] = value.channel_inventory_error
-        }
-        if value.channels?.isEmpty != false, previousChannels?.isEmpty != false,
-           let error = value.channel_inventory_error, !error.isEmpty {
-            settingsChannels.failedSubscription = (target, error)
+        if value.channels?.isEmpty != false, previousChannels?.isEmpty != false, value.inventoryFailure != nil {
+            settingsChannels.failedSubscriptionHub = target
         }
         guard let channels = value.channels else { return }
         settingsChannels.inventory[target] = channels
@@ -1103,10 +1086,7 @@ extension Companion {
             let personalGuideSpace = showPersonalGuide ? guideSpace : 0
             let currentUser = inbox.user
             let gatewayHasClear = hubGatewayExpanded && ch.can_clear_hub == true
-            let serviceLabel = ch.service_label.flatMap { $0.trimmedWhitespace.isEmpty ? nil : $0 }
-            let delivery = ch.projectedDeliveryMode == .outboundOnly ? "Alerts only" : "Replies enabled"
-            let serviceName = serviceLabel ?? ch.display_name
-            let hubTitleText = service == .editor ? "\(ch.display_name) Service" : "\(serviceName) · \(delivery)"
+            let hubTitleText = service.title(ch)
             let gatewayStatus = statusLabel("", frame: NSRect(x: 0, y: 0, width: stratumTextWidth, height: 14), status: .neutral, size: 10)
             let clearTitle = ch.service_clear_label ?? "Clear Service"
             let clearingTitle = "Clearing…"
@@ -1469,7 +1449,7 @@ extension Companion {
             if ch.can_edit_personal == true && !personalCollapsed && gatewayActive && (!disclosure || manualExpanded) { userStratum.addSubview(saveBtn) } else { saveBtn.isHidden=true }
 
             if showHubStratum {
-                channelsView.bindServiceStatus(gatewayStatus, channel: chId, state: service) {
+                channelsView.bindServiceStatus(gatewayStatus, title: hubTitle, channel: chId, state: service) {
                     layoutBar(in: hubStratum, y: hubStratumH - serviceHeaderHeight - (service == .summary ? 4 : 7), height: serviceHeaderHeight,
                               flexible: hubTitle, trailing: [gatewayStatus] + gatewayTop)
                 }
