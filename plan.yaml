@@ -80180,7 +80180,7 @@ phases:
   - id: v107.fix-gate-closure
     name: 'Close v107.gate Blocking Findings (G1..G4, V107-V3-SIBLING, G6) & Refresh
       Site Assets [REQUIRES_SKILL: dse-closure]'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver ([REQUIRES_SKILL: dse-closure]):\n- Close all 6 blocking findings from\
       \ `v107.gate` (`/tmp/cito-v107-gate.report.json`) with exact Producer-Consumer\
@@ -80311,3 +80311,5 @@ phases:
     depends_on:
     - v107.fix-visual-scroll-docs-and-captures
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-15T03:05:47.687040Z'
