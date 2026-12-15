@@ -79862,8 +79862,8 @@ phases:
     status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent dynamic runtime, keyboard/AX, and real producer-to-UI\
-      \ verification on the post-`v107.fix-delivery-picker-sync-and-captures` HEAD\
-      \ in an isolated temp `CITO_STATE_DIR` sandbox (zero repo writes, zero OS prompts/permissions,\
+      \ verification on the post-`v107.fix-site-export-clock` HEAD in an isolated\
+      \ temp `CITO_STATE_DIR` sandbox (zero repo writes, zero OS prompts/permissions,\
       \ zero writes to `~/.cito`, `/Applications/Cito.app`, or `~/Applications/Cito\
       \ Candidates`).\n- Verify `HeadlessOracle.flushDirtyViews` does not repair measured\
       \ transitions during passive mounted observation, confirm retired `copy:<fleet-row>`\
@@ -79917,12 +79917,12 @@ phases:
       \ with HEAD SHA, executed commands, sandbox live smoke & keyboard/AX receipts,\
       \ `M1..M12`/`S1..S9` (including `[V107-V2]`, `[M8]`, `[G1..G4, V107-V3-SIBLING,\
       \ G6]`, `[G1-CHANNEL-INVENTORY-OWNERSHIP]`, `[V107-CHANNEL-DELIVERY-MODE-PARITY]`\
-      \ deferred picker/AX/`Save` sync, and `[V107-MORE-COPY-ORACLE-RESIDUE]` closures)\
-      \ runtime coverage mapping, verified `V107-V1` native AppKit Aqua checkbox substrate\
-      \ `SCOPE_BOUNDARY_CLOSE` exclusion, and explicit headless `UNPROVEN` exclusions\
-      \ (privileged VoiceOver traversal, full physical Tab traversal, live WindowServer\
-      \ material compositing & cross-app foreground window activation, and physical\
-      \ mouse click vs `/ui` ACK).\n\nRecovery:\n- Report concrete counterexamples\
+      \ deferred picker/AX/`Save` sync, `[V107-MORE-COPY-ORACLE-RESIDUE]`, and `[V107-SITE-EXPORT-PARITY]`\
+      \ closures) runtime coverage mapping, verified `V107-V1` native AppKit Aqua\
+      \ checkbox substrate `SCOPE_BOUNDARY_CLOSE` exclusion, and explicit headless\
+      \ `UNPROVEN` exclusions (privileged VoiceOver traversal, full physical Tab traversal,\
+      \ live WindowServer material compositing & cross-app foreground window activation,\
+      \ and physical mouse click vs `/ui` ACK).\n\nRecovery:\n- Report concrete counterexamples\
       \ with reproduction steps if any invariant fails; do not edit repository files."
     verification: Read-only execution of targeted native UI/oracle tests and isolated
       sandbox live native runtime/UI smoke against HEAD; git status --porcelain must
@@ -79940,6 +79940,7 @@ phases:
     - v107.fix-gate-closure
     - v107.fix-channels-ownership-and-delivery
     - v107.fix-delivery-picker-sync-and-captures
+    - v107.fix-site-export-clock
     agent: integration-verifier
   - id: v107.verify-visual
     name: Independent Visual, Contrast & Design-Contract Capture Audit (no_repo_change)
@@ -79948,7 +79949,7 @@ phases:
       Deliver:\n- Independent multimodal visual, contrast, typography, hierarchy,\
       \ and `docs/EXPERIENCE.md` (`UX-04`/`UX-05`, `MAC-01..09`) / `docs/DESIGN.md`\
       \ (§7.1, §8.1 `[V107-V3-SIBLING]`/`[G6-RETIRED-CHANNEL-ORACLE]`/`[V107-CHANNEL-DELIVERY-MODE-PARITY]`,\
-      \ §8.2 `[V107-V3]`) conformance audit on the post-`v107.fix-delivery-picker-sync-and-captures`\
+      \ §8.2 `[V107-V3]`) conformance audit on the post-`v107.fix-site-export-clock`\
       \ HEAD of actual light and dark rendered PNG captures (from `/tmp/cito-v107-captures/`,\
       \ `target/v107-captures/`, and refreshed tracked `site/assets/screenshots/`\
       \ including `settings-channels-dark.png` and `activity-dark.png`) across all\
@@ -79978,9 +79979,10 @@ phases:
       \ secondary chrome collapsed before content, zero hover-only actions.\n- Verify\
       \ `[V107-SITE-EXPORT-PARITY]`: tracked `site/assets/screenshots/activity-dark.png`\
       \ and `site/assets/screenshots/settings-channels-dark.png` (and sibling non-padded\
-      \ site assets) match `target/v107-captures/site/*.png` byte-for-byte on current\
-      \ `HEAD` with deterministic `activity-dark.png` timestamp rendering, while preserving\
-      \ intentional `menu-dark.png` 48px padding.\n- Explicitly record verified `SCOPE_BOUNDARY_CLOSE`\
+      \ site assets) match `target/v107-captures/site/*.png` and standalone `CITO_UPDATE_SCREENSHOTS=1`\
+      \ (`docs/IMAGEGEN_PROMPTS.md`) exports byte-for-byte on current `HEAD` with\
+      \ deterministic `activity-dark.png` timestamp rendering, while preserving intentional\
+      \ `menu-dark.png` 48px padding.\n- Explicitly record verified `SCOPE_BOUNDARY_CLOSE`\
       \ / native-substrate and headless exclusions:\n  - **`V107-V1` (Native AppKit\
       \ Aqua Checkbox Substrate — `SCOPE_BOUNDARY_CLOSE`)**: `Start Cito at Login`\
       \ and `Auto-Listen` use standard macOS `NSButton(checkboxWithTitle:)` controls\
@@ -80031,32 +80033,36 @@ phases:
     - v107.fix-gate-closure
     - v107.fix-channels-ownership-and-delivery
     - v107.fix-delivery-picker-sync-and-captures
+    - v107.fix-site-export-clock
     agent: uiux-auditor
   - id: v107.gate
     name: Independent FULL Acceptance Gate (v107, no_repo_change)
     status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent FULL acceptance gate (`gate.report.v2`) for phase `v107` on the\
-      \ post-`v107.fix-delivery-picker-sync-and-captures` HEAD (peer terminal acceptance\
-      \ barrier alongside `v107.verify-runtime` and `v107.verify-visual`).\n- Audit\
-      \ full `eafea299415d59f2e41a72ef2e4736c7043cc642..HEAD` diff against:\n  1.\
-      \ Complete `M1..M12` (Bucket 1) and `S1..S9` (Bucket 2) contract closure, `v107.fix-visual-scroll-docs-and-captures`\
-      \ remediation (`[V107-V2]` `480x360` all-tab top-anchor & resting Channels fit,\
-      \ `[V107-V3]` `docs/DESIGN.md` §7.1/§8.2 sync, `[V107-V4]` state-matched captures,\
-      \ `[M8]` `last_reactivated_pid` observability), `v107.fix-gate-closure` remediation\
-      \ (`[G1-TARGET-OWNERSHIP]`, `[G2-COMPOSER-ADVISORY]`, `[G3-QUERY-ERROR-IS-NOT-EMPTY]`,\
-      \ `[G4-ACTIVITY-ASSERTION-PARITY]`, `[V107-V3-SIBLING]`, `[G6-RETIRED-CHANNEL-ORACLE]`),\
-      \ `v107.fix-channels-ownership-and-delivery` remediation (`[G1-CHANNEL-INVENTORY-OWNERSHIP]`,\
-      \ `[V107-CHANNEL-DELIVERY-MODE-PARITY]`, `[V107-MORE-COPY-ORACLE-RESIDUE]`),\
-      \ and `v107.fix-delivery-picker-sync-and-captures` remediation (`[V107-CHANNEL-DELIVERY-MODE-PARITY]`\
-      \ deferred mounted `InventoryPicker` selection/AX/`Save` sync on no-draft &\
-      \ explicit-draft passive flips without remounting the field editor, `[V107-OUTBOUND-ONLY-STATE-CAPTURES]`\
-      \ full light/dark + overlay/legacy + `480x360`/`520x460` capture matrix + `397\
-      \ pt` connector verification, and `[V107-SITE-EXPORT-PARITY]` deterministic\
-      \ `activity-dark.png` & `settings-channels-dark.png` byte-for-byte parity preserving\
-      \ intentional `menu-dark.png` 48px padding, plus full locked `cargo test --workspace\
-      \ --locked -- --test-threads=1` green receipt and isolated `Cito.app` `0.32.0`\
-      \ `@self` smoke), zero UI shadow parser/state engine, zero custom layout engine\
+      \ post-`v107.fix-site-export-clock` HEAD (peer terminal acceptance barrier alongside\
+      \ `v107.verify-runtime` and `v107.verify-visual`).\n- Audit full `eafea299415d59f2e41a72ef2e4736c7043cc642..HEAD`\
+      \ diff against:\n  1. Complete `M1..M12` (Bucket 1) and `S1..S9` (Bucket 2)\
+      \ contract closure, `v107.fix-visual-scroll-docs-and-captures` remediation (`[V107-V2]`\
+      \ `480x360` all-tab top-anchor & resting Channels fit, `[V107-V3]` `docs/DESIGN.md`\
+      \ §7.1/§8.2 sync, `[V107-V4]` state-matched captures, `[M8]` `last_reactivated_pid`\
+      \ observability), `v107.fix-gate-closure` remediation (`[G1-TARGET-OWNERSHIP]`,\
+      \ `[G2-COMPOSER-ADVISORY]`, `[G3-QUERY-ERROR-IS-NOT-EMPTY]`, `[G4-ACTIVITY-ASSERTION-PARITY]`,\
+      \ `[V107-V3-SIBLING]`, `[G6-RETIRED-CHANNEL-ORACLE]`), `v107.fix-channels-ownership-and-delivery`\
+      \ remediation (`[G1-CHANNEL-INVENTORY-OWNERSHIP]`, `[V107-CHANNEL-DELIVERY-MODE-PARITY]`,\
+      \ `[V107-MORE-COPY-ORACLE-RESIDUE]`), `v107.fix-delivery-picker-sync-and-captures`\
+      \ remediation (`[V107-CHANNEL-DELIVERY-MODE-PARITY]` deferred mounted `InventoryPicker`\
+      \ selection/AX/`Save` sync on no-draft & explicit-draft passive flips without\
+      \ remounting the field editor, `[V107-OUTBOUND-ONLY-STATE-CAPTURES]` full light/dark\
+      \ + overlay/legacy + `480x360`/`520x460` capture matrix + `397 pt` connector\
+      \ verification, plus full locked `cargo test --workspace --locked -- --test-threads=1`\
+      \ green receipt and isolated `Cito.app` `0.32.0` `@self` smoke), and `v107.fix-site-export-clock`\
+      \ remediation (`[V107-SITE-EXPORT-PARITY]` deterministic Activity timestamp\
+      \ freeze whenever `CITO_TEST_SNAPSHOT_DIR` is set OR `CITO_UPDATE_SCREENSHOTS\
+      \ == \"1\"`, verified byte-for-byte across all 6 `site/assets/screenshots/*.png`,\
+      \ `target/v107-captures/site/activity-dark.png`, and repeated standalone documented\
+      \ `generate_site_screenshots` runs while preserving intentional `menu-dark.png`\
+      \ 48px padding), zero UI shadow parser/state engine, zero custom layout engine\
       \ or global font shrink, zero CLI/MCP contract regressions.\n  2. `HeadlessOracle.flushDirtyViews`\
       \ honesty (passive observation does not repair transitions), `0` `HeadlessOracle`\
       \ symbols in shipping `bin/cito-ui-darwin-arm64`, and zero weakened assertions\
@@ -80065,7 +80071,7 @@ phases:
       \ parity.\n  4. Hard prohibitions: branch `ux/experience-rebuild` only (`main`\
       \ untouched), `crates/cito-native/Cargo.toml` version remains `0.32.0`, zero\
       \ tags/releases/Pages/live installs/new OS permissions, zero company/environment-specific\
-      \ names, untouched `DONE` steps (`v1..v106`, `v107.daemon-producers`..`v107.fix-channels-ownership-and-delivery`).\n\
+      \ names, untouched `DONE` steps (`v1..v106`, `v107.daemon-producers`..`v107.fix-delivery-picker-sync-and-captures`).\n\
       \  5. Complete `M1..M12`/`S1..S9` mapping, HEAD SHA, test/build/live-smoke/capture\
       \ receipts, and explicit recording of verified `SCOPE_BOUNDARY_CLOSE` / native-substrate\
       \ and headless exclusions:\n     - **`V107-V1` (Native AppKit Aqua Checkbox\
@@ -80096,8 +80102,8 @@ phases:
     verification: Read-only FULL gate review of eafea299415d59f2e41a72ef2e4736c7043cc642..HEAD
       diff, v107.consolidate + v107.fix-visual-scroll-docs-and-captures + v107.fix-gate-closure
       + v107.fix-channels-ownership-and-delivery + v107.fix-delivery-picker-sync-and-captures
-      + v107.verify-runtime + v107.verify-visual evidence, and prohibition checks;
-      git status --porcelain must remain clean.
+      + v107.fix-site-export-clock + v107.verify-runtime + v107.verify-visual evidence,
+      and prohibition checks; git status --porcelain must remain clean.
     evidence_template: gate.report.v2 with PASS/FAIL verdict, HEAD SHA, full M1..M12
       & S1..S9 mapping, diff/prohibition/no-weakened-assertion checks, runtime & visual
       verification citations, and explicit UNPROVEN exclusions.
@@ -80114,6 +80120,7 @@ phases:
     - v107.fix-gate-closure
     - v107.fix-channels-ownership-and-delivery
     - v107.fix-delivery-picker-sync-and-captures
+    - v107.fix-site-export-clock
     agent: gate-reviewer
   - id: v107.fix-visual-scroll-docs-and-captures
     name: 'Repair Settings 480x360 Scroll Anchor & Channels Fit, DESIGN.md Sync, State-Matched
@@ -80625,3 +80632,98 @@ phases:
       build + strict codesign + 0/0 HeadlessOracle matches, packaging 64/64 + release.py
       check, site-clipboard 41/41, and isolated Cito.app 0.32.0 @self smoke (0->1->0
       + persisted ACK).
+  - id: v107.fix-site-export-clock
+    name: Fix Deterministic Site Screenshot Export Clock & Verify Byte Parity
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - Close `[V107-SITE-EXPORT-PARITY]` (`S9`) in `crates/cito-native/tests/support/ui/oracle_e2e.rs:7145`
+      (`generate_site_screenshots`): freeze the Activity timestamp origin (`snapshot_time`
+      / `test_activity_time`) whenever `CITO_TEST_SNAPSHOT_DIR` is set OR `CITO_UPDATE_SCREENSHOTS
+      == "1"`, while keeping real-time `now_ms()` in non-snapshot runs.
+
+      - Run the exact documented command from `docs/IMAGEGEN_PROMPTS.md` (`CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=/usr/bin/env
+      CITO_UPDATE_SCREENSHOTS=1 cargo test --offline --locked -p cito-native --test
+      native -- ui::oracle_e2e::generate_site_screenshots --ignored --test-threads=1`)
+      with a temporary `CITO_SCREENSHOT_DIR` across repeated runs and directly verify
+      byte-for-byte SHA-256 parity across all 6 `site/assets/screenshots/*.png`. Update
+      `site/assets/screenshots/activity-dark.png` only if needed so tracked `site/assets/screenshots/activity-dark.png`,
+      `target/v107-captures/site/activity-dark.png`, and repeated standalone `generate_site_screenshots`
+      exports all match byte-for-byte (preserving intentional `menu-dark.png` 48px
+      padding).
+
+      - Run `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked
+      -- -D warnings`, and the `ui::oracle_e2e` test batch (`-- --test-threads=1`).
+      Because zero Swift or Rust core production files change, existing `0.32.0` release
+      binaries and prior non-`oracle_e2e` workspace test receipts remain exact.
+
+
+      Implementation Notes (Non-Binding):
+
+      - `crates/cito-native/tests/support/ui/oracle_e2e.rs:7145` currently derives
+      `snapshot_time` solely from `std::env::var_os("CITO_TEST_SNAPSHOT_DIR")`, causing
+      standalone `CITO_UPDATE_SCREENSHOTS=1` runs without `CITO_TEST_SNAPSHOT_DIR`
+      to drift with `now_ms()`.
+
+
+      Boundary:
+
+      - Owner: `software-engineer`.
+
+      - scope.allowed_paths: `crates/cito-native/tests/support/ui/oracle_e2e.rs`,
+      `site/assets/screenshots/**`.
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `src/macos/**`,
+      `crates/cito-native/src/**`, `bin/**`, `plugins/**`, `~/.cito/**`, `/Applications/Cito.app/**`,
+      `~/Applications/Cito Candidates/**`.
+
+      - Hard prohibitions: branch `ux/experience-rebuild` only (`main` untouched),
+      version stays `0.32.0`, zero tags/releases/Pages/live installs/new OS permissions,
+      English-only and vendor-neutral, zero edits to `DONE` steps (`v1..v106`, `v107.daemon-producers`..`v107.fix-delivery-picker-sync-and-captures`).
+
+
+      Admit:
+
+      - `crates/cito-native/tests/support/ui/oracle_e2e.rs:7145` freezes the Activity
+      timestamp origin when `CITO_TEST_SNAPSHOT_DIR` is set OR `CITO_UPDATE_SCREENSHOTS
+      == "1"`, while non-snapshot runs continue using `now_ms()`.
+
+      - Standalone documented `generate_site_screenshots` runs into a temp `CITO_SCREENSHOT_DIR`
+      produce byte-for-byte identical SHA-256 digests across repeated runs and match
+      all 6 tracked `site/assets/screenshots/*.png`, with tracked `site/assets/screenshots/activity-dark.png`
+      and `target/v107-captures/site/activity-dark.png` matching byte-for-byte (and
+      `menu-dark.png` retaining intentional 48px padding).
+
+      - `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D
+      warnings`, and `ui::oracle_e2e` (`-- --test-threads=1`) pass with zero weakened
+      assertions and zero changes to `src/macos/**`, `crates/cito-native/src/**`,
+      `bin/**`, or `plugins/**`.
+
+      - `git status --porcelain` is clean.
+
+
+      Recovery:
+
+      - Fix any regression in place within `scope.allowed_paths` without weakening
+      assertions or touching `DONE` steps, production code, `main`, `0.32.0` version,
+      or live host state.'
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets --locked
+      -- -D warnings && cargo test --offline --locked -p cito-native --test native
+      -- ui::oracle_e2e --test-threads=1 && git status --porcelain
+    refs:
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - docs/IMAGEGEN_PROMPTS.md
+    - site/assets/screenshots/menu-dark.png
+    - site/assets/screenshots/directory-dark.png
+    - site/assets/screenshots/activity-dark.png
+    - site/assets/screenshots/settings-apps-dark.png
+    - site/assets/screenshots/settings-channels-dark.png
+    - site/assets/screenshots/settings-hubs-dark.png
+    depends_on:
+    - v107.fix-delivery-picker-sync-and-captures
+    agent: software-engineer
