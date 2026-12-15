@@ -79862,8 +79862,8 @@ phases:
     status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent dynamic runtime, keyboard/AX, and real producer-to-UI\
-      \ verification on the post-`v107.fix-site-export-clock` HEAD in an isolated\
-      \ temp `CITO_STATE_DIR` sandbox (zero repo writes, zero OS prompts/permissions,\
+      \ verification on the post-`v107.fix-personal-outbound-mode-parity` HEAD in\
+      \ an isolated temp `CITO_STATE_DIR` sandbox (zero repo writes, zero OS prompts/permissions,\
       \ zero writes to `~/.cito`, `/Applications/Cito.app`, or `~/Applications/Cito\
       \ Candidates`).\n- Verify `HeadlessOracle.flushDirtyViews` does not repair measured\
       \ transitions during passive mounted observation, confirm retired `copy:<fleet-row>`\
@@ -79882,17 +79882,20 @@ phases:
       \ receipt/snapshot while later independent same-copy `channel_inventory_error`\
       \ renders its own diagnostic without wording/ink suppression), committed personal/service\
       \ delivery mode parity (`[V107-CHANNEL-DELIVERY-MODE-PARITY]` unambiguous `outbound_only`\
-      \ vs `primary` observation in resting `.summary` and `.editor` states including\
-      \ unsubmitted `Primary` draft, failed save, and deferred mounted `channel_delivery_mode:<id>`\
+      \ vs `primary` observation in resting `.summary`, `.readOnly` personal-only\
+      \ outbound-capable plugins with `has_hub_service == false` and zero synthetic\
+      \ Hub credentials/admin controls, and `.editor` states including unsubmitted\
+      \ `Primary` draft, failed save, and deferred mounted `channel_delivery_mode:<id>`\
       \ picker/AX/`Save` sync on both no-draft and explicit-draft passive flips while\
       \ `Secret` retains field editor identity & focus without repeating delivery\
-      \ mode across strata, keeping readiness/pause/error distinct), single-presentation\
-      \ committed composer maintenance advisory (`[G2-COMPOSER-ADVISORY]`), cross-window\
-      \ copy release, `All` + `hub:work` unrelated outage isolation, stale same-query\
-      \ refresh & real producer query-wide `Err` preserving stale rows/counts/draft\
-      \ and fencing open Rename (`[G3-QUERY-ERROR-IS-NOT-EMPTY]`), native **Message\
-      \ Actions** menu option parity for non-Human vs Human rows plus adverse `More\
-      \ -> Remove` refresh-race guard and `Copy` race (`[G4-ACTIVITY-ASSERTION-PARITY]`),\
+      \ mode across strata, keeping readiness/pause/error distinct and enforced by\
+      \ `HeadlessOracle` for both `has_hub_service == true` and `supports_outbound_only\
+      \ == true`), single-presentation committed composer maintenance advisory (`[G2-COMPOSER-ADVISORY]`),\
+      \ cross-window copy release, `All` + `hub:work` unrelated outage isolation,\
+      \ stale same-query refresh & real producer query-wide `Err` preserving stale\
+      \ rows/counts/draft and fencing open Rename (`[G3-QUERY-ERROR-IS-NOT-EMPTY]`),\
+      \ native **Message Actions** menu option parity for non-Human vs Human rows\
+      \ plus adverse `More -> Remove` refresh-race guard and `Copy` race (`[G4-ACTIVITY-ASSERTION-PARITY]`),\
       \ live mounted channel readiness `NSTextField` semantic oracle (`[G6-RETIRED-CHANNEL-ORACLE]`),\
       \ Escape/Return/Shift-Return/external-picker/IME including `[M8]` `last_reactivated_pid`\
       \ (`> 0` on live helper process after successful quick-picker copy, `0` on failed\
@@ -79917,7 +79920,8 @@ phases:
       \ with HEAD SHA, executed commands, sandbox live smoke & keyboard/AX receipts,\
       \ `M1..M12`/`S1..S9` (including `[V107-V2]`, `[M8]`, `[G1..G4, V107-V3-SIBLING,\
       \ G6]`, `[G1-CHANNEL-INVENTORY-OWNERSHIP]`, `[V107-CHANNEL-DELIVERY-MODE-PARITY]`\
-      \ deferred picker/AX/`Save` sync, `[V107-MORE-COPY-ORACLE-RESIDUE]`, and `[V107-SITE-EXPORT-PARITY]`\
+      \ shared-service deferred picker/AX/`Save` sync & personal-only `.readOnly`\
+      \ parity, `[V107-MORE-COPY-ORACLE-RESIDUE]`, and `[V107-SITE-EXPORT-PARITY]`\
       \ closures) runtime coverage mapping, verified `V107-V1` native AppKit Aqua\
       \ checkbox substrate `SCOPE_BOUNDARY_CLOSE` exclusion, and explicit headless\
       \ `UNPROVEN` exclusions (privileged VoiceOver traversal, full physical Tab traversal,\
@@ -79941,6 +79945,7 @@ phases:
     - v107.fix-channels-ownership-and-delivery
     - v107.fix-delivery-picker-sync-and-captures
     - v107.fix-site-export-clock
+    - v107.fix-personal-outbound-mode-parity
     agent: integration-verifier
   - id: v107.verify-visual
     name: Independent Visual, Contrast & Design-Contract Capture Audit (no_repo_change)
@@ -79949,7 +79954,7 @@ phases:
       Deliver:\n- Independent multimodal visual, contrast, typography, hierarchy,\
       \ and `docs/EXPERIENCE.md` (`UX-04`/`UX-05`, `MAC-01..09`) / `docs/DESIGN.md`\
       \ (§7.1, §8.1 `[V107-V3-SIBLING]`/`[G6-RETIRED-CHANNEL-ORACLE]`/`[V107-CHANNEL-DELIVERY-MODE-PARITY]`,\
-      \ §8.2 `[V107-V3]`) conformance audit on the post-`v107.fix-site-export-clock`\
+      \ §8.2 `[V107-V3]`) conformance audit on the post-`v107.fix-personal-outbound-mode-parity`\
       \ HEAD of actual light and dark rendered PNG captures (from `/tmp/cito-v107-captures/`,\
       \ `target/v107-captures/`, and refreshed tracked `site/assets/screenshots/`\
       \ including `settings-channels-dark.png` and `activity-dark.png`) across all\
@@ -79967,26 +79972,26 @@ phases:
       \ (inspecting current `settings-remote-mcp-first-signal-397-{light,dark}.png`),\
       \ separate Remote MCP disclosure vs First Signal, Channels hierarchy (inbox/account\
       \ -> personal destinations -> admin services, committed delivery fact once without\
-      \ repeating across personal status & service strata in resting and editor states\
-      \ `[V107-CHANNEL-DELIVERY-MODE-PARITY]`, including deferred mounted `channel_delivery_mode:<id>`\
-      \ picker/AX/`Save` parity and full `[V107-OUTBOUND-ONLY-STATE-CAPTURES]` light/dark\
-      \ + overlay/legacy + `480x360`/`520x460` resting `outbound_only` summary, untouched\
-      \ `Manage Service` editor, plus draft/failed-save renders) with resting unclipped\
-      \ `480x360` fit without scrolling (`[V107-V2]`), refreshed top-anchored `settings-{channels,hubs}-480x360-*`\
-      \ renders, Hubs hierarchy (Connected Hubs before Share This Mac), failed `Apply\
-      \ Port` beside `Running` sharing + retained `Copy Invite Code` / `Copy MCP URL`,\
-      \ separators & semantic color (including adaptive `CitoPalette.destructiveFill`),\
-      \ secondary chrome collapsed before content, zero hover-only actions.\n- Verify\
-      \ `[V107-SITE-EXPORT-PARITY]`: tracked `site/assets/screenshots/activity-dark.png`\
-      \ and `site/assets/screenshots/settings-channels-dark.png` (and sibling non-padded\
-      \ site assets) match `target/v107-captures/site/*.png` and standalone `CITO_UPDATE_SCREENSHOTS=1`\
-      \ (`docs/IMAGEGEN_PROMPTS.md`) exports byte-for-byte on current `HEAD` with\
-      \ deterministic `activity-dark.png` timestamp rendering, while preserving intentional\
-      \ `menu-dark.png` 48px padding.\n- Explicitly record verified `SCOPE_BOUNDARY_CLOSE`\
-      \ / native-substrate and headless exclusions:\n  - **`V107-V1` (Native AppKit\
-      \ Aqua Checkbox Substrate — `SCOPE_BOUNDARY_CLOSE`)**: `Start Cito at Login`\
-      \ and `Auto-Listen` use standard macOS `NSButton(checkboxWithTitle:)` controls\
-      \ per `UX-01` (\"No ... gallery of fake platform controls\") and `AGENTS.md`\
+      \ repeating across personal status & service strata in resting, personal-only\
+      \ `.readOnly`, and editor states `[V107-CHANNEL-DELIVERY-MODE-PARITY]`, including\
+      \ deferred mounted `channel_delivery_mode:<id>` picker/AX/`Save` parity and\
+      \ full `[V107-OUTBOUND-ONLY-STATE-CAPTURES]` light/dark + overlay/legacy + `480x360`/`520x460`\
+      \ resting `outbound_only` summary, untouched `Manage Service` editor, plus draft/failed-save\
+      \ renders) with resting unclipped `480x360` fit without scrolling (`[V107-V2]`),\
+      \ refreshed top-anchored `settings-{channels,hubs}-480x360-*` renders, Hubs\
+      \ hierarchy (Connected Hubs before Share This Mac), failed `Apply Port` beside\
+      \ `Running` sharing + retained `Copy Invite Code` / `Copy MCP URL`, separators\
+      \ & semantic color (including adaptive `CitoPalette.destructiveFill`), secondary\
+      \ chrome collapsed before content, zero hover-only actions.\n- Verify `[V107-SITE-EXPORT-PARITY]`:\
+      \ tracked `site/assets/screenshots/activity-dark.png` and `site/assets/screenshots/settings-channels-dark.png`\
+      \ (and sibling non-padded site assets) match `target/v107-captures/site/*.png`\
+      \ and standalone `CITO_UPDATE_SCREENSHOTS=1` (`docs/IMAGEGEN_PROMPTS.md`) exports\
+      \ byte-for-byte on current `HEAD` with deterministic `activity-dark.png` timestamp\
+      \ rendering, while preserving intentional `menu-dark.png` 48px padding.\n- Explicitly\
+      \ record verified `SCOPE_BOUNDARY_CLOSE` / native-substrate and headless exclusions:\n\
+      \  - **`V107-V1` (Native AppKit Aqua Checkbox Substrate — `SCOPE_BOUNDARY_CLOSE`)**:\
+      \ `Start Cito at Login` and `Auto-Listen` use standard macOS `NSButton(checkboxWithTitle:)`\
+      \ controls per `UX-01` (\"No ... gallery of fake platform controls\") and `AGENTS.md`\
       \ Law I (native execution substrate); offscreen translucent Aqua unchecked-bezel\
       \ pixel ratios (`1.35:1` / `1.24:1` without live WindowServer material compositing)\
       \ are an explicit platform exclusion rather than replacing native AppKit controls\
@@ -80034,44 +80039,54 @@ phases:
     - v107.fix-channels-ownership-and-delivery
     - v107.fix-delivery-picker-sync-and-captures
     - v107.fix-site-export-clock
+    - v107.fix-personal-outbound-mode-parity
     agent: uiux-auditor
   - id: v107.gate
     name: Independent FULL Acceptance Gate (v107, no_repo_change)
     status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent FULL acceptance gate (`gate.report.v2`) for phase `v107` on the\
-      \ post-`v107.fix-site-export-clock` HEAD (peer terminal acceptance barrier alongside\
-      \ `v107.verify-runtime` and `v107.verify-visual`).\n- Audit full `eafea299415d59f2e41a72ef2e4736c7043cc642..HEAD`\
-      \ diff against:\n  1. Complete `M1..M12` (Bucket 1) and `S1..S9` (Bucket 2)\
-      \ contract closure, `v107.fix-visual-scroll-docs-and-captures` remediation (`[V107-V2]`\
-      \ `480x360` all-tab top-anchor & resting Channels fit, `[V107-V3]` `docs/DESIGN.md`\
-      \ §7.1/§8.2 sync, `[V107-V4]` state-matched captures, `[M8]` `last_reactivated_pid`\
-      \ observability), `v107.fix-gate-closure` remediation (`[G1-TARGET-OWNERSHIP]`,\
-      \ `[G2-COMPOSER-ADVISORY]`, `[G3-QUERY-ERROR-IS-NOT-EMPTY]`, `[G4-ACTIVITY-ASSERTION-PARITY]`,\
-      \ `[V107-V3-SIBLING]`, `[G6-RETIRED-CHANNEL-ORACLE]`), `v107.fix-channels-ownership-and-delivery`\
-      \ remediation (`[G1-CHANNEL-INVENTORY-OWNERSHIP]`, `[V107-CHANNEL-DELIVERY-MODE-PARITY]`,\
-      \ `[V107-MORE-COPY-ORACLE-RESIDUE]`), `v107.fix-delivery-picker-sync-and-captures`\
-      \ remediation (`[V107-CHANNEL-DELIVERY-MODE-PARITY]` deferred mounted `InventoryPicker`\
-      \ selection/AX/`Save` sync on no-draft & explicit-draft passive flips without\
-      \ remounting the field editor, `[V107-OUTBOUND-ONLY-STATE-CAPTURES]` full light/dark\
-      \ + overlay/legacy + `480x360`/`520x460` capture matrix + `397 pt` connector\
-      \ verification, plus full locked `cargo test --workspace --locked -- --test-threads=1`\
-      \ green receipt and isolated `Cito.app` `0.32.0` `@self` smoke), and `v107.fix-site-export-clock`\
-      \ remediation (`[V107-SITE-EXPORT-PARITY]` deterministic Activity timestamp\
-      \ freeze whenever `CITO_TEST_SNAPSHOT_DIR` is set OR `CITO_UPDATE_SCREENSHOTS\
-      \ == \"1\"`, verified byte-for-byte across all 6 `site/assets/screenshots/*.png`,\
-      \ `target/v107-captures/site/activity-dark.png`, and repeated standalone documented\
-      \ `generate_site_screenshots` runs while preserving intentional `menu-dark.png`\
-      \ 48px padding), zero UI shadow parser/state engine, zero custom layout engine\
-      \ or global font shrink, zero CLI/MCP contract regressions.\n  2. `HeadlessOracle.flushDirtyViews`\
-      \ honesty (passive observation does not repair transitions), `0` `HeadlessOracle`\
-      \ symbols in shipping `bin/cito-ui-darwin-arm64`, and zero weakened assertions\
-      \ across all test files.\n  3. `docs/EXPERIENCE.md` (`UX-04`/`UX-05`, `MAC-01..09`)\
+      \ post-`v107.fix-personal-outbound-mode-parity` HEAD (peer terminal acceptance\
+      \ barrier alongside `v107.verify-runtime` and `v107.verify-visual`).\n- Audit\
+      \ full `eafea299415d59f2e41a72ef2e4736c7043cc642..HEAD` diff against:\n  1.\
+      \ Complete `M1..M12` (Bucket 1) and `S1..S9` (Bucket 2) contract closure, `v107.fix-visual-scroll-docs-and-captures`\
+      \ remediation (`[V107-V2]` `480x360` all-tab top-anchor & resting Channels fit,\
+      \ `[V107-V3]` `docs/DESIGN.md` §7.1/§8.2 sync, `[V107-V4]` state-matched captures,\
+      \ `[M8]` `last_reactivated_pid` observability), `v107.fix-gate-closure` remediation\
+      \ (`[G1-TARGET-OWNERSHIP]`, `[G2-COMPOSER-ADVISORY]`, `[G3-QUERY-ERROR-IS-NOT-EMPTY]`,\
+      \ `[G4-ACTIVITY-ASSERTION-PARITY]`, `[V107-V3-SIBLING]`, `[G6-RETIRED-CHANNEL-ORACLE]`),\
+      \ `v107.fix-channels-ownership-and-delivery` remediation (`[G1-CHANNEL-INVENTORY-OWNERSHIP]`,\
+      \ `[V107-CHANNEL-DELIVERY-MODE-PARITY]`, `[V107-MORE-COPY-ORACLE-RESIDUE]`),\
+      \ `v107.fix-delivery-picker-sync-and-captures` remediation (`[V107-CHANNEL-DELIVERY-MODE-PARITY]`\
+      \ deferred mounted `InventoryPicker` selection/AX/`Save` sync on no-draft &\
+      \ explicit-draft passive flips without remounting the field editor, `[V107-OUTBOUND-ONLY-STATE-CAPTURES]`\
+      \ full light/dark + overlay/legacy + `480x360`/`520x460` capture matrix + `397\
+      \ pt` connector verification, plus full locked `cargo test --workspace --locked\
+      \ -- --test-threads=1` green receipt and isolated `Cito.app` `0.32.0` `@self`\
+      \ smoke), `v107.fix-site-export-clock` remediation (`[V107-SITE-EXPORT-PARITY]`\
+      \ deterministic Activity timestamp freeze whenever `CITO_TEST_SNAPSHOT_DIR`\
+      \ is set OR `CITO_UPDATE_SCREENSHOTS == \"1\"`, verified byte-for-byte across\
+      \ all 6 `site/assets/screenshots/*.png`, `target/v107-captures/site/activity-dark.png`,\
+      \ and repeated standalone documented `generate_site_screenshots` runs while\
+      \ preserving intentional `menu-dark.png` 48px padding), and `v107.fix-personal-outbound-mode-parity`\
+      \ remediation (`[V107-CHANNEL-DELIVERY-MODE-PARITY]` personal-only outbound-capable\
+      \ `.readOnly` service mode summary on `stratum_hub_title:<id>` when `has_hub_service\
+      \ == false && supports_outbound_only == true && (hub_ready == true || error_origin\
+      \ == \"hub\")` with zero synthetic Hub credentials/admin controls, `HeadlessOracle`\
+      \ enforcement for `(has_hub_service || supports_outbound_only) && hub_ready`,\
+      \ real Hub -> daemon -> AppKit positive & negative regressions, site screenshot\
+      \ SHA-256 parity, locked release build/codesign/`0/0` `HeadlessOracle` proof,\
+      \ and fresh isolated `/tmp` `Cito.app` `0.32.0` `@self` smoke), zero UI shadow\
+      \ parser/state engine, zero custom layout engine or global font shrink, zero\
+      \ CLI/MCP contract regressions.\n  2. `HeadlessOracle.flushDirtyViews` honesty\
+      \ (passive observation does not repair transitions), `0` `HeadlessOracle` symbols\
+      \ in shipping `bin/cito-ui-darwin-arm64`, and zero weakened assertions across\
+      \ all test files.\n  3. `docs/EXPERIENCE.md` (`UX-04`/`UX-05`, `MAC-01..09`)\
       \ and `docs/DESIGN.md` (§7.1, §8.1, §8.2) English/vendor-neutral accuracy and\
       \ parity.\n  4. Hard prohibitions: branch `ux/experience-rebuild` only (`main`\
       \ untouched), `crates/cito-native/Cargo.toml` version remains `0.32.0`, zero\
       \ tags/releases/Pages/live installs/new OS permissions, zero company/environment-specific\
-      \ names, untouched `DONE` steps (`v1..v106`, `v107.daemon-producers`..`v107.fix-delivery-picker-sync-and-captures`).\n\
+      \ names, untouched `DONE` steps (`v1..v106`, `v107.daemon-producers`..`v107.fix-site-export-clock`).\n\
       \  5. Complete `M1..M12`/`S1..S9` mapping, HEAD SHA, test/build/live-smoke/capture\
       \ receipts, and explicit recording of verified `SCOPE_BOUNDARY_CLOSE` / native-substrate\
       \ and headless exclusions:\n     - **`V107-V1` (Native AppKit Aqua Checkbox\
@@ -80102,8 +80117,9 @@ phases:
     verification: Read-only FULL gate review of eafea299415d59f2e41a72ef2e4736c7043cc642..HEAD
       diff, v107.consolidate + v107.fix-visual-scroll-docs-and-captures + v107.fix-gate-closure
       + v107.fix-channels-ownership-and-delivery + v107.fix-delivery-picker-sync-and-captures
-      + v107.fix-site-export-clock + v107.verify-runtime + v107.verify-visual evidence,
-      and prohibition checks; git status --porcelain must remain clean.
+      + v107.fix-site-export-clock + v107.fix-personal-outbound-mode-parity + v107.verify-runtime
+      + v107.verify-visual evidence, and prohibition checks; git status --porcelain
+      must remain clean.
     evidence_template: gate.report.v2 with PASS/FAIL verdict, HEAD SHA, full M1..M12
       & S1..S9 mapping, diff/prohibition/no-weakened-assertion checks, runtime & visual
       verification citations, and explicit UNPROVEN exclusions.
@@ -80121,6 +80137,7 @@ phases:
     - v107.fix-channels-ownership-and-delivery
     - v107.fix-delivery-picker-sync-and-captures
     - v107.fix-site-export-clock
+    - v107.fix-personal-outbound-mode-parity
     agent: gate-reviewer
   - id: v107.fix-visual-scroll-docs-and-captures
     name: 'Repair Settings 480x360 Scroll Anchor & Channels Fit, DESIGN.md Sync, State-Matched
@@ -80739,3 +80756,109 @@ phases:
       site/assets/screenshots/*.png (menu-dark.png retains intentional 48px padding).
       Verified cargo fmt --check, Clippy -D warnings, ui::oracle_e2e 64/64 passed
       (1 ignored), and generate_site_screenshots opt-in pass.
+  - id: v107.fix-personal-outbound-mode-parity
+    name: 'Close Personal-Only Outbound Delivery Mode Parity (V107-CHANNEL-DELIVERY-MODE-PARITY)
+      [REQUIRES_SKILL: dse-closure]'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver ([REQUIRES_SKILL: dse-closure]):\n- Close the sole remaining `[V107-CHANNEL-DELIVERY-MODE-PARITY]`\
+      \ (`S7`, `S9`) sibling from `/tmp/cito-v107-gate.report.json` (`a3edf012`) with\
+      \ exact Producer-Consumer closure and zero weakened assertions:\n  1. `src/macos/SettingsChannelsTab.swift`\
+      \ (`HubServiceState` lines `38-66`, `buildChannelsTab`, and mounted `bindServiceStatus`\
+      \ refresh):\n     - Admit ready outbound-capable channels without Hub-scoped\
+      \ credential fields (`has_hub_service == false && supports_outbound_only ==\
+      \ true && (hub_ready == true || error_origin == \"hub\")`) as a read-only service\
+      \ mode summary (`.readOnly`) so `stratum_hub_title:<id>` displays the committed\
+      \ **Alerts only** (`outbound_only`) / **Replies enabled** (`primary`) mode with\
+      \ ZERO synthetic service credentials or admin actions (`Manage Service…`, `Save`,\
+      \ `Cancel`, and `Clear Service` remain absent when `can_configure_hub == false`),\
+      \ while keeping personal readiness (`Connected` / `Paused` / `Error`) independent\
+      \ of delivery mode.\n  2. `src/macos/HeadlessOracle.swift` (`1395-1417`):\n\
+      \     - Check committed delivery mode presentation on `stratum_hub_title:<id>`\
+      \ whenever `(row.has_hub_service == true || row.supports_outbound_only == true)\
+      \ && row.hub_ready == true` (rejecting absent or wrong mode without requiring\
+      \ `has_hub_service == true`), while keeping personal status free of duplicated\
+      \ delivery mode copy.\n  3. `crates/cito-native/tests/support/ui/settings_channels.rs`\
+      \ (and/or real Hub -> daemon -> AppKit integration test under `crates/cito-native/tests/support/ui/**`):\n\
+      \     - Drive both `outbound_only` and `primary` from a real external plugin\
+      \ manifest declaring `supportsOutboundOnly: true` and only user-scoped field(s)\
+      \ (`has_hub_service == false`) through Hub -> daemon -> mounted AppKit, asserting\
+      \ committed mode visibility on `stratum_hub_title:<id>` in each ready state,\
+      \ independent `Connected` personal status, zero synthetic Hub credentials or\
+      \ admin actions (`edit_hub_service:*`, `save_hub_service:*`, `clear_channel_service:*`),\
+      \ and negative oracle rejection for absent or wrong mode (preserving all existing\
+      \ shared-service summary, failed Save, and Secret-focused passive-flip tests).\n\
+      \  4. Site Screenshots & Capture Matrix Parity:\n     - Builtin `telegram` has\
+      \ `has_hub_service == true`, so tracked `site/assets/screenshots/*.png` and\
+      \ the existing 32 delivery-mode matrix captures remain unaffected; re-run `generate_site_screenshots`\
+      \ into a temp `CITO_SCREENSHOT_DIR` to confirm byte-for-byte SHA-256 parity\
+      \ with tracked `site/assets/screenshots/*.png` (preserving intentional `menu-dark.png`\
+      \ 48px padding).\n- Build, Release & Full Verification:\n  - Run both Swift\
+      \ `-warnings-as-errors` typechecks (with and without `HeadlessOracle.swift`),\
+      \ `cargo fmt --check`, and `cargo clippy --workspace --all-targets --locked\
+      \ -- -D warnings`.\n  - Run bounded full `cargo test --workspace --locked --\
+      \ --test-threads=1` plus the `generate_site_screenshots` SHA-256 parity check.\n\
+      \  - Run `cargo build --locked --release`, `codesign --verify --deep --strict\
+      \ bin/cito-ui-darwin-arm64`, and confirm `0/0` `HeadlessOracle` matches (`nm`\
+      \ and `strings`).\n  - Run `/opt/homebrew/bin/python3.11 packaging/release.py\
+      \ check`, `packaging` unittests (`/opt/homebrew/bin/python3.11 -m unittest discover\
+      \ -s packaging -p 'test_*.py'`), `node --test crates/cito-native/tests/support/site-clipboard.mjs`,\
+      \ and a fresh isolated `/tmp` `Cito.app` `0.32.0` `@self` smoke (`/health`,\
+      \ UI stdio, `@self` unread `0 -> 1 -> 0` + persisted ACK).\n\nBoundary:\n- Owner:\
+      \ `senior-engineer` (`[REQUIRES_SKILL: dse-closure]`).\n- scope.allowed_paths:\
+      \ `src/macos/SettingsChannelsTab.swift`, `src/macos/HeadlessOracle.swift`, `crates/cito-native/tests/support/ui/**`,\
+      \ `bin/**`, `plugins/*/bin/**`.\n- scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`,\
+      \ `crates/cito-native/src/**`, `site/**`, `~/.cito/**`, `/Applications/Cito.app/**`,\
+      \ `~/Applications/Cito Candidates/**`.\n- Hard prohibitions: branch `ux/experience-rebuild`\
+      \ only (`main` untouched), version stays `0.32.0`, zero tags/releases/Pages/live\
+      \ installs/new OS permissions, English-only and vendor-neutral, zero edits to\
+      \ `DONE` steps (`v1..v106`, `v107.daemon-producers`..`v107.fix-site-export-clock`).\n\
+      \nAdmit:\n- `[V107-CHANNEL-DELIVERY-MODE-PARITY]` (`S7`, `S9`) personal-only\
+      \ sibling (`has_hub_service == false && supports_outbound_only == true`) displays\
+      \ committed `Alerts only` / `Replies enabled` on `stratum_hub_title:<id>` as\
+      \ `.readOnly` with zero synthetic service credentials or admin buttons, independent\
+      \ personal readiness (`Connected` / `Paused` / `Error`), and discriminating\
+      \ `HeadlessOracle` positive & negative checks proven via real Hub -> daemon\
+      \ -> AppKit tests while preserving all existing shared-service summary, failed\
+      \ Save, and Secret-focused passive-flip tests.\n- `generate_site_screenshots`\
+      \ confirms byte-for-byte SHA-256 parity with tracked `site/assets/screenshots/*.png`\
+      \ without modifying `site/**`.\n- Both Swift `-warnings-as-errors` typechecks\
+      \ (with & without `HeadlessOracle.swift`), `cargo fmt --check`, `cargo clippy\
+      \ --workspace --all-targets --locked -- -D warnings`, bounded full `cargo test\
+      \ --workspace --locked -- --test-threads=1`, `cargo build --locked --release`,\
+      \ `codesign --verify --deep --strict bin/cito-ui-darwin-arm64` (`0/0` `HeadlessOracle`\
+      \ matches via `nm` & `strings`), `/opt/homebrew/bin/python3.11 packaging/release.py\
+      \ check`, `packaging` unittests, `node --test crates/cito-native/tests/support/site-clipboard.mjs`,\
+      \ and fresh isolated `/tmp` `Cito.app` `0.32.0` `@self` smoke (`0 -> 1 -> 0`\
+      \ + persisted ACK) all pass with zero weakened assertions.\n- `git status --porcelain`\
+      \ is clean.\n\nRecovery:\n- Fix any regression in place within `scope.allowed_paths`\
+      \ without weakening assertions or touching `DONE` steps, `crates/cito-native/src/**`,\
+      \ `site/**`, `main`, `0.32.0` version, or live host state."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets --locked
+      -- -D warnings && cargo build --locked --release && codesign --verify --deep
+      --strict bin/cito-ui-darwin-arm64 && /opt/homebrew/bin/python3.11 packaging/release.py
+      check && /opt/homebrew/bin/python3.11 -m unittest discover -s packaging -p 'test_*.py'
+      && node --test crates/cito-native/tests/support/site-clipboard.mjs && cargo
+      test --workspace --locked -- --test-threads=1 && git status --porcelain
+    evidence_template: HEAD SHA, V107-CHANNEL-DELIVERY-MODE-PARITY personal-only closure
+      summary (SettingsChannelsTab.swift, HeadlessOracle.swift, real Hub->daemon->AppKit
+      positive & negative test names), generate_site_screenshots SHA-256 parity confirmation
+      against tracked site/assets/screenshots/*.png, both Swift -warnings-as-errors
+      typecheck + cargo fmt/clippy --locked receipts, bounded full cargo test --workspace
+      --locked -- --test-threads=1 receipt, cargo build --locked --release + codesign
+      --verify --deep --strict + 0/0 HeadlessOracle (nm & strings) proof, /opt/homebrew/bin/python3.11
+      packaging/release.py check + packaging unittests + site-clipboard.mjs + fresh
+      isolated /tmp Cito.app 0.32.0 @self smoke (0->1->0 + persisted ACK) receipts,
+      and clean git status.
+    refs:
+    - src/macos/SettingsChannelsTab.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/settings_channels.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - packaging/release.py
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v107.fix-site-export-clock
+    agent: senior-engineer
