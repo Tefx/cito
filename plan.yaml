@@ -81674,7 +81674,7 @@ phases:
       both Swift typechecks on integration HEAD e71eee12.'
   - id: v108.oracle-and-continuity-harness
     name: Adversarial Harness & Real-SSE Continuity / Negative-Case Tracers (F10 Core)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [F10]\
       \ `src/macos/HeadlessOracle.swift` + `crates/cito-native/src/core/daemon/event_tests.rs`\
@@ -81727,6 +81727,8 @@ phases:
     - v108.surface-directory-and-inbox
     - v108.surface-settings-apps-hubs-updates
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-15T19:03:32.505767Z'
   - id: v108.consolidate-docs-captures-release
     name: 'Consolidation: Docs Alignment, Retina Light/Dark Captures, Full Workspace/Packaging
       Regression, Locked 0.32.0 Release & Isolated Smoke (S07, F10)'
