@@ -72,8 +72,12 @@ enum ChannelDeliveryMode: String, CaseIterable {
     var title: String { self == .primary ? "Replies & Alerts (Primary)" : "Alerts Only (Shared Bot)" }
 }
 
-private extension ChannelSetupItem {
-    var projectedDeliveryMode: ChannelDeliveryMode { inbound_mode.flatMap(ChannelDeliveryMode.init(rawValue:)) ?? .primary }
+extension ChannelSetupItem {
+    fileprivate var projectedDeliveryMode: ChannelDeliveryMode { inbound_mode.flatMap(ChannelDeliveryMode.init(rawValue:)) ?? .primary }
+
+    func editorDeliveryMode(_ ui: ChannelUiState?) -> ChannelDeliveryMode {
+        ui?.deliveryMode ?? projectedDeliveryMode
+    }
 }
 
 // The mounted document owns its editor routing until AppKit releases it.
@@ -241,6 +245,24 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
         actionRefreshes.append { [weak self, weak control] in
             guard let self, let control, let companion else { return }
             control.isEnabled = canAct(in: companion) && currentChannel(id, in: companion).map { allows($0, companion) } == true
+        }
+    }
+
+    fileprivate func canEditDeliveryMode(_ row: ChannelSetupItem, in companion: Companion) -> Bool {
+        canAct(in: companion) && !companion.draftEditFenceActive && row.can_configure_hub == true &&
+            row.supports_outbound_only == true && !pending("save_hub_service", channel: row.id, in: companion)
+    }
+
+    fileprivate func bindDeliveryMode(_ picker: InventoryPicker, channel id: String) {
+        actionRefreshes.append { [weak self, weak picker] in
+            guard let self, let picker, let companion else { return }
+            guard let current = currentChannel(id, in: companion) else { picker.isEnabled = false; return }
+            let ui = companion.settingsChannels.editors[editorKey(id, in: companion)]
+            let target = current.editorDeliveryMode(ui).rawValue
+            if picker.selectedItem?.identifier?.rawValue != target {
+                picker.select(picker.itemArray.first { $0.identifier?.rawValue == target })
+            }
+            picker.isEnabled = canEditDeliveryMode(current, in: companion)
         }
     }
 
@@ -431,8 +453,8 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
             if scope == "hub" {
                 action["scope"] = scope
                 if channel.supports_outbound_only == true {
-                    let draft = companion.settingsChannels.editors[editorKey(id, in: companion)]?.deliveryMode
-                    action["inbound_mode"] = (draft ?? channel.projectedDeliveryMode).rawValue
+                    let ui = companion.settingsChannels.editors[editorKey(id, in: companion)]
+                    action["inbound_mode"] = channel.editorDeliveryMode(ui).rawValue
                 }
             } else {
                 action["enabled"] = true
@@ -725,7 +747,6 @@ extension Companion {
                     ui.drafts.removeValue(forKey: draftKey)
                 }
             }
-            if ui.deliveryMode == channel.projectedDeliveryMode { ui.deliveryMode = nil }
             let personalSave = acknowledged?.scope == "user"
             if channel.configured && channel.status != "pairing_pending" && (personalSave || (!preservePairing &&
                 (previous?.configured == false || (!ui.pairingInstruction.isEmpty && (channel.pairing_instruction ?? "").isEmpty)))) {
@@ -1300,24 +1321,19 @@ extension Companion {
                 }
             }
             if deliveryModeHeight > 0 {
-                let selected = channelUi.deliveryMode ?? ch.projectedDeliveryMode
+                let selected = ch.editorDeliveryMode(channelUi)
                 let picker = InventoryPicker(frame: NSRect(x: 12, y: 35, width: stratumTextWidth, height: 24),
                     id: "channel_delivery_mode:\(chId)", label: "Delivery Mode", values: ChannelDeliveryMode.allCases,
                     selected: selected, title: { $0.title }) { [weak self, weak channelsView] mode in
-                    guard let self, let channelsView, channelsView.canAct(in: self),
-                          let row = channelsView.currentChannel(chId, in: self), row.can_configure_hub == true,
-                          row.supports_outbound_only == true, !draftEditFenceActive,
-                          !channelsView.pending("save_hub_service", channel: chId, in: self) else { return }
+                    guard let self, let channelsView, let row = channelsView.currentChannel(chId, in: self),
+                          channelsView.canEditDeliveryMode(row, in: self) else { return }
                     settingsChannels.editors[channelKey, default: ChannelUiState()].deliveryMode = mode == row.projectedDeliveryMode ? nil : mode
                     feedback.expire(channelSaveFeedbackKey(channelKey, scope: "hub"))
                     channelsView.refreshSaveControl(channel: chId, scope: "hub")
                 }
                 picker.autoresizingMask = [.width]
                 picker.scrollReceiver = scroll
-                channelsView.bindInventoryControl(picker, channel: chId) { [weak channelsView] row, app in
-                    !app.draftEditFenceActive && row.can_configure_hub == true && row.supports_outbound_only == true &&
-                        channelsView?.pending("save_hub_service", channel: chId, in: app) == false
-                }
+                channelsView.bindDeliveryMode(picker, channel: chId)
                 hubStratum.addSubview(picker)
             }
             if disclosure && !personalCollapsed && gatewayActive {

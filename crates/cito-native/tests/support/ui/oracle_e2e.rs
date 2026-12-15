@@ -6723,7 +6723,8 @@ fn generate_site_screenshots() {
         return;
     }
     let _lock = serial();
-    let (f, p) = ui_fixture();
+    let f = Fixture::new(json!({}));
+    let p = f.spawn(test_ui_binary(), &[], &[("TZ", "UTC")]);
     let inventory = builtin_inventory(&f);
     let apps = inventory["harnesses"].as_array().unwrap();
     assert_eq!(apps.len(), 4);
@@ -7140,7 +7141,15 @@ fn generate_site_screenshots() {
 
     control(&f, p, "dir_mode:activity");
     control(&f, p, "act_filter:all");
-    let now = cito_native::plugins::now_ms();
+    // Freeze both the reader's timestamp and the list's relative-time origin.
+    let snapshot_time = std::env::var_os("CITO_TEST_SNAPSHOT_DIR").map(|_| 1_735_812_000_000);
+    let now = snapshot_time.unwrap_or_else(cito_native::plugins::now_ms);
+    if snapshot_time.is_some() {
+        f.send(
+            p,
+            json!({"op":"test_activity_time","timestamp":cito_native::core::identity::iso(now)}),
+        );
+    }
     let activity: Vec<_> = [
         (4, "## Hold the release?\n\nThe **rollback test** is missing. Should I wait for it before approving the release?", true, true),
         (2, "Design ready for review.", true, true),
@@ -7184,7 +7193,7 @@ fn generate_site_screenshots() {
         .unwrap()
         .starts_with("You → "));
     // Leave the unread release question selected for the capture.
-    for item in activity.iter().rev() {
+    for (minutes, item) in activity.iter().enumerate().rev() {
         let hub = item["hub"].as_str().unwrap();
         let row = format!("{hub}:{}", item["signal_id"].as_str().unwrap());
         let message = item["message"].as_str().unwrap();
@@ -7228,6 +7237,14 @@ fn generate_site_screenshots() {
         assert!(right_edge(&title) < time["x"].as_f64().unwrap());
         assert_eq!(right_edge(&time), right_edge(&preview));
         assert!(!time["text"].as_str().unwrap().is_empty());
+        if snapshot_time.is_some() {
+            let expected = if minutes == 0 {
+                "Just now".to_owned()
+            } else {
+                format!("{minutes}m ago")
+            };
+            assert_eq!(time["text"], expected);
+        }
         control(&f, p, &format!("activity_row:{row}"));
         let reader = inspect_as(&f, p, Some("dark"));
         let reply = reader.directory(&format!("reader_reply:{row}"));

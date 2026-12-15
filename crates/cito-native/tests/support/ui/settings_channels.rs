@@ -2285,6 +2285,105 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
     );
 }
 
+fn assert_delivery_picker(s: &Value, selected: &str) {
+    let picker = s.settings("channel_delivery_mode:channel");
+    let title = match selected {
+        "primary" => "Replies & Alerts (Primary)",
+        "outbound_only" => "Alerts Only (Shared Bot)",
+        _ => panic!("Unexpected selection: {selected}"),
+    };
+    assert_eq!(picker["hidden"], false);
+    assert_eq!(picker["selected_id"], selected);
+    assert_eq!(picker["text"], title);
+    assert_eq!(picker["accessibility_value"], title);
+    assert_eq!(picker["tooltip"], title);
+}
+
+fn focused_delivery_flip(initial: &str, draft: Option<&str>) {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    let channel = &mut cfg["channels"][0];
+    channel["supports_outbound_only"] = json!(true);
+    channel["inbound_mode"] = json!(initial);
+    channel["service_label"] = json!("@studio_bot");
+    channel["configured"] = json!(true);
+    channel["status"] = json!("ready");
+    channel["can_pair"] = json!(false);
+    open_settings(&f, p, &cfg, "channels");
+    control(&f, p, "edit_hub_service:channel");
+    let mode = "channel_delivery_mode:channel";
+    let secret = "channel_field:channel:secret";
+    if let Some(choice) = draft {
+        pick(&f, p, mode, choice);
+    }
+    f.send(p, json!({"op":"test_focus_field","id":secret}));
+    let before = inspect_mounted(&f, p);
+    assert_snapshot_clean(&before);
+    assert_eq!(before["field_editors"][0]["id"], secret);
+    assert_delivery_picker(&before, draft.unwrap_or(initial));
+    let selected = draft.unwrap_or("primary");
+    let check = |committed: &str| {
+        let s = inspect_mounted(&f, p);
+        assert_snapshot_clean(&s);
+        assert_eq!(s["settings_rebuild_deferred"], true);
+        assert_eq!(s["field_editors"][0]["id"], secret);
+        assert_eq!(s["field_editors"][0]["attached"], true);
+        assert_eq!(
+            s["field_editors"][0]["instance"],
+            before["field_editors"][0]["instance"]
+        );
+        for id in [secret, mode] {
+            assert_eq!(s.settings(id)["instance"], before.settings(id)["instance"]);
+        }
+        assert_eq!(
+            s.settings("stratum_hub_title:channel")["text"],
+            format!("@studio_bot · Current: {committed}")
+        );
+        assert_eq!(
+            s.settings("settings_channel_status:channel")["text"],
+            "Connected"
+        );
+        assert_delivery_picker(&s, selected);
+    };
+    // Matching a draft is not an acknowledgement. Flip back to expose a lost draft.
+    if let Some(choice) = draft {
+        cfg["channels"][0]["inbound_mode"] = json!(choice);
+        f.send(p, json!({"op":"settings","hub":"personal","settings":cfg}));
+        check("Alerts only");
+    }
+    cfg["channels"][0]["inbound_mode"] = json!("primary");
+    f.send(p, json!({"op":"settings","hub":"personal","settings":cfg}));
+    check("Replies enabled");
+    let stale = inspect_frame(
+        &f,
+        p,
+        json!({"op":"test_inspect_status","id":mode,"choice":initial}),
+    );
+    assert_eq!(
+        stale["semantic_violations"],
+        json!(["channel_delivery_picker: channel(personal)"])
+    );
+    assert_eq!(f.frames_for(p, "save_hub_service").count(), 0);
+    control(&f, p, "save_hub_service:channel");
+    check("Replies enabled");
+    let saved = latest(&f, p, "save_hub_service");
+    assert_eq!(saved["hub"], "personal");
+    assert_eq!(saved["channel_id"], "channel");
+    assert_eq!(saved["inbound_mode"], selected);
+    assert_eq!(saved["values"], json!({}));
+}
+
+#[test]
+fn focused_secret_follows_passive_delivery_flip_without_draft() {
+    focused_delivery_flip("outbound_only", None);
+}
+
+#[test]
+fn focused_secret_preserves_delivery_draft_across_passive_flips() {
+    focused_delivery_flip("primary", Some("outbound_only"));
+}
+
 #[test]
 fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
     let _lock = serial();
@@ -2329,7 +2428,11 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
         };
         assert_eq!(title["text"], format!("@studio_bot · {prefix}{expected}"));
         assert_eq!(title["tooltip"], title["text"]);
-        assert_eq!(mounted.settings(mode)["selected_id"], json!(draft));
+        if let Some(selected) = draft {
+            assert_delivery_picker(&mounted, selected);
+        } else {
+            assert!(mounted.settings(mode).is_null());
+        }
         let probe = inspect_frame(
             &f,
             p,
@@ -2340,6 +2443,57 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
             probe["semantic_violations"],
             json!(["channel_delivery: channel(personal)"])
         );
+    };
+    let capture_mode = |name: &str, selected: Option<&str>| {
+        let Some(dir) = std::env::var_os("CITO_TEST_SNAPSHOT_DIR") else {
+            return;
+        };
+        for (style, raw) in [("overlay", 1), ("legacy", 0)] {
+            f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+            for (width, height) in [(480, 360), (520, 460)] {
+                f.send(p, json!({"op":"test_resize_panel","surface":"settings","width":width,"height":height}));
+                f.send(p, json!({"op":"test_settings_scroll","offset":0}));
+                for appearance in ["light", "dark"] {
+                    let s = inspect_as(&f, p, Some(appearance));
+                    let viewport = s.settings("settings_channels_tab");
+                    assert_eq!(viewport["scroller_style"], raw);
+                    assert!(viewport["fully_visible_rows"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("stratum_hub:channel")));
+                    assert_eq!(
+                        s.settings(heading)["text"],
+                        if selected.is_some() {
+                            "@studio_bot · Current: Alerts only"
+                        } else {
+                            "@studio_bot · Alerts only"
+                        }
+                    );
+                    if let Some(selected) = selected {
+                        assert_delivery_picker(&s, selected);
+                    } else {
+                        assert!(s.settings(mode).is_null());
+                    }
+                    if name == "mode-save-failed" {
+                        assert_eq!(
+                            s.settings("settings_error_label")["text"],
+                            "Service save failed."
+                        );
+                    }
+                    let path = std::path::Path::new(&dir).join(format!(
+                        "settings-channels-{name}-{width}x{height}-{style}-{appearance}.png"
+                    ));
+                    capture_png(
+                        &f,
+                        p,
+                        "settings",
+                        &path,
+                        Some(appearance),
+                        Some((width * 2, height * 2)),
+                    );
+                }
+            }
+        }
     };
     let link = "reuse_channel_binding:channel";
     assert_eq!(s.settings(link)["tooltip"], "Link @alice (from 'work')");
@@ -2392,6 +2546,8 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
     cfg["channels"][0]["configured"] = json!(true);
     cfg["channels"][0]["status"] = json!("ready");
     cfg["channels"][0]["display_label"] = reuse["display_label"].clone();
+    cfg["channels"][0]["fields"][1]["value"] = reuse["values"]["account"].clone();
+    cfg["channels"][0]["fields"][1]["configured"] = json!(true);
     cfg["channels"][0]["reusable_binding"] = Value::Null;
     f.send(p, json!({"op":"settings","hub":"personal","request_id":save["request_id"],"source_op":"channel_save","ok":true,"settings":cfg}));
     let s = inspect(&f, p);
@@ -2418,11 +2574,18 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
     cfg["channels"][0]["can_pair"] = json!(false);
     f.send(p, json!({"op":"settings","hub":"personal","request_id":change["request_id"],"source_op":"save_hub_service","ok":true,"settings":cfg}));
     assert_mode("outbound_only", None);
+    if std::env::var_os("CITO_TEST_SNAPSHOT_DIR").is_some() {
+        // Let the earlier personal Save confirmation expire before the resting capture.
+        wait(|| inspect_mounted(&f, p).settings("channel_summary:channel")["text"] == "@alice");
+    }
+    capture_mode("outbound-only-summary", None);
     control(&f, p, edit);
     assert_mode("outbound_only", Some("outbound_only"));
+    capture_mode("outbound-only-editor", Some("outbound_only"));
     pick(&f, p, mode, "primary");
     assert_mode("outbound_only", Some("primary"));
     render_png(&f, p, "settings", "settings-channels-primary-draft.png");
+    capture_mode("primary-draft", Some("primary"));
     control(&f, p, save_service);
     let attempted = latest(&f, p, "save_hub_service");
     assert_eq!(attempted["inbound_mode"], "primary");
@@ -2436,6 +2599,7 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
     );
     assert_eq!(failed.settings(save_service)["enabled"], true);
     render_png(&f, p, "settings", "settings-channels-mode-save-failed.png");
+    capture_mode("mode-save-failed", Some("primary"));
 
     // A passive commit must update the mounted heading without replacing the editor.
     let secret = "channel_field:channel:secret";

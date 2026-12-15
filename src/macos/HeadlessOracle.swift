@@ -29,6 +29,8 @@ private final class OracleFieldCell: NSTextFieldCell {
 private var reactivatedPIDKey: UInt8 = 0
 
 extension Companion {
+    static var snapshotActivityNow: Date?
+
     var lastReactivatedPID: pid_t {
         get { (objc_getAssociatedObject(self, &reactivatedPIDKey) as? NSNumber)?.int32Value ?? 0 }
         set { objc_setAssociatedObject(self, &reactivatedPIDKey, NSNumber(value: newValue), .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
@@ -201,6 +203,10 @@ extension Companion {
                 panel?.setContentSize(NSSize(width: width, height: height))
                 return true
             }
+            if op == "test_activity_time" {
+                Self.snapshotActivityNow = (object["timestamp"] as? String).flatMap(activityDate)
+                return true
+            }
             if op == "test_composer_time", let seconds = object["seconds"] as? TimeInterval {
                 composerNow = { Date(timeIntervalSinceReferenceDate: seconds) }
                 layoutComposer()
@@ -355,6 +361,15 @@ extension Companion {
                 let attributes: [NSAttributedString.Key: Any] = object["faint"] as? Bool == true ? [.foregroundColor: NSColor.clear] : [:]
                 field.placeholderAttributedString = NSAttributedString(string: String(repeating: original.string, count: 4), attributes: attributes)
                 observe(in: requestedAppearance()) { inspectMenu() }
+                return true
+            }
+            if op == "test_inspect_status", let id = object["id"] as? String,
+               let root = mountedChannelsSettings, let picker: InventoryPicker = findView(in: root, id: id),
+               let choice = object["choice"] as? String {
+                let original = picker.selectedItem
+                defer { picker.select(original) }
+                picker.select(picker.itemArray.first { $0.identifier?.rawValue == choice })
+                observe(in: requestedAppearance()) { inspectMenu(mountedOnly: true) }
                 return true
             }
             if op == "test_inspect_status", let id = object["id"] as? String,
@@ -1407,6 +1422,15 @@ extension Companion {
                     if !valid { semanticViolations.append("channel_status: \(viewID)(\(channels.hub))") }
                 }
             }
+            if visible, let picker = view as? InventoryPicker, let id = stripPrefix("channel_delivery_mode:", from: name(picker)),
+               let channels, let row = channels.inventory.first(where: { $0.id == id }) {
+                let ui = channels.editors[channelEditorKey(hub: channels.hub, channel: id)]
+                let expected = row.editorDeliveryMode(ui)
+                if picker.selectedItem?.identifier?.rawValue != expected.rawValue || picker.titleOfSelectedItem != expected.title ||
+                    picker.accessibilityValue() as? String != expected.title {
+                    semanticViolations.append("channel_delivery_picker: \(id)(\(channels.hub))")
+                }
+            }
             if visible, let picker = view as? InventoryPicker, let row = stripPrefix("more:", from: name(picker)),
                let entry = fleetEntry(for: row) {
                 let copy = picker.menu?.items.first { $0.identifier?.rawValue == "copy" }
@@ -1859,7 +1883,11 @@ extension Companion {
                 // NSButton's native cell supplies the role and value in offscreen windows.
                 let cell = (control as? NSButton)?.cell
                 result["accessibility_role"] = (cell?.accessibilityRole() ?? control.accessibilityRole())?.rawValue ?? ""
-                if let value = (cell?.accessibilityValue() ?? control.accessibilityValue()) as? NSNumber { result["accessibility_value"] = value }
+                if let picker = control as? InventoryPicker {
+                    result["accessibility_value"] = picker.accessibilityValue() as? String
+                } else if let value = (cell?.accessibilityValue() ?? control.accessibilityValue()) as? NSNumber {
+                    result["accessibility_value"] = value
+                }
                 if name(control) == "open_remote_mcp_guide" {
                     result["opens_external_url"] = remoteMCPGuideDestination != nil
                 }

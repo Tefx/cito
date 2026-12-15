@@ -234,9 +234,13 @@ func activityDate(_ timestamp: String) -> Date? {
 }
 
 func relativeTime(_ timestamp: String) -> String {
-    let date = activityDate(timestamp)
-    guard let date = date else { return "Just now" }
-    let seconds = max(0, Date().timeIntervalSince(date))
+    guard let date = activityDate(timestamp) else { return "Just now" }
+    #if CITO_HEADLESS_ORACLE
+    let now = Companion.snapshotActivityNow ?? Date()
+    #else
+    let now = Date()
+    #endif
+    let seconds = max(0, now.timeIntervalSince(date))
     if seconds < 60 { return "Just now" }
     if seconds < 3600 { return "\(Int(seconds / 60))m ago" }
     if seconds < 86400 { return "\(Int(seconds / 3600))h ago" }
