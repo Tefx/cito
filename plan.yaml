@@ -81839,7 +81839,7 @@ phases:
   - id: v108.verify-runtime
     name: Independent Runtime, Real-SSE Continuity, Keyboard/AX & Isolated Smoke Verification
       (F10, no_repo_change)
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent read-only runtime, real-SSE continuity, keyboard/AX,\
       \ release-artifact, and isolated sandbox daemon<->AppKit live smoke verification\
@@ -81893,10 +81893,12 @@ phases:
     depends_on:
     - v108.consolidate-docs-captures-release
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-15T22:17:22.884825Z'
   - id: v108.verify-visual
     name: Independent Visual, Typography/Hierarchy & Retina Capture Audit (S07, F10,
       no_repo_change)
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent read-only multimodal visual, typography/spacing (`S07`),\
       \ contrast, hierarchy, and `docs/EXPERIENCE.md` / `docs/DESIGN.md` conformance\
@@ -81951,6 +81953,8 @@ phases:
     depends_on:
     - v108.consolidate-docs-captures-release
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-15T22:17:22.885253Z'
   - id: v108.gate
     name: Independent FULL Acceptance Gate (v108, no_repo_change)
     status: pending
