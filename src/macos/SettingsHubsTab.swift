@@ -139,10 +139,6 @@ extension Hub {
         }
     }
 
-    func representsSettingsDiagnostic(_ text: String) -> Bool {
-        text == settingsRowDetail || (readiness.requiresAuthentication && representsDiagnostic(text))
-    }
-
     var settingsRowSubtitle: String {
         let local = is_builtin == true
         let auth = ["none":"No Auth", "token":"Shared Token", "oidc":"Team Sign-In"][auth_mode] ?? "Network"

@@ -103,7 +103,8 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
 
     func documentHeight(for viewportHeight: CGFloat) -> CGFloat {
         let bottomCard = subviews.map { $0.frame.minY }.min() ?? bounds.height
-        return max(viewportHeight, bounds.height - bottomCard + 8)
+        // Match the top inset and reserve the gap inside the account card.
+        return max(viewportHeight, bounds.height - bottomCard + CitoMetrics.gap)
     }
 
     func channelField(_ id: String) -> (ChannelSetupItem, ChannelFieldItem)? {
@@ -1118,14 +1119,11 @@ extension Companion {
                 ? 40 + serviceHeaderHeight + guideSpace + hubFieldsH + deliveryModeHeight : serviceHeaderHeight + (service == .summary ? 8 : 14)
             let collapsedSummary = ch.display_label ?? userFields.first?.value ?? "Paired"
             let confirmedSummary = collapsedSummary + " · ✓ Saved"
-            // Align the resting account summary with the channel title above it.
-            let collapsedSummaryX: CGFloat = 44 - 12
-            let collapsedSummaryWidth = stratumTextWidth - (collapsedSummaryX - 12)
-            let collapsedSummaryHeight = max(16, measureWrappedHeight(confirmedSummary, width: collapsedSummaryWidth - allowance, font: .systemFont(ofSize: 10)))
+            let collapsedSummaryHeight = max(16, measureWrappedHeight(confirmedSummary, width: stratumTextWidth - allowance, font: .systemFont(ofSize: 10)))
             // Only a configured account has header actions above the fields.
             let userHeaderHeight: CGFloat = ch.configured ? 64 : 28
             let collapsedActionsY: CGFloat = 2
-            let collapsedSummaryY = collapsedActionsY + 24 + 2
+            let collapsedSummaryY = collapsedActionsY + 24 + 6
             let userStratumH: CGFloat = !gatewayActive ? 0 : (personalCollapsed ? collapsedSummaryY + collapsedSummaryHeight : userHeaderHeight + personalGuideSpace + userFieldsH + (instructionHeight > 0 ? instructionHeight + 34 : 0) + 34)
             let channelResult = channelTestResult(ch, ui: channelUi)
             let showDetail = ch.warning == true || channelResult != nil
@@ -1484,7 +1482,7 @@ extension Companion {
                 let key = channelSaveFeedbackKey(channelKey, scope: "user")
                 let saved = feedback.deadline(key) != nil
                 let summary = textLabel(saved ? confirmedSummary : collapsedSummary,
-                    NSRect(x: collapsedSummaryX, y: collapsedSummaryY, width: collapsedSummaryWidth, height: collapsedSummaryHeight), size: 10, color: CitoPalette.secondaryText)
+                    NSRect(x: 12, y: collapsedSummaryY, width: stratumTextWidth, height: collapsedSummaryHeight), size: 10, color: CitoPalette.secondaryText)
                 summary.identifier = NSUserInterfaceItemIdentifier("channel_summary:\(ch.id)")
                 summary.toolTip = summary.stringValue; summary.lineBreakMode = .byWordWrapping; summary.maximumNumberOfLines = 0
                 if saved {

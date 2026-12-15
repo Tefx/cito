@@ -682,13 +682,18 @@ fn host_access_receipt_owns_the_banner_and_committed_warnings_use_advisory_ink()
     let retry = latest(&f, p, "set_host_hub");
     assert_ne!(retry["request_id"], request["request_id"]);
     let warning = "Saved; refresh will retry.";
+    let maintenance = "Cleanup pending.";
     send_ui_fixture(
         &f,
         p,
-        json!({"op":"state","source_op":"set_host_hub","request_id":retry["request_id"],"ok":true,"committed":true,"warning":warning}),
+        json!({"op":"state","source_op":"set_host_hub","request_id":retry["request_id"],"ok":true,"committed":true,
+            "warning":warning,"maintenance_warning":maintenance}),
     );
     let settled = inspect(&f, p);
-    assert_eq!(settled.settings("settings_error_label")["text"], warning);
+    assert_eq!(
+        settled.settings("settings_error_label")["text"],
+        format!("{warning}\n{maintenance}")
+    );
     assert_eq!(
         settled.settings("settings_error_label")["diagnostic_tone"],
         "advisory"
@@ -1743,15 +1748,27 @@ fn check_human_reply_round_trip(pruned: bool) {
     assert_eq!(render_state(&codex, ui)["composer_reference"], Value::Null);
     let newer = "Newer unsent edit";
     input(newer);
+    let maintenance = success["maintenance_warning"].clone();
+    assert_eq!(success["warning"], maintenance);
     codex.send(ui, success);
     let settled = inspect(&codex, ui);
     assert_eq!(settled["composer_open"], true);
     assert_eq!(settled.directory("composer_input")["text"], newer);
-    if !pruned {
-        assert!(settled.directory("directory_warning_label")["text"]
-            .as_str()
-            .unwrap()
-            .contains("local sent history"));
+    let advisory = settled.directory("directory_warning_label");
+    if pruned {
+        assert_eq!(advisory["hidden"], true);
+    } else {
+        assert_eq!(advisory["hidden"], false);
+        assert_eq!(advisory["text"], maintenance);
+        assert_eq!(advisory["tooltip"], maintenance);
+        assert_eq!(
+            advisory["text"]
+                .as_str()
+                .unwrap()
+                .matches("local sent history")
+                .count(),
+            1
+        );
     }
     assert_eq!(
         render_state(&codex, ui)["composer_reference"],

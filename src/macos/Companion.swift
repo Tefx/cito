@@ -51,7 +51,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var harnesses: [HarnessMeta] = []
     var harnessMap: [String: HarnessMeta] { Dictionary(uniqueKeysWithValues: harnesses.map { ($0.id, $0) }) }
     var selectedTargetHub: String = "" { didSet { discardOutOfScopeBanners() } }
-    var expandedSessionActions = Set<String>()
     var sessionRenameDraft: (key: String, initialTitle: String, text: String)?
     var renamingSessionKey: String? { sessionRenameDraft?.key }
     weak var renameField: NSTextField?

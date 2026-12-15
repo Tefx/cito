@@ -128,14 +128,8 @@ extension Companion {
     func settingsProjectionRepresents(_ diagnostic: Diagnostic) -> Bool {
         guard activeSettingsTab == .hubs, settingsVisible, mountedUpdates == nil else { return false }
         let inline = [hubForm.isOpen ? hubForm.error : nil, hostPort.error].compactMap { $0 }
-        if inline.contains(where: { $0.advisory == diagnostic.advisory && diagnostic.isRepresented(by: $0.owner) }) { return true }
-        // A Hub row may already display this recovery error. Only its own
-        // action and authority can let that row claim the banner.
-        guard !hubForm.isOpen, !diagnostic.advisory, let owner = diagnostic.owner,
-              owner.op == "hub_action", !owner.hub.isEmpty,
-              let row = resolvedSettingsHubs.first(where: { $0.name == owner.hub }),
-              owner.control.map({ $0.authority == ControlAuthority(row) }) ?? (owner.requestID == nil) else { return false }
-        return row.representsSettingsDiagnostic(diagnostic.message.trimmedWhitespace)
+        // Passive Hub readiness has no request owner, even when its text matches.
+        return inline.contains { $0.advisory == diagnostic.advisory && diagnostic.isRepresented(by: $0.owner) }
     }
 
     func settingsPresentation() -> SettingsPresentation {
@@ -731,10 +725,11 @@ extension Companion {
     private func layoutSettingsScroll(_ scroll: NSScrollView, top: CGFloat, keepTop: Bool = false) {
         let height = top - scroll.frame.minY
         guard scroll.frame.height != height else { return }
-        // Resize from the pre-layout anchor. Preserve the document origin for
-        // a scrolled editor, but follow the top edge for a resting viewport.
+        // A mounted editor owns its origin even at the top: a receipt banner
+        // must not move it. Resting documents follow their top edge on resize.
         let origin = scroll.contentView.bounds.origin
-        let atTop = origin.y + scroll.contentSize.height >= (scroll.documentView?.frame.height ?? 0) - 1
+        let editing = settingsFieldControls.values.contains { $0.enclosingScrollView === scroll && $0.currentEditor() != nil }
+        let atTop = !editing && origin.y + scroll.contentSize.height >= (scroll.documentView?.frame.height ?? 0) - 1
         scroll.setFrameSize(NSSize(width: scroll.frame.width, height: height))
         let maxY = max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height)
         scroll.contentView.scroll(to: NSPoint(x: origin.x, y: keepTop || atTop ? maxY : min(maxY, max(0, origin.y))))

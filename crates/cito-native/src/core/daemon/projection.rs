@@ -1620,9 +1620,18 @@ impl DaemonService {
         frame: &mut Value,
         scope: &DirectoryScope,
         warnings: &Value,
-        query_error: Option<&str>,
     ) {
         use DirectoryStatus::*;
+        let constraint = match scope {
+            DirectoryScope::Resolved(_) => "resolved",
+            DirectoryScope::Unknown => "unknown",
+            DirectoryScope::Conflict => "conflict",
+        };
+        frame["effective_scope"] =
+            json!({"constraint":constraint,"hubs":scope.hubs(),"searched_hubs":[]});
+        if frame["op"] == "error" {
+            return;
+        }
         let mut searched = Vec::new();
         let mut outcomes = Vec::new();
         let mut companion_warnings = Vec::new();
@@ -1654,8 +1663,6 @@ impl DaemonService {
                     MissingSlot,
                     Some("Hub is configured, but its connection is not available."),
                 )
-            } else if query_error.is_some() {
-                (Unknown, None)
             } else {
                 searched.push(hub);
                 match warnings.get(hub.as_str()).copied() {
@@ -1673,15 +1680,9 @@ impl DaemonService {
             outcomes.push(json!({"hub":hub,"status":status.wire(),"detail":detail}));
             statuses.push(status);
         }
-        let constraint = match scope {
-            DirectoryScope::Resolved(_) => "resolved",
-            DirectoryScope::Unknown => "unknown",
-            DirectoryScope::Conflict => "conflict",
-        };
         let status = match scope {
             DirectoryScope::Unknown => Unknown,
             DirectoryScope::Conflict => Conflict,
-            DirectoryScope::Resolved(_) if query_error.is_some() => Unknown,
             DirectoryScope::Resolved(_) => match statuses.first() {
                 None => Unknown,
                 Some(&first) if statuses.iter().all(|&status| status == first) => first,
@@ -1689,10 +1690,8 @@ impl DaemonService {
                 Some(_) => Unavailable,
             },
         };
-        let detail = query_error.map(|error| record_warning(string(frame, "hub"), status, error));
-        frame["effective_scope"] =
-            json!({"constraint":constraint,"hubs":scope.hubs(),"searched_hubs":searched});
-        frame["query_outcome"] = json!({"status":status.wire(),"detail":detail});
+        frame["effective_scope"]["searched_hubs"] = json!(searched);
+        frame["query_outcome"] = json!({"status":status.wire(),"detail":null});
         frame["hub_outcomes"] = json!(outcomes);
         frame["warnings"] = json!(companion_warnings);
         frame["warning_kinds"] = json!(warning_kinds);

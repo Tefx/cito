@@ -69,6 +69,23 @@ fn message_command(f: &Fixture, ui: usize, identity: &str, title: &str) {
     directory_command(f, ui, &format!("reader_actions:{identity}"), title);
 }
 
+#[track_caller]
+pub(super) fn assert_message_actions(reader: &Value, identity: &str, unread_human: bool) {
+    let control = reader.directory(&format!("reader_actions:{identity}"));
+    assert_eq!(control["hidden"], false, "{identity}");
+    let titles: Vec<_> = control["options"]
+        .as_array()
+        .expect("native Message Actions menu")
+        .iter()
+        .map(|item| item["title"].as_str().unwrap())
+        .collect();
+    if unread_human {
+        assert_eq!(titles, ["Mark Read", "Remove…"], "{identity}");
+    } else {
+        assert_eq!(titles, ["Remove…"], "{identity}");
+    }
+}
+
 #[test]
 fn real_daemon_empty_search_placeholder_meets_aa_in_both_modes_and_appearances() {
     let _lock = serial();
@@ -819,7 +836,83 @@ fn structured_hub_scope_and_failed_refresh_fence_rows_counts_and_rename() {
         wait(|| find().is_some());
         find().unwrap()
     };
-    let late = projection(&failed);
+    // Fail Find's real MRU read, leaving Activity readable and the route resolved.
+    let db = f.db("state.sqlite");
+    db.execute("ALTER TABLE directory_mru RENAME TO saved_mru", &[])
+        .unwrap();
+    let legacy = f.action_ok(failed.clone());
+    db.execute("ALTER TABLE saved_mru RENAME TO directory_mru", &[])
+        .unwrap();
+    assert_eq!(legacy["op"], "directory");
+    assert_eq!(legacy["peers"], json!([]));
+    assert_eq!(legacy["matched_count"], 0);
+    assert!(legacy["warnings"][0]
+        .as_str()
+        .unwrap()
+        .contains("directory_mru"));
+    assert!(legacy.get("query_outcome").is_none());
+    let receipt = || {
+        ui_frames(&f)
+            .into_iter()
+            .find(|frame| frame["request_id"] == failed["request_id"])
+    };
+    wait(|| receipt().is_some());
+    let error = receipt().unwrap();
+    assert_eq!(error["op"], "error", "{error}");
+    assert_eq!(error["source_op"], "query_directory");
+    assert_eq!(
+        error["effective_scope"],
+        json!({"constraint":"resolved","hubs":["work"],"searched_hubs":[]})
+    );
+    assert!(error.get("peers").is_none());
+    assert!(error.get("query_outcome").is_none());
+    f.send(ui, error.clone());
+    let held = inspect_mounted(&f, ui);
+    assert_eq!(held.directory(title)["text"], "Preserved title");
+    assert_eq!(held.directory(rename)["enabled"], false);
+    control(&f, ui, rename);
+    control(&f, ui, "directory_rename_cancel");
+    let stale = inspect_mounted(&f, ui);
+    assert_eq!(stale["directory_selected_id"], id);
+    assert_eq!(stale.directory(&copy)["enabled"], false);
+    assert_eq!(stale.directory(&more)["enabled"], false);
+    assert_eq!(
+        stale.directory("directory_summary")["text"],
+        format!(
+            "Stale · {}",
+            live.directory("directory_summary")["text"]
+                .as_str()
+                .unwrap()
+        )
+    );
+    let notice = stale.directory("directory_warning_label");
+    assert_eq!(
+        notice["text"],
+        "Cannot refresh Directory. Previous results are stale."
+    );
+    assert_eq!(notice["tooltip"], error["error"]);
+    assert_eq!(stale.directory("directory_query_retry")["enabled"], true);
+    assert_eq!(f.frames_for(ui, "rename_session").count(), 0);
+    assert_eq!(f.frames_for(ui, "query_directory").count(), before + 1);
+    control(&f, ui, "directory_query_retry");
+    let fresh = latest(&f, ui, "query_directory");
+    f.send(ui, projection(&fresh));
+    let recovered = inspect(&f, ui);
+    assert_eq!(recovered.directory(&copy)["enabled"], true);
+    assert_eq!(
+        recovered.directory("directory_summary")["text"],
+        live.directory("directory_summary")["text"]
+    );
+    assert_eq!(
+        recovered.directory("directory_warning_label")["hidden"],
+        true
+    );
+    directory_command(&f, ui, &more, "Rename…");
+    super::settlement::input_field_editor(&f, ui, title, "Preserved title");
+    let before = f.frames_for(ui, "query_directory").count();
+    search("hub:work Release review");
+    wait(|| f.frames_for(ui, "query_directory").count() > before);
+    let late = projection(&latest(&f, ui, "query_directory"));
     let mut malformed = late.clone();
     malformed["peers"] = json!("not an array");
     f.send(ui, malformed);
@@ -3398,14 +3491,18 @@ fn activity_projection_is_atomic_and_only_unread_human_replies_acknowledge() {
             reader.directory(&format!("reader_copy:personal:{id}"))["enabled"],
             true
         );
-        for action in ["reader_reply", "mark_read_activity"] {
-            assert!(reader
-                .directory(&format!("{action}:personal:{id}"))
-                .is_null());
-        }
+        assert!(reader
+            .directory(&format!("reader_reply:personal:{id}"))
+            .is_null());
+        assert_message_actions(&reader, &format!("personal:{id}"), false);
     }
     for id in ["human-read", "human-unread"] {
         control(&f, p, &format!("activity_row:personal:{id}"));
+        assert_message_actions(
+            &inspect(&f, p),
+            &format!("personal:{id}"),
+            id == "human-unread",
+        );
         control(&f, p, &format!("reader_reply:personal:{id}"));
         assert_eq!(inspect(&f, p)["composer_reply_signal_id"], id);
         f.send(p, json!({"op":"test_composer_input","value":"Reply"}));
@@ -3502,9 +3599,8 @@ fn retained_activity_details_recover_disabled_and_missing_hubs_only_for_the_curr
                 s.directory(&format!("activity_details:work:{id}"))["enabled"],
                 true
             );
-            for action in ["reader_reply", "mark_read_activity"] {
-                assert!(s.directory(&format!("{action}:work:{id}")).is_null());
-            }
+            assert!(s.directory(&format!("reader_reply:work:{id}")).is_null());
+            assert_message_actions(&s, &format!("work:{id}"), false);
         }
         for hub in ["work", "cloud"] {
             control(&f, p, &format!("activity_row:{hub}:retained"));
@@ -3611,6 +3707,16 @@ fn retained_activity_details_recover_disabled_and_missing_hubs_only_for_the_curr
 #[test]
 fn appkit_activity_copy_cancels_a_press_when_a_correlated_refresh_reuses_the_row() {
     let _lock = serial();
+    tracked_reader_refresh("reader_copy", None);
+}
+
+#[test]
+fn appkit_activity_remove_cannot_retarget_a_native_menu_across_a_correlated_refresh() {
+    let _lock = serial();
+    tracked_reader_refresh("reader_actions", Some("Remove…"));
+}
+
+fn tracked_reader_refresh(command: &str, title: Option<&str>) {
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_activity");
@@ -3634,6 +3740,11 @@ fn appkit_activity_copy_cancels_a_press_when_a_correlated_refresh_reuses_the_row
         original.directory("reader_copy:personal:a")["hidden"],
         false
     );
+    assert_message_actions(&original, "personal:a", false);
+    assert_eq!(
+        original.directory("reader_actions:personal:a")["options"][0]["enabled"],
+        true
+    );
     let request = latest(&f, p, "query_directory");
     let mut refresh = json!({"op":"directory","peers":[],"activity":activity(["b", "c", "d"]),"activity_filter":"all","activity_snapshot":"4:fixture"});
     for key in ["request_id", "query", "scope", "harness"] {
@@ -3641,9 +3752,14 @@ fn appkit_activity_copy_cancels_a_press_when_a_correlated_refresh_reuses_the_row
     }
     f.send(
         p,
-        json!({"op":"test_tracked_row_press","id":"reader_copy:personal:a","refresh":refresh}),
+        json!({"op":"test_tracked_row_press","id":format!("{command}:personal:a"),"title":title,"refresh":refresh}),
     );
     wait(|| f.output(p, true).contains("tracked-row-release"));
+    if let Some(title) = title {
+        assert!(f
+            .output(p, true)
+            .contains(&format!("tracked-menu-release {title} true")));
+    }
     let refreshed = inspect(&f, p);
     assert!(refreshed.directory("reader_copy:personal:a").is_null());
     assert_eq!(
@@ -3676,7 +3792,11 @@ fn appkit_activity_copy_cancels_a_press_when_a_correlated_refresh_reuses_the_row
     );
     assert_eq!(inspect(&f, p)["clipboard"], "Approve?");
     message_command(&f, p, "personal:b", "Remove…");
-    assert_eq!(latest(&f, p, "clear_activity_history")["signal_id"], "b");
+    let remove = latest(&f, p, "clear_activity_history");
+    assert_eq!(remove["signal_id"], "b");
+    assert_eq!(remove["hub"], "personal");
+    assert_eq!(remove["activity_snapshot"], "4:fixture");
+    assert_eq!(f.frames_for(p, "clear_activity_history").count(), 1);
 }
 
 #[test]
@@ -3975,11 +4095,10 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
         })
     });
     let agent_reader = inspect(&f, p);
-    for action in ["reader_reply", "mark_read_activity"] {
-        assert!(agent_reader
-            .directory(&format!("{action}:personal:personal:sig_read"))
-            .is_null());
-    }
+    assert!(agent_reader
+        .directory("reader_reply:personal:personal:sig_read")
+        .is_null());
+    assert_message_actions(&agent_reader, "personal:personal:sig_read", false);
     control(&f, p, "reader_reply:personal:personal:sig_read");
     f.send(p, json!({"op":"test_directory_key","key":"return"}));
     assert_eq!(inspect(&f, p)["composer_open"], false);

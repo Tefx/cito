@@ -430,6 +430,15 @@ fn inspect_as(f: &Fixture, p: usize, appearance: Option<&str>) -> Value {
     assert_snapshot_clean(&snapshot);
     snapshot
 }
+#[track_caller]
+fn is_green(node: &Value, plane: &str) -> bool {
+    let rgba = node[plane]
+        .as_array()
+        .unwrap_or_else(|| panic!("missing {plane}: {node}"));
+    let [r, g, b, a] = [0, 1, 2, 3].map(|i| rgba[i].as_f64().unwrap());
+    a > 0.5 && g > r + 0.1 && g > b + 0.1
+}
+
 fn nodes(tree: &Value) -> Vec<Value> {
     let mut result = Vec::new();
     if let Some(rows) = tree.as_array() {

@@ -549,19 +549,6 @@ func statusLabel(_ text: String, frame: NSRect, status: CitoPalette.Status,
     return label
 }
 
-// Settings Channels still uses the first child's stroke as a status-change
-// witness. Keep that overload until the Channels surface adopts semantic status.
-func statusLabel(_ text: String, frame: NSRect, color: NSColor, filled: Bool = true, size: CGFloat = 11) -> SurfaceView {
-    var frame=frame
-    frame.size.width=min(frame.width,ceil(measureTextWidth(text,font:.systemFont(ofSize:size,weight:.medium)))+16)
-    let row=roundedView(frame,radius:0,color:.clear)
-    let dot=roundedView(NSRect(x:0,y:floor((frame.height-6)/2),width:6,height:6),radius:3,color:filled ? color : .clear,border:filled ? nil : color)
-    let label=textLabel(text,NSRect(x:12,y:0,width:max(0,frame.width-12),height:frame.height),size:size,weight:.medium,color:color)
-    label.lineBreakMode = .byTruncatingMiddle
-    row.addSubview(dot); row.addSubview(label); row.toolTip=text
-    makeAccessible(row, role: .staticText, name: text)
-    return row
-}
 func measureTextWidth(_ text: String, font: NSFont) -> CGFloat {
     let label = NSTextField(labelWithString: text)
     label.font = font

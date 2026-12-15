@@ -357,6 +357,15 @@ extension Companion {
                 observe(in: requestedAppearance()) { inspectMenu() }
                 return true
             }
+            if op == "test_inspect_status", let id = object["id"] as? String,
+               let root = mountedChannelsSettings, let label: NSTextField = findView(in: root, id: id) {
+                let text = label.stringValue, color = label.textColor
+                defer { label.stringValue = text; label.textColor = color }
+                if let replacement = object["text"] as? String { label.stringValue = replacement }
+                if object["green"] as? Bool == true { label.textColor = CitoPalette.successText }
+                observe(in: requestedAppearance()) { inspectMenu(mountedOnly: true) }
+                return true
+            }
             if op == "test_inspect_label_height", let root = settingsPanel?.contentView,
                let id = object["id"] as? String, let height = object["height"] as? CGFloat,
                let label: NSTextField = findView(in: root, id: id) {
@@ -478,6 +487,9 @@ extension Companion {
                let down = mouseEvent(.leftMouseDown, in: control), let up = mouseEvent(.leftMouseUp, in: control) {
                 let parentPoint = root.convert(down.locationInWindow, from: nil)
                 let hit = root.hitTest(root.convert(parentPoint, to: root.superview))
+                // Retain the original native item: resolving by title after the
+                // refresh would exercise the replacement reader instead.
+                let item = (object["title"] as? String).flatMap { control.menu?.item(withTitle: $0) }
                 let timer = Timer(timeInterval: 0, repeats: false) { _ in
                     if let refresh = object["refresh"], let data = try? JSONSerialization.data(withJSONObject: refresh) {
                         self.receive(data)
@@ -491,6 +503,10 @@ extension Companion {
                 RunLoop.main.add(timer, forMode: .eventTracking)
                 hit?.mouseDown(with: down)
                 timer.invalidate()
+                if let item, item.isEnabled, let action = item.action {
+                    let delivered = NSApp.sendAction(action, to: item.target, from: item)
+                    diagnostic("tracked-menu-release \(item.title) \(delivered)")
+                }
                 diagnostic("tracked-row-release")
                 return true
             }
@@ -1000,6 +1016,7 @@ extension Companion {
         var semanticViolations: [String] = []
         let rawWireTokenPattern = "(?i:\\bbearer\\s+token\\s+required\\b|\\binvalid_grant\\b)"
         let settingsHubRows = resolvedSettingsHubs
+        let channels = mountedChannelsSettings.map { channelsPresentation(hub: $0.hub) }
         func stripPrefix(_ prefix: String, from value: String) -> String? {
             value.hasPrefix(prefix) ? String(value.dropFirst(prefix.count)) : nil
         }
@@ -1088,6 +1105,9 @@ extension Companion {
             let foreground = blended(resolved(color, in: appearance), over: surface, opacity: opacity)
             let a = luminance(foreground), b = luminance(surface)
             return (max(a,b)+0.05)/(min(a,b)+0.05)
+        }
+        func isChannelStatus(_ id: String) -> Bool {
+            id == "inbox_control_summary" || id.hasPrefix("settings_channel_status:") || id.hasPrefix("stratum_hub_status:")
         }
         func isGreenStatus(_ color: NSColor?, in appearance: NSAppearance) -> Bool {
             guard let color else { return false }
@@ -1358,35 +1378,22 @@ extension Companion {
                         semanticViolations.append("nonconnected_green_status: \(viewID)")
                     }
                 }
-                if viewID == "inbox_control_dot", let surface = view as? SurfaceView {
-                    let channelHub = mountedChannelsSettings?.hub ?? effectiveChannelHub
-                    if !channelHub.isEmpty, channelHubReadiness(channelHub) != .connected,
-                       isGreenStatus(surface.fillColor, in: surface.effectiveAppearance) {
-                        semanticViolations.append("nonconnected_green_status: inbox_control_dot(\(channelHub))")
+                if let channels, let label = view as? NSTextField, isChannelStatus(viewID) {
+                    let text = label.stringValue
+                    let green = isGreenStatus(label.textColor, in: label.effectiveAppearance)
+                    let current = channels.readiness == .connected && channels.freshness == .current
+                    let valid: Bool
+                    if viewID == "inbox_control_summary" {
+                        valid = text == channels.statusSummary.text && green == (channels.inboxCurrent && !channels.paused)
+                    } else if let id = stripPrefix("settings_channel_status:", from: viewID) {
+                        let unavailable = channels.readiness == .connected ? "Status Unknown" : channels.readiness.availabilityLabel
+                        let ready = current && channels.inventory.contains { $0.id == id && $0.status == "ready" }
+                        valid = (current || text == unavailable) && (text != "Connected" || ready) && green == (text == "Connected")
+                    } else {
+                        // Service labels are visible only for actionable diagnostics.
+                        valid = current && !green && ["Service Token Required", "Service needs attention"].contains(text)
                     }
-                }
-                let readyBadgeText: String? = viewID.hasPrefix("settings_channel_status:") ? "Connected" :
-                    (viewID.hasPrefix("stratum_hub_status:") ? "Service Ready" : nil)
-                if let readyBadgeText, let surface = view as? SurfaceView {
-                    let channelHub = mountedChannelsSettings?.hub ?? effectiveChannelHub
-                    if !channelHub.isEmpty, channelHubReadiness(channelHub) != .connected {
-                        let dot = surface.subviews.compactMap { $0 as? SurfaceView }.first
-                        let label = surface.subviews.compactMap { $0 as? NSTextField }.first
-                        let filledReady = label?.stringValue == readyBadgeText && (dot?.fillColor.alphaComponent ?? 0) > 0.5
-                        let greenDot = dot.map { isGreenStatus($0.fillColor, in: $0.effectiveAppearance) } ?? false
-                        if filledReady || greenDot {
-                            semanticViolations.append("nonconnected_green_status: \(viewID)(\(channelHub))")
-                        }
-                    }
-                }
-                if viewID.hasPrefix("session_actions_divider:"), !view.frame.isEmpty, view.alphaValue > 0.01 {
-                    let hasVisibleAction = (view.superview?.subviews ?? []).compactMap { $0 as? MenuControl }.contains { control in
-                        !control.isHidden && control.alphaValue > 0.01 && !control.frame.isEmpty &&
-                        ["rename:", "pin:", "scope:", "stop:"].contains { (control.identifier?.rawValue ?? "").hasPrefix($0) }
-                    }
-                    if !hasVisibleAction {
-                        semanticViolations.append("empty_session_divider: \(viewID)")
-                    }
+                    if !valid { semanticViolations.append("channel_status: \(viewID)(\(channels.hub))") }
                 }
             }
             if visible, let picker = view as? InventoryPicker, let row = stripPrefix("more:", from: name(picker)),
@@ -1809,7 +1816,7 @@ extension Companion {
                         : label.textColor == CitoPalette.dangerText ? "error" : "neutral"
                 }
                 result["text"] = label is NSSecureTextField ? "••••" : label.stringValue
-                if name(label).hasPrefix("settings_app_status:") || name(label) == "inbox_control_summary" {
+                if name(label).hasPrefix("settings_app_status:") || isChannelStatus(name(label)) {
                     result["foreground"] = label.textColor.map { components(resolved($0, in: label.effectiveAppearance)) }
                 }
                 result["font_size"] = label.font?.pointSize

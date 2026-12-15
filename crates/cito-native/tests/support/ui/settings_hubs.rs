@@ -1604,7 +1604,7 @@ fn mounted_hub_sign_in_settles_without_replacing_the_host_name_editor() {
 }
 
 #[test]
-fn hub_row_owns_only_the_banner_copy_it_currently_renders() {
+fn passive_hub_readiness_never_claims_an_operation_banner_by_wording() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
@@ -1664,7 +1664,7 @@ fn hub_row_owns_only_the_banner_copy_it_currently_renders() {
         if reason == Some("oidc_role_denied") {
             assert_eq!(view.settings("login_hub:work")["text"], "Switch Account");
         }
-        assert!(view.settings("settings_error_banner").is_null());
+        assert_eq!(view.settings("settings_error_label")["text"], detail);
     }
 
     control(&f, p, "open_add_hub");
@@ -1689,7 +1689,12 @@ fn hub_row_owns_only_the_banner_copy_it_currently_renders() {
     control(&f, p, "cancel_add_hub");
     let rows = inspect(&f, p);
     assert!(rows.settings("settings_hub_status:work").is_object());
-    assert!(rows.settings("settings_error_banner").is_null());
+    assert_eq!(
+        rows.settings("settings_error_label")["text"],
+        "Hub unavailable."
+    );
+    control(&f, p, "dismiss_settings_error");
+    assert!(inspect(&f, p).settings("settings_error_banner").is_null());
 }
 
 #[test]
@@ -1729,12 +1734,39 @@ fn work_sign_in_banner_is_not_owned_by_the_personal_settings_row() {
         .unwrap()
         .ends_with(" · Sign-in required"));
     assert_eq!(blocked.settings("settings_error_label")["text"], error);
+    // A different operation on the same authority refreshes both rows. Neither
+    // passive diagnostic can consume the correlated sign-in failure.
+    control(&f, p, "auto_listen_hub:work");
+    let auto = latest(&f, p, "set_auto_listen");
+    assert_eq!(auto["hub"], "work");
+    assert_ne!(receipt["request_id"], auto["request_id"]);
     cfg["hubs"][1]["status"] = json!("connected");
-    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
-    let own = inspect(&f, p);
-    assert!(row_has_error(&own, "personal"));
-    assert!(row_has_error(&own, "work"));
-    assert!(own.settings("settings_error_banner").is_null());
+    cfg["hubs"][1]["auto_listen"] = auto["enabled"].clone();
+    send_companion(
+        &f,
+        p,
+        json!({"op":"settings","settings":cfg,"hub":"work","source_op":"set_auto_listen",
+        "request_id":auto["request_id"],"ok":true,"committed":true}),
+    );
+    let other = inspect(&f, p);
+    assert_eq!(other["pending_controls"], json!([]));
+    assert!(row_has_error(&other, "personal"));
+    assert!(row_has_error(&other, "work"));
+    assert_eq!(other.settings("settings_error_label")["text"], error);
+    control(&f, p, "dismiss_settings_error");
+    let dismissed = inspect(&f, p);
+    assert!(dismissed.settings("settings_error_banner").is_null());
+    assert!(row_has_error(&dismissed, "work"));
+
+    // A correlated save failure belongs to the submitted form alone.
+    control(&f, p, "hub_options:work");
+    control(&f, p, "edit_hub:work");
+    control(&f, p, "submit_add_hub");
+    let save = latest(&f, p, "setup_save_hub");
+    f.send(p, json!({"op":"error","source_op":"setup_save_hub","request_id":save["request_id"],"error":error}));
+    let inline = inspect(&f, p);
+    assert_eq!(inline.settings("add_hub_error")["text"], error);
+    assert!(inline.settings("settings_error_banner").is_null());
 }
 
 #[test]

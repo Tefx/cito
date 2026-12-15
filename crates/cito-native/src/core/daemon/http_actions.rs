@@ -2632,14 +2632,16 @@ impl DaemonService {
         frame["local_candidates"] = json!(local_candidates);
         frame["local_candidate_total"] = json!(local_candidate_total);
         self.project_activity_from(&mut frame, &self.address_book(), &samples)?;
-        let mut projection = frame.clone();
+        // /control retains its legacy warning page. A failed Find is not a
+        // replacement page for the companion, even if Activity was readable.
+        let mut projection = if let Some(error) = query_error {
+            json!({"op":"error","source_op":action["op"],"request_id":action["request_id"],
+                "hub":hub,"error":error})
+        } else {
+            frame.clone()
+        };
         if let Some(scope) = scope {
-            self.project_directory_outcome(
-                &mut projection,
-                scope,
-                &result["warnings"],
-                query_error.as_deref(),
-            );
+            self.project_directory_outcome(&mut projection, scope, &result["warnings"]);
         } else {
             projection["warning_kinds"] = json!({});
         }

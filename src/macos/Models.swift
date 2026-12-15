@@ -302,10 +302,6 @@ struct Hub: Decodable, Equatable {
         }
     }
 
-    func representsDiagnostic(_ text: String) -> Bool {
-        text == readiness.label || text == readiness.detail || (readiness != .disabled && text == diagnostic)
-    }
-
     private enum CodingKeys: String, CodingKey {
         case name, status, auth_mode, user, error, auto_listen, human_paused, human_ack_on_delivery,
              human_listener_id, human_can_set_scope, human_control_revision, human_availability,
@@ -865,7 +861,11 @@ struct ReceiptEnvelope: Decodable {
     var maintenance_warning: String?
 
     var advisoryText: String? {
-        let warnings = [warning, maintenance_warning].compactMap { $0?.trimmedWhitespace }.filter { !$0.isEmpty }
+        // composer_result mirrors maintenance_warning into the legacy warning field.
+        // Other operations can carry two independent advisories.
+        let maintenance = maintenance_warning?.trimmedWhitespace
+        if op == "composer_result", let maintenance, !maintenance.isEmpty { return maintenance }
+        let warnings = [warning?.trimmedWhitespace, maintenance].compactMap { $0 }.filter { !$0.isEmpty }
         return warnings.isEmpty ? nil : warnings.joined(separator: "\n")
     }
     var channelTestWarning: String? { maintenance_warning ?? warning }

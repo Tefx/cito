@@ -11,7 +11,6 @@ enum CitoMetrics {
     static let menuRailWidth = menuWidth - 2 * menuInset
     static let sessionCardHeight: CGFloat = 42
     static let sessionRowGap: CGFloat = 4
-    static let sessionActionsHeight: CGFloat = 28
     static let sessionViewportHeight = 5 * (sessionCardHeight + sessionRowGap)
     static let settingsInset: CGFloat = 20
     static let settingsHubBarHeight: CGFloat = 38

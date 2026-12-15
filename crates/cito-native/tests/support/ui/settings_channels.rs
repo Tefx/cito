@@ -1538,7 +1538,10 @@ fn v41_inbox_bar_deduplicates_attachments_and_fits_paused_remote_defaults() {
                 let bar_height = bar["height"].as_f64().unwrap();
                 assert_eq!(bar_height, 50.0);
                 assert_eq!(bar["border_width"], 1);
-                assert!(s.settings("inbox_control_dot").is_null());
+                assert_eq!(
+                    is_green(&s.settings("inbox_control_summary"), "foreground"),
+                    !paused
+                );
                 let toggle = s.settings("toggle_inbox");
                 assert_eq!(
                     toggle["y"].as_f64().unwrap() + toggle["height"].as_f64().unwrap() / 2.0,
@@ -1926,7 +1929,7 @@ fn inbox_recovery_keeps_compact_geometry_and_reveals_the_affected_hub() {
                         <= visible + scroll["content_height"].as_f64().unwrap()
             );
             assert!(target.settings("add_hub_form").is_null());
-            assert!(inbox.settings("inbox_control_dot").is_null());
+            assert!(!is_green(&summary, "foreground"));
         }
     }
 }

@@ -7238,10 +7238,12 @@ fn generate_site_screenshots() {
             );
         } else {
             assert!(reply.is_null());
-            assert!(reader
-                .directory(&format!("mark_read_activity:{row}"))
-                .is_null());
         }
+        directory::assert_message_actions(
+            &reader,
+            &row,
+            item["target_harness"] == "human" && item["outbound"] != true && item["unread"] == true,
+        );
         assert_eq!(
             reader.directory(&format!("reader_copy:{row}"))["enabled"],
             true
@@ -8201,7 +8203,7 @@ fn assert_row(cycle: &mut ClosedLoop<'_>, state: HubMatrixState) {
             assert_eq!(summary["maximum_lines"], 1);
             assert_eq!(summary["wraps"], false);
             assert_eq!(ch.settings("inbox_control_bar")["height"], 50);
-            assert!(ch.settings("inbox_control_dot").is_null());
+            assert!(!is_green(&summary, "foreground"));
             for theme in ["light", "dark"] {
                 let probe = cycle.inspect_unchecked(Some(theme));
                 assert_eq!(probe["semantic_violations"], json!([]));
@@ -8389,6 +8391,95 @@ fn closed_loop_matrix_offline_and_disabled_cover_four_surfaces_and_toggle() {
 }
 
 #[test]
+fn channel_readiness_oracle_checks_mounted_text_and_effective_foregrounds() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    cfg["settings_hub"] = json!("personal");
+    cfg["hubs"][0]["human_state_status"] = json!("current");
+    cfg["channels"][0]["status"] = json!("ready");
+    cfg["channels"][0]["configured"] = json!(true);
+    settlement::open_settings(&f, p, &cfg, "channels");
+    let inbox = "inbox_control_summary";
+    let personal = "settings_channel_status:channel";
+    let service = "stratum_hub_status:channel";
+    for (status, freshness, summary, destination) in [
+        ("connected", "current", "Activity", "Connected"),
+        ("connected", "stale", "Activity", "Status Unknown"),
+        ("connecting", "current", "Connecting…", "Connecting…"),
+        (
+            "disconnected",
+            "current",
+            "Hub unavailable",
+            "Hub unavailable",
+        ),
+    ] {
+        cfg["hubs"][0]["status"] = json!(status);
+        cfg["channel_inventory_status"] = json!(freshness);
+        let mut frame = state_with_settings(cfg.clone());
+        frame["hubs"] = cfg["hubs"].clone();
+        send_ui_fixture(&f, p, frame);
+        for appearance in ["light", "dark"] {
+            let s = inspect_as(&f, p, Some(appearance));
+            assert_eq!(s.settings(inbox)["text"], summary);
+            assert_eq!(
+                is_green(&s.settings(inbox), "foreground"),
+                status == "connected"
+            );
+            assert_eq!(s.settings(personal)["text"], destination);
+            assert_eq!(
+                is_green(&s.settings(personal), "foreground"),
+                destination == "Connected"
+            );
+            assert_eq!(s.settings(service)["hidden"], true);
+            if destination != "Connected" {
+                // Mutate just one mounted property. Correct text cannot mask false healthy ink, or vice versa.
+                for (id, text) in [
+                    (personal, None),
+                    (personal, Some("Connected")),
+                    (inbox, None),
+                ] {
+                    if id == inbox && status == "connected" {
+                        continue;
+                    }
+                    let probe = inspect_frame(
+                        &f,
+                        p,
+                        json!({"op":"test_inspect_status","id":id,"appearance":appearance,
+                        "text":text,"green":text.is_none()}),
+                    );
+                    assert_eq!(
+                        probe["semantic_violations"],
+                        json!([format!("channel_status: {id}(personal)")])
+                    );
+                }
+                assert_eq!(inspect_mounted(&f, p)["semantic_violations"], json!([]));
+            }
+        }
+    }
+    cfg["hubs"][0]["status"] = json!("connected");
+    cfg["channels"][0]["error_origin"] = json!("hub");
+    let mut frame = state_with_settings(cfg.clone());
+    frame["hubs"] = cfg["hubs"].clone();
+    send_ui_fixture(&f, p, frame);
+    for appearance in ["light", "dark"] {
+        let label = inspect_as(&f, p, Some(appearance)).settings(service);
+        assert_eq!(label["hidden"], false);
+        assert_eq!(label["text"], "Service needs attention");
+        assert!(!is_green(&label, "foreground"));
+        let probe = inspect_frame(
+            &f,
+            p,
+            json!({"op":"test_inspect_status","id":service,"appearance":appearance,"green":true}),
+        );
+        assert_eq!(
+            probe["semantic_violations"],
+            json!([format!("channel_status: {service}(personal)")])
+        );
+    }
+}
+
+#[test]
 fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positives() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -8461,19 +8552,6 @@ fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positive
     assert!(violations(&inspect(&f, p)).is_empty());
     control(&f, p, "open_settings");
 
-    let is_green = |node: &Value, plane: &str| {
-        let bg = node[plane]
-            .as_array()
-            .unwrap_or_else(|| panic!("missing {plane}: {node}"));
-        let (r, g, b, a) = (
-            bg[0].as_f64().unwrap(),
-            bg[1].as_f64().unwrap(),
-            bg[2].as_f64().unwrap(),
-            bg[3].as_f64().unwrap(),
-        );
-        a > 0.5 && g > r + 0.1 && g > b + 0.1
-    };
-
     // Local App status remains green even when all Hubs are non-connected.
     control(&f, p, "settings_tab:apps");
     let apps_snapshot = inspect_as(&f, p, Some("dark"));
@@ -8482,13 +8560,29 @@ fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positive
         &apps_snapshot.settings("settings_app_status:pi"),
         "foreground"
     ));
-    assert!(apps_snapshot
-        .menu("session_actions_divider:personal:repo-abcdefghijkl")
-        .is_null());
+    let more = apps_snapshot.menu(SESSION_MORE);
+    assert_eq!(more["accessibility_role"], "AXMenuButton");
+    for command in ["copy", "rename", "stop"] {
+        assert_eq!(more.option(command)["enabled"], true, "{command}");
+    }
     assert_eq!(
-        apps_snapshot.menu(SESSION_MORE).option("rename")["enabled"],
-        true
+        more.option("copy")["tooltip"],
+        frame["listeners"][0]["display_address"]
     );
+    let mut limited = frame.clone();
+    limited["listeners"][0]["can_rename"] = json!(false);
+    limited["listeners"][0]["can_stop"] = json!(false);
+    send_ui_fixture(&f, p, limited);
+    let menu = inspect(&f, p).menu(SESSION_MORE);
+    assert!(menu.option("rename").is_null());
+    assert!(menu.option("stop").is_null());
+    assert_eq!(menu.option("copy")["enabled"], true);
+    pick(&f, p, SESSION_MORE, "copy");
+    assert_eq!(
+        inspect(&f, p)["clipboard"],
+        frame["listeners"][0]["display_address"]
+    );
+    send_ui_fixture(&f, p, frame.clone());
 
     control(&f, p, "settings_tab:hubs");
     for appearance in ["light", "dark"] {
@@ -8512,10 +8606,9 @@ fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positive
             &s.settings("inbox_control_summary"),
             "foreground"
         ));
-        assert_ne!(
-            s.settings("settings_channel_status:channel")["text"],
-            "Connected"
-        );
+        let channel = s.settings("settings_channel_status:channel");
+        assert_eq!(channel["text"], "Sign-in required");
+        assert!(!is_green(&channel, "foreground"));
     }
 
     // Simultaneous independent inline errors on Hubs (Add Hub + Share This Mac) are allowed,
