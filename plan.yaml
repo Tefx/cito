@@ -81092,7 +81092,7 @@ phases:
   - id: v108.swift-metrics-and-primitives
     name: Swift Typography/Spacing Tokens, Native Measured-Fit & Confirmation/Focus
       Primitives (S07 Foundation, F08 Primitives)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -81162,6 +81162,16 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-15T15:45:11.029667Z'
+    done_at: '2026-12-15T15:52:16.613065+00:00'
+    evidence: Integrated as commit onto ux/experience-rebuild (worktree removed, CodeGraph
+      synced). Added S07 typography/spacing tokens in PaletteAndMetrics.swift:3 (supportingText=11,
+      supportingBodyText=12, rowText=13, sectionFont=13 semibold, readerText=16, primaryText=17;
+      inlineGap=4, relatedGap=8, groupGap=12, sectionGap=16, majorSectionGap=24),
+      measuredIntrinsicHeight in UIPrimitives.swift:514, and F08 focus-preserving
+      ConfirmationSheet.Binding / revalidateConfirmationSheet / popUpActionMenu /
+      Escape focus restoration in UIPrimitives.swift:62-235. Both Swift -warnings-as-errors
+      typechecks, 33/33 ui::capabilities+render_stability tests, and Hub confirmation
+      regression passed (live on-screen overflow menu tracking UNPROVEN offscreen).
   - id: v108.swift-shared-settlement
     name: Swift Shared Coordinator, Subscription Settlement, Scoped Invalidation &
       Retained Settings Chrome (F02, F05, F06, F08, S01, S02, S04, S05, S07)
