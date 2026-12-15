@@ -81187,7 +81187,7 @@ phases:
   - id: v108.swift-shared-settlement
     name: Swift Shared Coordinator, Subscription Settlement, Scoped Invalidation &
       Retained Settings Chrome (F02, F05, F06, F08, S01, S02, S04, S05, S07)
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -81300,6 +81300,8 @@ phases:
     - v108.daemon-authority-and-detach
     - v108.swift-metrics-and-primitives
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-15T16:23:36.433677Z'
   - id: v108.surface-channels
     name: 'Settings Channels Surface: Bidirectional This Mac Binding, Reuse/Confirmation
       Closure & S07 Redesign (F02, F03, F05, F06, F08, S01, S02, S03, S07)'
