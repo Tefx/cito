@@ -39,11 +39,13 @@ private enum HubServiceState {
     case hidden, readOnly, summary, editor
 
     init(_ channel: ChannelSetupItem, editing: Bool) {
-        guard channel.has_hub_service == true else { self = .hidden; return }
-        if channel.can_configure_hub == true {
+        if channel.has_hub_service == true, channel.can_configure_hub == true {
             self = editing || channel.hub_ready != true ? .editor : .summary
+        } else if channel.has_hub_service == true || channel.supports_outbound_only == true,
+                  channel.hub_ready == true || channel.error_origin == "hub" {
+            self = .readOnly
         } else {
-            self = channel.hub_ready == true || channel.error_origin == "hub" ? .readOnly : .hidden
+            self = .hidden
         }
     }
 
@@ -298,6 +300,7 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
             if let current {
                 title.stringValue = state.title(current)
                 title.toolTip = title.stringValue
+                makeAccessible(title, role: .staticText, name: title.stringValue)
             }
             let status = state.status(current, readiness: companion.channelHubReadiness(hub),
                                       freshness: companion.channelFreshness(hub))
@@ -1116,8 +1119,10 @@ extension Companion {
             let statusWidth = ch.error_origin == "hub" ? measureTextWidth("Service needs attention", font: .systemFont(ofSize: 10, weight: .medium)) + CitoMetrics.gap : 0
             let serviceHeaderHeight = max(22, measureWrappedHeight(hubTitleText,
                 width: stratumTextWidth - allowance - manageWidth - statusWidth, font: serviceFont))
+            // Mode-only rows use the compact summary spacing, without a Manage button.
+            let serviceInset: CGFloat = service == .summary || ch.has_hub_service != true ? 4 : 7
             let hubStratumH: CGFloat = !showHubStratum ? 0 : hubGatewayExpanded
-                ? 40 + serviceHeaderHeight + guideSpace + hubFieldsH + deliveryModeHeight : serviceHeaderHeight + (service == .summary ? 8 : 14)
+                ? 40 + serviceHeaderHeight + guideSpace + hubFieldsH + deliveryModeHeight : serviceHeaderHeight + 2 * serviceInset
             let collapsedSummary = ch.display_label ?? userFields.first?.value ?? "Paired"
             let confirmedSummary = collapsedSummary + " · ✓ Saved"
             let collapsedSummaryHeight = max(16, measureWrappedHeight(confirmedSummary, width: stratumTextWidth - allowance, font: .systemFont(ofSize: 10)))
@@ -1178,7 +1183,6 @@ extension Companion {
             hubTitle.maximumNumberOfLines = 0
             hubTitle.cell?.wraps = true
             hubTitle.identifier=NSUserInterfaceItemIdentifier("stratum_hub_title:\(ch.id)")
-            hubTitle.toolTip = hubTitleText
             hubStratum.addSubview(hubTitle)
             gatewayStatus.identifier=NSUserInterfaceItemIdentifier("stratum_hub_status:\(ch.id)")
             gatewayStatus.isHidden = true
@@ -1466,7 +1470,7 @@ extension Companion {
 
             if showHubStratum {
                 channelsView.bindServiceStatus(gatewayStatus, title: hubTitle, channel: chId, state: service) {
-                    layoutBar(in: hubStratum, y: hubStratumH - serviceHeaderHeight - (service == .summary ? 4 : 7), height: serviceHeaderHeight,
+                    layoutBar(in: hubStratum, y: hubStratumH - serviceHeaderHeight - serviceInset, height: serviceHeaderHeight,
                               flexible: hubTitle, trailing: [gatewayStatus] + gatewayTop)
                 }
             }

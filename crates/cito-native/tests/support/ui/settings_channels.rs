@@ -2285,6 +2285,139 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
     );
 }
 
+#[test]
+fn personal_only_channel_shows_committed_delivery_without_service_controls() {
+    use cito_native::core::{auth::HubAuth, hub::HubEngine};
+
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let plugins = host.state.join("plugins");
+    let plugin = plugins.join("channel");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(plugin.join("plugin.json"), json!({
+        "id":"channel", "kind":"human-channel", "scope":"hub", "displayName":"Messenger",
+        "command":["python3", root().join("crates/cito-native/tests/hub/channel.py")],
+        "supportsOutboundOnly":true,
+        "fields":[{"key":"address","label":"Personal Address","scope":"user","type":"string","required":true}]
+    }).to_string()).unwrap();
+    let engine = HubEngine::open(&host.state.join("hub")).unwrap();
+    engine.set_plugin_roots(&[plugins]).unwrap();
+    let hub = engine
+        .start_server(
+            "127.0.0.1",
+            0,
+            HubAuth::new("none", None, None, None).unwrap(),
+        )
+        .unwrap();
+    let f = Fixture::new(json!({"default_hub":"work","hubs":{
+        "local":{"url":"local://"},
+        "work":{"url":format!("http://127.0.0.1:{}", hub.port()),"autoListen":false}
+    }}));
+    f.daemon(&[]);
+    let ui = start(&f);
+    f.action_ok(json!({"op":"channel_save","hub":"work","channel_id":"channel","enabled":true,"values":{"address":"room"}}));
+    f.action_ok(json!({"op":"open_settings","hub":"work"}));
+    let project = |mode: &str| {
+        f.action_ok(json!({"op":"save_hub_service","hub":"work","channel_id":"channel","inbound_mode":mode}));
+        let snapshot = f.snapshot();
+        let channels = snapshot["settings"]["channels"].as_array().unwrap();
+        assert_eq!(channels.len(), 1);
+        let row = &channels[0];
+        assert_eq!(row["id"], "channel");
+        assert_eq!(row["has_hub_service"], false);
+        assert_eq!(row["can_configure_hub"], false);
+        assert_eq!(row["supports_outbound_only"], true);
+        assert_eq!(row["hub_ready"], true);
+        assert_eq!(row["inbound_mode"], mode);
+        assert_eq!(row["status"], "ready");
+        f.send(ui, snapshot);
+    };
+    let heading = "stratum_hub_title:channel";
+    let check = |mode: &str, status: &str| {
+        let s = inspect_mounted(&f, ui);
+        assert_snapshot_clean(&s);
+        assert_eq!(
+            s.settings("settings_channel_status:channel")["text"],
+            status
+        );
+        let title = s.settings(heading);
+        assert_eq!(title["text"], format!("Messenger · {mode}"));
+        assert_eq!(title["hidden"], false);
+        assert_eq!(title["tooltip"], title["text"]);
+        assert_eq!(title["accessibility_role"], "AXStaticText");
+        assert_eq!(title["accessibility_label"], title["text"]);
+        let items = nodes(&s["settings_items"]);
+        assert_eq!(
+            items.iter().filter(|n| n["text"] == title["text"]).count(),
+            1
+        );
+        assert!(!nodes(&s.settings("stratum_hub:channel")["children"])
+            .iter()
+            .any(|n| n["editable"] == true || n["secure"] == true));
+        for id in [
+            "edit_hub_service",
+            "save_hub_service",
+            "cancel_edit_hub_service",
+            "clear_channel_service",
+            "channel_delivery_mode",
+        ] {
+            assert!(s.settings(&format!("{id}:channel")).is_null(), "{id}");
+        }
+        s
+    };
+    let check_resting = |mode: &str| {
+        for (width, height) in [(480, 360), (520, 460)] {
+            f.send(ui, json!({"op":"test_resize_panel","surface":"settings","width":width,"height":height}));
+            let s = check(mode, "Connected");
+            let viewport = s.settings("settings_channels_tab");
+            assert_eq!(viewport["width"], width);
+            assert_eq!(viewport["scroll_required"], false);
+            assert!(viewport["fully_visible_rows"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("stratum_hub:channel")));
+            assert!(s.settings("channel_field:channel:address").is_null());
+        }
+    };
+    project("outbound_only");
+    control(&f, ui, "open_settings");
+    control(&f, ui, "settings_tab:channels");
+    check_resting("Alerts only");
+    for text in ["Messenger", "Messenger · Replies enabled"] {
+        let probe = inspect_frame(
+            &f,
+            ui,
+            json!({"op":"test_inspect_status","id":heading,"text":text}),
+        );
+        assert_eq!(
+            probe["semantic_violations"],
+            json!(["channel_delivery: channel(work)"])
+        );
+    }
+    control(&f, ui, "edit_user_channel:channel");
+    let field = "channel_field:channel:address";
+    f.send(ui, json!({"op":"test_focus_field","id":field}));
+    let before = check("Alerts only", "Connected");
+    assert_eq!(before["field_editors"][0]["id"], field);
+    project("primary");
+    let after = check("Replies enabled", "Connected");
+    assert_eq!(after["settings_rebuild_deferred"], true);
+    assert_eq!(
+        after["field_editors"][0]["instance"],
+        before["field_editors"][0]["instance"]
+    );
+    assert_eq!(
+        after.settings(heading)["instance"],
+        before.settings(heading)["instance"]
+    );
+    f.send(ui, json!({"op":"test_end_editing"}));
+    control(&f, ui, "cancel_edit_user_channel:channel");
+    check_resting("Replies enabled");
+    f.action_ok(json!({"op":"channel_toggle","hub":"work","channel_id":"channel","enabled":false}));
+    f.send(ui, f.snapshot());
+    check("Replies enabled", "Paused");
+}
+
 fn assert_delivery_picker(s: &Value, selected: &str) {
     let picker = s.settings("channel_delivery_mode:channel");
     let title = match selected {

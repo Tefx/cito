@@ -1405,12 +1405,14 @@ extension Companion {
                         let row = channels.inventory.first { $0.id == id }
                         let ready = current && row?.status == "ready"
                         valid = (current || text == unavailable) && (text != "Connected" || ready) && green == (text == "Connected")
-                        if let row, row.has_hub_service == true, row.hub_ready == true, let root = mountedChannelsSettings {
+                        if let row, row.has_hub_service == true || row.supports_outbound_only == true,
+                           row.hub_ready == true, let root = mountedChannelsSettings {
                             let title: NSTextField? = findView(in: root, id: "stratum_hub_title:\(id)")
                             let picker: InventoryPicker? = findView(in: root, id: "channel_delivery_mode:\(id)")
                             let mode = row.inbound_mode == "outbound_only" ? "Alerts only" : "Replies enabled"
                             let suffix = picker == nil ? " · \(mode)" : " · Current: \(mode)"
                             if title?.isHiddenOrHasHiddenAncestor != false || title?.stringValue.hasSuffix(suffix) != true ||
+                                title?.accessibilityLabel()?.hasSuffix(suffix) != true || title?.accessibilityRole() != .staticText ||
                                 text.contains("Outbound Only") || text.contains(mode) {
                                 semanticViolations.append("channel_delivery: \(id)(\(channels.hub))")
                             }
@@ -1560,6 +1562,11 @@ extension Companion {
                     } ?? false) {
                         clippedViews.append(id + ": warning or Retry is clipped or occluded")
                     }
+                }
+                if let channels, let channelID = stripPrefix("stratum_hub:", from: id),
+                   let row = channels.inventory.first(where: { $0.id == channelID }), row.can_configure_hub != true,
+                   children.contains(where: { $0 is MenuControl || $0 is NSButton || ($0 as? NSTextField)?.isEditable == true }) {
+                    semanticViolations.append("channel_service_controls: \(channelID)(\(channels.hub))")
                 }
                 let stratum = ["stratum_hub:","stratum_user:"].contains(where: { id.hasPrefix($0) })
                 func checkActionRow(_ row: String, items: [NSView], midY: CGFloat, rightInset: CGFloat) {
