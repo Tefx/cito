@@ -81748,7 +81748,7 @@ phases:
   - id: v108.consolidate-docs-captures-release
     name: 'Consolidation: Docs Alignment, Retina Light/Dark Captures, Full Workspace/Packaging
       Regression, Locked 0.32.0 Release & Isolated Smoke (S07, F10)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nDeliver:\n- [S07] Sync `docs/DESIGN.md` and `docs/EXPERIENCE.md`\
       \ (English-only, vendor-neutral examples: `personal`, `work`, `alice`, `bob`,\
@@ -81808,6 +81808,8 @@ phases:
     depends_on:
     - v108.oracle-and-continuity-harness
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-15T20:43:41.858432Z'
   - id: v108.verify-runtime
     name: Independent Runtime, Real-SSE Continuity, Keyboard/AX & Isolated Smoke Verification
       (F10, no_repo_change)
