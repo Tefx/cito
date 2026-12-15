@@ -81478,7 +81478,7 @@ phases:
   - id: v108.surface-directory-and-inbox
     name: 'Workspace Surface: Mounted Directory/Empty-State Reuse, IME/Edit Continuity
       & S07 Redesign (S05, S06, S07)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -81551,6 +81551,18 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-15T17:04:09.245536Z'
+    done_at: '2026-12-15T17:59:11.899923+00:00'
+    evidence: 'Implemented and verified v108.surface-directory-and-inbox (commit c7151154,
+      rebased from e5809821 onto 6900abf3). Changes across src/macos/{DirectorySurface.swift,DirectoryCell.swift,InboxSurface.swift,MessageReaderView.swift,ComposerView.swift}
+      and crates/cito-native/tests/support/ui/directory.rs: wired Directory to scoped
+      directory_revision refresh (same-count swaps, renames, permissions, statuses),
+      kept mounted WorkspaceEmptyState/facets/rows/table updates with safe structural
+      reload fallback, applied CitoMetrics typography/spacing while preserving 16
+      pt reader body, and preserved active Composer editor continuity/focus/IME/selection/scroll
+      across refresh and resize. Verified in worktree by frontend-engineer b536ae77:
+      both Swift typechecks (-warnings-as-errors, with and without HeadlessOracle)
+      passed, 57/57 Directory UI tests passed, and 3/3 Composer settlement tests passed;
+      rebased onto HEAD and verified both Swift typechecks on integration HEAD c7151154.'
   - id: v108.surface-settings-apps-hubs-updates
     name: 'Settings Apps, Hubs & Updates Surfaces: Pre-Submit Non-Hover Clarity, Tab
       Scoping & S07 Redesign (F09, S03, S07)'
