@@ -1009,6 +1009,13 @@ fn v48_reply_authority_separates_activity_ownership_from_send_permission() {
             replyable
         );
         f.send(ui, json!({"op":"test_directory_key","key":"return"}));
+        let reading = inspect(&f, ui);
+        assert_eq!(reading["composer_open"], false);
+        assert!(reading.directory("reader_text")["text"]
+            .as_str()
+            .unwrap()
+            .contains("Review ready"));
+        f.send(ui, json!({"op":"test_directory_key","key":"shift-return"}));
         let after = inspect(&f, ui);
         assert_eq!(after["composer_open"], replyable);
         if replyable {
@@ -1026,11 +1033,19 @@ fn v48_reply_authority_separates_activity_ownership_from_send_permission() {
         json!({"op":"directory","peers":[],"activity":[item, blocked],"activity_filter":"me"}),
     );
     let shortcuts = || inspect(&f, ui).directory("directory_shortcuts")["text"].clone();
-    assert_eq!(shortcuts(), "↵ Reply    ⎋ Close");
+    f.send(ui, json!({"op":"test_focus_field","id":"directory_table"}));
+    assert_eq!(shortcuts(), "↵ Read    ⎋ Close");
     f.send(ui, json!({"op":"test_directory_key","key":"down"}));
-    assert_eq!(shortcuts(), "⎋ Close");
+    assert_eq!(shortcuts(), "↵ Read    ⎋ Close");
+    assert_eq!(
+        inspect(&f, ui).directory("reader_reply:personal:blocked")["enabled"],
+        false
+    );
     f.send(ui, json!({"op":"test_directory_key","key":"up"}));
-    assert_eq!(shortcuts(), "↵ Reply    ⎋ Close");
+    assert_eq!(
+        inspect(&f, ui).directory("reader_reply:personal:reply")["enabled"],
+        true
+    );
 }
 
 #[test]

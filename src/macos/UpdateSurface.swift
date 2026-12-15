@@ -74,7 +74,7 @@ extension Companion {
         if !candidate.installsFromMenu { showUpdates(openSettings: true) }
         else if !updateBusy {
             if hasUnsavedDrafts { showUpdates(openSettings: true, confirmingDraftsFor: candidate) }
-            else { installUpdate(version: candidate.version, confirmMajor: false) }
+            else { installUpdate(version: candidate.version, confirmMajor: false, from: .menu) }
         }
     }
 }
@@ -123,7 +123,7 @@ final class UpdateSurface: NSView {
         companion.syncLiveDraftEditors()
         if candidate.major { confirmation = .major(candidate) }
         else if hasDrafts || companion.hasUnsavedDrafts { confirmation = .drafts(candidate) }
-        else { companion.installUpdate(version: candidate.version, confirmMajor: false) }
+        else { companion.installUpdate(version: candidate.version, confirmMajor: false, from: .settings) }
         refresh()
         focusPrimary()
     }
@@ -138,7 +138,7 @@ final class UpdateSurface: NSView {
             self.confirmation = .drafts(candidate)
         } else {
             self.confirmation = nil
-            companion.installUpdate(version: candidate.version, confirmMajor: candidate.major)
+            companion.installUpdate(version: candidate.version, confirmMajor: candidate.major, from: .settings)
         }
         refresh()
         focusPrimary()

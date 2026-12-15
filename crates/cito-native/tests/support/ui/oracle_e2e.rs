@@ -1306,7 +1306,7 @@ fn change_token_reveals_gateway_editor_over_an_oversized_pairing_receipt() {
         inspect(&f, p).settings("pairing_instruction:channel")["text"],
         instruction
     );
-    f.send(p, json!({"op":"test_settings_scroll","offset":100_000}));
+    f.send(p, json!({"op":"test_settings_scroll","offset":0}));
     let before = inspect(&f, p);
     let number = |node: &Value, key: &str| node[key].as_f64().unwrap();
     assert!(
@@ -1404,7 +1404,13 @@ fn assert_channel_view_visible(s: &Value, parent: &str, id: &str) {
         assert_eq!(node["hidden"], false, "{name} must be mounted and visible");
     }
     for (axis, origin, length) in [("x", "content_x", "width"), ("y", "content_y", "height")] {
-        let start = number(&card, axis) + number(&container, axis) + number(&view, axis);
+        // Personal controls live inside their card; secondary services are sibling document rows.
+        let card_offset = if parent.starts_with("stratum_hub:") {
+            0.0
+        } else {
+            number(&card, axis)
+        };
+        let start = card_offset + number(&container, axis) + number(&view, axis);
         let end = start + number(&view, length);
         let clip_start = number(&clip, origin);
         let clip_end = clip_start + number(&clip, length);
@@ -1671,6 +1677,348 @@ fn saved_panel_placement_is_constrained_and_reopen_preserves_editing() {
 }
 
 #[test]
+fn daemon_projects_distinct_clear_and_unpair_permissions_when_service_is_removed() {
+    let _lock = serial();
+    let (_host, admin, member) = super::settings_channels::shared_channel_clients();
+    let mut administrator = RelayLoop::new(&admin);
+    let mut personal = RelayLoop::new(&member);
+    for client in [&admin, &member] {
+        wait(|| {
+            client.snapshot()["hubs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|hub| hub["name"] == "work" && hub["status"] == "connected")
+        });
+    }
+    admin.action_ok(json!({"op":"save_hub_service","hub":"work","channel_id":"channel","values":{"credential":"saved"}}));
+    member.action_ok(json!({"op":"channel_save","hub":"work","channel_id":"channel","enabled":true,"values":{"address":"member-room"}}));
+    for relay in [&mut administrator, &mut personal] {
+        relay.until(|s| s.menu("header").is_object());
+        relay.control("open_settings");
+        relay.control("settings_tab:channels");
+        relay.until(|s| s.settings("settings_channel:channel").is_object());
+    }
+    administrator.control("edit_hub_service:channel");
+    administrator.control("clear_channel_service:channel");
+    let clear = inspect_mounted(&admin, administrator.ui);
+    assert_eq!(
+        clear.settings("confirmation_accept")["text"],
+        "Clear Service"
+    );
+    assert!(clear.settings("confirmation_sheet")["informative_text"]
+        .as_str()
+        .unwrap()
+        .contains("Personal bindings are kept"));
+    administrator.control("confirmation_accept");
+    administrator
+        .until(|s| s.settings("stratum_hub_status:channel")["text"] == "Service Token Required");
+    let clear = latest(&admin, administrator.ui, "disconnect_human_channel");
+    assert_eq!(clear["reset_user"], false);
+    assert_eq!(clear["reset_hub"], true);
+
+    member.action_ok(json!({"op":"open_settings","hub":"work"}));
+    let unpair = "unpair_channel:channel";
+    let retained = personal.until(|s| {
+        s.settings(unpair)["enabled"] == true && s.settings("stratum_hub:channel").is_null()
+    });
+    assert!(retained.settings("clear_channel_service:channel").is_null());
+    assert!(personal
+        .frames
+        .iter()
+        .any(
+            |frame| frame["settings"]["channel_inventory_status"] == "current"
+                && frame["settings"]["channels"]
+                    .as_array()
+                    .is_some_and(|channels| channels.iter().any(|row| row["id"] == "channel"
+                        && row["hub_ready"] == false
+                        && row["can_configure_hub"] == false
+                        && row["can_unpair"] == true))
+        ));
+    personal.control(unpair);
+    let confirm = inspect_mounted(&member, personal.ui);
+    assert_eq!(confirm.settings("confirmation_accept")["text"], "Unpair");
+    assert!(confirm.settings("confirmation_sheet")["informative_text"]
+        .as_str()
+        .unwrap()
+        .contains("other accounts are not changed"));
+    personal.control("confirmation_accept");
+    personal.until(|s| s.settings("settings_channel:channel").is_null());
+    let unpaired = latest(&member, personal.ui, "channel_unpair");
+    assert_eq!(unpaired["reset_hub"], false);
+    assert_eq!(unpaired["reset_user"], true);
+    assert_eq!(
+        member
+            .frames_for(personal.ui, "disconnect_human_channel")
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn daemon_directory_fences_stale_rename_and_routes_search_keys_to_the_current_row() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let caller = f.provider("delivered_unconfirmed");
+    f.recording_daemon();
+    f.tool(
+        "cito_listen",
+        json!({"title":"Release review","about":"Review"}),
+        caller,
+    );
+    let ui = start(&f);
+    f.send(ui, f.snapshot());
+    control(&f, ui, "open_directory");
+    let query = "hub:local Release review";
+    let search = || f.send(ui, json!({"op":"test_directory_query","query":query}));
+    let key = |character: &str, key_code: u16, modifiers: &[&str]| {
+        f.send(ui, json!({"op":"test_key_event","surface":"directory","character":character,"key_code":key_code,"modifiers":modifiers}));
+        inspect_mounted(&f, ui)
+    };
+    search();
+    wait(|| {
+        f.frames_for(ui, "query_directory")
+            .any(|request| request["query"] == query)
+    });
+    let projection = |request: Value| {
+        f.action_ok(request.clone());
+        let find = || {
+            ui_frames(&f).into_iter().find(|frame| {
+                frame["op"] == "directory" && frame["request_id"] == request["request_id"]
+            })
+        };
+        wait(|| find().is_some());
+        find().unwrap()
+    };
+    let page = projection(latest(&f, ui, "query_directory"));
+    assert_eq!(page["query_outcome"]["status"], "ok", "{page}");
+    assert_eq!(page["matched_count"], 1);
+    let id = page["peers"][0]["scoped_id"].as_str().unwrap();
+    let address = page["peers"][0]["copy_address"].as_str().unwrap();
+    f.send(ui, page.clone());
+    assert_eq!(inspect_mounted(&f, ui)["directory_selected_id"], id);
+    key("f", 3, &["command"]);
+    f.send(
+        ui,
+        json!({"op":"test_clipboard","text":"Existing clipboard"}),
+    );
+    f.send(ui, json!({"op":"test_clipboard_writes","enabled":false}));
+    let fallback = "directory_copy_fallback";
+    let failed = key("\r", 36, &[]);
+    assert_eq!(failed.directory(fallback)["text"], address);
+    assert_eq!(failed["clipboard"], "Existing clipboard");
+    let escaped = key("\u{1b}", 53, &[]);
+    assert!(escaped.directory(fallback).is_null());
+    assert_eq!(escaped["directory_query"], "");
+    search();
+    inspect_mounted(&f, ui);
+    f.send(ui, projection(latest(&f, ui, "query_directory")));
+    f.send(ui, json!({"op":"test_clipboard_writes","enabled":true}));
+    assert_eq!(key("\r", 36, &[])["clipboard"], address);
+    key("f", 3, &["command"]);
+    f.send(
+        ui,
+        json!({"op":"test_editor_marked","surface":"directory","value":"中"}),
+    );
+    assert_eq!(inspect_mounted(&f, ui)["field_editors"][0]["marked"], true);
+    // AppKit may commit marked text on Return, but it must not also compose a message.
+    assert_eq!(key("\r", 36, &["shift"])["composer_open"], false);
+    f.send(ui, json!({"op":"test_end_editing","surface":"directory"}));
+    search();
+    inspect_mounted(&f, ui);
+    f.send(ui, projection(latest(&f, ui, "query_directory")));
+    let focused = key("f", 3, &["command"]);
+    assert_eq!(focused["directory_selected_id"], id);
+    assert_eq!(focused["field_editors"][0]["id"], "directory_search");
+    assert_eq!(focused.directory("directory_search")["text"], query);
+    assert_eq!(key("\r", 36, &["shift"])["composer_open"], true);
+    assert_eq!(f.frames_for(ui, "send_signal").count(), 0);
+    control(&f, ui, "composer_cancel");
+
+    f.send(
+        ui,
+        json!({"op":"test_directory_menu_command","id":format!("more_dir:{id}"),"title":"Rename…"}),
+    );
+    let title = "directory_rename_title";
+    let commit = "directory_rename_commit";
+    super::settlement::input_field_editor(&f, ui, title, "Draft review title");
+    assert_eq!(inspect_mounted(&f, ui).directory(commit)["enabled"], true);
+    search();
+    inspect_mounted(&f, ui);
+    let current = latest(&f, ui, "query_directory");
+    let late = projection(current.clone());
+    f.send(
+        ui,
+        json!({"op":"directory","request_id":current["request_id"]}),
+    );
+    wait(|| latest(&f, ui, "query_directory")["request_id"] != current["request_id"]);
+    let retry = latest(&f, ui, "query_directory");
+    f.send(
+        ui,
+        json!({"op":"directory","request_id":retry["request_id"]}),
+    );
+    f.send(ui, late);
+    let stale = inspect_mounted(&f, ui);
+    assert_eq!(stale.directory(title)["text"], "Draft review title");
+    assert_eq!(stale.directory(commit)["enabled"], false);
+    control(&f, ui, commit);
+    assert_eq!(f.frames_for(ui, "rename_session").count(), 0);
+    control(&f, ui, "directory_rename_cancel");
+    control(&f, ui, "directory_query_retry");
+    let recovery = latest(&f, ui, "query_directory");
+    assert_ne!(recovery["request_id"], retry["request_id"]);
+    f.send(ui, projection(recovery));
+    let recovered = inspect_mounted(&f, ui);
+    assert_eq!(
+        recovered.directory(&format!("copy_dir:{id}"))["enabled"],
+        true
+    );
+    assert!(recovered.directory(fallback).is_null());
+}
+
+#[test]
+fn daemon_inbox_bulk_confirmation_preserves_history_and_rejects_a_stale_clear() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let caller = f.provider("delivered_unconfirmed");
+    let mut relay = RelayLoop::new(&f);
+    f.tool(
+        "cito_listen",
+        json!({"title":"Review","about":"Review"}),
+        caller.clone(),
+    );
+    let send = |message: &str| {
+        f.tool(
+            "cito_send",
+            json!({"to":"@self","message":message}),
+            caller.clone(),
+        );
+    };
+    send("First review");
+    relay.until(|s| s.menu("open_activity")["accessibility_label"] == "Inbox, 1 unread");
+    relay.control("open_activity");
+    let ui = relay.ui;
+    let menu = |title: &str| {
+        f.send(
+            ui,
+            json!({"op":"test_directory_menu_command","id":"activity_list_actions","title":title}),
+        );
+        inspect_mounted(&f, ui).directory("confirmation_sheet")["informative_text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let ready = |s: &Value| s.directory("activity_list_actions")["enabled"] == true;
+    relay.until(ready);
+    let first = f.rows("SELECT signal_id FROM local_signals");
+    assert_eq!(first.len(), 1);
+    assert!(menu("Mark All Read").contains("No history will be removed"));
+    assert_eq!(f.frames_for(ui, "mark_activity_read").count(), 0);
+    control(&f, ui, "confirmation_accept");
+    inspect_mounted(&f, ui);
+    relay.until(|s| s.menu("open_activity")["accessibility_label"] == "Inbox, 0 unread");
+    assert_eq!(f.rows("SELECT signal_id FROM local_signals"), first);
+    assert_eq!(
+        f.frames_for(ui, "clear_activity_history_protected").count(),
+        0
+    );
+
+    assert!(menu("Clear History").contains("Remove 1 local history record"));
+    // Keep the reviewed projection mounted while the real producer adds a row.
+    // Accept must carry the old token, and the daemon must leave both rows intact.
+    send("Late review");
+    wait(|| f.rows("SELECT signal_id FROM local_signals").len() == 2);
+    control(&f, ui, "confirmation_accept");
+    inspect_mounted(&f, ui);
+    relay.until(|_| f.frames_for(ui, "clear_activity_history_protected").count() == 1);
+    let (stale, _, rejection) = relay
+        .results
+        .iter()
+        .find(|(action, _, _)| action["op"] == "clear_activity_history_protected")
+        .unwrap();
+    assert!(rejection["error"]
+        .as_str()
+        .unwrap()
+        .starts_with("STALE_GENERATION:"));
+    let stale_token = stale["activity_snapshot"].clone();
+    let visible_rows = || f.rows("SELECT signal_id FROM local_signals WHERE activity_hidden=0");
+    assert_eq!(visible_rows().len(), 2);
+    let recovered = relay.until(ready);
+    assert_eq!(
+        recovered.directory("directory_warning_label")["text"],
+        "Activity selection has changed. Confirm the updated selection."
+    );
+    assert!(menu("Clear History").contains("Remove 2 local history records"));
+    control(&f, ui, "confirmation_accept");
+    inspect_mounted(&f, ui);
+    relay.until(|s| !ready(s) && visible_rows().is_empty());
+    assert_eq!(
+        f.rows("SELECT signal_id FROM local_signals WHERE activity_hidden=1")
+            .len(),
+        2
+    );
+    let (fresh, _, applied) = relay
+        .results
+        .iter()
+        .rev()
+        .find(|(action, _, _)| action["op"] == "clear_activity_history_protected")
+        .unwrap();
+    assert_ne!(fresh["activity_snapshot"], stale_token);
+    assert_eq!(applied["committed"], true);
+}
+
+#[test]
+fn daemon_inbox_reader_does_not_copy_across_an_authority_change_during_a_press() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, hub) = host.hub();
+    let f = Fixture::new(
+        json!({"default_hub":"work","hubs":{"local":{"url":"local://"},
+        "work":{"url":format!("http://127.0.0.1:{hub}"),"authMode":"none"}}}),
+    );
+    let caller = f.provider("delivered_unconfirmed");
+    let mut relay = RelayLoop::new(&f);
+    f.tool(
+        "cito_listen",
+        json!({"hub":"work","about":"Review"}),
+        caller.clone(),
+    );
+    f.tool(
+        "cito_send",
+        json!({"to":"work:@self","message":"Review ready"}),
+        caller,
+    );
+    relay.until(|s| s.menu("open_activity")["accessibility_label"] == "Inbox, 1 unread");
+    relay.control("open_activity");
+    let rows = f.rows("SELECT signal_id FROM local_signals WHERE hub='work'");
+    let identity = format!("work:{}", rows[0]["signal_id"].as_str().unwrap());
+    let row = format!("activity_row:{identity}");
+    let copy = format!("reader_copy:{identity}");
+    relay.until(|s| s.directory(&row)["hidden"] == false);
+    relay.control(&row);
+    let ui = relay.ui;
+    f.send(ui, json!({"op":"test_clipboard","text":"Unchanged"}));
+    assert_eq!(inspect_mounted(&f, ui).directory(&copy)["enabled"], true);
+
+    f.action_ok(json!({"op":"setup_toggle_hub","hub":"work","enabled":false}));
+    let changed = f.snapshot();
+    assert!(!changed["hubs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|hub| hub["name"] == "work"));
+    f.send(
+        ui,
+        json!({"op":"test_tracked_row_press","id":copy,"refresh":changed}),
+    );
+    wait(|| f.output(ui, true).contains("tracked-row-release"));
+    let revoked = inspect_mounted(&f, ui);
+    assert_eq!(revoked["clipboard"], "Unchanged");
+    assert_eq!(f.frames_for(ui, "copy_activity_message").count(), 0);
+    assert_eq!(f.frames_for(ui, "ack_signals").count(), 0);
+}
+
+#[test]
 fn daemon_inbox_reader_reaches_the_full_message_in_both_scroller_styles() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
@@ -1803,8 +2151,29 @@ fn daemon_inbox_reader_reaches_the_full_message_in_both_scroller_styles() {
         }
     }
     control(&f, ui, &button("reader_copy"));
-    assert_eq!(inspect(&f, ui)["clipboard"], raw);
+    let copied = inspect(&f, ui);
+    assert_eq!(copied["clipboard"], raw);
+    assert_eq!(copied.directory(&button("reader_copy"))["text"], "✓ Copied");
     assert_eq!(f.frames_for(ui, "copy_activity_message").count(), 0);
+    f.send(ui, json!({"op":"test_menu_open"}));
+    let menu = inspect_mounted(&f, ui);
+    let address = &item["from_display_address"];
+    let more = nodes(&menu["items"])
+        .into_iter()
+        .find(|view| {
+            view["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("more:"))
+                && view.option("copy")["tooltip"] == *address
+        })
+        .expect("real sender’s Menu Copy Address action");
+    pick(&f, ui, more["id"].as_str().unwrap(), "copy");
+    let latest_copy = inspect_mounted(&f, ui);
+    assert_eq!(&latest_copy["clipboard"], address);
+    assert_eq!(
+        latest_copy.directory(&button("reader_copy"))["text"],
+        "Copy"
+    );
     control(&f, ui, &button("activity_details"));
     assert!(inspect(&f, ui).directory("details_text")["text"]
         .as_str()
@@ -1948,7 +2317,12 @@ fn assert_settings_retile(tab: &str, field: &str) {
             for id in ["stratum_hub:channel", "stratum_user:channel"] {
                 let stratum = after.settings(id);
                 assert_eq!(number(&stratum, "width"), width - 64.0, "{style}: {id}");
-                assert_eq!(right(&stratum), width - 52.0);
+                let parent_x = if id.starts_with("stratum_hub:") {
+                    0.0
+                } else {
+                    number(&after.settings("settings_channel:channel"), "x")
+                };
+                assert_eq!(parent_x + right(&stratum), width - 32.0);
             }
             assert_eq!(right(&mounted_field), width - 76.0);
             let toggle = after.settings("toggle_inbox");
@@ -1960,13 +2334,19 @@ fn assert_settings_retile(tab: &str, field: &str) {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|view| view["accessibility_role"] == "AXButton" && view["hidden"] == false)
+                .filter(|view| {
+                    view["hidden"] == false
+                        && matches!(
+                            view["id"].as_str(),
+                            Some("toggle_inbox" | "scope:c_alice" | "edit_inbox_handle")
+                        )
+                })
                 .map(|view| number(view, "x"))
                 .reduce(f64::min)
                 .unwrap();
             for id in ["inbox_control_title", "inbox_control_summary"] {
                 let text = after.settings(id);
-                assert_eq!(right(&text) + 10.0, actions_left, "{style}: {id}");
+                assert_eq!(right(&text) + 12.0, actions_left, "{style}: {id}");
             }
         }
     }
@@ -2143,6 +2523,104 @@ fn partial_settings_keep_channels_and_actions_use_saved_values_and_drafts() {
         s.settings("channel_field:channel:account")["text"],
         "draft-account"
     );
+}
+
+#[test]
+fn daemon_oidc_sign_in_rejection_stays_with_the_origin_after_switching_hubs() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let browser = super::oidc_settlement::install_delayed_role_denied_sign_in(&f);
+    let mut cycle = ClosedLoop::with_env(&f, &[("CITO_BROWSER_BIN", browser.to_str().unwrap())]);
+    cycle.until(|s| {
+        s.menu("other_hub_attention:work")["enabled"] == true
+            || s.menu("login:work")["enabled"] == true
+    });
+    if cycle.inspect().menu("login:work").is_null() {
+        cycle.pick("menu_hub_picker", "work");
+    }
+    cycle.until(|s| s.menu("login:work")["text"] == "Sign In…");
+    cycle.control("login:work");
+    wait(|| f.home.join("browser-invocations").exists());
+    cycle.control("open_settings");
+    cycle.control("settings_tab:channels");
+    let pending = cycle.until(|s| s.settings("sign_in_inbox")["text"] == "Signing In…");
+    assert_eq!(pending.menu("login:work")["enabled"], false);
+    assert_eq!(pending.settings("sign_in_inbox")["enabled"], false);
+    cycle.control("sign_in_inbox");
+    cycle.pick("channel_hub_picker", "local");
+    cycle.pick("menu_hub_picker", "local");
+    let away = cycle.inspect();
+    assert_eq!(away["settings_channel_hub"], "local");
+    assert_eq!(away.menu("menu_hub_picker")["selected_id"], "local");
+    assert!(away.settings("sign_in_inbox").is_null());
+    assert_ne!(away["pending_controls"], json!([]));
+
+    fs::write(f.home.join("complete-sign-in"), "").unwrap();
+    let settled = cycle.until(|s| s["pending_controls"] == json!([]));
+    assert!(settled.menu("menu_error_row").is_null());
+    assert!(settled.settings("settings_error_banner").is_null());
+    cycle.pick("menu_hub_picker", "work");
+    cycle.pick("channel_hub_picker", "work");
+    let origin = cycle.until(|s| {
+        s.menu("hub_error:work")["text"] == "work · Account lacks required role"
+            && s.settings("sign_in_inbox")["text"] == "Switch Account"
+    });
+    assert_eq!(origin.menu("login:work")["text"], "Switch Account");
+    assert_eq!(origin.menu("login:work")["enabled"], true);
+    assert_eq!(
+        fs::read_to_string(f.home.join("browser-invocations")).unwrap(),
+        "opened\n"
+    );
+}
+
+#[test]
+fn daemon_late_sign_in_rejection_cannot_settle_the_pending_retry() {
+    let _lock = serial();
+    let mut f = Fixture::new(json!({}));
+    super::oidc_settlement::install_delayed_role_denied_sign_in(&f);
+    f.env.insert("CITO_UI_RECEIPT_TIMEOUT".into(), "2".into());
+    f.recording_daemon();
+    let ui = start(&f);
+    let initial = f.snapshot();
+    f.send(ui, initial);
+    f.send(ui, json!({"op":"test_menu_open"}));
+    pick(&f, ui, "menu_hub_picker", "work");
+    assert_eq!(inspect_mounted(&f, ui).menu("login:work")["enabled"], true);
+    let attempt = || {
+        control(&f, ui, "login:work");
+        latest(&f, ui, "hub_action")
+    };
+    let first = attempt();
+    // The UI retains the reviewed Hub until the state projection is delivered.
+    // Both actual requests reach a daemon that has already removed that Hub.
+    f.action_ok(json!({"op":"setup_remove_hub","hub":"work"}));
+    let reject = |action: &Value| {
+        let (status, body) = f.action(action.clone());
+        assert_eq!(status, 400, "{body}");
+        let find = || {
+            ui_frames(&f).into_iter().find(|frame| {
+                frame["op"] == "error"
+                    && frame["source_op"] == "hub_action"
+                    && frame["request_id"] == action["request_id"]
+            })
+        };
+        wait(|| find().is_some());
+        find().unwrap()
+    };
+    let late = reject(&first);
+    wait(|| inspect_mounted(&f, ui)["pending_controls"] == json!([]));
+    let second = attempt();
+    assert_ne!(first["request_id"], second["request_id"]);
+    f.send(ui, late);
+    let pending = inspect_mounted(&f, ui);
+    assert_eq!(pending["pending_controls"], json!([second["request_id"]]));
+    assert_eq!(pending.menu("login:work")["enabled"], false);
+    assert!(pending.menu("menu_error_row").is_null());
+    f.send(ui, reject(&second));
+    let settled = inspect_mounted(&f, ui);
+    assert_eq!(settled["pending_controls"], json!([]));
+    assert_eq!(settled.menu("login:work")["enabled"], true);
+    assert!(!settled.menu("menu_recovery_error:work").is_null());
 }
 
 #[test]
@@ -2528,6 +3006,7 @@ fn text_and_exterior_keyboard_focus_keep_contrast_in_both_appearances() {
     pick(&f, p, SESSION_MORE, "rename");
     capture("menu", "menu-actions", None);
     super::settlement::input(&f, p, "rename_field:personal:repo-abcdefghijkl", "");
+    inspect_mounted(&f, p);
     check("rename_field:personal:repo-abcdefghijkl", false);
     f.send(p, json!({"op":"test_menu_key","key":"escape"}));
     f.send(
@@ -2807,7 +3286,10 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     control(&f, p, "composer_cancel");
     inspect(&f, p);
     assert_eq!(f.frames_for(p, "ack_signals").count(), 0);
-    control(&f, p, "activity_clear");
+    let clear = || {
+        f.send(p, json!({"op":"test_directory_menu_command","id":"activity_list_actions","title":"Clear History"}))
+    };
+    clear();
     let confirm = inspect(&f, p);
     let text = confirm.directory("confirmation_sheet");
     let text = text["informative_text"].as_str().unwrap();
@@ -2826,15 +3308,15 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     );
     let cached = inspect(&f, p);
     assert!(!cached.directory("activity_row:personal:build").is_null());
-    assert_eq!(cached.directory("activity_clear")["enabled"], false);
-    control(&f, p, "activity_clear");
+    assert_eq!(cached.directory("activity_list_actions")["enabled"], false);
+    clear();
     assert!(inspect(&f, p).directory("confirmation_sheet").is_null());
     send_fixture(
         &f,
         p,
         json!({"op":"directory","peers":[],"activity":[activity_items[1]],"activity_total":2,"activity_filter":"all","activity_query":"Build passed","activity_bulk":{"version":1,"clear_history_snapshot":"3:fixture"}}),
     );
-    control(&f, p, "activity_clear");
+    clear();
     let text = inspect(&f, p).directory("confirmation_sheet");
     let text = text["informative_text"].as_str().unwrap();
     assert!(text.contains("Search: Build passed"));
@@ -2849,7 +3331,7 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
         p,
         json!({"op":"directory","peers":[],"activity":[activity_items[1]],"activity_total":1,"activity_filter":"all","activity_query":"Build passed on","activity_bulk":{"version":1,"clear_history_snapshot":"3:fixture"}}),
     );
-    control(&f, p, "activity_clear");
+    clear();
     let text = inspect(&f, p).directory("confirmation_sheet");
     let text = text["informative_text"].as_str().unwrap();
     assert!(text.contains("Search: Build passed on"));
@@ -2864,7 +3346,7 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     let reset = inspect(&f, p);
     assert_eq!(reset["directory_query"], "");
     assert!(reset.directory("confirmation_accept").is_null());
-    assert_eq!(reset.directory("activity_clear")["enabled"], false);
+    assert_eq!(reset.directory("activity_list_actions")["enabled"], false);
     assert!(f
         .frames_for(p, "clear_activity_history_protected")
         .next()
@@ -2874,12 +3356,12 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
         p,
         json!({"op":"directory","peers":[],"activity":activity_items,"activity_total":3,"activity_filter":"all","activity_query":"","activity_bulk":{"version":1,"clear_history_snapshot":"3:fixture"}}),
     );
-    control(&f, p, "activity_clear");
+    clear();
     f.send(p, json!({"op":"test_directory_key","key":"escape"}));
     let cancelled = inspect(&f, p);
     assert_eq!(cancelled["directory_open"], true);
     assert!(cancelled.directory("confirmation_accept").is_null());
-    control(&f, p, "activity_clear");
+    clear();
     control(&f, p, "confirmation_accept");
     inspect(&f, p);
     let cleared = f
@@ -2903,27 +3385,26 @@ fn expanding_channel_gateway_reveals_the_card_action_edge() {
         json!(["Read the service setup instructions before entering a token. ".repeat(25)]);
     cfg["channels"].as_array_mut().unwrap().insert(0, first);
     open_settings(&f, p, &cfg, "channels");
-    f.send(p, json!({"op":"test_settings_scroll","offset":100000}));
-    let before = inspect(&f, p);
-    assert!(
-        before.settings("settings_channel:channel")["y"]
-            .as_f64()
-            .unwrap()
-            < before.settings("settings_channels_tab")["content_y"]
-                .as_f64()
-                .unwrap()
+    let start = inspect(&f, p);
+    let service = start.settings("stratum_hub:channel");
+    let top = service["y"].as_f64().unwrap() + service["height"].as_f64().unwrap();
+    let viewport = start.settings("settings_channels_tab")["height"]
+        .as_f64()
+        .unwrap();
+    f.send(
+        p,
+        json!({"op":"test_settings_scroll","offset":(top - viewport + 8.0).max(0.0)}),
     );
+    let before = inspect(&f, p);
+    assert_channel_view_visible(&before, "stratum_hub:channel", "edit_hub_service:channel");
     control(&f, p, "edit_hub_service:channel");
     let after = inspect(&f, p);
     assert_eq!(after.settings("save_hub_service:channel")["enabled"], true);
-    let viewport = after.settings("settings_channels_tab");
-    let bottom = viewport["content_y"].as_f64().unwrap();
-    let card_bottom = after.settings("settings_channel:channel")["y"]
-        .as_f64()
-        .unwrap();
-    assert!(
-        bottom <= card_bottom
-            && card_bottom + 44.0 <= bottom + viewport["height"].as_f64().unwrap()
+    assert_channel_view_visible(&after, "stratum_hub:channel", "save_hub_service:channel");
+    assert_channel_view_visible(
+        &after,
+        "stratum_hub:channel",
+        "channel_field:channel:secret",
     );
 }
 
@@ -3168,7 +3649,7 @@ fn native_edit_shortcuts_use_real_field_editors_for_secure_text_search_and_compo
         }
         snapshot
     };
-    let save_secret = |expected: &str| {
+    let save_secret = |expected: &str, settle: bool| {
         let before = f.frames(p).len();
         control(&f, p, "save_hub_service:channel");
         let mut saved = Value::Null;
@@ -3182,6 +3663,13 @@ fn native_edit_shortcuts_use_real_field_editors_for_secure_text_search_and_compo
             saved.is_object()
         });
         assert_eq!(saved["values"]["secret"], expected);
+        if settle {
+            f.send(p, json!({"op":"error","source_op":"save_hub_service","request_id":saved["request_id"],"hub":saved["hub"],"channel_id":saved["channel_id"],"error":"Service could not save the credential."}));
+            assert_eq!(
+                inspect(&f, p).settings("save_hub_service:channel")["enabled"],
+                true
+            );
+        }
     };
     focus("channel_field:channel:secret");
     f.send(
@@ -3189,18 +3677,18 @@ fn native_edit_shortcuts_use_real_field_editors_for_secure_text_search_and_compo
         json!({"op":"test_clipboard","text":"opaque secure value / keep spaces"}),
     );
     key("test_settings_key", "command-v", "panel");
-    save_secret("opaque secure value / keep spaces");
+    save_secret("opaque secure value / keep spaces", true);
     key("test_settings_key", "command-a", "direct");
     f.send(
         p,
         json!({"op":"test_clipboard","text":"replacement secure value + punctuation"}),
     );
     key("test_settings_key", "command-v", "panel");
-    save_secret("replacement secure value + punctuation");
+    save_secret("replacement secure value + punctuation", true);
     key("test_settings_key", "command-z", "direct");
-    save_secret("opaque secure value / keep spaces");
+    save_secret("opaque secure value / keep spaces", true);
     key("test_settings_key", "shift-command-z", "panel");
-    save_secret("replacement secure value + punctuation");
+    save_secret("replacement secure value + punctuation", false);
     key("test_settings_key", "command-a", "panel");
     f.send(p, json!({"op":"test_clipboard","text":"public clipboard"}));
     for command in ["command-c", "command-x"] {
@@ -3378,12 +3866,24 @@ fn edit_hub_trust_settles_in_appkit_config_and_daemon_projection() {
                 json!({"op":"setup_save_hub","edit":true,"original_name":"work",
                 "url":saved,"auth_mode":"none","trust":"trusted","request_id":"restore-baseline"}),
             );
+            f.action_ok(json!({"op":"open_settings","hub":"work"}));
             wait(|| {
                 l.pump();
-                l.frames[start..].iter().any(|frame| {
+                let frames = &l.frames[start..];
+                frames.iter().any(|frame| {
                     frame["op"] == "settings" && frame["request_id"] == "restore-baseline"
+                }) && frames.iter().any(|frame| {
+                    frame["op"] == "settings"
+                        && frame["request_id"].is_null()
+                        && frame["settings"]["hubs"].as_array().is_some_and(|hubs| {
+                            hubs.iter()
+                                .any(|hub| hub["name"] == "work" && hub["url"] == saved)
+                        })
                 })
             });
+            if inspect(&f, ui).settings("edit_hub:work").is_null() {
+                l.control("hub_options:work");
+            }
             l.control("edit_hub:work");
             assert_eq!(inspect(&f, ui).settings("settings_hub_url")["text"], saved);
             selected("trusted");
@@ -3470,6 +3970,9 @@ fn edit_hub_trust_settles_in_appkit_config_and_daemon_projection() {
                 selected("trusted");
             } else {
                 assert!(inspect(&f, ui).settings("add_hub_form").is_null(), "{case}");
+                if inspect(&f, ui).settings("edit_hub:work").is_null() {
+                    l.control("hub_options:work");
+                }
                 l.control("edit_hub:work");
                 selected("untrusted");
             }
@@ -3503,12 +4006,23 @@ fn trust_only_edit_stays_bound_to_the_displayed_endpoint_across_settings_refresh
             "settings_hub_trust:untrusted"
         );
         l.control("settings_hub_trust:trusted");
+        let start = l.frames.len();
         f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"work","url":updated,"request_id":"background-edit"}));
+        f.action_ok(json!({"op":"open_settings","hub":"work"}));
         wait(|| {
             l.pump();
-            l.frames
+            let frames = &l.frames[start..];
+            frames
                 .iter()
                 .any(|frame| frame["op"] == "settings" && frame["request_id"] == "background-edit")
+                && frames.iter().any(|frame| {
+                    frame["op"] == "settings"
+                        && frame["request_id"].is_null()
+                        && frame["settings"]["hubs"].as_array().is_some_and(|hubs| {
+                            hubs.iter()
+                                .any(|hub| hub["name"] == "work" && hub["url"] == updated)
+                        })
+                })
         });
         let form = inspect(&f, l.ui);
         assert_eq!(
@@ -3564,6 +4078,9 @@ fn remote_trust_choice_does_not_cross_into_embedded_hub_save() {
     l.until(|s| !s.settings("hub_options:work").is_null());
     l.control("hub_options:work");
     for (draft, settled) in [("local", false), ("local://", true)] {
+        if inspect(&f, l.ui).settings("edit_hub:work").is_null() {
+            l.control("hub_options:work");
+        }
         l.control("edit_hub:work");
         assert_eq!(
             inspect(&f, l.ui).settings("settings_hub_trust_track")["selected_id"],
@@ -3619,11 +4136,21 @@ fn remote_trust_choice_does_not_cross_into_embedded_hub_save() {
             assert_eq!(read_json(&f.config), persisted);
         }
         if !settled {
+            let start = l.frames.len();
             f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"work","url":remote,"trust":"trusted","request_id":"restore-remote"}));
+            f.action_ok(json!({"op":"open_settings","hub":"local"}));
             wait(|| {
                 l.pump();
-                l.frames.iter().any(|frame| {
+                let frames = &l.frames[start..];
+                frames.iter().any(|frame| {
                     frame["op"] == "settings" && frame["request_id"] == "restore-remote"
+                }) && frames.iter().any(|frame| {
+                    frame["op"] == "settings"
+                        && frame["request_id"].is_null()
+                        && frame["settings"]["hubs"].as_array().is_some_and(|hubs| {
+                            hubs.iter()
+                                .any(|hub| hub["name"] == "work" && hub["url"] == remote)
+                        })
                 })
             });
         }
@@ -3732,6 +4259,13 @@ fn stale_token_edit_is_rejected_before_contacting_the_replacement_hub() {
     assert_eq!(before["hubs"]["work"]["trust"], "untrusted");
     // Deliberately submit before the background edit's receipt reaches the open form.
     l.control("submit_add_hub");
+    let submitted = inspect(&f, l.ui);
+    assert_ne!(
+        submitted["pending_hub_save"],
+        "",
+        "{}",
+        submitted.settings("add_hub_error")
+    );
     let settled = l.until(|s| s["pending_hub_save"] == "");
     let (save, status, response) = l
         .results
@@ -3744,10 +4278,13 @@ fn stale_token_edit_is_rejected_before_contacting_the_replacement_hub() {
     assert!(save.get("url").is_none());
     assert_eq!(save["token"], draft);
     assert!(settled.settings("add_hub_form").is_object());
-    assert!(settled.settings("add_hub_error")["text"]
-        .as_str()
-        .unwrap()
-        .contains("Hub URL changed while editing"));
+    let error = settled.settings("add_hub_error");
+    assert!(
+        error["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("Hub URL changed while editing")),
+        "{error}; {response}"
+    );
     assert_eq!(read_json(&f.config), before);
     wait(|| {
         f.frames_for(mount, "request")
@@ -3756,7 +4293,24 @@ fn stale_token_edit_is_rejected_before_contacting_the_replacement_hub() {
 
     // Reopen on B and deliberately retarget the profile to A with A's credentials.
     l.control("cancel_add_hub");
+    let start = l.frames.len();
+    f.action_ok(json!({"op":"open_settings","hub":"work"}));
+    wait(|| {
+        l.pump();
+        l.frames[start..].iter().any(|frame| {
+            frame["op"] == "settings"
+                && frame["request_id"].is_null()
+                && frame["settings"]["hubs"].as_array().is_some_and(|hubs| {
+                    hubs.iter()
+                        .any(|hub| hub["name"] == "work" && hub["url"] == b)
+                })
+        })
+    });
+    if inspect(&f, l.ui).settings("edit_hub:work").is_null() {
+        l.control("hub_options:work");
+    }
     l.control("edit_hub:work");
+    assert_eq!(inspect(&f, l.ui).settings("settings_hub_url")["text"], b);
     l.input("settings_hub_url", &a);
     l.input("settings_hub_token", token_a);
     l.control("submit_add_hub");
@@ -3773,6 +4327,9 @@ fn stale_token_edit_is_rejected_before_contacting_the_replacement_hub() {
     assert_eq!(saved["url"], a);
     assert_eq!(saved["token"], token_a);
 
+    if inspect(&f, l.ui).settings("edit_hub:work").is_null() {
+        l.control("hub_options:work");
+    }
     l.control("edit_hub:work");
     l.input("settings_hub_user", "alice");
     let equivalent = format!("{a}/");
@@ -4112,13 +4669,18 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
         })
     });
     let s = inspect(&f, l.ui);
+    assert_eq!(s.settings("toggle_channel:channel")["text"], "Pause");
     assert_eq!(
-        s.settings("toggle_channel:channel")["text"],
+        s.settings("toggle_channel:channel")["accessibility_label"],
         "Pause Messenger"
     );
     assert_eq!(s.settings("stratum_hub:channel")["height"], 36);
     l.control("toggle_channel:channel");
-    l.until(|s| s.settings("toggle_channel:channel")["text"] == "Resume Messenger");
+    let resumed = l.until(|s| s.settings("toggle_channel:channel")["text"] == "Resume");
+    assert_eq!(
+        resumed.settings("toggle_channel:channel")["accessibility_label"],
+        "Resume Messenger"
+    );
     let paused = f
         .db("hub.sqlite")
         .query(
@@ -4251,6 +4813,15 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
     l.control("dismiss_settings_error");
     // The same form remains open through validation and daemon errors, and closes
     // only on a real settings/state acknowledgement of the saved Hub.
+    let hubs = inspect_mounted(&f, l.ui);
+    assert_eq!(
+        hubs.settings("connected_hubs_heading")["text"],
+        "CONNECTED HUBS"
+    );
+    assert!(
+        hubs.settings("settings_hub:scratch")["y"].as_f64().unwrap()
+            > hubs.settings("host_hub_card")["y"].as_f64().unwrap()
+    );
     l.control("toggle_host_hub");
     l.until(|s| s.settings("toggle_host_hub")["text"] == "Stop Sharing");
     l.control("host_hub_options");
@@ -4262,13 +4833,18 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
     let committed_port = persisted()["host_hub"]["port"].clone();
     let draft_port = port().to_string();
     l.input("host_hub_port", &draft_port);
+    let diagnostic_before_trust =
+        inspect(&f, l.ui).settings("settings_error_label")["text"].clone();
     l.control("host_hub_trust:trusted");
     let settled = l.until(|s| {
         s["pending_controls"] == json!([])
             && s.settings("host_hub_trust_track")["selected_id"] == "host_hub_trust:trusted"
     });
     assert!(settled.settings("host_hub_error").is_null());
-    assert!(settled.settings("settings_error_banner").is_null());
+    assert_eq!(
+        settled.settings("settings_error_label")["text"],
+        diagnostic_before_trust
+    );
     assert_eq!(settled.settings("host_hub_port")["text"], draft_port);
     assert_eq!(persisted()["host_hub"]["trust"], "trusted");
     assert_eq!(persisted()["host_hub"]["port"], committed_port);
@@ -4296,13 +4872,21 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
         .expect("Missing correlated host trust receipt");
     assert_eq!(receipt["settings"]["host_hub"]["trust"], "trusted");
     l.control("apply_host_hub_port");
-    l.until(|s| s.settings("apply_host_hub_port")["text"] == "✓ Saved");
+    let healthy = l.until(|s| s.settings("apply_host_hub_port")["text"] == "✓ Saved");
     let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let busy = occupied.local_addr().unwrap().port().to_string();
     l.input("host_hub_port", &busy);
     l.control("apply_host_hub_port");
     let failed_port = l.until(|s| !s.settings("host_hub_error").is_null());
-    assert!(failed_port.settings("settings_error_banner").is_null());
+    assert_eq!(
+        failed_port.settings("settings_error_label")["text"],
+        healthy.settings("settings_error_label")["text"]
+    );
+    assert_eq!(
+        failed_port.settings("host_hub_endpoint")["text"],
+        healthy.settings("host_hub_endpoint")["text"]
+    );
+    assert_eq!(failed_port.settings("copy_hub_invite")["enabled"], true);
     assert_eq!(
         failed_port.settings("host_hub_error")["text"],
         "Cannot start sharing: Address already in use"
@@ -4673,7 +5257,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
     assert!(s.settings("onboarding_banner").is_null());
     assert_eq!(
         s.settings("settings_channel_status:channel")["text"],
-        "Not Set Up"
+        "Service Not Ready"
     );
     let hub = s.settings("stratum_hub:channel");
     assert!(s.settings("stratum_user:channel").is_null());
@@ -4685,7 +5269,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
         .any(|n| n["id"] == "channel_field:channel:account"));
     assert_eq!(
         s.settings("stratum_hub_title:channel")["text"],
-        "Hub Service"
+        "Human Channel Service"
     );
     assert!(s.settings("stratum_user_title:channel").is_null());
     render_png(&f, p, "settings", "settings_channels_unconfigured.png");
@@ -4742,7 +5326,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
     assert!(paired.settings("channel_field:channel:account").is_null());
     assert_eq!(
         paired.settings("channel_summary:channel")["text"],
-        "Paired · account-42"
+        "account-42"
     );
     control(&f, p, "edit_user_channel:channel");
     assert!(!inspect(&f, p)
@@ -4756,7 +5340,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
     let saved = inspect(&f, p);
     assert_eq!(
         saved.settings("stratum_hub_title:channel")["text"],
-        "Hub Service · Replies enabled"
+        "Human Channel · Replies enabled"
     );
     assert_eq!(saved.settings("stratum_hub_status:channel")["hidden"], true);
     for id in [
@@ -4776,7 +5360,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
     assert!(saved.settings("clear_channel_service:channel").is_null());
     assert_eq!(
         saved.settings("channel_summary:channel")["text"],
-        "Paired · account-42 · ✓ Saved"
+        "account-42 · ✓ Saved"
     );
     assert!(saved.settings("save_channel:channel").is_null());
     let reserved_toggle = saved.settings("toggle_channel:channel");
@@ -4784,13 +5368,11 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
         cfg["channels"][0]["enabled"] = json!(enabled);
         f.send(p, json!({"op":"settings","settings":cfg}));
         let toggled = inspect(&f, p).settings("toggle_channel:channel");
+        let verb = if enabled { "Pause" } else { "Resume" };
+        assert_eq!(toggled["text"], verb);
         assert_eq!(
-            toggled["text"],
-            if enabled {
-                "Pause Human Channel"
-            } else {
-                "Resume Human Channel"
-            }
+            toggled["accessibility_label"],
+            format!("{verb} Human Channel")
         );
         for dimension in ["x", "width"] {
             assert_eq!(
@@ -4880,16 +5462,15 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
         let status = inspect(&f, p);
         let toggle = status.settings("toggle_host_hub");
         assert_eq!(toggle["text"], "Stop Sharing");
-        let dot = status.settings("host_hub_status");
-        assert_eq!(dot["width"], 6);
-        assert_eq!(
-            dot["tooltip"],
-            failure.unwrap_or(if running {
-                "Sharing is running"
-            } else {
-                "Sharing is starting"
-            })
-        );
+        let listener = status.settings("host_hub_live_state");
+        if !running && failure.is_none() {
+            assert_eq!(listener["hidden"], true);
+            assert!(status.settings("host_hub_title")["text"].as_str().unwrap().ends_with("Starting…"));
+        } else {
+            assert_eq!(listener["hidden"], false);
+            assert_eq!(listener["text"], if running { "Running" } else { "Unavailable" });
+            assert!(listener["contrast"].as_f64().unwrap() >= 4.5);
+        }
         assert_eq!(toggle["width"], sharing_toggle["width"]);
         assert_eq!(
             toggle["x"].as_f64().unwrap() + toggle["width"].as_f64().unwrap(),
@@ -5338,16 +5919,10 @@ fn address_validation_and_activity_titles_use_projected_data() {
                 let mut person = peer("invalid-human");
                 person["harness"] = json!("human");
                 // Human address validation lives in the unified Directory, not an agent card.
-                inspect_unchecked(&f, p, Some(appearance));
-                let request = f
-                    .frames(p)
-                    .into_iter()
-                    .rev()
-                    .find(|a| {
-                        matches!(a["op"].as_str(), Some("query_directory" | "open_directory"))
-                    })
-                    .unwrap();
-                f.send(p,json!({"op":"directory","request_id":request["request_id"],"query":request["query"],"scope":request["scope"],"harness":request["harness"],"peers":[person]}));
+                send_fixture(&f, p, json!({"op":"directory","peers":[person]}));
+                assert!(inspect_unchecked(&f, p, Some(appearance))
+                    .directory("copy_dir:personal:invalid-human")
+                    .is_object());
             }
             assert!(
                 !inspect_unchecked(&f, p, Some(appearance))["address_mismatches"]
@@ -5770,7 +6345,10 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
         let overflow = snapshot.menu(SESSION_MORE);
         assert_eq!(overflow["accessibility_role"], "AXMenuButton");
         assert_eq!(overflow.option("copy")["title"], "Copy Address");
-        assert_eq!(overflow.option("copy")["tooltip"], agent_address);
+        assert_eq!(
+            overflow.option("copy")["tooltip"],
+            format!("alice/{agent_id}#abcd")
+        );
         for (id, title) in [("stop", "Stop"), ("rename", "Rename")] {
             assert_eq!(overflow.option(id)["title"], title);
             assert_eq!(overflow.option(id)["enabled"], true);
@@ -5867,7 +6445,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":peers,"activity":clean,"matched_count":2,"online_count":2,"unread_count":2}),
+        json!({"op":"directory","peers":peers,"activity":clean,"matched_count":2,"online_count":2,"unread_count":2,"activity_snapshot":"2:fixture"}),
     );
     control(&f, p, "activity_row:local:local:short");
     control(&f, p, "reader_reply:local:local:short");
@@ -5907,12 +6485,21 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
         .as_str()
         .unwrap()
         .contains(clean[1]["message"].as_str().unwrap()));
-    for prefix in ["reader_reply", "reader_copy", "reader_remove"] {
+    for prefix in ["reader_reply", "reader_copy", "reader_actions"] {
         assert_eq!(
             reader.directory(&format!("{prefix}:local:local:expanded"))["hidden"],
             false
         );
     }
+    let reader_actions = reader.directory("reader_actions:local:local:expanded");
+    assert!(
+        reader_actions["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|option| option["title"] == "Remove…" && option["enabled"] == true),
+        "{reader_actions}"
+    );
     capture("directory", "activity_expanded");
     control(&f, p, "reader_reply:local:local:expanded");
     f.send(
@@ -7414,10 +8001,17 @@ fn assert_row(cycle: &mut ClosedLoop<'_>, state: HubMatrixState) {
             assert_eq!(summary["maximum_lines"], 1);
             assert_eq!(summary["wraps"], false);
             assert_eq!(ch.settings("inbox_control_bar")["height"], 50);
-            assert_eq!(
-                ch.settings("inbox_control_dot")["background"],
-                row_dot["background"]
-            );
+            assert!(ch.settings("inbox_control_dot").is_null());
+            for theme in ["light", "dark"] {
+                let probe = cycle.inspect_unchecked(Some(theme));
+                assert_eq!(probe["semantic_violations"], json!([]));
+                assert!(
+                    probe.settings("inbox_control_summary")["contrast"]
+                        .as_f64()
+                        .unwrap()
+                        >= 4.5
+                );
+            }
         }
         assert_eq!(!ch.settings("sign_in_inbox").is_null(), oidc);
     } else {
@@ -7667,8 +8261,10 @@ fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positive
     assert!(violations(&inspect(&f, p)).is_empty());
     control(&f, p, "open_settings");
 
-    let is_green_bg = |node: &Value| {
-        let bg = node["background"].as_array().unwrap();
+    let is_green = |node: &Value, plane: &str| {
+        let bg = node[plane]
+            .as_array()
+            .unwrap_or_else(|| panic!("missing {plane}: {node}"));
         let (r, g, b, a) = (
             bg[0].as_f64().unwrap(),
             bg[1].as_f64().unwrap(),
@@ -7678,12 +8274,13 @@ fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positive
         a > 0.5 && g > r + 0.1 && g > b + 0.1
     };
 
-    // Local configured Agent App dot remains green even when all Hubs are non-connected.
+    // Local App status remains green even when all Hubs are non-connected.
     control(&f, p, "settings_tab:apps");
     let apps_snapshot = inspect_as(&f, p, Some("dark"));
     assert_eq!(apps_snapshot["semantic_violations"], json!([]));
-    assert!(is_green_bg(
-        &apps_snapshot.settings("settings_app_status_dot:pi")
+    assert!(is_green(
+        &apps_snapshot.settings("settings_app_status:pi"),
+        "foreground"
     ));
     assert!(apps_snapshot
         .menu("session_actions_divider:personal:repo-abcdefghijkl")
@@ -7697,17 +8294,24 @@ fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positive
     for appearance in ["light", "dark"] {
         let s = inspect_as(&f, p, Some(appearance));
         assert_eq!(s["semantic_violations"], json!([]));
-        assert!(!is_green_bg(
-            &s.settings("settings_hub_status_dot:personal")
+        assert!(!is_green(
+            &s.settings("settings_hub_status_dot:personal"),
+            "background"
         ));
-        assert!(!is_green_bg(&s.settings("settings_hub_status_dot:work")));
+        assert!(!is_green(
+            &s.settings("settings_hub_status_dot:work"),
+            "background"
+        ));
     }
 
     control(&f, p, "settings_tab:channels");
     for appearance in ["light", "dark"] {
         let s = inspect_as(&f, p, Some(appearance));
         assert_eq!(s["semantic_violations"], json!([]));
-        assert!(!is_green_bg(&s.settings("inbox_control_dot")));
+        assert!(!is_green(
+            &s.settings("inbox_control_summary"),
+            "foreground"
+        ));
         assert_ne!(
             s.settings("settings_channel_status:channel")["text"],
             "Connected"

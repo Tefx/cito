@@ -3041,6 +3041,22 @@ fn real_daemon_activity_hides_opaque_human_routes_on_both_sides_of_a_send() {
             details.directory("workspace_details_scroll")["scroll_required"],
             true
         );
+        if let Some(dir) = std::env::var_os("CITO_TEST_SNAPSHOT_DIR") {
+            let sheet = &details["directory_items"][0];
+            let pixels = |axis| (sheet[axis].as_f64().unwrap() * 2.0) as u32;
+            for appearance in ["light", "dark"] {
+                let path = std::path::Path::new(&dir)
+                    .join(format!("activity-diagnostic-details-{appearance}.png"));
+                capture_png(
+                    f,
+                    ui,
+                    "directory",
+                    &path,
+                    Some(appearance),
+                    Some((pixels("width"), pixels("height"))),
+                );
+            }
+        }
         control(f, ui, "details_done");
         control(f, ui, "reader_back");
         let list = inspect(f, ui);

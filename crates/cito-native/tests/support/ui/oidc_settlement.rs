@@ -16,9 +16,15 @@ fn selecting_a_hub_that_needs_oidc_keeps_its_drawer_open_and_disables_listen() {
         {"harness":"fixture","session_id":"open","title":"Open session","cwd":"/tmp","endpoint_pid":4242}
     ]);
     send_ui_fixture(&f, p, frame.clone());
+    f.send(p, json!({"op":"test_menu_open"}));
     control(&f, p, "toggle_available");
     let initial = inspect(&f, p);
+    assert!(initial.menu("drawer:work").is_null());
+    assert_eq!(initial.menu("other_hub_attention:work")["enabled"], true);
+    control(&f, p, "other_hub_attention:work");
+    let initial = inspect_mounted(&f, p);
     assert_eq!(initial.menu("drawer:work")["hidden"], false);
+    assert_eq!(initial.menu("menu_hub_picker")["selected_id"], "personal");
     assert_eq!(initial.menu("listen:fixture:open")["enabled"], true);
     assert!(nodes(&initial.menu("drawer:work")["children"])
         .iter()
@@ -125,11 +131,8 @@ fn assert_same_active_editor(before: &Value, after: &Value, field: &str, scroll:
     }
 }
 
-#[test]
-fn real_sign_in_stays_pending_across_menu_and_settings_until_correlated_receipt() {
-    let _lock = serial();
-    let f = Fixture::new(json!({}));
-    let (_, issuer) = spawn_oidc_role_denied_provider(&f, false);
+pub(super) fn install_delayed_role_denied_sign_in(f: &Fixture) -> std::path::PathBuf {
+    let (_, issuer) = spawn_oidc_role_denied_provider(f, false);
     fs::write(&f.config, json!({"default_hub":"work", "hubs":{"local":{"url":"local://"},
         "work":{"url":issuer,"authMode":"oidc","issuer":issuer,"clientId":"client","redirectPort":0}}}).to_string()).unwrap();
     let browser = f.dir.join("browser");
@@ -149,12 +152,30 @@ args = u.parse_qs(u.urlparse(sys.argv[1]).query)
 r.urlopen(args['redirect_uri'][0] + '?' + u.urlencode({'state': args['state'][0], 'code': args['nonce'][0]}), timeout=5).read()
 "#,
     );
+    browser
+}
+
+#[test]
+fn real_sign_in_stays_pending_across_menu_and_settings_until_correlated_receipt() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let browser = install_delayed_role_denied_sign_in(&f);
     let mut cycle = ClosedLoop::with_env(&f, &[("CITO_BROWSER_BIN", browser.to_str().unwrap())]);
+    cycle.until(|s| {
+        s.menu("other_hub_attention:work")["enabled"] == true
+            || s.menu("login:work")["enabled"] == true
+    });
+    if cycle.inspect().menu("login:work").is_null() {
+        cycle.pick("menu_hub_picker", "work");
+    }
     cycle.until(|s| s.menu("login:work")["text"] == "Sign In…");
     cycle.control("login:work");
     wait(|| f.home.join("browser-invocations").exists());
     cycle.control("open_settings");
     cycle.control("settings_tab:channels");
+    if cycle.inspect()["settings_channel_hub"] != "work" {
+        cycle.pick("channel_hub_picker", "work");
+    }
     let pending = cycle.until(|s| s.settings("sign_in_inbox")["text"] == "Signing In…");
     assert_eq!(pending.menu("login:work")["enabled"], false);
     assert_eq!(pending.settings("sign_in_inbox")["enabled"], false);
@@ -208,9 +229,11 @@ fn rejected_sign_in_stays_with_its_hub_after_the_operator_switches_away() {
         json!({"op":"test_pick","id":"menu_hub_picker","choice":"work"}),
     );
     let back = inspect_mounted(&f, p);
-    assert!(nodes(&back.menu("menu_error_row")["children"])
+    let diagnostic = format!("Sign-in failed: {}", failure["error"].as_str().unwrap());
+    assert!(nodes(&back.menu("menu_recovery_error:work")["children"])
         .iter()
-        .any(|node| node["text"] == failure["error"]));
+        .any(|node| node["text"] == diagnostic));
+    assert!(back.menu("menu_error_row").is_null());
     assert_eq!(back.menu("login:work")["enabled"], true);
 }
 
@@ -270,7 +293,7 @@ fn inbox_sign_in_and_cached_channel_actions_follow_live_readiness_during_editing
     );
     assert_eq!(
         signed_out.settings("settings_channel_status:channel")["text"],
-        "Offline"
+        "Sign-in required"
     );
     for id in [
         "toggle_inbox",

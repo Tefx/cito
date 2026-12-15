@@ -742,10 +742,11 @@ fn activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply() {
     assert!(text.ends_with("**Partial\n\nLoading the full message…"));
     f.send(p, json!({"op":"error","source_op":"read_activity_message","request_id":awaiting["request_id"],"error":"Message unavailable"}));
     let failed = inspect(&f, p);
-    assert_eq!(
-        failed.directory("directory_warning_label")["text"],
-        "Message unavailable"
-    );
+    assert!(failed.directory("reader_text")["text"]
+        .as_str()
+        .unwrap()
+        .contains("Message unavailable"));
+    assert_eq!(failed.directory("directory_warning_label")["hidden"], true);
     assert_eq!(
         failed.directory("expand_activity:personal:review")["enabled"],
         true
@@ -1004,7 +1005,7 @@ fn v45_activity_copy_survives_cell_replacement_and_confirmation_stays_mounted() 
     let mut frame = json!({"op":"directory","peers":[],"activity":[item],"activity_total":1,"activity_filter":"me","activity_query":"","activity_snapshot":"1:fixture","activity_bulk":{"version":1,"clear_history_snapshot":"fixture-clear"},"warnings":[]});
     send_fixture(&f, p, frame.clone());
     control(&f, p, "reader_copy:personal:stable");
-    control(&f, p, "activity_clear");
+    f.send(p, json!({"op":"test_directory_menu_command","id":"activity_list_actions","title":"Clear History"}));
     let before = inspect(&f, p);
     let confirm = before.directory("confirmation_cancel");
     frame["activity"][0]["message"] = json!("Build ready with details");

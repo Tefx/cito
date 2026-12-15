@@ -23,18 +23,27 @@ impl<'a> RelayLoop<'a> {
         }
     }
     fn pump(&mut self) {
+        self.pump_through(|_| false);
+    }
+    /// Pause after a particular producer frame so tests can observe one settlement
+    /// before its following projections enter AppKit.
+    fn pump_through(&mut self, stop: impl Fn(&Value) -> bool) -> bool {
         let actions = self.f.frames(self.ui);
         for action in &actions[self.actions..] {
             let (status, result) = self.f.action(action.clone());
             self.results.push((action.clone(), status, result));
         }
         self.actions = actions.len();
-        let frames = ui_frames(self.f);
-        for frame in &frames[self.frames.len()..] {
+        for frame in ui_frames(self.f).into_iter().skip(self.frames.len()) {
             self.f.send(self.ui, frame.clone());
             inspect(self.f, self.ui);
+            let reached = stop(&frame);
+            self.frames.push(frame);
+            if reached {
+                return true;
+            }
         }
-        self.frames = frames;
+        false
     }
     #[track_caller]
     fn until(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {

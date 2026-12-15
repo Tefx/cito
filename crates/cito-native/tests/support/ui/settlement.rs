@@ -127,7 +127,7 @@ let mountedApps = appsTab.documentView!
 c.checkForUpdates()
 receive()
 precondition(c.updateState?.progress == .idle)
-c.installUpdate(version: "1.0.0", confirmMajor: true)
+c.installUpdate(version: "1.0.0", confirmMajor: true, from: .settings)
 receive()
 precondition(c.updateState?.progress == .failed && c.updateState?.error != nil)
 precondition(mountedApps === appsTab.documentView && appsTab.window === c.settingsPanel)
@@ -1122,10 +1122,22 @@ fn verify_late_lookup_settlement(transition: &str) {
             assert_eq!(blocked.directory("composer_send")["enabled"], false);
             assert_eq!(blocked.directory("composer_input")["text"], "Approved");
             assert_eq!(blocked["composer_reply_signal_id"], parent);
-            assert!(blocked.directory("composer_error")["text"]
-                .as_str()
-                .unwrap()
-                .contains("Check Activity"));
+            let error = blocked.directory("composer_error");
+            assert!(
+                error["tooltip"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Check Activity")),
+                "{error}"
+            );
+            if !error["text"].as_str().unwrap().contains("Check Activity") {
+                assert_eq!(blocked.directory("composer_error_details")["hidden"], false);
+                control(&f, ui, "composer_error_details");
+                assert!(inspect(&f, ui).directory("details_text")["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Check Activity"));
+                control(&f, ui, "details_done");
+            }
             assert_eq!(f.frames_for(ui, "send_signal").count(), 2);
         }
         None

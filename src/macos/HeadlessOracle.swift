@@ -587,8 +587,12 @@ extension Companion {
             if op == "test_composer_input", let value = object["value"] as? String {
                 if let field = composerInputField {
                     guard !activityClearConfirm, field.isEditable else { return true }
-                    field.stringValue = value
-                    controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+                    if let editor = field.currentEditor() as? NSTextView, editor.isEditable {
+                        editor.insertText(value, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+                    } else {
+                        field.stringValue = value
+                        controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+                    }
                 }
                 return true
             }
@@ -1073,6 +1077,13 @@ extension Companion {
             return c.alphaComponent > 0.5 && c.greenComponent > c.redComponent + 0.1 && c.greenComponent > c.blueComponent + 0.1
         }
         let knownHubNames = Set(hubs.map(\.name) + (settings?.hubs.map(\.name) ?? []))
+        let visibleFleet = fleet.filter { $0.hub == effectiveTargetHub }
+        let fleetLocalIDs = menuLocalSessionIDs(for: effectiveTargetHub)
+        func fleetEntry(for controlID: String) -> FleetEntry? {
+            visibleFleet.first { entry in
+                (entry.is_local ? fleetLocalIDs[entry.listener_id] ?? entry.scoped_id : "\(entry.host_id):\(entry.scoped_id)") == controlID
+            }
+        }
         func withoutHubSpan(_ value: String, in view: NSView) -> String {
             let owner = (view.superview as? MenuControl) ?? view
             let id = name(owner)
@@ -1081,6 +1092,12 @@ extension Companion {
                 guard knownHubNames.contains(hub) else { break }
                 if value == hub { return "" }
                 if value.hasPrefix(hub + " · ") { return String(value.dropFirst(hub.count)) }
+            }
+            if let row = stripPrefix("more:", from: id), let entry = fleetEntry(for: row) {
+                let prefix = "Manage \(menuFleetTitle(entry, harnesses: harnessMap)) on "
+                if let device = stripPrefix(prefix, from: value) ?? stripPrefix("…\n" + prefix, from: value) {
+                    return "Manage on " + device
+                }
             }
             if id == "directory_warning_label", value == directoryWarnings.joined(separator: "\n"), let coverage = directoryCoverage {
                 return (coverage.hubs.compactMap(\.detail) + [coverage.outcome.detail].compactMap { $0 }).joined(separator: "\n")
@@ -1354,6 +1371,15 @@ extension Companion {
                     }
                 }
             }
+            if visible, let picker = view as? InventoryPicker, let row = stripPrefix("more:", from: name(picker)),
+               let entry = fleetEntry(for: row) {
+                let copy = picker.menu?.items.first { $0.identifier?.rawValue == "copy" }
+                let nondefault = entry.hub != (resolvedDefaultHub() ?? hubs.first?.name)
+                if copy?.toolTip != entry.display_address || entry.display_address.isEmpty ||
+                   (nondefault && !entry.display_address.hasPrefix("\(entry.hub):")) {
+                    addressMismatches.append(name(picker) + ": Copy Address")
+                }
+            }
             if visible, let control = view as? MenuControl {
                 let id = control.identifier?.rawValue ?? ""
                 let scope = ["copy:", "copy_dir:"].first { id.hasPrefix($0) }
@@ -1361,11 +1387,7 @@ extension Companion {
                     let scoped = String(id.dropFirst(prefix.count))
                     let directoryCopy = prefix == "copy_dir:"
                     let peer = directoryCopy ? directoryAllPeers.first { $0.scoped_id == scoped } : nil
-                    let entry = directoryCopy ? nil : fleet.first { entry in
-                        guard entry.hub == effectiveTargetHub else { return false }
-                        if !entry.is_local { return "\(entry.host_id):\(entry.scoped_id)" == scoped }
-                        return (listeners.first { $0.hub == entry.hub && $0.listener_id == entry.listener_id }?.scoped_id ?? entry.scoped_id) == scoped
-                    }
+                    let entry = directoryCopy ? nil : fleetEntry(for: scoped)
                     let address = entry?.display_address ?? peer?.display_address
                     let copyAddress = peer?.directoryCopyAddress ?? address
                     let showingFeedback = control.feedbackKey.map(feedback.contains) == true
@@ -1769,7 +1791,7 @@ extension Companion {
                         : label.textColor == CitoPalette.dangerText ? "error" : "neutral"
                 }
                 result["text"] = label is NSSecureTextField ? "••••" : label.stringValue
-                if name(label).hasPrefix("settings_app_status:") {
+                if name(label).hasPrefix("settings_app_status:") || name(label) == "inbox_control_summary" {
                     result["foreground"] = label.textColor.map { components(resolved($0, in: label.effectiveAppearance)) }
                 }
                 result["font_size"] = label.font?.pointSize

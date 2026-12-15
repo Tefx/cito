@@ -175,7 +175,7 @@ extension Companion: NSPopoverDelegate {
         needsAttention(hub) && !dismissedAttentionHubs.contains(hub.name)
     }
 
-    private func menuLocalSessionIDs(for hub: String) -> [String: String] {
+    func menuLocalSessionIDs(for hub: String) -> [String: String] {
         // The field-editor delegate resolves the local Listener key, which can omit
         // the default Hub. Copy history uses the fully scoped FleetEntry route.
         Dictionary(listeners.lazy.filter { $0.hub == hub }.map { ($0.listener_id, $0.scoped_id) },
@@ -198,7 +198,7 @@ extension Companion: NSPopoverDelegate {
             .map(\.entry)
     }
 
-    private func menuFleetTitle(_ entry: FleetEntry, harnesses: [String: HarnessMeta]) -> String {
+    func menuFleetTitle(_ entry: FleetEntry, harnesses: [String: HarnessMeta]) -> String {
         let app = harnesses[entry.harness]?.display_name ?? entry.harness
         return normalizedSessionTitle(entry.title ?? app, displayTitle: entry.display_title,
             useAppTitle: entry.use_app_title, appName: app)

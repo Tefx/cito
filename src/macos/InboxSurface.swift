@@ -221,7 +221,8 @@ extension Companion {
         if item.message_truncated == true {
             commands.append(command("Load Full Message", "expand_activity", enabled: !waiting && activitySnapshot != nil) { app, item, _ in app.requestActivityBody(item) })
         }
-        reader.show(item, waiting: waiting, commands: commands)
+        reader.show(item, waiting: waiting, commands: commands,
+                    owner: .init(visit: visit, scopeRevision: revision, hub: authority))
         reader.copyButton(for: identity)?.showFeedback(key: item.copyFeedbackKey)
     }
 

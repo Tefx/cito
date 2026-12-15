@@ -534,10 +534,10 @@ class SurfaceView: NSView {
 func roundedView(_ frame: NSRect, radius: CGFloat, color: NSColor, border: NSColor? = nil) -> SurfaceView {
     SurfaceView(frame: frame, radius: radius, color: color, border: border)
 }
-func separator(_ frame: NSRect) -> NSBox {
-    let separator = NSBox(frame: frame)
-    separator.boxType = .separator
-    return separator
+func separator(_ frame: NSRect) -> SurfaceView {
+    // The caller supplies the entire rule frame, including its thickness.
+    // NSBox centers a separate rule subview that can extend outside a 1pt frame.
+    roundedView(frame, radius: 0, color: .separatorColor)
 }
 
 func statusLabel(_ text: String, frame: NSRect, status: CitoPalette.Status,

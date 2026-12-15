@@ -142,12 +142,11 @@ fn same_id_daemon_receipt_does_not_interrupt_the_other_hubs_editor() {
     }
 }
 
-#[test]
-fn daemon_projects_distinct_clear_and_unpair_permissions_when_service_is_removed() {
+/// Standalone shared channel with independent admin and member clients.
+pub(super) fn shared_channel_clients() -> (Fixture, Fixture, Fixture) {
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
     use std::os::unix::fs::PermissionsExt;
 
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let issuer = renewable_oidc_issuer(&host);
     let hub_dir = host.state.join("hub");
@@ -206,6 +205,13 @@ fn daemon_projects_distinct_clear_and_unpair_permissions_when_service_is_removed
     };
     let admin = client("alice");
     let member = client("bob");
+    (host, admin, member)
+}
+
+#[test]
+fn shared_channel_settings_keep_member_controls_above_service_at_both_widths() {
+    let _lock = serial();
+    let (_host, admin, member) = shared_channel_clients();
     let mut administrator = RelayLoop::new(&admin);
     let mut personal = RelayLoop::new(&member);
     for client in [&admin, &member] {
@@ -254,55 +260,6 @@ fn daemon_projects_distinct_clear_and_unpair_permissions_when_service_is_removed
             assert!(y(&inbox) > y(&destination) && y(&destination) > y(&service));
         }
     }
-    administrator.control("edit_hub_service:channel");
-    administrator.control("clear_channel_service:channel");
-    assert_eq!(
-        inspect(&admin, administrator.ui).settings("confirmation_accept")["text"],
-        "Clear Service"
-    );
-    administrator.control("confirmation_accept");
-    administrator
-        .until(|s| s.settings("stratum_hub_status:channel")["text"] == "Service Token Required");
-    assert_eq!(
-        latest(&admin, administrator.ui, "disconnect_human_channel")["reset_user"],
-        false
-    );
-
-    member.action_ok(json!({"op":"open_settings","hub":"work"}));
-    let unpair = "unpair_channel:channel";
-    let retained = personal.until(|s| {
-        s.settings(unpair)["enabled"] == true && s.settings("stratum_hub:channel").is_null()
-    });
-    assert!(retained.settings("clear_channel_service:channel").is_null());
-    assert!(personal
-        .frames
-        .iter()
-        .any(
-            |frame| frame["settings"]["channel_inventory_status"] == "current"
-                && frame["settings"]["channels"]
-                    .as_array()
-                    .is_some_and(|channels| channels.iter().any(|row| row["id"] == "channel"
-                        && row["hub_ready"] == false
-                        && row["can_configure_hub"] == false
-                        && row["can_unpair"] == true))
-        ));
-    personal.control(unpair);
-    assert_eq!(
-        inspect(&member, personal.ui).settings("confirmation_accept")["text"],
-        "Unpair"
-    );
-    personal.control("confirmation_accept");
-    personal.until(|s| s.settings("settings_channel:channel").is_null());
-    assert_eq!(
-        latest(&member, personal.ui, "channel_unpair")["reset_hub"],
-        false
-    );
-    assert_eq!(
-        member
-            .frames_for(personal.ui, "disconnect_human_channel")
-            .count(),
-        0
-    );
 }
 
 #[test]
@@ -2207,7 +2164,12 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
         let action = latest(&f, cycle.ui, "setup_save_hub");
         assert_eq!(action["original_name"], "work");
         assert_eq!(action["token"], token);
-        cycle.until(|s| s.settings("edit_hub:work").is_object());
+        wait(|| {
+            cycle.pump_through(|frame| {
+                frame["op"] == "settings" && frame["request_id"] == action["request_id"]
+            })
+        });
+        assert!(inspect(&f, cycle.ui).settings("add_hub_form").is_null());
         let receipt = cycle
             .frames
             .iter()
@@ -2249,8 +2211,25 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
     assert_eq!(fresh.settings(field)["text"], "");
     let fresh_badge = fresh.settings(badge);
     assert_eq!(fresh_badge["hidden"], true, "{fresh_badge}");
-    assert!(fresh.menu(&more).is_object());
-    assert!(fresh.menu(&more).option("rename").is_null());
+    // The daemon reprojects this Mac’s retained session under the new epoch.
+    // Restoration comes from that fresh authority, not the discarded menu control.
+    let projected = cycle
+        .frames
+        .iter()
+        .rev()
+        .find_map(|frame| {
+            frame["fleet"]
+                .as_array()?
+                .iter()
+                .find(|row| row["scoped_id"] == id && row["is_local"] == true)
+        })
+        .expect("missing current local Fleet route");
+    assert_eq!(projected["can_rename"], true);
+    assert_eq!(fresh.menu(&more).option("rename")["enabled"], true);
+    assert_ne!(
+        fresh.menu(&more)["instance"],
+        unchanged.menu(&more)["instance"]
+    );
 }
 
 #[test]

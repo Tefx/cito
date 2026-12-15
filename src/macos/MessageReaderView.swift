@@ -13,6 +13,18 @@ final class MessageReaderView: NSView {
     private(set) var userTextRanges: [NSRange] = []
     #endif
     private var actionIDs: [String] = []
+    private var actionOwner: ActionOwner?
+
+    struct ActionOwner: Equatable {
+        let visit: Int
+        let scopeRevision: Int
+        let hub: Hub?
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.visit == rhs.visit && lhs.scopeRevision == rhs.scopeRevision &&
+                (lhs.hub.map { $0.sharesChannelAuthority(with: rhs.hub) } ?? (rhs.hub == nil))
+        }
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -219,8 +231,10 @@ final class MessageReaderView: NSView {
         return result
     }
 
-    func show(_ item: ActivityItem?, waiting: Bool, commands: [Action]) {
+    func show(_ item: ActivityItem?, waiting: Bool, commands: [Action], owner: ActionOwner? = nil) {
         let changed = identity != item?.activityIdentity
+        let ownerChanged = actionOwner != owner
+        actionOwner = owner
         identity = item?.activityIdentity
         if changed { transferNotice = nil }
         toolTip = item?.activityHeldReason.map { "Held: \($0)" }
@@ -309,9 +323,11 @@ final class MessageReaderView: NSView {
             }
             control.isEnabled = command.enabled
             control.menu = command.menu
-            // Identical action IDs can survive a new query generation or
-            // authority. Keep the mounted control, but replace its binding.
-            control.pressed = { [weak control, run = command.run] in if let control { run(control) } }
+            // Rebind on authority/visit changes so a press cannot cross them.
+            // Same-owner refreshes keep the press; the command reads the live selection.
+            if ownerChanged || control.pressed == nil {
+                control.pressed = { [weak control, run = command.run] in if let control { run(control) } }
+            }
         }
         layoutReader()
     }

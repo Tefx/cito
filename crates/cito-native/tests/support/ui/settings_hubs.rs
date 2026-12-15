@@ -1574,6 +1574,8 @@ fn mounted_hub_sign_in_settles_without_replacing_the_host_name_editor() {
         assert_eq!(other["text"], "Sign In…");
         assert_eq!(other["enabled"], true);
     };
+    f.send(p, json!({"op":"test_menu_open"}));
+    control(&f, p, "other_hub_attention:work");
     control(&f, p, "reconnect:work");
     let reconnect = latest(&f, p, "hub_action");
     assert_eq!(reconnect["action"], "reconnect");
@@ -3780,9 +3782,12 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
     assert!(f.frames_for(p, "setup_uninstall_all").next().is_none());
     assert_eq!(inspect(&f, p)["settings_open"], true);
     control(&f, p, "close_settings");
+    f.send(p, json!({"op":"test_menu_open"}));
     pick(&f, p, "menu_hub_picker", "personal");
     control(&f, p, "menu_hub_options");
     control(&f, p, "login:personal");
+    assert!(inspect_mounted(&f, p).menu("reconnect:work").is_null());
+    control(&f, p, "other_hub_attention:work");
     control(&f, p, "reconnect:work");
     wait(|| f.frames(p).iter().any(|v| v["action"] == "switch_account"));
     wait(|| {
@@ -3793,24 +3798,27 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
     control(&f, p, "empty_open_channels");
     assert_eq!(inspect(&f, p)["settings_tab"], "channels");
     control(&f, p, "close_settings");
+    f.send(p, json!({"op":"test_menu_open"}));
     control(&f, p, "open_directory");
     control(&f, p, "dir_mode:directory");
     let loading = inspect(&f, p);
     assert_eq!(
-        loading.directory("directory_empty_heading")["text"],
-        "Directory results may be incomplete"
+        loading.directory("directory_loading")["text"],
+        "Loading Directory…"
     );
     assert!(loading.directory("directory_reset_filters").is_null());
+    assert!(loading.directory("dir_empty_hub_settings").is_null());
+    pick(&f, p, "directory_hub_picker", "work");
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":[],"matched_count":0,"online_count":0}),
+        json!({"op":"directory","hub":"work","peers":[],"matched_count":0,"online_count":0}),
     );
     let s = inspect(&f, p);
     assert_eq!(s.directory("directory_empty_state")["hidden"], false);
     assert_eq!(
         s.directory("directory_empty_heading")["text"],
-        "Directory results may be incomplete"
+        "Hub unavailable"
     );
     assert_eq!(
         s.directory("dir_empty_hub_settings")["text"],
@@ -3820,7 +3828,9 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
     assert_eq!(inspect(&f, p)["settings_tab"], "hubs");
     control(&f, p, "close_settings");
     send_ui_fixture(&f, p, state());
+    f.send(p, json!({"op":"test_menu_open"}));
     control(&f, p, "open_directory");
+    pick(&f, p, "directory_hub_picker", "");
     f.send(p, json!({"op":"test_directory_query","query":"missing"}));
     assert!(inspect(&f, p)
         .directory("directory_reset_filters")

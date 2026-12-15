@@ -302,9 +302,9 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
 
     var draftRestartRequest: String?
 
-    func checkForUpdates() { emit(["op":"check_for_updates"]) }
-    func installUpdate(version: String, confirmMajor: Bool) {
-        emit(["op":"install_update", "version":version, "confirm_major":confirmMajor])
+    func checkForUpdates() { emit(["op":"check_for_updates"], from: .settings) }
+    func installUpdate(version: String, confirmMajor: Bool, from surface: ActionSurface) {
+        emit(["op":"install_update", "version":version, "confirm_major":confirmMajor], from: surface)
     }
 
     private func loadGlobalHotKey() {
@@ -413,7 +413,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             if pending.op == "listen_session" { updateDirectoryActionAvailability() }
         }
         controlDiagnostics.removeAll { $0.owner?.control?.hub == hub }
-        if hubForm.initialHub?.name == hub, hubForm.pendingSave == nil {
+        if let initial = hubForm.initialHub, initial.name == hub, hubForm.pendingSave == nil {
             // Never let AppKit commit an old account's secure field on teardown.
             let token = settingsFieldControls["settings_hub_token"]
             if let editor = token?.currentEditor() as? NSTextView {
@@ -424,7 +424,11 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             }
             token?.stringValue = ""
             hubForm.token = ""
-            hubForm.error = nil
+            if let replacement, !initial.matches(url: replacement.url, endpoint: replacement.endpoint) {
+                hubForm.error = .init("Hub URL changed while editing. Cancel and reopen the Hub to review its new address.")
+            } else {
+                hubForm.error = nil
+            }
         }
         if let join = hubForm.join, join.config.review?.rejoin == true,
            join.config.name == hub {
@@ -495,7 +499,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             if newValue == nil, let visible = visibleMenuBanner, visible.owner?.control != nil {
                 controlDiagnostics.removeAll { $0.owner == visible.owner && $0.advisory == visible.advisory }
             } else {
-                if newValue == nil, menuBanner == nil, mountedUpdates == nil { updateFailure = nil }
+                if newValue == nil, menuBanner == nil, menuUpdateFailure != nil { updateFailure = nil }
                 menuBanner = newValue.map { Diagnostic($0, owner: bannerOwner(surface: .menu)) }
             }
         }
@@ -538,9 +542,14 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         controlBanner(for: .settings, represents: settingsProjectionRepresents) ??
             settingsBanner.flatMap { settingsProjectionRepresents($0) ? nil : $0 }
     }
+    private var menuUpdateFailure: Diagnostic? {
+        guard mountedUpdates == nil, let failure = updateFailure,
+              case .menu = failure.owner?.scope else { return nil }
+        return failure
+    }
+
     var visibleMenuBanner: Diagnostic? {
-        if let notice = controlBanner(for: .menu, represents: { _ in false }) ?? menuBanner { return notice }
-        return mountedUpdates == nil ? updateFailure : nil
+        controlBanner(for: .menu, represents: { _ in false }) ?? menuBanner ?? menuUpdateFailure
     }
 
     private func bannerScope(_ surface: ActionSurface) -> BannerScope {
@@ -1222,8 +1231,9 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                    identity == ActivityIdentity(hub: hub, signalID: signal), let text = frame.message {
                     activityBody = .expanded(identity: identity, fullBody: text)
                 } else {
-                    if request == latestDirectoryActionRequestId { settleDirectoryAction(message ?? "Message retrieval failed.") }
                     activityBody = nil
+                    workspaceView?.reader.setTransferNotice(message ?? "Message retrieval failed.", for: identity)
+                    refreshMessageReader()
                 }
                 return true
             }
