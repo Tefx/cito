@@ -1827,7 +1827,12 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             guard copyPeer(peer, control: control) else { return }
             if directorySessionMode == .quickSelect, let previous = previousFrontmostApp {
                 closeDirectoryPanel()
-                if !previous.isTerminated { previous.activate(options: []) }
+                if !previous.isTerminated {
+                    previous.activate(options: [])
+                    #if CITO_HEADLESS_ORACLE
+                    if headless { lastReactivatedPID = previous.processIdentifier }
+                    #endif
+                }
             }
         case .candidate(let candidate):
             listenToCandidate(candidate, compose: shift)

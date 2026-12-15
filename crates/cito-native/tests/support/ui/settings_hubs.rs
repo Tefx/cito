@@ -3910,6 +3910,46 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
     );
 }
 #[test]
+fn shrinking_settings_keeps_the_hub_inventory_top_anchored() {
+    let _lock = serial();
+    for style in ["overlay", "legacy"] {
+        let (f, p) = ui_fixture();
+        let mut cfg = settings();
+        cfg["host_name"] = json!({"effective":"studio","configured":"studio","os_default":"Mac.local","environment":null});
+        cfg["host_hub"]["enabled"] = json!(true);
+        cfg["host_hub"]["running"] = json!(true);
+        open_settings(&f, p, &cfg, "hubs");
+        f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+        assert_eq!(
+            inspect(&f, p).settings("settings_hubs_tab")["content_height"],
+            368
+        );
+        f.send(
+            p,
+            json!({"op":"test_resize_panel","surface":"settings","width":480,"height":360}),
+        );
+        let snapshot = inspect(&f, p);
+        let scroll = snapshot.settings("settings_hubs_tab");
+        let n = |key: &str| scroll[key].as_f64().unwrap();
+        assert_eq!(scroll["content_height"], 268);
+        assert_eq!(scroll["scroll_required"], true);
+        assert!(
+            (n("document_height") - n("content_height") - n("content_y")).abs() < 1.0,
+            "{style}: lost the top anchor"
+        );
+        let rows = scroll["fully_visible_rows"].as_array().unwrap();
+        for id in [
+            "host_name_row",
+            "connected_hubs_heading",
+            "settings_hub:personal",
+            "settings_hub:work",
+        ] {
+            assert!(rows.contains(&json!(id)), "{style}: {id} is clipped");
+        }
+    }
+}
+
+#[test]
 fn remote_mcp_instructions_fit_and_disclose_independently_of_first_signal() {
     let _lock = serial();
     let shared_port = port();
@@ -3973,6 +4013,9 @@ fn remote_mcp_instructions_fit_and_disclose_independently_of_first_signal() {
                 assert_eq!(action["can_become_key_view"], true, "{id}");
             }
             assert_eq!(disclosure["accessibility_label"], "Hide Instructions");
+            if width == 480 && instruction_width <= 397.0 {
+                super::oracle_e2e::capture_narrow_remote_mcp(&f, cycle.ui, &s, instruction_width);
+            }
         }
     }
     // Legacy scrollbar width varies by AppKit version; exercise at least the

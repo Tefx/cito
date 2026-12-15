@@ -1057,21 +1057,20 @@ extension Companion {
         ack.state = inbox.ackOnDelivery ? .on : .off
         ack.isEnabled = inbox.inboxCurrent && !inboxUpdatePending(hub: renderedHub)
         ack.frame.origin = NSPoint(x: inboxBar.frame.minX + CitoMetrics.cardInset,
-                                   y: inboxBar.frame.minY - 4 - ack.frame.height)
+                                   y: inboxBar.frame.minY - 2 - ack.frame.height)
         channelsView.addSubview(ack)
 
         let headingHeight: CGFloat = 14
-        let section = textLabel("PERSONAL DESTINATIONS", NSRect(x: inset, y: ack.frame.minY - 10 - headingHeight, width: cardWidth, height: headingHeight),
+        let section = textLabel("PERSONAL DESTINATIONS", NSRect(x: inset, y: ack.frame.minY - 3 - headingHeight, width: cardWidth, height: headingHeight),
                                 size: 10, weight: .semibold, color: CitoPalette.secondaryText)
         section.identifier = NSUserInterfaceItemIdentifier("external_channels_heading")
         makeAccessible(section, role: .staticText, name: section.stringValue)
         section.autoresizingMask = [.width]
         channelsView.addSubview(section)
-        let cursorY = section.frame.minY - 5
-
-        var chCursorY = cursorY
+        var chCursorY = section.frame.minY - 2
         var serviceRows: [NSView] = []
-        for ch in visibleChannels {
+        for (index, ch) in visibleChannels.enumerated() {
+            if index > 0 { chCursorY -= 6 }
             let visibleFields = ch.fields.filter { $0.hidden != true }
             let channelKey = channelEditorKey(hub: renderedHub, channel: ch.id)
             let channelUi = inbox.editors[channelKey] ?? ChannelUiState()
@@ -1116,13 +1115,18 @@ extension Companion {
             let serviceHeaderHeight = max(22, measureWrappedHeight(hubTitleText,
                 width: stratumTextWidth - allowance - manageWidth - statusWidth, font: serviceFont))
             let hubStratumH: CGFloat = !showHubStratum ? 0 : hubGatewayExpanded
-                ? 40 + serviceHeaderHeight + guideSpace + hubFieldsH + deliveryModeHeight : 14 + serviceHeaderHeight
+                ? 40 + serviceHeaderHeight + guideSpace + hubFieldsH + deliveryModeHeight : serviceHeaderHeight + (service == .summary ? 8 : 14)
             let collapsedSummary = ch.display_label ?? userFields.first?.value ?? "Paired"
             let confirmedSummary = collapsedSummary + " · ✓ Saved"
-            let collapsedSummaryHeight = max(16, measureWrappedHeight(confirmedSummary, width: stratumTextWidth - allowance, font: .systemFont(ofSize: 10)))
+            // Align the resting account summary with the channel title above it.
+            let collapsedSummaryX: CGFloat = 44 - 12
+            let collapsedSummaryWidth = stratumTextWidth - (collapsedSummaryX - 12)
+            let collapsedSummaryHeight = max(16, measureWrappedHeight(confirmedSummary, width: collapsedSummaryWidth - allowance, font: .systemFont(ofSize: 10)))
             // Only a configured account has header actions above the fields.
             let userHeaderHeight: CGFloat = ch.configured ? 64 : 28
-            let userStratumH: CGFloat = !gatewayActive ? 0 : (personalCollapsed ? 44 + collapsedSummaryHeight : userHeaderHeight + personalGuideSpace + userFieldsH + (instructionHeight > 0 ? instructionHeight + 34 : 0) + 34)
+            let collapsedActionsY: CGFloat = 2
+            let collapsedSummaryY = collapsedActionsY + 24 + 2
+            let userStratumH: CGFloat = !gatewayActive ? 0 : (personalCollapsed ? collapsedSummaryY + collapsedSummaryHeight : userHeaderHeight + personalGuideSpace + userFieldsH + (instructionHeight > 0 ? instructionHeight + 34 : 0) + 34)
             let channelResult = channelTestResult(ch, ui: channelUi)
             let showDetail = ch.warning == true || channelResult != nil
             let detail = channelResult?.detail ?? ch.detail
@@ -1130,8 +1134,9 @@ extension Companion {
             let canFocusEditor = (hubGatewayExpanded && !hubFields.isEmpty) ||
                 (!personalCollapsed && !formFields.isEmpty) || !instruction.isEmpty
             let detailHeight = showDetail ? max(14, measureWrappedHeight(detail, width: cardWidth - 58 - allowance, font: .systemFont(ofSize: 10.5))) : (canFocusEditor ? 14 : 0)
-            let headerHeight: CGFloat = 36 + detailHeight
-            let cardHeight: CGFloat = headerHeight + userStratumH + 8
+            let headerHeight: CGFloat = (personalCollapsed ? 34 : 36) + detailHeight
+            let personalInset: CGFloat = personalCollapsed ? 4 : 8
+            let cardHeight = headerHeight + userStratumH + personalInset
             chCursorY -= cardHeight
             let chCard = roundedView(NSRect(x: inset, y: chCursorY, width: cardWidth, height: cardHeight), radius: 10,
                 color: CitoPalette.channelCardFill, border: CitoPalette.channelCardBorder)
@@ -1191,7 +1196,7 @@ extension Companion {
                 hubStratum.addSubview(clear)
                 gatewayLeading.append(clear)
             }
-            let userStratum = NSView(frame: NSRect(x: 12, y: 8, width: stratumWidth, height: userStratumH))
+            let userStratum = NSView(frame: NSRect(x: 12, y: personalInset, width: stratumWidth, height: userStratumH))
             userStratum.autoresizingMask = [.width]
             userStratum.identifier=NSUserInterfaceItemIdentifier("stratum_user:\(ch.id)")
             let userTitle=textLabel("Your Personal Account (@\(currentUser))",NSRect(x:12,y:userStratumH-21,width:stratumTextWidth,height:13),size:9.5,weight:.bold,color:CitoPalette.secondaryText)
@@ -1467,7 +1472,7 @@ extension Companion {
 
             if showHubStratum {
                 channelsView.bindServiceStatus(gatewayStatus, channel: chId, state: service) {
-                    layoutBar(in: hubStratum, y: hubStratumH - serviceHeaderHeight - 7, height: serviceHeaderHeight,
+                    layoutBar(in: hubStratum, y: hubStratumH - serviceHeaderHeight - (service == .summary ? 4 : 7), height: serviceHeaderHeight,
                               flexible: hubTitle, trailing: [gatewayStatus] + gatewayTop)
                 }
             }
@@ -1479,7 +1484,7 @@ extension Companion {
                 let key = channelSaveFeedbackKey(channelKey, scope: "user")
                 let saved = feedback.deadline(key) != nil
                 let summary = textLabel(saved ? confirmedSummary : collapsedSummary,
-                    NSRect(x: 12, y: 38, width: stratumTextWidth, height: collapsedSummaryHeight), size: 10, color: CitoPalette.secondaryText)
+                    NSRect(x: collapsedSummaryX, y: collapsedSummaryY, width: collapsedSummaryWidth, height: collapsedSummaryHeight), size: 10, color: CitoPalette.secondaryText)
                 summary.identifier = NSUserInterfaceItemIdentifier("channel_summary:\(ch.id)")
                 summary.toolTip = summary.stringValue; summary.lineBreakMode = .byWordWrapping; summary.maximumNumberOfLines = 0
                 if saved {
@@ -1505,7 +1510,7 @@ extension Companion {
                 edit.label.font = .systemFont(ofSize: 10.5)
                 let actions = [testBtn] + personalActions.dropLast() + [edit] + personalActions.suffix(1)
                 fitActionRow(actions, width: stratumTextWidth + 12 - allowance, spacing: 4)
-                layoutBar(in: userStratum, insetLeft: 6, insetRight: 6, y: 7, height: 24, spacing: 4, trailing: actions)
+                layoutBar(in: userStratum, insetLeft: 6, insetRight: 6, y: collapsedActionsY, height: 24, spacing: 4, trailing: actions)
             } else if gatewayActive {
                 var topActions: [MenuControl] = []
                 if ch.configured {
@@ -1557,17 +1562,16 @@ extension Companion {
                 }
             }
             channelsView.addSubview(chCard)
-            chCursorY -= 6
         }
         if !serviceRows.isEmpty {
-            chCursorY -= headingHeight + 2
+            chCursorY -= headingHeight + 3
             let heading = textLabel("HUB SERVICES", NSRect(x: inset, y: chCursorY, width: cardWidth, height: headingHeight),
                                     size: 10, weight: .semibold, color: CitoPalette.secondaryText)
             heading.identifier = NSUserInterfaceItemIdentifier("hub_services_heading")
             makeAccessible(heading, role: .staticText, name: heading.stringValue)
             heading.autoresizingMask = [.width]
             channelsView.addSubview(heading)
-            chCursorY -= 2
+            chCursorY -= 1
             for row in serviceRows {
                 chCursorY -= row.frame.height
                 row.frame.origin.y = chCursorY

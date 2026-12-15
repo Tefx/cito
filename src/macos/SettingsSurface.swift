@@ -731,14 +731,13 @@ extension Companion {
     private func layoutSettingsScroll(_ scroll: NSScrollView, top: CGFloat, keepTop: Bool = false) {
         let height = top - scroll.frame.minY
         guard scroll.frame.height != height else { return }
-        // Showing or dismissing a banner changes the viewport's top edge. Keep
-        // the same document origin (and mounted editor position) where possible.
+        // Resize from the pre-layout anchor. Preserve the document origin for
+        // a scrolled editor, but follow the top edge for a resting viewport.
         let origin = scroll.contentView.bounds.origin
-        let appsAtTop = scroll.identifier?.rawValue == SettingsTab.apps.scrollId &&
-            origin.y + scroll.contentSize.height >= (scroll.documentView?.frame.height ?? 0) - 1
+        let atTop = origin.y + scroll.contentSize.height >= (scroll.documentView?.frame.height ?? 0) - 1
         scroll.setFrameSize(NSSize(width: scroll.frame.width, height: height))
         let maxY = max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height)
-        scroll.contentView.scroll(to: NSPoint(x: origin.x, y: keepTop || appsAtTop ? maxY : min(maxY, max(0, origin.y))))
+        scroll.contentView.scroll(to: NSPoint(x: origin.x, y: keepTop || atTop ? maxY : min(maxY, max(0, origin.y))))
         scroll.reflectScrolledClipView(scroll.contentView)
     }
 

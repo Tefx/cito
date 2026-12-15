@@ -26,7 +26,14 @@ private final class OracleFieldCell: NSTextFieldCell {
     override func fieldEditor(for controlView: NSView) -> NSTextView? { editor }
 }
 
+private var reactivatedPIDKey: UInt8 = 0
+
 extension Companion {
+    var lastReactivatedPID: pid_t {
+        get { (objc_getAssociatedObject(self, &reactivatedPIDKey) as? NSNumber)?.int32Value ?? 0 }
+        set { objc_setAssociatedObject(self, &reactivatedPIDKey, NSNumber(value: newValue), .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+    }
+
     private var settingsInteractionWindow: NSWindow? {
         confirmationSheet?.parent === settingsPanel ? confirmationSheet?.alert.window ?? settingsPanel : settingsPanel
     }
@@ -178,7 +185,17 @@ extension Companion {
                 }
                 return true
             }
-            if op == "test_open_quick_select" { openQuickSelect(); return true }
+            if op == "test_open_quick_select" {
+                lastReactivatedPID = 0
+                if let pid = object["return_pid"] as? pid_t {
+                    // Use a fixture-owned application without taking desktop focus to seed the picker.
+                    previousFrontmostApp = NSRunningApplication(processIdentifier: pid)
+                    openDirectoryPanel(session: .quickSelect)
+                } else {
+                    openQuickSelect()
+                }
+                return true
+            }
             if op == "test_resize_panel", let width = object["width"] as? CGFloat, let height = object["height"] as? CGFloat {
                 let panel = object["surface"] as? String == "settings" ? settingsPanel : directoryPanel
                 panel?.setContentSize(NSSize(width: width, height: height))
@@ -235,6 +252,7 @@ extension Companion {
                     "mounted_rename": containsRename(menuPopover.rows),
                     "directory_open": directoryVisible, "directory_dirty": directoryDirty, "directory_reloads": directoryReloadCount,
                     "quick_select_return_pid": previousFrontmostApp.map { Int($0.processIdentifier) } ?? 0,
+                    "last_reactivated_pid": lastReactivatedPID,
                     "composer_reference": currentComposerReference.map { ["hub": $0.hub, "signal_id": $0.scopedID] as Any } ?? NSNull(),
                     "settings_open": settingsVisible, "settings_dirty": settingsDirty, "settings_rebuilds": settingsRebuildCount,
                     "status_updates": statusUpdateCount, "unread_count": unreadCount,
@@ -1720,7 +1738,7 @@ extension Companion {
                 result["draws_background"] = scroll.drawsBackground
                 result["content_x"] = scroll.contentView.bounds.origin.x
                 result["content_y"] = scroll.contentView.bounds.origin.y
-                if ["active_scroll", SettingsTab.apps.scrollId, SettingsTab.hubs.scrollId].contains(name(scroll)), let doc = scroll.documentView {
+                if (name(scroll) == "active_scroll" || SettingsTab.allCases.contains { $0.scrollId == name(scroll) }), let doc = scroll.documentView {
                     let viewport = scroll.documentVisibleRect
                     result["fully_visible_rows"] = doc.subviews.filter { viewport.contains($0.frame) }.map(name)
                 }

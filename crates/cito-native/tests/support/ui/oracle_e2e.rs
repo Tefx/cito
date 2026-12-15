@@ -4604,7 +4604,7 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
     l.snapshot("settings", "r1_gateway_unconfigured.png");
     l.input("channel_field:channel:credential", "gateway-one");
     l.control("save_hub_service:channel");
-    l.until(|s| s.settings("stratum_hub:channel")["height"] == 36);
+    l.until(|s| s.settings("edit_hub_service:channel")["text"] == "Manage Service…");
     assert!(f
         .db("hub.sqlite")
         .query(
@@ -4619,7 +4619,7 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
     l.until(|s| !s.settings("channel_field:channel:credential").is_null());
     l.snapshot("settings", "r1_gateway_active_expanded.png");
     l.control("save_hub_service:channel");
-    l.until(|s| s.settings("stratum_hub:channel")["height"] == 36);
+    l.until(|s| s.settings("edit_hub_service:channel")["text"] == "Manage Service…");
     assert_eq!(
         l.results
             .iter()
@@ -4674,7 +4674,10 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
         s.settings("toggle_channel:channel")["accessibility_label"],
         "Pause Messenger"
     );
-    assert_eq!(s.settings("stratum_hub:channel")["height"], 36);
+    assert_eq!(
+        s.settings("edit_hub_service:channel")["text"],
+        "Manage Service…"
+    );
     l.control("toggle_channel:channel");
     let resumed = l.until(|s| s.settings("toggle_channel:channel")["text"] == "Resume");
     assert_eq!(
@@ -4692,7 +4695,7 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
     l.until(|s| !s.settings("channel_field:channel:credential").is_null());
     l.input("channel_field:channel:credential", "gateway-two");
     l.control("save_hub_service:channel");
-    l.until(|s| s.settings("stratum_hub:channel")["height"] == 36);
+    l.until(|s| s.settings("edit_hub_service:channel")["text"] == "Manage Service…");
     assert_eq!(
         f.db("hub.sqlite")
             .query(
@@ -5322,7 +5325,12 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
     cfg["channels"][0]["fields"][1]["value"] = json!("account-42");
     f.send(p, json!({"op":"settings","settings":cfg}));
     let paired = inspect(&f, p);
-    assert_eq!(paired.settings("stratum_user:channel")["height"], 60);
+    assert!(
+        paired.settings("stratum_user:channel")["height"]
+            .as_f64()
+            .unwrap()
+            < 60.0
+    );
     assert!(paired.settings("channel_field:channel:account").is_null());
     assert_eq!(
         paired.settings("channel_summary:channel")["text"],
@@ -6748,6 +6756,40 @@ fn generate_site_screenshots() {
             f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
             for &(width, height) in sizes {
                 resize(width, height);
+                if height == 360 && matches!(name, "settings-channels" | "settings-hubs") {
+                    let s = inspect(&f, p);
+                    let (tab, rows): (&str, &[&str]) = if name == "settings-channels" {
+                        (
+                            "settings_channels_tab",
+                            &[
+                                "inbox_control_bar",
+                                "inbox_ack_on_delivery",
+                                "external_channels_heading",
+                                "settings_channel:telegram",
+                                "hub_services_heading",
+                                "stratum_hub:telegram",
+                            ],
+                        )
+                    } else {
+                        (
+                            "settings_hubs_tab",
+                            &["host_name_row", "connected_hubs_heading"],
+                        )
+                    };
+                    let scroll = s.settings(tab);
+                    let n = |key: &str| scroll[key].as_f64().unwrap();
+                    assert!(
+                        (n("document_height") - n("content_height") - n("content_y")).abs() < 1.0,
+                        "{name}/{style}: lost the top anchor"
+                    );
+                    let visible = scroll["fully_visible_rows"].as_array().unwrap();
+                    for id in rows {
+                        assert!(
+                            visible.contains(&json!(id)),
+                            "{name}/{style}: {id} is clipped"
+                        );
+                    }
+                }
                 for appearance in ["light", "dark"] {
                     let path =
                         matrix.join(format!("{name}-{width}x{height}-{style}-{appearance}.png"));
@@ -6875,7 +6917,7 @@ fn generate_site_screenshots() {
     frame["remote_fleet_fixture"] = json!([remote_fleet]);
     f.send(p, json!({"op":"test_tile_scroll_views","style":"legacy"}));
     f.send(p, json!({"op":"test_appearance","appearance":"dark"}));
-    send_companion(&f, p, frame);
+    send_companion(&f, p, frame.clone());
     f.send(p, json!({"op":"test_status_click"}));
     control(&f, p, "toggle_available");
     let menu = inspect_as(&f, p, Some("dark"));
@@ -6916,6 +6958,57 @@ fn generate_site_screenshots() {
     capture("menu", "menu");
     render_png(&f, p, "menu", "menu-popover.png");
     f.send(p, json!({"op":"test_status_click"}));
+    if std::env::var_os("CITO_TEST_SNAPSHOT_DIR").is_some() {
+        let mut overflow = frame.clone();
+        let rows: Vec<_> = [
+            "Release review",
+            "Review notes",
+            "Preview build",
+            "Test run",
+            "Packaging",
+            "Follow-up",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, title)| {
+            let mut row = frame["listeners"][0].clone();
+            row["session_id"] = json!(format!("session-{i}"));
+            row["listener_id"] = json!(format!("c_session-{i}"));
+            row["scoped_id"] = json!(format!("personal:session-{i}"));
+            row["display_address"] = json!(format!("alice/{listening}#{i:04x}"));
+            row["title"] = json!(title);
+            row
+        })
+        .collect();
+        overflow["listeners"] = json!(rows);
+        overflow["remote_fleet_fixture"] = json!([]);
+        for (style, width) in [("overlay", 302.0), ("legacy", 287.0)] {
+            f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+            for (count, name, text) in [(100, "99-plus", "99+"), (0, "zero", "")] {
+                overflow["unread_count"] = json!(count);
+                send_companion(&f, p, overflow.clone());
+                let s = inspect(&f, p);
+                let badge = s.menu("activity_unread_badge");
+                assert_eq!(badge["text"], text);
+                assert_eq!(badge["hidden"], count == 0);
+                assert_eq!(s.menu("active_scroll")["scroll_required"], true);
+                let more = s.menu("more:personal:session-0");
+                let app = s.menu("session_badge:personal:session-0");
+                assert_eq!(
+                    more["x"].as_f64().unwrap() + more["width"].as_f64().unwrap()
+                        - app["x"].as_f64().unwrap(),
+                    width
+                );
+                render_png(
+                    &f,
+                    p,
+                    "menu",
+                    &format!("menu-overflow-rail-{width}-{name}.png"),
+                );
+            }
+        }
+        send_companion(&f, p, frame);
+    }
 
     let peers: Vec<_> = [
         ("personal", "alice", "human", "Inbox"),
@@ -7028,6 +7121,22 @@ fn generate_site_screenshots() {
         "@alice (You)"
     );
     capture("directory", "directory");
+    if std::env::var_os("CITO_TEST_SNAPSHOT_DIR").is_some() {
+        control(&f, p, "dir_peer:personal:example-2");
+        assert_eq!(
+            inspect(&f, p).directory("directory_selection_actions")["hidden"],
+            false
+        );
+        control(&f, p, "msg_dir:personal:example-2");
+        let composing = inspect(&f, p);
+        assert_eq!(composing["composer_target"], "personal:example-2");
+        assert_eq!(
+            composing.directory("directory_selection_actions")["hidden"],
+            true
+        );
+        render_png(&f, p, "directory", "directory-composing.png");
+        control(&f, p, "composer_cancel");
+    }
 
     control(&f, p, "dir_mode:activity");
     control(&f, p, "act_filter:all");
@@ -7314,6 +7423,97 @@ fn generate_site_screenshots() {
         }
         capture("settings", &format!("settings-{tab}"));
     }
+    if std::env::var_os("CITO_TEST_SNAPSHOT_DIR").is_some() {
+        control(&f, p, "host_hub_options");
+        f.send(
+            p,
+            json!({"op":"test_settings_input","id":"host_hub_port","value":"5303"}),
+        );
+        control(&f, p, "apply_host_hub_port");
+        let apply = latest(&f, p, "set_host_hub");
+        assert_eq!(apply["port"], 5303);
+        f.send(p, json!({"op":"error","source_op":"set_host_hub","request_id":apply["request_id"],"error":"Port already in use"}));
+        let failed = inspect(&f, p);
+        assert_eq!(failed.settings("host_hub_live_state")["text"], "Running");
+        assert_eq!(
+            failed.settings("host_hub_error")["text"],
+            "Port already in use"
+        );
+        for (id, title) in [
+            ("apply_host_hub_port", "Apply Port"),
+            ("copy_hub_invite", "Copy Invite Code"),
+            ("copy_host_hub_mcp_url", "Copy MCP URL"),
+        ] {
+            let control = failed.settings(id);
+            assert_eq!(control["enabled"], true, "{id}");
+            assert_eq!(control["text"], title);
+        }
+        let card = failed.settings("host_hub_card");
+        let viewport = failed.settings("settings_hubs_tab");
+        let offset = card["y"].as_f64().unwrap() + card["height"].as_f64().unwrap()
+            - viewport["content_height"].as_f64().unwrap();
+        f.send(p, json!({"op":"test_settings_scroll","offset":offset}));
+        assert!(
+            inspect(&f, p).settings("settings_hubs_tab")["fully_visible_rows"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("host_hub_card"))
+        );
+        render_png(&f, p, "settings", "settings-apply-port-failed-running.png");
+    }
+}
+
+pub(super) fn capture_narrow_remote_mcp(f: &Fixture, ui: usize, narrow: &Value, width: f64) {
+    let Some(dir) = std::env::var_os("CITO_TEST_SNAPSHOT_DIR") else {
+        return;
+    };
+    let number = |view: &Value, key: &str| view[key].as_f64().unwrap();
+    let guide = narrow.settings("first_signal_guide");
+    let mcp = narrow.settings("remote_mcp_connectors");
+    let bottom = number(&mcp, "y") - 6.0;
+    let region = number(&guide, "y") + number(&guide, "height") + 6.0 - bottom;
+    let chrome = 360.0 - number(&narrow.settings("settings_apps_tab"), "content_height");
+    let height = (region + chrome).ceil() as u32;
+    let resize = |width, height| {
+        f.send(
+            ui,
+            json!({"op":"test_resize_panel","surface":"settings","width":width,"height":height}),
+        )
+    };
+    let scroll_to = |offset| f.send(ui, json!({"op":"test_settings_scroll","offset":offset}));
+
+    // AppKit legacy scroller widths vary. Target the instruction rail, not the
+    // window width, and reveal both cards without clipping either end.
+    let panel_width = 480 + (397.0 - width) as u32;
+    resize(panel_width, height);
+    scroll_to(bottom);
+    let scrolled = inspect(f, ui);
+    let scroll = scrolled.settings("settings_apps_tab");
+    let rows = scroll["fully_visible_rows"].as_array().unwrap();
+    assert!(
+        rows.contains(&json!("remote_mcp_connectors"))
+            && rows.contains(&json!("first_signal_guide")),
+        "visible rows: {rows:?}"
+    );
+    assert!(!rows.contains(&json!("global_shortcut_row")));
+    assert_eq!(
+        number(&scrolled.settings("remote_mcp_instructions"), "width"),
+        397.0
+    );
+    for appearance in ["light", "dark"] {
+        capture_png(
+            f,
+            ui,
+            "settings",
+            &std::path::Path::new(&dir).join(format!(
+                "settings-remote-mcp-first-signal-397-{appearance}.png"
+            )),
+            Some(appearance),
+            Some((panel_width * 2, height * 2)),
+        );
+    }
+    resize(480, 360);
+    scroll_to(0.0);
 }
 
 #[test]

@@ -552,10 +552,10 @@ fn pinned_hub_picker_keeps_its_window_y_and_isolates_each_hubs_scroll_offset() {
     };
     let inbox_gap = gap(&inbox, &checkbox);
     let section_gap = gap(&checkbox, &heading);
-    assert!((4.0..=5.0).contains(&inbox_gap));
-    assert!(section_gap >= 10.0 && section_gap > inbox_gap);
+    assert!(inbox_gap >= 2.0);
+    assert!(section_gap > inbox_gap);
     assert_eq!(heading["height"], 14);
-    assert!((5.0..=6.0).contains(&gap(&heading, &card)));
+    assert!(gap(&heading, &card) >= 2.0);
     control(&f, p, "edit_hub_service:channel");
     assert!(inspect(&f, p)
         .settings("save_hub_service:channel")
@@ -796,7 +796,7 @@ for line in sys.stdin:
         cycle.control("edit_hub_service:channel");
         cycle.input("channel_field:channel:credential", credential);
         cycle.control("save_hub_service:channel");
-        cycle.until(|s| s.settings("stratum_hub:channel")["height"] == 36);
+        cycle.until(|s| s.settings("edit_hub_service:channel")["text"] == "Manage Service…");
         cycle.control("test_channel:channel");
         let failed =
             cycle.until(|s| s.settings("settings_channel_detail:channel")["text"] == message);
@@ -2248,7 +2248,10 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
     channel["reusable_binding"] = reuse.clone();
     open_settings(&f, p, &cfg, "channels");
     let s = inspect(&f, p);
-    assert_eq!(s.settings("stratum_hub:channel")["height"], 36);
+    assert_eq!(
+        s.settings("edit_hub_service:channel")["text"],
+        "Manage Service…"
+    );
     assert_eq!(
         s.settings("stratum_hub_title:channel")["text"],
         "@studio_bot · Replies enabled"
@@ -2895,6 +2898,59 @@ fn v39_live_channel_health_overrides_stored_test_success_and_recovers() {
 }
 
 #[test]
+fn resting_telegram_fits_the_two_hub_viewport_after_resize() {
+    let _lock = serial();
+    for style in ["overlay", "legacy"] {
+        let (f, p) = ui_fixture();
+        let mut cfg = settings();
+        let channel = &mut cfg["channels"][0];
+        channel["id"] = json!("telegram");
+        channel["display_name"] = json!("Telegram");
+        channel["configured"] = json!(true);
+        channel["status"] = json!("ready");
+        channel["display_label"] = json!("@alice");
+        channel["service_label"] = json!("@example_bot");
+        open_settings(&f, p, &cfg, "channels");
+        f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+        assert_eq!(
+            inspect(&f, p).settings("settings_channels_tab")["content_height"],
+            330
+        );
+        f.send(
+            p,
+            json!({"op":"test_resize_panel","surface":"settings","width":480,"height":360}),
+        );
+        let snapshot = inspect(&f, p);
+        let viewport = snapshot.settings("settings_channels_tab");
+        assert_eq!(viewport["content_height"], 230);
+        assert_eq!(viewport["document_height"], 230);
+        assert_eq!(viewport["content_y"], 0);
+        assert_eq!(viewport["scroll_required"], false);
+        assert_eq!(viewport["content_width"], 480);
+        assert_eq!(
+            snapshot.settings("inbox_control_title")["text"],
+            "Inbox · @alice"
+        );
+        for id in [
+            "inbox_control_bar",
+            "inbox_ack_on_delivery",
+            "external_channels_heading",
+            "settings_channel:telegram",
+            "hub_services_heading",
+            "stratum_hub:telegram",
+        ] {
+            assert!(
+                viewport["fully_visible_rows"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(id)),
+                "{style}: {id} is clipped: {viewport}"
+            );
+        }
+    }
+}
+
+#[test]
 fn delivery_uncertainty_wraps_at_the_default_channel_width() {
     let _lock = serial();
     let detail = "Delivery outcome unknown; automatic replay stopped to avoid duplicates. Telegram sendMessage request failed";
@@ -3327,7 +3383,10 @@ fn assert_channel_lifecycle(style: &str, scroller_style: u8) {
         scroller_style,
         "{style}"
     );
-    assert_eq!(s.settings("stratum_hub:channel")["height"], 36);
+    assert_eq!(
+        s.settings("edit_hub_service:channel")["text"],
+        "Manage Service…"
+    );
     assert!(s.settings("channel_field:channel:secret").is_null());
     assert_eq!(s.settings("channel_setup_guide:channel")["hidden"], false);
     control(&f, p, "edit_hub_service:channel");
@@ -3511,8 +3570,8 @@ fn channel_cancel_unpair_and_clear_discard_only_their_scope_drafts() {
     cfg["channels"][0]["status"] = json!("hub_ready");
     f.send(p, json!({"op":"settings","settings":cfg}));
     assert_eq!(
-        inspect(&f, p).settings("stratum_hub:channel")["height"],
-        36,
+        inspect(&f, p).settings("edit_hub_service:channel")["text"],
+        "Manage Service…",
         "Clearing a gateway also leaves its old edit mode"
     );
     control(&f, p, "pair_channel:channel");

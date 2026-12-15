@@ -1,5 +1,58 @@
+use super::lazy_rendering::render_state;
 use super::settlement::latest;
 use super::*;
+
+#[test]
+fn quick_picker_reactivates_the_live_return_app_only_after_copy_succeeds() {
+    let _lock = serial();
+    let (f, ui) = ui_fixture();
+    let helper = start(&f);
+    let return_pid = f.pid(helper);
+    assert!(return_pid > 0);
+    render_state(&f, helper); // AppKit is initialized and the helper is still running.
+
+    send_ui_fixture(&f, ui, state());
+    f.send(
+        ui,
+        json!({"op":"test_open_quick_select","return_pid":return_pid}),
+    );
+    let selected = peer("return-target");
+    send_fixture(&f, ui, json!({"op":"directory","peers":[selected]}));
+    assert_eq!(render_state(&f, ui)["quick_select_return_pid"], return_pid);
+    f.send(ui, json!({"op":"test_clipboard","text":"keep this"}));
+    for enabled in [false, true] {
+        f.send(ui, json!({"op":"test_clipboard_writes","enabled":enabled}));
+        f.send(ui, json!({"op":"test_focus_field","id":"directory_search"}));
+        f.send(
+            ui,
+            json!({"op":"test_key_event","character":"\r","key_code":36,"surface":"directory"}),
+        );
+        let snapshot = inspect(&f, ui);
+        assert_eq!(snapshot["directory_open"], !enabled);
+        assert_eq!(
+            snapshot["clipboard"],
+            if enabled {
+                selected["display_address"].clone()
+            } else {
+                json!("keep this")
+            }
+        );
+        let render = render_state(&f, ui);
+        assert_eq!(
+            render["last_reactivated_pid"],
+            if enabled { return_pid } else { 0 }
+        );
+        assert_eq!(
+            render["quick_select_return_pid"],
+            if enabled { 0 } else { return_pid }
+        );
+        assert_eq!(
+            f.frames_for(ui, "record_directory_reference").count(),
+            usize::from(enabled)
+        );
+        assert!(!f.exited(helper));
+    }
+}
 
 fn directory_command(f: &Fixture, ui: usize, id: &str, title: &str) {
     f.send(
