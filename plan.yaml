@@ -80355,7 +80355,7 @@ phases:
   - id: v107.fix-channels-ownership-and-delivery
     name: 'Close Remaining v107.gate Findings (G1-CHANNEL-INVENTORY-OWNERSHIP, V107-CHANNEL-DELIVERY-MODE-PARITY)
       & Retired Oracle Residue [REQUIRES_SKILL: dse-closure]'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver ([REQUIRES_SKILL: dse-closure]):\n- Close the 2 remaining blocking findings\
       \ from `v107.gate` (`/tmp/cito-v107-gate.report.json`, target `4bca4676`) plus\
@@ -80452,3 +80452,19 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-15T04:24:49.873142Z'
+    done_at: '2026-12-15T05:11:38.012918+00:00'
+    evidence: 'Integrated as c619291fad21b8080796d5e95d3e9bdbc219b8f5 onto ux/experience-rebuild
+      (worktree removed, CodeGraph synced, target/v107-captures refreshed). Closed
+      G1-CHANNEL-INVENTORY-OWNERSHIP (correlated inventory read failures by test request_id
+      in SettingsChannelsTab/Companion/daemon rather than wording/ink; independent
+      same-copy failures remain visible including through editor freeze/unfreeze),
+      V107-CHANNEL-DELIVERY-MODE-PARITY (service headings retain committed delivery
+      mode across resting, Manage Service edit, unsaved Primary draft, and failed
+      save with discriminating AppKit & HeadlessOracle assertions), and V107-MORE-COPY-ORACLE-RESIDUE
+      (removed retired inline fleet copy: branch in HeadlessOracle while keeping Directory
+      copy_dir: & native More checks). Verified 1,471/1,471 default workspace tests
+      (10 ignored; screenshot opt-in separate), both Swift -warnings-as-errors typechecks,
+      cargo fmt --check, Clippy -D warnings, locked 0.32.0 release build + strict
+      codesign (0/0 HeadlessOracle symbols), packaging 64/64 + Python 3.11 check,
+      site-clipboard 41/41, and isolated signed Cito.app 0.32.0 @self smoke (0->1->0
+      + persisted ACK).'
