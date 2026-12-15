@@ -80920,7 +80920,7 @@ phases:
   name: 'V108 Authority & Continuity Closure (F01..F10), Structural Simplification
     (S01..S06), Full Native Typography/Hierarchy Redesign (S07) & Independent FULL
     Gate [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]'
-  status: pending
+  status: in_progress
   gate: All F01..F10 and S01..S07 contract invariants pass on the same HEAD with zero
     UI shadow layout/diff engine, zero flag soup, and zero weakened assertions; cargo
     test --workspace --locked, Clippy -D warnings, both Swift -warnings-as-errors
@@ -80961,7 +80961,7 @@ phases:
   - id: v108.daemon-authority-and-detach
     name: Rust Daemon Authority, Channel Validity, Target-Fenced Detach & Scoped Directory
       Revision (F01, F03, F04, F05, F06, F07, S05)
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -81087,10 +81087,12 @@ phases:
     - crates/cito-native/tests/support/daemon/config_and_hubs.rs
     - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-15T15:45:11.029244Z'
   - id: v108.swift-metrics-and-primitives
     name: Swift Typography/Spacing Tokens, Native Measured-Fit & Confirmation/Focus
       Primitives (S07 Foundation, F08 Primitives)
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -81158,6 +81160,8 @@ phases:
     - src/macos/PaletteAndMetrics.swift
     - src/macos/UIPrimitives.swift
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-15T15:45:11.029667Z'
   - id: v108.swift-shared-settlement
     name: Swift Shared Coordinator, Subscription Settlement, Scoped Invalidation &
       Retained Settings Chrome (F02, F05, F06, F08, S01, S02, S04, S05, S07)
