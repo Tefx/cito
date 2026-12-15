@@ -1,6 +1,6 @@
 use super::{
     channels::{channel_action_kind, dispatch_channel_action},
-    companion_projection::{correlate_receipt, receipt_authority},
+    companion_projection::correlate_receipt,
     host_hub::{
         admit_hub_invite, admit_invite_review, host_hub_server_config, prepare_host_hub_server,
         validate_hub_endpoints,
@@ -832,12 +832,17 @@ fn run_login(
         maintenance,
     );
     let mut frame = json!({"op":"state","ok":true,"committed":true,"source_op":action["op"],"request_id":action["request_id"],"warning":receipt["warning"]});
-    correlate_receipt(
-        &mut frame,
-        action,
-        Some(&hub),
-        json!({"hub":hub,"endpoint":canonical_hub_endpoint(configured_hub_url(config)).ok(),"principal_id":identity["principal_id"]}),
-    );
+    // A committed login can outlive a failed reload. Only stamp a slot that
+    // actually represents the published account and profile.
+    let authority = s
+        .slots
+        .get(&hub)
+        .filter(|slot| {
+            same_profile_authority(config, &slot.config)
+                && slot.identity["principal_id"] == identity["principal_id"]
+        })
+        .map_or(Value::Null, |slot| s.hub_authority(slot));
+    correlate_receipt(&mut frame, action, Some(&hub), authority);
     s.push_ui_receipt(Some(frame), true);
     Ok(receipt)
 }
@@ -1377,6 +1382,28 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             (Err(super::mcp::STALE_HUB.into()), true)
         }
         Ok((work, directory_scope)) => {
+            // Capture the same stamp as the displayed row before releasing the
+            // service lock. A reload during work can change both epoch and slot.
+            let target_hub = match &work {
+                ToolCall::Send { hub, args, .. } => Some(
+                    string(args, "to")
+                        .split_once(':')
+                        .map_or(hub.as_str(), |(prefix, _)| prefix),
+                ),
+                ToolCall::Listen { hub, .. } | ToolCall::HubControl { hub, .. } => {
+                    Some(hub.as_str())
+                }
+                ToolCall::RegistrationEdit { hubs, .. }
+                    if authority_bound_action(action)
+                        && !matches!(op, "unlisten_session" | "unlisten_all") =>
+                {
+                    hubs.first().map(String::as_str)
+                }
+                _ => action["hub"].as_str(),
+            };
+            authority = target_hub
+                .and_then(|hub| s.slots.get(hub))
+                .map_or(Value::Null, |slot| s.hub_authority(slot));
             let access = s.access.clone();
             let request = s.directory_request;
             drop(guard);
@@ -1386,32 +1413,6 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             } else {
                 run_captured(owner, access.clone(), &work)
             };
-            let result_hub = result.as_ref().ok().and_then(|value| value["hub"].as_str());
-            let target_hub = if authority_bound_action(action) {
-                action["hub"].as_str().or(result_hub)
-            } else {
-                result_hub
-            }
-            .or_else(|| match &work {
-                ToolCall::Send { hub, args, .. } => Some(
-                    string(args, "to")
-                        .split_once(':')
-                        .map_or(hub.as_str(), |(prefix, _)| prefix),
-                ),
-                ToolCall::Listen { hub, .. } | ToolCall::HubControl { hub, .. } => Some(hub),
-                _ => action["hub"].as_str(),
-            });
-            authority = if authority_bound_action(action) {
-                action.get("expected_authority")
-            } else {
-                None
-            }
-            .cloned()
-            .unwrap_or_else(|| {
-                target_hub
-                    .and_then(|hub| access.slots.get(hub))
-                    .map_or(Value::Null, receipt_authority)
-            });
             guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
             let s = (*guard).borrow_mut();
             let ui_current = s.check_action(ui).is_ok();

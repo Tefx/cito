@@ -7,10 +7,6 @@ use crate::core::{
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::HashMap, path::Path};
 
-pub(super) fn receipt_authority(slot: &crate::core::transport::HubClient) -> Value {
-    json!({"hub":slot.name,"endpoint":slot.endpoint(),"principal_id":slot.identity["principal_id"]})
-}
-
 pub(super) fn correlate_receipt(
     frame: &mut Value,
     action: &Value,

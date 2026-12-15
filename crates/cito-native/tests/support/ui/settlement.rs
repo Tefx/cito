@@ -57,6 +57,49 @@ pub(super) fn rejected_hub_action(f: &Fixture, action: &Value) -> Value {
 }
 
 #[test]
+fn inbox_receipt_enables_resume_after_the_paused_projection_arrives_first() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let mut cycle = RelayLoop::new(&f);
+    cycle.until(|s| s.menu("header_subtitle")["text"] == "Personal inbox active");
+    cycle.control("open_settings");
+    cycle.control("settings_tab:channels");
+    cycle.until(|s| s.settings("toggle_inbox")["enabled"] == true);
+    cycle.control("toggle_inbox");
+    let pause = latest(&f, cycle.ui, "human_inbox_update");
+    f.action_ok(pause.clone());
+    let receipt = recorded_frame(&f, "state", &pause["request_id"]);
+    assert_eq!(receipt["receipt_authority"], pause["expected_authority"]);
+    assert!(receipt["receipt_authority"]["instance"].is_string());
+    // Project exactly the committed rows first: settlement alone must refresh Resume.
+    let mut passive = receipt.clone();
+    for key in [
+        "request_id",
+        "source_op",
+        "operation",
+        "target",
+        "receipt_authority",
+        "ok",
+        "committed",
+    ] {
+        passive.as_object_mut().unwrap().remove(key);
+    }
+    f.send(cycle.ui, passive);
+    assert_eq!(inspect(&f, cycle.ui).menu("resume_inbox")["enabled"], false);
+    let mut wrong = receipt.clone();
+    wrong["receipt_authority"]["instance"] = json!("different-slot");
+    f.send(cycle.ui, wrong);
+    assert_eq!(
+        inspect(&f, cycle.ui)["pending_controls"],
+        json!([pause["request_id"]])
+    );
+    f.send(cycle.ui, receipt);
+    let settled = inspect(&f, cycle.ui);
+    assert_eq!(settled["pending_controls"], json!([]));
+    assert_eq!(settled.menu("resume_inbox")["enabled"], true);
+}
+
+#[test]
 fn channel_subscription_timeout_waits_for_explicit_recovery() {
     let _lock = serial();
     let mut f = Fixture::new(json!({}));
@@ -80,6 +123,43 @@ fn channel_subscription_timeout_waits_for_explicit_recovery() {
     assert_ne!(
         latest(&f, p, "open_settings")["request_id"],
         initial["request_id"]
+    );
+}
+
+#[test]
+fn inventory_failure_ownership_survives_subscription_failure_until_an_independent_read() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    open_settings(&f, p, &cfg, "channels");
+    input(&f, p, "channel_field:channel:account", "alice");
+    control(&f, p, "test_channel:channel");
+    let test = latest(&f, p, "channel_test");
+    let warning = "Inventory refresh failed.";
+    f.send(p, json!({"op":"channel_test_result","hub":"personal","channel_id":"channel",
+        "request_id":test["request_id"],"ok":true,"detail":"Test sent","maintenance_warning":warning}));
+    cfg["channel_inventory_status"] = json!("error");
+    cfg["channel_inventory_error"] = json!(warning);
+    cfg["channel_inventory_test_request_id"] = test["request_id"].clone();
+    f.send(p, json!({"op":"settings","hub":"personal","settings":cfg}));
+    let owned = inspect(&f, p);
+    let detail = "settings_channel_detail:channel";
+    assert_eq!(owned.settings(detail)["diagnostic_tone"], "advisory");
+    assert!(owned.settings("channel_inventory_error").is_null());
+
+    // Identical text on the next autonomous read is no longer the test's warning.
+    cfg.as_object_mut()
+        .unwrap()
+        .remove("channel_inventory_test_request_id");
+    send_ui_fixture(&f, p, state_with_settings(cfg));
+    let independent = inspect(&f, p);
+    assert_eq!(
+        independent.settings(detail)["text"],
+        owned.settings(detail)["text"]
+    );
+    assert_eq!(
+        independent.settings("channel_inventory_error")["text"],
+        warning
     );
 }
 
@@ -579,8 +659,13 @@ fn activity_query_failure_and_stale_directory_failure_keep_their_ingress_modes()
         (activity.clone(), "Activity unavailable", true),
     ] {
         f.send(p, json!({"op":"error","source_op":request["op"],"request_id":request["request_id"],"error":error}));
-        let notice = inspect(&f, p).directory("directory_warning_label");
+        let snapshot = inspect(&f, p);
+        let notice = snapshot.directory("directory_warning_label");
         assert_eq!(notice["hidden"], !visible);
+        assert_eq!(
+            snapshot.directory("directory_empty_state")["hidden"],
+            visible
+        );
         if visible {
             assert_eq!(notice["tooltip"], error);
         }
@@ -849,6 +934,7 @@ fn directory_projection_loss_retries_once_and_late_result_cannot_settle_the_retr
     f.send(p, missing);
     let failed = inspect_mounted(&f, p);
     assert_eq!(failed.directory("directory_query_retry")["hidden"], false);
+    assert_eq!(failed.directory("directory_empty_state")["hidden"], true);
     assert_eq!(f.frames_for(p, "query_directory").count(), 1);
     f.send(p, json!({"op":"test_control","id":"directory_query_retry"}));
     let manual = latest(&f, p, "query_directory");

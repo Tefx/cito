@@ -685,6 +685,10 @@ fn authoritative_commits_survive_secondary_local_projection_failures() -> Result
                 client.identity["principal_id"]
             );
             assert_eq!(receipt["receipt_authority"]["endpoint"], "local://");
+            assert_eq!(
+                receipt["receipt_authority"],
+                receipt["hubs"][0]["action_authority"]
+            );
             assert!(receipt["error"].is_null());
             assert!(string(receipt, "warning").contains("injected projection failure"));
             assert!(

@@ -1073,9 +1073,13 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     }
     func refreshChannelSettingsIfNeeded(explicitly: Bool = false) {
         let target = effectiveChannelHub
-        guard settingsVisible, activeSettingsTab == .channels, !target.isEmpty,
-              settingsChannels.shouldSubscribe(to: target, explicitly: explicitly) else { return }
-        emit(["op": "open_settings", "hub": target], userInitiated: explicitly)
+        guard settingsVisible, activeSettingsTab == .channels, !target.isEmpty else { return }
+        if settingsChannels.shouldSubscribe(to: target, explicitly: explicitly) {
+            emit(["op": "open_settings", "hub": target], userInitiated: explicitly)
+        } else if let request = settingsChannels.subscription?.request, receiptTimers[request] == nil {
+            // Adopt the panel's in-flight read when Channels first needs it.
+            scheduleReceiptExpiry(request: request, operation: "open_settings")
+        }
     }
 
     func endChannelSettingsSubscription() {
@@ -1088,7 +1092,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         settingsChannels.failedSubscriptionHub = nil
         guard let subscription = settingsChannels.subscription, subscription.hub == hub else { return }
         if failed || initialLegacyFailure || value.channel_inventory_status == .error {
-            settingsChannels.failSubscription(hub: hub, message: value.inventoryFailure?.message)
+            // acceptSettings owns the projected failure, including its test request ID.
+            settingsChannels.failSubscription(hub: hub)
         } else if value.channel_inventory_status == .current || (value.channel_inventory_status == nil && value.channels != nil) {
             settingsChannels.subscription?.phase = .observing
         } else { return }
@@ -1103,10 +1108,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
               (receipt.target?.hub ?? receipt.hub ?? subscription.hub) == subscription.hub,
               receipt.failed || projection?.settings == nil else { return false }
         receiptTimers.removeValue(forKey: request)?.invalidate()
-        let message = receipt.error ?? "Could not load external channels. Refresh Settings to retry."
-        settingsChannels.failSubscription(hub: subscription.hub, message: message)
-        if activeSettingsTab != .channels || !settingsVisible {
-            showStandaloneBanner(message, surface: activeBannerSurface, op: "open_settings", hub: subscription.hub)
+        settingsChannels.failSubscription(hub: subscription.hub)
+        if projection?.settings?.inventoryFailure == nil {
+            let message = receipt.error ?? "Could not load external channels. Refresh Settings to retry."
+            settingsChannels.errors[subscription.hub] = .init(message: message, testRequestID: nil)
         }
         return true
     }
@@ -1594,7 +1599,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             revalidateConfirmationSheet(for: settingsPanel)
             revalidateConfirmationSheet(for: directoryPanel)
             if !failedSubscription && envelope.authority_changed != true { refreshChannelSettingsIfNeeded() }
-            if failedSubscription && visibleMenuBanner != previousMenuBanner { rebuild(preservingEditor: true) }
             if directoryVisible, directoryQueryOwner == nil {
                 refreshDirectoryViews()
                 queryDirectory()
@@ -1872,7 +1876,12 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 return !next.elementsEqual(old) { $0.withoutRecency == $1.withoutRecency }
             } ?? false
             if let entries = frame.fleet { fleet = entries }
-            let menuReceipt = matched.map { $0.bannerOwner.scope.surface == .menu || $0.op == "hub_action" || Self.sessionControlOps.contains($0.op) } ?? false
+            // Settings can pause the Inbox. If the paused rows arrived first,
+            // settlement alone must release the menu's pending Resume control.
+            let menuReceipt = matched.map {
+                $0.bannerOwner.scope.surface == .menu || $0.op == "hub_action" ||
+                    $0.op == "human_inbox_update" || Self.sessionControlOps.contains($0.op)
+            } ?? false
             if !hasRenderedState || updateChanged || menuReceipt || discoveryChanged || harnessesChanged ||
                 previousAppsConfigured != settings?.apps.contains(where: \.isConfigured) || previousMenuHub != menuHub ||
                 visibleMenuBanner != previousMenuBanner || activityChanged || hubRowsChanged || menuListenersChanged ||
@@ -2144,7 +2153,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         if operation == "open_settings", let hub = outgoing["hub"] as? String, let request = outgoing["request_id"] as? String {
             endChannelSettingsSubscription()
             settingsChannels.subscription = .init(hub: hub, phase: .waiting(request))
-            scheduleReceiptExpiry(request: request, operation: operation)
+            if activeSettingsTab == .channels { scheduleReceiptExpiry(request: request, operation: operation) }
         }
         if let request = outgoing["request_id"] as? String, Self.directoryQueryOps.contains(operation) {
             directoryQueryAttempt.start(request, in: workspaceNavigation)

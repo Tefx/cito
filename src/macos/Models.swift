@@ -574,6 +574,14 @@ struct ChannelAuthority: Codable, Hashable {
     let principal_id: String?
     let auth_mode: String
 
+    // A slot can be replaced during a bearer refresh without changing the account.
+    // Only draft ownership ignores this fence; wire equality still includes it.
+    var logicalIdentity: Self {
+        var identity = self
+        identity.instance = nil
+        return identity
+    }
+
     var wireValue: [String: Any] {
         var fields: [String: Any] = ["endpoint": endpoint, "epoch": epoch, "principal_id": principal_id as Any? ?? NSNull(), "auth_mode": auth_mode]
         fields["hub"] = hub
@@ -725,8 +733,10 @@ extension Hub {
     var channelEditorPrincipal: String { authenticatedPrincipal ?? user ?? "local" }
 
     func sharesChannelAuthority(with other: Hub?) -> Bool {
-        guard let other, authority_epoch == other.authority_epoch, resolvedEndpoint == other.resolvedEndpoint, auth_mode == other.auth_mode else { return false }
-        if let action_authority, let replacement = other.action_authority, action_authority != replacement { return false }
+        guard let other, name == other.name, authority_epoch == other.authority_epoch,
+              resolvedEndpoint == other.resolvedEndpoint, auth_mode == other.auth_mode else { return false }
+        if let action_authority, let replacement = other.action_authority,
+           action_authority.logicalIdentity != replacement.logicalIdentity { return false }
         let principal = authenticatedPrincipal
         guard principal == other.authenticatedPrincipal else { return false }
         return principal != nil || user == other.user

@@ -659,7 +659,9 @@ extension Companion {
         }
         // Health changes already invalidate Hubs. Update the mounted Apps card
         // without replacing its document, focus, or shortcut recording controls.
-        if !targets.contains(.apps) { refreshMountedRemoteMCPCard(in: root) }
+        if !targets.contains(.apps), let document = appsScroll?.documentView {
+            refreshMountedRemoteMCPCard(in: document)
+        }
         let chromeChanged = updateSettingsChrome(in: root)
         if !targets.isEmpty || chromeChanged { settingsRebuildCount += 1 }
         layoutSettingsChrome(in: root, keepAppsAtTop: chromeChanged && appsWasAtTop)

@@ -267,10 +267,9 @@ extension Companion {
             return false
         }
 
-        mutating func failSubscription(hub: String, message: String?) {
+        mutating func failSubscription(hub: String) {
             guard subscription?.hub == hub else { return }
             subscription?.phase = .failed
-            if let message { errors[hub] = .init(message: message, testRequestID: nil) }
             // A subscription failure is not a revocation of a separately
             // projected inventory. With no successful projection, show Error.
             if inventory[hub] != nil {

@@ -397,8 +397,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             layoutBar(in: actionBar, insetLeft: 16, insetRight: 16, y: 34, height: 24, flexible: fallback)
         }
         let listBottom = composerX > 0 ? footer : actionBar.frame.maxY
-        scroll.isHidden = reading || (activity ? activityFilteredItems.isEmpty : directoryRows.isEmpty)
-        root.emptyState.isHidden = !scroll.isHidden || reading
+        scroll.isHidden = reading || workspaceListIsEmpty
+        root.emptyState.isHidden = !showsWorkspaceEmptyState
         if !root.emptyState.isHidden { layoutDirectoryEmptyState(root.emptyState, in: root.bounds, bottom: listBottom, top: top) }
         scroll.frame = NSRect(x: 0, y: listBottom, width: listWidth, height: max(0, top - listBottom))
         root.reader.isHidden = !(reading || split)
@@ -1449,12 +1449,19 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                            width: width, height: height)
     }
 
+    private var workspaceListIsEmpty: Bool {
+        activeDirectoryMode == .directory ? directoryRows.isEmpty : activityFilteredItems.isEmpty
+    }
+
+    private var showsWorkspaceEmptyState: Bool {
+        workspaceListIsEmpty && !showingCompactReader && currentDirectoryQueryNotice == nil
+    }
+
     func updateDirectoryEmptyState() {
         guard let root = workspaceView else { return }
         updateDirectoryActionAvailability()
-        let empty = activeDirectoryMode == .directory ? directoryRows.isEmpty : activityFilteredItems.isEmpty
         let box = root.emptyState
-        box.isHidden = !empty || showingCompactReader
+        box.isHidden = !showsWorkspaceEmptyState
         guard !box.isHidden else { return }
         defer {
             layoutDirectoryEmptyState(box, in: root.bounds, bottom: directoryScrollView?.frame.minY ?? 28,
@@ -1467,9 +1474,9 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let failedHub = coverage.flatMap { $0.failedHubs.count == 1 && $0.status != .missing_slot ? $0.failedHubs[0] : nil }
         let recoveryHub = failedHub ?? (coverage == nil && activeDirectoryMode == .directory ? directoryHub : "")
         let unavailable = hubs.first { $0.enabled && $0.name == recoveryHub && $0.readiness.recovery != nil }
-        if (!matchesCurrentProjection && unavailable == nil) || currentDirectoryQueryNotice != nil {
+        if !matchesCurrentProjection && unavailable == nil {
             box.loading.stringValue = activeDirectoryMode == .activity ? "Loading Activity…" : "Loading Directory…"
-            box.loading.isHidden = currentDirectoryQueryNotice != nil
+            box.loading.isHidden = false
             box.heading.isHidden = true
             box.detail.isHidden = true
             box.action?.control.isHidden = true
