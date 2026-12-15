@@ -79859,7 +79859,7 @@ phases:
       and physical UI click vs /ui ack recorded UNPROVEN).
   - id: v107.verify-runtime
     name: Independent Runtime, Keyboard/AX & Live Sandbox Verification (no_repo_change)
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent dynamic runtime, keyboard/AX, and real producer-to-UI\
       \ verification on the post-`v107.fix-channels-ownership-and-delivery` HEAD in\
@@ -79938,9 +79938,11 @@ phases:
     - v107.fix-gate-closure
     - v107.fix-channels-ownership-and-delivery
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-15T05:11:43.513928Z'
   - id: v107.verify-visual
     name: Independent Visual, Contrast & Design-Contract Capture Audit (no_repo_change)
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent multimodal visual, contrast, typography, hierarchy,\
       \ and `docs/EXPERIENCE.md` (`UX-04`/`UX-05`, `MAC-01..09`) / `docs/DESIGN.md`\
@@ -80019,9 +80021,11 @@ phases:
     - v107.fix-gate-closure
     - v107.fix-channels-ownership-and-delivery
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-15T05:11:43.514337Z'
   - id: v107.gate
     name: Independent FULL Acceptance Gate (v107, no_repo_change)
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent FULL acceptance gate (`gate.report.v2`) for phase `v107` on the\
       \ post-`v107.fix-channels-ownership-and-delivery` HEAD (peer terminal acceptance\
@@ -80093,6 +80097,8 @@ phases:
     - v107.fix-gate-closure
     - v107.fix-channels-ownership-and-delivery
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-15T05:11:43.514694Z'
   - id: v107.fix-visual-scroll-docs-and-captures
     name: 'Repair Settings 480x360 Scroll Anchor & Channels Fit, DESIGN.md Sync, State-Matched
       Captures & Quick-Picker Reactivation Observability [REQUIRES_SKILL: dse-closure]'
