@@ -1049,6 +1049,15 @@ fn empty_healthy_directory_guides_setup_but_filtered_empty_results_offer_reset()
     send_ui_fixture(&f, p, state_with_settings(settings()));
     let publish = || send_fixture(&f, p, json!({"op":"directory","peers":[]}));
     control(&f, p, "open_directory");
+    let loading = inspect(&f, p);
+    let mounted = [
+        "directory_empty_state",
+        "directory_empty_heading",
+        "directory_empty_detail",
+        "directory_type_picker",
+        "directory_hub_picker",
+    ];
+    assert_eq!(loading.directory("directory_loading")["hidden"], false);
     publish();
     for style in ["legacy", "overlay"] {
         f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
@@ -1074,6 +1083,16 @@ fn empty_healthy_directory_guides_setup_but_filtered_empty_results_offer_reset()
         }
         f.send(p, json!({"op":"test_directory_query","query":"missing"}));
         publish();
+        f.send(
+            p,
+            json!({"op":"test_control","id":"directory_reset_filters","focus_only":true}),
+        );
+        let reset = inspect(&f, p).directory("directory_reset_filters");
+        f.send(
+            p,
+            json!({"op":"test_resize_panel","width":480,"height":420}),
+        );
+        publish();
         for appearance in ["light", "dark"] {
             let s = inspect_as(&f, p, Some(appearance));
             assert_eq!(
@@ -1085,6 +1104,16 @@ fn empty_healthy_directory_guides_setup_but_filtered_empty_results_offer_reset()
                 "Reset Filters"
             );
             assert!(s.directory("directory_open_apps").is_null());
+            for id in mounted {
+                let prior = loading.directory(id);
+                assert!(prior["instance"].is_string(), "{id}: {prior}");
+                assert_eq!(s.directory(id)["instance"], prior["instance"], "{id}");
+            }
+            let button = s.directory("directory_reset_filters");
+            assert_eq!(button["instance"], reset["instance"]);
+            assert_eq!(button["focused"], true);
+            assert_eq!(s.directory("directory_empty_heading")["font_size"], 17);
+            assert_eq!(s.directory("directory_empty_detail")["font_size"], 12);
         }
         control(&f, p, "directory_reset_filters");
         publish();
@@ -1108,6 +1137,95 @@ fn empty_healthy_directory_guides_setup_but_filtered_empty_results_offer_reset()
     assert_eq!(s["settings_open"], true);
     assert_eq!(s["settings_tab"], "apps");
     assert_eq!(s["directory_open"], false);
+}
+
+#[test]
+fn scoped_directory_receipts_update_a_mounted_rename_and_same_count_swap() {
+    let _lock = serial();
+    let f = Fixture::new(
+        json!({"default_hub":"local","hubs":{"local":{"url":"local://","auto_listen":false}}}),
+    );
+    let (path, mut options) = install_directory_provider(&f, false);
+    f.recording_daemon();
+    let ui = start(&f);
+    let listen = |session| {
+        f.tool(
+            "cito_listen",
+            json!({"hub":"local", "about":"Directory fixture"}),
+            json!({"expected_harness":"fixture","expected_session_id":session}),
+        )
+    };
+    assert_eq!(listen("session-1")["ok"], true);
+    let identity = |snapshot: &Value, session: &str| {
+        snapshot["listeners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["session_id"] == session)
+            .unwrap_or_else(|| panic!("Missing {session}: {snapshot}"))["scoped_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let initial = f.snapshot();
+    let first_id = identity(&initial, "session-1");
+    f.send(ui, initial.clone());
+    f.send(ui, json!({"op":"test_open_panel","surface":"directory"}));
+    f.send(ui, f.action_ok(latest(&f, ui, "open_directory")));
+    inspect(&f, ui);
+    pick(&f, ui, "directory_type_picker", "dir_harness:fixture");
+    f.send(ui, f.action_ok(latest(&f, ui, "query_directory")));
+    let before = inspect(&f, ui);
+    assert_eq!(before["directory_selected_id"], first_id);
+    let title_id = format!("dir_title:{first_id}");
+    let title = before.directory(&title_id);
+    assert!(title["instance"].is_string(), "{title}");
+    assert_eq!(title["font_size"], 13);
+    assert_eq!(before.directory("dir_section:network")["font_size"], 13);
+    let queries = || f.frames_for(ui, "query_directory").count();
+    let before_rename = queries();
+    f.action_ok(json!({"op":"rename_session","hub":"local","harness":"fixture","session_id":"session-1","title":"Updated review"}));
+    let renamed = f.snapshot();
+    assert_eq!(
+        renamed["directory_online_count"],
+        initial["directory_online_count"]
+    );
+    f.send(ui, renamed);
+    inspect(&f, ui);
+    assert_eq!(queries(), before_rename + 1);
+    f.send(ui, f.action_ok(latest(&f, ui, "query_directory")));
+    let renamed = inspect(&f, ui);
+    assert_eq!(renamed.directory(&title_id)["text"], "Updated review");
+    assert_eq!(renamed.directory(&title_id)["instance"], title["instance"]);
+    assert_eq!(renamed["directory_selected_id"], first_id);
+
+    // Deliver only the final producer snapshot across the same-count swap.
+    // Neither the Activity fields nor the network count need to change.
+    f.action_ok(
+        json!({"op":"unlisten_session","hub":"local","harness":"fixture","session_id":"session-1"}),
+    );
+    options["session_id"] = json!("session-2");
+    fs::write(path, options.to_string()).unwrap();
+    assert_eq!(listen("session-2")["ok"], true);
+    let swapped = f.snapshot();
+    let second_id = identity(&swapped, "session-2");
+    assert_ne!(second_id, first_id);
+    assert_eq!(
+        swapped["directory_online_count"],
+        initial["directory_online_count"]
+    );
+    let before_swap = queries();
+    f.send(ui, swapped);
+    inspect(&f, ui);
+    assert_eq!(queries(), before_swap + 1);
+    f.send(ui, f.action_ok(latest(&f, ui, "query_directory")));
+    let mounted = inspect(&f, ui);
+    assert_eq!(mounted["directory_selected_id"], second_id);
+    assert!(mounted.directory(&title_id).is_null());
+    assert_eq!(
+        mounted.directory("directory_table")["instance"],
+        before.directory("directory_table")["instance"]
+    );
 }
 
 #[test]
@@ -7378,7 +7496,9 @@ fn inbox_markdown_reader_keeps_raw_copy_and_a_single_reply_editor_across_resizes
         json!({"op":"test_open_panel","mode":"activity","width":736}),
     );
     let cjk = "更新已完成，请检查版本号和会话切换是否正常。\n".repeat(30);
-    let raw = format!("**`package@^0.10.0` update and `session_switch` completed**\n\n- **Version**: `0.10.0`\n\n{cjk}End.");
+    let raw = format!(
+        "**`package@^0.10.0` update and `session_switch` completed**\n\n- **Version**: `0.10.0`\n\n{cjk}End."
+    );
     let rows = [("update", "bob", &raw[..]), ("review", "alice", "## Release review"), ("notes", "bob", "- **Checks** passed")]
         .map(|(id, user, body)| json!({"hub":"personal","signal_id":id,"listener_id":"inbox","from_user":user,
             "from_host_name":"laptop","from_harness":"fixture","from_scoped_id":format!("personal:{user}"),"from_display_address":format!("@{user}"),
@@ -7432,6 +7552,10 @@ fn inbox_markdown_reader_keeps_raw_copy_and_a_single_reply_editor_across_resizes
     assert_eq!(s.directory("composer_send")["enabled"], true);
     assert_eq!(s.directory("reader_body_scroll")["scroll_required"], true);
     assert!(s.directory("reader_reply:personal:update").is_null());
+    assert_eq!(s.directory("act_title:personal:update")["font_size"], 13);
+    assert_eq!(s.directory("act_msg:personal:update")["font_size"], 11);
+    assert_eq!(s.directory("composer_input")["font_size"], 13);
+    assert_eq!(runs[0]["size"], 17);
     for appearance in ["light", "dark"] {
         render_png_as(
             &f,
@@ -7441,14 +7565,27 @@ fn inbox_markdown_reader_keeps_raw_copy_and_a_single_reply_editor_across_resizes
             Some(appearance),
         );
     }
+    super::settlement::input_field_editor(&f, p, "composer_input", "Keep this reply");
     f.send(
         p,
         json!({"op":"test_editor_marked","surface":"directory","value":"Draft"}),
     );
-    for width in [719, 720, 1024, 736] {
+    let editing = inspect(&f, p);
+    let editor = &editing["field_editors"][0];
+    assert_eq!(editor["can_undo"], true);
+    let mut refreshed = page;
+    refreshed["activity"][1]["message"] = json!("Review finished");
+    send_fixture(&f, p, refreshed.clone());
+    for (width, height, style) in [
+        (480, 420, "legacy"),
+        (720, 440, "overlay"),
+        (1024, 560, "legacy"),
+        (736, 440, "overlay"),
+    ] {
+        f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
         f.send(
             p,
-            json!({"op":"test_resize_panel","width":width,"height":440}),
+            json!({"op":"test_resize_panel","width":width,"height":height}),
         );
         let resized = inspect(&f, p);
         assert_eq!(resized.directory("directory_scroll")["hidden"], width < 720);
@@ -7458,11 +7595,40 @@ fn inbox_markdown_reader_keeps_raw_copy_and_a_single_reply_editor_across_resizes
             resized.directory("reader_text")["instance"],
             reader["instance"]
         );
-        assert_eq!(resized["field_editors"][0]["marked"], true);
+        for key in [
+            "id",
+            "instance",
+            "marked",
+            "attached",
+            "can_undo",
+            "selection_location",
+            "selection_length",
+        ] {
+            assert_eq!(
+                resized["field_editors"][0][key], editor[key],
+                "{width} × {height}, {style}, {key}"
+            );
+        }
+        assert_eq!(
+            resized.directory("composer_input")["instance"],
+            editing.directory("composer_input")["instance"]
+        );
+        let compose = resized.directory("directory_composer");
+        let destination = resized.directory("composer_destination");
+        let input = resized.directory("composer_input");
+        let send = resized.directory("composer_send");
+        let n = |node: &Value, key: &str| node[key].as_f64().unwrap();
+        assert!(n(&destination, "y") >= n(&input, "y") + n(&input, "height") + 8.0);
+        assert!(n(&send, "x") + n(&send, "width") <= n(&compose, "width"));
+        assert!(n(&resized.directory("reader_body_scroll"), "height") > 0.0);
         assert_eq!(resized["composer_reply_signal_id"], "update");
         assert!(resized.directory("reader_reply:personal:update").is_null());
     }
     f.send(p, json!({"op":"test_cancel_marked"}));
+    assert_eq!(
+        inspect(&f, p).directory("composer_input")["text"],
+        "Keep this reply"
+    );
     f.send(p, json!({"op":"test_composer_input","value":""}));
     control(&f, p, "composer_cancel");
     assert_eq!(
@@ -7481,8 +7647,7 @@ fn inbox_markdown_reader_keeps_raw_copy_and_a_single_reply_editor_across_resizes
             .unwrap()
             > 0.0
     );
-    let mut refreshed = page;
-    refreshed["activity"][1]["message"] = json!("Review finished");
+    refreshed["activity"][1]["message"] = json!("Review approved");
     send_fixture(&f, p, refreshed);
     control(&f, p, "reader_copy:personal:update");
     let copied = inspect(&f, p);
@@ -7496,10 +7661,12 @@ fn inbox_markdown_reader_keeps_raw_copy_and_a_single_reply_editor_across_resizes
         selected.directory("reader_body_scroll")["content_y"]
     );
     control(&f, p, "activity_details:personal:update");
-    assert!(inspect(&f, p).directory("details_text")["text"]
-        .as_str()
-        .unwrap()
-        .ends_with(&raw));
+    assert!(
+        inspect(&f, p).directory("details_text")["text"]
+            .as_str()
+            .unwrap()
+            .ends_with(&raw)
+    );
 }
 
 #[test]

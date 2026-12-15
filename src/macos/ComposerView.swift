@@ -26,6 +26,18 @@ final class DirectoryComposerField: EntryField, NSTextFieldDelegate {
 
     override var stringValue: String { didSet { scheduleLayout() } }
 
+    func draftHeight(forWidth width: CGFloat) -> CGFloat {
+        let font = font ?? .systemFont(ofSize: CitoMetrics.rowText)
+        let line = NSLayoutManager().defaultLineHeight(for: font)
+        let text = currentEditor()?.string ?? stringValue
+        let lines = 1 + text.lazy.filter(\.isNewline).prefix(3).count
+        let inset = CitoMetrics.relatedGap
+        let maximum = ceil(4 * line) + inset
+        guard lines < 4 else { return maximum }
+        let wrapped = measureWrappedHeight(text, width: max(1, width - 2 * CitoMetrics.inlineGap), font: font)
+        return min(maximum, max(28, max(ceil(CGFloat(lines) * line), wrapped) + inset))
+    }
+
     private func scheduleLayout() {
         // Let AppKit finish editing before resizing its mounted field editor.
         DispatchQueue.main.async { [weak self] in self?.onLayout?() }

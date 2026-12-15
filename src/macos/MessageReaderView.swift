@@ -47,7 +47,7 @@ final class MessageReaderView: NSView {
         text.isAutomaticLinkDetectionEnabled = false
         text.linkTextAttributes = [.foregroundColor: CitoPalette.infoText, .underlineStyle: NSUnderlineStyle.single.rawValue]
         text.drawsBackground = false
-        text.textContainerInset = NSSize(width: 12, height: 10)
+        text.textContainerInset = NSSize(width: CitoMetrics.groupGap, height: CitoMetrics.groupGap)
         text.isVerticallyResizable = true
         text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         text.autoresizingMask = [.width]
@@ -65,8 +65,9 @@ final class MessageReaderView: NSView {
 
     func layoutReader() {
         let buttons = actionIDs.compactMap { id in actions.subviews.first { $0.identifier?.rawValue == id } as? MenuControl }
-        let available = max(0, bounds.width - 24)
-        let gap: CGFloat = 4
+        let inset = CitoMetrics.groupGap
+        let available = max(0, bounds.width - 2 * inset)
+        let gap = CitoMetrics.inlineGap
         var rows: [[MenuControl]] = []
         var remaining: CGFloat = 0
         for button in buttons {
@@ -78,15 +79,18 @@ final class MessageReaderView: NSView {
             rows[rows.count - 1].append(button)
             remaining -= width + gap
         }
-        let footer: CGFloat = rows.isEmpty ? 0 : 8 + CGFloat(rows.count) * 28
+        let buttonHeight: CGFloat = 24
+        let rowHeight = buttonHeight + gap
+        let footer: CGFloat = rows.isEmpty ? 0 : CitoMetrics.relatedGap + CGFloat(rows.count) * rowHeight
         actions.isHidden = rows.isEmpty
         let header: CGFloat = back.isHidden ? 0 : 28
         actions.frame = NSRect(x: 0, y: 0, width: bounds.width, height: footer)
         for (index, row) in rows.reversed().enumerated() {
             fitActionRow(row, width: available, spacing: gap)
-            layoutBar(in: actions, insetLeft: 12, insetRight: 12, y: 6 + CGFloat(index) * 28, height: 24, spacing: gap, leading: row)
+            layoutBar(in: actions, insetLeft: inset, insetRight: inset, y: gap + CGFloat(index) * rowHeight,
+                      height: buttonHeight, spacing: gap, leading: row)
         }
-        back.frame = NSRect(x: 12, y: bounds.height - 28, width: back.reservedWidth, height: 24)
+        back.frame = NSRect(x: inset, y: bounds.height - rowHeight, width: back.reservedWidth, height: buttonHeight)
         scroll.frame = NSRect(x: 0, y: footer, width: bounds.width, height: max(0, bounds.height - header - footer))
         let width = scroll.contentSize.width
         if text.frame.width != width {
@@ -256,12 +260,13 @@ final class MessageReaderView: NSView {
             content.append(NSAttributedString(string: value, attributes: [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color]))
         }
         if let item {
-            line("\(item.senderPrefix)\(item.readerDestination)\n", size: 14, weight: .semibold)
+            line("\(item.senderPrefix)\(item.readerDestination)\n", size: CitoMetrics.primaryText, weight: .semibold)
             let time = activityDate(item.created_at)?.formatted(date: .abbreviated, time: .shortened) ?? item.created_at
             let metadata = [item.hub, item.from_host_name.singleLineActivityText, time].filter { !$0.isEmpty }
-            line(metadata.joined(separator: " · ") + "\n", size: 12, color: CitoPalette.secondaryText)
+            line(metadata.joined(separator: " · ") + "\n", size: CitoMetrics.supportingBodyText, color: CitoPalette.secondaryText)
             let header = NSMutableParagraphStyle()
-            header.lineBreakMode = .byTruncatingMiddle
+            header.lineBreakMode = .byWordWrapping
+            header.paragraphSpacing = CitoMetrics.inlineGap
             content.addAttribute(.paragraphStyle, value: header, range: NSRange(location: 0, length: content.length))
             let context = item.reply_preview.map { parentExcerpt.display($0) }.flatMap { $0.isEmpty ? nil : $0 }
                 ?? item.in_reply_to?.wrappedValue
@@ -279,7 +284,12 @@ final class MessageReaderView: NSView {
             if let transferNotice {
                 line("\n\(transferNotice)\n", size: 12, color: CitoPalette.Status.danger.textColor)
             }
-            line("\n", size: 6)
+            // Space the body after the routing metadata and any delivery notice.
+            let bodySpacing = NSMutableParagraphStyle()
+            bodySpacing.paragraphSpacing = CitoMetrics.relatedGap
+            content.append(NSAttributedString(string: "\n", attributes: [
+                .font: NSFont.systemFont(ofSize: CitoMetrics.supportingText), .paragraphStyle: bodySpacing
+            ]))
             if item.message_truncated == true {
                 userText { line(item.message, size: CitoMetrics.readerText) }
                 line(waiting ? "\n\nLoading the full message…" : "\n\nThis is a preview. Choose Load Full Message to retrieve the original.", size: 12, color: CitoPalette.secondaryText)
@@ -290,7 +300,7 @@ final class MessageReaderView: NSView {
                 if let renderedBody { userText { content.append(renderedBody.text) } }
             }
         } else {
-            line("Select a message", size: CitoMetrics.questionText, weight: .semibold)
+            line("Select a message", size: CitoMetrics.primaryText, weight: .semibold)
         }
         if changed || text.textStorage?.isEqual(to: content) != true {
             let offset = scroll.contentView.bounds.origin

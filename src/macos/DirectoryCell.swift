@@ -63,6 +63,19 @@ class DirectoryResultCellView: NSTableCellView {
         }
     }
 
+    // Both list rows use the same native text measurements, including when
+    // a legacy scroller narrows the table column.
+    func layoutLabels(_ title: NSTextField, _ detail: NSTextField, right: CGFloat) {
+        let left: CGFloat = 52
+        let width = max(0, right - left)
+        let titleHeight = title.measuredIntrinsicHeight
+        let detailHeight = detail.measuredIntrinsicHeight
+        let gap = CitoMetrics.inlineGap
+        let y = floor((bounds.height - titleHeight - detailHeight - gap) / 2)
+        title.frame = NSRect(x: left, y: y + detailHeight + gap, width: width, height: titleHeight)
+        detail.frame = NSRect(x: left, y: y, width: width, height: detailHeight)
+    }
+
     func rowTextColor(secondary: Bool = false) -> NSColor {
         if backgroundStyle == .emphasized { return .alternateSelectedControlTextColor }
         return secondary ? CitoPalette.secondaryText : .labelColor
@@ -166,16 +179,14 @@ final class DirectoryCandidateCellView: DirectoryResultCellView {
     }
 
     private func layoutRowContents() {
-        var right = bounds.width - 16
+        var right = bounds.width - CitoMetrics.sectionGap
         if let action {
             let width = action.reservedWidth
-            action.frame = NSRect(x: right - width, y: 15, width: width, height: 22)
+            action.frame = NSRect(x: right - width, y: floor((bounds.height - 22) / 2), width: width, height: 22)
             action.layoutContents()
-            right = action.frame.minX - 8
+            right = action.frame.minX - CitoMetrics.relatedGap
         }
-        let width = max(0, right - 52)
-        titleLabel.frame = NSRect(x: 52, y: 26, width: width, height: 18)
-        detailLabel.frame = NSRect(x: 52, y: 7, width: width, height: 16)
+        layoutLabels(titleLabel, detailLabel, right: right)
     }
 }
 
@@ -197,11 +208,19 @@ class DirectoryPeerCellView: DirectoryResultCellView {
             field.autoresizingMask = [.width]
             addSubview(field)
         }
-        title.frame = NSRect(x: 52, y: 26, width: max(0, bounds.width - 64), height: 18)
-        subtitle.frame = NSRect(x: 52, y: 7, width: max(0, bounds.width - 64), height: 16)
+        layoutLabels(title, subtitle, right: bounds.width - CitoMetrics.groupGap)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        if oldSize != bounds.size { layoutRowContents() }
+    }
+
+    func layoutRowContents() {
+        layoutLabels(title, subtitle, right: bounds.width - CitoMetrics.groupGap)
+    }
 
     func setLabels(title headline: String, subtitle detail: String, titleID: String, detailID: String,
                    harness: String, visual: HarnessVisual) {
@@ -213,6 +232,7 @@ class DirectoryPeerCellView: DirectoryResultCellView {
         subtitle.stringValue = detail
         subtitle.toolTip = detail
         subtitle.identifier = NSUserInterfaceItemIdentifier(detailID)
+        layoutLabels(title, subtitle, right: bounds.width - CitoMetrics.groupGap)
     }
 }
 
@@ -285,21 +305,18 @@ final class DirectoryActivityCellView: DirectoryPeerCellView {
         didSet { unreadDot.fillColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : CitoPalette.infoText }
     }
 
-    override func resizeSubviews(withOldSize oldSize: NSSize) {
-        super.resizeSubviews(withOldSize: oldSize)
-        layoutActivityRow()
-    }
-
-    private func layoutActivityRow() {
-        let right = bounds.width - 12
+    override func layoutRowContents() {
+        let right = bounds.width - CitoMetrics.groupGap
+        layoutLabels(title, subtitle, right: right)
         let timeWidth = ceil(time.requiredSingleLineWidth) + 2
-        time.frame = NSRect(x: right - timeWidth, y: 26, width: timeWidth, height: 18)
-        title.frame.size.width = max(0, time.frame.minX - 8 - title.frame.minX)
-        unreadDot.frame = NSRect(x: 52, y: 12, width: 6, height: 6)
-        let leading: CGFloat = unreadDot.isHidden ? 52 : 64
+        time.frame = NSRect(x: right - timeWidth, y: title.frame.minY, width: timeWidth, height: time.measuredIntrinsicHeight)
+        title.frame.size.width = max(0, time.frame.minX - CitoMetrics.relatedGap - title.frame.minX)
+        let start = subtitle.frame.minX
+        unreadDot.frame = NSRect(x: start, y: floor(subtitle.frame.midY - 3), width: 6, height: 6)
+        let leading = unreadDot.isHidden ? start : unreadDot.frame.maxX + CitoMetrics.relatedGap
         let heldWidth = held.isHidden ? 0 : min(ceil(held.requiredSingleLineWidth) + 2, max(0, right - leading - 48))
         held.frame = NSRect(x: leading, y: subtitle.frame.minY, width: heldWidth, height: subtitle.frame.height)
-        subtitle.frame.origin.x = held.isHidden ? leading : held.frame.maxX + 8
+        subtitle.frame.origin.x = held.isHidden ? leading : held.frame.maxX + CitoMetrics.relatedGap
         subtitle.frame.size.width = max(0, right - subtitle.frame.minX)
     }
 
@@ -327,6 +344,6 @@ final class DirectoryActivityCellView: DirectoryPeerCellView {
         subtitle.toolTip = item.message.isEmpty ? nil : item.message
         title.setAccessibilityHelp([item.hub, cleanHostDisplay(item.from_host_name)].filter { !$0.isEmpty }.joined(separator: " · "))
         title.font = .systemFont(ofSize: CitoMetrics.rowText, weight: item.isUnreadHuman ? .semibold : .medium)
-        layoutActivityRow()
+        layoutRowContents()
     }
 }

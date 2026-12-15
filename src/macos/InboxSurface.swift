@@ -2,8 +2,9 @@ import AppKit
 
 final class WorkspaceView: NSView {
     let reader = MessageReaderView(frame: .zero)
+    let emptyState = WorkspaceEmptyState()
     let selectionActions = NSView()
-    let selectionTitle = textLabel("", NSRect(x: 0, y: 0, width: 0, height: 20), size: 12, weight: .semibold)
+    let selectionTitle = textLabel("", .zero, size: CitoMetrics.sectionFont.pointSize, weight: .semibold)
     let readerDivider = roundedView(.zero, radius: 0, color: .separatorColor)
     var onResize: (() -> Void)?
     var onWindowUpdate: (() -> Void)?
@@ -196,7 +197,7 @@ extension Companion {
         commands.append(command("Copy", "reader_copy", enabled: canCopy) { app, item, _ in app.copyActivity(item) })
         commands.append(command("Details", "activity_details") { app, item, _ in app.showActivityDetails(item) })
         var messageActions = command("Message Actions…", "reader_actions") { _, _, control in
-            control.menu?.popUp(positioning: nil, at: .zero, in: control)
+            if let menu = control.menu { control.popUpActionMenu(menu) }
         }
         let menu = NSMenu(title: "Message Actions")
         let menuID = messageActions.id

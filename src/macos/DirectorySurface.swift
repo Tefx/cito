@@ -83,6 +83,45 @@ private final class DirectoryTableView: NSTableView {
     }
 }
 
+final class WorkspaceEmptyState: NSView {
+    let heading = textLabel("", .zero, size: CitoMetrics.primaryText, weight: .semibold)
+    let detail = textLabel("", .zero, size: CitoMetrics.supportingBodyText, color: CitoPalette.secondaryText)
+    let loading = textLabel("", .zero, size: CitoMetrics.sectionFont.pointSize, weight: .semibold)
+    enum Action: Equatable {
+        case command(String)
+        case recovery(Hub, HubReadiness.Recovery, visit: Int)
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            switch (lhs, rhs) {
+            case let (.command(a), .command(b)): return a == b
+            case let (.recovery(a, action, visit), .recovery(b, other, otherVisit)):
+                return visit == otherVisit && action == other && a.name == b.name &&
+                    a.action_authority == b.action_authority && a.sharesChannelAuthority(with: b)
+            default: return false
+            }
+        }
+    }
+    var action: (key: Action, control: MenuControl)?
+
+    init() {
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier("directory_empty_state")
+        heading.identifier = NSUserInterfaceItemIdentifier("directory_empty_heading")
+        detail.identifier = NSUserInterfaceItemIdentifier("directory_empty_detail")
+        loading.identifier = NSUserInterfaceItemIdentifier("directory_loading")
+        for label in [heading, detail, loading] {
+            label.alignment = .center
+            label.maximumNumberOfLines = 0
+            label.lineBreakMode = .byWordWrapping
+            label.isHidden = true
+            addSubview(label)
+        }
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+}
+
 extension DirectoryRow {
     enum ID: Hashable {
         case section(String), peer(String), candidate(hub: String, harness: String, session: String, endpoint: UInt64?)
@@ -352,15 +391,15 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         actionBar.frame = NSRect(x: 0, y: composerTop, width: width, height: actionsVisible ? (fallback == nil ? 36 : 64) : 0)
         if actionsVisible {
             let controls = actionBar.subviews.filter { $0 is MenuControl }
-            layoutBar(in: actionBar, insetLeft: 16, insetRight: 16, y: 6, height: 24, flexible: selection, trailing: controls)
+            selection.frame.size.height = selection.measuredIntrinsicHeight
+            layoutBar(in: actionBar, insetLeft: CitoMetrics.sectionGap, insetRight: CitoMetrics.sectionGap, y: 6, height: 24,
+                      spacing: CitoMetrics.relatedGap, flexible: selection, trailing: controls)
             layoutBar(in: actionBar, insetLeft: 16, insetRight: 16, y: 34, height: 24, flexible: fallback)
         }
         let listBottom = composerX > 0 ? footer : actionBar.frame.maxY
         scroll.isHidden = reading || (activity ? activityFilteredItems.isEmpty : directoryRows.isEmpty)
-        if let empty = root.subviews.first(where: { $0.identifier?.rawValue == "directory_empty_state" }) {
-            empty.isHidden = !scroll.isHidden || reading || split
-            if !empty.isHidden { layoutDirectoryEmptyState(empty, in: root.bounds, bottom: listBottom, top: top) }
-        }
+        root.emptyState.isHidden = !scroll.isHidden || reading
+        if !root.emptyState.isHidden { layoutDirectoryEmptyState(root.emptyState, in: root.bounds, bottom: listBottom, top: top) }
         scroll.frame = NSRect(x: 0, y: listBottom, width: listWidth, height: max(0, top - listBottom))
         root.reader.isHidden = !(reading || split)
         root.reader.back.isHidden = !reading
@@ -419,12 +458,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         layoutWorkspaceContent(in: scroll, top: warning.frame.minY)
         updateDirectorySummary()
         if reconcileEmptyState {
-            if !matchesCurrentProjection || queryNotice != nil || (activeDirectoryMode == .directory && directoryRows.isEmpty) {
-                updateDirectoryEmptyState()
-            } else { updateDirectoryActionAvailability() }
-        } else if let root = workspaceView,
-                  let box: NSView = findView(in: root, id: "directory_empty_state"), !box.isHidden {
-            layoutDirectoryEmptyState(box, in: root.bounds, bottom: scroll.frame.minY, top: scroll.frame.maxY)
+            updateDirectoryEmptyState()
         }
         refreshDirectoryRenameSheet()
     }
@@ -464,7 +498,6 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let bar = root.selectionActions
         guard case .peer(let peer) = selectedDirectoryResult else {
             bar.subviews.filter { $0 !== root.selectionTitle }.forEach { $0.removeFromSuperview() }
-            layoutWorkspaceChrome()
             return
         }
         let id = peer.scoped_id
@@ -474,28 +507,36 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let existing = bar.subviews.compactMap { $0 as? MenuControl }
         let copy = existing.first { $0.identifier?.rawValue == copyID && $0.toolTip == address }
         let menu = sessionMenu(for: peer)
+        let messageID = "msg_dir:\(id)", moreID = "more_dir:\(id)"
         let canMessage = messageAction(for: peer) != nil
-        let expectedIDs = [canMessage ? "msg_dir:\(id)" : nil, copyID, menu == nil ? nil : "more_dir:\(id)"].compactMap { $0 }
-        if copy == nil || existing.compactMap({ $0.identifier?.rawValue }) != expectedIDs {
-            bar.subviews.filter { $0 !== root.selectionTitle }.forEach { $0.removeFromSuperview() }
-            func control(_ name: String, id: String, symbol: String? = nil) -> MenuControl {
-                let button = MenuControl(name, frame: NSRect(x: 0, y: 0, width: 0, height: 24), leadingSymbol: symbol)
-                button.identifier = NSUserInterfaceItemIdentifier(id)
-                bar.addSubview(button)
-                return button
+        let expectedIDs = [canMessage ? messageID : nil, copyID, menu == nil ? nil : moreID].compactMap { $0 }
+        for button in existing where !expectedIDs.contains(button.identifier?.rawValue ?? "") ||
+            (button.identifier?.rawValue == copyID && button !== copy) {
+            button.removeFromSuperview()
+        }
+        if copy == nil { removeAddressFallback() }
+        func mount(_ name: String, id: String, symbol: String? = nil) -> MenuControl {
+            let button = MenuControl(name, frame: NSRect(x: 0, y: 0, width: 0, height: 24), leadingSymbol: symbol)
+            button.identifier = NSUserInterfaceItemIdentifier(id)
+            let following = expectedIDs.drop { $0 != id }.dropFirst()
+            if let next = bar.subviews.first(where: { following.contains($0.identifier?.rawValue ?? "") }) {
+                bar.addSubview(button, positioned: .below, relativeTo: next)
+            } else { bar.addSubview(button) }
+            return button
+        }
+        if canMessage, !existing.contains(where: { $0.identifier?.rawValue == messageID }) {
+            let message = mount("Message", id: messageID, symbol: "bubble.left")
+            message.style = .prominent
+            message.pressed = { [weak self] in
+                guard let self, self.directoryResultsUsable, case .peer(let current) = self.selectedDirectoryResult,
+                      current.scoped_id == id else { return }
+                self.messageAction(for: current)?()
             }
-            if canMessage {
-                let message = control("Message", id: "msg_dir:\(id)", symbol: "bubble.left")
-                message.style = .prominent
-                message.pressed = { [weak self] in
-                    guard let self, self.directoryResultsUsable, case .peer(let current) = self.selectedDirectoryResult,
-                          current.scoped_id == id else { return }
-                    self.messageAction(for: current)?()
-                }
-            }
-            let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
+        }
+        if copy == nil {
+            let font = NSFont.monospacedSystemFont(ofSize: CitoMetrics.supportingText, weight: .medium)
             let display = compactAddressLabel(shownAddress, maxWidth: 220, font: font, paddingX: 11)
-            let button = control(display, id: copyID, symbol: "doc.on.doc")
+            let button = mount(display, id: copyID, symbol: "doc.on.doc")
             button.label.font = font
             button.toolTip = address
             button.setAccessibilityLabel("Copy address")
@@ -506,12 +547,12 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                       current.scoped_id == id, current.directoryCopyAddress == address else { return }
                 self.copyPeer(current, control: button)
             }
-            if menu != nil {
-                let more = control("Actions…", id: "more_dir:\(id)")
-                more.pressed = { [weak self] in
-                    guard let self, self.selectedDirectoryResult?.id == .peer(id) else { return }
-                    _ = self.showDirectorySelectionMenu()
-                }
+        }
+        if menu != nil, !existing.contains(where: { $0.identifier?.rawValue == moreID }) {
+            let more = mount("Actions…", id: moreID)
+            more.pressed = { [weak self] in
+                guard let self, self.selectedDirectoryResult?.id == .peer(id) else { return }
+                _ = self.showDirectorySelectionMenu()
             }
         }
         let visual = resolveHarnessVisual(peer.harness, harnesses: harnessMap)
@@ -519,9 +560,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             useAppTitle: peer.use_app_title, appName: visual.name)
         root.selectionTitle.stringValue = "Selected: \(title.isEmpty ? shownAddress : title)"
         root.selectionTitle.toolTip = root.selectionTitle.stringValue
-        if let more = bar.subviews.first(where: { $0.identifier?.rawValue == "more_dir:\(id)" }) as? MenuControl { more.menu = menu }
-        updateDirectoryActionAvailability()
-        layoutWorkspaceChrome()
+        if let more = bar.subviews.first(where: { $0.identifier?.rawValue == moreID }) as? MenuControl { more.menu = menu }
     }
 
     func updateDirectoryActionAvailability() {
@@ -556,7 +595,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         guard directoryResultsUsable, case .peer(let peer) = selectedDirectoryResult,
               let more = workspaceView?.selectionActions.subviews.first(where: { $0.identifier?.rawValue == "more_dir:\(peer.scoped_id)" }) as? MenuControl,
               let menu = more.menu else { return false }
-        menu.popUp(positioning: nil, at: .zero, in: more)
+        more.popUpActionMenu(menu)
         return true
     }
 
@@ -633,6 +672,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         directoryQueryOwner = bannerOwner(surface: .directory, op: op, hub: directoryHub,
                                           requestID: directoryRequestId, inlineTarget: .directoryQuery)
         directoryQuerySynchronized = false
+        layoutComposer()
         updateDirectoryActionAvailability()
         updateDirectoryShortcuts()
         emit(["op":op,"request_id":directoryRequestId,"hub":directoryHub,"query":directoryQuery,"scope":activeDirectoryScope.rawValue,"harness":directoryHarnessFilter.wireHarness,"harness_mode":directoryHarnessFilter.wireMode,"mode":activeDirectoryMode.rawValue,"filter":activeActivityFilter.rawValue])
@@ -652,51 +692,56 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     func layoutComposer() {
         guard let bar = directoryComposerBar, let target = composerTargetPill, let destination = target.superview,
-              let input = composerInputField, let send = composerSendButton,
+              let input = composerInputField as? DirectoryComposerField, let send = composerSendButton,
               let cancel: MenuControl = findView(in: destination, id: "composer_cancel") else { return }
         let draft = composerState.draft
         bar.isHidden = draft == nil
         guard let draft else { return }
         let canEdit = !draftEditFenceActive
         cancel.isEnabled = canEdit
-        cancel.label.stringValue=draft.replySignalId == nil ? "Close" : "Cancel"
-        cancel.frame.size.width=MenuControl.intrinsicWidth(cancel.label.stringValue)
+        let cancelTitle = draft.replySignalId == nil ? "Close" : "Cancel"
+        if cancel.label.stringValue != cancelTitle {
+            cancel.clearFeedback(title: cancelTitle, accessibilityLabel: cancelTitle)
+        }
         cancel.toolTip=composerReplySignalId == nil ? "Close draft (Esc)" : "Cancel reply (Esc)"
         let availabilityError = composerAvailabilityError(at: composerNow())
         let authorityChanged = draft.authority?.sharesChannelAuthority(with: hubs.first { $0.name == draft.hub && $0.enabled }) != true
         if authorityChanged, input.currentEditor() != nil { directoryPanel?.makeFirstResponder(nil) }
-        input.isHidden = authorityChanged
-        input.isEditable = !authorityChanged && canEdit
+        if input.isHidden != authorityChanged { input.isHidden = authorityChanged }
+        if input.isEditable != (!authorityChanged && canEdit) { input.isEditable = !authorityChanged && canEdit }
         let otherReply = draft.replySignalId != nil && !composerRepliesToSelection
         let error = availabilityError ?? draft.error
         let message = error.isEmpty && otherReply ? "This reply belongs to a different message. The destination has not changed." : error
         composerErrorLabel?.textColor = error.isEmpty ? CitoPalette.secondaryText : CitoPalette.dangerText
-        let width = bar.bounds.width - 32
+        let left = CitoMetrics.sectionGap, right = CitoMetrics.groupGap, gap = CitoMetrics.relatedGap
+        let width = max(0, bar.bounds.width - left - right)
         let detailHeight = message.isEmpty ? 0 : min(34, max(22, measureWrappedHeight(message, width: width,
-            font: composerErrorLabel?.font ?? .systemFont(ofSize: 10.5))))
-        let y: CGFloat = detailHeight == 0 ? 10 : 13 + detailHeight
-        layoutBar(in: bar, insetLeft: 16, insetRight: 12, y: y, height: 24, spacing: 6,
-                  flexible: input, trailing: [send])
-        let font = input.font ?? .systemFont(ofSize: 12)
-        let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
-        let text = composerDraftText
-        let explicitLines = 1 + text.lazy.filter(\.isNewline).prefix(3).count
-        let wrappedHeight = explicitLines == 4 ? 0 : measureWrappedHeight(text, width: max(1, input.bounds.width - 12), font: font)
-        let textHeight = max(ceil(CGFloat(explicitLines) * lineHeight), wrappedHeight)
-        let inputHeight = min(ceil(4 * lineHeight) + 9, max(24, textHeight + 9))
-        input.frame.origin.y = y
-        input.frame.size.height = inputHeight
-        let destinationY = y + (input.isHidden ? 24 : inputHeight) + 6
-        destination.frame = NSRect(x: 0, y: destinationY, width: bar.bounds.width, height: 24)
-        layoutBar(in: destination, insetLeft: 16, insetRight: 12, y: 0, height: 24, spacing: 6,
+            font: composerErrorLabel?.font ?? .systemFont(ofSize: CitoMetrics.supportingText))))
+        let y = gap + (detailHeight == 0 ? 0 : detailHeight + CitoMetrics.inlineGap)
+        let inputWidth = max(0, width - send.reservedWidth - gap)
+        let inputHeight = input.isHidden ? 28 : input.draftHeight(forWidth: inputWidth)
+        // Resizing the active AppKit editor is safe; bouncing it through a
+        // temporary single-line frame on every projection is not necessary.
+        let inputFrame = NSRect(x: left, y: y, width: inputWidth, height: inputHeight)
+        if input.frame != inputFrame { input.frame = inputFrame }
+        layoutBar(in: bar, insetLeft: left, insetRight: right, y: y, height: inputHeight, trailing: [send])
+        let destinationY = y + inputHeight + gap
+        let destinationHeight: CGFloat = 24
+        destination.frame = NSRect(x: 0, y: destinationY, width: bar.bounds.width, height: destinationHeight)
+        layoutBar(in: destination, insetLeft: left, insetRight: right, y: 0, height: destinationHeight, spacing: gap,
                   flexible: target, trailing: [cancel])
-        composerTargetLabel?.frame.size.width = max(0, target.bounds.width - 12)
-        bar.frame.size.height = destinationY + 24 + 10
+        if let label = composerTargetLabel {
+            let inset = CitoMetrics.relatedGap
+            let height = label.measuredIntrinsicHeight
+            label.frame = NSRect(x: inset, y: floor((target.bounds.height - height) / 2),
+                                 width: max(0, target.bounds.width - 2 * inset), height: height)
+        }
+        bar.frame.size.height = destinationY + destinationHeight + gap
         if let field = composerErrorLabel {
             field.stringValue = message
             field.toolTip = message
             field.isHidden = message.isEmpty
-            layoutWorkspaceDiagnostic(field, text: message, in: bar, y: 6, height: detailHeight, trailing: [])
+            layoutWorkspaceDiagnostic(field, text: message, in: bar, y: gap, height: detailHeight, trailing: [])
         }
         if pendingComposer == nil {
             send.isEnabled = canEdit && availabilityError == nil
@@ -758,6 +803,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         searchField.identifier = NSUserInterfaceItemIdentifier("directory_search")
         searchField.setAccessibilityLabel("Search directory and activity")
         searchField.focusRingType = .none
+        searchField.font = .systemFont(ofSize: CitoMetrics.rowText)
         searchField.setEntryPlaceholder(directorySearchPlaceholder)
         searchField.delegate = self
         searchField.searchShortcut = { [weak self] in self?.focusDirectorySearch() }
@@ -811,7 +857,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         listActions.isHidden = true
         listActions.pressed = { [weak listActions] in
             guard let listActions else { return }
-            listActions.menu?.popUp(positioning: nil, at: .zero, in: listActions)
+            if let menu = listActions.menu { listActions.popUpActionMenu(menu) }
         }
         facetBar.addSubview(listActions)
         directoryFacetControls["activity_list_actions"] = listActions
@@ -893,7 +939,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
         let targetPill = roundedView(NSRect(x:12,y:10,width:120,height:24),radius:6,color:.labelColor.withAppearanceAlpha(0.08),border:.labelColor.withAppearanceAlpha(0.14))
         targetPill.identifier = NSUserInterfaceItemIdentifier("composer_target")
-        let targetLabel=textLabel("",NSRect(x:6,y:4,width:108,height:16),size:11,weight:.medium)
+        let targetLabel = textLabel("", .zero, size: CitoMetrics.sectionFont.pointSize, weight: .semibold)
         targetPill.addSubview(targetLabel); composerTargetLabel=targetLabel
         let destination = NSView()
         destination.identifier = NSUserInterfaceItemIdentifier("composer_destination")
@@ -909,7 +955,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         inputField.isBezeled = true
         inputField.bezelStyle = .roundedBezel
         inputField.focusRingType = .none
-        inputField.font = .systemFont(ofSize: 12)
+        inputField.font = .systemFont(ofSize: CitoMetrics.rowText)
         inputField.setEntryPlaceholder("Write a message…")
         inputField.cell?.usesSingleLineMode = false
         inputField.cell?.wraps = true
@@ -940,7 +986,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         cancelComposerBtn.pressed = { [weak self] in self?.requestComposerDiscard() }
         destination.addSubview(cancelComposerBtn)
 
-        let composerError = textLabel("", NSRect(x: 16, y: 44, width: width - 32, height: 15), size: 10.5, color: CitoPalette.dangerText)
+        let composerError = textLabel("", .zero, size: CitoMetrics.supportingText, color: CitoPalette.dangerText)
         composerError.identifier = NSUserInterfaceItemIdentifier("composer_error")
         composerError.maximumNumberOfLines = 0
         composerError.lineBreakMode = .byWordWrapping
@@ -971,6 +1017,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         root.readerDivider.isHidden = true
         root.reader.isHidden = true
         root.selectionActions.isHidden = true
+        root.addSubview(root.emptyState)
         root.addSubview(root.readerDivider)
         root.addSubview(root.reader)
         root.reader.back.pressed = { [weak self] in self?.backToActivityList() }
@@ -1055,8 +1102,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     private func directoryFacetPill(_ title: String, id: String, action: @escaping () -> Void) -> MenuControl {
-        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        let width = MenuControl.intrinsicWidth(title, font: font, paddingX: 8)
+        let font = NSFont.systemFont(ofSize: CitoMetrics.supportingBodyText, weight: .medium)
+        let width = MenuControl.intrinsicWidth(title, font: font, paddingX: CitoMetrics.relatedGap)
         let segment = MenuControl(title, frame: NSRect(x: 0, y: 0, width: width, height: 26), radius: 7, paddingX: 8)
         segment.identifier = NSUserInterfaceItemIdentifier(id)
         segment.label.font = font
@@ -1382,23 +1429,22 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         refreshMessageReader()
     }
 
-    private func layoutDirectoryEmptyState(_ box: NSView, in bounds: NSRect, bottom: CGFloat, top: CGFloat) {
+    private func layoutDirectoryEmptyState(_ box: WorkspaceEmptyState, in bounds: NSRect, bottom: CGFloat, top: CGFloat) {
         let width = min(520, bounds.width)
-        let labelWidth = max(0, width - 40)
-        var y: CGFloat = 18
-        // Mount order is heading, detail, recovery. Lay out from the bottom
-        // so rewrapping text never pushes the recovery control out of reach.
-        for child in box.subviews.reversed() {
-            if let field = child as? NSTextField {
-                let height = max(22, field.measuredHeight(forWidth: labelWidth))
-                field.frame = NSRect(x: 20, y: y, width: labelWidth, height: height)
-            } else {
-                let buttonWidth = min(188, labelWidth)
-                child.frame = NSRect(x: (width - buttonWidth) / 2, y: y, width: buttonWidth, height: 26)
-            }
-            y = child.frame.maxY + 10
+        let inset = CitoMetrics.sectionGap + CitoMetrics.inlineGap
+        let labelWidth = max(0, width - 2 * inset)
+        var y: CGFloat = 0
+        if let control = box.action?.control, !control.isHidden {
+            let buttonWidth = min(max(188, control.reservedWidth), labelWidth)
+            control.frame = NSRect(x: (width - buttonWidth) / 2, y: 0, width: buttonWidth, height: 28)
+            y = control.frame.maxY + CitoMetrics.sectionGap
         }
-        let height = max(140, y + 8)
+        for field in [box.detail, box.heading, box.loading] where !field.isHidden {
+            let height = max(field.measuredIntrinsicHeight, field.measuredHeight(forWidth: labelWidth))
+            field.frame = NSRect(x: inset, y: y, width: labelWidth, height: height)
+            y = field.frame.maxY + CitoMetrics.relatedGap
+        }
+        let height = max(0, y - CitoMetrics.relatedGap)
         box.frame = NSRect(x: bounds.midX - width / 2, y: bottom + max(0, (top - bottom - height) / 2),
                            width: width, height: height)
     }
@@ -1406,17 +1452,14 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     func updateDirectoryEmptyState() {
         guard let root = workspaceView else { return }
         updateDirectoryActionAvailability()
-        root.subviews.first { $0.identifier?.rawValue == "directory_empty_state" }?.removeFromSuperview()
         let empty = activeDirectoryMode == .directory ? directoryRows.isEmpty : activityFilteredItems.isEmpty
-        let box = NSView()
-        box.identifier = NSUserInterfaceItemIdentifier("directory_empty_state")
-        box.isHidden = !empty
-        root.addSubview(box)
+        let box = root.emptyState
+        box.isHidden = !empty || showingCompactReader
+        guard !box.isHidden else { return }
         defer {
             layoutDirectoryEmptyState(box, in: root.bounds, bottom: directoryScrollView?.frame.minY ?? 28,
                                       top: directoryScrollView?.frame.maxY ?? root.bounds.height - 78)
         }
-        guard empty else { return }
         let names = enabledDirectoryHubs
         let coverage = networkCoverage
         // Before a result, only an explicitly selected Hub can offer connection
@@ -1425,16 +1468,14 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let recoveryHub = failedHub ?? (coverage == nil && activeDirectoryMode == .directory ? directoryHub : "")
         let unavailable = hubs.first { $0.enabled && $0.name == recoveryHub && $0.readiness.recovery != nil }
         if (!matchesCurrentProjection && unavailable == nil) || currentDirectoryQueryNotice != nil {
-            if currentDirectoryQueryNotice == nil {
-                let loading = textLabel(activeDirectoryMode == .activity ? "Loading Activity…" : "Loading Directory…",
-                                        .zero, size: 15, weight: .semibold)
-                loading.identifier = NSUserInterfaceItemIdentifier("directory_loading")
-                loading.alignment = .center
-                box.addSubview(loading)
-            }
+            box.loading.stringValue = activeDirectoryMode == .activity ? "Loading Activity…" : "Loading Directory…"
+            box.loading.isHidden = currentDirectoryQueryNotice != nil
+            box.heading.isHidden = true
+            box.detail.isHidden = true
+            box.action?.control.isHidden = true
             return
         }
-        let title:String, subtitle:String, id:String, label:String
+        let title: String, subtitle: String, id: String, label: String
         let action:()->Void
         if let hub = unavailable, let recovery = hub.readiness.recovery {
             let readiness = hub.readiness
@@ -1495,26 +1536,46 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             id="act_empty_open_channels"; label="Configure Human Channels…"
             action={ [weak self] in self?.closeDirectoryPanel(); self?.openSettingsPanel(tab: .channels) }
         }
-        let heading = textLabel(title, .zero, size: 15, weight: .semibold,
-                                color: unavailable?.readiness.color ?? .labelColor)
-        let detail = textLabel(subtitle, .zero, size: 12, color: CitoPalette.secondaryText)
-        detail.identifier = NSUserInterfaceItemIdentifier("directory_empty_detail")
-        heading.identifier = NSUserInterfaceItemIdentifier("directory_empty_heading")
-        heading.alignment = .center; detail.alignment = .center
-        detail.maximumNumberOfLines = 2
-        detail.lineBreakMode = .byWordWrapping
-        detail.toolTip = subtitle
-        box.addSubview(heading); box.addSubview(detail)
-        let frame = NSRect(x: 0, y: 0, width: 188, height: 26)
-        let button: MenuControl
-        if let hub = unavailable, let recovery = hub.readiness.recovery {
-            button = makeHubRecoveryControl(hub: hub.name, recovery: recovery, id: id, frame: frame, from: .directory)
-        } else {
-            button = MenuControl(label, frame: frame, radius: 6)
-            button.identifier = NSUserInterfaceItemIdentifier(id)
-            button.pressed = action
+        box.loading.isHidden = true
+        box.heading.stringValue = title
+        box.heading.textColor = unavailable?.readiness.color ?? .labelColor
+        box.heading.isHidden = false
+        box.detail.stringValue = subtitle
+        box.detail.toolTip = subtitle
+        box.detail.isHidden = false
+        let key: WorkspaceEmptyState.Action = if let hub = unavailable, let recovery = hub.readiness.recovery {
+            .recovery(hub, recovery, visit: directoryVisitGeneration)
+        } else { .command(id) }
+        if box.action?.key != key {
+            box.action?.control.removeFromSuperview()
+            let button: MenuControl
+            switch key {
+            case let .recovery(hub, recovery, visit):
+                button = makeHubRecoveryControl(hub: hub.name, recovery: recovery, id: id, frame: .zero, from: .directory) { [weak self, weak box] in
+                    guard let self, self.directoryVisitGeneration == visit,
+                          box?.isHidden == false, box?.action?.key == key, box?.action?.control.isHidden == false,
+                          let current = self.hubs.first(where: { $0.name == hub.name && $0.enabled }) else { return false }
+                    return current.readiness.recovery == recovery && key == .recovery(current, recovery, visit: visit)
+                }
+            case .command:
+                button = MenuControl(label, frame: .zero, radius: 6)
+                button.identifier = NSUserInterfaceItemIdentifier(id)
+                button.pressed = action
+            }
+            box.addSubview(button)
+            box.action = (key, button)
         }
-        box.addSubview(button)
+        if let button = box.action?.control {
+            button.isHidden = false
+            if case let .recovery(hub, recovery, _) = key, recovery.hubAction != nil {
+                if hubSignInPending(hub.name) {
+                    if button.isEnabled { button.setPending("Signing In…") }
+                } else if !button.isEnabled {
+                    button.clearFeedback(title: recovery.title, accessibilityLabel: recovery.title)
+                    button.isEnabled = true
+                }
+            }
+        }
     }
 
     private func saveDirectoryViewport() {
@@ -1530,38 +1591,57 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     private func updateTableRows<Row: Equatable, ID: Hashable>(from previous: [Row]?, to rows: [Row], id: (Row) -> ID,
-        selectedRow: Int?, revealSelection: Bool, offset: NSPoint?, anchorIndex: Int?, deltaY: CGFloat) {
+        selectedRow: Int?, revealSelection: Bool, offset: NSPoint?, anchorIndex: Int?, deltaY: CGFloat,
+        sectioned: Bool = false,
+        reconfigure: (NSView, Row) -> Bool) {
         guard let table = directoryTableView else { return }
-        directoryReloadCount += 1
         // AppKit can choose a temporary selection while rows are being replaced.
         restoringDirectorySelection = true
         defer { restoringDirectorySelection = false }
         if let previous, previous.count == table.numberOfRows {
             let oldIDs = previous.map(id), newIDs = rows.map(id)
             if Set(oldIDs).count == oldIDs.count, Set(newIDs).count == newIDs.count {
-                let changes = newIDs.difference(from: oldIDs)
-                let removed = IndexSet(changes.removals.map { change in
-                    if case .remove(let index, _, _) = change { return index }; preconditionFailure()
-                })
-                let inserted = IndexSet(changes.insertions.map { change in
-                    if case .insert(let index, _, _) = change { return index }; preconditionFailure()
-                })
-                if !changes.isEmpty {
+                // In a sectioned table, swapping equal-height slots avoids
+                // AppKit retaining stale row frames during structural moves.
+                let replaceSlots = sectioned && oldIDs.count == newIDs.count
+                var removed = IndexSet(), inserted = IndexSet()
+                if !replaceSlots {
+                    for change in newIDs.difference(from: oldIDs) {
+                        switch change {
+                        case .remove(let offset, _, _): removed.insert(offset)
+                        case .insert(let offset, _, _): inserted.insert(offset)
+                        }
+                    }
+                }
+                if !removed.isEmpty || !inserted.isEmpty {
                     table.beginUpdates()
                     table.removeRows(at: removed, withAnimation: [])
                     table.insertRows(at: inserted, withAnimation: [])
                     table.endUpdates()
                 }
                 let oldByID = Dictionary(uniqueKeysWithValues: previous.map { (id($0), $0) })
-                let changed = IndexSet(rows.indices.filter { !inserted.contains($0) && oldByID[newIDs[$0]] != rows[$0] })
-                if !changed.isEmpty {
-                    table.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
-                    table.noteHeightOfRows(withIndexesChanged: changed)
+                let replaced = IndexSet(replaceSlots ? rows.indices.filter { oldIDs[$0] != newIDs[$0] } : [])
+                let changed = rows.indices.filter {
+                    !inserted.contains($0) && !replaced.contains($0) && (directoryDirty || oldByID[newIDs[$0]] != rows[$0])
                 }
-            } else { table.reloadData() }
-        } else { table.reloadData() }
+                var reload = replaced
+                for index in changed {
+                    if let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false), !reconfigure(cell, rows[index]) {
+                        reload.insert(index)
+                    }
+                }
+                if !reload.isEmpty { table.reloadData(forRowIndexes: reload, columnIndexes: IndexSet(integer: 0)) }
+                if !removed.isEmpty || !inserted.isEmpty || !replaced.isEmpty || !changed.isEmpty { directoryReloadCount += 1 }
+            } else {
+                table.reloadData()
+                directoryReloadCount += 1
+            }
+        } else {
+            table.reloadData()
+            directoryReloadCount += 1
+        }
         if let selectedRow {
-            table.selectRowIndexes(IndexSet(integer: selectedRow), byExtendingSelection: false)
+            if table.selectedRow != selectedRow { table.selectRowIndexes(IndexSet(integer: selectedRow), byExtendingSelection: false) }
             if revealSelection { table.scrollRowToVisible(selectedRow) }
         }
         // The coverage banner may have resized the enclosing clip view in this pass.
@@ -1587,7 +1667,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     private func renderActivityRows() {
         guard directoryVisible || renderingForInspection, directoryPanel != nil else { directoryDirty = true; return }
-        let previous = directoryDirty ? nil : activityFilteredItems
+        let previous = mountedDirectoryMode == .activity ? activityFilteredItems : nil
         let viewport = directoryViewportForRender()
         let top = viewport.anchorRow
         let anchor = activityFilteredItems.indices.contains(top) ? activityFilteredItems[top] : nil
@@ -1607,13 +1687,14 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             resetActivityTransfer()
             if selectionChanged { exitActivityReader() }
         }
-        directoryDirty = false
-        updateDirectoryEmptyState()
-        updateDirectorySummary()
         updateTableRows(from: previous, to: activityFilteredItems, id: { $0.activityIdentity },
             selectedRow: selectedDirectoryTableRow, revealSelection: mountedDirectoryMode == activeDirectoryMode && selectionChanged, offset: viewport.offset,
-            anchorIndex: anchor.flatMap { previous in items.firstIndex { $0.activityIdentity == previous.activityIdentity } }, deltaY: viewport.deltaY)
-        updateDirectoryFacetStyles()
+            anchorIndex: anchor.flatMap { previous in items.firstIndex { $0.activityIdentity == previous.activityIdentity } }, deltaY: viewport.deltaY) { cell, item in
+            guard let cell = cell as? DirectoryActivityCellView else { return false }
+            cell.configure(with: item, harnesses: harnessMap)
+            return true
+        }
+        directoryDirty = false
     }
 
     func openAvailableDirectory(hub: String) {
@@ -1627,13 +1708,11 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func refreshDirectoryViews(resetDirectoryViewport: Bool = false) {
-        layoutComposer()
+        guard directoryVisible || renderingForInspection else { directoryDirty = true; return }
         updateDirectoryModePills()
-        rebuildDirectoryFacetBar()
-        updateDirectoryWarnings()
         if activeDirectoryMode == .activity { renderActivityRows() }
         else { renderDirectoryRows(resetViewport: resetDirectoryViewport) }
-        refreshDirectoryRenameSheet()
+        rebuildDirectoryFacetBar()
     }
 
     #if CITO_HEADLESS_ORACLE
@@ -1715,16 +1794,15 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                 }
             }
         }
-        // A network-only append leaves all existing row indices and heights
-        // intact. Preserve mounted hover there; moving rows can leave AppKit
-        // with overlapping frames in a scrolled, sectioned table.
-        let appendedPeers = rows.count > previous.count && previous.first?.id == .section("network") &&
-            rows.prefix(previous.count).elementsEqual(previous) { $0.id == $1.id } && rows.dropFirst().allSatisfy {
-                if case .peer = $0 { return true }
-                return false
-            }
-        let canDiff = !directoryDirty && mountedDirectoryMode == activeDirectoryMode &&
-            (appendedPeers || previous.elementsEqual(rows) { $0.id == $1.id })
+        // A variable-height structural edit can leave AppKit with overlapping
+        // row frames in a scrolled table. Keep the native row update where
+        // heights are unchanged or the existing rows form an untouched prefix.
+        let sameSlots = previous.count == rows.count && zip(previous, rows).allSatisfy { old, new in
+            old.isSection == new.isSection
+        }
+        let appending = rows.count > previous.count && rows.prefix(previous.count).elementsEqual(previous) { $0.id == $1.id } &&
+            rows.dropFirst(previous.count).allSatisfy { !$0.isSection }
+        let canDiff = mountedDirectoryMode == .directory && (sameSlots || appending)
         directoryRows = rows
         if resetViewport {
             directorySelectedIndex = rows.firstIndex { !$0.isSection } ?? 0
@@ -1739,15 +1817,22 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
         let selectionChanged = selected?.id != selectedDirectoryResult?.id
         if selectionChanged { listenAndCompose = nil; removeAddressFallback() }
-        directoryDirty = false
-        updateDirectoryEmptyState()
-        updateDirectorySummary()
         // An invalidated mount has no viewport. Keep the surviving selection,
         // but restore the top instead of scrolling past the section header.
         updateTableRows(from: canDiff ? previous : nil, to: rows, id: \.id, selectedRow: selectedDirectoryTableRow,
-            revealSelection: !resetViewport && mountedDirectoryMode == activeDirectoryMode && selectionChanged, offset: viewport.offset,
-            anchorIndex: anchor.flatMap { id in rows.firstIndex { $0.id == id } }, deltaY: viewport.deltaY)
-        updateDirectoryShortcuts()
+            revealSelection: !resetViewport && mountedDirectoryMode == .directory && selectionChanged, offset: viewport.offset,
+            anchorIndex: anchor.flatMap { id in rows.firstIndex { $0.id == id } }, deltaY: viewport.deltaY,
+            sectioned: true) { cell, row in
+            switch row {
+            case .peer(let peer):
+                guard let cell = cell as? DirectoryNetworkPeerCellView else { return false }
+                configureDirectoryPeer(cell, peer: peer)
+                return true
+            case .sectionHeader: return true
+            case .candidate: return false
+            }
+        }
+        directoryDirty = false
         updateDirectorySelectionActions()
     }
 
@@ -2050,28 +2135,36 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         guard case .peer(let peer) = result else { return nil }
         let cell = tableView.makeView(withIdentifier: DirectoryNetworkPeerCellView.reuseID, owner: self) as? DirectoryNetworkPeerCellView
             ?? DirectoryNetworkPeerCellView(frame: NSRect(x: 0, y: 0, width: width, height: 52))
+        configureDirectoryPeer(cell, peer: peer)
+        return cell
+    }
+
+    private func configureDirectoryPeer(_ cell: DirectoryNetworkPeerCellView, peer: RemotePeer) {
         // Resolve the menu on demand so a mounted cell never caches earlier Hub policy.
         cell.configure(with: peer, harnesses: harnessMap, showHub: showDirectoryRowHub) { [weak self] in
             self?.sessionMenu(for: peer)
         }
-        return cell
     }
 
     private func directorySectionCell(id: String, title: String, width: CGFloat) -> NSView {
         let cell = NSTableCellView(frame: NSRect(x: 0, y: 0, width: width, height: 24))
         cell.identifier = NSUserInterfaceItemIdentifier("directory_section")
         let hasNotice = id == "network-empty"
-        let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-        let titleWidth = hasNotice ? ceil(measureTextWidth(title, font: font)) + 4 : max(0, width - 32)
-        let label = textLabel(title, NSRect(x: 16, y: 3, width: titleWidth, height: 18), size: 11, weight: .semibold,
-                              color: CitoPalette.secondaryText)
+        let inset = CitoMetrics.sectionGap
+        let font = CitoMetrics.sectionFont
+        let label = textLabel(title, .zero, size: font.pointSize, weight: .semibold)
+        let height = label.measuredIntrinsicHeight
+        let titleWidth = hasNotice ? ceil(label.requiredSingleLineWidth) + CitoMetrics.inlineGap : max(0, width - 2 * inset)
+        label.frame = NSRect(x: inset, y: floor((cell.bounds.height - height) / 2), width: titleWidth, height: height)
         label.identifier = NSUserInterfaceItemIdentifier("dir_section:\(hasNotice ? "network" : id)")
         label.toolTip = title
         cell.addSubview(label)
         if hasNotice {
-            let start = label.frame.maxX + 12
-            let notice = textLabel("", NSRect(x: start, y: 3, width: max(0, width - start - 16), height: 18),
-                                   size: 11, color: CitoPalette.secondaryText)
+            let start = label.frame.maxX + CitoMetrics.groupGap
+            let notice = textLabel("", .zero, size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
+            let noticeHeight = notice.measuredIntrinsicHeight
+            notice.frame = NSRect(x: start, y: floor((cell.bounds.height - noticeHeight) / 2),
+                                  width: max(0, width - start - inset), height: noticeHeight)
             notice.autoresizingMask = [.width]
             cell.addSubview(notice)
             updateDirectoryNetworkNotice(in: cell)
@@ -2242,8 +2335,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             resetActivityTransfer()
             exitActivityReader()
         }
-        updateDirectoryFacetStyles()
         updateDirectorySelectionActions()
+        updateDirectoryFacetStyles()
     }
 
     func replyToActivity(_ item: ActivityItem) {
