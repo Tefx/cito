@@ -79760,7 +79760,7 @@ phases:
   - id: v107.consolidate
     name: 'Consolidation: Cross-Surface Tracers, Docs Sync, Light/Dark Captures, Release
       Build & Sandbox Live Smoke'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -79843,6 +79843,20 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-14T21:21:56.756552Z'
+    done_at: '2026-12-15T01:46:36.195477+00:00'
+    evidence: Integrated as c441b675b10c274736c9cb3563fe3814d38a89d9 onto ux/experience-rebuild
+      (worktree removed, CodeGraph synced, target/v107-captures populated with 52
+      light/dark + overlay/legacy AppKit captures + site PNGs refreshed). Verified
+      1,466 passed / 0 failed workspace tests (727 lib + 63 bin + 313 non-UI integration
+      + 363 UI in single-thread batches; 9 existing ignores; screenshot opt-in passed
+      separately), both Swift -warnings-as-errors typechecks, cargo fmt --check, Clippy
+      -D warnings, locked release build at 0.32.0, codesign --verify --deep --strict
+      (0 HeadlessOracle symbols in nm/strings), packaging 64/64, site-clipboard 41/41
+      + 4/4 native site/PNG/Pi/MCP checks, isolated Cito.app 0.32.0 smoke (/health,
+      UI stdio, @self unread 0->1->0 & persisted ack), docs/EXPERIENCE.md & docs/DESIGN.md
+      English/vendor-neutral sync, and full M1..M12/S1..S9 witness mapping (privileged
+      VoiceOver, full physical Tab traversal, live WindowServer material compositing,
+      and physical UI click vs /ui ack recorded UNPROVEN).
   - id: v107.verify-runtime
     name: Independent Runtime, Keyboard/AX & Live Sandbox Verification (no_repo_change)
     status: pending
