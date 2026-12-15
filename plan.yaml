@@ -81892,6 +81892,7 @@ phases:
     - docs/EXPERIENCE.md
     depends_on:
     - v108.consolidate-docs-captures-release
+    - v108.repair-verify-findings
     agent: integration-verifier
   - id: v108.verify-visual
     name: Independent Visual, Typography/Hierarchy & Retina Capture Audit (S07, F10,
@@ -81950,6 +81951,7 @@ phases:
     - site/assets/screenshots/settings-hubs-dark.png
     depends_on:
     - v108.consolidate-docs-captures-release
+    - v108.repair-verify-findings
     agent: uiux-auditor
   - id: v108.gate
     name: Independent FULL Acceptance Gate (v108, no_repo_change)
@@ -82011,3 +82013,163 @@ phases:
     - v108.verify-runtime
     - v108.verify-visual
     agent: gate-reviewer
+  - id: v108.repair-verify-findings
+    name: Repair Independent Verification Findings (VV-01..04, VR-01..04), Captures
+      & Locked 0.32.0 Release Closure
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Closes\
+      \ all blocking findings from independent verification passes `v108.verify-visual`\
+      \ (`6bf88a94`) and `v108.verify-runtime` (`83c95cd0`) recorded against `git:d6880790189cc3556ac5ce0f0b54fd5268b2a09d`,\
+      \ together with their 1-hop horizontal sibling orbits, downward-projection simplification\
+      \ (`Pi_down` — zero UI shadow layout/diff engine, zero flag soup, zero weakened\
+      \ assertions), full Retina capture/site screenshot re-export, locked `0.32.0`\
+      \ release rebuild, and full workspace verification.\n\nDeliver:\n1. [`VV-01`\
+      \ / `F09`] Pre-submit Hub derived name & live inline validation (`src/macos/SurfaceStates.swift`,\
+      \ `src/macos/SettingsHubsTab.swift` + sibling edit/create/join Hub form paths):\n\
+      \   - Clearing the name field of an existing remote Hub without editing its\
+      \ URL must still resolve and display the URL-derived default name (never falling\
+      \ back to `\"Automatic name\"` while a valid remote URL/endpoint is present).\n\
+      \   - Malformed URLs (including invalid `https://` prefixes, missing host, or\
+      \ invalid scheme/host forms) must surface live inline pre-submit validation\
+      \ without requiring hover or submit, matching single-authority URL validation\
+      \ across create/edit/join drafts.\n2. [`VV-02` / `F09`] Saved-token guidance\
+      \ matching `merge_hub_config` (`src/macos/SettingsHubsTab.swift`, `src/macos/SurfaceStates.swift`;\
+      \ read-only authority reference `crates/cito-native/src/core/config.rs:merge_hub_config`):\n\
+      \   - Display `\"Leave blank to keep the saved token...\"` strictly when the\
+      \ current draft endpoint matches the saved credential's endpoint (`merge_hub_config`\
+      \ reuse condition).\n   - When the endpoint changed (or no matching saved credential\
+      \ exists for the target endpoint), display replacement guidance instead of promising\
+      \ saved-token reuse, with zero secret exposure.\n3. [`VV-03` / `S07`] Confirmation\
+      \ destructive button contrast (`src/macos/UIPrimitives.swift` + sibling `hasDestructiveAction`\
+      \ confirmation alerts including `src/macos/ComposerView.swift`):\n   - Offscreen\
+      \ `NSAlert` `Detach This Mac` button contrast measured `2.80:1` Dark / `2.24:1`\
+      \ Light under `hasDestructiveAction`. Ensure captured destructive confirmation\
+      \ action buttons achieve `>= 4.5:1` label contrast in both Light and Dark appearances\
+      \ across all native confirmation dialogs (`UIPrimitives.swift` and symmetric\
+      \ siblings like `ComposerView.swift`) while preserving `Cancel` as the safe\
+      \ default (`\\r`) and unmistakable destructive intent.\n4. [`VV-04` / `S07`]\
+      \ Prominent reader question `20 pt` (`src/macos/MessageReaderView.swift`, `src/macos/PaletteAndMetrics.swift`):\n\
+      \   - Render prominent Markdown level-2 (`##`) questions at `CitoMetrics.questionText`\
+      \ (`20 pt`) while preserving `16 pt` body (`CitoMetrics.readerText`) and `17\
+      \ pt` primary heading (`CitoMetrics.primaryText`).\n5. [`VR-01` / `F10`] Strictly\
+      \ passive `renderPNG` & deterministic offscreen directory row retention (`src/macos/HeadlessOracle.swift`,\
+      \ `crates/cito-native/tests/support/ui/directory.rs`, `crates/cito-native/tests/support/ui/oracle_e2e.rs`):\n\
+      \   - Remove implicit `prepareOffscreenViews()` from `renderPNG` (and audit\
+      \ all sibling passive inspection/render handlers in `HeadlessOracle.swift`)\
+      \ so passive observation and PNG capture never mutate dirty closed views or\
+      \ implicitly materialize offscreen rows; keep offscreen preparation strictly\
+      \ explicit via `test_prepare_offscreen`.\n   - Inspect and close offscreen cell/row\
+      \ retention for `activity_row:{key}` / `directoryTableView` (and any affected\
+      \ tests in `crates/cito-native/tests/support/ui/directory.rs`) so `activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selection`\
+      \ runs cleanly and deterministically under `--test-threads=2` without weakening\
+      \ assertions.\n6. [`VR-02` / `S02`] Destination-only pause retains mounted Inbox\
+      \ & This Mac controls (`src/macos/SettingsChannelsTab.swift` + sibling Channels\
+      \ refresh paths):\n   - Pausing or resuming only a personal destination must\
+      \ retain the mounted `toggle_inbox` and `toggle_this_mac` control instances\
+      \ (along with tab roots and picker) rather than tearing down and rebuilding\
+      \ them when shared Inbox and This Mac values/authority did not change.\n7. [`VR-03`\
+      \ / `S04`] Menu unread badge in-place update & ACK clearance (`src/macos/Companion.swift`,\
+      \ `src/macos/MenuSurface.swift`, `crates/cito-native/src/core/daemon/`):\n \
+      \  - Unread count / badge transitions (`0 -> 1` and `1 -> 0`) while `Menu` is\
+      \ open must update `activity_unread_badge` in place via `refreshMenuUnreadBadge`\
+      \ without remounting or shifting `open_activity`, `open_directory`, or `open_settings`.\n\
+      \   - Verify end-to-end daemon-to-UI `ack_signals` propagation so exact `ack_signals`\
+      \ promptly clears `unread_count` to `0` and updates the mounted `Menu` badge\
+      \ (`text == \"\"`, `hidden == true`).\n8. [`VR-04` / `F01`, `project_harness_gap`]\
+      \ Configurable scratch root, full capture/screenshot re-export & locked `0.32.0`\
+      \ release closure (`bin/cito-test-runner`, `crates/cito-native/tests/support/mod.rs`,\
+      \ `crates/cito-native/tests/support/ui/oracle_e2e.rs`, `target/v108-captures/`,\
+      \ `site/assets/screenshots/`, `bin/`, `plugins/*/bin/`):\n   - Honor `CITO_TEST_SCRATCH_DIR`\
+      \ / `TMPDIR` (default `/tmp`) in `bin/cito-test-runner` and `Fixture::new` (`crates/cito-native/tests/support/mod.rs`)\
+      \ so independent verifiers can execute stock integration tests inside an authorized\
+      \ scratch prefix without modifying repo files.\n   - Regenerate full light/dark\
+      \ 2x Retina overlay+legacy captures in `target/v108-captures/` (and `/tmp/cito-v108-captures/`)\
+      \ plus tracked `site/assets/screenshots/*-dark.png` with deterministic parity;\
+      \ where supported cleanly in `generate_site_screenshots` / `oracle_e2e.rs`,\
+      \ also include captures for OIDC Channels recovery, open Unpair overflow, token-edit\
+      \ URL-change diagnostics, populated drafts, and Homebrew-owned Updates.\n  \
+      \ - Update `docs/DESIGN.md` / `docs/EXPERIENCE.md` only if any contract detail\
+      \ changed (English-only, vendor-neutral examples).\n   - Rebuild locked `0.32.0`\
+      \ release binaries (`cargo build --locked --release`), verify `codesign --verify\
+      \ --deep --strict` across all staged executables, confirm `0/0` `HeadlessOracle`\
+      \ symbols (`nm` / `strings`) in shipping `bin/cito-ui-darwin-arm64`, run isolated\
+      \ daemon<->AppKit live smoke, and confirm full workspace/Swift/packaging checks\
+      \ pass on the final commit.\n\nBoundary:\n- Branch `ux/experience-rebuild` only\
+      \ (`main` untouched); `crates/cito-native/Cargo.toml` version stays `0.32.0`;\
+      \ zero edits to `~/.cito`, `/Applications`, `~/Applications/Cito Candidates`,\
+      \ Homebrew, tags, or external accounts; zero real device/account mutations or\
+      \ external sends; English-only with vendor-neutral examples (`personal`, `work`,\
+      \ `alice`, `bob`, `acme/service`, `https://id.example.com`); zero human notifications\
+      \ from workers/orchestrator.\n- scope.allowed_paths: `src/macos/**`, `crates/cito-native/src/core/daemon/**`,\
+      \ `crates/cito-native/tests/support/**`, `bin/**`, `plugins/*/bin/**`, `site/assets/screenshots/**`,\
+      \ `docs/DESIGN.md`, `docs/EXPERIENCE.md`\n- scope.blocked_paths: `plan.yaml`,\
+      \ `crates/cito-native/Cargo.toml`, `~/.cito/**`, `/Applications/**`, `~/Applications/Cito\
+      \ Candidates/**`\n\nAdmit:\n- All 8 findings (`VV-01..VV-04`, `VR-01..VR-04`)\
+      \ and their horizontal sibling orbits are closed with targeted discriminating\
+      \ regressions (zero weakened assertions, zero shadow layout/diff engine, zero\
+      \ flag soup); `cargo fmt --check`, `cargo clippy --workspace --all-targets --\
+      \ -D warnings`, all Swift `-warnings-as-errors` typechecks, `cargo test --workspace\
+      \ --locked` (including `activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selection`\
+      \ under `--test-threads=2` and `CITO_TEST_SCRATCH_DIR`/`TMPDIR` scratch-root\
+      \ verification), `python3 -m unittest packaging/test_release.py`, `cargo build\
+      \ --locked --release` at unchanged `0.32.0` with strict `codesign` and `0/0`\
+      \ `HeadlessOracle` symbols, regenerated `target/v108-captures/` + deterministic\
+      \ `site/assets/screenshots/*-dark.png`, and isolated sandbox daemon<->AppKit\
+      \ live smoke all PASS on the final commit with clean `git status`.\n\nRecovery:\n\
+      - Fix root causes across sibling orbits via downward projection without weakening\
+      \ oracle assertions, reintroducing implicit `renderPNG` view repair, touching\
+      \ `blocked_paths`, or altering version `0.32.0`."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && swiftc -typecheck -warnings-as-errors -DCITO_HEADLESS_ORACLE src/macos/*.swift
+      && swiftc -typecheck -warnings-as-errors $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && cargo test --workspace --locked && python3 -m unittest packaging/test_release.py
+      && cargo build --locked --release
+    evidence_template: "## Repair Closure Receipt (`v108.repair-verify-findings`)\n\
+      - Final HEAD SHA (branch `ux/experience-rebuild`, `Cargo.toml` version `0.32.0`):\
+      \ `<sha>`\n- Findings & Sibling Orbits Closed:\n  - `VV-01` (`F09`): <files\
+      \ + regression test + derived-name/inline-validation proof>\n  - `VV-02` (`F09`):\
+      \ <files + regression test + endpoint-match vs endpoint-change token guidance\
+      \ proof>\n  - `VV-03` (`S07`): <files including siblings + measured Light/Dark\
+      \ contrast ratios >= 4.5:1 + Cancel `\\r` default proof>\n  - `VV-04` (`S07`):\
+      \ <files + `20 pt` level-2 question / `16 pt` body / `17 pt` primary heading\
+      \ proof>\n  - `VR-01` (`F10`): <passive `renderPNG` proof + `activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selection`\
+      \ under `--test-threads=2`>\n  - `VR-02` (`S02`): <destination-only pause retaining\
+      \ `toggle_inbox`/`toggle_this_mac` identity proof>\n  - `VR-03` (`S04`): <in-place\
+      \ `activity_unread_badge` `0->1->0` & `ack_signals` mounted Menu clearance proof>\n\
+      \  - `VR-04` (`F01`/`project_harness_gap`): <`CITO_TEST_SCRATCH_DIR`/`TMPDIR`\
+      \ proof + capture count in `target/v108-captures/` & `/tmp/cito-v108-captures/`\
+      \ + `site/assets/screenshots/*-dark.png` deterministic parity>\n- Verification\
+      \ Commands & Outputs:\n  - `cargo fmt --check`: PASS\n  - `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`: PASS\n  - Swift `-warnings-as-errors` typechecks\
+      \ (oracle + shipping): PASS\n  - `cargo test --workspace --locked`: <counts,\
+      \ 0 failed>\n  - `CITO_TEST_SCRATCH_DIR=<tmp> cargo test --workspace --test\
+      \ native -- ui::directory::activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selection\
+      \ -- --test-threads=2`: PASS\n  - `python3 -m unittest packaging/test_release.py`:\
+      \ PASS\n  - `cargo build --locked --release` + `codesign --verify --deep --strict`\
+      \ + `0/0` `HeadlessOracle` symbols (`nm`/`strings` on `bin/cito-ui-darwin-arm64`):\
+      \ PASS\n  - Isolated sandbox daemon<->AppKit smoke: PASS\n- Explicit `UNPROVEN`\
+      \ Exclusions: <list unreachable OS/privileged checks>"
+    refs:
+    - src/macos/SurfaceStates.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/UIPrimitives.swift
+    - src/macos/ComposerView.swift
+    - src/macos/MessageReaderView.swift
+    - src/macos/PaletteAndMetrics.swift
+    - src/macos/HeadlessOracle.swift
+    - src/macos/SettingsChannelsTab.swift
+    - src/macos/Companion.swift
+    - src/macos/MenuSurface.swift
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/tests/support/mod.rs
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - bin/cito-test-runner
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v108.consolidate-docs-captures-release
+    agent: senior-engineer
