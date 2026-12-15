@@ -79859,7 +79859,7 @@ phases:
       and physical UI click vs /ui ack recorded UNPROVEN).
   - id: v107.verify-runtime
     name: Independent Runtime, Keyboard/AX & Live Sandbox Verification (no_repo_change)
-    status: claimed
+    status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent dynamic runtime, keyboard/AX, and real producer-to-UI\
       \ verification on the post-`v107.fix-site-export-clock` HEAD in an isolated\
@@ -79942,8 +79942,6 @@ phases:
     - v107.fix-delivery-picker-sync-and-captures
     - v107.fix-site-export-clock
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-15T06:39:21.938668Z'
   - id: v107.verify-visual
     name: Independent Visual, Contrast & Design-Contract Capture Audit (no_repo_change)
     status: claimed
