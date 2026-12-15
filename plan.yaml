@@ -81317,7 +81317,7 @@ phases:
   - id: v108.surface-channels
     name: 'Settings Channels Surface: Bidirectional This Mac Binding, Reuse/Confirmation
       Closure & S07 Redesign (F02, F03, F05, F06, F08, S01, S02, S03, S07)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -81403,10 +81403,12 @@ phases:
     depends_on:
     - v108.swift-shared-settlement
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-15T17:04:09.244760Z'
   - id: v108.surface-menu
     name: 'Menu Surface: Bound Target Actions, Scoped Inputs/Badges & S07 Redesign
       (F05, F06, S04, S07)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -81471,10 +81473,12 @@ phases:
     depends_on:
     - v108.swift-shared-settlement
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-15T17:04:09.245179Z'
   - id: v108.surface-directory-and-inbox
     name: 'Workspace Surface: Mounted Directory/Empty-State Reuse, IME/Edit Continuity
       & S07 Redesign (S05, S06, S07)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -81545,10 +81549,12 @@ phases:
     depends_on:
     - v108.swift-shared-settlement
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-15T17:04:09.245536Z'
   - id: v108.surface-settings-apps-hubs-updates
     name: 'Settings Apps, Hubs & Updates Surfaces: Pre-Submit Non-Hover Clarity, Tab
       Scoping & S07 Redesign (F09, S03, S07)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -81613,6 +81619,8 @@ phases:
     depends_on:
     - v108.swift-shared-settlement
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-15T17:04:09.245877Z'
   - id: v108.oracle-and-continuity-harness
     name: Adversarial Harness & Real-SSE Continuity / Negative-Case Tracers (F10 Core)
     status: pending
