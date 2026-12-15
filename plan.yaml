@@ -79962,7 +79962,7 @@ phases:
       cross-app foreground activation, physical mouse ACK.'
   - id: v107.verify-visual
     name: Independent Visual, Contrast & Design-Contract Capture Audit (no_repo_change)
-    status: claimed
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent multimodal visual, contrast, typography, hierarchy,\
       \ and `docs/EXPERIENCE.md` (`UX-04`/`UX-05`, `MAC-01..09`) / `docs/DESIGN.md`\
@@ -80056,6 +80056,15 @@ phases:
     agent: uiux-auditor
     claimed_by: uiux-auditor
     claimed_at: '2026-12-15T08:00:49.188899Z'
+    done_at: '2026-12-15T08:18:28.595450+00:00'
+    evidence: 'Validated /tmp/cito-v107-verify-visual.report.json (uiux-auditor 4d76fde9
+      DELTA bound to git:272cb1c1d7c1c48b95623c389def10fa9a01154e) via review_report_validator.py:
+      12 PROVEN, 9 UNPROVEN (non-visual runtime domain + OS exclusions), 0 DISPROVEN.
+      Verified personal-only .readOnly delivery mode heading across compact/standard
+      sizes with zero synthetic Hub credentials or admin controls, independent Connected/Paused
+      readiness, all 312 archive pairs SHA/dimension/RGBA parity, 5/6 site PNGs byte-identical
+      + menu-dark.png pixel-identical modulo intentional 48px padding, and V107-V1
+      Aqua unchecked checkbox substrate boundary + headless exclusions preserved.'
   - id: v107.gate
     name: Independent FULL Acceptance Gate (v107, no_repo_change)
     status: claimed
