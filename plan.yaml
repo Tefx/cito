@@ -80634,7 +80634,7 @@ phases:
       + persisted ACK).
   - id: v107.fix-site-export-clock
     name: Fix Deterministic Site Screenshot Export Clock & Verify Byte Parity
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -80729,3 +80729,13 @@ phases:
     agent: software-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-15T06:30:23.571628Z'
+    done_at: '2026-12-15T06:39:12.856999+00:00'
+    evidence: Integrated as cde3eb20601a8a7a24008b1e6f7518e3521d0513 onto ux/experience-rebuild
+      (worktree removed, CodeGraph up to date, zero production/binary changes). Closed
+      V107-SITE-EXPORT-PARITY in crates/cito-native/tests/support/ui/oracle_e2e.rs:7146
+      so generate_site_screenshots freezes Activity timestamps for both CITO_TEST_SNAPSHOT_DIR
+      and CITO_UPDATE_SCREENSHOTS=1 while preserving real-time now_ms() fallback.
+      Two documented standalone runs produced 6/6 byte-identical PNGs matching tracked
+      site/assets/screenshots/*.png (menu-dark.png retains intentional 48px padding).
+      Verified cargo fmt --check, Clippy -D warnings, ui::oracle_e2e 64/64 passed
+      (1 ignored), and generate_site_screenshots opt-in pass.
