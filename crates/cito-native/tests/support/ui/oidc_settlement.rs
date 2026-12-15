@@ -1000,8 +1000,24 @@ fn delayed_inventory_error_settles_origin_without_leaking_into_selected_hub() {
     control(&f, p, "save_channel:channel");
     let request = latest(&f, p, "channel_save");
     pick(&f, p, "channel_hub_picker", "work");
+    let subscription = latest(&f, p, "open_settings");
+    let before = f.frames_for(p, "open_settings").count();
     cfg["settings_hub"] = json!("work");
     cfg["channel_inventory_error"] = json!("Work inventory unavailable");
+    f.send(
+        p,
+        json!({"op":"error","source_op":"open_settings","request_id":subscription["request_id"],
+        "hub":"work","error":"Work inventory unavailable"}),
+    );
+    // Neither the failed operation's following state nor unrelated activity may replay it.
+    let mut passive = state();
+    passive["unread_count"] = json!(1);
+    send_ui_fixture(&f, p, passive);
+    assert_eq!(
+        inspect_mounted(&f, p).settings("channel_inventory_error")["text"],
+        "Work inventory unavailable"
+    );
+    assert_eq!(f.frames_for(p, "open_settings").count(), before);
     f.send(p, json!({"op":"settings","settings":cfg}));
     assert_eq!(
         inspect(&f, p).settings("channel_inventory_error")["text"],

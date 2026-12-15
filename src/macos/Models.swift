@@ -233,6 +233,26 @@ enum HubReadiness: Equatable {
     }
 }
 
+struct LocalBinding: Codable, Hashable {
+    let listener_id: String
+    let generation: UInt64
+    let status: String
+    let revision: String
+
+    var wireValue: [String: Any] {
+        ["listener_id": listener_id, "generation": generation, "status": status, "revision": revision]
+    }
+}
+
+struct ThisMacHuman: Decodable, Equatable {
+    enum State: String, Decodable { case attached, detached, unknown }
+    let state: State
+    let binding: LocalBinding?
+    let can_attach: Bool
+    let can_detach: Bool
+    let cleanup_pending: Bool?
+}
+
 struct Hub: Decodable, Equatable {
     struct Capabilities: Decodable, Equatable {
         let auth_reason: String?
@@ -277,6 +297,8 @@ struct Hub: Decodable, Equatable {
     @OptionalProjection var sub: String?
     @OptionalProjection var can_configure_hub: Bool?
     var authority_epoch: UInt64? = nil
+    @OptionalProjection var action_authority: ChannelAuthority?
+    @OptionalProjection var this_mac_human: ThisMacHuman?
     var trust: String? = nil
     private(set) var capabilities: Capabilities? = nil
     let mcp_enabled: Bool?, mcp_url: String?
@@ -307,7 +329,7 @@ struct Hub: Decodable, Equatable {
              human_listener_id, human_can_set_scope, human_control_revision, human_availability,
              available_count, needs_reload_count, fleet_active_count, fleet_offline_count,
              human_scope, human_state_status, attachments, is_builtin,
-             supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id, sub, can_configure_hub, authority_epoch, trust, endpoint, capabilities, mcp_enabled, mcp_url
+             supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id, sub, can_configure_hub, authority_epoch, action_authority, this_mac_human, trust, endpoint, capabilities, mcp_enabled, mcp_url
         case wireEnabled = "enabled", wireDefault = "is_default", wireURL = "url"
     }
 }
@@ -325,6 +347,7 @@ struct Listener: Decodable, Equatable {
     var can_pin: Bool? = nil
     var can_rename: Bool? = nil
     var can_stop: Bool? = nil
+    var local_binding: LocalBinding? = nil
     var display_title: String? = nil
     var use_app_title: Bool? = nil
     var display_about: String? = nil
@@ -541,15 +564,21 @@ struct ReusableChannelBinding: Codable, Equatable {
     let source_hub: String
     let display_label: String
     let values: [String: String]
+    var source_authority: ChannelAuthority? = nil
 }
-struct ChannelAuthority: Decodable, Equatable {
+struct ChannelAuthority: Codable, Hashable {
+    var hub: String? = nil
+    var instance: String? = nil
     let endpoint: String
     let epoch: UInt64
     let principal_id: String?
     let auth_mode: String
 
     var wireValue: [String: Any] {
-        ["endpoint": endpoint, "epoch": epoch, "principal_id": principal_id as Any? ?? NSNull(), "auth_mode": auth_mode]
+        var fields: [String: Any] = ["endpoint": endpoint, "epoch": epoch, "principal_id": principal_id as Any? ?? NSNull(), "auth_mode": auth_mode]
+        fields["hub"] = hub
+        fields["instance"] = instance
+        return fields
     }
 }
 
@@ -595,6 +624,7 @@ struct ChannelSetupItem: Decodable, Equatable {
     var service_label: String? = nil
     var service_identity: String? = nil
     var channel_authority: ChannelAuthority? = nil
+    var channel_binding_revision: String? = nil
     var service_save_label: String? = nil
     var service_change_label: String? = nil
     var service_clear_label: String? = nil
@@ -696,6 +726,7 @@ extension Hub {
 
     func sharesChannelAuthority(with other: Hub?) -> Bool {
         guard let other, authority_epoch == other.authority_epoch, resolvedEndpoint == other.resolvedEndpoint, auth_mode == other.auth_mode else { return false }
+        if let action_authority, let replacement = other.action_authority, action_authority != replacement { return false }
         let principal = authenticatedPrincipal
         guard principal == other.authenticatedPrincipal else { return false }
         return principal != nil || user == other.user
@@ -798,6 +829,7 @@ struct ReceiptTarget: Decodable, Equatable {
     var hub: String?, action: String?, channel_id: String?, harness: String?, session_id: String?, listener_id: String?
     var signal_id: String?, scoped_id: String?, to: String?, in_reply_to: String?, scope: String?
     var name: String?, original_name: String?, port: Int?
+    var attach: Bool?
 
     init(action fields: [String: Any]) {
         hub = fields["hub"] as? String
@@ -814,6 +846,7 @@ struct ReceiptTarget: Decodable, Equatable {
         name = fields["name"] as? String
         original_name = fields["original_name"] as? String
         port = fields["port"] as? Int
+        attach = fields["attach"] as? Bool
     }
 
     func agrees(with submitted: Self) -> Bool {
@@ -821,7 +854,8 @@ struct ReceiptTarget: Decodable, Equatable {
         // retained slot and channel ID alone. Compare every shared coordinate.
         let coordinates: [KeyPath<Self, String?>] = [\.hub, \.action, \.channel_id, \.harness,
             \.session_id, \.listener_id, \.signal_id, \.scoped_id, \.to, \.in_reply_to, \.scope, \.name, \.original_name]
-        return (port == nil || submitted.port == nil || port == submitted.port) && coordinates.allSatisfy { key in
+        return (port == nil || submitted.port == nil || port == submitted.port) &&
+            (attach == nil || attach == submitted.attach) && coordinates.allSatisfy { key in
             guard let a = self[keyPath: key], let b = submitted[keyPath: key] else { return true }
             return a.utf8.elementsEqual(b.utf8)
         }
@@ -830,6 +864,8 @@ struct ReceiptTarget: Decodable, Equatable {
 
 struct ReceiptAuthority: Decodable, Equatable {
     let hub: String?, endpoint: String?, principal_id: String?
+    let auth_mode: String?, instance: String?
+    let epoch: UInt64?
 }
 
 struct ReceiptEnvelope: Decodable {
@@ -842,10 +878,11 @@ struct ReceiptEnvelope: Decodable {
     @OptionalProjection private var operationField: String?
     @OptionalProjection var target: ReceiptTarget?
     @OptionalProjection var receipt_authority: ReceiptAuthority?
+    @OptionalProjection var origin_authority: ReceiptAuthority?
 
     private enum CodingKeys: String, CodingKey {
         case op, request_id, source_op, hub, action, channel, channel_id, scoped_id, display_address, signal_id,
-             ok, committed, outcome_unknown, authority_changed, error, warning, maintenance_warning, target, receipt_authority
+             ok, committed, outcome_unknown, authority_changed, error, warning, maintenance_warning, target, receipt_authority, origin_authority
         case operationField = "operation"
     }
 
@@ -957,7 +994,13 @@ struct ProtectedActivityBulk: Decodable, Equatable {
     var clearHistoryToken: String? { supported ? clear_history_snapshot.flatMap { $0.isEmpty ? nil : $0 } : nil }
 }
 
+struct DirectoryRevision: Decodable, Equatable {
+    let order: [String]
+    let by_hub: [String: String]
+}
+
 struct FrameProjection: Decodable {
+    @OptionalProjection var directory_revision: DirectoryRevision?
     @OptionalProjection var composer_reconcile_only: Bool?
     let reopen_id: String?
     let config: HubInviteConfig?

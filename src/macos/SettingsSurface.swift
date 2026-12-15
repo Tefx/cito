@@ -6,7 +6,7 @@ enum SettingsTab: String, CaseIterable {
     var scrollId: String { "settings_\(rawValue)_tab" }
 
     static func affected(by operation: String) -> Self? {
-        if Companion.channelControlOps.contains(operation) || operation == "human_inbox_update" { return .channels }
+        if Companion.channelControlOps.contains(operation) || ["human_inbox_update", "set_human_device"].contains(operation) { return .channels }
         if Companion.hubOrderOps.contains(operation) { return .hubs }
         switch operation {
         case "setup_apply", "setup_remove_app", "setup_disconnect_all", "set_launch_at_login", "set_global_shortcut": return .apps
@@ -20,7 +20,7 @@ final class SettingsCheckbox: NSButton {
     convenience init(title: String, target: AnyObject?, action: Selector) {
         self.init(checkboxWithTitle: title, target: target, action: action)
         controlSize = .small
-        font = NSFont.systemFont(ofSize: 11)
+        font = NSFont.systemFont(ofSize: CitoMetrics.supportingText)
         if !title.isEmpty { sizeToFit() }
     }
 
@@ -100,7 +100,7 @@ struct SettingsPresentation {
     var hostPortFeedback: Date?
     var channels: ChannelsPresentation
     var mountedChannels: ChannelsPresentation?
-    var inventoryStatus: ChannelInventoryStatus?
+    var thisMacHuman: ThisMacHuman?
     var pending: [SettingsTab: Set<String>]
     var banner: Companion.Diagnostic?
     var launchAtLogin: Bool
@@ -118,7 +118,7 @@ struct SettingsPresentation {
             hostPortFeedback != old.hostPortFeedback {
             tabs.insert(.hubs)
         }
-        if channels != old.channels || mountedChannels != old.mountedChannels || inventoryStatus != old.inventoryStatus { tabs.insert(.channels) }
+        if channels != old.channels || mountedChannels != old.mountedChannels || thisMacHuman != old.thisMacHuman { tabs.insert(.channels) }
         for tab in SettingsTab.allCases where pending[tab] != old.pending[tab] { tabs.insert(tab) }
         return tabs
     }
@@ -146,7 +146,7 @@ extension Companion {
             appChecks: feedback.deadlines(for: .appCheck), hostName: hostNameSettings,
             hostNameEditor: hostNameEditor, hubRows: resolvedSettingsHubs, host: settings?.host_hub, hostNotice: hostError, hubForm: hubForm,
             hostPort: hostPort, hostPortFeedback: feedback.deadline(.init(.hostPort)),
-            channels: channel, mountedChannels: mounted, inventoryStatus: settingsChannels.inventoryStatus[channel.hub],
+            channels: channel, mountedChannels: mounted, thisMacHuman: thisMacHumanHub(channel.hub)?.this_mac_human,
             pending: pending, banner: visibleSettingsBanner,
             launchAtLogin: settings?.launch_at_login == true, firstSignal: firstSignalStep)
     }
@@ -163,19 +163,28 @@ extension Companion {
         reconcileHostName(value.host_name)
         if !settingsChannels.selectedHub.isEmpty && !value.hubs.contains(where: { $0.name == settingsChannels.selectedHub && $0.enabled }) {
             settingsChannels.selectedHub = value.hubs.first(where: { $0.enabled })?.name ?? ""
-            if settingsVisible && !settingsChannels.selectedHub.isEmpty { emit(["op": "open_settings", "hub": settingsChannels.selectedHub], userInitiated:false) }
         }
         reconcileHubSettings(value, savedRequest: savedRequest, confirmHubSave: confirmHubSave, savedHub: savedHub, receiptFailed: receiptFailed)
-        if let status = value.channel_inventory_status {
-            settingsChannels.inventoryStatus[target] = status
-            if status == .unfetched { settingsChannels.inventory.removeValue(forKey: target) }
+        // A passive 'not fetched' frame carries no result and cannot clear a
+        // settled error. A fresh read (including stale retained rows) can.
+        let fetched = settingsChannels.inventoryStatus[target] != .error || value.channel_inventory_status != .unfetched
+        if fetched {
+            if let status = value.channel_inventory_status {
+                settingsChannels.inventoryStatus[target] = status
+                if status == .unfetched { settingsChannels.inventory.removeValue(forKey: target) }
+            }
+            if let failure = value.inventoryFailure {
+                settingsChannels.errors[target] = failure
+            } else if value.channel_inventory_status == .current || value.channel_inventory_status == .stale ||
+                        (value.channel_inventory_status == nil && value.channels != nil) {
+                settingsChannels.errors[target] = nil
+                if value.channel_inventory_status == nil { settingsChannels.inventoryStatus[target] = nil }
+            }
+            if value.channel_inventory_status != .unfetched {
+                reconcileChannelSettings(value, target: target, channelSave: channelSave, sourceOp: sourceOp)
+            }
         }
-        if value.channel_inventory_status != nil || value.channels != nil || value.channel_inventory_error != nil {
-            settingsChannels.errors[target] = value.inventoryFailure
-        }
-        if value.channel_inventory_status != .unfetched {
-            reconcileChannelSettings(value, target: target, channelSave: channelSave, sourceOp: sourceOp)
-        }
+        observeChannelSettings(value, hub: target, failed: receiptFailed && sourceOp == "open_settings")
         reconcileFirstLaunch(value.apps)
     }
 
@@ -337,12 +346,15 @@ extension Companion {
 
     // MARK: - Surface 3: Native AppKit Settings Window (520 × 460 pt)
 
+    private static let settingsHeaderHeight = 2 * CitoMetrics.majorSectionGap
+    private static let settingsFooterHeight = CitoMetrics.majorSectionGap + CitoMetrics.sectionGap + CitoMetrics.inlineGap
+
     var settingsRoot: SettingsRootView? { settingsPanel?.contentView as? SettingsRootView }
 
     func ensureSettingsPanel() {
         guard settingsPanel == nil else { return }
         ensureEditMainMenu()
-        let window = makeKeyWindow(title: "Settings", width: 520, height: 460, headerHeight: 48, appearance: testAppearance)
+        let window = makeKeyWindow(title: "Settings", width: 520, height: 460, headerHeight: Self.settingsHeaderHeight, appearance: testAppearance)
         window.styleMask.insert(.resizable)
         window.contentMinSize = NSSize(width: 480, height: 360)
         window.standardWindowButton(.zoomButton)?.isEnabled = true
@@ -381,20 +393,24 @@ extension Companion {
             settingsChannels.selectedHub = channelHub
         }
         if tab != nil { closeUpdates(restoringFocus: false) }
-        if changed || effectiveChannelHub != previousHub || (opening && !settingsVisible) {
+        let hubChanged = effectiveChannelHub != previousHub
+        if changed || hubChanged || (opening && !settingsVisible) {
             settingsVisible = true
-            rebuildSettingsPanel()
+            rebuildSettingsPanel(tabs: hubChanged ? [.channels] : [])
         } else if let root = settingsRoot {
             _ = updateSettingsChrome(in: root)
         }
         if opening { emit(["op": "open_settings", "hub": effectiveChannelHub]) }
-        else if activeSettingsTab == .channels { refreshChannelSettingsIfNeeded() }
+        else if activeSettingsTab == .channels { refreshChannelSettingsIfNeeded(explicitly: true) }
     }
 
     func handleSettingsKey(_ key: String) {
         let key = key.lowercased()
-        guard confirmationSheet?.parent !== settingsPanel || confirmationSheet == nil,
-              allowPanelKey(key, in: settingsPanel), !handleTextEditShortcut(key, in: settingsPanel) else { return }
+        if let sheet = confirmationSheet, sheet.parent === settingsPanel {
+            if key == "escape" { cancelConfirmationSheet(for: settingsPanel) }
+            return
+        }
+        guard allowPanelKey(key, in: settingsPanel), !handleTextEditShortcut(key, in: settingsPanel) else { return }
         let responder = settingsPanel?.firstResponder
         let field = (responder as? NSTextView)?.delegate as? NSTextField ?? responder as? NSTextField
         let fieldId = field?.identifier?.rawValue ?? ""
@@ -465,7 +481,7 @@ extension Companion {
         field.isSelectable = true
         field.isBezeled = true
         field.bezelStyle = .roundedBezel
-        field.font = .systemFont(ofSize: 12)
+        field.font = .systemFont(ofSize: CitoMetrics.supportingBodyText)
         field.setEntryPlaceholder(placeholder)
         field.delegate = self
         settingsFieldControls[id] = field
@@ -473,7 +489,8 @@ extension Companion {
     }
 
     private func makeSettingsScroll(in root: NSView, top: CGFloat) -> NSScrollView {
-        let scroll = SettingsScrollView(frame: NSRect(x: 0, y: 44, width: root.bounds.width, height: top - 44))
+        let footer = Self.settingsFooterHeight
+        let scroll = SettingsScrollView(frame: NSRect(x: 0, y: footer, width: root.bounds.width, height: top - footer))
         scroll.companion = self
         scroll.autoresizingMask = [.width]
         scroll.hasVerticalScroller = true
@@ -542,7 +559,6 @@ extension Companion {
             }
             return
         }
-        refreshMenuDirectoryShortcut()
         guard settingsVisible || renderingForInspection, let window = settingsPanel, let root = window.contentView else {
             settingsDirty = true
             return
@@ -551,6 +567,13 @@ extension Companion {
         let full = tabs == nil || settingsDirty
         var targets = full ? allTabs : tabs ?? []
         let active = activeSettingsTab
+        if confirmationSheet?.parent === window,
+           confirmationSheet?.invoker?.enclosingScrollView?.identifier?.rawValue == active.scrollId,
+           targets.remove(active) != nil {
+            // Preserve the invoker and its native ancestry while the sheet is
+            // current. Revalidation runs before any projection-driven rebuild.
+            settingsDeferredTabs.insert(active)
+        }
         let focusedField = settingsFieldControls.values.first { $0.currentEditor() != nil && $0.currentEditor() === window.firstResponder }
         let channelFocus = active == .channels && targets.contains(.channels) ? mountedChannelsSettings?.settlementFocus : nil
         let hubFocus = active == .hubs && targets.contains(.hubs) ? hubSettlementFocus : nil
@@ -579,8 +602,7 @@ extension Companion {
         }
         settingsDirty = false
         settingsDeferredTabs.subtract(targets)
-        let replaceChrome = full && targets == allTabs
-        let focusedControl = window.firstResponder as? NSControl
+        let focusedControl = window.focusedView as? NSControl
         let replacingEditor = targets.contains(active)
         let focused = replacingEditor ? settingsFieldControls.first { $0.value.currentEditor() != nil && $0.value.currentEditor() === window.firstResponder } : nil
         let focusedId = focused?.key
@@ -594,13 +616,7 @@ extension Companion {
             MenuControl.clearHoverWhere { $0.isDescendant(of: scroll) }
             settingsFieldControls = settingsFieldControls.filter { !$0.value.isDescendant(of: scroll) }
         }
-        if replaceChrome {
-            MenuControl.clearHoverWhere { $0.window === window }
-            root.subviews.filter { !($0 is NSVisualEffectView || $0 is UpdateSurface) }.forEach { $0.removeFromSuperview() }
-        }
-
-        let header: NSView? = findView(in: root, id: "settings_header")
-        if header == nil {
+        if !root.subviews.contains(where: { $0.identifier?.rawValue == "settings_header" }) {
             mountSettingsChrome(in: root)
         }
         // Size replacement documents against the mounted chrome before updating its height.
@@ -610,17 +626,20 @@ extension Companion {
             (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height - scroll.contentView.bounds.origin.y < 1
         } ?? true
         let renderedHub = effectiveChannelHub
-        func channelHubBar() -> NSView? { root.subviews.first { $0.identifier?.rawValue == "settings_channel_hub_bar" } }
-        if targets.contains(.channels) {
-            if let oldBar = channelHubBar() {
-                MenuControl.clearHoverWhere { $0.isDescendant(of: oldBar) }
-                oldBar.removeFromSuperview()
+        var hubBar = root.subviews.first { $0.identifier?.rawValue == "settings_channel_hub_bar" }
+        let channelHubs = enabledChannelHubs
+        if channelHubs.count < 2 {
+            hubBar?.removeFromSuperview()
+            hubBar = nil
+        } else if let bar = hubBar {
+            if let picker = bar.subviews.compactMap({ $0 as? InventoryPicker }).first,
+               picker.selectedItem?.identifier?.rawValue != renderedHub || picker.itemArray.compactMap({ $0.identifier?.rawValue }) != channelHubs {
+                picker.replaceChoices(channelHubs.map { .init($0, $0) }, selected: renderedHub)
             }
-            if active == .channels {
-                mountChannelHubBar(in: root, top: mountedTop, renderedHub: renderedHub)
-            }
+        } else if active == .channels {
+            mountChannelHubBar(in: root, top: mountedTop, renderedHub: renderedHub)
+            hubBar = root.subviews.first { $0.identifier?.rawValue == "settings_channel_hub_bar" }
         }
-        let hubBar = channelHubBar()
         let channelTop = hubBar?.frame.minY ?? mountedTop
         for tab in SettingsTab.allCases where targets.contains(tab) {
             let top = tab == .channels ? channelTop : mountedTop
@@ -648,7 +667,7 @@ extension Companion {
         for case let scroll as SettingsScrollView in root.subviews {
             scroll.isHidden = updates != nil || scroll.identifier?.rawValue != active.scrollId
         }
-        hubBar?.isHidden = updates != nil
+        hubBar?.isHidden = updates != nil || active != .channels
         if let updates {
             updates.refresh()
         }
@@ -740,13 +759,13 @@ extension Companion {
 
     private func settingsContentTop(in root: NSView) -> CGFloat {
         let banner = root.subviews.first { $0.identifier?.rawValue == "settings_error_banner" }
-        return banner.map { $0.frame.minY - 4 } ?? (root.bounds.height - 48)
+        return banner.map { $0.frame.minY - CitoMetrics.inlineGap } ?? (root.bounds.height - Self.settingsHeaderHeight)
     }
 
     private func layoutSettingsChrome(in root: NSView, keepAppsAtTop: Bool = false) {
         let width = root.bounds.width
         if let header: NSView = findView(in: root, id: "settings_header") {
-            header.frame = NSRect(x: 0, y: root.bounds.height - 48, width: width, height: 48)
+            header.frame = NSRect(x: 0, y: root.bounds.height - Self.settingsHeaderHeight, width: width, height: Self.settingsHeaderHeight)
             if let track: SegmentBar = findView(in: header, id: "settings_tab_track") {
                 track.frame.origin.x = max(78, floor((width - track.frame.width) / 2))
             }
@@ -756,11 +775,14 @@ extension Companion {
            let label: NSTextField = findView(in: banner, id: "settings_error_label"),
            let dismiss: MenuControl = findView(in: banner, id: "dismiss_settings_error") {
             let bannerWidth = width - 2 * CitoMetrics.settingsInset
-            let textHeight = label.measuredHeight(forWidth: bannerWidth - 26 - dismiss.reservedWidth)
-            let height = max(40, textHeight + 14)
-            banner.frame = NSRect(x: CitoMetrics.settingsInset, y: root.bounds.height - 52 - height, width: bannerWidth, height: height)
-            layoutBar(in: banner, insetLeft: 10, insetRight: 8, y: 7, height: height - 14,
-                      spacing: 8, flexible: label, trailing: [dismiss])
+            let gap = CitoMetrics.relatedGap
+            let textHeight = label.measuredHeight(forWidth: bannerWidth - 3 * gap - dismiss.reservedWidth)
+            let rowHeight = max(dismiss.frame.height, label.measuredIntrinsicHeight, textHeight)
+            let height = rowHeight + 2 * gap
+            banner.frame = NSRect(x: CitoMetrics.settingsInset, y: root.bounds.height - Self.settingsHeaderHeight - CitoMetrics.inlineGap - height,
+                                  width: bannerWidth, height: height)
+            layoutBar(in: banner, insetLeft: gap, insetRight: gap, y: gap, height: rowHeight,
+                      spacing: gap, flexible: label, trailing: [dismiss])
         }
         let top = settingsContentTop(in: root)
         let hubBar = root.subviews.first { $0.identifier?.rawValue == "settings_channel_hub_bar" }
@@ -774,37 +796,42 @@ extension Companion {
             layoutSettingsScroll(scroll, top: channels ? hubBar?.frame.minY ?? top : top,
                                  keepTop: keepAppsAtTop && scroll.identifier?.rawValue == SettingsTab.apps.scrollId)
         }
-        mountedUpdates?.frame = NSRect(x: 0, y: 44, width: width, height: top - 44)
+        let footer = Self.settingsFooterHeight
+        mountedUpdates?.frame = NSRect(x: 0, y: footer, width: width, height: top - footer)
     }
 
     private func mountSettingsChrome(in root: NSView) {
-        // Header & Segmented Tab Bar (520 × 48 pt, y: 412)
-        let header = NSView(frame: NSRect(x: 0, y: 412, width: 520, height: 48))
+        let headerHeight = Self.settingsHeaderHeight
+        let panelWidth = root.bounds.width
+        let header = NSView(frame: NSRect(x: 0, y: root.bounds.height - headerHeight, width: panelWidth, height: headerHeight))
         header.identifier = NSUserInterfaceItemIdentifier("settings_header")
 
-        let tabPadding: CGFloat = 8
+        let tabPadding = CitoMetrics.relatedGap
+        let tabFont = NSFont.systemFont(ofSize: CitoMetrics.supportingBodyText, weight: .medium)
         let options = [(SettingsTab.apps, "Agent Apps", "square.grid.2x2"),
                        (.channels, "Human Channels", "bubble.left.and.bubble.right"),
                        (.hubs, "Hubs & Network", "network")]
         let pills = options.map { tab, title, symbol in
-            let width = MenuControl.intrinsicWidth(title, leadingSymbol: symbol, paddingX: tabPadding)
-            let pill = MenuControl(title, frame: NSRect(x: 0, y: 0, width: width, height: 24), leadingSymbol: symbol, paddingX: tabPadding)
+            let width = MenuControl.intrinsicWidth(title, font: tabFont, leadingSymbol: symbol, paddingX: tabPadding)
+            let pill = MenuControl(title, frame: NSRect(x: 0, y: 0, width: width, height: CitoMetrics.majorSectionGap), leadingSymbol: symbol, paddingX: tabPadding)
+            pill.label.font = tabFont
             pill.identifier = NSUserInterfaceItemIdentifier("settings_tab:\(tab.rawValue)")
             pill.pressed = { [weak self] in self?.navigateSettings(to: tab) }
             return pill
         }
         let width = pills.reduce(0) { $0 + $1.frame.width }
         root.addSubview(header)
-        SegmentBar.mount(in: header, frame: NSRect(x: max(78, floor((520 - width) / 2)), y: 10, width: width, height: 28),
+        let trackHeight = CitoMetrics.majorSectionGap + CitoMetrics.inlineGap
+        SegmentBar.mount(in: header, frame: NSRect(x: max(78, floor((panelWidth - width) / 2)), y: (headerHeight - trackHeight) / 2, width: width, height: trackHeight),
             id: "settings_tab_track", segments: pills,
             selected: pills.first { $0.identifier?.rawValue == "settings_tab:\(activeSettingsTab.rawValue)" })
-        let headerDivider = roundedView(NSRect(x: 0, y: 0, width: 520, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08))
+        let headerDivider = roundedView(NSRect(x: 0, y: 0, width: panelWidth, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08))
         headerDivider.autoresizingMask = [.width]
         header.addSubview(headerDivider)
-        // Persistent Footer (520 × 44 pt, y: 0)
-        let footerBar = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 44))
+        let footerHeight = Self.settingsFooterHeight
+        let footerBar = NSView(frame: NSRect(x: 0, y: 0, width: panelWidth, height: footerHeight))
         footerBar.identifier = NSUserInterfaceItemIdentifier("settings_footer")
-        let footerDivider = roundedView(NSRect(x: 0, y: 43, width: 520, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08))
+        let footerDivider = roundedView(NSRect(x: 0, y: footerHeight - 1, width: panelWidth, height: 1), radius: 0, color: .labelColor.withAppearanceAlpha(0.08))
         footerDivider.autoresizingMask = [.width]
         footerBar.addSubview(footerDivider)
         let loginBtn = SettingsCheckbox(title: "Start Cito at Login", target: self, action: #selector(toggleLaunchAtLogin(_:)))
@@ -818,7 +845,9 @@ extension Companion {
         updates.reservedTitles = [("Updates…", nil), ("Updates… · Approval Needed", nil)]
         updates.pressed = { [weak self] in self?.showUpdates() }
         footerBar.addSubview(updates)
-        layoutBar(in: footerBar, insetLeft: CitoMetrics.settingsInset, insetRight: CitoMetrics.settingsInset, y: 10, height: 24, leading: [loginBtn], trailing: [updates])
+        let rowHeight = max(CitoMetrics.majorSectionGap, loginBtn.measuredIntrinsicHeight)
+        layoutBar(in: footerBar, insetLeft: CitoMetrics.settingsInset, insetRight: CitoMetrics.settingsInset,
+                  y: (footerHeight - rowHeight) / 2, height: rowHeight, leading: [loginBtn], trailing: [updates])
         root.addSubview(footerBar)
 
     }
@@ -853,7 +882,7 @@ extension Companion {
         if let message = notice?.message {
             let banner=roundedView(NSRect(x:CitoMetrics.settingsInset,y:368,width:root.bounds.width - 2 * CitoMetrics.settingsInset,height:40),radius:6,color:ink.withAppearanceAlpha(0.10))
             banner.identifier=NSUserInterfaceItemIdentifier("settings_error_banner")
-            let label=textLabel(message,.zero,size:10,color:ink)
+            let label = textLabel(message, .zero, size: CitoMetrics.supportingBodyText, color: ink)
             label.maximumNumberOfLines = 2; label.lineBreakMode = .byWordWrapping
             label.cell?.truncatesLastVisibleLine = true
             label.toolTip = label.stringValue
@@ -909,7 +938,7 @@ extension Companion {
             rebuild(preservingEditor: true)
         }
         recordingGlobalHotKey = false
-        settingsChannels.subscription = nil
+        endChannelSettingsSubscription()
         settingsBannerError = nil
         if !hubForm.isOpen { hubForm.error = nil }
         settingsDirty = true

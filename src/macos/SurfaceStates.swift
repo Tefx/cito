@@ -250,9 +250,33 @@ extension Companion {
     }
     struct SettingsChannelsState {
         var selectedHub = ""
-        var subscription: (hub: String, request: String)?
+        struct Subscription {
+            enum Phase { case waiting(String), observing, failed }
+            let hub: String
+            var phase: Phase
+            var request: String? { if case .waiting(let request) = phase { return request }; return nil }
+        }
+        var subscription: Subscription?
         var subscribedHub: String { subscription?.hub ?? "" }
+        // Compatibility with the channel tab's legacy inventory callback.
         var failedSubscriptionHub: String?
+
+        func shouldSubscribe(to hub: String, explicitly: Bool) -> Bool {
+            guard let subscription, subscription.hub == hub else { return true }
+            if case .failed = subscription.phase { return explicitly }
+            return false
+        }
+
+        mutating func failSubscription(hub: String, message: String?) {
+            guard subscription?.hub == hub else { return }
+            subscription?.phase = .failed
+            if let message { errors[hub] = .init(message: message, testRequestID: nil) }
+            // A subscription failure is not a revocation of a separately
+            // projected inventory. With no successful projection, show Error.
+            if inventory[hub] != nil {
+                if inventoryStatus[hub] == nil { inventoryStatus[hub] = .current }
+            } else { inventoryStatus[hub] = .error }
+        }
         var inventory: [String: [ChannelSetupItem]] = [:]
         var inventoryStatus: [String: ChannelInventoryStatus] = [:]
         var errors: [String: ChannelInventoryFailure] = [:]
@@ -260,13 +284,17 @@ extension Companion {
     }
     struct ControlAuthority: Hashable {
         let endpoint: String
+        let endpointIsResolved: Bool
         let epoch: UInt64?
         let authMode: String
         let principal: String?
         let legacyUser: String?
+        let wire: ChannelAuthority?
 
         init(_ hub: Hub) {
-            endpoint = hub.resolvedEndpoint
+            wire = hub.action_authority
+            endpoint = hub.action_authority?.endpoint ?? hub.resolvedEndpoint
+            endpointIsResolved = hub.action_authority != nil || hub.endpoint != nil
             epoch = hub.authority_epoch
             authMode = hub.auth_mode
             principal = hub.authenticatedPrincipal
@@ -344,8 +372,48 @@ extension Companion {
         let bannerOwner: DiagnosticOwner
         let channelEditor: String?
         let submitted: ReceiptTarget
+        var expectedAuthority: ChannelAuthority?
         var channelSave: ChannelSave?
         var channelReset: (hub: Bool, user: Bool, submitted: ChannelUiState)?
+    }
+
+    func thisMacHumanHub(_ name: String) -> Hub? {
+        // A live row that no longer vouches for a binding must not fall back
+        // to an older Settings row. A disconnected slot can still allow detach.
+        let hub = hubs.first { $0.name == name } ?? (!hasRenderedState ? settings?.hubs.first { $0.name == name } : nil)
+        return hub?.enabled == true ? hub : nil
+    }
+
+    func setHumanDevice(attach: Bool, on displayed: Hub, from surface: ActionSurface, confirmingIn window: NSWindow? = nil, invoker: NSView? = nil) {
+        guard let authority = displayed.action_authority, let binding = displayed.this_mac_human else { return }
+        let name = displayed.name
+        let isCurrent = { [weak self] in
+            guard let self, !draftEditFenceActive,
+                  let current = thisMacHumanHub(name), current.action_authority == authority,
+                  let projected = current.this_mac_human, projected.state == binding.state, projected.binding == binding.binding,
+                  !isPending("set_human_device", hub: name) else { return false }
+            return attach ? projected.state == .detached && projected.can_attach : projected.state == .attached && projected.can_detach
+        }
+        let stale = { [weak self] in
+            guard let self else { return }
+            updateActionBanner("This Mac’s Inbox attachment changed. Review the current attachment before trying again.",
+                               owner: bannerOwner(surface: surface, op: "set_human_device", hub: name))
+            if surface == .settings { rebuildSettingsPanel(tabs: []) }
+            else if surface == .menu { rebuild(preservingEditor: true) }
+        }
+        let submit = { [weak self] in
+            guard let self, isCurrent() else { stale(); return }
+            emit(["op": "set_human_device", "hub": name, "attach": attach,
+                  "expected_authority": authority.wireValue,
+                  "expected_binding": binding.binding?.wireValue as Any? ?? NSNull()], from: surface)
+        }
+        if !attach, let window {
+            let alert = makeConfirmationAlert(title: "Detach This Mac from \(name)?",
+                detail: "This Mac stops receiving this Inbox. Other Macs, shared Inbox settings, and personal channels are unchanged.",
+                confirm: "Detach This Mac", destructive: true)
+            presentConfirmationSheet(alert, over: window, from: invoker,
+                binding: .init(isCurrent: isCurrent, showStaleNotice: stale)) { if $0 { submit() } }
+        } else { submit() }
     }
 
     var hostNameSettings: HostNameSettings? { settings?.host_name }

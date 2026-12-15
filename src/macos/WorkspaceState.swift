@@ -22,6 +22,17 @@ struct WorkspaceNavigation {
     private(set) var scopeRevision = 0
     var visit = 0
     var viewports: [DirectoryMode: Companion.DirectoryViewport] = [:]
+    private(set) var directoryRevision: DirectoryRevision?
+
+    // Only the selected Hub (or the ordered enabled Hubs in All Hubs) can
+    // invalidate the mounted Directory. Activity has its own projection.
+    mutating func observeDirectoryRevision(_ revision: DirectoryRevision) -> Bool {
+        let previous = directoryRevision
+        directoryRevision = revision
+        let hub = scope.directoryHub
+        if !hub.isEmpty { return previous?.by_hub[hub] != revision.by_hub[hub] }
+        return previous?.order != revision.order || revision.order.contains { previous?.by_hub[$0] != revision.by_hub[$0] }
+    }
 
     func selecting(_ requested: Scope) -> Self? {
         guard scope != requested else { return nil }

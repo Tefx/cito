@@ -161,6 +161,49 @@ fn closed_settings_reselects_disabled_hub_without_reopening_discovery() {
 }
 
 #[test]
+fn passive_settings_receipts_and_tab_navigation_keep_native_chrome_and_picker() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    super::settlement::open_settings(&f, p, &cfg, "channels");
+    let first = inspect_mounted(&f, p);
+    assert_eq!(
+        first.settings("channel_hub_picker")["selected_id"],
+        "personal"
+    );
+    control(&f, p, "settings_tab:apps");
+    cfg["launch_at_login"] = json!(true);
+    cfg["channels"][0]["detail"] = json!("A projected service update");
+    f.send(p, json!({"op":"settings","hub":"personal","settings":cfg}));
+    control(&f, p, "settings_tab:channels");
+    let updated = inspect_mounted(&f, p);
+    for id in [
+        "settings_tab:channels",
+        "settings_launch_at_login",
+        "open_updates",
+        "channel_hub_picker",
+    ] {
+        assert!(first.settings(id)["instance"].is_string(), "{id}");
+        assert_eq!(
+            updated.settings(id)["instance"],
+            first.settings(id)["instance"],
+            "{id}"
+        );
+    }
+    assert_eq!(updated["settings_launch_at_login"], true);
+    pick(&f, p, "channel_hub_picker", "work");
+    assert_eq!(
+        inspect_mounted(&f, p).settings("channel_hub_picker")["selected_id"],
+        "work"
+    );
+    let requests = f
+        .frames_for(p, "open_settings")
+        .filter(|frame| frame["hub"] == "work")
+        .count();
+    assert_eq!(requests, 1);
+}
+
+#[test]
 fn closing_inline_rename_dirties_the_cached_menu_without_a_hidden_rebuild() {
     let _lock = serial();
     let (f, p) = ui_fixture();

@@ -232,6 +232,18 @@ extension Companion {
                 }
                 return true
             }
+            if op == "test_set_human_device", let name = object["hub"] as? String,
+               let attach = object["attach"] as? Bool {
+                if let target = thisMacHumanHub(name) {
+                    let invoker: NSView? = (object["invoker"] as? String).flatMap { id in
+                        settingsRoot.flatMap { findView(in: $0, id: id) }
+                    }
+                    settingsPanel?.focusIfAvailable(invoker)
+                    setHumanDevice(attach: attach, on: target, from: .settings,
+                                   confirmingIn: settingsPanel, invoker: invoker)
+                }
+                return true
+            }
             if op == "test_menu_tracking_probe" {
                 // Enter the event loop after the current IPC delivery has returned.
                 // A new frame must arrive through stdin, not through direct injection.
@@ -1494,7 +1506,7 @@ extension Companion {
                 }
                 if defaultLayout && settingsBannerError == nil && (settingsScrollOffsets[name(scroll)] ?? 0) == 0,
                    let doc = scroll.documentView, doc.frame.height > scroll.contentSize.height + 0.75 {
-                    clippedViews.append(name(scroll)+": default viewport needs scrolling")
+                    clippedViews.append("\(name(scroll)): default viewport needs scrolling (\(doc.frame.height) pt in \(scroll.contentSize.height) pt)")
                 }
                 if scroll.hasHorizontalScroller && scroll.frame.height < 34 { overlappingSiblings.append(name(scroll)+": scroller geometry") }
                 if let doc = scroll.documentView {

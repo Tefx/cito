@@ -394,6 +394,122 @@ fn native_channel_inventory_status_reaches_the_mounted_settings_hub() {
 }
 
 #[test]
+fn this_mac_attachment_uses_the_daemon_binding_without_changing_inbox_pause() {
+    use super::settlement::latest;
+
+    let _lock = serial();
+    let mut f = Fixture::new(json!({}));
+    f.env.remove("CITO_HOST_NAME");
+    let p = start(&f);
+    f.recording_daemon();
+    let local = |state: &Value| {
+        state["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|hub| hub["name"] == "local")
+            .unwrap()
+            .clone()
+    };
+    let initial = f.snapshot();
+    let hub = local(&initial);
+    assert_eq!(hub["this_mac_human"]["state"], "attached");
+    f.send(p, initial);
+    f.send(p, json!({"op":"test_open_panel","surface":"settings"}));
+    control(&f, p, "settings_tab:hubs");
+    let detach =
+        json!({"op":"test_set_human_device","hub":"local","attach":false,"invoker":"open_add_hub"});
+    f.send(p, detach.clone());
+    let sheet = inspect(&f, p);
+    assert_eq!(
+        sheet.settings("confirmation_accept")["text"],
+        "Detach This Mac"
+    );
+    assert_eq!(f.frames_for(p, "set_human_device").count(), 0);
+
+    // An independent daemon update must retain the exact native confirmation.
+    f.action_ok(json!({"op":"set_host_name","host_name":"New device name"}));
+    let renamed = f.snapshot();
+    assert_eq!(
+        renamed["settings"]["host_name"]["effective"],
+        "New device name"
+    );
+    f.send(p, renamed);
+    let updated = inspect_mounted(&f, p);
+    for id in ["confirmation_accept", "open_add_hub"] {
+        assert_eq!(
+            updated.settings(id)["instance"],
+            sheet.settings(id)["instance"]
+        );
+    }
+    f.send(p, json!({"op":"test_settings_key","key":"escape"}));
+    let cancelled = inspect(&f, p);
+    assert!(cancelled.settings("confirmation_accept").is_null());
+    assert_eq!(cancelled.settings("open_add_hub")["focused"], true);
+    assert_eq!(f.frames_for(p, "set_human_device").count(), 0);
+
+    f.send(p, detach.clone());
+    control(&f, p, "confirmation_accept");
+    let outgoing = latest(&f, p, "set_human_device");
+    assert_eq!(outgoing["expected_authority"], hub["action_authority"]);
+    assert_eq!(
+        outgoing["expected_binding"],
+        hub["this_mac_human"]["binding"]
+    );
+    f.action_ok(outgoing.clone());
+    let terminal = || {
+        ui_frames(&f).into_iter().find(|frame| {
+            frame["request_id"] == outgoing["request_id"] && frame["target"]["attach"] == false
+        })
+    };
+    wait(|| terminal().is_some());
+    let terminal = terminal().unwrap();
+    let detached = f.snapshot();
+    assert_eq!(local(&detached)["this_mac_human"]["state"], "detached");
+    assert_eq!(local(&detached)["human_paused"], hub["human_paused"]);
+
+    // A receipt with the same request but a different slot instance cannot settle it.
+    let mut wrong = terminal.clone();
+    let mut replacement = wrong["receipt_authority"].clone();
+    replacement["instance"] = json!("replacement");
+    wrong["origin_authority"] = replacement;
+    wrong["authority_changed"] = json!(true);
+    f.send(p, wrong);
+    assert_eq!(
+        inspect_mounted(&f, p)["pending_controls"],
+        json!([outgoing["request_id"]])
+    );
+    f.send(p, terminal);
+    assert_eq!(inspect_mounted(&f, p)["pending_controls"], json!([]));
+    f.send(p, detached);
+    f.send(p, detach);
+    assert!(inspect(&f, p).settings("confirmation_accept").is_null());
+    assert_eq!(f.frames_for(p, "set_human_device").count(), 1);
+
+    let daemon_device_action = |attach: bool| {
+        let hub = local(&f.snapshot());
+        f.action_ok(json!({"op":"set_human_device","hub":"local","attach":attach,
+            "expected_authority":hub["action_authority"], "expected_binding":hub["this_mac_human"]["binding"]}));
+    };
+    daemon_device_action(true);
+    f.send(p, f.snapshot());
+    f.send(
+        p,
+        json!({"op":"test_set_human_device","hub":"local","attach":false}),
+    );
+    assert!(inspect(&f, p).settings("confirmation_accept").is_object());
+    daemon_device_action(false);
+    f.send(p, f.snapshot());
+    let stale = inspect_mounted(&f, p);
+    assert!(stale.settings("confirmation_accept").is_null());
+    assert!(stale.settings("settings_error_label")["text"]
+        .as_str()
+        .unwrap()
+        .contains("attachment changed"));
+    assert_eq!(f.frames_for(p, "set_human_device").count(), 1);
+}
+
+#[test]
 fn v48_non_admin_channel_authority_and_gateway_health() {
     let _lock = serial();
     let (f, ui) = ui_fixture();

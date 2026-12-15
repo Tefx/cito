@@ -326,6 +326,53 @@ fn pushed_remote_and_online_changes_requery_only_the_open_directory() {
 }
 
 #[test]
+fn scoped_directory_revision_refreshes_same_count_rows_not_activity_badges() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    assert_eq!(
+        f.tool(
+            "cito_listen",
+            json!({"hub":"local","about":"Directory fixture"}),
+            meta
+        )["ok"],
+        true
+    );
+    let initial = f.snapshot();
+    let revision = initial["directory_revision"].clone();
+    assert!(revision["by_hub"]["local"].is_string());
+    f.send(p, initial.clone());
+    f.send(p, json!({"op":"test_open_panel","surface":"directory"}));
+    latest(&f, p, "open_directory");
+    let queries = || f.frames_for(p, "query_directory").count();
+    let before = queries();
+    let mut badge = initial.clone();
+    badge["activity_hub"] = json!("");
+    badge["unread_count"] = json!(2);
+    f.send(p, badge);
+    assert_eq!(
+        super::lazy_rendering::render_state(&f, p)["unread_count"],
+        2
+    );
+    assert_eq!(queries(), before);
+
+    // Changing the title keeps membership (and the network count) the same.
+    f.action_ok(json!({"op":"rename_session","hub":"local","harness":"fixture","session_id":"session-1","title":"Renamed session"}));
+    let renamed = f.snapshot();
+    assert_eq!(
+        initial["directory_online_count"],
+        renamed["directory_online_count"]
+    );
+    assert_ne!(revision, renamed["directory_revision"]);
+    f.send(p, renamed.clone());
+    wait(|| queries() == before + 1);
+    f.send(p, renamed);
+    super::lazy_rendering::render_state(&f, p);
+    assert_eq!(queries(), before + 1);
+}
+
+#[test]
 fn v45_invite_reading_feedback_settles_without_committing_a_hub() {
     let _lock = serial();
     let (f, p) = ui_fixture();

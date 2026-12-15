@@ -57,6 +57,33 @@ pub(super) fn rejected_hub_action(f: &Fixture, action: &Value) -> Value {
 }
 
 #[test]
+fn channel_subscription_timeout_waits_for_explicit_recovery() {
+    let _lock = serial();
+    let mut f = Fixture::new(json!({}));
+    f.env
+        .insert("CITO_UI_RECEIPT_TIMEOUT".into(), "0.15".into());
+    let p = start(&f);
+    let mut cfg = settings();
+    cfg["channels"] = json!([]);
+    cfg["channel_inventory_status"] = json!("unfetched");
+    open_settings(&f, p, &cfg, "channels");
+    let initial = latest(&f, p, "open_settings");
+    wait(|| inspect_mounted(&f, p).settings("channel_inventory_error")["text"].is_string());
+    send_ui_fixture(&f, p, state_with_settings(cfg));
+    assert_eq!(
+        inspect_mounted(&f, p).settings("channel_inventory_error")["text"],
+        "No confirmation was received. Refresh before retrying."
+    );
+    assert_eq!(f.frames_for(p, "open_settings").count(), 1);
+    f.send(p, json!({"op":"test_settings_key","key":"command-2"}));
+    wait(|| f.frames_for(p, "open_settings").count() == 2);
+    assert_ne!(
+        latest(&f, p, "open_settings")["request_id"],
+        initial["request_id"]
+    );
+}
+
+#[test]
 fn nested_companion_reopens_the_outer_app_without_daemon_stdio() {
     let _lock = serial();
     let mut f = Fixture::new(json!({}));

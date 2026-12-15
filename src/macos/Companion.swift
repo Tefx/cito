@@ -391,7 +391,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         Set(old.compactMap { hub in
             guard let replacement = new.first(where: { $0.name == hub.name }) else { return hub.name }
             if hub.enabled && !replacement.enabled { return hub.name }
-            if live && hub.authority_epoch == replacement.authority_epoch && (hub.url.isEmpty || replacement.url.isEmpty) {
+            if live && hub.action_authority == nil && replacement.action_authority == nil &&
+               hub.authority_epoch == replacement.authority_epoch && (hub.url.isEmpty || replacement.url.isEmpty) {
                 // Legacy live summaries don't identify the endpoint. Configured
                 // Settings rows still fence edits; readiness alone cannot do so.
                 return nil
@@ -450,7 +451,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         if menuBanner?.owner?.hub == hub || menuBanner?.owner?.scope.hub == hub { menuBanner = nil }
         if case .settings(.channels, _) = settingsBanner?.owner?.scope,
            settingsBanner?.owner?.hub == hub || settingsBanner?.owner?.scope.hub == hub { settingsBanner = nil }
-        if settingsChannels.subscribedHub == hub { settingsChannels.subscription = nil }
+        if settingsChannels.subscribedHub == hub { endChannelSettingsSubscription() }
         if settingsChannels.failedSubscriptionHub == hub { settingsChannels.failedSubscriptionHub = nil }
         for channel in settingsChannels.inventory.removeValue(forKey: hub) ?? [] {
             feedback.expire(channelSaveFeedbackKey(channelEditorKey(hub: hub, channel: channel.id), scope: "hub"))
@@ -486,7 +487,14 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         return visibleSettingsBanner?.owner == owner
     }
     var hostPort = HostHubPortState()
-    var confirmationSheet: ConfirmationSheet?
+    var confirmationSheet: ConfirmationSheet? {
+        didSet {
+            guard let oldValue, confirmationSheet == nil, oldValue.parent === settingsPanel else { return }
+            // UIPrimitives restores the invoker synchronously now; replace any
+            // deferred tab only after AppKit has finished dismissing the sheet.
+            DispatchQueue.main.async { [weak self] in self?.flushDeferredSettings() }
+        }
+    }
     var settingsChannels = SettingsChannelsState() { didSet { discardOutOfScopeBanners() } }
     var settingsBannerError: String? {
         get { visibleSettingsBanner?.message }
@@ -639,11 +647,12 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     static let channelResetOps = ["channel_cancel_pair", "channel_unpair", "disconnect_human_channel"]
     static let channelSaveOps = ["channel_save", "save_hub_service"]
     static let channelControlOps = channelResetOps + channelSaveOps + ["channel_pair", "channel_test", "channel_toggle"]
+    private static let hubBoundOps: Set<String> = ["unlisten_session", "unlisten_all", "set_auto_listen", "set_listen_mode", "set_human_device", "human_inbox_update", "set_scope"]
     static let hubOrderOps = ["setup_reorder_hub", "setup_set_default_hub"]
     private static let hubSignInActions = ["login", "sign_in", "switch_account"]
     private static let sessionControlOps = ["listen_session", "unlisten_session", "rename_session", "set_scope", "set_listen_mode"]
     static let updateOps = ["check_for_updates", "install_update"]
-    private static let trackedOps = channelControlOps + hubOrderOps + updateOps + ["set_host_hub", "human_inbox_update", "unlisten_all", "setup_apply", "setup_remove_app", "setup_remove_hub", "set_scope", "set_auto_listen", "unlisten_session", "set_listen_mode", "rename_session", "hub_action", "setup_toggle_hub", "set_launch_at_login", "setup_disconnect_all", "listen_session", "setup_save_hub", "paste_hub_invite", "set_global_shortcut"]
+    private static let trackedOps = channelControlOps + hubOrderOps + updateOps + ["set_host_hub", "set_human_device", "human_inbox_update", "unlisten_all", "setup_apply", "setup_remove_app", "setup_remove_hub", "set_scope", "set_auto_listen", "unlisten_session", "set_listen_mode", "rename_session", "hub_action", "setup_toggle_hub", "set_launch_at_login", "setup_disconnect_all", "listen_session", "setup_save_hub", "paste_hub_invite", "set_global_shortcut"]
 
     private lazy var receiptTimeout: TimeInterval = {
         if headless, let raw = ProcessInfo.processInfo.environment["CITO_UI_RECEIPT_TIMEOUT"],
@@ -659,7 +668,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         return directoryQueryAttempt.isPending(request) || pendingControls[request] != nil || pendingComposer?.requestId == request ||
             latestDirectoryActionRequestId == request || pendingBulkActivityRequest == request || pendingMessageCopy?.requestId == request ||
             hubForm.pendingSave?.requestId == request || hostPort.submission?.requestId == request ||
-            hubForm.parseRequest == request
+            hubForm.parseRequest == request || settingsChannels.subscription?.request == request
     }
 
     private func scheduleReceiptExpiry(request: String, operation: String) {
@@ -1032,8 +1041,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         }
     }
     func findView<T: NSView>(in view: NSView, id: String, as type: T.Type = T.self) -> T? {
-        guard !view.isHidden else { return nil }
-        if view.identifier?.rawValue == id, let match = view as? T { return match }
+        // An unmounted document can be prepared while its tab is inactive.
+        // Its root's eventual visibility must not hide children from layout.
+        guard !view.isHidden || (view.superview == nil && view.window == nil) else { return nil }
+        if !view.isHidden, view.identifier?.rawValue == id, let match = view as? T { return match }
         if let table = view as? NSTableView {
             for row in 0..<min(table.numberOfRows, 100) {
                 if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true),
@@ -1060,11 +1071,44 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             (!requireConnected || hubs.contains(where: { $0.name == item.name })) ? item.name : nil
         }
     }
-    func refreshChannelSettingsIfNeeded() {
+    func refreshChannelSettingsIfNeeded(explicitly: Bool = false) {
         let target = effectiveChannelHub
         guard settingsVisible, activeSettingsTab == .channels, !target.isEmpty,
-              settingsChannels.subscribedHub != target else { return }
-        emit(["op": "open_settings", "hub": target], userInitiated: false)
+              settingsChannels.shouldSubscribe(to: target, explicitly: explicitly) else { return }
+        emit(["op": "open_settings", "hub": target], userInitiated: explicitly)
+    }
+
+    func endChannelSettingsSubscription() {
+        if let request = settingsChannels.subscription?.request { receiptTimers.removeValue(forKey: request)?.invalidate() }
+        settingsChannels.subscription = nil
+    }
+
+    func observeChannelSettings(_ value: SettingsPayload, hub: String, failed: Bool) {
+        let initialLegacyFailure = settingsChannels.failedSubscriptionHub == hub
+        settingsChannels.failedSubscriptionHub = nil
+        guard let subscription = settingsChannels.subscription, subscription.hub == hub else { return }
+        if failed || initialLegacyFailure || value.channel_inventory_status == .error {
+            settingsChannels.failSubscription(hub: hub, message: value.inventoryFailure?.message)
+        } else if value.channel_inventory_status == .current || (value.channel_inventory_status == nil && value.channels != nil) {
+            settingsChannels.subscription?.phase = .observing
+        } else { return }
+        if let request = subscription.request { receiptTimers.removeValue(forKey: request)?.invalidate() }
+    }
+
+    private func settleChannelSubscription(_ receipt: ReceiptEnvelope, projection: Frame?) -> Bool {
+        guard let subscription = settingsChannels.subscription,
+              let request = subscription.request,
+              receipt.operation == "open_settings" || (receipt.operation == nil && receipt.request_id == request),
+              receipt.request_id == request || (receipt.request_id == nil && receipt.hub == subscription.hub),
+              (receipt.target?.hub ?? receipt.hub ?? subscription.hub) == subscription.hub,
+              receipt.failed || projection?.settings == nil else { return false }
+        receiptTimers.removeValue(forKey: request)?.invalidate()
+        let message = receipt.error ?? "Could not load external channels. Refresh Settings to retry."
+        settingsChannels.failSubscription(hub: subscription.hub, message: message)
+        if activeSettingsTab != .channels || !settingsVisible {
+            showStandaloneBanner(message, surface: activeBannerSurface, op: "open_settings", hub: subscription.hub)
+        }
+        return true
     }
     func settingsHub(_ value: SettingsPayload, hub: String?) -> String {
         value.settings_hub ?? hub ?? effectiveChannelHub
@@ -1123,12 +1167,26 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         // Hub saves can resolve a new canonical profile name at commit.
         if pending.op == "setup_save_hub" { submitted.hub = nil }
         if frame.target?.agrees(with: submitted) == false { return false }
-        guard let authority = frame.receipt_authority, let target = pending.bannerOwner.control else { return true }
+        guard let target = pending.bannerOwner.control else { return true }
+        let authority = frame.authority_changed == true ? frame.origin_authority : frame.receipt_authority
+        if pending.op == "set_human_device", !frame.failed, frame.target?.attach != submitted.attach { return false }
+        if let expected = pending.expectedAuthority, let authority {
+            return authority.hub == (expected.hub ?? target.hub) && authority.endpoint == expected.endpoint &&
+                authority.epoch == expected.epoch && authority.auth_mode == expected.auth_mode &&
+                authority.principal_id == expected.principal_id && (expected.instance == nil || authority.instance == expected.instance)
+        }
+        guard let authority else {
+            return pending.expectedAuthority?.instance == nil || (frame.failed && frame.authority_changed != true)
+        }
         guard authority.hub == nil || target.hub.isEmpty || authority.hub == target.hub else { return false }
         guard let captured = target.authority else { return true }
-        if controlHub(target.hub)?.endpoint != nil, let endpoint = authority.endpoint, endpoint != captured.endpoint { return false }
+        if let endpoint = authority.endpoint, !captured.endpoint.isEmpty, endpoint != captured.endpoint,
+           captured.endpointIsResolved { return false }
         let signInCommit = target.object == .signIn && frame.committed == true && !frame.failed
-        return signInCommit || authority.principal_id == captured.principal
+        if signInCommit { return true }
+        return authority.principal_id == captured.principal &&
+            (authority.epoch == nil || captured.epoch == nil || authority.epoch == captured.epoch) &&
+            (authority.instance == nil || captured.wire?.instance == nil || authority.instance == captured.wire?.instance)
     }
 
     private func applyControlReceipt(_ frame: ReceiptEnvelope, pending: PendingControl, hasSaveProjection: Bool) {
@@ -1396,7 +1454,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     private func receive(_ envelope: ReceiptEnvelope, decodeProjection: () -> Frame?) {
         let previousSettings = settingsPanel == nil ? nil : settingsPresentation()
         let previousMenuBanner = visibleMenuBanner
-        let previousSettingsBanner = visibleSettingsBanner
         let expectedProjection = nextControlProjection
         nextControlProjection = nil
         let pendingReceipt = envelope.request_id.flatMap { pendingControls[$0] }
@@ -1494,14 +1551,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
            let preference = projection?.global_shortcut ?? projection?.settings?.global_shortcut, envelope.authority_changed != true {
             applyShortcut(preference, explicit: matched?.op == "set_global_shortcut" && committed)
         }
-        let failedSubscription = settingsChannels.subscription.flatMap { subscription in
-            envelope.failed && envelope.request_id == subscription.request &&
-                (envelope.operation == nil || envelope.operation == "open_settings") ? subscription.hub : nil
-        }
-        if let hub = failedSubscription {
-            settingsChannels.subscription = nil
-            if let message = envelope.error { settingsChannels.errors[hub] = .init(message: message, testRequestID: nil) }
-        }
+        let failedSubscription = settleChannelSubscription(envelope, projection: projection)
+        // A retired subscription receipt is not a passive Settings projection.
+        if envelope.operation == "open_settings", envelope.request_id != nil,
+           !failedSubscription, envelope.request_id != settingsChannels.subscription?.request { return }
         var revealHubError = false
         var revealPairingChannel: String?
         let portAdvisory = matched.flatMap { pending -> Diagnostic? in
@@ -1538,16 +1591,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             if let request = envelope.request_id, receiptTimers[request] != nil, !awaitsReceipt(request) {
                 receiptTimers.removeValue(forKey: request)?.invalidate()
             }
-            if failedSubscription == nil { refreshChannelSettingsIfNeeded() }
-            // Release after this frame's refresh check to avoid an immediate retry,
-            // but before the run loop can deliver the next shortcut or frame.
-            if let hub = settingsChannels.failedSubscriptionHub {
-                settingsChannels.failedSubscriptionHub = nil
-                if settingsChannels.subscribedHub == hub, settingsChannels.inventory[hub]?.isEmpty != false,
-                   settingsChannels.errors[hub] != nil {
-                    settingsChannels.subscription = nil
-                }
-            }
+            revalidateConfirmationSheet(for: settingsPanel)
+            revalidateConfirmationSheet(for: directoryPanel)
+            if !failedSubscription && envelope.authority_changed != true { refreshChannelSettingsIfNeeded() }
+            if failedSubscription && visibleMenuBanner != previousMenuBanner { rebuild(preservingEditor: true) }
             if directoryVisible, directoryQueryOwner == nil {
                 refreshDirectoryViews()
                 queryDirectory()
@@ -1579,7 +1626,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             }
         }
         guard let frame = projection else {
-            if settleReceipt(envelope, pending: matched, projectionUnavailable: true) {
+            if !failedSubscription, settleReceipt(envelope, pending: matched, projectionUnavailable: true) {
                 rebuild(preservingEditor: true)
                 refreshDirectoryViews()
             }
@@ -1641,7 +1688,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         if (frame.op == "settings" && frame.settings == nil) ||
            (frame.authority_changed == true && ["settings", "pair_code", "channel_test_result"].contains(frame.op)) {
             let hubSaveRequest = hubForm.pendingSave?.requestId
-            let settled = settleReceipt(envelope, pending: matched)
+            let settled = !failedSubscription && settleReceipt(envelope, pending: matched)
             if settled {
                 rebuild(preservingEditor: true)
                 refreshDirectoryViews()
@@ -1691,7 +1738,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                            receiptFailed: true, projectedHostAction: owner)
         }
         let hubErrorBefore = hubForm.error
-        let settled = settleReceipt(envelope, pending: matched, frame: frame)
+        let settled = !failedSubscription && settleReceipt(envelope, pending: matched, frame: frame)
         revealHubError = hubForm.error != hubErrorBefore && hubForm.isOpen
         if envelope.failed && frame.op != "channel_test_result" ||
            ["activity_message", "activity_message_body", "composer_result"].contains(frame.op) {
@@ -1763,13 +1810,20 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             let networkCountChanged = onlineCount != networkOnlineCount
             let nextUnread = frame.unread_count ?? unreadCount
             let previouslyShowHub = showDirectoryRowHub
-            let previouslyMultiHub = enabledDirectoryHubs.count > 1
+            let previousDirectoryHubs = enabledDirectoryHubs
+            let previousDirectoryHub = directoryHub
             let liveChanges = changedHubAuthorities(from: hubs, to: h, live: true)
             for hub in liveChanges.union(settingsChanges) {
                 let replacement = settingsChanges.contains(hub) ? nextSettings?.hubs.first { $0.name == hub } : h.first { $0.name == hub }
                 invalidateHubAuthority(hub, replacement: replacement)
             }
-            let directoryMembershipChanged = h != hubs || l != listeners
+            let hubRowsChanged = h != hubs
+            let listenerRowsChanged = l != listeners
+            let previousMenuHub = effectiveTargetHub
+            let previousAppsConfigured = settings?.apps.contains(where: \.isConfigured)
+            let previousListeners = listeners
+            let hasDirectoryRevision = workspaceNavigation.directoryRevision != nil || frame.directory_revision != nil
+            let directoryRevisionChanged = frame.directory_revision.map { workspaceNavigation.observeDirectoryRevision($0) } ?? false
             if h != hubs, localCandidates.contains(where: { candidate in
                 blockedDirectoryRoute(for: candidate) != candidate.blockedRoute(h.first { $0.name == candidate.hub }?.readiness)
             }) { directoryDirty = true }
@@ -1785,7 +1839,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             showStateBanner()
             if !directoryHub.isEmpty && !enabledDirectoryHubs.contains(directoryHub) { directoryHub = "" }
             if previouslyShowHub != showDirectoryRowHub { directoryDirty = true }
-            if previouslyMultiHub != (enabledDirectoryHubs.count > 1) {
+            let directoryHubsChanged = previousDirectoryHubs != enabledDirectoryHubs
+            if (previousDirectoryHubs.count > 1) != (enabledDirectoryHubs.count > 1) {
                 lastDirectoryFacetSignature = nil
                 updateComposerTargetPresentation()
             }
@@ -1801,31 +1856,36 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             let settingsChanged = nextSettings.map { $0 != settings } ?? false
             let inventoryChanged = nextSettings.map { channelInventoryChanged($0, hub: settingsHubHint) } ?? false
             let settingsReceipt = (hostPort.pending && frame.request_id == hostPort.submission?.requestId) || (settledControl && projectedSave != nil)
-            let fleetChanged = frame.fleet.map { entries in
-                guard menuState.isOpen else { return entries != fleet }
-                // menuWillOpen freezes rank, but all other Fleet changes remain live.
-                return !entries.elementsEqual(fleet) { $0.withoutRecency == $1.withoutRecency }
-            } ?? false
-            let surfaceChanged = !hasRenderedState || updateChanged || settledControl || discoveryChanged || harnessesChanged || settingsChanged ||
-                settingsReceipt || visibleMenuBanner != previousMenuBanner || visibleSettingsBanner != previousSettingsBanner || activityChanged || directoryMembershipChanged ||
-                a != available || networkCountChanged || fleetChanged
-            if surfaceChanged {
-                listeners = l; available = a; networkOnlineCount = onlineCount
-            }
+            let availableChanged = a != available
+            listeners = l; available = a; networkOnlineCount = onlineCount
             if (settingsChanged || inventoryChanged || settingsReceipt), let value = nextSettings ?? settings {
                 acceptSettings(value, hub: settingsHubHint, channelSave: settledControl ? projectedSave : nil, savedRequest: frame.request_id, sourceOp: frame.source_op)
             }
+            let menuHub = effectiveTargetHub
+            let menuListenersChanged = listenerRowsChanged &&
+                previousListeners.filter { $0.hub == menuHub } != l.filter { $0.hub == menuHub }
+            let fleetChanged = frame.fleet.map { entries in
+                let old = fleet.filter { $0.hub == menuHub }
+                let next = entries.filter { $0.hub == menuHub }
+                guard menuState.isOpen else { return next != old }
+                // menuWillOpen freezes rank, but all other Fleet changes remain live.
+                return !next.elementsEqual(old) { $0.withoutRecency == $1.withoutRecency }
+            } ?? false
             if let entries = frame.fleet { fleet = entries }
-            if surfaceChanged {
+            let menuReceipt = matched.map { $0.bannerOwner.scope.surface == .menu || $0.op == "hub_action" || Self.sessionControlOps.contains($0.op) } ?? false
+            if !hasRenderedState || updateChanged || menuReceipt || discoveryChanged || harnessesChanged ||
+                previousAppsConfigured != settings?.apps.contains(where: \.isConfigured) || previousMenuHub != menuHub ||
+                visibleMenuBanner != previousMenuBanner || activityChanged || hubRowsChanged || menuListenersChanged ||
+                availableChanged || fleetChanged {
                 hasRenderedState = true
                 rebuild(preservingEditor: true)
-                refreshDirectoryViews()
-            } else { updateStatusItem() }
-            // The daemon gates passive frames on its revision vector, which
-            // includes every Hub's directory revision. The summaries alone
-            // cannot distinguish an invalidation, so conservatively requery.
-            let directoryNeedsRefresh = activeDirectoryMode == .directory && frame.activity_hub != nil
-            if directoryVisible && (directoryMembershipChanged || networkCountChanged || !settingsChanges.isEmpty || activityNeedsRefresh || directoryNeedsRefresh) {
+            } else if listenerRowsChanged || networkCountChanged { updateStatusItem() }
+            if directoryDirty || directoryHubsChanged || activityChanged { refreshDirectoryViews() }
+            let legacyDirectoryChange = !hasDirectoryRevision && (hubRowsChanged || listenerRowsChanged || networkCountChanged || frame.activity_hub != nil)
+            let directoryNeedsRefresh = activeDirectoryMode == .directory && (directoryRevisionChanged || legacyDirectoryChange)
+            let authorityChanges = liveChanges.union(settingsChanges)
+            let scopedAuthorityChanged = previousDirectoryHub.isEmpty ? !authorityChanges.isEmpty : authorityChanges.contains(previousDirectoryHub)
+            if directoryVisible && (scopedAuthorityChanged || activityNeedsRefresh || directoryNeedsRefresh) {
                 queryDirectory()
             }
             if headless { diagnostic("state hubs=\(h.count) listeners=\(l.count)" + (a.isEmpty ? "" : " available=\(a.count)")) }
@@ -1840,6 +1900,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             guard mode == directoryHarnessFilter.wireMode else { return }
             directoryQueryAttempt.succeed(request)
             directoryQuerySynchronized = true
+            if let revision = frame.directory_revision { _ = workspaceNavigation.observeDirectoryRevision(revision) }
             let coverage = frame.effective_scope.flatMap { scope in
                 frame.query_outcome.map { DirectoryCoverage(scope: scope, outcome: $0, hubs: frame.hub_outcomes ?? []) }
             }
@@ -1884,6 +1945,57 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
 
     private static let directoryQueryOps = ["query_directory", "open_directory"]
 
+    // Bind the current row at action ingress, before the output queue can wait.
+    // An explicit stamp captured by a confirmation is never replaced here.
+    private func bindControlAction(_ action: inout [String: Any], operation: String, surface: ActionSurface) -> Bool {
+        let channel = Self.channelControlOps.contains(operation)
+        guard channel || Self.hubBoundOps.contains(operation) else { return true }
+        guard let hub = action["hub"] as? String ?? (channel ? effectiveChannelHub : nil), !hub.isEmpty else { return true }
+        let live = hubs.first { $0.name == hub }
+        let displayed = controlHub(hub)
+        func set(_ key: String, _ value: Any?) {
+            if action[key] == nil { action[key] = value }
+        }
+        if channel, let id = action["channel_id"] as? String,
+           let row = settingsChannels.inventory[hub]?.first(where: { $0.id == id }) {
+            set("expected_authority", row.channel_authority?.wireValue)
+            set("expected_channel_binding", row.channel_binding_revision)
+            if operation == "channel_save", action["scope"] as? String == "user",
+               let label = action["display_label"] as? String, let service = action["expected_service_identity"] as? String,
+               (row.channel_binding_revision != nil || action["expected_reuse_source"] != nil) {
+                guard let reuse = row.reusable_binding, let source = reuse.source_authority,
+                      label == reuse.display_label, service == row.service_identity,
+                      action["values"] as? [String: String] == reuse.values,
+                      channelHubReadiness(reuse.source_hub) == .connected,
+                      hubs.first(where: { $0.name == reuse.source_hub })?.action_authority.map({ $0 == source }) != false else {
+                    showStandaloneBanner("The suggested channel binding changed. Review the current channel before linking.", surface: surface, op: operation, hub: hub)
+                    rebuildSettingsPanel(tabs: [.channels])
+                    return false
+                }
+                set("expected_reuse_source", source.wireValue)
+            }
+        } else if operation == "set_human_device" {
+            // Attach and detach require an explicit displayed binding, including
+            // a JSON null when no record exists. Do not infer it from Inbox state.
+            return action["expected_authority"] != nil && action["expected_binding"] != nil
+        } else if Self.hubBoundOps.contains(operation) {
+            set("expected_authority", (live?.action_authority ?? displayed?.action_authority)?.wireValue)
+            if operation == "human_inbox_update" {
+                set("expected_node_id", displayed?.human_listener_id)
+            } else if ["unlisten_session", "set_listen_mode", "set_scope"].contains(operation),
+                      let listener = listeners.first(where: { row in
+                          guard row.hub == hub else { return false }
+                          if let id = action["listener_id"] as? String { return row.listener_id == id }
+                          return row.harness == action["harness"] as? String &&
+                              (action["session_id"] as? String).map { row.session_id.utf8.elementsEqual($0.utf8) } == true
+                      }) {
+                set("expected_binding", listener.local_binding?.wireValue)
+                if operation == "unlisten_session", listener.local_binding != nil { set("listener_id", listener.listener_id) }
+            }
+        }
+        return true
+    }
+
     func emit(_ action: [String: Any], userInitiated: Bool = true, appCheck: Bool = false, from origin: ActionSurface? = nil) {
         guard quitState == .running else { return }
         let operation = action["op"] as? String ?? ""
@@ -1896,6 +2008,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             menuBanner = nil; rebuild(preservingEditor: true)
         }
         var outgoing = action
+        guard bindControlAction(&outgoing, operation: operation, surface: surface) else { return }
         // Titles are display projections. Only rename_session authors a title.
         if operation == "listen_session" { outgoing.removeValue(forKey: "title") }
         let isParsePreview = operation == "paste_hub_invite" && (action["parse_only"] as? Bool == true)
@@ -1961,6 +2074,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             let editor = channel.map { channelEditorKey(hub: hub, channel: $0) }
             var pending = PendingControl(op: operation, hub: hub, target: target, appCheck: appCheck, bannerOwner: owner,
                                          channelEditor: editor, submitted: submitted)
+            if let authority = outgoing["expected_authority"],
+               let data = try? JSONSerialization.data(withJSONObject: authority) {
+                pending.expectedAuthority = try? JSONDecoder().decode(ChannelAuthority.self, from: data)
+            }
             pending.purgesData = operation == "setup_disconnect_all" && action["purge_data"] as? Bool == true
             if let key = editor {
                 if operation == "channel_pair" {
@@ -2012,7 +2129,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 save.setPending("Saving…")
             } else if settingsPanel != nil, hubMatchesMountedChannels(outgoing) { rebuildSettingsPanel(tabs: [.channels]) }
         }
-        if (Self.hubOrderOps + ["set_host_hub", "hub_action", "setup_toggle_hub", "setup_remove_hub", "human_inbox_update", "unlisten_all", "setup_apply", "setup_remove_app", "setup_disconnect_all"] + Self.sessionControlOps).contains(operation) {
+        if (Self.hubOrderOps + ["set_host_hub", "hub_action", "setup_toggle_hub", "setup_remove_hub", "set_human_device", "human_inbox_update", "unlisten_all", "setup_apply", "setup_remove_app", "setup_disconnect_all"] + Self.sessionControlOps).contains(operation) {
             rebuild(preservingEditor: true)
             if settingsPanel != nil, let tab = SettingsTab.affected(by: operation),
                tab != .channels || hubMatchesMountedChannels(outgoing) {
@@ -2025,7 +2142,9 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             mountedUpdates?.refresh()
         }
         if operation == "open_settings", let hub = outgoing["hub"] as? String, let request = outgoing["request_id"] as? String {
-            settingsChannels.subscription = (hub, request)
+            endChannelSettingsSubscription()
+            settingsChannels.subscription = .init(hub: hub, phase: .waiting(request))
+            scheduleReceiptExpiry(request: request, operation: operation)
         }
         if let request = outgoing["request_id"] as? String, Self.directoryQueryOps.contains(operation) {
             directoryQueryAttempt.start(request, in: workspaceNavigation)
