@@ -307,7 +307,8 @@ fn capture_png(
         ("settings" | "directory", Some(size)) => assert_eq!((width, height), size),
         ("settings", None) => assert_eq!((width, height), (1040, 920)),
         ("directory", _) => assert_eq!((width, height), (1472, 880)),
-        ("menu", _) => assert_eq!(width, 680),
+        ("menu", Some(size)) => assert_eq!((width, height), size),
+        ("menu", None) => assert_eq!(width, 680),
         _ => panic!("Unexpected screenshot surface: {surface}"),
     }
     assert!(height > 100);

@@ -6827,17 +6827,19 @@ fn generate_site_screenshots() {
         None => root().join("site/assets/screenshots"),
     };
     fs::create_dir_all(&output).unwrap();
-    let capture = |surface: &str, name: &str| {
-        let path = output.join(format!("{name}-dark.png"));
-        capture_png(&f, p, surface, &path, Some("dark"), None);
+    let capture = |surface: &str, name: &str, export: bool| {
+        if export {
+            let path = output.join(format!("{name}-dark.png"));
+            capture_png(&f, p, surface, &path, Some("dark"), None);
+        }
         let Some(matrix) = std::env::var_os("CITO_TEST_SNAPSHOT_DIR") else {
             return;
         };
         let matrix = std::path::PathBuf::from(matrix);
         let sizes: &[(u32, u32)] = match surface {
             "menu" => &[(340, 0)],
-            "directory" => &[(736, 440), (480, 420)],
-            "settings" => &[(520, 460), (480, 360)],
+            "directory" => &[(736, 440), (480, 420), (900, 560)],
+            "settings" => &[(520, 460), (480, 360), (680, 560)],
             _ => unreachable!(),
         };
         let resize = |width, height| {
@@ -6849,6 +6851,16 @@ fn generate_site_screenshots() {
             f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
             for &(width, height) in sizes {
                 resize(width, height);
+                if name == "settings-hubs-add" {
+                    let snapshot = inspect(&f, p);
+                    let viewport = snapshot.settings("settings_hubs_tab");
+                    let top = viewport["document_height"].as_f64().unwrap()
+                        - viewport["content_height"].as_f64().unwrap();
+                    f.send(
+                        p,
+                        json!({"op":"test_settings_scroll","offset":top.max(0.0)}),
+                    );
+                }
                 if height == 360 && matches!(name, "settings-channels" | "settings-hubs") {
                     let s = inspect(&f, p);
                     let (tab, rows): (&str, &[&str]) = if name == "settings-channels" {
@@ -6860,7 +6872,6 @@ fn generate_site_screenshots() {
                                 "external_channels_heading",
                                 "settings_channel:telegram",
                                 "hub_services_heading",
-                                "stratum_hub:telegram",
                             ],
                         )
                     } else {
@@ -6882,22 +6893,40 @@ fn generate_site_screenshots() {
                             "{name}/{style}: {id} is clipped"
                         );
                     }
+                    if name == "settings-channels" {
+                        // At compact height the secondary service can extend below the fold.
+                        f.send(p, json!({"op":"test_settings_scroll","offset":0}));
+                        let scrolled = inspect(&f, p).settings(tab);
+                        assert!(scrolled["fully_visible_rows"]
+                            .as_array()
+                            .unwrap()
+                            .contains(&json!("stratum_hub:telegram")));
+                        f.send(
+                            p,
+                            json!({"op":"test_settings_scroll","offset":n("content_y")}),
+                        );
+                    }
                 }
                 for appearance in ["light", "dark"] {
                     let path =
                         matrix.join(format!("{name}-{width}x{height}-{style}-{appearance}.png"));
-                    capture_png(
-                        &f,
-                        p,
-                        surface,
-                        &path,
-                        Some(appearance),
-                        (height > 0).then_some((2 * width, 2 * height)),
-                    );
+                    let snapshot = inspect_as(&f, p, Some(appearance));
+                    let sheet = snapshot.settings("confirmation_sheet");
+                    let pixels = if surface == "settings" && sheet.is_object() {
+                        Some((
+                            (sheet["width"].as_f64().unwrap() * 2.0) as u32,
+                            (sheet["height"].as_f64().unwrap() * 2.0) as u32,
+                        ))
+                    } else {
+                        (height > 0).then_some((2 * width, 2 * height))
+                    };
+                    capture_png(&f, p, surface, &path, Some(appearance), pixels);
                 }
             }
         }
         resize(sizes[0].0, sizes[0].1);
+        f.send(p, json!({"op":"test_tile_scroll_views","style":"legacy"}));
+        f.send(p, json!({"op":"test_appearance","appearance":"dark"}));
     };
 
     let manifests = crate::distribution::bundled_manifests(&root().join("plugins"));
@@ -6978,6 +7007,16 @@ fn generate_site_screenshots() {
     assert_eq!(channel["display_label"], "@alice");
     cfg["channels"] = paired["settings"]["channels"].clone();
     cfg["hubs"][0]["attachments"] = paired["hubs"][0]["attachments"].clone();
+    let channel_states = std::env::var_os("CITO_TEST_SNAPSHOT_DIR").map(|_| {
+        f.action_ok(json!({"op":"set_human_device","hub":"local","attach":false,
+            "expected_authority":paired["hubs"][0]["action_authority"],"expected_binding":paired["hubs"][0]["this_mac_human"]["binding"]}));
+        let detached = f.snapshot();
+        f.action_ok(json!({"op":"human_inbox_update","hub":"local","paused":true,
+            "expected_control_revision":detached["hubs"][0]["human_control_revision"]}));
+        let paused = f.snapshot();
+        f.action_ok(json!({"op":"channel_toggle","hub":"local","channel_id":"telegram","enabled":false}));
+        [detached, paused, f.snapshot()]
+    });
     f.stop(daemon);
     let mut frame = state_with_settings(cfg);
     frame["hubs"][0]["human_state_status"] = json!("current");
@@ -7048,7 +7087,24 @@ fn generate_site_screenshots() {
         menu.menu(&format!("candidate_hint:{reload}:build"))["text"],
         reload_hint
     );
-    capture("menu", "menu");
+    // Keep the published aspect ratio while showing both enrollment examples.
+    // The matrix below still captures the complete unfiltered fleet.
+    pick(&f, p, "fleet_device_picker", "this-mac");
+    let exported = inspect(&f, p);
+    assert_eq!(
+        exported.menu("fleet_device_picker")["selected_id"],
+        "this-mac"
+    );
+    capture_png(
+        &f,
+        p,
+        "menu",
+        &output.join("menu-dark.png"),
+        Some("dark"),
+        Some((680, 992)),
+    );
+    pick(&f, p, "fleet_device_picker", "");
+    capture("menu", "menu", false);
     render_png(&f, p, "menu", "menu-popover.png");
     f.send(p, json!({"op":"test_status_click"}));
     if std::env::var_os("CITO_TEST_SNAPSHOT_DIR").is_some() {
@@ -7213,7 +7269,7 @@ fn generate_site_screenshots() {
         directory.directory("dir_title:personal:example-0")["text"],
         "@alice (You)"
     );
-    capture("directory", "directory");
+    capture("directory", "directory", true);
     if std::env::var_os("CITO_TEST_SNAPSHOT_DIR").is_some() {
         control(&f, p, "dir_peer:personal:example-2");
         assert_eq!(
@@ -7227,8 +7283,21 @@ fn generate_site_screenshots() {
             composing.directory("directory_selection_actions")["hidden"],
             true
         );
-        render_png(&f, p, "directory", "directory-composing.png");
+        capture("directory", "directory-composing", false);
         control(&f, p, "composer_cancel");
+        control(&f, p, "close_directory");
+        f.send(
+            p,
+            json!({"op":"test_open_panel","surface":"directory","quick_select":true}),
+        );
+        send_fixture(
+            &f,
+            p,
+            json!({"op":"directory","peers":shown_peers,"matched_count":5,"online_count":5,"local_candidates":local_candidates,"local_candidate_total":2}),
+        );
+        capture("directory", "quick-search", false);
+        control(&f, p, "close_directory");
+        f.send(p, json!({"op":"test_open_panel","surface":"directory"}));
     }
 
     control(&f, p, "dir_mode:activity");
@@ -7405,13 +7474,13 @@ fn generate_site_screenshots() {
             .contains(&format!("\nTo: {address}\n")));
         control(&f, p, "details_done");
     }
-    capture("directory", "activity");
+    capture("directory", "activity", true);
     if std::env::var_os("CITO_TEST_SNAPSHOT_DIR").is_some() {
         control(&f, p, "reader_reply:work:example-0");
         let reply = inspect(&f, p);
         assert!(reply.directory("reader_reply:work:example-0").is_null());
         assert_eq!(reply.directory("composer_send")["text"], "Send ⏎");
-        render_png(&f, p, "directory", "inbox-reply.png");
+        capture("directory", "inbox-reply", false);
     }
     control(&f, p, "close_directory");
     control(&f, p, "open_settings");
@@ -7517,7 +7586,7 @@ fn generate_site_screenshots() {
                 }
                 assert_eq!(snapshot.settings("host_name")["text"], "studio");
                 let heading = snapshot.settings("connected_hubs_heading");
-                assert_eq!(heading["text"], "CONNECTED HUBS");
+                assert_eq!(heading["text"], "Connected Hubs");
                 assert!(
                     heading["y"].as_f64().unwrap()
                         > snapshot.settings("host_hub_card")["y"].as_f64().unwrap()
@@ -7534,7 +7603,7 @@ fn generate_site_screenshots() {
             }
             _ => unreachable!(),
         }
-        capture("settings", &format!("settings-{tab}"));
+        capture("settings", &format!("settings-{tab}"), true);
     }
     if std::env::var_os("CITO_TEST_SNAPSHOT_DIR").is_some() {
         control(&f, p, "host_hub_options");
@@ -7573,6 +7642,72 @@ fn generate_site_screenshots() {
                 .contains(&json!("host_hub_card"))
         );
         render_png(&f, p, "settings", "settings-apply-port-failed-running.png");
+        control(&f, p, "host_hub_options");
+        control(&f, p, "open_add_hub");
+        let host = "review-and-release-coordination.example.com";
+        let url = format!("https://{host}");
+        super::settlement::input(&f, p, "settings_hub_url", &url);
+        let preview = latest(&f, p, "paste_hub_invite");
+        // This fixture hosts no remote service; supply the reviewed display name without I/O.
+        let name = "review-and-release-coordination";
+        f.send(p, json!({"op":"hub_invite","request_id":preview["request_id"],"config":{"url":url,"resolved_name":name}}));
+        f.send(p, json!({"op":"test_end_editing"}));
+        assert_eq!(
+            inspect(&f, p).settings("hub_default_name")["text"],
+            format!("Default: {name}")
+        );
+        capture("settings", "settings-hubs-add", false);
+        control(&f, p, "cancel_add_hub");
+
+        let mut update = state_with_settings(builtin_settings_fixture(&inventory));
+        update["update"] = super::capabilities::update_fixture(
+            &paired["update"],
+            "standalone_managed",
+            "available",
+            Some("1.2.3"),
+        );
+        send_companion(&f, p, update);
+        control(&f, p, "open_updates");
+        assert_eq!(inspect(&f, p).settings("install_update")["enabled"], true);
+        capture("settings", "settings-updates", false);
+        control(&f, p, "close_updates");
+
+        // Use the daemon's local Hub frames for device, policy and destination states.
+        send_companion(&f, p, paired);
+        control(&f, p, "settings_tab:channels");
+        assert_eq!(
+            inspect(&f, p).settings("this_mac_attachment")["text"],
+            "Attached"
+        );
+        capture("settings", "settings-channels-attached", false);
+        control(&f, p, "toggle_this_mac");
+        assert_eq!(
+            inspect(&f, p).settings("confirmation_accept")["text"],
+            "Detach This Mac"
+        );
+        capture("settings", "settings-channels-confirmation", false);
+        control(&f, p, "confirmation_cancel");
+        for (state, (name, id, text)) in channel_states.unwrap().into_iter().zip([
+            (
+                "settings-channels-detached",
+                "this_mac_attachment",
+                "Detached",
+            ),
+            (
+                "settings-channels-inbox-paused",
+                "toggle_inbox",
+                "Resume Inbox",
+            ),
+            (
+                "settings-channels-destination-paused",
+                "toggle_channel:telegram",
+                "Resume",
+            ),
+        ]) {
+            send_companion(&f, p, state);
+            assert_eq!(inspect(&f, p).settings(id)["text"], text);
+            capture("settings", name, false);
+        }
     }
 }
 
