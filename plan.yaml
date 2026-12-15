@@ -79079,7 +79079,7 @@ phases:
   name: 'V107 Mac Experience Closure (M1..M12, S1..S9), Honest Oracle, Captures &
     Independent FULL Gate [REQUIRES_SKILL: contract-and-simplicity] [REQUIRES_SKILL:
     dse-closure]'
-  status: in_progress
+  status: done
   gate: All M1..M12 and S1..S9 contract invariants and passive non-repairing HeadlessOracle
     observation pass on the same HEAD; cargo test --workspace and cargo build --release
     pass with zero compiler warnings and zero weakened assertions; docs/EXPERIENCE.md
@@ -80067,7 +80067,7 @@ phases:
       Aqua unchecked checkbox substrate boundary + headless exclusions preserved.'
   - id: v107.gate
     name: Independent FULL Acceptance Gate (v107, no_repo_change)
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent FULL acceptance gate (`gate.report.v2`) for phase `v107` on the\
       \ post-`v107.fix-personal-outbound-mode-parity` HEAD (peer terminal acceptance\
@@ -80165,6 +80165,16 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-15T08:00:49.189251Z'
+    done_at: '2026-12-15T08:18:38.797431+00:00'
+    evidence: 'Validated /tmp/cito-v107-gate.report.json (gate-reviewer 570ce908 DELTA
+      bound to git:272cb1c1d7c1c48b95623c389def10fa9a01154e) via review_report_validator.py:
+      PASS / POSITIVE_GATE_EVIDENCE (21/21 requirements M1..M12, S1..S9 PROVEN within
+      scope, 0 blocking findings, 0 weakened assertions). Independent Hub -> daemon
+      -> AppKit probe confirmed personal-only committed delivery mode parity with
+      zero Hub credentials/admin controls, passive mode change preserving focused
+      editor, negative oracle rejection, and full cumulative closure over eafea299..272cb1c1
+      with explicit V107-V1 Aqua checkbox exception & 5 headless UNPROVEN exclusions
+      recorded.'
   - id: v107.fix-visual-scroll-docs-and-captures
     name: 'Repair Settings 480x360 Scroll Anchor & Channels Fit, DESIGN.md Sync, State-Matched
       Captures & Quick-Picker Reactivation Observability [REQUIRES_SKILL: dse-closure]'
