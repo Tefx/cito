@@ -80355,7 +80355,7 @@ phases:
   - id: v107.fix-channels-ownership-and-delivery
     name: 'Close Remaining v107.gate Findings (G1-CHANNEL-INVENTORY-OWNERSHIP, V107-CHANNEL-DELIVERY-MODE-PARITY)
       & Retired Oracle Residue [REQUIRES_SKILL: dse-closure]'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver ([REQUIRES_SKILL: dse-closure]):\n- Close the 2 remaining blocking findings\
       \ from `v107.gate` (`/tmp/cito-v107-gate.report.json`, target `4bca4676`) plus\
@@ -80450,3 +80450,5 @@ phases:
     depends_on:
     - v107.fix-gate-closure
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-15T04:24:49.873142Z'
