@@ -80634,7 +80634,7 @@ phases:
       + persisted ACK).
   - id: v107.fix-site-export-clock
     name: Fix Deterministic Site Screenshot Export Clock & Verify Byte Parity
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -80727,3 +80727,5 @@ phases:
     depends_on:
     - v107.fix-delivery-picker-sync-and-captures
     agent: software-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-15T06:30:23.571628Z'
