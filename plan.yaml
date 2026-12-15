@@ -79927,7 +79927,7 @@ phases:
     agent: integration-verifier
   - id: v107.verify-visual
     name: Independent Visual, Contrast & Design-Contract Capture Audit (no_repo_change)
-    status: claimed
+    status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent multimodal visual, contrast, typography, hierarchy,\
       \ and `docs/EXPERIENCE.md` (`UX-04`/`UX-05`, `MAC-01..09`) / `docs/DESIGN.md`\
@@ -80003,8 +80003,6 @@ phases:
     - v107.fix-visual-scroll-docs-and-captures
     - v107.fix-gate-closure
     agent: uiux-auditor
-    claimed_by: uiux-auditor
-    claimed_at: '2026-12-15T04:01:18.452134Z'
   - id: v107.gate
     name: Independent FULL Acceptance Gate (v107, no_repo_change)
     status: claimed
