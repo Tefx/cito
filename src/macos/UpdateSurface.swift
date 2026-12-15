@@ -105,6 +105,12 @@ final class UpdateSurface: NSView {
     var isConfirmingInstall: Bool { confirmation != nil }
     private var rendered: Presentation?
     private weak var primary: MenuControl?
+    private var layoutContent: (() -> Void)?
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        layoutContent?()
+    }
 
     init(companion: Companion) {
         self.companion = companion
@@ -114,7 +120,10 @@ final class UpdateSurface: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     func focusPrimary() {
-        if let primary { window?.makeFirstResponder(primary) }
+        if let primary {
+            primary.scrollToVisible(primary.bounds)
+            window?.makeFirstResponder(primary)
+        }
     }
 
     func requestInstall(_ candidate: UpdateCandidate, hasDrafts: Bool) {
@@ -174,36 +183,47 @@ final class UpdateSurface: NSView {
         let view = Presentation(update: state, pending: companion.pendingUpdateProgress,
                                 error: companion.updateOperationError ?? state?.error, confirmation: confirmation,
                                 restart: companion.draftRestartRequest, retryInstall: companion.updateInstallFailed)
-        guard rendered != view else { return }
+        guard rendered != view else { layoutContent?(); return }
         rendered = view
         let priorFocus = (window?.firstResponder as? MenuControl).flatMap { $0.isDescendant(of: self) ? $0.identifier?.rawValue : nil }
         MenuControl.clearHoverWhere { $0.isDescendant(of: self) }
         subviews.forEach { $0.removeFromSuperview() }
 
         let inset = CitoMetrics.settingsInset
-        let width = bounds.width - 2 * inset
-        let top = bounds.height
-        func label(_ title: String, _ id: String, down: CGFloat, height: CGFloat, size: CGFloat = 12,
+        let scroll = NSScrollView(frame: .zero)
+        scroll.identifier = NSUserInterfaceItemIdentifier("updates_details_scroll")
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        let document = NSView(frame: .zero)
+        scroll.documentView = document
+        addSubview(scroll)
+        var rows: [(gap: CGFloat, views: [NSView])] = []
+        func addRow(_ views: [NSView], gap: CGFloat = CitoMetrics.relatedGap) {
+            views.forEach { document.addSubview($0) }
+            rows.append((gap, views))
+        }
+        func label(_ title: String, _ id: String, size: CGFloat = CitoMetrics.rowText,
                    weight: NSFont.Weight = .regular, color: NSColor = .labelColor) -> NSTextField {
-            let label = textLabel(title, NSRect(x: inset, y: top - down - height, width: width, height: height), size: size, weight: weight, color: color)
+            let label = NSTextField(wrappingLabelWithString: title)
+            label.font = .systemFont(ofSize: size, weight: weight)
+            label.textColor = color
             label.identifier = NSUserInterfaceItemIdentifier(id)
-            label.autoresizingMask = [.width, .minYMargin]
-            addSubview(label)
             return label
         }
         func button(_ title: String, _ id: String, action: @escaping () -> Void) -> MenuControl {
-            let button = MenuControl(title, frame: NSRect(x: 0, y: 0, width: 0, height: 24))
+            let button = MenuControl(title, frame: NSRect(x: 0, y: 0, width: 0, height: CitoMetrics.majorSectionGap))
             button.identifier = NSUserInterfaceItemIdentifier(id)
-            button.autoresizingMask = [.minYMargin]
             button.pressed = action
-            addSubview(button)
             return button
         }
         let installed = state.map { "Installed version: v\($0.current_version)" } ?? "Installed version unavailable"
         let back = button("Back to Settings", "close_updates") { [weak companion] in companion?.closeUpdates() }
-        let title = label("Updates", "updates_title", down: 14, height: 24, size: 17, weight: .semibold)
-        layoutBar(in: self, insetLeft: inset, insetRight: inset, y: top - 38, height: 24, flexible: title, trailing: [back])
-        _ = label(installed, "updates_installed_version", down: 47, height: 16, color: CitoPalette.secondaryText)
+        let title = textLabel("Updates", .zero, size: CitoMetrics.primaryText, weight: .semibold)
+        title.identifier = NSUserInterfaceItemIdentifier("updates_title")
+        addSubview(title)
+        addSubview(back)
+        addRow([label(installed, "updates_installed_version", size: CitoMetrics.supportingBodyText, color: CitoPalette.secondaryText)])
 
         let release: URL = Self.validatedReleaseURL(state?.release_url)
         let checkForUpdates = { [weak self, weak companion] in
@@ -218,7 +238,6 @@ final class UpdateSurface: NSView {
         notes.setAccessibilityRole(.link)
         notes.toolTip = release.absoluteString
         check.isEnabled = !companion.updateBusy && confirmation == nil && view.restart == nil
-        layoutBar(in: self, insetLeft: inset, y: top - 101, height: 24, leading: [check, notes])
 
         let progress: UpdateState.Progress
         switch state?.progress {
@@ -244,11 +263,12 @@ final class UpdateSurface: NSView {
             default: status = available
             }
         }
-        _ = label(status, "update_status", down: 123, height: 18, weight: .semibold,
-                  color: progress == .failed ? CitoPalette.dangerText : .labelColor)
-        primary = check.isEnabled ? check : back
+        addRow([label(status, "update_status", weight: .semibold,
+                      color: progress == .failed ? CitoPalette.dangerText : .labelColor)], gap: CitoMetrics.sectionGap)
         let restart = view.restart
-        var recovery: [MenuControl] = []
+        var primaryAction: MenuControl?
+        var homebrewRetry: MenuControl?
+        var failureDetail: NSTextField?
         if confirmation != nil || restart != nil {
             let message: String
             let action: String
@@ -260,32 +280,27 @@ final class UpdateSurface: NSView {
                 message = "You have unsaved drafts. Updating will restart Cito and may discard them."
                 action = "Update & Restart Anyway"
             }
-            let prompt = label(message, "update_confirmation", down: 150, height: 44)
-            prompt.maximumNumberOfLines = 2
-            prompt.lineBreakMode = .byWordWrapping
+            addRow([label(message, "update_confirmation")])
             let cancel = button(restart == nil ? "Cancel" : "Cancel Update", "cancel_update_confirmation") {}
             cancel.pressed = { [weak self, weak cancel] in
-                guard let self, cancel?.superview === self, rendered == view else { return }
+                guard let self, cancel?.isDescendant(of: self) == true, rendered == view else { return }
                 cancelConfirmation()
             }
             let accept = button(action, "confirm_update") {}
             accept.pressed = { [weak self, weak accept] in
-                guard let self, accept?.superview === self, rendered == view else { return }
+                guard let self, accept?.isDescendant(of: self) == true, rendered == view else { return }
                 if let restart {
                     guard companion.draftRestartRequest == restart else { return }
                     companion.decideRestart(restart, confirm: true)
                 } else { confirmInstall() }
             }
             accept.style = .prominent
-            layoutBar(in: self, insetLeft: inset, y: top - 229, height: 24, leading: [cancel, accept])
-            primary = cancel
+            accept.label.font = .systemFont(ofSize: CitoMetrics.rowText, weight: .semibold)
+            addRow([cancel, accept], gap: CitoMetrics.groupGap)
+            primaryAction = cancel
         } else if progress == .failed {
             let error = view.error ?? "Cito could not complete the update operation."
-            let detail = label(error, "update_error", down: 150, height: 55, color: CitoPalette.dangerText)
-            detail.maximumNumberOfLines = 3
-            detail.lineBreakMode = .byWordWrapping
-            detail.cell?.truncatesLastVisibleLine = true
-            detail.toolTip = error
+            failureDetail = label(error, "update_error", color: CitoPalette.dangerText)
             let retry: MenuControl
             if view.retryInstall, let candidate, !candidate.homebrew {
                 retry = button("Retry Install", "retry_update") { [weak self] in
@@ -295,31 +310,32 @@ final class UpdateSurface: NSView {
                 retry = button("Check Again", "retry_update", action: checkForUpdates)
             }
             retry.isEnabled = !companion.updateBusy
-            recovery.append(retry)
-            if state?.install_ownership != .homebrewManaged {
+            retry.style = .prominent
+            retry.label.font = .systemFont(ofSize: CitoMetrics.rowText, weight: .semibold)
+            if state?.install_ownership == .homebrewManaged {
+                homebrewRetry = retry
+            } else {
                 let manualURL = Self.releases.appendingPathComponent("latest/download/Cito-macos-arm64.dmg")
                 let manual = button("Download Manually", "download_update_manually") { [weak companion] in
                     companion?.openExternalHTTPS(manualURL.absoluteString)
                 }
                 manual.setAccessibilityRole(.link)
                 manual.toolTip = manualURL.absoluteString
-                recovery.append(manual)
+                addRow([retry, manual], gap: CitoMetrics.groupGap)
             }
-            primary = retry
+            primaryAction = retry
         } else if let candidate, !candidate.homebrew, progress == .idle {
             let install = button(candidate.major ? "Review Major Update…" : "Update & Restart", "install_update") { [weak self, weak companion] in
                 guard let companion else { return }
                 self?.requestInstall(candidate, hasDrafts: companion.hasUnsavedDrafts)
             }
             install.style = .prominent
-            layoutBar(in: self, insetLeft: inset, y: top - 181, height: 24, leading: [install])
-            primary = install
+            install.label.font = .systemFont(ofSize: CitoMetrics.rowText, weight: .semibold)
+            addRow([install], gap: CitoMetrics.groupGap)
+            primaryAction = install
         }
         if state?.install_ownership == .homebrewManaged {
-            // Share the recovery row with Retry, leaving the Settings footer clear
-            // even at the minimum 268 pt content height.
-            let down: CGFloat = progress == .failed ? 208 : 155
-            _ = label("Update Cito with Homebrew", "update_homebrew_title", down: down, height: 18, weight: .semibold)
+            addRow([label("Update Cito with Homebrew", "update_homebrew_title", weight: .semibold)], gap: CitoMetrics.groupGap)
             let command = "brew upgrade --cask tefx/tap/cito"
             let copy = button(command, "copy_update_homebrew_command") {}
             copy.reservedTitles = [(command, nil), ("✓ Copied", nil)]
@@ -327,11 +343,58 @@ final class UpdateSurface: NSView {
             copy.label.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
             copy.setAccessibilityLabel("Copy Homebrew upgrade command: \(command)")
             copy.toolTip = "Copy \(command)"
-            recovery.append(copy)
-            layoutBar(in: self, insetLeft: inset, y: top - down - 48, height: 24, leading: recovery)
-        } else if !recovery.isEmpty {
-            layoutBar(in: self, insetLeft: inset, y: top - 240, height: 24, leading: recovery)
+            if primaryAction == nil && candidate?.homebrew == true && progress == .idle {
+                copy.style = .prominent
+                primaryAction = copy
+            }
+            addRow([homebrewRetry, copy].compactMap { $0 }, gap: CitoMetrics.inlineGap)
         }
+        if primaryAction == nil && check.isEnabled {
+            check.style = .prominent
+            check.label.font = .systemFont(ofSize: CitoMetrics.rowText, weight: .semibold)
+            primaryAction = check
+        }
+        primary = primaryAction ?? back
+        addRow([check, notes], gap: primaryAction === check ? CitoMetrics.groupGap : CitoMetrics.sectionGap)
+        if let failureDetail { addRow([failureDetail], gap: CitoMetrics.groupGap) }
+        layoutContent = { [weak self, weak companion] in
+            guard let self else { return }
+            let headerHeight = 2 * CitoMetrics.majorSectionGap
+            layoutBar(in: self, insetLeft: inset, insetRight: inset, y: bounds.height - 38,
+                      height: CitoMetrics.majorSectionGap, flexible: title, trailing: [back])
+            let oldTop = max(0, document.frame.height - scroll.contentSize.height - scroll.contentView.bounds.minY)
+            if let style = companion?.testScrollerStyleOverride, scroll.scrollerStyle != style { scroll.scrollerStyle = style }
+            let scrollInset = CitoMetrics.relatedGap
+            let documentInset = inset - scrollInset
+            scroll.frame = NSRect(x: scrollInset, y: scrollInset, width: bounds.width - 2 * scrollInset,
+                                  height: max(0, bounds.height - headerHeight - scrollInset))
+            // Measure against the narrower legacy viewport too, so the arrival
+            // of a scrollbar cannot make the measured document too short.
+            let width = scroll.bounds.width - 2 * documentInset - NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+            let heights = rows.map { row in
+                row.views.map { view in
+                    (view as? NSTextField)?.measuredHeight(forWidth: width) ?? view.frame.height
+                }.max() ?? 0
+            }
+            let height = zip(rows, heights).reduce(CitoMetrics.sectionGap) { $0 + $1.0.gap + $1.1 }
+            document.frame.size.height = max(height, scroll.contentSize.height)
+            scroll.tile()
+            document.frame.size.width = scroll.contentSize.width
+            var top = document.frame.height
+            for (row, height) in zip(rows, heights) {
+                top -= row.gap + height
+                if let label = row.views.first as? NSTextField {
+                    label.frame = NSRect(x: documentInset, y: top, width: document.bounds.width - 2 * documentInset, height: height)
+                } else {
+                    layoutBar(in: document, insetLeft: documentInset, insetRight: documentInset, y: top, height: height,
+                              spacing: CitoMetrics.relatedGap, leading: row.views)
+                }
+            }
+            let maxY = max(0, document.frame.height - scroll.contentSize.height)
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, maxY - oldTop)))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+        layoutContent?()
         window?.recalculateKeyViewLoop()
         if let priorFocus {
             if let same: MenuControl = companion.findView(in: self, id: priorFocus), same.canBecomeKeyView {

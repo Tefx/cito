@@ -10,25 +10,74 @@ func makeMCPCopyControl(id: String, height: CGFloat = 24) -> MenuControl {
     return control
 }
 
-private final class SettingsHubForm: SurfaceView {
+private final class SettingsHubForm: SurfaceView, NSTextFieldDelegate {
+    weak var companion: Companion?
     var settlementFocus: [String]?
     var equalColumns: (left: [NSView], right: [NSView])? { didSet { layoutEqualColumns() } }
-    private var errorSlot: (label: NSTextField, midY: CGFloat, height: CGFloat)?
+    var measurementWidth: CGFloat = 0
+    var nameNotice: NSTextField?
+    private var nameSpace: CGFloat = 0
+    private var errorLabel: NSTextField?
     private var mcpRow: (view: NSView, url: String)?
+    private static let footerY = 40.0
+    private static let mcpSpace = CitoMetrics.majorSectionGap + CitoMetrics.relatedGap
+
+    func control(_ control: NSControl, textShouldBeginEditing fieldEditor: NSText) -> Bool {
+        companion?.control(control, textShouldBeginEditing: fieldEditor) ?? false
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        companion?.clearLocalHubValidationError()
+        companion?.controlTextDidChange(notification)
+        companion?.refreshMountedHubFormNotices(self)
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        companion?.controlTextDidEndEditing(notification)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        companion?.control(control, textView: textView, doCommandBy: selector) ?? false
+    }
+
+    // Grow below the fields without replacing or moving a live editor in window coordinates.
+    private func resizeFooter(by delta: CGFloat) {
+        guard delta != 0 else { return }
+        frame = NSRect(x: frame.minX, y: frame.minY - delta, width: frame.width, height: frame.height + delta)
+        for child in subviews where child !== mcpRow?.view && child.frame.minY >= Self.footerY {
+            child.frame.origin.y += delta
+        }
+    }
+
+    func setDefaultName(_ text: String?) {
+        guard let nameNotice, nameNotice.stringValue != (text ?? "") || nameNotice.isHidden != (text == nil) else { return }
+        nameNotice.stringValue = text ?? ""
+        nameNotice.isHidden = text == nil
+        let height = text == nil ? 0 : nameNotice.measuredHeight(forWidth: measurementWidth)
+        nameNotice.frame.size.height = height
+        let needed = text == nil ? 0 : max(0, nameNotice.frame.maxY + CitoMetrics.relatedGap - bounds.height + nameSpace)
+        let delta = needed - nameSpace
+        // This notice sits above the name field. Keep the form top fixed.
+        if delta != 0 {
+            frame = NSRect(x: frame.minX, y: frame.minY - delta, width: frame.width, height: frame.height + delta)
+        }
+        nameSpace = needed
+    }
 
     @discardableResult
     func setMCPURL(_ url: String?, copy: @escaping (String, MenuControl) -> Void) -> Bool {
         guard mcpRow?.url != url else { return false }
-        let oldHeight: CGFloat = mcpRow == nil ? 0 : 32
+        let oldHeight = mcpRow == nil ? 0 : Self.mcpSpace
         mcpRow?.view.removeFromSuperview()
         mcpRow = nil
         if let url {
-            let row = NSView(frame: NSRect(x: 0, y: 40, width: bounds.width, height: 24))
+            let row = NSView(frame: NSRect(x: 0, y: Self.footerY, width: bounds.width, height: CitoMetrics.majorSectionGap))
             row.identifier = NSUserInterfaceItemIdentifier("hub_mcp_row")
             row.autoresizingMask = [.width]
-            let title = textLabel("MCP URL", NSRect(x: 0, y: 0, width: 52, height: 14),
-                                  size: 10, weight: .semibold, color: CitoPalette.secondaryText)
-            let label = textLabel(url, NSRect(x: 0, y: 0, width: 0, height: 16), size: 11.5, weight: .medium)
+            let title = textLabel("MCP URL", .zero, size: CitoMetrics.supportingText, weight: .semibold,
+                                  color: CitoPalette.secondaryText)
+            title.frame.size.width = title.requiredSingleLineWidth
+            let label = textLabel(url, .zero, size: CitoMetrics.supportingBodyText, weight: .medium)
             label.identifier = NSUserInterfaceItemIdentifier("hub_mcp_url")
             label.lineBreakMode = .byTruncatingMiddle; label.toolTip = url
             let control = makeMCPCopyControl(id: "copy_remote_hub_mcp_url")
@@ -37,15 +86,8 @@ private final class SettingsHubForm: SurfaceView {
             layoutBar(in: row, insetLeft: 14, insetRight: 14, y: 0, height: 24, leading: [title], flexible: label, trailing: [control])
             mcpRow = (row, url)
         }
-        let delta = (mcpRow == nil ? 0 : 32) - oldHeight
-        if delta != 0 {
-            // Grow below the existing fields so the live editor stays in place.
-            frame = NSRect(x: frame.minX, y: frame.minY - delta, width: frame.width, height: frame.height + delta)
-            for child in subviews where !["cancel_add_hub", "submit_add_hub"].contains(child.identifier?.rawValue ?? "") {
-                child.frame.origin.y += delta
-            }
-            errorSlot?.midY += delta
-        }
+        let delta = (mcpRow == nil ? 0 : Self.mcpSpace) - oldHeight
+        resizeFooter(by: delta)
         if let mcpRow { addSubview(mcpRow.view) }
         return delta != 0
     }
@@ -54,38 +96,37 @@ private final class SettingsHubForm: SurfaceView {
         super.resizeSubviews(withOldSize: oldSize)
         guard bounds.width != oldSize.width else { return }
         layoutEqualColumns()
-        layoutError()
     }
 
-    func setError(_ error: Companion.HubInlineError?, frame: NSRect, maximumLines: Int = 0) {
+    func setError(_ error: Companion.HubInlineError?) {
+        let oldSpace = errorLabel.map { $0.frame.height + CitoMetrics.relatedGap } ?? 0
         guard let error else {
-            errorSlot?.label.removeFromSuperview()
-            errorSlot = nil
+            errorLabel?.removeFromSuperview()
+            errorLabel = nil
+            resizeFooter(by: -oldSpace)
             return
         }
-        let label = errorSlot?.label ?? NSTextField(labelWithString: error.message)
-        label.stringValue = error.message; label.toolTip = error.message
-        label.font = .systemFont(ofSize: 10)
-        label.textColor = CitoPalette.dangerText
-        label.maximumNumberOfLines = maximumLines
-        label.lineBreakMode = .byWordWrapping
-        label.cell?.truncatesLastVisibleLine = maximumLines > 0
-        label.frame = frame
-        if errorSlot == nil {
+        let label = errorLabel ?? NSTextField(wrappingLabelWithString: error.message)
+        label.stringValue = error.message
+        label.toolTip = error.message
+        label.font = .systemFont(ofSize: CitoMetrics.supportingBodyText)
+        label.textColor = error.advisory ? CitoPalette.warningText : CitoPalette.dangerText
+        let height = label.measuredHeight(forWidth: measurementWidth)
+        resizeFooter(by: height + CitoMetrics.relatedGap - oldSpace)
+        label.frame = NSRect(x: 14, y: Self.footerY + (mcpRow == nil ? 0 : Self.mcpSpace), width: bounds.width - 28, height: height)
+        if errorLabel == nil {
             label.identifier = NSUserInterfaceItemIdentifier("add_hub_error")
             label.autoresizingMask = [.width]
             addSubview(label)
+            errorLabel = label
         }
-        errorSlot = (label, frame.midY, frame.height)
-        layoutError()
     }
 
-    private func layoutError() {
-        guard let (label, midY, capacity) = errorSlot else { return }
-        var frame = label.frame
-        frame.size.height = min(capacity, label.measuredHeight(forWidth: frame.width))
-        frame.origin.y = midY - frame.height / 2
-        label.frame = frame
+    func revealError() {
+        guard let errorLabel else { return }
+        // Keep both the diagnostic and the submit row in reach without taking focus.
+        let height = min(errorLabel.frame.maxY + CitoMetrics.inlineGap, enclosingScrollView?.contentSize.height ?? bounds.height)
+        scrollToVisible(NSRect(x: 0, y: errorLabel.frame.maxY + CitoMetrics.inlineGap - height, width: bounds.width, height: height))
     }
 
     private func layoutEqualColumns() {
@@ -169,6 +210,7 @@ extension Companion {
                     authority_epoch: hub.authority_epoch, trust: hub.trust, endpoint: hub.endpoint, capabilities: readiness.capabilities,
                     mcp_enabled: hub.mcp_enabled, mcp_url: hub.mcp_url)
                 row.auto_listen = hub.auto_listen
+                row.action_authority = hub.action_authority
                 return row
             }
         }
@@ -179,6 +221,7 @@ extension Companion {
                 principal_id: hub.principal_id, sub: hub.sub, can_configure_hub: hub.can_configure_hub,
                 authority_epoch: hub.authority_epoch, trust: hub.trust, endpoint: hub.endpoint, capabilities: hub.capabilities)
             row.auto_listen = hub.auto_listen
+            row.action_authority = hub.action_authority
             return row
         }
     }
@@ -314,18 +357,77 @@ extension Companion {
         refreshMountedOIDCDisclosure()
         if settingsFieldControls["settings_hub_url"]?.currentEditor() == nil { refreshMountedHubTrust() }
         settingsFieldControls["settings_hub_name"]?.setEntryPlaceholder(hubNamePlaceholder)
-        if let form = submit.superview as? SettingsHubForm,
-           let cancel: MenuControl = findView(in: form, id: "cancel_add_hub") {
-            if updateHubFormMCPRow(form), let scroll = form.enclosingScrollView, let document = scroll.documentView {
-                positionSharingCard(in: document)
-                preserveHubViewport(in: scroll, fitting: document)
-            }
-            // Use the space beside the actions until the full layout can expand
-            // without moving the clip view or detaching the field editor.
-            let height: CGFloat = 26
-            form.setError(hubForm.error, frame: NSRect(x: 14, y: cancel.frame.midY - height / 2,
-                                                     width: cancel.frame.minX - 14 - CitoMetrics.gap, height: height), maximumLines: 2)
+        if let form = submit.superview as? SettingsHubForm { refreshMountedHubFormNotices(form) }
+    }
+
+    fileprivate func refreshMountedHubFormNotices(_ form: SettingsHubForm) {
+        let oldHeight = form.frame.height
+        updateHubFormMCPRow(form)
+        form.setDefaultName(hubForm.proposedName.map { "Default: \($0)" })
+        form.setError(hubForm.error ?? preflightHubError)
+        if oldHeight != form.frame.height, let scroll = form.enclosingScrollView, let document = scroll.documentView {
+            positionSharingCard(in: document)
+            preserveHubViewport(in: scroll, fitting: document)
         }
+    }
+
+    private var preflightHubError: HubInlineError? {
+        guard hubForm.isOpen, hubForm.clipboardSource == nil, !hubForm.isInviteDraft,
+              !hubForm.reviewingInvite, hubForm.pendingSave == nil else { return nil }
+        let knownHubs = settings?.hubs ?? hubs
+        let endpoint = hubForm.knownEndpoint(knownHubs: knownHubs)
+        return hubValidationError(knownHubs: knownHubs, endpoint: endpoint, submitting: false).map { .init($0) }
+    }
+
+    fileprivate func clearLocalHubValidationError() {
+        guard !draftEditFenceActive, let error = hubForm.error, error.owner == nil else { return }
+        let knownHubs = settings?.hubs ?? hubs
+        let endpoint = hubForm.knownEndpoint(knownHubs: knownHubs)
+        if error.message == hubValidationError(knownHubs: knownHubs, endpoint: endpoint, submitting: true) {
+            hubForm.error = nil
+        }
+    }
+
+    private func hubValidationError(knownHubs: [Hub], endpoint: String?, submitting: Bool) -> String? {
+        let url = hubForm.effectiveURL
+        let validationURL = url.trimmedWhitespace
+        if !hubForm.name.trimmedWhitespace.isEmpty {
+            let name = hubForm.name == hubForm.originalName ? hubForm.originalName : normalizeHubName(hubForm.name)
+            if name.isEmpty { return "Hub name must contain a letter or number." }
+            if !hubForm.isEditing && hubForm.join == nil && knownHubs.contains(where: { hub in
+                guard hub.name.lowercased() == name.lowercased() else { return false }
+                if hub.is_builtin == true { return true }
+                if let endpoint, let saved = hub.endpoint { return endpoint != saved }
+                // Exact spelling needs no preview. Otherwise defer same-name rejoin to the daemon.
+                return hub.name != name && !hub.url.utf8.elementsEqual(url.utf8)
+            }) { return "Hub name already exists. Choose a different name." }
+        }
+        if submitting || !validationURL.isEmpty {
+            if validationURL != "local" && validationURL != "local://" &&
+                !["http://", "https://"].contains(where: { validationURL.lowercased().hasPrefix($0) }) {
+                return "Hub URL must start with http:// or https://."
+            }
+        }
+        if hubForm.authMode == .token {
+            if hubForm.tokenBinding == .unbound && (submitting || validationURL.isEmpty) {
+                return "Enter the Hub URL for this token."
+            }
+            if (submitting || !validationURL.isEmpty), !hubForm.isEditing, hubForm.token.trimmedWhitespace.isEmpty,
+               hubForm.join?.config.review?.has_saved_token != true, hubForm.join?.config.review?.has_invite_token != true {
+                return "Shared access token is required."
+            }
+            if hubForm.join == nil, case let .bound(_, boundEndpoint?) = hubForm.tokenBinding,
+               let endpoint, boundEndpoint != endpoint {
+                return "Hub URL changed. Enter a token for this Hub."
+            }
+        }
+        if hubForm.authMode == .oidc {
+            let port = hubForm.redirectPort.trimmedWhitespace
+            if !port.isEmpty && !(Int(port).map { (0...65535).contains($0) } ?? false) {
+                return "Redirect port must be an integer from 0 to 65535."
+            }
+        }
+        return nil
     }
 
     @discardableResult
@@ -387,29 +489,40 @@ extension Companion {
         }
         let apply: MenuControl? = findView(in: card, id: "apply_host_hub_port")
         if let apply { updateHostPortApply(apply, committedPort: settings?.host_hub.port ?? 4291) }
+        if let scroll = card.enclosingScrollView, let document = scroll.documentView,
+           updateSharingNotice(in: card, allowance: settingsScrollerAllowance(scroll)) {
+            preserveHubViewport(in: scroll, fitting: document)
+        }
+    }
+
+    @discardableResult
+    private func updateSharingNotice(in card: NSView, allowance: CGFloat) -> Bool {
         let existing: NSTextField? = findView(in: card, id: "host_hub_error")
-        guard let error = hostError else { existing?.removeFromSuperview(); return }
-        let notice = error.message
-        let label = existing ?? NSTextField(labelWithString: notice)
-        if existing == nil {
-            // Reserve the otherwise unused space beside the disclosure when a
-            // receipt arrives while an editor must stay mounted.
-            let x = options.frame.maxX + CitoMetrics.gap
-            label.frame = NSRect(x: x, y: options.frame.midY - 7, width: card.bounds.width - x - 14, height: 14)
-            label.font = .systemFont(ofSize: 11)
+        let oldSpace = existing.map { $0.frame.height + CitoMetrics.relatedGap } ?? 0
+        let label: NSTextField?
+        if let error = hostError {
+            let notice = existing ?? NSTextField(wrappingLabelWithString: error.message)
+            notice.identifier = NSUserInterfaceItemIdentifier("host_hub_error")
+            notice.font = .systemFont(ofSize: CitoMetrics.supportingBodyText)
+            notice.stringValue = error.message
+            notice.toolTip = error.message
+            notice.textColor = error.advisory ? CitoPalette.warningText : CitoPalette.dangerText
+            let width = card.bounds.width - 28
+            notice.frame = NSRect(x: 14, y: CitoMetrics.relatedGap, width: width,
+                                  height: notice.measuredHeight(forWidth: width - allowance))
+            notice.autoresizingMask = [.width]
+            label = notice
+        } else {
+            existing?.removeFromSuperview()
+            label = nil
         }
-        if existing == nil || (label.stringValue != notice &&
-            measureWrappedHeight(notice, width: label.bounds.width, font: .systemFont(ofSize: 11)) > label.bounds.height) {
-            label.maximumNumberOfLines = 1
-            label.lineBreakMode = .byTruncatingTail
+        let delta = (label.map { $0.frame.height + CitoMetrics.relatedGap } ?? 0) - oldSpace
+        if delta != 0 {
+            card.frame = NSRect(x: card.frame.minX, y: card.frame.minY - delta, width: card.frame.width, height: card.frame.height + delta)
+            for child in card.subviews where child !== label { child.frame.origin.y += delta }
         }
-        label.stringValue = notice; label.toolTip = notice
-        label.textColor = error.advisory ? CitoPalette.warningText : CitoPalette.dangerText
-        if existing == nil {
-            label.identifier = NSUserInterfaceItemIdentifier("host_hub_error")
-            label.autoresizingMask = [.width]
-            card.addSubview(label)
-        }
+        if existing == nil, let label { card.addSubview(label) }
+        return delta != 0
     }
 
     private func layoutSharingHeader(_ header: NSView, title: NSTextField, status: NSTextField, toggle: MenuControl, host: HostHubSummary) {
@@ -642,8 +755,11 @@ extension Companion {
     private func mountTrustPills(in card: NSView, id: String, title: String, x: CGFloat, y: CGFloat,
                                  allowance: CGFloat, enabled: Bool = true, selected: HubTrust,
                                  changed: @escaping (HubTrust) -> Void) {
-        let label = textLabel(title, NSRect(x: 14, y: y + 6, width: x - 20, height: 14),
-                              size: 10, weight: .semibold, color: CitoPalette.secondaryText)
+        let label = textLabel(title, NSRect(x: 14, y: 0, width: 0, height: 0),
+                              size: CitoMetrics.supportingText, weight: .semibold, color: CitoPalette.secondaryText)
+        label.frame.size.width = label.requiredSingleLineWidth
+        label.frame.origin.y = y + (26 - label.frame.height) / 2
+        let trackX = max(x, label.frame.maxX + CitoMetrics.relatedGap)
         let help = "Fences incoming messages with a prompt-injection warning before waking coding agents"
         label.toolTip = help
         card.addSubview(label)
@@ -656,7 +772,7 @@ extension Companion {
             pill.pressed = { changed(trust) }
             return pill
         }
-        SegmentBar.mount(in: card, frame: NSRect(x: x, y: y, width: card.bounds.width - x - 14 - allowance, height: 26),
+        SegmentBar.mount(in: card, frame: NSRect(x: trackX, y: y, width: card.bounds.width - trackX - 14 - allowance, height: 26),
                            id: id + "_track", segments: pills,
                            selected: pills.first { $0.identifier?.rawValue == "\(id):\(selected.rawValue)" })
     }
@@ -690,21 +806,17 @@ extension Companion {
             invite_command: "cito setup --hub lan --url http://127.0.0.1:4291 --default", auth_mode: nil, error: nil
         )
         let hasAddressChoice = hostHub.tailscale_url != nil && hostHub.lan_url != nil && hostHub.tailscale_url != hostHub.lan_url
-        let noticeHeight = hostError.map {
-            max(18, measureWrappedHeight($0.message, width: fieldWidth - allowance, font: .systemFont(ofSize: 11)))
-        } ?? 0
         let nameHeight: CGFloat = 28
-        let nameSpace: CGFloat = hostNameSettings == nil ? 0 : nameHeight + 8
         let primary = hostHub.enabled || hostHub.running
         let addressSpace: CGFloat = primary ? (hasAddressChoice ? 58 : 30) : 0
         let optionSpace: CGFloat = hostOptionsVisible ? 164 : 0
-        let hostHeight = 72 + addressSpace + optionSpace + (noticeHeight == 0 ? 0 : noticeHeight + 8)
+        let hostHeight = 3 * CitoMetrics.majorSectionGap + addressSpace + optionSpace
         let hostCard = roundedView(NSRect(x: inset, y: 0, width: cardWidth, height: hostHeight), radius: 10,
             color: CitoPalette.channelCardFill, border: CitoPalette.channelCardBorder)
         hostCard.autoresizingMask = [.width]
         hostCard.identifier = NSUserInterfaceItemIdentifier("host_hub_card")
-        let hostTitle = textLabel("", NSRect(x: 14, y: 0, width: 0, height: 17), size: 13, weight: .semibold)
-        let liveStatus = textLabel("", NSRect(x: 0, y: 0, width: 0, height: 16), size: 11, weight: .medium)
+        let hostTitle = textLabel("Share This Mac as a Hub", .zero, size: CitoMetrics.sectionFont.pointSize, weight: .semibold)
+        let liveStatus = textLabel("Stopped", .zero, size: CitoMetrics.supportingText, weight: .medium)
         liveStatus.identifier = NSUserInterfaceItemIdentifier("host_hub_live_state")
         hostTitle.identifier = NSUserInterfaceItemIdentifier("host_hub_title")
         let header = NSView(frame: NSRect(x: 0, y: hostHeight - 36, width: cardWidth, height: 36))
@@ -713,18 +825,6 @@ extension Companion {
         header.addSubview(hostTitle)
         header.addSubview(liveStatus)
         hostCard.addSubview(header)
-        if let error = hostError {
-            let notice = error.message
-            let subtitle = NSTextField(labelWithString: notice)
-            subtitle.frame = NSRect(x:14,y:hostHeight-37-noticeHeight,width:fieldWidth,height:noticeHeight)
-            subtitle.font = .systemFont(ofSize: 11)
-            subtitle.textColor = error.advisory ? CitoPalette.warningText : CitoPalette.dangerText
-            subtitle.autoresizingMask = [.width]
-            subtitle.identifier = NSUserInterfaceItemIdentifier("host_hub_error")
-            subtitle.maximumNumberOfLines = 0; subtitle.lineBreakMode = .byWordWrapping; subtitle.cell?.wraps = true
-            subtitle.toolTip = notice
-            hostCard.addSubview(subtitle)
-        }
 
         let startTitle = "Start Sharing", stopTitle = "Stop Sharing"
         let startingTitle = "Starting…", stoppingTitle = "Stopping…"
@@ -748,7 +848,11 @@ extension Companion {
         layoutSharingHeader(header, title: hostTitle, status: liveStatus, toggle: toggleHostBtn, host: hostHub)
 
         let optionsTitle = hostOptionsVisible ? "▾ Sharing Options" : "▸ Sharing Options"
-        let options = MenuControl(optionsTitle, frame: NSRect(x: 14, y: 8 + optionSpace, width: MenuControl.intrinsicWidth(optionsTitle), height: 22))
+        let options = MenuControl(optionsTitle, frame: NSRect(x: 14, y: CitoMetrics.relatedGap + optionSpace, width: 0, height: 22))
+        options.label.font = .systemFont(ofSize: CitoMetrics.supportingBodyText, weight: .semibold)
+        options.frame.size.width = options.reservedWidth
+        options.setAccessibilityLabel("Sharing Options")
+        options.setAccessibilityValue(hostOptionsVisible ? "Expanded" : "Collapsed")
         options.identifier = NSUserInterfaceItemIdentifier("host_hub_options")
         options.isEnabled = !hostPort.pending
         options.pressed = { [weak self] in
@@ -785,7 +889,11 @@ extension Companion {
             let pills = [("tailscale", "Tailscale"), ("lan", "Local IP")].map { mode, title in
                 let pill = MenuControl(title, frame: NSRect(x: 0, y: 0, width: MenuControl.intrinsicWidth(title), height: 22))
                 pill.identifier = NSUserInterfaceItemIdentifier("host_hub_addr:\(mode)")
-                pill.pressed = { [weak self] in self?.hostHubAddress = mode; self?.rebuildSettingsPanel() }
+                pill.pressed = { [weak self] in
+                    guard let self, hostHubAddress != mode else { return }
+                    hostHubAddress = mode
+                    rebuildSettingsPanel(tabs: [.hubs])
+                }
                 return pill
             }
             SegmentBar.mount(in: addressBar, frame: NSRect(x: 14, y: 28, width: fieldWidth - allowance, height: 26),
@@ -812,11 +920,13 @@ extension Companion {
         let portLabel = textLabel("Port:",NSRect(x:0,y:12,width:ceil(measureTextWidth("Port:", font:.systemFont(ofSize:11))) + 4,height:15),size:11)
         let portField = makeEditableField("host_hub_port",frame:NSRect(x:0,y:12,width:58,height:24),placeholder:"Port",value:hostPort.draft ?? "\(hostHub.port)",accessibilityLabel:"Host Hub port")
         optionsPane.addSubview(portLabel); optionsPane.addSubview(portField)
-        let accessLabel = textLabel("Access", NSRect(x: 14, y: 100, width: 70, height: 14), size: 10, weight: .semibold)
+        let accessLabel = textLabel("Access", NSRect(x: 14, y: 100, width: 70, height: 0),
+                                    size: CitoMetrics.supportingBodyText, weight: .semibold)
         optionsPane.addSubview(accessLabel)
         for (id, text, y) in [("host_prompt_guard_help", "How Cito treats messages before waking agents.", 120.0),
                               ("host_access_help", "Who can connect to this Hub over the network.", 78.0)] {
-            let info = textLabel(text, NSRect(x: 14, y: y, width: fieldWidth, height: 14), size: 10, color: CitoPalette.secondaryText)
+            let info = textLabel(text, NSRect(x: 14, y: y, width: fieldWidth, height: 0),
+                                 size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
             info.identifier = NSUserInterfaceItemIdentifier(id)
             info.autoresizingMask = [.width]
             optionsPane.addSubview(info)
@@ -867,43 +977,38 @@ extension Companion {
         layoutBar(in: optionsPane, insetLeft: 14, y: 38, height: 24, leading: [portLabel, portField, apply])
         layoutHostCopyActions(in: optionsPane, host: hostHub, token: copyToken, mcp: copyMCP)
         }
-        if let projection = hostNameSettings {
-            hubsView.addSubview(makeHostNameRow(frame: NSRect(x: inset, y: 356 - nameHeight, width: cardWidth, height: nameHeight),
-                                               projection: projection, delegate: hubsView))
-        }
-        let hubOffset = 140 - nameSpace
-
-        let connectedTitle=textLabel("CONNECTED HUBS",NSRect(x:inset,y:194+hubOffset,width:180,height:14),size:10,weight:.semibold,color:CitoPalette.secondaryText)
+        let headingY = SettingsHubsView.minimumHeight - CitoMetrics.relatedGap - CitoMetrics.majorSectionGap
+        let connectedTitle = textLabel("Connected Hubs", .zero, size: CitoMetrics.sectionFont.pointSize,
+                                       weight: .semibold, color: CitoPalette.secondaryText)
         connectedTitle.identifier = NSUserInterfaceItemIdentifier("connected_hubs_heading")
         hubsView.addSubview(connectedTitle)
 
-        let pasteBtn = MenuControl("Join from Clipboard", frame: NSRect(x: 250, y: 190 + hubOffset, width: MenuControl.intrinsicWidth("Join from Clipboard", leadingSymbol:"doc.on.clipboard"), height: 22), leadingSymbol: "doc.on.clipboard", radius: 6)
+        let pasteBtn = MenuControl("Join from Clipboard", frame: NSRect(x: 0, y: 0, width: 0, height: CitoMetrics.majorSectionGap), leadingSymbol: "doc.on.clipboard", radius: 6)
         pasteBtn.identifier = NSUserInterfaceItemIdentifier("paste_hub_invite")
         pasteBtn.reservedTitles = [("Join from Clipboard", "doc.on.clipboard"), ("Reviewing…", nil)]
         updateHubInviteButton(pasteBtn)
         pasteBtn.pressed = { [weak self] in self?.handlePasteHubInvite() }
         hubsView.addSubview(pasteBtn)
 
-        let addBtn = MenuControl("Add Hub…", frame: NSRect(x: 396, y: 190 + hubOffset, width: 104, height: 22), leadingSymbol: "plus", radius: 6)
+        let addBtn = MenuControl("Add Hub…", frame: NSRect(x: 0, y: 0, width: 0, height: CitoMetrics.majorSectionGap), leadingSymbol: "plus", radius: 6)
         addBtn.identifier = NSUserInterfaceItemIdentifier("open_add_hub")
         addBtn.pressed = { [weak self] in
             guard let self, !draftEditFenceActive else { return }
-            guard allowReplacingHubDraft("adding another Hub") else { return }
+            guard allowReplacingHubDraft("adding another Hub"), settingsPanel?.makeFirstResponder(nil) == true else { return }
             let open = self.hubForm.isEditing || !self.hubForm.isOpen
             self.hubForm = HubFormState(mode: open ? .add : .closed)
             self.settingsRoot?.joinReview = nil
-            self.rebuildSettingsPanel(revealAddHub: open, syncFields: false)
+            self.rebuildSettingsPanel(revealAddHub: open, syncFields: false, tabs: [.hubs])
             if let field = self.hubFormFocusTarget() { self.settingsPanel?.makeFirstResponder(field) }
         }
         addBtn.isEnabled = !draftEditFenceActive && hubForm.pendingSave == nil
         hubsView.addSubview(addBtn)
-        layoutBar(in:hubsView,insetLeft:inset,insetRight:inset,y:190+hubOffset,height:22,flexible:connectedTitle,trailing:[pasteBtn,addBtn])
+        layoutBar(in: hubsView, insetLeft: inset, insetRight: inset, y: headingY, height: CitoMetrics.majorSectionGap,
+                  spacing: CitoMetrics.relatedGap, flexible: connectedTitle, trailing: [pasteBtn, addBtn])
 
         if hubForm.isOpen {
             let parsingClipboard = hubForm.clipboardSource != nil
             let error = hubForm.error
-            let errorHeight = error.map { measureWrappedHeight($0.message, width: fieldWidth - allowance, font: .systemFont(ofSize: 10)) } ?? 0
-            let errorSpace: CGFloat = error == nil ? 0 : errorHeight + 6
             let isOIDC = !editingBuiltinHub && hubForm.authMode == .oidc
             let oidcExpanded = isOIDC && hubForm.oidcExpanded
             let caption: NSTextField?
@@ -921,7 +1026,7 @@ extension Companion {
                     text = details.joined(separator: " · ") + ". " + text
                 }
                 let label = textLabel(text, NSRect(x: 14, y: oidcExpanded ? 40 : 60, width: fieldWidth, height: 0),
-                                      size: 11, color: CitoPalette.secondaryText)
+                                      size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
                 label.identifier = NSUserInterfaceItemIdentifier("hub_visibility_caption")
                 label.maximumNumberOfLines = 0
                 label.lineBreakMode = .byWordWrapping
@@ -935,19 +1040,23 @@ extension Companion {
             let joinDefault = reviewedJoinDefault
             let handleWarning = hubForm.isEditing && !isOIDC
             let extraSpace: CGFloat = handleWarning ? 22 : joinDefault != nil ? 24 : 0
-            let formHeight = (editingBuiltinHub ? 124 : max(minimumFormHeight, 236 + manualFieldSpace + captionHeight)) + errorSpace + extraSpace
-            let form = SettingsHubForm(frame: NSRect(x: inset, y: 180 + hubOffset - formHeight, width: cardWidth, height: formHeight), radius: 10,
+            let formHeight = (editingBuiltinHub ? 124 : max(minimumFormHeight, 236 + manualFieldSpace + captionHeight)) + extraSpace
+            let form = SettingsHubForm(frame: NSRect(x: inset, y: headingY - CitoMetrics.relatedGap - formHeight, width: cardWidth, height: formHeight), radius: 10,
                 color: CitoPalette.channelCardFill, border: CitoPalette.channelCardBorder)
             form.autoresizingMask = [.width]
             form.identifier = NSUserInterfaceItemIdentifier("add_hub_form")
+            form.companion = self
+            form.measurementWidth = fieldWidth - allowance
 
             func add(_ view: NSView, sizing: NSView.AutoresizingMask = [.width]) {
+                if let field = view as? NSTextField, field.isEditable { field.delegate = form }
                 view.autoresizingMask = sizing
                 form.addSubview(view)
             }
             @discardableResult
             func fieldLabel(_ title: String, _ frame: NSRect, sizing: NSView.AutoresizingMask = [.width], id: String? = nil) -> NSTextField {
-                let label = textLabel(title,frame,size:10,weight:.semibold,color:CitoPalette.secondaryText)
+                let label = textLabel(title, frame, size: CitoMetrics.supportingText, weight: .semibold, color: CitoPalette.secondaryText)
+                label.frame.size.height = label.measuredIntrinsicHeight
                 if let id { label.identifier = NSUserInterfaceItemIdentifier(id) }
                 add(label, sizing: sizing)
                 return label
@@ -962,7 +1071,14 @@ extension Companion {
             } else {
                 let nameX = cardWidth - 160
                 fieldLabel("Hub URL",NSRect(x:14,y:211,width:nameX-22,height:13))
-                fieldLabel("Hub Name (Optional)",NSRect(x:nameX,y:211,width:146,height:13),sizing:[.minXMargin])
+                let nameLabel = fieldLabel("Hub Name (Optional)", NSRect(x: nameX, y: 211, width: 146, height: 0), sizing: [.minXMargin])
+                let nameNotice = NSTextField(wrappingLabelWithString: "")
+                nameNotice.font = .systemFont(ofSize: CitoMetrics.supportingBodyText)
+                nameNotice.textColor = CitoPalette.secondaryText
+                nameNotice.identifier = NSUserInterfaceItemIdentifier("hub_default_name")
+                nameNotice.frame = NSRect(x: 14, y: nameLabel.frame.maxY + CitoMetrics.inlineGap, width: fieldWidth, height: 0)
+                add(nameNotice)
+                form.nameNotice = nameNotice
                 add(makeEditableField("settings_hub_url",frame:NSRect(x:14,y:185,width:nameX-22,height:24),placeholder:"http://192.168.1.10:4291",value:hubForm.url,accessibilityLabel:"Hub URL"))
                 let nameField = makeEditableField("settings_hub_name",frame:NSRect(x:nameX,y:185,width:146,height:24),placeholder:hubNamePlaceholder,value:hubForm.name,accessibilityLabel:"Hub name")
                 if hubForm.isEditing { nameField.toolTip = hubForm.originalName }
@@ -978,7 +1094,8 @@ extension Companion {
                         guard let self=self else{return}
                         if self.hubForm.authMode != mode { self.hubForm.generation += 1 }
                         if self.hubForm.isInviteDraft || self.hubForm.join != nil { self.hubForm.parseRequest = "" }
-                        self.hubForm.authMode=mode; self.rebuildSettingsPanel(revealAddHub: true)
+                        self.hubForm.authMode = mode
+                        self.rebuildSettingsPanel(revealAddHub: true, tabs: [.hubs])
                     }
                     return pill
                 }
@@ -1004,10 +1121,31 @@ extension Companion {
                     fieldLabel("Shared Access Token",NSRect(x:14,y:97,width:userX-22,height:14))
                     fieldLabel("Username (Optional)",NSRect(x:userX,y:97,width:170,height:14),sizing:[.minXMargin])
                     let review = hubForm.join?.config.review
-                    let placeholder = review?.has_invite_token == true ? "Invite token — type to replace" :
-                        hubForm.isEditing || review?.has_saved_token == true ? "Saved — enter a new token to replace" : "Paste token from host Mac"
-                    add(makeEditableField("settings_hub_token",frame:NSRect(x:14,y:71,width:userX-22,height:24),placeholder:placeholder,value:hubForm.token,secret:true,accessibilityLabel:"Hub token"))
-                    add(makeEditableField("settings_hub_user",frame:NSRect(x:userX,y:71,width:170,height:24),placeholder:"e.g. alice",value:hubForm.user,accessibilityLabel:"Hub username"), sizing: [.minXMargin])
+                    let hasInvite = review?.has_invite_token == true
+                    let hasSaved = hubForm.initialHub?.auth == .token || review?.has_saved_token == true
+                    let placeholder = hasInvite || hasSaved ? "Optional replacement" : "Paste token from host Mac"
+                    var tokenY: CGFloat = 71
+                    if hasInvite || hasSaved {
+                        let instructions = hasInvite ? "Leave blank to use the invite token. Enter a new token to replace it."
+                            : "Leave blank to keep the saved token for this Hub. Enter a new token to replace it."
+                        let help = NSTextField(wrappingLabelWithString: instructions)
+                        help.identifier = NSUserInterfaceItemIdentifier("hub_token_instructions")
+                        help.font = .systemFont(ofSize: CitoMetrics.supportingBodyText)
+                        help.textColor = CitoPalette.secondaryText
+                        let height = help.measuredHeight(forWidth: form.measurementWidth)
+                        // Insert the hint immediately below the paired token and username fields.
+                        let space = height + CitoMetrics.relatedGap
+                        for child in form.subviews { child.frame.origin.y += space }
+                        help.frame = NSRect(x: 14, y: 71, width: fieldWidth, height: height)
+                        add(help)
+                        form.frame = form.frame.offsetBy(dx: 0, dy: -space)
+                        form.frame.size.height += space
+                        tokenY += space
+                    }
+                    add(makeEditableField("settings_hub_token", frame: NSRect(x: 14, y: tokenY, width: userX - 22, height: 24),
+                                          placeholder: placeholder, value: hubForm.token, secret: true, accessibilityLabel: "Hub token"))
+                    add(makeEditableField("settings_hub_user", frame: NSRect(x: userX, y: tokenY, width: 170, height: 24),
+                                          placeholder: "e.g. alice", value: hubForm.user, accessibilityLabel: "Hub username"), sizing: [.minXMargin])
                 } else if isOIDC {
                     if oidcExpanded {
                         for control in form.subviews { control.frame.origin.y += manualFieldSpace }
@@ -1025,7 +1163,8 @@ extension Companion {
                         let hasIssuer = hubForm.isEditing && !hubForm.issuer.trimmedWhitespace.isEmpty
                         let issuer = hubForm.issuer.replacingOccurrences(of: "^https?://", with: "", options: .regularExpression)
                         let title = hasIssuer ? "OIDC: \(issuer) · Auto-discovered" : "Sign-in settings (issuer, client ID, port) are auto-discovered from the Hub URL."
-                        let summary = textLabel(title, NSRect(x:14,y:92,width:fieldWidth,height:15), size:10.5, color:CitoPalette.secondaryText)
+                        let summary = textLabel(title, NSRect(x: 14, y: 92, width: fieldWidth, height: 0),
+                                                size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
                         summary.identifier = NSUserInterfaceItemIdentifier("hub_oidc_discovery_summary")
                         summary.maximumNumberOfLines = 1
                         summary.lineBreakMode = .byTruncatingMiddle
@@ -1047,7 +1186,7 @@ extension Companion {
                     manual.pressed = { [weak self] in
                         guard let self else { return }
                         self.hubForm.oidcManualExpanded.toggle()
-                        self.rebuildSettingsPanel(revealAddHub: true)
+                        self.rebuildSettingsPanel(revealAddHub: true, tabs: [.hubs])
                     }
                     form.addSubview(manual)
                 }
@@ -1057,21 +1196,19 @@ extension Companion {
                 for control in form.subviews { control.frame.origin.y += captionHeight }
                 add(caption)
             }
-            // Keep the error and review fields above the fixed action row.
-            for control in form.subviews { control.frame.origin.y += errorSpace + extraSpace }
+            for control in form.subviews { control.frame.origin.y += extraSpace }
             if handleWarning {
                 let warning = fieldLabel("Changing the username switches your inbox and listeners on this Hub.",
-                                         NSRect(x: 14, y: 39 + errorSpace, width: fieldWidth, height: 15), id: "hub_handle_warning")
+                                         NSRect(x: 14, y: 40, width: fieldWidth, height: 0), id: "hub_handle_warning")
                 warning.toolTip = warning.stringValue
             } else if let joinDefault, !parsingClipboard {
                 let checkbox = SettingsCheckbox(title: "Set as default Hub", target: self, action: #selector(toggleJoinDefault(_:)))
                 checkbox.identifier = NSUserInterfaceItemIdentifier("join_hub_set_default")
                 checkbox.state = joinDefault ? .on : .off
-                checkbox.frame.origin = NSPoint(x: 14, y: 40 + errorSpace)
+                checkbox.frame.origin = NSPoint(x: 14, y: 40)
                 checkbox.isEnabled = !draftEditFenceActive && hubForm.join?.config.review?.enabled != false
                 form.addSubview(checkbox)
             }
-            form.setError(error, frame: NSRect(x: 14, y: 40, width: fieldWidth, height: errorHeight))
             let cancelBtn = MenuControl("Cancel", frame: NSRect(x: 306, y: 12, width: 72, height: 24), radius: 6)
             cancelBtn.identifier = NSUserInterfaceItemIdentifier("cancel_add_hub")
             cancelBtn.isEnabled = !draftEditFenceActive
@@ -1079,7 +1216,7 @@ extension Companion {
                 guard let self = self else { return }
                 self.hubForm = HubFormState()
                 self.settingsRoot?.joinReview = nil
-                self.rebuildSettingsPanel()
+                self.rebuildSettingsPanel(tabs: [.hubs])
             }
             form.addSubview(cancelBtn)
 
@@ -1095,7 +1232,6 @@ extension Companion {
                       hubForm.clipboardSource == nil, !hubForm.isInviteDraft else { return }
                 self.syncAddHubFieldsFromControls()
                 let url = self.hubForm.effectiveURL
-                let validationURL = self.hubForm.urlChanged ? url : url.trimmedWhitespace
                 let knownHubs = self.settings?.hubs ?? self.hubs
                 let endpoint = self.hubForm.knownEndpoint(knownHubs: knownHubs)
                 self.hubForm.resolveToken(endpoint: endpoint, commit: true)
@@ -1106,30 +1242,13 @@ extension Companion {
                 let name = nameExplicit
                     ? (self.hubForm.name == self.hubForm.originalName ? self.hubForm.originalName : self.normalizeHubName(self.hubForm.name))
                     : (self.hubForm.proposedName ?? "")
-                let validation: String?
-                if nameExplicit && name.isEmpty { validation="Hub name must contain a letter or number." }
-                else if nameExplicit && !self.hubForm.isEditing && self.hubForm.join == nil && knownHubs.contains(where: { hub in
-                    guard hub.name.lowercased() == name.lowercased() else { return false }
-                    if hub.is_builtin == true { return true }
-                    if let endpoint, let saved = hub.endpoint { return endpoint != saved }
-                    // Exact spelling needs no preview. Otherwise defer same-name rejoin to the daemon.
-                    return hub.name != name && !hub.url.utf8.elementsEqual(url.utf8)
-                }) { validation="Hub name already exists. Choose a different name." }
-                else if validationURL != "local" && validationURL != "local://" && !["http://", "https://"].contains(where: { validationURL.lowercased().hasPrefix($0) }) { validation="Hub URL must start with http:// or https://." }
-                else if self.hubForm.authMode == .token && self.hubForm.tokenBinding == .unbound {
-                    validation="Enter the Hub URL for this token."
-                }
-                else if !self.hubForm.isEditing && self.hubForm.authMode == .token && self.hubForm.token.trimmedWhitespace.isEmpty &&
-                        self.hubForm.join?.config.review?.has_saved_token != true && self.hubForm.join?.config.review?.has_invite_token != true {
-                    validation="Shared access token is required."
-                }
-                else if self.hubForm.authMode == .oidc && !self.hubForm.redirectPort.trimmedWhitespace.isEmpty && !(Int(self.hubForm.redirectPort.trimmedWhitespace).map { (0...65535).contains($0) } ?? false) {
-                    validation="Redirect port must be an integer from 0 to 65535."
-                    self.hubForm.oidcManualExpanded = true
-                } else { validation=nil }
-                if let error = validation {
-                    self.hubForm.error = .init(error)
-                    self.rebuildSettingsPanel(preservingEditor: true, revealAddHub: true, tabs: [.hubs])
+                if let error = self.hubValidationError(knownHubs: knownHubs, endpoint: endpoint, submitting: true) {
+                    // A typed invalid draft already has a live diagnostic; retain a
+                    // submission-only error (for example an empty URL) as well.
+                    if self.preflightHubError?.message != error { self.hubForm.error = .init(error) }
+                    self.refreshMountedHubFormFeedback()
+                    let form: SettingsHubForm? = self.settingsRoot.flatMap { self.findView(in: $0, id: "add_hub_form") }
+                    form?.revealError()
                     return
                 }
                 // Only compare canonical endpoints. Rust checks the original URL
@@ -1138,12 +1257,7 @@ extension Companion {
                 if case let .bound(source, boundEndpoint) = self.hubForm.tokenBinding {
                     tokenURL = source
                     if self.hubForm.authMode == .token, let boundEndpoint, let endpoint, boundEndpoint != endpoint {
-                        guard self.hubForm.join != nil else {
-                            self.hubForm.error = .init("Hub URL changed. Enter a token for this Hub.")
-                            self.refreshMountedHubFormFeedback()
-                            return
-                        }
-                        // Re-admit the new destination without the stale replacement.
+                        // A non-join mismatch failed validation above. Re-admit the new destination without the stale replacement.
                         self.hubForm.token = ""
                         self.hubForm.invalidateJoinReview()
                         if let field = self.settingsFieldControls["settings_hub_token"] {
@@ -1165,7 +1279,7 @@ extension Companion {
                 if let join = self.hubForm.join {
                     guard let review = join.config.review else {
                         self.hubForm.error = .init("This daemon cannot confirm the invite. Update it and review again.")
-                        self.rebuildSettingsPanel(revealAddHub: true)
+                        self.rebuildSettingsPanel(revealAddHub: true, tabs: [.hubs])
                         return
                     }
                     let edits = join.edits(in: self.hubForm)
@@ -1229,12 +1343,17 @@ extension Companion {
             }
             form.addSubview(submitBtn)
             layoutBar(in: form, insetRight: 14, y: 10, height: 24, trailing: [cancelBtn,submitBtn])
-            updateHubFormMCPRow(form)
+            refreshMountedHubFormNotices(form)
             hubsView.addSubview(form)
         } else {
             mountHubRows(resolvedSettingsHubs, in: hubsView, below: pasteBtn, allowance: allowance)
         }
-        // Mount in reading order as well as placing the inventory above Sharing.
+        updateSharingNotice(in: hostCard, allowance: allowance)
+        // Keep the host identity and sharing controls after the connected inventory.
+        if let projection = hostNameSettings {
+            hubsView.addSubview(makeHostNameRow(frame: NSRect(x: inset, y: 0, width: cardWidth, height: nameHeight),
+                                               projection: projection, delegate: hubsView))
+        }
         hubsView.addSubview(hostCard)
         positionSharingCard(in: hubsView)
         mountSettingsCards(hubsView, on: scroll)
@@ -1275,7 +1394,7 @@ extension Companion {
             row.removeFromSuperview()
         }
         mountHubRows(hubs, in: document, below: headerAction, allowance: settingsScrollerAllowance(scroll),
-                     before: document.subviews.first { $0.identifier?.rawValue == "host_hub_card" })
+                     before: document.subviews.first { ["host_name_row", "host_hub_card"].contains($0.identifier?.rawValue ?? "") })
         positionSharingCard(in: document)
         preserveHubViewport(in: scroll, fitting: document)
         return true
@@ -1287,7 +1406,12 @@ extension Companion {
             let id = view.identifier?.rawValue ?? ""
             return id == "paste_hub_invite" || id == "add_hub_form" || id.hasPrefix("settings_hub:")
         }.map { $0.frame.minY }.min() ?? document.bounds.height
-        card.frame.origin.y = inventoryBottom - 12 - card.frame.height
+        var top = inventoryBottom - CitoMetrics.sectionGap
+        if let name: NSView = findView(in: document, id: "host_name_row") {
+            name.frame.origin.y = top - name.frame.height
+            top = name.frame.minY - CitoMetrics.relatedGap
+        }
+        card.frame.origin.y = top - card.frame.height
     }
 
     private func preserveHubViewport(in scroll: NSScrollView, fitting document: NSView) {
@@ -1306,7 +1430,7 @@ extension Companion {
         let inset = CitoMetrics.settingsInset
         let cardWidth = document.bounds.width - 2 * inset
         let enabledCount = hubs.filter(\.enabled).count
-        var rowTop = headerAction.frame.minY - 10
+        var rowTop = headerAction.frame.minY - CitoMetrics.relatedGap
         for (index, hub) in hubs.enumerated() {
             let name = hub.name
             let readiness = hub.readiness
@@ -1377,7 +1501,8 @@ extension Companion {
             let subtitle = hub.settingsRowSubtitle
             layoutBar(in: row, insetLeft: 28, y: 7, height: 22, trailing: lower)
             let subtitleWidth = (lower.first.map { $0.frame.minX - CitoMetrics.gap } ?? cardWidth - 14) - 28
-            let subtitleHeight = max(14, measureWrappedHeight(subtitle, width: subtitleWidth - allowance, font: .systemFont(ofSize: 10.5)))
+            let subtitleHeight = measureWrappedHeight(subtitle, width: subtitleWidth - allowance,
+                                                       font: .systemFont(ofSize: CitoMetrics.supportingText))
             let lowerHeight = max(subtitleHeight, 22)
             var detailHeight: CGFloat = 0
             if menuOpen {
@@ -1405,14 +1530,30 @@ extension Companion {
                                 detail: "Local history, listeners, and credentials for this Hub on this Mac will be removed. Remote Hub data is untouched.",
                                 confirm: "Remove Hub", destructive: true)
                             let invoker: MenuControl? = window.contentView.flatMap { self.findView(in: $0, id: "remove_hub:\(name)") }
-                            presentConfirmationSheet(alert, over: window, from: invoker) { [weak self] confirmed in
-                                guard let self, confirmed, settingsVisible, activeSettingsTab == .hubs,
-                                      !isPending("setup_remove_hub", hub: name),
-                                      let live = resolvedSettingsHubs.first(where: { $0.name == name }),
-                                      live.is_builtin != true, live.formProfile == hub.formProfile,
-                                      live.sharesChannelAuthority(with: hub),
-                                      !live.enabled || resolvedSettingsHubs.filter(\.enabled).count > 1 else { return }
-                                emit(["op": "setup_remove_hub", "hub": name], from: .settings)
+                            let isCurrent = { [weak self] in
+                                guard let self, settingsVisible, activeSettingsTab == .hubs,
+                                      !isPending("setup_remove_hub", hub: name) else { return false }
+                                let rows = resolvedSettingsHubs
+                                guard let current = rows.first(where: { $0.name == name }), current.is_builtin != true,
+                                      current.formProfile == hub.formProfile, current.sharesChannelAuthority(with: hub) else { return false }
+                                if let captured = hub.action_authority,
+                                   let live = self.hubs.first(where: { $0.name == name })?.action_authority, live != captured { return false }
+                                return !current.enabled || rows.filter(\.enabled).count > 1
+                            }
+                            let stale = { [weak self] in
+                                guard let self else { return }
+                                updateActionBanner("This Hub changed. Review the current Hub before removing it.",
+                                                   owner: bannerOwner(surface: .settings, op: "setup_remove_hub", hub: name))
+                                rebuildSettingsPanel(tabs: [.hubs])
+                            }
+                            presentConfirmationSheet(alert, over: window, from: invoker,
+                                binding: .init(isCurrent: isCurrent, showStaleNotice: stale)) { [weak self] confirmed in
+                                guard let self else { return }
+                                if confirmed {
+                                    var action: [String: Any] = ["op": "setup_remove_hub", "hub": name]
+                                    action["expected_authority"] = hub.action_authority?.wireValue
+                                    emit(action, from: .settings)
+                                }
                             }
                         }
                         remove.style = .destructiveHover
@@ -1428,14 +1569,15 @@ extension Companion {
                 }
                 if let admin = hub.can_configure_hub {
                     let text = admin ? "Hub access: Administrator" : "Hub access: Member (not an administrator)"
-                    let label = textLabel(text, NSRect(x: 14, y: detailHeight + 6, width: cardWidth - 28, height: 15), size: 10.5)
+                    let label = textLabel(text, NSRect(x: 14, y: detailHeight + 6, width: cardWidth - 28, height: 0),
+                                          size: CitoMetrics.supportingText)
                     label.identifier = NSUserInterfaceItemIdentifier("hub_admin_status:\(name)")
                     label.autoresizingMask = [.width]
                     row.addSubview(label); detailHeight += 22
                 }
                 for (key, title, value) in [("principal", "Principal ID", hub.authenticatedPrincipal), ("subject", "OIDC subject", hub.sub)] {
                     guard let value, !value.isEmpty else { continue }
-                    let label = textLabel("\(title): \(value)", NSRect(x: 0, y: 0, width: 0, height: 15), size: 10.5)
+                    let label = textLabel("\(title): \(value)", .zero, size: CitoMetrics.supportingText)
                     label.identifier = NSUserInterfaceItemIdentifier("hub_\(key):\(name)")
                     label.lineBreakMode = .byTruncatingMiddle; label.toolTip = label.stringValue; label.isSelectable = true
                     row.addSubview(label)
@@ -1447,8 +1589,8 @@ extension Companion {
             let rowHeight = lowerHeight + 42 + detailHeight
             rowTop -= rowHeight
             row.frame = NSRect(x: inset, y: rowTop, width: cardWidth, height: rowHeight)
-            rowTop -= 6
-            let subtitleLabel = textLabel(subtitle, NSRect(x: 28, y: 7 + detailHeight, width: subtitleWidth, height: subtitleHeight), size: 10.5, color: CitoPalette.secondaryText)
+            rowTop -= CitoMetrics.relatedGap
+            let subtitleLabel = textLabel(subtitle, NSRect(x: 28, y: 7 + detailHeight, width: subtitleWidth, height: subtitleHeight), size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
             subtitleLabel.identifier = NSUserInterfaceItemIdentifier("settings_hub_status:\(name)")
             subtitleLabel.maximumNumberOfLines = 0; subtitleLabel.lineBreakMode = .byWordWrapping
             subtitleLabel.toolTip = hub.is_builtin == true ? subtitle : hub.url + "\n" + subtitle
@@ -1458,7 +1600,7 @@ extension Companion {
             let dot = roundedView(NSRect(x: 12, y: rowHeight - 24, width: 8, height: 8), radius: 4, color: readiness.color)
             dot.identifier = NSUserInterfaceItemIdentifier("settings_hub_status_dot:\(name)")
             row.addSubview(dot)
-            let label = textLabel(name, NSRect(x: 0, y: 0, width: 0, height: 16), size: 12.5, weight: .semibold)
+            let label = textLabel(name, .zero, size: CitoMetrics.rowText, weight: .semibold)
             label.identifier = NSUserInterfaceItemIdentifier("settings_hub_name:\(name)")
             label.lineBreakMode = .byTruncatingMiddle; label.toolTip = name
             row.addSubview(label)
@@ -1490,6 +1632,11 @@ extension Companion {
 
     var hubNamePlaceholder: String {
         if !hubForm.isEditing && hubForm.url.trimmedWhitespace.isEmpty { return "e.g. studio or work" }
-        return hubForm.proposedName.map { "Default: \($0)" } ?? "Automatic name"
+        if let name = hubForm.proposedName {
+            let text = "Default: \(name)"
+            if measureTextWidth(text, font: .systemFont(ofSize: CitoMetrics.supportingBodyText)) <= 138 { return text }
+        }
+        // The full proposal is also a wrapping label above the fields.
+        return "Automatic name"
     }
 }

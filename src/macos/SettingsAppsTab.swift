@@ -21,8 +21,8 @@ private final class RemoteMCPCard: SurfaceView {
         3. Run cito_listen in the chat.
         """
     private static let unavailableInstructions = "Remote connectors need a reachable Hub /mcp endpoint. Connect to a remote MCP-enabled Hub or share this Mac."
-    private static let headerHeight: CGFloat = 75
-    private static let instructionsBottom: CGFloat = 40
+    private static let headerHeight = 3 * CitoMetrics.majorSectionGap + CitoMetrics.inlineGap
+    private static let instructionsBottom = CitoMetrics.majorSectionGap + 2 * CitoMetrics.relatedGap + CitoMetrics.inlineGap
     let hubLabel = textLabel("", NSRect(x: 0, y: 0, width: 0, height: 16), size: 11, weight: .medium, color: CitoPalette.secondaryText)
     var selectHub: ((String) -> Void)?
     lazy var chooseHub = InventoryPicker(frame: NSRect(x: 14, y: 0, width: 180, height: 22),
@@ -67,12 +67,12 @@ private final class RemoteMCPCard: SurfaceView {
         let hubY = bounds.height - Self.headerHeight
         layoutBar(in: self, insetLeft: 14, insetRight: 14, y: hubY, height: 22, leading: [chooseHub], flexible: hubLabel)
         layoutBar(in: self, insetLeft: 14, insetRight: 14, y: endpointY, height: 24, flexible: endpoint, trailing: [copy])
-        fitActionRow([disclosure, configure, guide], width: bounds.width - 28)
-        layoutBar(in: self, insetLeft: 14, insetRight: 14, y: 8, height: 24,
-                  leading: [disclosure], trailing: [configure, guide])
+        layoutBar(in: self, insetLeft: 14, insetRight: 14, y: CitoMetrics.relatedGap, height: CitoMetrics.majorSectionGap,
+                  spacing: CitoMetrics.relatedGap, leading: [disclosure], trailing: [configure, guide])
         let width = bounds.width - 28
         let height = instructions.measuredHeight(forWidth: width)
-        instructions.frame = NSRect(x: 14, y: hubY + (endpoint.isHidden ? 25 : 0) - height, width: width, height: height)
+        let instructionTop = hubY - CitoMetrics.inlineGap + (endpoint.isHidden ? CitoMetrics.majorSectionGap : 0)
+        instructions.frame = NSRect(x: 14, y: instructionTop - height, width: width, height: height)
     }
 
     override func resizeSubviews(withOldSize oldSize: NSSize) {
@@ -140,7 +140,9 @@ extension Companion {
         card.frame.size = NSSize(width: width, height: card.fittingHeight(forWidth: width - allowance))
         card.identifier = NSUserInterfaceItemIdentifier("remote_mcp_connectors")
         card.autoresizingMask = [.width]
-        let title = textLabel("Remote MCP Connectors", NSRect(x: 14, y: card.bounds.height - 25, width: width - 28, height: 17), size: 13, weight: .semibold)
+        let title = textLabel("Remote MCP Connectors", NSRect(x: 14, y: 0, width: width - 28, height: 0),
+                              size: CitoMetrics.sectionFont.pointSize, weight: .semibold)
+        title.frame.origin.y = card.bounds.height - CitoMetrics.relatedGap - title.frame.height
         title.identifier = NSUserInterfaceItemIdentifier("remote_mcp_title")
         title.autoresizingMask = [.width]
         card.endpoint.identifier = NSUserInterfaceItemIdentifier("remote_mcp_endpoint")
@@ -210,27 +212,31 @@ extension Companion {
         appsView.isHidden = activeSettingsTab != .apps
 
         let map = harnessMap
-        let shortcut = makeGlobalShortcutRow(frame: NSRect(x: inset, y: 326, width: cardWidth, height: 34))
+        let shortcut = makeGlobalShortcutRow(width: cardWidth, allowance: allowance)
+        shortcut.frame.origin = NSPoint(x: inset, y: appsView.bounds.height - CitoMetrics.relatedGap - shortcut.frame.height)
         appsView.addSubview(shortcut)
-        let cardGap: CGFloat = 5
-        var appTop = shortcut.frame.minY - cardGap
+        var appTop = shortcut.frame.minY - CitoMetrics.relatedGap
         if let guide = makeFirstSignalGuide(width: cardWidth, allowance: allowance) {
             appTop -= guide.frame.height
             guide.setFrameOrigin(NSPoint(x: inset, y: appTop))
             appsView.addSubview(guide)
-            appTop -= CitoMetrics.gap
+            appTop -= CitoMetrics.sectionGap
         }
+        let inventory = textLabel("Agent Apps", NSRect(x: inset, y: 0, width: cardWidth, height: 0),
+                                  size: CitoMetrics.sectionFont.pointSize, weight: .semibold, color: CitoPalette.secondaryText)
+        inventory.identifier = NSUserInterfaceItemIdentifier("settings_apps_heading")
+        inventory.autoresizingMask = [.width]
+        appTop -= inventory.frame.height
+        inventory.frame.origin.y = appTop
+        appsView.addSubview(inventory)
+        appTop -= CitoMetrics.inlineGap
         for app in resolvedSettingsApps {
-            let surfaces = app.surfaces.flatMap { $0.isEmpty ? nil : $0 }
-            let cardHeight: CGFloat = surfaces == nil ? 68 : 73
-            appTop -= cardHeight
-            let card = AgentAppCard(frame: NSRect(x:inset,y:appTop,width:cardWidth,height:cardHeight),radius:10,
+            let card = AgentAppCard(frame: NSRect(x: inset, y: 0, width: cardWidth, height: 0), radius: CitoMetrics.cardRadius,
                 color: CitoPalette.channelCardFill, border: CitoPalette.channelCardBorder)
             card.autoresizingMask = [.width]
             card.identifier = NSUserInterfaceItemIdentifier("settings_app:\(app.id)")
-            let barY: CGFloat = cardHeight - 34
-            card.addSubview(makeHarnessBadge(NSRect(x:12,y:barY-2,width:28,height:28),radius:7,iconInset:6,harness:app.id,harnesses:map))
-            let title = textLabel(app.display_name, NSRect(x: 50, y: barY + 3.5, width: 0, height: 17), size: 13, weight: .semibold)
+            let title = textLabel(app.display_name, NSRect(x: 50, y: 0, width: 0, height: 0),
+                                  size: CitoMetrics.rowText, weight: .semibold)
             title.toolTip = app.display_name
             card.addSubview(title)
             let tier: NSView?
@@ -238,13 +244,6 @@ extension Companion {
                 let badge = makePillBadge("Experimental", id: "settings_app_tier:\(app.id)", textColor: CitoPalette.warningText, fill: CitoPalette.warningSurface, border: CitoPalette.warningBorder, minWidth:0)
                 card.addSubview(badge); tier = badge
             } else { tier = nil }
-            if let surfaces {
-                let label = textLabel(surfaces, NSRect(x:50,y:23,width:cardWidth-62,height:14), size:10.5, color:CitoPalette.secondaryText)
-                label.identifier = NSUserInterfaceItemIdentifier("settings_app_surfaces:\(app.id)")
-                label.autoresizingMask = [.width]
-                label.toolTip = surfaces
-                card.addSubview(label)
-            }
             let checking = app.status == "checking"
             let canDisconnect = app.isConfigured || app.status == "repair_needed"
             let checkingTitle = "Checking…"
@@ -259,16 +258,38 @@ extension Companion {
             default:
                 (statusText, tone) = app.isConfigured ? ("Connected", .success) : ("Not Set Up", .warning)
             }
-            let statusY: CGFloat = surfaces == nil ? 10 : 6
-            let statusHeight: CGFloat = surfaces == nil ? 18 : 16
             let detailText = checking ? "" : app.hasCleanInspection
                 ? (app.needs_reload == true ? appReloadHint(for: app) : "\(counts[app.id] ?? 0) active") : app.detail
-            let status = statusLabel(statusText + (detailText.isEmpty || detailText == statusText ? "" : " · " + detailText),
-                frame: NSRect(x: 50, y: statusY, width: cardWidth - 62, height: statusHeight), status: tone, size: 11)
-            status.frame.size.width = cardWidth - 62
-            status.autoresizingMask = [.width]
+            let status = textLabel(statusText + (detailText.isEmpty || detailText == statusText ? "" : " · " + detailText),
+                                   .zero, size: CitoMetrics.supportingText, color: tone.textColor)
+            status.maximumNumberOfLines = 0
+            status.lineBreakMode = .byWordWrapping
             status.identifier = NSUserInterfaceItemIdentifier("settings_app_status:\(app.id)")
-            status.toolTip=([detailText]+app.paths).filter { !$0.isEmpty }.joined(separator:"\n"); card.addSubview(status)
+            status.toolTip = ([detailText] + app.paths).filter { !$0.isEmpty }.joined(separator: "\n")
+            let detailsWidth = cardWidth - title.frame.minX - CitoMetrics.cardInset
+            let cardPadding = CitoMetrics.cardInset / 2
+            var detailY = cardPadding
+            func placeDetail(_ label: NSTextField) {
+                label.frame = NSRect(x: title.frame.minX, y: detailY, width: detailsWidth,
+                                     height: label.measuredHeight(forWidth: detailsWidth - allowance))
+                label.autoresizingMask = [.width]
+                card.addSubview(label)
+                detailY = label.frame.maxY + CitoMetrics.inlineGap
+            }
+            placeDetail(status)
+            if let surfaces = app.surfaces, !surfaces.isEmpty {
+                let label = textLabel(surfaces, .zero, size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
+                label.identifier = NSUserInterfaceItemIdentifier("settings_app_surfaces:\(app.id)")
+                label.toolTip = surfaces
+                placeDetail(label)
+            }
+            let barHeight = CitoMetrics.majorSectionGap
+            let barY = detailY
+            let cardHeight = barY + barHeight + cardPadding
+            appTop -= cardHeight
+            card.frame = NSRect(x: inset, y: appTop, width: cardWidth, height: cardHeight)
+            card.addSubview(makeHarnessBadge(NSRect(x: 12, y: barY - CitoMetrics.inlineGap, width: 28, height: 28), radius: 7,
+                                             iconInset: 6, harness: app.id, harnesses: map))
             let checkTitle = "Check & Repair", repairTitle = "Repair", setupTitle = "Set Up", checkedTitle = "✓ Checked"
             let settingUpTitle = "Setting Up…", repairingTitle = "Repairing…"
             let (actionTitle, pendingTitle): (String, String)
@@ -314,8 +335,7 @@ extension Companion {
                 menu.addCommand("Disconnect", perform: disconnect)
                 overflow.menu = menu
                 overflow.pressed = { [weak overflow] in
-                    guard let overflow else { return }
-                    menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -2), in: overflow)
+                    overflow?.popUpActionMenu(menu)
                 }
                 card.addSubview(overflow)
                 trailing.append(overflow)
@@ -347,8 +367,9 @@ extension Companion {
                 card.addSubview(remove); trailing.append(remove)
             }
             card.layoutHeader = { [trailing] card in
-                let spacing: CGFloat = 5
-                layoutBar(in: card, insetLeft: 50, y: barY, height: 24, spacing: spacing, trailing: trailing)
+                let spacing = CitoMetrics.inlineGap
+                layoutBar(in: card, insetLeft: 50, y: barY, height: barHeight, spacing: spacing, trailing: trailing)
+                title.frame.origin.y = barY + (barHeight - title.frame.height) / 2
                 let right = trailing[0].frame.minX - spacing
                 let available = right - title.frame.minX
                 let titleWidth = title.requiredSingleLineWidth + 4
@@ -356,15 +377,17 @@ extension Companion {
                 tier?.isHidden = titleWidth + tierWidth > available
                 title.toolTip = tier?.isHidden == true ? "\(app.display_name) · Experimental" : app.display_name
                 title.frame.size.width = max(0, min(titleWidth, available - (tier?.isHidden == false ? tierWidth : 0)))
-                if let tier { tier.frame.origin = NSPoint(x: title.frame.maxX + spacing, y: barY + (24 - tier.frame.height) / 2) }
+                if let tier { tier.frame.origin = NSPoint(x: title.frame.maxX + spacing, y: barY + (barHeight - tier.frame.height) / 2) }
             }
-            appsView.addSubview(card); appTop -= cardGap
+            appsView.addSubview(card)
+            appTop -= CitoMetrics.inlineGap
         }
         let connector = makeRemoteMCPCard(width: cardWidth, allowance: allowance)
-        connector.setFrameOrigin(NSPoint(x: inset, y: appTop - connector.frame.height))
+        let sectionGap = CitoMetrics.sectionGap - CitoMetrics.inlineGap
+        connector.setFrameOrigin(NSPoint(x: inset, y: appTop - sectionGap - connector.frame.height))
         appsView.addSubview(connector)
-        let disconnect = MenuControl("Disconnect Agent Apps…", frame: NSRect(x: inset, y: connector.frame.minY - 32,
-            width: MenuControl.intrinsicWidth("Disconnect Agent Apps…"), height: 24))
+        let disconnect = MenuControl("Disconnect Agent Apps…", frame: NSRect(x: inset, y: connector.frame.minY - CitoMetrics.groupGap - CitoMetrics.majorSectionGap,
+            width: MenuControl.intrinsicWidth("Disconnect Agent Apps…"), height: CitoMetrics.majorSectionGap))
         disconnect.identifier = NSUserInterfaceItemIdentifier("open_uninstall_confirm")
         disconnect.style = .destructiveHover
         disconnect.isEnabled = !appActionsBlocked()
@@ -373,11 +396,12 @@ extension Companion {
         mountSettingsCards(appsView, on: scroll)
     }
 
-    private func makeGlobalShortcutRow(frame: NSRect) -> NSView {
-        let row = WidthRelayoutView(frame: frame)
+    private func makeGlobalShortcutRow(width: CGFloat, allowance: CGFloat) -> NSView {
+        let row = WidthRelayoutView(frame: NSRect(x: 0, y: 0, width: width, height: CitoMetrics.majorSectionGap))
         row.autoresizingMask = [.width]
         row.identifier = NSUserInterfaceItemIdentifier("global_shortcut_row")
-        let title = textLabel("Global Shortcut", NSRect(x: 0, y: 0, width: 96, height: 0), size: 11, weight: .semibold)
+        let title = textLabel("Global Shortcut", .zero, size: CitoMetrics.sectionFont.pointSize, weight: .semibold)
+        title.frame.size.width = title.requiredSingleLineWidth
         let preferenceText: String
         switch globalHotKeyPreference {
         case .default:
@@ -388,12 +412,11 @@ extension Companion {
         }
         let error = recordingGlobalHotKey ? globalHotKeyError : globalHotKeyRegistrationConflict
         let detail = error ?? (recordingGlobalHotKey ? "Press a shortcut or Esc to cancel." : preferenceText)
-        let summary = textLabel(detail, .zero, size: 10,
+        let summary = textLabel(detail, .zero, size: CitoMetrics.supportingText,
                                 color: error == nil ? CitoPalette.secondaryText : CitoPalette.dangerText)
         summary.identifier = NSUserInterfaceItemIdentifier("global_shortcut_status")
-        summary.maximumNumberOfLines = 2
+        summary.maximumNumberOfLines = 0
         summary.lineBreakMode = .byWordWrapping
-        summary.cell?.truncatesLastVisibleLine = true
         summary.toolTip = detail
         let recordTitles = ["Record…", "Change…", "Recording…"]
         let recordTitle = recordingGlobalHotKey ? "Recording…" : activeGlobalHotKeyBinding == nil ? "Record…" : "Change…"
@@ -432,9 +455,14 @@ extension Companion {
             rebuildSettingsPanel(tabs: [.apps])
         }
         for control in [title, summary, record, clear, reset] as [NSView] { row.addSubview(control) }
+        let actions = [record, clear, reset].filter { !$0.isHidden }
+        let gap = CitoMetrics.relatedGap
+        let summaryWidth = width - allowance - title.frame.width - actions.reduce(0) { $0 + $1.reservedWidth }
+            - CGFloat(actions.count + 1) * gap
+        row.frame.size.height = max(CitoMetrics.majorSectionGap, summary.measuredHeight(forWidth: summaryWidth))
         row.layoutForWidth = { row in
             layoutBar(in: row, insetLeft: 0, insetRight: 0, y: 0, height: row.bounds.height,
-                      spacing: 6, leading: [title], flexible: summary, trailing: [record, clear, reset])
+                      spacing: gap, leading: [title], flexible: summary, trailing: actions)
         }
         return row
     }

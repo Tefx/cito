@@ -238,6 +238,136 @@ fn connected_hub_row_keeps_copy_and_account_actions_outside_options() {
 }
 
 #[test]
+fn hub_form_exposes_the_default_name_token_guidance_and_preflight_without_hover() {
+    let _lock = serial();
+    let name = "application-release-team-hub";
+    let token = "fixture-saved-token-never-rendered";
+    let f = Fixture::new(json!({"hubs":{
+        "local":{"url":"local://"},
+        "work":{"url":"https://work.example.com","enabled":false,"authMode":"token","token":token,"user":"alice"}
+    }}));
+    f.recording_daemon();
+    let p = start(&f);
+    send_ui_fixture(&f, p, f.snapshot());
+    control(&f, p, "open_settings");
+    control(&f, p, "settings_tab:hubs");
+    control(&f, p, "hub_options:work");
+    control(&f, p, "edit_hub:work");
+    input(&f, p, "settings_hub_name", "");
+    input(
+        &f,
+        p,
+        "settings_hub_url",
+        &format!("https://{name}.example.com"),
+    );
+    let preview = latest(&f, p, "paste_hub_invite");
+    let reply = hub_form_reply(&f, preview, 200);
+    assert_eq!(reply["config"]["resolved_name"], name);
+    send_ui_fixture(&f, p, reply);
+    let expected = format!("Default: {name}");
+    for (style, width, height) in [
+        ("legacy", 480, 360),
+        ("overlay", 520, 460),
+        ("legacy", 680, 560),
+    ] {
+        f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+        f.send(
+            p,
+            json!({"op":"test_resize_panel","surface":"settings","width":width,"height":height}),
+        );
+        let s = inspect(&f, p);
+        let default_name = s.settings("hub_default_name");
+        assert_eq!(default_name["text"], expected);
+        assert_eq!(default_name["hidden"], false);
+        assert_eq!(default_name["maximum_lines"], 0);
+        assert_eq!(
+            s.settings("settings_hub_name")["placeholder"],
+            "Automatic name"
+        );
+        let instruction = s.settings("hub_token_instructions");
+        assert_eq!(instruction["hidden"], false);
+        assert!(instruction["text"]
+            .as_str()
+            .unwrap()
+            .contains("Leave blank to keep the saved token"));
+        assert_eq!(s.settings("settings_hub_token")["secure"], true);
+        assert!(!s.to_string().contains(token));
+    }
+    input(&f, p, "settings_hub_url", "not a Hub URL");
+    let invalid = inspect(&f, p);
+    let diagnostic = invalid.settings("add_hub_error");
+    assert_eq!(
+        diagnostic["text"],
+        "Hub URL must start with http:// or https://."
+    );
+    assert_eq!(diagnostic["hidden"], false);
+    assert_eq!(diagnostic["maximum_lines"], 0);
+    assert!(invalid.settings("hub_default_name")["hidden"] == true);
+    assert_eq!(read_json(&f.config)["hubs"]["work"]["token"], token);
+    assert_eq!(f.frames_for(p, "setup_save_hub").count(), 0);
+    input(&f, p, "settings_hub_url", "https://work.example.com");
+    assert!(inspect(&f, p).settings("add_hub_error").is_null());
+}
+
+#[test]
+fn hub_page_actions_retain_the_other_tab_documents() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    cfg["host_hub"]["enabled"] = json!(true);
+    cfg["host_hub"]["running"] = json!(true);
+    cfg["host_hub"]["lan_url"] = json!("http://192.0.2.30:4291");
+    cfg["host_hub"]["tailscale_url"] = json!("http://100.64.0.30:4291");
+    open_settings(&f, p, &cfg, "hubs");
+    let baseline = inspect(&f, p);
+    let assert_retained = |s: &Value| {
+        for tab in ["settings_apps_tab", "settings_channels_tab"] {
+            let instance = |snapshot: &Value| {
+                snapshot.settings(tab)["children"][0]["children"][0]["instance"].clone()
+            };
+            assert!(
+                instance(&baseline).is_string(),
+                "missing document for {tab}"
+            );
+            assert_eq!(instance(s), instance(&baseline), "{tab} was rebuilt");
+        }
+        for id in [
+            "global_shortcut_row",
+            "settings_app:pi",
+            "remote_mcp_connectors",
+        ] {
+            assert!(baseline.settings(id)["instance"].is_string(), "{id}");
+            assert_eq!(
+                s.settings(id)["instance"],
+                baseline.settings(id)["instance"],
+                "{id}"
+            );
+        }
+    };
+    control(&f, p, "host_hub_addr:lan");
+    let address = inspect(&f, p);
+    assert_eq!(
+        address.settings("host_hub_endpoint")["text"],
+        "http://192.0.2.30:4291"
+    );
+    assert_retained(&address);
+    control(&f, p, "open_add_hub");
+    assert_retained(&inspect(&f, p));
+    control(&f, p, "settings_hub_auth:oidc");
+    let oidc = inspect(&f, p);
+    assert!(oidc.settings("manual_hub_oidc").is_object());
+    assert_retained(&oidc);
+    control(&f, p, "manual_hub_oidc");
+    let expanded = inspect(&f, p);
+    assert!(expanded.settings("settings_hub_issuer").is_object());
+    assert_retained(&expanded);
+    control(&f, p, "cancel_add_hub");
+    let cancelled = inspect(&f, p);
+    assert!(cancelled.settings("add_hub_form").is_null());
+    assert_retained(&cancelled);
+}
+
+#[test]
 fn host_name_editor_settles_daemon_projection_and_environment_override() {
     let _lock = serial();
     for override_name in [None, Some("Travel Mac")] {
@@ -1428,8 +1558,12 @@ fn remove_hub_confirms_local_effects_but_cannot_remove_the_last_enabled_hub() {
     control(&f, p, "remove_hub:work");
     cfg["hubs"][1]["authority_epoch"] = json!(2);
     f.send(p, json!({"op":"settings","settings":cfg}));
-    assert!(inspect(&f, p).settings("confirmation_accept").is_object());
-    control(&f, p, "confirmation_accept");
+    let stale = inspect(&f, p);
+    assert!(stale.settings("confirmation_accept").is_null());
+    assert_eq!(
+        stale.settings("settings_error_label")["text"],
+        "This Hub changed. Review the current Hub before removing it."
+    );
     assert_eq!(f.frames_for(p, "setup_remove_hub").count(), 0);
     control(&f, p, "remove_hub:work");
     control(&f, p, "confirmation_accept");
@@ -4006,7 +4140,7 @@ fn remote_mcp_instructions_fit_and_disclose_independently_of_first_signal() {
     assert_eq!(ready.settings("remote_mcp_endpoint")["text"], endpoint);
     let n = |view: &Value, name| view[name].as_f64().unwrap();
     let mut narrowest: f64 = f64::INFINITY;
-    for (width, height) in [(520, 460), (480, 360)] {
+    for (width, height) in [(520, 460), (480, 360), (680, 560)] {
         f.send(
             cycle.ui,
             json!({"op":"test_resize_panel","surface":"settings","width":width,"height":height}),
@@ -4167,18 +4301,22 @@ fn settings_four_agent_apps_fit_above_remote_connectors() {
                 for (id, name, tier, surfaces) in apps {
                     let card = snapshot.settings(&format!("settings_app:{id}"));
                     assert_eq!(card["hidden"], false);
-                    assert_eq!(card["height"], 73);
+                    assert!(scroll["fully_visible_rows"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(format!("settings_app:{id}"))));
                     let y = number(&card, "y");
                     assert!(
                         y > number(&snapshot.settings("remote_mcp_connectors"), "y")
                             && top(&card) <= document_height
                     );
                     if let Some(previous_y) = previous_y {
-                        assert_eq!(previous_y - top(&card), 5.0);
+                        assert_eq!(previous_y - top(&card), 4.0);
                     }
                     previous_y = Some(y);
 
                     let label = snapshot.settings(&format!("settings_app_surfaces:{id}"));
+                    assert_eq!(label["font_size"], 11);
                     assert_eq!(label["hidden"], false);
                     assert_eq!(label["text"], surfaces);
                     assert_eq!(label["tooltip"], surfaces);
@@ -4238,6 +4376,54 @@ fn settings_four_agent_apps_fit_above_remote_connectors() {
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn updates_primary_actions_fit_the_viewport_without_crossing_homebrew_ownership() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    f.daemon(&[]);
+    let base = f.snapshot()["update"].clone();
+    open_settings(&f, p, &settings(), "apps");
+    for (ownership, available, action) in [
+        ("standalone_managed", "available", "install_update"),
+        (
+            "homebrew_managed",
+            "homebrew_available",
+            "copy_update_homebrew_command",
+        ),
+    ] {
+        let mut frame = state_with_settings(settings());
+        frame["update"] =
+            super::capabilities::update_fixture(&base, ownership, available, Some("1.2.3"));
+        send_ui_fixture(&f, p, frame);
+        for (style, width, height) in [
+            ("overlay", 520, 460),
+            ("legacy", 480, 360),
+            ("overlay", 680, 560),
+        ] {
+            f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+            f.send(p, json!({"op":"test_resize_panel","surface":"settings","width":width,"height":height}));
+            control(&f, p, "open_updates");
+            let s = inspect(&f, p);
+            let primary = s.settings(action);
+            let secondary = s.settings("check_for_updates");
+            let scroll = s.settings("updates_details_scroll");
+            assert_eq!(s.settings("updates_title")["font_size"], 17);
+            assert_eq!(s.settings("update_status")["font_size"], 13);
+            assert_eq!(scroll["scroller_style"], i32::from(style == "overlay"));
+            assert_eq!(scroll["scroll_required"], false);
+            assert!(primary["y"].as_f64().unwrap() > secondary["y"].as_f64().unwrap());
+            assert_ne!(primary["background"], secondary["background"]);
+            assert_eq!(primary["focused"], true);
+            assert_eq!(primary["can_become_key_view"], true);
+            if ownership == "homebrew_managed" {
+                assert!(s.settings("install_update").is_null());
+                assert!(s.settings("download_update_manually").is_null());
+            }
+            control(&f, p, "close_updates");
         }
     }
 }
@@ -4365,9 +4551,16 @@ fn settings_external_agent_apps_without_surfaces_keep_two_rows() {
     open_settings(&f, p, &payload, "apps");
     let snapshot = inspect(&f, p);
     for id in ["missing", "null", "empty"] {
-        assert_eq!(
-            snapshot.settings(&format!("settings_app:{id}"))["height"],
-            68
+        let card = snapshot.settings(&format!("settings_app:{id}"));
+        let status = snapshot.settings(&format!("settings_app_status:{id}"));
+        let action = snapshot.settings(&format!("setup_app:{id}"));
+        assert!(
+            status["y"].as_f64().unwrap() + status["height"].as_f64().unwrap()
+                < action["y"].as_f64().unwrap()
+        );
+        assert!(
+            action["y"].as_f64().unwrap() + action["height"].as_f64().unwrap()
+                < card["height"].as_f64().unwrap()
         );
         assert!(snapshot
             .settings(&format!("settings_app_surfaces:{id}"))
