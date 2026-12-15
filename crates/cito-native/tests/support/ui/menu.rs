@@ -922,6 +922,7 @@ fn stop_all_real_daemon_receipts_settle_mutation_and_idempotent_success() {
     let mut cycle = RelayLoop::new(&f);
     f.tool("cito_listen", json!({"about":"Stop this session"}), meta);
     cycle.until(|s| !s.menu("stop_all").is_null());
+    let displayed_authority = f.snapshot()["hubs"][0]["action_authority"].clone();
     cycle.control("stop_all");
     wait(|| {
         cycle.pump();
@@ -934,6 +935,9 @@ fn stop_all_real_daemon_receipts_settle_mutation_and_idempotent_success() {
         .iter()
         .find(|(a, _, _)| a["op"] == "unlisten_all")
         .unwrap();
+    assert_eq!(action.0["hub"], "local");
+    assert_eq!(action.0["expected_authority"], displayed_authority);
+    assert!(action.0.get("expected_binding").is_none());
     assert_eq!(action.1, 200);
     assert_eq!(action.2["removed"], 1);
     assert!(cycle
@@ -1084,7 +1088,124 @@ fn menu_stop_and_detach_keep_hub_device_and_session_scopes_distinct() {
     let inbox = work_inbox();
     assert_eq!(inbox["human_paused"], false);
     assert_eq!(inbox["human_availability"], "ACTIVE");
+    assert_eq!(inbox["this_mac_human"]["state"], "detached");
     assert_eq!(agents(), [pinned]);
+    // The other Hub keeps its own attachment; returning to work must restore
+    // the detached control, not a stale copy of the personal Hub's controls.
+    ui.pick("menu_hub_picker", "local");
+    assert_eq!(
+        ui.inspect().menu("menu_device_status")["text"],
+        "This Mac · Inbox attached"
+    );
+    ui.pick("menu_hub_picker", "work");
+    let detached = ui.inspect();
+    assert_eq!(
+        detached.menu("menu_device_status")["text"],
+        "This Mac · Inbox detached"
+    );
+    assert!(detached.menu("detach_inbox_device").is_null());
+    ui.control("menu_human_channels");
+    ui.until(|s| {
+        s["settings_tab"] == "channels" && s.settings("channel_hub_picker")["selected_id"] == "work"
+    });
+}
+
+#[test]
+fn menu_device_generation_is_bound_independently_of_shared_pause() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    f.recording_daemon();
+    let project = || {
+        let state = f.snapshot();
+        let hub = state["hubs"][0].clone();
+        assert_eq!(hub["name"], "local");
+        f.send(p, state);
+        (hub, inspect(&f, p))
+    };
+    let device = |attach: bool| {
+        let hub = f.snapshot()["hubs"][0].clone();
+        f.action_ok(json!({"op":"set_human_device","hub":"local","attach":attach,
+            "expected_authority":hub["action_authority"], "expected_binding":hub["this_mac_human"]["binding"]}));
+    };
+    let (attached, view) = project();
+    assert_eq!(
+        view.menu("menu_device_status")["text"],
+        "This Mac · Inbox attached"
+    );
+    assert!(view.menu("resume_inbox").is_null());
+    f.action_ok(json!({"op":"human_inbox_update","hub":"local","paused":true,
+        "principal_id":attached["principal_id"],"expected_control_revision":attached["human_control_revision"]}));
+    let (paused, view) = project();
+    assert_eq!(view.menu("resume_inbox")["enabled"], true);
+    assert_eq!(view.menu("detach_inbox_device")["enabled"], true);
+
+    control(&f, p, "detach_inbox_device");
+    let submitted = super::settlement::latest(&f, p, "set_human_device");
+    assert_eq!(submitted["attach"], false);
+    assert_eq!(submitted["expected_authority"], paused["action_authority"]);
+    assert_eq!(
+        submitted["expected_binding"],
+        paused["this_mac_human"]["binding"]
+    );
+    assert_eq!(
+        inspect(&f, p)["pending_controls"],
+        json!([submitted["request_id"]])
+    );
+    control(&f, p, "detach_inbox_device");
+    inspect(&f, p);
+    assert_eq!(f.frames_for(p, "set_human_device").count(), 1);
+
+    // Delay delivery while another local action detaches and reattaches the
+    // same device. The queued action must not detach the replacement binding.
+    device(false);
+    assert_eq!(f.snapshot()["hubs"][0]["human_paused"], true);
+    device(true);
+    let replacement = f.snapshot()["hubs"][0].clone();
+    assert_eq!(
+        replacement["action_authority"],
+        submitted["expected_authority"]
+    );
+    assert_ne!(
+        replacement["this_mac_human"]["binding"],
+        submitted["expected_binding"]
+    );
+    let (status, result) = f.action(submitted.clone());
+    assert_ne!(status, 200, "{result}");
+    let mut receipt = None;
+    wait(|| {
+        receipt = ui_frames(&f)
+            .into_iter()
+            .find(|v| v["request_id"] == submitted["request_id"] && v["op"] == "error");
+        receipt.is_some()
+    });
+    let (_, view) = project();
+    assert_eq!(
+        view.menu("menu_device_status")["text"],
+        "This Mac · Inbox attached"
+    );
+    f.send(p, receipt.unwrap());
+    assert_eq!(inspect(&f, p)["pending_controls"], json!([]));
+    assert_eq!(
+        f.snapshot()["hubs"][0]["this_mac_human"],
+        replacement["this_mac_human"]
+    );
+
+    device(false);
+    let (_, detached) = project();
+    assert_eq!(
+        detached.menu("menu_device_status")["text"],
+        "This Mac · Inbox detached"
+    );
+    assert_eq!(detached.menu("attach_inbox_device")["enabled"], true);
+    assert_eq!(detached.menu("resume_inbox")["enabled"], true);
+    control(&f, p, "resume_inbox");
+    let resume = super::settlement::latest(&f, p, "human_inbox_update");
+    assert_eq!(resume["paused"], false);
+    assert_eq!(resume["expected_node_id"], paused["human_listener_id"]);
+    f.action_ok(resume);
+    let (_, detached) = project();
+    assert!(detached.menu("resume_inbox").is_null());
+    assert!(detached.menu("attach_inbox_device").is_object());
 }
 
 #[test]
@@ -2236,7 +2357,7 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
     );
     pick(&f, p, "menu_hub_picker", "work");
     let expanded = inspect(&f, p);
-    assert_eq!(expanded.menu("available_header")["height"], 26);
+    assert_eq!(expanded.menu("available_header")["height"], 40);
     assert_eq!(
         expanded.menu("toggle_available")["text"],
         "AVAILABLE ON THIS MAC · 5"
@@ -2279,8 +2400,14 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
     assert_eq!(title["x"], 46);
     assert_eq!(path["width"], title["width"]);
     assert_eq!(path["x"], 46);
-    assert_eq!(title["y"], 23);
-    assert_eq!(path["y"], 6);
+    assert_eq!(title["font_size"], 13);
+    assert_eq!(path["font_size"], 11);
+    assert_eq!(
+        title["y"].as_f64().unwrap()
+            - path["y"].as_f64().unwrap()
+            - path["height"].as_f64().unwrap(),
+        4.0
+    );
     assert_eq!(path["text"], "/tmp/work · main");
     assert_eq!(
         s.menu("candidate_cwd:fixture:candidate-1")["text"],
@@ -3043,14 +3170,24 @@ fn listening_viewport_fits_native_actions_with_overlay_and_legacy_scrollers() {
         assert_eq!(scroll["document_height"], 276);
         assert_eq!(
             scroll["fully_visible_rows"],
-            json!((0..5)
-                .map(|i| format!("session:personal:session-{i}"))
-                .collect::<Vec<_>>())
+            json!(
+                (0..5)
+                    .map(|i| format!("session:personal:session-{i}"))
+                    .collect::<Vec<_>>()
+            )
         );
         let badge = mounted.menu(&format!("session_badge:{id}"));
         let actions = mounted.menu(&format!("more:{id}"));
         let message = mounted.menu(&format!("message:{id}"));
+        let title = mounted.menu(&format!("session_title:{id}"));
+        let detail = mounted.menu(&format!("session_detail:{id}"));
         let metric = |node: &Value, field: &str| node[field].as_f64().unwrap();
+        assert_eq!(title["font_size"], 13);
+        assert_eq!(detail["font_size"], 11);
+        assert_eq!(
+            metric(&title, "y") - metric(&detail, "y") - metric(&detail, "height"),
+            4.0
+        );
         assert_eq!(
             metric(&actions, "x") + metric(&actions, "width") - metric(&badge, "x"),
             expected_rail
