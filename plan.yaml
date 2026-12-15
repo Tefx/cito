@@ -81748,7 +81748,7 @@ phases:
   - id: v108.consolidate-docs-captures-release
     name: 'Consolidation: Docs Alignment, Retina Light/Dark Captures, Full Workspace/Packaging
       Regression, Locked 0.32.0 Release & Isolated Smoke (S07, F10)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nDeliver:\n- [S07] Sync `docs/DESIGN.md` and `docs/EXPERIENCE.md`\
       \ (English-only, vendor-neutral examples: `personal`, `work`, `alice`, `bob`,\
@@ -81810,6 +81810,32 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-15T20:43:41.858432Z'
+    done_at: '2026-12-15T22:17:09.779558+00:00'
+    evidence: 'Consolidated v108 at code commit df9f5b0de368ef5f4c631aeacb0a712ca6883ca5
+      (ux/experience-rebuild; Cargo.toml version unchanged at 0.32.0). Updated docs/DESIGN.md
+      and docs/EXPERIENCE.md (English-only, vendor-neutral) with F01..F10, S01..S07,
+      CitoMetrics type/spacing scale, and connected-first Hubs hierarchy; generated
+      196 real AppKit 2x Retina captures across light/dark and overlay/legacy scrollers
+      (Settings 520x460, 480x360, 680x560; Menu 340 with 302/287 overflow witnesses;
+      Workspace 736x440, 480x420, 900x560; native confirmation sheet) mirrored at
+      target/v108-captures/ and /tmp/cito-v108-captures/, and refreshed all 6 tracked
+      site/assets/screenshots/*-dark.png exports with deterministic diff -qr parity
+      (exit 0). Verified on final commit df9f5b0d by software-engineer 1936b5c2: cargo
+      fmt --check, cargo clippy --workspace --all-targets -- -D warnings, all three
+      Swift -warnings-as-errors typechecks, full cargo test --workspace --locked (1,491
+      passed, 0 failed, 10 ignored — including site-clipboard.mjs, pi-bridge.mjs,
+      and mcp-app.mjs Rust fixtures; note an earlier run on df9f5b0d had one non-reproduced
+      Null row assertion in ui::directory::activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selection
+      which passed standalone and in the subsequent full run), python3 -m unittest
+      packaging/test_release.py (64/64 OK), cargo build --locked --release (8/8 staged
+      arm64 executables strict codesign PASS, 0/0 HeadlessOracle symbols via nm/strings
+      in shipping bin/cito-ui-darwin-arm64), and isolated sandbox daemon<->AppKit
+      live smoke (/tmp/cito-v108-smoke.log: v0.32.0, /health, reopen_ack, @self unread
+      0->1->0, clean SIGTERM reap). Verified all three Swift typechecks on integration
+      HEAD df9f5b0d. UNPROVEN: privileged VoiceOver/Accessibility hardware, physical
+      Tab/trackpad input, live WindowServer multi-app foregrounding, Dark Aqua offscreen
+      checkbox/alert contrast on-screen, external OIDC/Telegram/push accounts, formal
+      Developer ID notarization, Homebrew lifecycle, and deployment.'
   - id: v108.verify-runtime
     name: Independent Runtime, Real-SSE Continuity, Keyboard/AX & Isolated Smoke Verification
       (F10, no_repo_change)
