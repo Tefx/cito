@@ -80759,7 +80759,7 @@ phases:
   - id: v107.fix-personal-outbound-mode-parity
     name: 'Close Personal-Only Outbound Delivery Mode Parity (V107-CHANNEL-DELIVERY-MODE-PARITY)
       [REQUIRES_SKILL: dse-closure]'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver ([REQUIRES_SKILL: dse-closure]):\n- Close the sole remaining `[V107-CHANNEL-DELIVERY-MODE-PARITY]`\
       \ (`S7`, `S9`) sibling from `/tmp/cito-v107-gate.report.json` (`a3edf012`) with\
@@ -80864,3 +80864,19 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-15T07:05:07.040937Z'
+    done_at: '2026-12-15T08:00:40.912021+00:00'
+    evidence: 'Integrated as 8e8947dfc4b9a08431d882877a6801679f51fbb7 onto ux/experience-rebuild
+      (worktree removed, CodeGraph synced). Closed remaining V107-CHANNEL-DELIVERY-MODE-PARITY
+      sibling: SettingsChannelsTab.swift:41 presents personal-only outbound-capable
+      channels (has_hub_service == false && supports_outbound_only == true) as accessible
+      .readOnly mode summaries without synthetic Hub credentials or admin actions
+      while keeping personal readiness independent; HeadlessOracle.swift:1408 verifies
+      committed mode visibility/AX across both has_hub_service and supports_outbound_only;
+      settings_channels.rs:2289 drives real external Hub plugin -> daemon -> mounted
+      AppKit across outbound_only, primary, compact/standard, passive updates, paused
+      readiness, and negative oracle probes. Verified 1,474 passed (10 ignored), 45/45
+      Channels, 64/64 oracle, screenshot parity 6/6 + 32 matrix captures, both Swift
+      -warnings-as-errors typechecks, fmt, Clippy -D warnings, locked 0.32.0 release
+      build + strict codesign + 0/0 HeadlessOracle matches, packaging 64/64 + release.py
+      check, site-clipboard 41/41, and isolated Cito.app 0.32.0 @self smoke (0->1->0
+      + persisted ACK).'
