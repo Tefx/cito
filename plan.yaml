@@ -80056,7 +80056,7 @@ phases:
   - id: v107.fix-visual-scroll-docs-and-captures
     name: 'Repair Settings 480x360 Scroll Anchor & Channels Fit, DESIGN.md Sync, State-Matched
       Captures & Quick-Picker Reactivation Observability [REQUIRES_SKILL: dse-closure]'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver ([REQUIRES_SKILL: dse-closure]):\n- [V107-V2] (S7 / M5) `480x360` Settings\
       \ Scroll Anchor & Resting Channels Fit:\n  - `src/macos/SettingsSurface.swift:layoutSettingsScroll`\
@@ -80143,3 +80143,5 @@ phases:
     depends_on:
     - v107.consolidate
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-15T02:11:59.217777Z'
