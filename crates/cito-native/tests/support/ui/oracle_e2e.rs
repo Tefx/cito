@@ -6719,7 +6719,8 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
 #[test]
 #[ignore = "writes website assets when CITO_UPDATE_SCREENSHOTS=1"]
 fn generate_site_screenshots() {
-    if std::env::var("CITO_UPDATE_SCREENSHOTS").as_deref() != Ok("1") {
+    let update_screenshots = std::env::var("CITO_UPDATE_SCREENSHOTS").as_deref() == Ok("1");
+    if !update_screenshots {
         return;
     }
     let _lock = serial();
@@ -7142,7 +7143,9 @@ fn generate_site_screenshots() {
     control(&f, p, "dir_mode:activity");
     control(&f, p, "act_filter:all");
     // Freeze both the reader's timestamp and the list's relative-time origin.
-    let snapshot_time = std::env::var_os("CITO_TEST_SNAPSHOT_DIR").map(|_| 1_735_812_000_000);
+    let snapshot_time = (std::env::var_os("CITO_TEST_SNAPSHOT_DIR").is_some()
+        || update_screenshots)
+        .then_some(1_735_812_000_000);
     let now = snapshot_time.unwrap_or_else(cito_native::plugins::now_ms);
     if snapshot_time.is_some() {
         f.send(
