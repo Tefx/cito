@@ -81408,7 +81408,7 @@ phases:
   - id: v108.surface-menu
     name: 'Menu Surface: Bound Target Actions, Scoped Inputs/Badges & S07 Redesign
       (F05, F06, S04, S07)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -81475,6 +81475,18 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-15T17:04:09.245179Z'
+    done_at: '2026-12-15T18:47:56.566397+00:00'
+    evidence: 'Implemented and verified v108.surface-menu (commit 601c67a1a505e71be4c2347ac88a0719e648700c,
+      rebased onto upstream closure 31d5268c). Changes across src/macos/MenuSurface.swift
+      and crates/cito-native/tests/support/ui/menu.rs: bound displayed Hub/listener/binding
+      authority at Menu action ingress before queueing (emitMenuAction / isCurrentMenuHub),
+      updated Menu typography/spacing/light-entrance hierarchy using CitoMetrics,
+      added This Mac Attach/Detach device row independent of Inbox pause/resume, and
+      preserved active rename editor ownership by LocalBinding. Verified after rebase
+      onto 31d5268c by frontend-engineer 23568ed3: both Swift typechecks (-warnings-as-errors,
+      with and without HeadlessOracle), rustfmt --check, workspace clippy --all-targets
+      -- -D warnings, and full ui::menu suite (40 passed, 0 failed, 0 ignored) passed;
+      verified both Swift typechecks on integration HEAD 601c67a1.'
   - id: v108.surface-directory-and-inbox
     name: 'Workspace Surface: Mounted Directory/Empty-State Reuse, IME/Edit Continuity
       & S07 Redesign (S05, S06, S07)'
