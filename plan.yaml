@@ -79859,7 +79859,7 @@ phases:
       and physical UI click vs /ui ack recorded UNPROVEN).
   - id: v107.verify-runtime
     name: Independent Runtime, Keyboard/AX & Live Sandbox Verification (no_repo_change)
-    status: claimed
+    status: pending
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -79922,8 +79922,6 @@ phases:
     depends_on:
     - v107.consolidate
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-15T01:46:43.386315Z'
   - id: v107.verify-visual
     name: Independent Visual, Contrast & Design-Contract Capture Audit (no_repo_change)
     status: pending
