@@ -79859,7 +79859,7 @@ phases:
       and physical UI click vs /ui ack recorded UNPROVEN).
   - id: v107.verify-runtime
     name: Independent Runtime, Keyboard/AX & Live Sandbox Verification (no_repo_change)
-    status: pending
+    status: claimed
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -79922,9 +79922,11 @@ phases:
     depends_on:
     - v107.consolidate
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-15T01:46:43.386315Z'
   - id: v107.verify-visual
     name: Independent Visual, Contrast & Design-Contract Capture Audit (no_repo_change)
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent multimodal visual, contrast, typography, hierarchy,\
       \ and `docs/EXPERIENCE.md` (`UX-04`/`UX-05`, `MAC-01..09`) conformance audit\
@@ -79970,9 +79972,11 @@ phases:
     depends_on:
     - v107.consolidate
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-15T01:46:43.386710Z'
   - id: v107.gate
     name: Independent FULL Acceptance Gate (v107, no_repo_change)
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent FULL acceptance gate (`gate.report.v2`) for phase `v107` on the\
       \ consolidated HEAD (peer terminal acceptance barrier alongside `v107.verify-runtime`\
@@ -80011,3 +80015,5 @@ phases:
     depends_on:
     - v107.consolidate
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-15T01:46:43.387038Z'
