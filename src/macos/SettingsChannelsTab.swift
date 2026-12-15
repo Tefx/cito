@@ -1,5 +1,11 @@
 import AppKit
 
+// Manifest copy can exceed a whole action row. Keep the complete title in
+// accessibility and help, and use a short operation name at every width.
+private func channelActionTitle(_ title: String, fallback: String, symbol: String? = nil) -> String {
+    MenuControl.intrinsicWidth(title, leadingSymbol: symbol) <= 130 ? title : fallback
+}
+
 private func channelTestResult(_ channel: ChannelSetupItem, ui: ChannelUiState?) -> ChannelUiState.TestResult? {
     guard channel.warning != true || ui?.testResultIsLatest == true else { return nil }
     return ui?.testResult
@@ -91,6 +97,23 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
     var settlementFocus: [String]?
     private weak var companion: Companion?
     private var actionRefreshes: [() -> Void] = []
+    private var inboxRefresh: ((ChannelsPresentation) -> Void)?
+    fileprivate private(set) var displayedInbox: ChannelsPresentation?
+    private var builtPresentation: ChannelsPresentation?
+
+    fileprivate func bindInbox(_ inbox: ChannelsPresentation, refresh: @escaping (ChannelsPresentation) -> Void) {
+        builtPresentation = inbox
+        displayedInbox = inbox
+        inboxRefresh = refresh
+        refresh(inbox)
+    }
+
+    fileprivate func canRetainDocument(for inbox: ChannelsPresentation, in companion: Companion) -> Bool {
+        guard let built = builtPresentation, ownsAuthority(in: companion), settlementFocus == nil else { return false }
+        return built.inventory == inbox.inventory && built.editors == inbox.editors &&
+            built.feedbackDeadlines == inbox.feedbackDeadlines && built.user == inbox.user &&
+            built.enabledHubs == inbox.enabledHubs && built.scopeListener == inbox.scopeListener && (built.thisMac == nil) == (inbox.thisMac == nil)
+    }
 
     init(hub: String, authority: Hub?, channels: [ChannelSetupItem], companion: Companion) {
         self.hub = hub
@@ -145,10 +168,10 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
     @objc func toggleInboxAcknowledgement(_ sender: SettingsCheckbox) {
         guard let companion else { return }
         let enabled = sender.state == .on
-        let inbox = companion.channelsPresentation(hub: hub)
+        guard let inbox = displayedInbox else { return }
         // The Hub receipt, not the local click, owns the committed value.
         sender.state = inbox.ackOnDelivery ? .on : .off
-        guard inbox.inboxCurrent, ownsInbox(inbox, in: companion) else { return }
+        guard inbox.inboxCurrent, ownsAuthority(in: companion) else { return }
         companion.updateInbox(ackOnDelivery: enabled, from: inbox)
     }
 
@@ -157,10 +180,6 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
         let current = companion.channelHubMetadata(hub)
         guard let authority else { return current == nil }
         return authority.sharesChannelAuthority(with: current)
-    }
-
-    private func ownsInbox(_ inbox: ChannelsPresentation, in companion: Companion) -> Bool {
-        inbox.hub == hub && ownsAuthority(in: companion)
     }
 
     // Document rows are top-pinned. Move the lower rows down first; fitting the
@@ -183,20 +202,26 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
             }
             return owned ? nil : error.message
         }
+        if let retry = subviews.first(where: { $0.identifier?.rawValue == "retry_channel_inventory" }) as? MenuControl {
+            let wasHidden = retry.isHidden
+            retry.isHidden = inbox.freshness != .error && (inbox.error?.testRequestID != nil || inbox.error == nil)
+            retry.isEnabled = ownsAuthority(in: companion) && companion.settingsChannels.subscription?.request == nil
+            if wasHidden != retry.isHidden { window?.recalculateKeyViewLoop() }
+        }
         let id = diagnostic == nil ? "channels_managed_notice" : "channel_inventory_error"
         let message = diagnostic ?? inbox.inventoryNotice
         let existing = subviews.compactMap { $0 as? NSTextField }.first {
             $0.identifier?.rawValue == "channel_inventory_error" || $0.identifier?.rawValue == "channels_managed_notice"
         }
         guard existing?.stringValue != message || (existing != nil && existing?.identifier?.rawValue != id) else { return }
-        let oldSpace = existing.map { $0.frame.height + 12 } ?? 0
+        let oldSpace = existing.map { $0.frame.height + CitoMetrics.relatedGap } ?? 0
         existing?.removeFromSuperview()
-        let width = heading.frame.width
-        let height = message.map { max(16, measureWrappedHeight($0, width: width - allowance, font: .systemFont(ofSize: 11))) }
-        reserveSpace((height.map { $0 + 12 } ?? 0) - oldSpace, below: heading.frame.minY)
+        let width = bounds.width - 2 * CitoMetrics.settingsInset
+        let height = message.map { measureWrappedHeight($0, width: width - allowance, font: .systemFont(ofSize: CitoMetrics.supportingText)) }
+        reserveSpace((height.map { $0 + CitoMetrics.relatedGap } ?? 0) - oldSpace, below: heading.frame.minY)
         if let message, let height {
-            let notice = textLabel(message, NSRect(x: heading.frame.minX, y: heading.frame.minY - 7 - height, width: width, height: height),
-                                   size: 11, color: diagnostic == nil ? CitoPalette.secondaryText : CitoPalette.dangerText)
+            let notice = textLabel(message, NSRect(x: heading.frame.minX, y: heading.frame.minY - CitoMetrics.inlineGap - height, width: width, height: height),
+                                   size: CitoMetrics.supportingText, color: diagnostic == nil ? CitoPalette.secondaryText : CitoPalette.dangerText)
             notice.identifier = NSUserInterfaceItemIdentifier(id)
             notice.autoresizingMask = [.width, .minYMargin]
             notice.maximumNumberOfLines = 0; notice.lineBreakMode = .byWordWrapping
@@ -206,19 +231,14 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
     }
 
     func refreshMountedInbox() {
-        guard let companion,
-              let bar: NSView = companion.findView(in: self, id: "inbox_control_bar"),
-              let ack: SettingsCheckbox = companion.findView(in: self, id: "inbox_ack_on_delivery") else { return }
+        guard let companion else { return }
         let inbox = companion.channelsPresentation(hub: hub)
+        displayedInbox = inbox
+        inboxRefresh?(inbox)
         if let scroll = enclosingScrollView {
             refreshInventoryDiagnostic(inbox, allowance: settingsScrollerAllowance(scroll))
             frame.size.height = documentHeight(for: scroll.contentSize.height)
         }
-        // The fixed-height card contains no editor; replace it without disturbing the field editor.
-        MenuControl.clearHoverWhere { $0.isDescendant(of: bar) }
-        replaceSubview(bar, with: companion.makeInboxBar(inbox, frame: bar.frame))
-        ack.state = inbox.ackOnDelivery ? .on : .off
-        ack.isEnabled = ownsInbox(inbox, in: companion) && inbox.inboxCurrent && !companion.inboxUpdatePending(hub: hub)
         window?.recalculateKeyViewLoop()
     }
 
@@ -232,8 +252,22 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
     }
 
     fileprivate func canAct(in companion: Companion) -> Bool {
-        ownsAuthority(in: companion) && companion.channelHubReadiness(hub) == .connected &&
-            companion.channelFreshness(hub) == .current
+        ownsAuthority(in: companion) && companion.channelValidity(hub).allowsActions
+    }
+
+    // A retained row may describe an editor, but cannot retarget a mutation.
+    fileprivate func matchesTarget(_ displayed: ChannelSetupItem, _ current: ChannelSetupItem) -> Bool {
+        displayed.channel_authority == current.channel_authority &&
+            displayed.channel_binding_revision == current.channel_binding_revision &&
+            displayed.service_identity == current.service_identity
+    }
+
+    fileprivate func channelAction(_ op: String, on displayed: ChannelSetupItem) -> [String: Any] {
+        var action: [String: Any] = ["op": op, "hub": hub, "channel_id": displayed.id]
+        action["expected_authority"] = displayed.channel_authority?.wireValue
+        action["expected_channel_binding"] = displayed.channel_binding_revision
+        action["expected_service_identity"] = displayed.service_identity
+        return action
     }
 
     fileprivate func pending(_ op: String, channel id: String, in companion: Companion) -> Bool {
@@ -283,7 +317,9 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
                 control.setLeadingSymbol(symbol)
                 control.toolTip = tooltip
             }
-            control.isEnabled = canAct(in: companion) && currentChannel(id, in: companion).map { allows($0, companion) } == true
+            control.isEnabled = canAct(in: companion) && currentChannel(id, in: companion).map { current in
+                self.channels.first { $0.id == id }.map { self.matchesTarget($0, current) } == true && allows(current, companion)
+            } == true
         }
         control.pressed = { [weak control] in
             refresh()
@@ -293,7 +329,7 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
     }
 
     fileprivate func bindServiceStatus(_ label: NSTextField, title: NSTextField, channel id: String, state: HubServiceState,
-                                       layout: @escaping () -> Void) {
+                                       layout: @escaping (Bool) -> Void) {
         actionRefreshes.append { [weak self, weak label] in
             guard let self, let companion, let label else { return }
             let current = currentChannel(id, in: companion)
@@ -306,7 +342,7 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
                                       freshness: companion.channelFreshness(hub))
             label.isHidden = status == nil
             if let (text, tone) = status { updateChannelStatus(label, text, tone) }
-            layout()
+            layout(current?.can_configure_hub == true)
         }
     }
 
@@ -349,7 +385,9 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
     private func testBlockReason(_ channel: ChannelSetupItem, in companion: Companion) -> String? {
         if companion.draftEditFenceActive { return "Cito is preparing to restart." }
         if companion.channelHubReadiness(hub) != .connected { return "Connect to this Hub before sending a test." }
-        if !canAct(in: companion) { return "Reload the channel settings before sending a test." }
+        if !canAct(in: companion) || channels.first(where: { $0.id == channel.id }).map({ matchesTarget($0, channel) }) != true {
+            return "Reload the channel settings before sending a test."
+        }
         if channel.hub_ready != true { return "Configure the shared Hub service first." }
         if channel.can_test != true { return "This destination does not currently allow a test." }
         if !candidate(channel, in: companion).complete { return "Fill in the required channel fields before sending a test." }
@@ -380,20 +418,23 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
             save.setPending("Saving…")
             return
         }
-        let title = gateway ? channel.serviceSaveTitle : "Save"
+        let name = gateway ? channel.serviceSaveTitle : "Save"
+        let title = channelActionTitle(name, fallback: "Save Service")
         let key = companion.channelSaveFeedbackKey(editorKey(id, in: companion), scope: scope)
-        if save.feedbackKey != key { save.clearFeedback(title: title, accessibilityLabel: title) }
-        save.toolTip = title
+        if save.feedbackKey != key { save.clearFeedback(title: title, accessibilityLabel: name) }
+        save.toolTip = name
         save.isEnabled = currentChannel(id, in: companion).map { saveAllowed($0, scope: scope, in: companion) } == true
         save.showFeedback("✓ Saved", key: key)
     }
 
     private func saveAllowed(_ channel: ChannelSetupItem, scope: String, in companion: Companion) -> Bool {
-        !companion.draftEditFenceActive && canAct(in: companion) && (scope == "hub" ? channel.can_configure_hub == true :
+        !companion.draftEditFenceActive && canAct(in: companion) &&
+            channels.first(where: { $0.id == channel.id }).map { matchesTarget($0, channel) } == true &&
+            (scope == "hub" ? channel.can_configure_hub == true :
             channel.hub_ready == true && channel.can_edit_personal == true) && candidate(channel, scope: scope, in: companion).complete
     }
 
-    fileprivate func bindCard(_ card: NSView, detail label: NSTextField, channel id: String, reservesLine: Bool) {
+    fileprivate func bindCard(_ card: NSView, detail label: NSTextField, channel id: String, allowance: CGFloat) {
         actionRefreshes.append { [weak self] in
             guard let self, let companion else { return }
             refreshSaveControl(channel: id, scope: "hub")
@@ -407,14 +448,19 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
             if let status: NSTextField = companion.findView(in: card, id: "settings_channel_status:\(id)"),
                let title = card.subviews.first(where: { $0.identifier?.rawValue == "settings_channel_title" }) {
                 updateChannelStatus(status, text, tone)
-                let unpair = card.subviews.first { $0.identifier?.rawValue == "unpair_channel:\(id)" }
-                layoutBar(in: card, insetLeft: 44, insetRight: 14, y: card.bounds.height - 30, height: 16,
-                          flexible: title, trailing: [status] + [unpair].compactMap { $0 })
+                let more = card.subviews.first { $0.identifier?.rawValue == "more_channel:\(id)" }
+                layoutBar(in: card, insetLeft: 44, insetRight: CitoMetrics.groupGap, y: card.bounds.height - 34, height: 24,
+                          flexible: title, trailing: [status] + [more].compactMap { $0 })
             }
             let detail = result?.detail ?? (current?.warning == true ? current?.detail : nil)
             let shown = detail?.isEmpty == false
-            let height = shown ? max(14, label.frame.height) : (reservesLine ? 14 : 0)
-            let delta = height - label.frame.height
+            let inset = enclosingScrollView.map(settingsScrollerAllowance) ?? allowance
+            let oldHeight = label.frame.height
+            let detailBottom = card.bounds.height - 34 - oldHeight
+            label.stringValue = detail ?? ""
+            label.toolTip = detail
+            let height = shown ? label.measuredHeight(forWidth: card.bounds.width - 56 - inset) : 0
+            let delta = height - oldHeight
             if delta != 0 {
                 reserveSpace(delta, below: card.frame.maxY)
                 card.frame.size.height += delta
@@ -422,15 +468,10 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
                     frame.size.height = documentHeight(for: scroll.contentSize.height)
                 }
             }
-            label.frame = NSRect(x: 44, y: card.bounds.height - 32 - height, width: card.bounds.width - 58, height: height)
-            guard shown, let detail else { label.removeFromSuperview(); return }
-            if label.stringValue != detail || label.superview == nil {
-                let wraps = measureWrappedHeight(detail, width: label.frame.width, font: .systemFont(ofSize: 10.5)) <= height
-                label.maximumNumberOfLines = wraps ? 0 : 1
-                label.lineBreakMode = wraps ? .byWordWrapping : .byTruncatingTail
-                label.stringValue = detail
-                label.toolTip = detail
-            }
+            // Adjusting the document height can tile a legacy scrollbar, so
+            // use the resulting card width, not the pre-layout measurement width.
+            label.frame = NSRect(x: 44, y: detailBottom, width: card.bounds.width - 56, height: height)
+            guard shown else { label.removeFromSuperview(); return }
             label.textColor = channelDetailColor(current, result: result)
             if label.superview == nil { card.addSubview(label) }
         }
@@ -443,8 +484,9 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
     enum Action { case saveGateway, savePersonal, pair, test }
 
     func submit(_ actionKind: Action, channel id: String) {
-        guard let companion, canAct(in: companion), let channel = currentChannel(id, in: companion) else { return }
-        var action: [String: Any] = ["hub": hub, "channel_id": id]
+        guard let companion, canAct(in: companion), let channel = currentChannel(id, in: companion),
+              let displayed = channels.first(where: { $0.id == id }), matchesTarget(displayed, channel) else { return }
+        var action = channelAction("", on: displayed)
         switch actionKind {
         case .saveGateway, .savePersonal:
             let scope = actionKind == .saveGateway ? "hub" : "user"
@@ -481,7 +523,9 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
         case clearService, unpair
 
         var operation: String { self == .clearService ? "disconnect_human_channel" : "channel_unpair" }
-        var title: String { self == .clearService ? "Clear Service" : "Unpair" }
+        func title(_ row: ChannelSetupItem) -> String {
+            self == .clearService ? row.service_clear_label ?? "Clear Service" : "Unpair"
+        }
 
         func allowed(_ row: ChannelSetupItem, _ app: Companion) -> Bool {
             !app.draftEditFenceActive && row.channel_authority != nil &&
@@ -489,30 +533,58 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
         }
     }
 
-    fileprivate func confirmReset(_ intent: ResetIntent, channel id: String) {
-        guard let companion, let window = companion.settingsPanel,
-              companion.mountedChannelsSettings === self, companion.settingsVisible,
-              companion.activeSettingsTab == .channels, companion.mountedUpdates == nil, canAct(in: companion),
-              let row = currentChannel(id, in: companion), intent.allowed(row, companion),
-              let captured = row.channel_authority else { return }
-        let serviceIdentity = row.service_identity
+    fileprivate func makeResetMenu(_ intent: ResetIntent, for row: ChannelSetupItem, id: String) -> MenuControl {
+        let more = MenuControl("More", frame: NSRect(x: 0, y: 0, width: 0, height: intent == .clearService ? 22 : 24), paddingX: 8)
+        more.identifier = NSUserInterfaceItemIdentifier(id)
+        more.setAccessibilityLabel("More actions for \(row.display_name)\(intent == .clearService ? " service" : " destination")")
+        let menu = NSMenu()
+        menu.addCommand(intent.title(row), help: intent == .clearService ? "Clear the shared service for everyone on this Hub." :
+                        "Remove this personal destination without clearing the shared service.") { [weak self, weak more] in
+            guard let self, let more else { return }
+            confirmReset(intent, displayed: row, invoker: more)
+        }
+        more.menu = menu
+        more.pressed = { [weak self, weak more, weak menu] in
+            guard self?.companion?.headless == false, let more, let menu else { return }
+            more.popUpActionMenu(menu)
+        }
+        bindAction(more, channel: row.id) { [weak self] current, app in
+            intent.allowed(current, app) && self?.pending(intent.operation, channel: row.id, in: app) == false
+        }
+        return more
+    }
+
+    fileprivate func confirmReset(_ intent: ResetIntent, displayed: ChannelSetupItem, invoker: MenuControl) {
+        guard let companion, let window = companion.settingsPanel else { return }
+        let id = displayed.id
+        let hub = self.hub
+        let title = intent.title(displayed)
+        let target = "\(displayed.display_name) on \(hub)"
         let account = companion.channelsPresentation(hub: hub).user
-        let target = "\(row.display_name) on \(hub)"
-        let scope = intent == .clearService
+        let detail = intent == .clearService
             ? "Clear the shared service configuration for \(target) for everyone on this Hub. The service stops until configured again. Personal bindings are kept."
             : "Remove the personal binding for @\(account) from \(target). The shared Hub service and other accounts are not changed."
-        let hub = self.hub
-        companion.presentConfirmationSheet(companion.makeConfirmationAlert(title: "\(intent.title): \(target)?",
-            detail: scope, confirm: intent.title, destructive: true), over: window) { [weak companion] confirmed in
-            guard let companion, confirmed, companion.settingsVisible,
-                  companion.activeSettingsTab == .channels, companion.mountedUpdates == nil,
-                  let mounted = companion.mountedChannelsSettings, mounted.hub == hub, mounted.canAct(in: companion), !mounted.pending(intent.operation, channel: id, in: companion),
-                  let current = mounted.currentChannel(id, in: companion), intent.allowed(current, companion),
-                  current.channel_authority == captured, current.service_identity == serviceIdentity else { return }
-            companion.emit(["op": intent.operation, "hub": hub, "channel_id": id,
-                            "reset_hub": intent == .clearService, "reset_user": intent == .unpair,
-                            "expected_authority": captured.wireValue,
-                            "expected_service_identity": serviceIdentity as Any? ?? NSNull()])
+        let binding = ConfirmationSheet.Binding(isCurrent: { [weak self, weak companion] in
+            guard let self, let companion, companion.mountedChannelsSettings === self, companion.settingsVisible,
+                  companion.activeSettingsTab == .channels, companion.mountedUpdates == nil, canAct(in: companion),
+                  !pending(intent.operation, channel: id, in: companion),
+                  let current = currentChannel(id, in: companion) else { return false }
+            return matchesTarget(displayed, current) && intent.allowed(current, companion)
+        }, showStaleNotice: { [weak companion] in
+            guard let companion, companion.settingsVisible, companion.activeSettingsTab == .channels else { return }
+            // A passive Hub retirement can change the selected Hub underneath
+            // the sheet. Keep the explanation on Channels, not the old scope.
+            let owner = companion.bannerOwner(surface: .settings, op: intent.operation, hub: hub, target: id)
+            companion.updateActionBanner("The channel changed. Review the current destination or service before trying again.", owner: owner)
+            companion.rebuildSettingsPanel(tabs: [.channels])
+        })
+        var action = channelAction(intent.operation, on: displayed)
+        action["reset_hub"] = intent == .clearService
+        action["reset_user"] = intent == .unpair
+        action["expected_service_identity"] = displayed.service_identity as Any? ?? NSNull()
+        companion.presentConfirmationSheet(companion.makeConfirmationAlert(title: "\(title): \(target)?",
+            detail: detail, confirm: title, destructive: true), over: window, from: invoker, binding: binding) { [weak companion] confirmed in
+            if confirmed { companion?.emit(action, from: .settings) }
         }
     }
 
@@ -540,8 +612,15 @@ struct ChannelsPresentation: Equatable {
     let hub: String
     let enabledHubs: [String]
     let inventory: [ChannelSetupItem]
-    let freshness: ChannelInventoryStatus
-    let readyReuseSources: Set<String>
+    struct Validity: Equatable {
+        let readiness: HubReadiness
+        let freshness: ChannelInventoryStatus
+        var allowsActions: Bool { readiness == .connected && freshness == .current }
+    }
+    let validity: Validity
+    var freshness: ChannelInventoryStatus { validity.freshness }
+    var readiness: HubReadiness { validity.readiness }
+    let readyReuseChannels: Set<String>
     let error: ChannelInventoryFailure?
     let editors: [String: ChannelUiState]
     let feedbackDeadlines: [TransientFeedbackStore.Key: Date]
@@ -550,7 +629,10 @@ struct ChannelsPresentation: Equatable {
     let paused: Bool
     let ackOnDelivery: Bool
     let attachments: [ChannelAttachment]
-    let readiness: HubReadiness
+    let actionAuthority: ChannelAuthority?
+    let inboxNode: String?
+    let thisMac: ThisMacHuman?
+    let pendingThisMacAttach: Bool?
     let signingIn: Bool
     let inboxCurrent: Bool
     let scope: String
@@ -597,7 +679,24 @@ struct PairingClipboard {
     let changeCount: Int
 }
 
+// A target read can prove source recovery without turning it into a read of
+// the source tab. Record that distinct evidence in local frame order, not by
+// comparing revision counters or timestamps owned by different Hubs.
+private final class ReuseRecoveryEvidence {
+    nonisolated(unsafe) static var association: UInt8 = 0
+    var recovered: [String: ChannelAuthority] = [:]
+}
+
 extension Companion {
+    private var reuseRecovery: ReuseRecoveryEvidence {
+        if let evidence = objc_getAssociatedObject(self, &ReuseRecoveryEvidence.association) as? ReuseRecoveryEvidence {
+            return evidence
+        }
+        let evidence = ReuseRecoveryEvidence()
+        objc_setAssociatedObject(self, &ReuseRecoveryEvidence.association, evidence, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return evidence
+    }
+
     // Called before the visibility gate: a copied pairing command can outlive
     // the Settings window, but it must not outlive its account or code.
     func reconcilePairingClipboard(receivedChannel: String?) {
@@ -643,6 +742,8 @@ extension Companion {
         // A state-only loss of readiness must veto a cached Settings projection.
         if let config, !config.enabled { return config.readiness }
         if let live, live.readiness != .connected { return live.readiness }
+        if let config, let live, config.action_authority != nil, live.action_authority != nil,
+           !config.sharesChannelAuthority(with: live) { return .offline(nil) }
         if let config, let principal = live?.authenticatedPrincipal, config.authenticatedPrincipal != principal { return .offline(nil) }
         return (config ?? live)?.readiness ?? .offline(nil)
     }
@@ -661,11 +762,18 @@ extension Companion {
         return settingsChannels.inventory[hub] == nil ? .unfetched : .current
     }
 
-    private func canReuseChannel(from source: String) -> Bool {
-        // The target's current receipt vouches for the source at projection time.
-        // Its tab need not have been opened, but newer contrary evidence vetoes it.
-        channelHubReadiness(source) == .connected &&
-            (settingsChannels.inventoryStatus[source].map { $0 == .current } ?? (settingsChannels.errors[source] == nil))
+    fileprivate func channelValidity(_ hub: String) -> ChannelsPresentation.Validity {
+        .init(readiness: channelHubReadiness(hub), freshness: channelFreshness(hub))
+    }
+
+    private func canReuseChannel(_ binding: ReusableChannelBinding) -> Bool {
+        let source = binding.source_hub
+        guard let authority = binding.source_authority, channelHubReadiness(source) == .connected,
+              authority.hub == source,
+              channelHubMetadata(source)?.action_authority.map({ $0 == authority }) != false,
+              hubs.first(where: { $0.name == source })?.action_authority.map({ $0 == authority }) != false else { return false }
+        if reuseRecovery.recovered[source] == authority { return true }
+        return settingsChannels.inventoryStatus[source].map { $0 == .current } ?? (settingsChannels.errors[source] == nil)
     }
 
     func channelsPresentation(hub target: String? = nil) -> ChannelsPresentation {
@@ -674,7 +782,8 @@ extension Companion {
         let runtimeHub = hubs.first { $0.name == hub }
         let inventory = settingsChannels.inventory[hub] ?? []
         let user = metadata?.user ?? "local"
-        let readiness = channelHubReadiness(hub)
+        let validity = channelValidity(hub)
+        let readiness = validity.readiness
         let scopeEnabled = metadata?.supports_workspace_scope == true && metadata?.human_can_set_scope == true
         let editors = settingsChannels.editors.filter { $0.key.hasPrefix("\(hub)|\(channelPrincipal(for: hub))|") }
         var feedbackDeadlines: [TransientFeedbackStore.Key: Date] = [:]
@@ -684,13 +793,16 @@ extension Companion {
                 feedbackDeadlines[key] = feedback.deadline(key)
             }
         }
-        let reuseSources = Set(inventory.compactMap { $0.reusable_binding?.source_hub })
+        let readyReuse = inventory.filter { $0.reusable_binding.map(canReuseChannel) == true }
         return ChannelsPresentation(hub: hub, enabledHubs: enabledChannelHubs, inventory: inventory,
-            freshness: channelFreshness(hub), readyReuseSources: reuseSources.filter(canReuseChannel(from:)),
+            validity: validity, readyReuseChannels: Set(readyReuse.map(\.id)),
             error: settingsChannels.errors[hub], editors: editors, feedbackDeadlines: feedbackDeadlines,
             user: user, principalID: metadata?.principal_id, paused: metadata?.human_paused ?? false,
             ackOnDelivery: metadata?.human_ack_on_delivery ?? runtimeHub?.human_ack_on_delivery ?? true,
-            attachments: metadata?.attachments ?? [], readiness: readiness,
+            attachments: metadata?.attachments ?? [], actionAuthority: metadata?.action_authority ?? runtimeHub?.action_authority,
+            inboxNode: metadata?.human_listener_id ?? runtimeHub?.human_listener_id,
+            thisMac: thisMacHumanHub(hub)?.this_mac_human,
+            pendingThisMacAttach: pendingControls.values.first { $0.hub == hub && $0.op == "set_human_device" }?.submitted.attach,
             signingIn: hubSignInPending(hub),
             inboxCurrent: readiness == .connected && metadata?.human_state_status == "current" &&
                 runtimeHub?.human_state_status != "stale" && runtimeHub?.human_state_status != "unknown",
@@ -705,10 +817,32 @@ extension Companion {
 
     func reconcileChannelSettings(_ value: SettingsPayload, target: String, channelSave: PendingControl?, sourceOp: String?) {
         let previousChannels = settingsChannels.inventory[target]
-        if value.channels?.isEmpty != false, previousChannels?.isEmpty != false, value.inventoryFailure != nil {
+        let legacyFailure = value.channel_inventory_status == nil && value.inventoryFailure != nil
+        let readFailed = value.channel_inventory_status == .error || legacyFailure
+        if legacyFailure {
+            // A legacy read can return retained rows together with its error.
+            // Do not let an earlier subscription settlement's .current linger.
+            settingsChannels.inventoryStatus[target] = value.channels?.isEmpty == false || previousChannels?.isEmpty == false ? .stale : .error
+        }
+        if readFailed, settingsChannels.subscription?.hub == target,
+           settingsChannels.subscription?.request != nil {
             settingsChannels.failedSubscriptionHub = target
         }
+        let evidence = reuseRecovery
+        evidence.recovered = evidence.recovered.filter { source, authority in
+            enabledChannelHubs.contains(source) && channelHubMetadata(source)?.action_authority.map { $0 == authority } != false
+        }
+        if readFailed || value.channel_inventory_status == .stale { evidence.recovered[target] = nil }
         guard let channels = value.channels else { return }
+        if !readFailed && channelFreshness(target) == .current {
+            for row in channels {
+                if let reuse = row.reusable_binding, let authority = reuse.source_authority, reuse.source_hub != target,
+                   authority.hub == reuse.source_hub,
+                   enabledChannelHubs.contains(reuse.source_hub) {
+                    evidence.recovered[reuse.source_hub] = authority
+                }
+            }
+        }
         settingsChannels.inventory[target] = channels
         let principal = channelPrincipal(for: target, in: value)
         for channel in channels {
@@ -868,9 +1002,13 @@ extension Companion {
     fileprivate func updateInbox(paused: Bool? = nil, scope: String? = nil, ackOnDelivery: Bool? = nil, from inbox: ChannelsPresentation) {
         let current = channelsPresentation(hub: inbox.hub)
         guard effectiveChannelHub == inbox.hub, current.inboxCurrent, current.principalID == inbox.principalID,
-              current.user == inbox.user, current.revision == inbox.revision, !inboxUpdatePending(hub: inbox.hub) else { return }
+              current.actionAuthority == inbox.actionAuthority, current.inboxNode == inbox.inboxNode,
+              (inbox.principalID != nil || current.user == inbox.user), current.revision == inbox.revision,
+              !inboxUpdatePending(hub: inbox.hub), !draftEditFenceActive else { return }
         var action: [String: Any] = ["op": "human_inbox_update", "hub": inbox.hub, "expected_control_revision": inbox.revision]
         action["principal_id"] = inbox.principalID
+        action["expected_authority"] = inbox.actionAuthority?.wireValue
+        action["expected_node_id"] = inbox.inboxNode
         if let paused { action["paused"] = paused }
         if let scope { action["scope"] = scope }
         if let ackOnDelivery { action["ack_on_delivery"] = ackOnDelivery }
@@ -925,7 +1063,7 @@ extension Companion {
         root.addSubview(bar)
     }
 
-    private func makeInboxScopeControl(id: String, inbox: ChannelsPresentation, enabled: Bool, pending: Bool) -> MenuControl {
+    private func makeInboxScopeControl(id: String, inbox: ChannelsPresentation, document: ChannelsSettingsView) -> MenuControl {
         let workspace = inbox.scope == "workspace"
         let choices = [("self", "Only Me", "lock", "Your own sessions and Macs on '\(inbox.hub)'"),
                        ("workspace", "Everyone", "person.2", "Any signed-in member on this Hub can find and message you")]
@@ -934,109 +1072,198 @@ extension Companion {
         let selected = inbox.scope
         let menu = NSMenu()
         for (value, title, _, subtitle) in choices {
-            let item = menu.addCommand(title, id: value, enabled: enabled, state: value == selected ? .on : .off,
-                                       help: subtitle) { [weak self, weak scope] in
-                guard let self, let scope, scope.window != nil, scope.isEnabled, !scope.isHiddenOrHasHiddenAncestor,
-                      settingsVisible, value != selected, channelsPresentation(hub: inbox.hub).scopeListener == id else { return }
-                updateInbox(scope: value, from: inbox)
+            let item = menu.addCommand(title, id: value, state: value == selected ? .on : .off,
+                                       help: subtitle) { [weak self, weak scope, weak document] in
+                guard let self, let scope, let document, let displayed = document.displayedInbox,
+                      scope.window != nil, scope.isEnabled, !scope.isHiddenOrHasHiddenAncestor,
+                      settingsVisible, value != displayed.scope, displayed.scopeListener == id else { return }
+                updateInbox(scope: value, from: displayed)
             }
             item.representedObject = value
             if #available(macOS 14.4, *) { item.subtitle = subtitle }
         }
         scope.identifier = NSUserInterfaceItemIdentifier("scope:\(id)")
-        scope.isEnabled = enabled
         scope.toolTip = "\(title) — \(detail). Choose who can find and message your inbox."
         scope.menu = menu
         scope.reservedTitles = choices.map { ($0.1, $0.2) } + [("Updating…", nil)]
         scope.frame.size.width = scope.reservedWidth
-        if pending { scope.setPending("Updating…") }
         let chevron = NSImageView(frame: NSRect(x: scope.bounds.width - 17, y: 7, width: 9, height: 8))
         chevron.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)
-        chevron.isHidden = pending
         scope.addSubview(chevron)
         scope.accessorySymbolView = chevron
         scope.label.alignment = .left
         scope.layoutContents()
-        if workspace && !pending, let icon = scope.leadingSymbolView {
+        if workspace, let icon = scope.leadingSymbolView {
             icon.symbolConfiguration = NSImage.SymbolConfiguration(paletteColors: [CitoPalette.infoText])
         }
         scope.pressed = { [weak self, weak scope] in
             guard self?.headless == false, let scope else { return }
-            menu.popUp(positioning: nil, at: .zero, in: scope)
+            scope.popUpActionMenu(menu)
         }
         return scope
     }
 
-    fileprivate func makeInboxBar(_ inbox: ChannelsPresentation, frame: NSRect) -> NSView {
-        let inboxHub = inbox.hub
-        let inboxPaused = inbox.paused
-        let pausePending = isPending("human_inbox_update", hub: inboxHub, target: "paused")
-        let scopePending = isPending("human_inbox_update", hub: inboxHub, target: "scope")
-        let inboxEnabled = inbox.inboxCurrent && !inboxUpdatePending(hub: inboxHub) && effectiveChannelHub == inboxHub
-        let delivery = inbox.statusSummary
-        let pausedAppearance = inbox.inboxCurrent && inboxPaused
-        let inboxBar = roundedView(frame, radius: CitoMetrics.cardRadius,
-            color: pausedAppearance ? CitoPalette.warningSurface : CitoPalette.channelCardFill,
-            border: pausedAppearance ? CitoPalette.warningBorder : CitoPalette.channelCardBorder)
-        inboxBar.autoresizingMask = [.width, .minYMargin]
-        inboxBar.identifier = NSUserInterfaceItemIdentifier("inbox_control_bar")
-        let inboxContext = "Inbox · @\(inbox.user)"
-        let inboxTitle = textLabel(inbox.enabledHubs.count > 1 ? inboxContext : "\(inboxContext) on \(inboxHub)",
-                                   NSRect(x: 0, y: 0, width: 0, height: 14), size: 11, weight: .semibold)
-        inboxTitle.identifier = NSUserInterfaceItemIdentifier("inbox_control_title")
-        inboxTitle.toolTip = "\(inboxContext) on \(inboxHub)"
-        inboxTitle.setAccessibilityLabel(inboxTitle.toolTip)
-        inboxTitle.lineBreakMode = .byTruncatingMiddle
-        let inboxDetail = statusLabel(delivery.text, frame: NSRect(x: 0, y: 0, width: frame.width, height: 14),
-                                      status: delivery.tone, size: 10)
-        inboxDetail.identifier = NSUserInterfaceItemIdentifier("inbox_control_summary")
-        inboxDetail.toolTip = delivery.tooltip
-        inboxDetail.setAccessibilityLabel(inbox.readiness.requiresAuthentication ? delivery.tooltip : delivery.text)
-        inboxDetail.maximumNumberOfLines = 1
-        inboxDetail.lineBreakMode = .byTruncatingTail
-        inboxDetail.cell?.wraps = false
-        inboxBar.addSubview(inboxTitle); inboxBar.addSubview(inboxDetail)
-        let resumeInboxTitle = "Resume Inbox", pauseInboxTitle = "Pause Inbox"
-        let resumingInboxTitle = "Resuming…", pausingInboxTitle = "Pausing…"
-        let inboxToggle = MenuControl(inboxPaused ? resumeInboxTitle : pauseInboxTitle,frame:NSRect(x:0,y:22,width:0,height:22))
-        inboxToggle.reservedTitles = [resumeInboxTitle, pauseInboxTitle, resumingInboxTitle, pausingInboxTitle].map { ($0, nil) }
-        inboxToggle.identifier = NSUserInterfaceItemIdentifier("toggle_inbox")
-        inboxToggle.isEnabled = inboxEnabled
-        inboxToggle.toolTip = inboxPaused ? "Resume your Hub inbox on \(inboxHub) across all devices and external channels" : "Pause your Hub inbox on \(inboxHub) across all devices and external channels; individual destinations stay paired"
-        inboxToggle.pressed = { [weak self] in self?.updateInbox(paused: !inboxPaused, from: inbox) }
-        if inbox.inboxCurrent && pausePending { inboxToggle.setPending(inboxPaused ? resumingInboxTitle : pausingInboxTitle) }
-        var inboxActions: [NSView] = []
-        if let recovery = inbox.readiness.recovery {
-            let id = recovery.hubAction != nil ? "sign_in_inbox" : recovery == .editHub ? "edit_inbox_hub" : "open_inbox_hub_settings"
-            let button = makeHubRecoveryControl(hub: inboxHub, recovery: recovery, id: id,
-                frame: NSRect(x: 0, y: 0, width: 0, height: 22), from: .settings) { [weak self] in
-                    self?.effectiveChannelHub == inboxHub && self?.channelHubReadiness(inboxHub).recovery == recovery
+    private func mountInbox(_ inbox: ChannelsPresentation, in document: ChannelsSettingsView, frame: NSRect) -> CGFloat {
+        let hub = inbox.hub
+        let inset = CitoMetrics.cardInset
+        let gap = CitoMetrics.relatedGap
+        let buttonHeight = CitoMetrics.majorSectionGap
+        let bar = roundedView(frame, radius: CitoMetrics.cardRadius, color: CitoPalette.channelCardFill, border: CitoPalette.channelCardBorder)
+        bar.autoresizingMask = [.width, .minYMargin]
+        bar.identifier = NSUserInterfaceItemIdentifier("inbox_control_bar")
+        document.addSubview(bar)
+
+        let context = "Inbox · @\(inbox.user)"
+        let title = textLabel(inbox.enabledHubs.count > 1 ? context : "\(context) on \(hub)", .zero,
+                              size: CitoMetrics.primaryText, weight: .semibold)
+        title.identifier = NSUserInterfaceItemIdentifier("inbox_control_title")
+        title.toolTip = "\(context) on \(hub)"
+        title.setAccessibilityLabel(title.toolTip)
+        title.lineBreakMode = .byTruncatingMiddle
+        let detail = textLabel(inbox.statusSummary.text, .zero, size: CitoMetrics.supportingText)
+        detail.identifier = NSUserInterfaceItemIdentifier("inbox_control_summary")
+        detail.cell?.wraps = false
+        bar.addSubview(title); bar.addSubview(detail)
+
+        let toggle = MenuControl("Pause Inbox", frame: NSRect(x: 0, y: 0, width: 0, height: buttonHeight))
+        toggle.identifier = NSUserInterfaceItemIdentifier("toggle_inbox")
+        toggle.reservedTitles = ["Pause Inbox", "Resume Inbox", "Pausing…", "Resuming…"].map { ($0, nil) }
+        toggle.pressed = { [weak self, weak document] in
+            guard let displayed = document?.displayedInbox else { return }
+            self?.updateInbox(paused: !displayed.paused, from: displayed)
+        }
+        var recoveryButton: MenuControl?
+        var recoveryKind: HubReadiness.Recovery?
+        let scope = inbox.scopeListener.map { makeInboxScopeControl(id: $0, inbox: inbox, document: document) }
+        if let scope { bar.addSubview(scope) }
+        bar.addSubview(toggle)
+        let titleHeight = title.measuredIntrinsicHeight
+        let detailHeight = detail.measuredIntrinsicHeight
+        let summaryHeight = titleHeight + CitoMetrics.inlineGap + detailHeight
+        let height = max(CitoMetrics.inboxCardHeight, max(summaryHeight, buttonHeight) + 2 * CitoMetrics.inlineGap)
+        bar.frame = NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height)
+        detail.frame = NSRect(x: inset, y: (height - summaryHeight) / 2, width: 0, height: detailHeight)
+        title.frame = NSRect(x: inset, y: detail.frame.maxY + CitoMetrics.inlineGap, width: 0, height: titleHeight)
+        for label in [title, detail] { label.autoresizingMask = [.width] }
+
+        let macRow = NSView(frame: NSRect(x: frame.minX, y: bar.frame.minY - CitoMetrics.inlineGap - buttonHeight,
+                                          width: frame.width, height: buttonHeight))
+        macRow.identifier = NSUserInterfaceItemIdentifier("this_mac_row")
+        macRow.isHidden = inbox.thisMac == nil
+        macRow.autoresizingMask = [.width, .minYMargin]
+        document.addSubview(macRow)
+        let mac = textLabel("This Mac", .zero, size: CitoMetrics.rowText, weight: .semibold)
+        let attachment = textLabel("Attachment unavailable", .zero, size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
+        attachment.identifier = NSUserInterfaceItemIdentifier("this_mac_attachment")
+        let attach = MenuControl("Attach This Mac", frame: NSRect(x: 0, y: 0, width: 0, height: buttonHeight))
+        attach.identifier = NSUserInterfaceItemIdentifier("toggle_this_mac")
+        attach.reservedTitles = ["Attach This Mac", "Detach This Mac…", "Attaching…", "Detaching…"].map { ($0, nil) }
+        for item in [mac, attachment, attach] { macRow.addSubview(item) }
+        mac.frame.size = NSSize(width: mac.requiredSingleLineWidth, height: mac.measuredIntrinsicHeight)
+        attachment.frame.size.height = attachment.measuredIntrinsicHeight
+        layoutBar(in: macRow, y: 0, height: buttonHeight, spacing: gap, leading: [mac], flexible: attachment, trailing: [attach])
+
+        let ackTitle = "Mark read when delivered to an external channel"
+        let ack = SettingsCheckbox(title: ackTitle, target: document, action: #selector(ChannelsSettingsView.toggleInboxAcknowledgement(_:)))
+        ack.identifier = NSUserInterfaceItemIdentifier("inbox_ack_on_delivery")
+        ack.toolTip = "Mark an inbox message read after all eligible external deliveries settle and at least one succeeds. This does not mark earlier messages read."
+        ack.setAccessibilityLabel(ackTitle)
+        let attachmentBottom = macRow.isHidden ? bar.frame.minY : macRow.frame.minY
+        ack.frame.origin = NSPoint(x: frame.minX + inset, y: attachmentBottom - CitoMetrics.inlineGap - ack.frame.height)
+        document.addSubview(ack)
+
+        var displayedMac: Hub?
+        document.bindInbox(inbox) { [weak self, weak document, attach] current in
+            guard let self, let document else { return }
+            let usable = document.ownsAuthority(in: self) && !draftEditFenceActive
+            let inboxEnabled = usable && current.inboxCurrent && !inboxUpdatePending(hub: hub)
+            let status = current.statusSummary
+            detail.stringValue = status.text
+            detail.toolTip = status.tooltip
+            detail.setAccessibilityLabel(current.readiness.requiresAuthentication ? status.tooltip : status.text)
+            detail.textColor = status.tone.textColor
+            let paused = current.inboxCurrent && current.paused
+            let toggleTitle = current.paused ? "Resume Inbox" : "Pause Inbox"
+            if current.inboxCurrent && isPending("human_inbox_update", hub: hub, target: "paused") {
+                toggle.setPending(current.paused ? "Resuming…" : "Pausing…")
+            } else {
+                toggle.clearFeedback(title: toggleTitle, accessibilityLabel: toggleTitle)
+                toggle.isEnabled = inboxEnabled
+            }
+            toggle.toolTip = "\(toggleTitle) on \(hub) across all devices and external channels. Individual destinations stay paired."
+            bar.fillColor = paused ? CitoPalette.warningSurface : CitoPalette.channelCardFill
+            bar.strokeColor = paused ? CitoPalette.warningBorder : CitoPalette.channelCardBorder
+            if let scope {
+                let workspace = current.scope == "workspace"
+                let scopeTitle = workspace ? "Everyone" : "Only Me"
+                if isPending("human_inbox_update", hub: hub, target: "scope") { scope.setPending("Updating…") }
+                else {
+                    scope.clearFeedback(title: scopeTitle, accessibilityLabel: scopeTitle)
+                    scope.setLeadingSymbol(workspace ? "person.2" : "lock")
+                    scope.isEnabled = inboxEnabled && current.scopeListener == inbox.scopeListener
+                    scope.toolTip = workspace ? "Any signed-in member can find and message your inbox" : "Only your own sessions and Macs can find and message your inbox"
                 }
-            button.isEnabled = button.isEnabled && effectiveChannelHub == inboxHub
-            inboxBar.addSubview(button); inboxActions.append(button)
-        }
-        if inbox.readiness.recovery == nil, let hub = channelHubMetadata(inboxHub), hub.auth_mode != "oidc" {
-            let edit = makeHubRecoveryControl(hub: inboxHub, recovery: .editHub, id: "edit_inbox_handle",
-                frame: NSRect(x: 0, y: 0, width: 0, height: 22), from: .settings) { [weak self] in
-                    self?.effectiveChannelHub == inboxHub && self?.draftEditFenceActive == false
+                for item in scope.menu?.items ?? [] { item.state = item.representedObject as? String == current.scope ? .on : .off }
+            }
+            let recovery = current.readiness.recovery
+            let editUsername = recovery == nil && channelHubMetadata(hub).map { $0.auth_mode != "oidc" } == true
+            let recoveryID = recovery.map { $0.hubAction != nil ? "sign_in_inbox" : $0 == .editHub ? "edit_inbox_hub" : "open_inbox_hub_settings" }
+                ?? (editUsername ? "edit_inbox_handle" : nil)
+            if recoveryID != recoveryButton?.identifier?.rawValue || recoveryKind != recovery {
+                recoveryButton?.removeFromSuperview()
+                recoveryButton = nil
+                recoveryKind = recovery
+                if let recoveryID {
+                    let control = makeHubRecoveryControl(hub: hub, recovery: recovery ?? .editHub, id: recoveryID,
+                        frame: NSRect(x: 0, y: 0, width: 0, height: buttonHeight), from: .settings) { [weak self] in
+                            self?.effectiveChannelHub == hub && self?.channelHubReadiness(hub).recovery == recovery &&
+                                self?.draftEditFenceActive == false
+                        }
+                    if editUsername { control.clearFeedback(title: "Edit Username…", accessibilityLabel: "Edit Inbox Username") }
+                    bar.addSubview(control)
+                    recoveryButton = control
                 }
-            edit.clearFeedback(title: "Edit Username…", accessibilityLabel: "Edit Inbox Username")
-            edit.isEnabled = !draftEditFenceActive
-            inboxBar.addSubview(edit); inboxActions.append(edit)
+            }
+            if let recoveryButton {
+                recoveryButton.isEnabled = usable && !current.signingIn
+                if current.signingIn { recoveryButton.setPending("Signing In…") }
+                else if let recovery { recoveryButton.clearFeedback(title: recovery.title, accessibilityLabel: recovery.title) }
+            }
+            scope?.isHidden = !current.inboxCurrent || current.scopeListener != inbox.scopeListener
+            let actions = [recoveryButton, scope, toggle].compactMap { $0 }.filter { !$0.isHidden }
+            layoutBar(in: bar, y: (bar.bounds.height - buttonHeight) / 2, height: buttonHeight, spacing: gap, trailing: actions)
+            let labelWidth = max(0, (actions.first?.frame.minX ?? bar.bounds.width - inset) - inset - gap)
+            title.frame.size.width = labelWidth
+            detail.frame.size.width = labelWidth
+            ack.state = current.ackOnDelivery ? .on : .off
+            ack.isEnabled = inboxEnabled
+
+            let displayed = thisMacHumanHub(hub)
+            let binding = current.thisMac
+            let attached = binding?.state == .attached
+            attachment.stringValue = attached ? "Attached" : binding?.state == .detached ?
+                (binding?.cleanup_pending == true ? "Detached here · Hub cleanup pending" : "Detached") : "Attachment unavailable"
+            attachment.toolTip = attachment.stringValue
+            let attachmentTitle = attached ? "Detach This Mac…" : "Attach This Mac"
+            if let pending = current.pendingThisMacAttach { attach.setPending(pending ? "Attaching…" : "Detaching…") }
+            else {
+                attach.clearFeedback(title: attachmentTitle, accessibilityLabel: attachmentTitle)
+                attach.isEnabled = usable && displayed?.action_authority != nil &&
+                    (attached ? binding?.can_detach == true : binding?.state == .detached && binding?.can_attach == true)
+            }
+            attach.toolTip = attached ? "Stop receiving this Inbox on this Mac only." : "Receive this Inbox on this Mac. Other devices and destinations are unchanged."
+            if displayedMac?.action_authority != displayed?.action_authority || displayedMac?.this_mac_human != displayed?.this_mac_human {
+                // Do not invalidate a native press just because an unrelated
+                // Inbox projection arrived while AppKit was tracking it.
+                displayedMac = displayed
+                attach.pressed = { [weak self, weak document, weak attach] in
+                    guard let self, let document, let attach, let displayed, let window = document.window,
+                          activeSettingsTab == .channels, mountedUpdates == nil, document.ownsAuthority(in: self) else { return }
+                    setHumanDevice(attach: !attached, on: displayed, from: .settings, confirmingIn: window, invoker: attach)
+                }
+            }
         }
-        if inbox.inboxCurrent, let id = inbox.scopeListener {
-            let scope = makeInboxScopeControl(id: id, inbox: inbox, enabled: inboxEnabled, pending: scopePending)
-            inboxBar.addSubview(scope); inboxActions.append(scope)
-        }
-        inboxBar.addSubview(inboxToggle)
-        inboxActions.append(inboxToggle)
-        layoutBar(in: inboxBar, y: (frame.height - 22) / 2, height: 22, trailing: inboxActions)
-        let left = CitoMetrics.cardInset
-        let width = max(0, inboxActions[0].frame.minX - left - CitoMetrics.cardInset)
-        inboxTitle.frame = NSRect(x: left, y: 26, width: width, height: 14)
-        inboxDetail.frame = NSRect(x: left, y: 10, width: width, height: 13)
-        for label in [inboxTitle, inboxDetail] { label.autoresizingMask = [.width] }
-        return inboxBar
+        return ack.frame.minY
     }
 
     func buildChannelsTab(in scroll: NSScrollView, renderedHub: String) {
@@ -1046,44 +1273,57 @@ extension Companion {
         let stratumTextWidth = stratumWidth - 24
         let allowance = settingsScrollerAllowance(scroll)
         let inbox = channelsPresentation(hub: renderedHub)
+        if let mounted = scroll.documentView as? ChannelsSettingsView, mounted.hub == renderedHub,
+           !channelsAuthorityInvalidated, mounted.canRetainDocument(for: inbox, in: self) {
+            // SettingsSurface clears the registry before delegating a tab build.
+            // Re-register the existing controls instead of remounting their editors.
+            for channel in mounted.channels {
+                let ids = channel.fields.map { "channel_field:\(channel.id):\($0.key)" } + ["pairing_instruction:\(channel.id)"]
+                for id in ids { settingsFieldControls[id] = findView(in: mounted, id: id, as: NSTextField.self) }
+            }
+            mounted.refreshMountedActions()
+            mounted.refreshMountedInbox()
+            return
+        }
         let resolvedChannels = inbox.inventory
         let inventoryCurrent = inbox.freshness == .current
         let visibleChannels = inbox.visibleChannels
         let channelsView = ChannelsSettingsView(hub: renderedHub, authority: channelHubMetadata(renderedHub), channels: resolvedChannels, companion: self)
         channelsView.frame.size.width = scroll.contentSize.width
         channelsView.identifier = NSUserInterfaceItemIdentifier(SettingsTab.channels.scrollId)
-        let inboxHeight = CitoMetrics.inboxCardHeight
-        let inboxBar = makeInboxBar(inbox, frame: NSRect(x: inset, y: channelsView.bounds.height - 4 - inboxHeight, width: cardWidth, height: inboxHeight))
-        channelsView.addSubview(inboxBar)
-
-        let ackTitle = "Mark read when delivered to an external channel"
-        let ack = SettingsCheckbox(title: ackTitle, target: channelsView,
-                                   action: #selector(ChannelsSettingsView.toggleInboxAcknowledgement(_:)))
-        ack.identifier = NSUserInterfaceItemIdentifier("inbox_ack_on_delivery")
-        ack.toolTip = "Mark an inbox message read after all eligible external deliveries settle and at least one succeeds. This does not mark earlier messages read."
-        ack.setAccessibilityLabel(ackTitle)
-        ack.state = inbox.ackOnDelivery ? .on : .off
-        ack.isEnabled = inbox.inboxCurrent && !inboxUpdatePending(hub: renderedHub)
-        ack.frame.origin = NSPoint(x: inboxBar.frame.minX + CitoMetrics.cardInset,
-                                   y: inboxBar.frame.minY - 2 - ack.frame.height)
-        channelsView.addSubview(ack)
-
-        let headingHeight: CGFloat = 14
-        let section = textLabel("PERSONAL DESTINATIONS", NSRect(x: inset, y: ack.frame.minY - 3 - headingHeight, width: cardWidth, height: headingHeight),
-                                size: 10, weight: .semibold, color: CitoPalette.secondaryText)
+        let inboxBottom = mountInbox(inbox, in: channelsView, frame: NSRect(x: inset,
+            y: channelsView.bounds.height - CitoMetrics.inlineGap, width: cardWidth, height: 0))
+        let section = textLabel("Personal Destinations", .zero, size: CitoMetrics.rowText, weight: .semibold)
+        let headingHeight = section.measuredIntrinsicHeight
+        section.frame = NSRect(x: inset, y: inboxBottom - CitoMetrics.groupGap - headingHeight, width: cardWidth, height: headingHeight)
         section.identifier = NSUserInterfaceItemIdentifier("external_channels_heading")
         makeAccessible(section, role: .staticText, name: section.stringValue)
         section.autoresizingMask = [.width]
         channelsView.addSubview(section)
-        var chCursorY = section.frame.minY - 2
+        let retry = MenuControl("Retry", frame: NSRect(x: 0, y: section.frame.minY, width: 0, height: headingHeight + 2))
+        retry.identifier = NSUserInterfaceItemIdentifier("retry_channel_inventory")
+        retry.setAccessibilityLabel("Retry loading external channels")
+        retry.frame.size.width = retry.reservedWidth
+        retry.frame.origin.x = section.frame.maxX - retry.frame.width
+        section.frame.size.width -= retry.frame.width + CitoMetrics.relatedGap
+        retry.autoresizingMask = [.minXMargin, .minYMargin]
+        retry.isHidden = true
+        retry.pressed = { [weak self, weak channelsView] in
+            guard let self, let channelsView, channelsView.ownsAuthority(in: self),
+                  settingsChannels.subscription?.request == nil else { return }
+            emit(["op": "open_settings", "hub": renderedHub], from: .settings)
+            channelsView.refreshMountedInbox()
+        }
+        channelsView.addSubview(retry)
+        var chCursorY = section.frame.minY - CitoMetrics.inlineGap
         var serviceRows: [NSView] = []
         for (index, ch) in visibleChannels.enumerated() {
-            if index > 0 { chCursorY -= 6 }
+            if index > 0 { chCursorY -= CitoMetrics.relatedGap }
             let visibleFields = ch.fields.filter { $0.hidden != true }
             let channelKey = channelEditorKey(hub: renderedHub, channel: ch.id)
             let channelUi = inbox.editors[channelKey] ?? ChannelUiState()
             let instruction = channelUi.pairingInstruction
-            let instructionFont = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .semibold)
+            let instructionFont = NSFont.monospacedSystemFont(ofSize: CitoMetrics.supportingText, weight: .semibold)
             let instructionHeight = instruction.isEmpty ? 0 : max(16, measureWrappedHeight(instruction, width: stratumTextWidth - allowance, font: instructionFont))
             let guide = (ch.setup_guide ?? []).joined(separator:"\n")
             let hubFields = visibleFields.filter { $0.scope == "hub" && ch.can_configure_hub == true }
@@ -1103,43 +1343,45 @@ extension Companion {
             let reusableBinding = inventoryCurrent && !personalCollapsed && gatewayActive && instruction.isEmpty && !manualExpanded ? ch.reusable_binding : nil
             let showPersonalGuide = !hubGatewayExpanded && gatewayActive && !ch.configured
             let showGuide = hubGatewayExpanded || showPersonalGuide
-            let guideH: CGFloat = showGuide && !guide.isEmpty ? max(13, measureWrappedHeight(guide, width: stratumTextWidth - allowance, font: .systemFont(ofSize: 10))) : 0
+            let guideH: CGFloat = showGuide && !guide.isEmpty ? measureWrappedHeight(guide, width: stratumTextWidth - allowance, font: .systemFont(ofSize: CitoMetrics.rowText)) : 0
             let guideURL = showGuide ? ch.setupGuideUrl : nil
             let guideLinkHeight: CGFloat = guideURL == nil ? 0 : 26
             let guideSpace = guideH + guideLinkHeight
             let personalGuideSpace = showPersonalGuide ? guideSpace : 0
             let currentUser = inbox.user
-            let gatewayHasClear = hubGatewayExpanded && ch.can_clear_hub == true
+            let gatewayHasClear = ch.can_configure_hub == true && ch.can_clear_hub == true
             let hubTitleText = service.title(ch)
-            let gatewayStatus = statusLabel("", frame: NSRect(x: 0, y: 0, width: stratumTextWidth, height: 14), status: .neutral, size: 10)
-            let clearTitle = ch.service_clear_label ?? "Clear Service"
-            let clearingTitle = "Clearing…"
-            let serviceFont = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
-            let manageWidth = service == .summary ? MenuControl.intrinsicWidth("Manage Service…", paddingX: 7) + CitoMetrics.gap : 0
-            let statusWidth = ch.error_origin == "hub" ? measureTextWidth("Service needs attention", font: .systemFont(ofSize: 10, weight: .medium)) + CitoMetrics.gap : 0
-            let serviceHeaderHeight = max(22, measureWrappedHeight(hubTitleText,
-                width: stratumTextWidth - allowance - manageWidth - statusWidth, font: serviceFont))
+            let gatewayStatus = statusLabel("", frame: NSRect(x: 0, y: 0, width: stratumTextWidth, height: 16), status: .neutral, size: CitoMetrics.supportingText)
+            let hubTitle = textLabel(hubTitleText, .zero, size: CitoMetrics.rowText, weight: .semibold)
+            hubTitle.maximumNumberOfLines = 0
+            hubTitle.cell?.wraps = true
+            hubTitle.lineBreakMode = .byWordWrapping
+            let manageWidth = service == .summary ? MenuControl.intrinsicWidth("Manage Service…", paddingX: 7) + CitoMetrics.inlineGap : 0
+            let moreWidth = gatewayHasClear && !hubGatewayExpanded ? MenuControl.intrinsicWidth("More", paddingX: 8) + CitoMetrics.inlineGap : 0
+            let statusWidth = service.status(ch, readiness: inbox.readiness, freshness: inbox.freshness).map {
+                measureTextWidth($0.0, font: .systemFont(ofSize: CitoMetrics.supportingText, weight: .medium)) + CitoMetrics.relatedGap
+            } ?? 0
+            let titleWidth = stratumTextWidth - allowance - manageWidth - moreWidth - statusWidth - CitoMetrics.relatedGap
+            let serviceHeaderHeight = max(22, hubTitle.measuredHeight(forWidth: titleWidth))
             // Mode-only rows use the compact summary spacing, without a Manage button.
             let serviceInset: CGFloat = service == .summary || ch.has_hub_service != true ? 4 : 7
             let hubStratumH: CGFloat = !showHubStratum ? 0 : hubGatewayExpanded
                 ? 40 + serviceHeaderHeight + guideSpace + hubFieldsH + deliveryModeHeight : serviceHeaderHeight + 2 * serviceInset
             let collapsedSummary = ch.display_label ?? userFields.first?.value ?? "Paired"
             let confirmedSummary = collapsedSummary + " · ✓ Saved"
-            let collapsedSummaryHeight = max(16, measureWrappedHeight(confirmedSummary, width: stratumTextWidth - allowance, font: .systemFont(ofSize: 10)))
+            let collapsedSummaryHeight = measureWrappedHeight(confirmedSummary, width: stratumTextWidth - allowance,
+                                                               font: .systemFont(ofSize: CitoMetrics.supportingBodyText))
             // Only a configured account has header actions above the fields.
-            let userHeaderHeight: CGFloat = ch.configured ? 64 : 28
+            let userHeaderHeight: CGFloat = ch.configured ? 60 : 28
             let collapsedActionsY: CGFloat = 2
-            let collapsedSummaryY = collapsedActionsY + 24 + 6
+            let collapsedSummaryY = collapsedActionsY + 24 + CitoMetrics.inlineGap
             let userStratumH: CGFloat = !gatewayActive ? 0 : (personalCollapsed ? collapsedSummaryY + collapsedSummaryHeight : userHeaderHeight + personalGuideSpace + userFieldsH + (instructionHeight > 0 ? instructionHeight + 34 : 0) + 34)
             let channelResult = channelTestResult(ch, ui: channelUi)
             let showDetail = ch.warning == true || channelResult != nil
             let detail = channelResult?.detail ?? ch.detail
-            // Keep one diagnostic line available while an editor is mounted.
-            let canFocusEditor = (hubGatewayExpanded && !hubFields.isEmpty) ||
-                (!personalCollapsed && !formFields.isEmpty) || !instruction.isEmpty
-            let detailHeight = showDetail ? max(14, measureWrappedHeight(detail, width: cardWidth - 58 - allowance, font: .systemFont(ofSize: 10.5))) : (canFocusEditor ? 14 : 0)
-            let headerHeight: CGFloat = (personalCollapsed ? 34 : 36) + detailHeight
-            let personalInset: CGFloat = personalCollapsed ? 4 : 8
+            let detailHeight = showDetail ? measureWrappedHeight(detail, width: cardWidth - 56 - allowance, font: .systemFont(ofSize: CitoMetrics.supportingText)) : 0
+            let headerHeight: CGFloat = 34 + detailHeight
+            let personalInset = gatewayActive ? CitoMetrics.inlineGap : CitoMetrics.relatedGap
             let cardHeight = headerHeight + userStratumH + personalInset
             chCursorY -= cardHeight
             let chCard = roundedView(NSRect(x: inset, y: chCursorY, width: cardWidth, height: cardHeight), radius: 10,
@@ -1155,54 +1397,46 @@ extension Companion {
             chBadge.addSubview(chIcon)
             chCard.addSubview(chBadge)
 
-            let chTitle = textLabel(ch.display_name, NSRect(x: 44, y: cardHeight - 26, width: 180, height: 16), size: 12.5, weight: .semibold)
+            let chTitle = textLabel(ch.display_name, NSRect(x: 44, y: 0, width: 0, height: 0), size: CitoMetrics.rowText, weight: .semibold)
             chTitle.lineBreakMode = .byTruncatingMiddle; chTitle.toolTip = ch.display_name
             chTitle.identifier = NSUserInterfaceItemIdentifier("settings_channel_title")
             makeAccessible(chTitle, role: .staticText, name: ch.display_name)
             chCard.addSubview(chTitle)
-            let chStatusLabel = statusLabel("", frame: NSRect(x: 0, y: 0, width: stratumTextWidth, height: 16), status: .neutral)
+            let chStatusLabel = statusLabel("", frame: NSRect(x: 0, y: 0, width: stratumTextWidth, height: 16), status: .neutral, size: CitoMetrics.supportingText)
             chStatusLabel.identifier = NSUserInterfaceItemIdentifier("settings_channel_status:\(ch.id)")
             chCard.addSubview(chStatusLabel)
             var headerActions: [NSView] = [chStatusLabel]
 
-            let chDetail = textLabel("", NSRect(x: 0, y: 0, width: 0, height: detailHeight), size: 10.5)
+            let chDetail = textLabel("", NSRect(x: 0, y: 0, width: 0, height: detailHeight), size: CitoMetrics.supportingText)
+            chDetail.maximumNumberOfLines = 0
             chDetail.cell?.wraps = true
+            chDetail.lineBreakMode = .byWordWrapping
             chDetail.autoresizingMask = [.width]
             chDetail.identifier = NSUserInterfaceItemIdentifier("settings_channel_detail:\(ch.id)")
-            channelsView.bindCard(chCard, detail: chDetail, channel: ch.id, reservesLine: canFocusEditor)
+            channelsView.bindCard(chCard, detail: chDetail, channel: ch.id, allowance: allowance)
             let chId = ch.id
 
-            let hubStratum = NSView(frame: NSRect(x: inset + 12, y: 0, width: stratumWidth, height: hubStratumH))
+            let hubStratum = WidthRelayoutView(frame: NSRect(x: inset + 12, y: 0, width: stratumWidth, height: hubStratumH))
             hubStratum.autoresizingMask = [.width]
             hubStratum.identifier=NSUserInterfaceItemIdentifier("stratum_hub:\(ch.id)")
             var gatewayTop: [MenuControl] = [], gatewayLeading: [MenuControl] = [], gatewayTrailing: [MenuControl] = []
             var personalActions: [MenuControl] = [], pairingActions: [MenuControl] = []
-            let hubTitle = textLabel(hubTitleText, NSRect(x: 0, y: 0, width: stratumTextWidth, height: 14),
-                                     size: 10.5, weight: .semibold, color: CitoPalette.secondaryText)
-            hubTitle.lineBreakMode = .byWordWrapping
-            hubTitle.maximumNumberOfLines = 0
-            hubTitle.cell?.wraps = true
             hubTitle.identifier=NSUserInterfaceItemIdentifier("stratum_hub_title:\(ch.id)")
             hubStratum.addSubview(hubTitle)
             gatewayStatus.identifier=NSUserInterfaceItemIdentifier("stratum_hub_status:\(ch.id)")
             gatewayStatus.isHidden = true
             hubStratum.addSubview(gatewayStatus)
             if gatewayHasClear {
-                let clear=MenuControl(clearTitle,frame:NSRect(x:0,y:7,width:0,height:22),radius:6,paddingX:7)
-                clear.label.font = .systemFont(ofSize: 10.5)
-                clear.reservedTitles = [(clearTitle, nil), (clearingTitle, nil)]
-                clear.style = .destructive
-                clear.identifier=NSUserInterfaceItemIdentifier("clear_channel_service:\(ch.id)")
-                clear.pressed = { [weak channelsView] in channelsView?.confirmReset(.clearService, channel: chId) }
-                channelsView.bindAction(clear, channel: chId, operation: ChannelsSettingsView.ResetIntent.clearService.operation, pendingTitle: clearingTitle,
-                                        allows: ChannelsSettingsView.ResetIntent.clearService.allowed)
-                hubStratum.addSubview(clear)
-                gatewayLeading.append(clear)
+                let more = channelsView.makeResetMenu(.clearService, for: ch, id: "more_channel_service:\(chId)")
+                hubStratum.addSubview(more)
+                if hubGatewayExpanded { gatewayLeading.append(more) }
+                else { gatewayTop.append(more) }
             }
             let userStratum = NSView(frame: NSRect(x: 12, y: personalInset, width: stratumWidth, height: userStratumH))
             userStratum.autoresizingMask = [.width]
             userStratum.identifier=NSUserInterfaceItemIdentifier("stratum_user:\(ch.id)")
-            let userTitle=textLabel("Your Personal Account (@\(currentUser))",NSRect(x:12,y:userStratumH-21,width:stratumTextWidth,height:13),size:9.5,weight:.bold,color:CitoPalette.secondaryText)
+            let userTitle = textLabel("Personal Account (@\(currentUser))", NSRect(x: 12, y: userStratumH - 24, width: stratumTextWidth, height: 0),
+                                      size: CitoMetrics.supportingBodyText, weight: .semibold, color: CitoPalette.secondaryText)
             userTitle.lineBreakMode = .byTruncatingMiddle; userTitle.toolTip = userTitle.stringValue
             userTitle.autoresizingMask = [.width]
             userTitle.identifier=NSUserInterfaceItemIdentifier("stratum_user_title:\(ch.id)")
@@ -1212,7 +1446,7 @@ extension Companion {
                 let top = showPersonalGuide ? userStratumH - userHeaderHeight : hubStratumH - serviceHeaderHeight - 8
                 if guideH > 0 {
                     let box = textLabel(guide, NSRect(x: 12, y: top - guideH, width: stratumTextWidth, height: guideH),
-                        size: 10, color: CitoPalette.secondaryText)
+                        size: CitoMetrics.rowText, color: CitoPalette.secondaryText)
                     box.identifier = NSUserInterfaceItemIdentifier("channel_setup_guide:\(ch.id)")
                     box.maximumNumberOfLines = 0; box.lineBreakMode = .byWordWrapping
                     box.autoresizingMask = [.width]
@@ -1232,13 +1466,14 @@ extension Companion {
             let manualBelowInstruction = disclosure && manualExpanded && !instruction.isEmpty && !formFields.isEmpty
             let personalFieldsTop = userStratumH - userHeaderHeight - personalGuideSpace - (manualBelowInstruction ? instructionHeight + 4 : 0)
             for (container, fields, top) in [(hubStratum,hubGatewayExpanded ? hubFields : [],hubStratumH-serviceHeaderHeight-12-guideSpace),(userStratum,gatewayActive && !personalCollapsed ? formFields : [],personalFieldsTop)] {
-                let labelW = max(56, min(110, (fields.map { ceil(measureTextWidth($0.label, font: .systemFont(ofSize: 11, weight: .medium))) }.max() ?? 56) + 6))
+                let fieldFont = NSFont.systemFont(ofSize: CitoMetrics.rowText, weight: .medium)
+                let labelW = max(56, min(134, (fields.map { ceil(measureTextWidth($0.label, font: fieldFont)) }.max() ?? 56) + CitoMetrics.inlineGap))
                 let inputX = 12 + labelW + 10
                 let inputW = container.bounds.width - 12 - inputX
                 var fieldY=top-22
                 for f in fields {
                     let fieldId="channel_field:\(ch.id):\(f.key)"
-                    let labelView=textLabel(f.label,NSRect(x:12,y:fieldY+3,width:labelW,height:15),size:11,weight:.medium)
+                    let labelView = textLabel(f.label, NSRect(x: 12, y: fieldY + 2, width: labelW, height: 0), size: CitoMetrics.rowText, weight: .medium)
                     labelView.toolTip=f.label; container.addSubview(labelView)
                     let initialVal = channelsView.fieldText(channel: ch, schema: f, in: self)
                     if f.type == "boolean" {
@@ -1255,6 +1490,7 @@ extension Companion {
                     } else {
                         let inputField=makeEditableField(fieldId,frame:NSRect(x:inputX,y:fieldY,width:inputW,height:22),placeholder:f.type=="secret" && f.configured ? (f.configured_placeholder ?? "•••••••• (Saved — enter new value to replace)") : f.placeholder,value:initialVal,secret:f.type=="secret",accessibilityLabel:f.label)
                         inputField.autoresizingMask = [.width]
+                        inputField.font = .systemFont(ofSize: CitoMetrics.rowText)
                         inputField.delegate = channelsView
                         inputField.toolTip=f.help_text; container.addSubview(inputField)
                     }
@@ -1286,9 +1522,10 @@ extension Companion {
 
             if !hubFields.isEmpty || ch.supports_outbound_only == true || ch.can_clear_hub == true {
                 if hubGatewayExpanded {
-                    let save = MenuControl(ch.serviceSaveTitle,frame:NSRect(x:304,y:6,width:140,height:24))
-                    save.identifier=NSUserInterfaceItemIdentifier("save_hub_service:\(ch.id)"); save.style = .prominent
-                    save.reservedTitles = [ch.serviceSaveTitle, "Saving…", "✓ Saved"].map { ($0, nil) }
+                    let title = channelActionTitle(ch.serviceSaveTitle, fallback: "Save Service")
+                    let save = MenuControl(title, frame: NSRect(x: 0, y: 0, width: 0, height: 24))
+                    save.identifier = NSUserInterfaceItemIdentifier("save_hub_service:\(ch.id)"); save.style = .prominent
+                    save.reservedTitles = [title, "Saving…", "✓ Saved"].map { ($0, nil) }
                     save.pressed = { [weak channelsView] in channelsView?.submit(.saveGateway, channel: chId) }
                     if !hubFields.isEmpty || ch.supports_outbound_only == true {
                         hubStratum.addSubview(save); gatewayTrailing.append(save)
@@ -1306,7 +1543,6 @@ extension Companion {
                 } else if service == .summary {
                     let edit=MenuControl("Manage Service…",frame:NSRect(x:0,y:7,width:0,height:22),paddingX:7)
                     edit.style = .neutral
-                    edit.label.font = .systemFont(ofSize: 10.5)
                     edit.toolTip = ch.service_change_label ?? "Manage Service…"
                     edit.identifier=NSUserInterfaceItemIdentifier("edit_hub_service:\(ch.id)")
                     edit.pressed = { [weak self] in
@@ -1342,31 +1578,35 @@ extension Companion {
             }
             if disclosure && !personalCollapsed && gatewayActive {
                 let hideTitle = "▾ Hide manual entry"
-                let enterTitle = "▸ Enter \(userFields.first?.label ?? "account") manually…"
+                let fullTitle = "▸ Enter \(userFields.first?.label ?? "account") manually…"
+                let enterTitle = channelActionTitle(fullTitle, fallback: "▸ Enter account manually…")
                 let title = manualExpanded ? hideTitle : enterTitle
                 let manual = MenuControl(title,frame:NSRect(x:12,y:instruction.isEmpty ? 38 : 66,width:0,height:22),paddingX:0)
                 manual.reservedTitles = [(hideTitle, nil), (enterTitle, nil)]
-                manual.frame.size.width = min(userStratum.bounds.width - 24 - allowance, manual.reservedWidth + 8)
+                manual.frame.size.width = manual.reservedWidth + CitoMetrics.relatedGap
+                manual.toolTip = manualExpanded ? hideTitle : fullTitle
+                manual.setAccessibilityLabel(manual.toolTip)
                 manual.label.alignment = .left; manual.layoutContents()
                 manual.style = .subtleHeader; manual.identifier=NSUserInterfaceItemIdentifier("manual_channel:\(ch.id)")
                 manual.isEnabled = !draftEditFenceActive
                 manual.pressed = { [weak self, weak channelsView] in
                     guard let self, channelsView?.ownsAuthority(in: self) == true else { return }
                     settingsChannels.editors[channelKey, default: ChannelUiState()].manualEntry.toggle()
-                    rebuildSettingsPanel(revealChannel: ch.id, revealEditorScope: "user")
+                    rebuildSettingsPanel(revealChannel: ch.id, revealEditorScope: "user", tabs: [.channels])
                 }
                 userStratum.addSubview(manual)
             }
             let showPair = ch.can_pair == true && (!personalCollapsed || ch.can_edit_personal != true) && gatewayActive && instruction.isEmpty
-            // A collapsed read-only binding can show Test, Re-pair, Pause and Unpair on one row.
+            // A collapsed read-only binding can show Test, Re-pair, Pause and More on one row.
             let pairingActionPadding: CGFloat = personalCollapsed ? 8 : 11
             if showPair {
                 let pairTitle = ch.configured ? "Re-pair…" : (ch.pairing_action_label ?? "Pair Account…")
                 let pairSymbol = personalCollapsed ? nil : "link"
-                let pairBtn = MenuControl(pairTitle, frame: NSRect(x: 12, y: 6, width: 0, height: 24), leadingSymbol: pairSymbol, radius: 6, paddingX: pairingActionPadding)
-                if personalCollapsed { pairBtn.label.font = .systemFont(ofSize: 10.5) }
-                pairBtn.reservedTitles = [(pairTitle, pairSymbol), ("Pairing…", nil)]
+                let title = channelActionTitle(pairTitle, fallback: "Pair Account…", symbol: pairSymbol)
+                let pairBtn = MenuControl(title, frame: NSRect(x: 12, y: 6, width: 0, height: 24), leadingSymbol: pairSymbol, radius: 6, paddingX: pairingActionPadding)
+                pairBtn.reservedTitles = [(title, pairSymbol), ("Pairing…", nil)]
                 pairBtn.toolTip = ch.pairing_help_text ?? pairTitle
+                pairBtn.setAccessibilityLabel(pairTitle)
                 pairBtn.identifier = NSUserInterfaceItemIdentifier("pair_channel:\(ch.id)")
                 pairBtn.pressed = { [weak channelsView] in channelsView?.submit(.pair, channel: chId) }
                 channelsView.bindAction(pairBtn, channel: chId, operation: "channel_pair", pendingTitle: "Pairing…") { row, _ in
@@ -1378,7 +1618,6 @@ extension Companion {
 
             if !instruction.isEmpty {
                 let copy=MenuControl("Copy Command",frame:NSRect(x:0,y:0,width:0,height:22),leadingSymbol:"doc.on.doc",radius:6)
-                copy.label.font = .systemFont(ofSize:10.5)
                 copy.identifier=NSUserInterfaceItemIdentifier("copy_pair_command:\(ch.id)")
                 copy.reservedTitles = [("Copy Command", "doc.on.doc"), ("✓ Copied", nil)]
                 let key = TransientFeedbackStore.Key(.channelPair, channelKey)
@@ -1395,7 +1634,10 @@ extension Companion {
                 }
                 copy.showFeedback(key: key)
                 if let raw = channelUi.pairingURL, safeHTTPSURL(raw) != nil {
-                    let open=MenuControl(ch.pairing_open_url_label ?? "Open Pairing Link ↗",frame:NSRect(x:12,y:42,width:150,height:22))
+                    let label = ch.pairing_open_url_label ?? "Open Pairing Link ↗"
+                    let open = MenuControl(channelActionTitle(label, fallback: "Open Pairing Link ↗"), frame: NSRect(x: 0, y: 0, width: 0, height: 22))
+                    open.toolTip = label
+                    open.setAccessibilityLabel(label)
                     open.identifier=NSUserInterfaceItemIdentifier("open_pair_url:\(ch.id)"); open.style = .prominent
                     open.pressed = { [weak self] in self?.openExternalHTTPS(raw) }
                     channelsView.bindAction(open, channel: chId) { _, companion in
@@ -1407,7 +1649,10 @@ extension Companion {
                 let cancel=MenuControl("Cancel",frame:NSRect(x:386,y:42,width:0,height:22),radius:6)
                 cancel.reservedTitles = [("Cancel", nil), ("Cancelling…", nil)]
                 cancel.identifier=NSUserInterfaceItemIdentifier("cancel_pair_channel:\(ch.id)")
-                cancel.pressed = { [weak self] in self?.emit(["op":"channel_cancel_pair","hub":renderedHub,"channel_id":chId]) }
+                cancel.pressed = { [weak self, weak channelsView] in
+                    guard let self, let channelsView else { return }
+                    emit(channelsView.channelAction("channel_cancel_pair", on: ch), from: .settings)
+                }
                 channelsView.bindAction(cancel, channel: chId, operation: "channel_cancel_pair", pendingTitle: "Cancelling…") { _, companion in
                     companion.settingsChannels.editors[channelKey]?.pairingInstruction == instruction
                 }
@@ -1420,45 +1665,44 @@ extension Companion {
                     let pausingTitle = "Pausing…"
                     let resumingTitle = "Resuming…"
                     let toggleTitle = ch.enabled ? pauseTitle : resumeTitle
-                    let toggleFont: NSFont = personalCollapsed ? .systemFont(ofSize: 10.5) : .systemFont(ofSize: 11, weight: .medium)
                     let toggle = MenuControl(ch.enabled ? "Pause" : "Resume", frame: NSRect(x: 0, y: 6, width: 0, height: 24),
                                              radius: 6, paddingX: personalCollapsed ? 6 : 11)
-                    toggle.label.font = toggleFont
                     toggle.toolTip = "\(toggleTitle) for your personal destination only. Other channels and accounts are unchanged."
                     toggle.setAccessibilityLabel(toggleTitle)
                     toggle.reservedTitles = ["Pause", "Resume", pausingTitle, resumingTitle].map { ($0, nil) }
                     toggle.identifier=NSUserInterfaceItemIdentifier("toggle_channel:\(ch.id)")
                     toggle.style = ch.enabled ? .neutral : .prominent
-                    toggle.pressed = { [weak self] in self?.emit(["op":"channel_toggle","hub":renderedHub,"channel_id":chId,"enabled":!ch.enabled]) }
+                    toggle.pressed = { [weak self, weak channelsView] in
+                        guard let self, let channelsView else { return }
+                        var action = channelsView.channelAction("channel_toggle", on: ch)
+                        action["enabled"] = !ch.enabled
+                        emit(action, from: .settings)
+                    }
                     channelsView.bindAction(toggle, channel: chId, operation: "channel_toggle", pendingTitle: ch.enabled ? pausingTitle : resumingTitle) { row, _ in
                         row.hub_ready == true && row.configured && row.enabled == ch.enabled
                     }
                     userStratum.addSubview(toggle); personalActions.append(toggle)
                 }
-                let unpair=MenuControl("Unpair",frame:NSRect(x:196,y:6,width:0,height:24),radius:6,paddingX:pairingActionPadding)
-                if personalCollapsed { unpair.label.font = .systemFont(ofSize: 10.5) }
-                unpair.reservedTitles = [("Unpair", nil), ("Unpairing…", nil)]
-                unpair.style = .destructive
-                unpair.toolTip = "Remove your personal destination without clearing the shared Hub service."
-                unpair.identifier=NSUserInterfaceItemIdentifier("unpair_channel:\(ch.id)")
-                unpair.pressed = { [weak channelsView] in channelsView?.confirmReset(.unpair, channel: chId) }
-                unpair.isHidden = !canUnpair
-                channelsView.bindAction(unpair, channel: chId, operation: ChannelsSettingsView.ResetIntent.unpair.operation, pendingTitle: "Unpairing…",
-                                        allows: ChannelsSettingsView.ResetIntent.unpair.allowed)
-                if gatewayActive {
-                    userStratum.addSubview(unpair); personalActions.append(unpair)
-                } else {
-                    // A retained binding can be removed without mounting an unusable personal form.
-                    chCard.addSubview(unpair); headerActions.append(unpair)
+                if canUnpair {
+                    let more = channelsView.makeResetMenu(.unpair, for: ch, id: "more_channel:\(chId)")
+                    if gatewayActive {
+                        userStratum.addSubview(more); personalActions.append(more)
+                    } else {
+                        // A retained binding can be removed without mounting an unusable personal form.
+                        chCard.addSubview(more); headerActions.append(more)
+                    }
                 }
             }
             for header in [chBadge, chTitle] + headerActions { header.autoresizingMask.insert(.minYMargin) }
-            layoutBar(in:chCard,insetLeft:44,insetRight:14,y:cardHeight-30,height:16,flexible:chTitle,trailing:headerActions)
+            layoutBar(in: chCard, insetLeft: 44, insetRight: CitoMetrics.groupGap, y: cardHeight - 34, height: 24, flexible: chTitle, trailing: headerActions)
             let testBtn = MenuControl("Send Test", frame: NSRect(x: 290, y: 6, width: MenuControl.intrinsicWidth("Send Test"), height: 24), radius: 6)
             testBtn.identifier = NSUserInterfaceItemIdentifier("test_channel:\(ch.id)")
             testBtn.reservedTitles = [("Send Test", nil), ("Testing…", nil)]
             testBtn.pressed = { [weak channelsView] in channelsView?.submit(.test, channel: chId) }
             testBtn.isHidden = !gatewayActive || ch.can_test != true || (disclosure && !ch.configured && !manualExpanded)
+            // Mounted refreshes find visible controls only. A newly built
+            // hidden action must not start out enabled.
+            testBtn.isEnabled = false
             (gatewayActive || !canUnpair ? userStratum : chCard).addSubview(testBtn)
 
             let saveBtn = MenuControl("Save", frame: NSRect(x: 376, y: 6, width: 68, height: 24), radius: 6)
@@ -1469,20 +1713,29 @@ extension Companion {
             if ch.can_edit_personal == true && !personalCollapsed && gatewayActive && (!disclosure || manualExpanded) { userStratum.addSubview(saveBtn) } else { saveBtn.isHidden=true }
 
             if showHubStratum {
-                channelsView.bindServiceStatus(gatewayStatus, title: hubTitle, channel: chId, state: service) {
-                    layoutBar(in: hubStratum, y: hubStratumH - serviceHeaderHeight - serviceInset, height: serviceHeaderHeight,
-                              flexible: hubTitle, trailing: [gatewayStatus] + gatewayTop)
+                let topActions = gatewayTop
+                hubStratum.layoutForWidth = { container in
+                    layoutBar(in: container, y: hubStratumH - serviceHeaderHeight - serviceInset, height: serviceHeaderHeight,
+                              flexible: hubTitle, trailing: [gatewayStatus] + topActions)
+                }
+                channelsView.bindServiceStatus(gatewayStatus, title: hubTitle, channel: chId, state: service) { [weak hubStratum] canConfigure in
+                    guard let hubStratum else { return }
+                    let focused = hubStratum.window?.focusedView
+                    for case let control as NSControl in hubStratum.subviews
+                        where control !== hubTitle && control !== gatewayStatus && control !== focused {
+                        control.isHidden = !canConfigure && service != .readOnly
+                    }
+                    hubStratum.layoutForWidth?(hubStratum)
                 }
             }
             if hubGatewayExpanded {
-                fitActionRow(gatewayLeading + gatewayTrailing, width: stratumTextWidth - allowance)
                 layoutBar(in: hubStratum, y: 8, height: 24, leading: gatewayLeading, trailing: gatewayTrailing)
             }
             if personalCollapsed {
                 let key = channelSaveFeedbackKey(channelKey, scope: "user")
                 let saved = feedback.deadline(key) != nil
                 let summary = textLabel(saved ? confirmedSummary : collapsedSummary,
-                    NSRect(x: 12, y: collapsedSummaryY, width: stratumTextWidth, height: collapsedSummaryHeight), size: 10, color: CitoPalette.secondaryText)
+                    NSRect(x: 12, y: collapsedSummaryY, width: stratumTextWidth, height: collapsedSummaryHeight), size: CitoMetrics.supportingBodyText, color: CitoPalette.secondaryText)
                 summary.identifier = NSUserInterfaceItemIdentifier("channel_summary:\(ch.id)")
                 summary.toolTip = summary.stringValue; summary.lineBreakMode = .byWordWrapping; summary.maximumNumberOfLines = 0
                 if saved {
@@ -1499,20 +1752,17 @@ extension Companion {
                     guard let self else { return }
                     settingsChannels.editors[channelKey, default: ChannelUiState()].editingPersonal = true
                     settingsChannels.editors[channelKey, default: ChannelUiState()].manualEntry = true
-                    rebuildSettingsPanel(revealChannel: chId, revealEditorScope: "user")
+                    rebuildSettingsPanel(revealChannel: chId, revealEditorScope: "user", tabs: [.channels])
                 }
                 channelsView.bindAction(edit, channel: chId) { row, ui in !ui.draftEditFenceActive && row.hub_ready == true && row.can_edit_personal == true }
                 edit.isHidden = ch.can_edit_personal != true
                 userStratum.addSubview(edit)
-                testBtn.label.font = .systemFont(ofSize: 10.5)
-                edit.label.font = .systemFont(ofSize: 10.5)
-                let actions = [testBtn] + personalActions.dropLast() + [edit] + personalActions.suffix(1)
-                fitActionRow(actions, width: stratumTextWidth + 12 - allowance, spacing: 4)
-                layoutBar(in: userStratum, insetLeft: 6, insetRight: 6, y: collapsedActionsY, height: 24, spacing: 4, trailing: actions)
+                let actions = [testBtn, edit] + personalActions
+                layoutBar(in: userStratum, y: collapsedActionsY, height: 24, spacing: CitoMetrics.relatedGap, trailing: actions)
             } else if gatewayActive {
                 var topActions: [MenuControl] = []
                 if ch.configured {
-                    topActions = personalActions.filter { $0.identifier?.rawValue.hasPrefix("toggle_channel:") == true || $0.identifier?.rawValue.hasPrefix("unpair_channel:") == true }
+                    topActions = personalActions.filter { $0.identifier?.rawValue.hasPrefix("toggle_channel:") == true || $0.identifier?.rawValue.hasPrefix("more_channel:") == true }
                     personalActions.removeAll { view in topActions.contains { $0 === view } }
                     layoutBar(in:userStratum,y:userStratumH-54,height:24,trailing:topActions)
                 }
@@ -1527,27 +1777,29 @@ extension Companion {
                     }
                     userStratum.addSubview(cancel); trailing.insert(cancel,at:0)
                 }
-                let actions = personalActions + trailing
-                let actionBudget = stratumTextWidth - allowance
                 if let reuse = reusableBinding, let serviceId = ch.service_identity, !serviceId.isEmpty {
                     let title = "Link \(reuse.display_label) (from '\(reuse.source_hub)')"
                     let link = MenuControl("Link…", frame: NSRect(x: 0, y: 8, width: 0, height: 24), leadingSymbol: "link")
                     link.identifier = NSUserInterfaceItemIdentifier("reuse_channel_binding:\(ch.id)")
                     link.style = .prominent; link.toolTip = title; link.setAccessibilityLabel(title)
                     link.reservedTitles = [("Link…", "link"), ("Linking…", nil)]
-                    link.pressed = { [weak self] in
-                        self?.emit(["op":"channel_save","hub":renderedHub,"channel_id":chId,"scope":"user","enabled":true,
-                                    "expected_service_identity":serviceId,"values":reuse.values,"display_label":reuse.display_label])
+                    link.pressed = { [weak self, weak channelsView] in
+                        guard let self, let channelsView, let source = reuse.source_authority else { return }
+                        var action = channelsView.channelAction("channel_save", on: ch)
+                        action["scope"] = "user"
+                        action["enabled"] = true
+                        action["values"] = reuse.values
+                        action["display_label"] = reuse.display_label
+                        action["expected_reuse_source"] = source.wireValue
+                        emit(action, from: .settings)
                     }
                     channelsView.bindAction(link, channel: chId, operation: "channel_save", pendingTitle: "Linking…") { row, companion in
                         !companion.draftEditFenceActive && row.hub_ready == true && row.can_edit_personal == true && row.service_identity == serviceId && row.reusable_binding == reuse &&
-                            companion.canReuseChannel(from: reuse.source_hub)
+                            companion.canReuseChannel(reuse)
                     }
                     userStratum.addSubview(link)
-                    fitActionRow(actions, width: actionBudget - link.reservedWidth - CitoMetrics.gap)
-                    layoutBar(in: userStratum, y: 8, height: 24, leading: [link], trailing: actions)
+                    layoutBar(in: userStratum, y: 8, height: 24, leading: [link], trailing: personalActions + trailing)
                 } else {
-                    fitActionRow(actions, width: actionBudget)
                     if trailing.allSatisfy(\.isHidden) {
                         layoutBar(in:userStratum,y:8,height:24,trailing:personalActions)
                     } else {
@@ -1555,26 +1807,25 @@ extension Companion {
                     }
                 }
                 if !pairingActions.isEmpty {
-                    fitActionRow(pairingActions, width: actionBudget)
                     layoutBar(in: userStratum, y: 40, height: 22, trailing: pairingActions)
                 }
             }
             channelsView.addSubview(chCard)
         }
         if !serviceRows.isEmpty {
-            chCursorY -= headingHeight + 3
-            let heading = textLabel("HUB SERVICES", NSRect(x: inset, y: chCursorY, width: cardWidth, height: headingHeight),
-                                    size: 10, weight: .semibold, color: CitoPalette.secondaryText)
+            chCursorY -= headingHeight + CitoMetrics.groupGap
+            let heading = textLabel("Hub Services", NSRect(x: inset, y: chCursorY, width: cardWidth, height: headingHeight),
+                                    size: CitoMetrics.rowText, weight: .semibold)
             heading.identifier = NSUserInterfaceItemIdentifier("hub_services_heading")
             makeAccessible(heading, role: .staticText, name: heading.stringValue)
             heading.autoresizingMask = [.width]
             channelsView.addSubview(heading)
-            chCursorY -= 1
+            chCursorY -= CitoMetrics.inlineGap
             for row in serviceRows {
                 chCursorY -= row.frame.height
                 row.frame.origin.y = chCursorY
                 channelsView.addSubview(row)
-                chCursorY -= 6
+                chCursorY -= CitoMetrics.relatedGap
             }
         }
         channelsView.refreshMountedActions()

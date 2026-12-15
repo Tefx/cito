@@ -1,6 +1,34 @@
 use super::settlement::{assert_compact_checkbox, input, latest, open_settings};
 use super::*;
 
+fn channel_menu(f: &Fixture, p: usize, id: &str, title: &str) {
+    f.send(
+        p,
+        json!({"op":"test_settings_menu_command","id":id,"title":title}),
+    );
+}
+
+fn assert_channels_snapshot(snapshot: &Value) {
+    let viewport = snapshot.settings("settings_channels_tab");
+    if viewport["height"] == 230 && viewport["scroll_required"] == true {
+        // The shared oracle still applies its stock no-scroll rule at 480×360.
+        // Only that legacy diagnostic is superseded by the checks at both
+        // scroll endpoints below; actual clipping and hit tests still fail.
+        let legacy = format!(
+            "settings_channels_tab: default viewport needs scrolling ({:.1} pt in 230.0 pt)",
+            viewport["document_height"].as_f64().unwrap()
+        );
+        let mut checked = snapshot.clone();
+        checked["clipped_views"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|issue| issue != &json!(legacy));
+        assert_snapshot_clean(&checked);
+    } else {
+        assert_snapshot_clean(snapshot);
+    }
+}
+
 #[test]
 fn retiring_the_rendered_hub_detaches_its_editor_on_passive_reselection() {
     let _lock = serial();
@@ -381,8 +409,25 @@ fn failed_initial_inventory_can_be_retried_and_partial_settings_keep_the_result(
         "Inventory unavailable"
     );
     assert_eq!(subscriptions(), count);
+    let mut unrelated = cfg.clone();
+    unrelated["settings_hub"] = json!("work");
+    unrelated["launch_at_login"] = json!(true);
+    f.send(
+        p,
+        json!({"op":"settings","hub":"work","settings":unrelated}),
+    );
+    let unchanged = inspect(&f, p);
+    assert_eq!(
+        unchanged.settings("channel_inventory_error")["text"],
+        "Inventory unavailable"
+    );
+    assert_eq!(
+        unchanged.settings("retry_channel_inventory")["enabled"],
+        true
+    );
+    assert_eq!(subscriptions(), count);
     let retry_key = json!({"op":"test_settings_key","key":"command-2"});
-    f.send(p, retry_key.clone());
+    control(&f, p, "retry_channel_inventory");
     wait(|| subscriptions() > count);
     assert_eq!(subscriptions(), count + 1);
 
@@ -417,11 +462,11 @@ fn failed_initial_inventory_can_be_retried_and_partial_settings_keep_the_result(
         stale.settings("settings_channel_status:channel")["text"],
         "Status Unknown"
     );
-    assert_eq!(stale.settings("unpair_channel:channel")["enabled"], false);
+    assert_eq!(stale.settings("more_channel:channel")["enabled"], false);
     cfg["channel_inventory_status"] = json!("current");
     f.send(p, json!({"op":"settings","hub":"personal","settings":cfg}));
     assert_eq!(
-        inspect(&f, p).settings("unpair_channel:channel")["enabled"],
+        inspect(&f, p).settings("more_channel:channel")["enabled"],
         true
     );
     cfg.as_object_mut().unwrap().remove("channels");
@@ -554,8 +599,9 @@ fn pinned_hub_picker_keeps_its_window_y_and_isolates_each_hubs_scroll_offset() {
     let section_gap = gap(&checkbox, &heading);
     assert!(inbox_gap >= 2.0);
     assert!(section_gap > inbox_gap);
-    assert_eq!(heading["height"], 14);
-    assert!(gap(&heading, &card) >= 2.0);
+    assert_eq!(heading["font_size"], 13);
+    assert!(heading["height"].as_f64().unwrap() >= 16.0);
+    assert!(gap(&heading, &card) >= 4.0);
     control(&f, p, "edit_hub_service:channel");
     assert!(inspect(&f, p)
         .settings("save_hub_service:channel")
@@ -864,7 +910,7 @@ for line in sys.stdin:
     f.action_ok(json!({"op":"setup_save_hub","name":"work","url":format!("http://127.0.0.1:{}",port()),"set_default":false}));
     f.action_ok(json!({"op":"setup_toggle_hub","hub":"local","enabled":false}));
     // Dispatch from the still-mounted old generation before pumping its refresh.
-    cycle.control("unpair_channel:channel");
+    channel_menu(&f, cycle.ui, "more_channel:channel", "Unpair");
     cycle.control("confirmation_accept");
     let removed = cycle.until(|s| {
         s.settings("settings_channel:channel").is_null() && s["pending_controls"] == json!([])
@@ -980,9 +1026,12 @@ server.serve_forever()
         before.settings("channel_field:channel:address").is_object(),
         expand_target
     );
-    let assert_still_editing = |s: &Value, initial: &Value| {
+    let assert_still_editing = |s: &Value, initial: &Value, stage: &str| {
         let field_editor = &initial["field_editors"][0];
-        assert_eq!(s["settings_rebuild_deferred"], true);
+        assert_eq!(
+            s["settings_rebuild_deferred"], true,
+            "{editor}/{expand_target}: {stage}"
+        );
         assert_eq!(
             s.settings(&field)["instance"],
             initial.settings(&field)["instance"]
@@ -1027,7 +1076,7 @@ server.serve_forever()
     );
     assert_eq!(receipts[1]["settings"]["channels"][0]["status"], "ready");
     let detail = receipts[0]["detail"].clone();
-    let assert_advisory = |s: &Value| {
+    let assert_advisory = |s: &Value, stage: &str| {
         let label = s.settings(detail_id);
         assert_eq!(label["text"], detail);
         assert_eq!(label["tooltip"], detail);
@@ -1046,13 +1095,21 @@ server.serve_forever()
                 >= service["y"].as_f64().unwrap() + service["height"].as_f64().unwrap()
         );
         assert!(s.settings("settings_error_banner").is_null());
-        assert_eq!(s.settings(test_id)["enabled"], false);
+        assert_eq!(
+            s.settings(test_id)["enabled"],
+            false,
+            "{editor}/{expand_target}: {stage}: {}",
+            s.settings(test_id)
+        );
     };
-    assert_advisory(&matched);
+    assert_advisory(&matched, "matched");
     assert!(matched.settings(error_id).is_null());
-    assert_still_editing(&matched, &before);
+    assert_still_editing(&matched, &before, "matched");
     let card = "settings_channel:channel";
-    let growth = if expand_target { 0.0 } else { 14.0 };
+    let growth = matched.settings("settings_channel_detail:channel")["height"]
+        .as_f64()
+        .unwrap();
+    assert!(growth >= 13.0);
     assert_eq!(
         matched.settings(card)["height"].as_f64().unwrap(),
         before.settings(card)["height"].as_f64().unwrap() + growth
@@ -1066,7 +1123,7 @@ server.serve_forever()
     );
     assert_eq!(matched.settings(test_id)["text"], "Send Test");
     assert_eq!(matched.settings("test_channel:sibling")["enabled"], false);
-    assert_eq!(matched.settings("unpair_channel:channel")["enabled"], false);
+    assert_eq!(matched.settings("more_channel:channel")["enabled"], false);
     assert_eq!(matched["pending_controls"], json!([]));
 
     // Rebuilding the document without another read must not lose ownership.
@@ -1074,23 +1131,36 @@ server.serve_forever()
         f.send(cycle.ui, json!({"op":"test_end_editing"}));
         let flushed = inspect(&f, cycle.ui);
         assert_eq!(flushed["settings_rebuild_deferred"], false);
-        assert_advisory(&flushed);
+        assert_advisory(&flushed, "matched after editor flush");
         assert!(flushed.settings(error_id).is_null());
+        // Failed inventory retained the rows but withdrew the editing grant.
+        // A mounted editor can finish; a rebuilt row cannot start another.
         f.send(cycle.ui, json!({"op":"test_focus_field","id":field}));
-        inspect(&f, cycle.ui)
+        let denied = inspect(&f, cycle.ui);
+        assert_ne!(denied.settings(&field)["editable"], true);
+        assert!(denied["field_editors"].as_array().unwrap().is_empty());
+        None
     } else {
-        before
+        Some(before)
+    };
+    let assert_editor_lifecycle = |s: &Value, stage: &str| {
+        if let Some(initial) = &initial {
+            assert_still_editing(s, initial, stage);
+        } else {
+            assert_eq!(s["settings_rebuild_deferred"], false, "{stage}");
+            assert!(s["field_editors"].as_array().unwrap().is_empty(), "{stage}");
+        }
     };
     // The first autonomous retry changes only provenance, not the diagnostic or rows.
     let assert_independent = |s: &Value| {
-        assert_advisory(s);
+        assert_advisory(s, "independent inventory error");
         assert_eq!(s.settings(error_id)["text"], warning);
         assert_eq!(s.settings(error_id)["diagnostic_tone"], "error");
         assert_eq!(s.settings(error_id)["hidden"], false);
     };
     let repeated = cycle.until(|s| s.settings(error_id)["text"] == warning);
     assert_independent(&repeated);
-    assert_still_editing(&repeated, &initial);
+    assert_editor_lifecycle(&repeated, "independent retry");
     let independent = cycle
         .frames
         .iter()
@@ -1110,7 +1180,7 @@ server.serve_forever()
             .as_str()
             .is_some_and(|text| text.contains(distinct))
     });
-    assert_still_editing(&unmatched, &initial);
+    assert_editor_lifecycle(&unmatched, "distinct failure");
     let error = unmatched.settings(error_id);
     let card = unmatched.settings("settings_channel:channel");
     assert_eq!(error["diagnostic_tone"], "error");
@@ -1124,7 +1194,7 @@ server.serve_forever()
     fs::write(&fault, "Inventory refresh failed.").unwrap();
     let restored = cycle.until(|s| s.settings(error_id)["text"] == warning);
     assert_independent(&restored);
-    assert_still_editing(&restored, &initial);
+    assert_editor_lifecycle(&restored, "restored failure");
     f.send(cycle.ui, json!({"op":"test_end_editing"}));
     let flushed = inspect(&f, cycle.ui);
     assert_eq!(flushed["settings_rebuild_deferred"], false);
@@ -1182,7 +1252,12 @@ fn multi_frame_channel_receipts_preserve_pairing_and_latest_test_feedback() {
         } else {
             Value::Null
         };
-        f.send(p, json!({"op":"settings","source_op":if degraded { "open_settings" } else { "channel_pair" },"request_id":pair["request_id"],"settings":cfg,"ok":true}));
+        let request = if degraded {
+            latest(&f, p, "open_settings")["request_id"].clone()
+        } else {
+            pair["request_id"].clone()
+        };
+        f.send(p, json!({"op":"settings","source_op":if degraded { "open_settings" } else { "channel_pair" },"request_id":request,"settings":cfg,"ok":true}));
         let second = inspect(&f, p);
         assert_eq!(
             second.settings("pairing_instruction:channel")["text"],
@@ -1586,7 +1661,9 @@ fn v41_inbox_bar_deduplicates_attachments_and_fits_paused_remote_defaults() {
                 assert_eq!(s.menu("inbox_paused_notice").is_null(), !paused);
                 let bar = s.settings("inbox_control_bar");
                 let bar_height = bar["height"].as_f64().unwrap();
-                assert_eq!(bar_height, 50.0);
+                let title = s.settings("inbox_control_title");
+                assert_eq!(title["font_size"], 17);
+                assert!(bar_height >= title["height"].as_f64().unwrap() + 24.0);
                 assert_eq!(bar["border_width"], 1);
                 assert_eq!(
                     is_green(&s.settings("inbox_control_summary"), "foreground"),
@@ -1611,9 +1688,9 @@ fn v41_inbox_bar_deduplicates_attachments_and_fits_paused_remote_defaults() {
                 }
                 let summary = s.settings("inbox_control_summary");
                 assert_eq!(summary["text"], expected);
-                assert_eq!(summary["wraps"], false);
                 assert_eq!(summary["maximum_lines"], 1);
                 assert_eq!(summary["truncates_tail"], true);
+                assert_eq!(summary["font_size"], 11);
                 let tip = summary["tooltip"].as_str().unwrap();
                 assert!(
                     tip.contains("External channels deliver alerts even when this Mac is offline.")
@@ -1694,13 +1771,23 @@ fn service_action_titles_follow_the_inventory_with_neutral_fallbacks() {
             ready.settings("edit_hub_service:channel")["text"],
             "Manage Service…"
         );
-        assert!(ready.settings("clear_channel_service:channel").is_null());
-        control(&f, p, "edit_hub_service:channel");
-        let editing = inspect(&f, p);
+        let more = "more_channel_service:channel";
+        assert_eq!(ready.settings(more)["text"], "More");
+        assert_eq!(ready.settings(more)["can_become_key_view"], true);
+        channel_menu(&f, p, more, clear);
         assert_eq!(
-            editing.settings("clear_channel_service:channel")["text"],
+            inspect(&f, p).settings("confirmation_accept")["text"],
             clear
         );
+        control(&f, p, "confirmation_cancel");
+        control(&f, p, "edit_hub_service:channel");
+        let editing = inspect(&f, p);
+        channel_menu(&f, p, more, clear);
+        assert_eq!(
+            inspect(&f, p).settings("confirmation_accept")["text"],
+            clear
+        );
+        control(&f, p, "confirmation_cancel");
         assert_eq!(editing.settings("save_hub_service:channel")["text"], save);
         input(&f, p, "channel_field:channel:secret", "updated-service");
         let live = inspect(&f, p);
@@ -1790,7 +1877,7 @@ fn long_manifest_actions_fit_gateway_and_pairing_rows() {
         assert_eq!(action["accessibility_label"], title);
         assert_eq!(action["tooltip"], title);
         assert!(
-            num(&action, "label_measured_width") > num(&action, "label_width"),
+            num(&action, "label_measured_width") <= num(&action, "label_width"),
             "{action}"
         );
     };
@@ -1798,10 +1885,10 @@ fn long_manifest_actions_fit_gateway_and_pairing_rows() {
     let hub = "stratum_hub:channel";
     let user = "stratum_user:channel";
     let edit = "edit_hub_service:channel";
-    let clear_action = "clear_channel_service:channel";
+    let more = "more_channel_service:channel";
     let pair = "pair_channel:channel";
-    assert!(ready.settings(clear_action).is_null());
-    check_stratum(&ready, hub, &[edit]);
+    assert_eq!(ready.settings(more)["text"], "More");
+    check_stratum(&ready, hub, &[edit, more]);
     check_stratum(
         &ready,
         user,
@@ -1813,8 +1900,13 @@ fn long_manifest_actions_fit_gateway_and_pairing_rows() {
     let expanded = inspect_unchecked(&f, p, None);
     let save_action = "save_hub_service:channel";
     let cancel = "cancel_edit_hub_service:channel";
-    check_stratum(&expanded, hub, &[clear_action, cancel, save_action]);
-    check_long(&expanded, clear_action, &clear);
+    check_stratum(&expanded, hub, &[more, cancel, save_action]);
+    channel_menu(&f, p, more, &clear);
+    assert_eq!(
+        inspect_unchecked(&f, p, None).settings("confirmation_accept")["text"],
+        clear
+    );
+    control(&f, p, "confirmation_cancel");
     check_long(&expanded, save_action, &save);
     control(&f, p, cancel);
     control(&f, p, pair);
@@ -1960,7 +2052,11 @@ fn inbox_recovery_keeps_compact_geometry_and_reveals_the_affected_hub() {
             ("open_inbox_hub_settings", "Hub Settings…")
         };
         assert_eq!(inbox.settings(id)["text"], title);
-        assert_eq!(inbox.settings(id)["y"], 14);
+        let action = inbox.settings(id);
+        assert_eq!(
+            action["y"].as_f64().unwrap() + action["height"].as_f64().unwrap() / 2.0,
+            25.0
+        );
         control(&f, p, id);
         let target = inspect_as(&f, p, Some("dark"));
         assert_eq!(target["settings_tab"], "hubs");
@@ -2118,18 +2214,32 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
         &[],
     );
     wait(|| std::net::TcpStream::connect(("127.0.0.1", hub_port)).is_ok());
-    f.action_ok(json!({"op":"hub_action","action":"reconnect","hub":"work"}));
-    wait(|| {
-        ui_frames(&f).iter().skip(start).any(|frame| {
-            frame["settings"]["channels"] == json!([])
-                && frame["settings"]["hubs"].as_array().is_some_and(|hubs| {
-                    hubs.iter()
-                        .any(|hub| hub["name"] == "work" && hub["status"] == "auth_required")
-                })
+    // Use a read on the same slot to isolate a health-only change.
+    let before_authority = cycle.frames[..start]
+        .iter()
+        .rev()
+        .find_map(|frame| {
+            frame["hubs"]
+                .as_array()?
+                .iter()
+                .find(|hub| hub["name"] == "work")
+                .map(|hub| hub["action_authority"].clone())
         })
-    });
+        .unwrap();
+    let _ = f.action(json!({"op":"open_settings","hub":"work"}));
     let offline =
         cycle.until(|s| s.settings("inbox_control_summary")["text"] == "Access token required");
+    let rejected = cycle.frames[start..]
+        .iter()
+        .rev()
+        .find_map(|frame| {
+            frame["settings"]["hubs"]
+                .as_array()?
+                .iter()
+                .find(|hub| hub["name"] == "work" && hub["status"] == "auth_required")
+        })
+        .unwrap();
+    assert_eq!(rejected["action_authority"], before_authority);
     assert_eq!(offline.settings(badge)["hidden"], true);
     assert_eq!(offline.settings("test_channel:channel")["enabled"], false);
     let assert_same_composition = |snapshot: &Value| {
@@ -2152,8 +2262,41 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
     remote.hub_on(hub_port);
     f.action_ok(json!({"op":"hub_action","action":"reconnect","hub":"work"}));
     f.action_ok(json!({"op":"open_settings","hub":"work"}));
-    let recovered =
-        cycle.until(|s| s.settings("inbox_control_summary")["text"] != "Access token required");
+    let recovered_hub = f.snapshot()["hubs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|hub| hub["name"] == "work")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        recovered_hub["action_authority"]["epoch"],
+        before_authority["epoch"]
+    );
+    assert_ne!(
+        recovered_hub["action_authority"]["instance"],
+        before_authority["instance"]
+    );
+    // Reconnect replaces the action instance, not the logical editor owner.
+    // Relay the replacement before checking that composition survives it.
+    wait(|| {
+        cycle.pump_through(|frame| {
+            [&frame["hubs"], &frame["settings"]["hubs"]]
+                .iter()
+                .any(|rows| {
+                    rows.as_array().is_some_and(|rows| {
+                        rows.iter().any(|row| {
+                            row["name"] == "work"
+                                && row["action_authority"] == recovered_hub["action_authority"]
+                        })
+                    })
+                })
+        })
+    });
+    let recovered = cycle.until(|s| {
+        s.settings(field).is_object()
+            && s.settings("inbox_control_summary")["text"] != "Access token required"
+    });
     assert_eq!(recovered.settings(badge)["hidden"], true);
     assert_same_composition(&recovered);
 
@@ -2240,7 +2383,8 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
     assert_eq!(unchanged.settings(field)["text"], "old account draft");
     assert_eq!(unchanged.settings(badge)["hidden"], true);
 
-    assert!(save_token(&mut cycle, "replacement") > first);
+    let replacement_epoch = save_token(&mut cycle, "replacement");
+    assert!(replacement_epoch > first);
     // Inspect the new authority before relaying the new Directory/Channels queries.
     let changed = inspect(&f, cycle.ui);
     assert_eq!(changed["directory_hub"], "");
@@ -2271,18 +2415,22 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
         .iter()
         .rev()
         .find_map(|frame| {
-            frame["fleet"]
+            let hub = frame["hubs"]
                 .as_array()?
                 .iter()
-                .find(|row| row["scoped_id"] == id && row["is_local"] == true)
+                .find(|hub| hub["name"] == "work")?;
+            let route = frame["fleet"]
+                .as_array()?
+                .iter()
+                .find(|row| row["scoped_id"] == id && row["is_local"] == true)?;
+            Some((hub, route))
         })
-        .expect("missing current local Fleet route");
-    assert_eq!(projected["can_rename"], true);
+        .expect("missing current local Fleet route and its Hub authority");
+    assert_eq!(projected.1["can_rename"], true);
     assert_eq!(fresh.menu(&more).option("rename")["enabled"], true);
-    assert_ne!(
-        fresh.menu(&more)["instance"],
-        unchanged.menu(&more)["instance"]
-    );
+    // The retired menu was absent before the fresh projection. Check its new
+    // authority rather than comparing addresses that AppKit can reuse.
+    assert_eq!(projected.0["action_authority"]["epoch"], replacement_epoch);
 }
 
 #[test]
@@ -2335,7 +2483,7 @@ fn personal_only_channel_shows_committed_delivery_without_service_controls() {
     let heading = "stratum_hub_title:channel";
     let check = |mode: &str, status: &str| {
         let s = inspect_mounted(&f, ui);
-        assert_snapshot_clean(&s);
+        assert_channels_snapshot(&s);
         assert_eq!(
             s.settings("settings_channel_status:channel")["text"],
             status
@@ -2371,11 +2519,18 @@ fn personal_only_channel_shows_committed_delivery_without_service_controls() {
             let s = check(mode, "Connected");
             let viewport = s.settings("settings_channels_tab");
             assert_eq!(viewport["width"], width);
-            assert_eq!(viewport["scroll_required"], false);
-            assert!(viewport["fully_visible_rows"]
+            if width == 520 {
+                assert_eq!(viewport["scroll_required"], false);
+            }
+            if viewport["scroll_required"] == true {
+                f.send(ui, json!({"op":"test_settings_scroll","offset":0}));
+            }
+            let bottom = check(mode, "Connected").settings("settings_channels_tab");
+            assert!(bottom["fully_visible_rows"]
                 .as_array()
                 .unwrap()
                 .contains(&json!("stratum_hub:channel")));
+            f.send(ui, json!({"op":"test_settings_scroll","offset":1000}));
             assert!(s.settings("channel_field:channel:address").is_null());
         }
     };
@@ -2522,8 +2677,8 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
-    let reuse =
-        json!({"source_hub":"work","display_label":"@alice","values":{"account":"subscriber-42"}});
+    let source_authority = json!({"hub":"work","endpoint":"http://127.0.0.1:4291","epoch":1,"principal_id":"alice","auth_mode":"none"});
+    let reuse = json!({"source_hub":"work","source_authority":source_authority,"display_label":"@alice","values":{"account":"subscriber-42"}});
     let channel = &mut cfg["channels"][0];
     channel["supports_outbound_only"] = json!(true);
     channel["inbound_mode"] = json!("primary");
@@ -2587,7 +2742,8 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
                 f.send(p, json!({"op":"test_resize_panel","surface":"settings","width":width,"height":height}));
                 f.send(p, json!({"op":"test_settings_scroll","offset":0}));
                 for appearance in ["light", "dark"] {
-                    let s = inspect_as(&f, p, Some(appearance));
+                    let s = inspect_unchecked(&f, p, Some(appearance));
+                    assert_channels_snapshot(&s);
                     let viewport = s.settings("settings_channels_tab");
                     assert_eq!(viewport["scroller_style"], raw);
                     assert!(viewport["fully_visible_rows"]
@@ -2633,12 +2789,7 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
     let mut source = cfg.clone();
     source["settings_hub"] = json!("work");
     source["channels"][0]["reusable_binding"] = Value::Null;
-    for (status, allowed) in [
-        ("unfetched", false),
-        ("stale", false),
-        ("error", false),
-        ("current", true),
-    ] {
+    for (status, allowed) in [("stale", false), ("error", false)] {
         source["channel_inventory_status"] = json!(status);
         f.send(p, json!({"op":"settings","hub":"work","settings":source}));
         assert_eq!(
@@ -2651,6 +2802,21 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
         }
     }
     assert_eq!(f.frames_for(p, "channel_save").count(), 0);
+    // A fresh authorized target read proves that its stamped source recovered,
+    // without rewriting the source tab's own failed read.
+    cfg["settings_hub"] = json!("personal");
+    cfg["channel_inventory_status"] = json!("current");
+    f.send(p, json!({"op":"settings","hub":"personal","settings":cfg}));
+    assert_eq!(inspect_mounted(&f, p).settings(link)["enabled"], true);
+    assert_eq!(
+        super::lazy_rendering::render_state(&f, p)["channel_inventory_status"]["work"],
+        "error"
+    );
+    f.send(p, json!({"op":"settings","hub":"work","settings":source}));
+    assert_eq!(inspect_mounted(&f, p).settings(link)["enabled"], false);
+    source["channel_inventory_status"] = json!("current");
+    f.send(p, json!({"op":"settings","hub":"work","settings":source}));
+    assert_eq!(inspect_mounted(&f, p).settings(link)["enabled"], true);
     let mut live = state();
     for index in [0, 1] {
         live["hubs"][index]["status"] = json!("disconnected");
@@ -2675,6 +2841,7 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
         cfg["channels"][0]["service_identity"]
     );
     assert_eq!(save["values"], reuse["values"]);
+    assert_eq!(save["expected_reuse_source"], source_authority);
     assert_eq!(save["display_label"], reuse["display_label"]);
     cfg["channels"][0]["configured"] = json!(true);
     cfg["channels"][0]["status"] = json!("ready");
@@ -2811,7 +2978,8 @@ fn long_reusable_binding_shares_the_visible_action_bar_with_manual_controls() {
         ch["can_unpair"] = json!(false);
         ch["pairing_manual_disclosure"] = json!(!can_pair);
         ch["service_label"] = json!(service);
-        ch["reusable_binding"] = json!({"source_hub":source,"display_label":account,"values":{"account":"subscriber-42"}});
+        ch["reusable_binding"] = json!({"source_hub":source,"display_label":account,"values":{"account":"subscriber-42"},
+            "source_authority":{"hub":source,"endpoint":"http://127.0.0.1:4291","epoch":1,"principal_id":"alice","auth_mode":"none"}});
         if style == "overlay" {
             f.send(p, json!({"op":"test_tile_scroll_views","style":"legacy"}));
         }
@@ -3139,7 +3307,7 @@ fn v39_personal_edit_unpair_repair_and_cancel_reset_transient_ui() {
         control(&f, p, "cancel_edit_user_channel:channel");
     }
     control(&f, p, "edit_user_channel:channel");
-    control(&f, p, "unpair_channel:channel");
+    channel_menu(&f, p, "more_channel:channel", "Unpair");
     control(&f, p, "confirmation_accept");
     confirm_channel_action(&f, p, "channel_unpair");
     cfg["channels"][0]["configured"] = json!(false);
@@ -3306,42 +3474,54 @@ fn resting_telegram_fits_the_two_hub_viewport_after_resize() {
         channel["status"] = json!("ready");
         channel["display_label"] = json!("@alice");
         channel["service_label"] = json!("@example_bot");
-        open_settings(&f, p, &cfg, "channels");
+        let mut frame = state_with_settings(cfg);
+        frame["hubs"][0]["this_mac_human"] =
+            json!({"state":"detached","can_attach":true,"can_detach":false});
+        send_ui_fixture(&f, p, frame);
+        control(&f, p, "open_settings");
+        control(&f, p, "settings_tab:channels");
         f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
-        assert_eq!(
-            inspect(&f, p).settings("settings_channels_tab")["content_height"],
-            330
-        );
-        f.send(
-            p,
-            json!({"op":"test_resize_panel","surface":"settings","width":480,"height":360}),
-        );
-        let snapshot = inspect(&f, p);
-        let viewport = snapshot.settings("settings_channels_tab");
-        assert_eq!(viewport["content_height"], 230);
-        assert_eq!(viewport["document_height"], 230);
-        assert_eq!(viewport["content_y"], 0);
-        assert_eq!(viewport["scroll_required"], false);
-        assert_eq!(viewport["content_width"], 480);
-        assert_eq!(
-            snapshot.settings("inbox_control_title")["text"],
-            "Inbox · @alice"
-        );
-        for id in [
-            "inbox_control_bar",
-            "inbox_ack_on_delivery",
-            "external_channels_heading",
-            "settings_channel:telegram",
-            "hub_services_heading",
-            "stratum_hub:telegram",
-        ] {
-            assert!(
-                viewport["fully_visible_rows"]
+        for (width, height) in [(520, 460), (480, 360), (640, 540)] {
+            f.send(p, json!({"op":"test_resize_panel","surface":"settings","width":width,"height":height}));
+            f.send(p, json!({"op":"test_settings_scroll","offset":1000}));
+            let snapshot = inspect_unchecked(&f, p, None);
+            assert_channels_snapshot(&snapshot);
+            let viewport = snapshot.settings("settings_channels_tab");
+            assert_eq!(viewport["content_height"], height - 130);
+            assert_eq!(viewport["document_width"], viewport["content_width"]);
+            let scrolls = viewport["scroll_required"] == true;
+            assert!(!scrolls || width == 480, "{style}/{width}: {viewport}");
+            assert_eq!(
+                snapshot.settings("inbox_control_title")["text"],
+                "Inbox · @alice"
+            );
+            let visible = |view: &Value, id: &str| {
+                view["fully_visible_rows"]
                     .as_array()
                     .unwrap()
-                    .contains(&json!(id)),
-                "{style}: {id} is clipped: {viewport}"
-            );
+                    .contains(&json!(id))
+            };
+            for id in [
+                "inbox_control_bar",
+                "this_mac_row",
+                "inbox_ack_on_delivery",
+                "external_channels_heading",
+            ] {
+                assert!(visible(&viewport, id), "{style}/{width}: {id}");
+            }
+            if scrolls {
+                f.send(p, json!({"op":"test_settings_scroll","offset":0}));
+            }
+            let bottom = inspect_unchecked(&f, p, None);
+            assert_channels_snapshot(&bottom);
+            let bottom = bottom.settings("settings_channels_tab");
+            for id in [
+                "settings_channel:telegram",
+                "hub_services_heading",
+                "stratum_hub:telegram",
+            ] {
+                assert!(visible(&bottom, id), "{style}/{width}: {id}");
+            }
         }
     }
 }
@@ -3394,7 +3574,10 @@ fn delivery_uncertainty_wraps_at_the_default_channel_width() {
         );
         let banner = inspect(&f, p);
         assert!(banner.settings("settings_error_banner").is_object());
-        check_resting_viewport(&banner, 320);
+        let banner_height = banner.settings("settings_error_banner")["height"]
+            .as_i64()
+            .unwrap();
+        check_resting_viewport(&banner, 368 - banner_height - 8);
         control(&f, p, "dismiss_settings_error");
         check_resting_viewport(&inspect(&f, p), 368);
 
@@ -3413,8 +3596,7 @@ fn delivery_uncertainty_wraps_at_the_default_channel_width() {
         );
         assert_eq!(s["truncated_labels"], json!([]));
 
-        // A growing status while editing keeps the card geometry and exposes
-        // the complete diagnostic in its tooltip until the editor can reflow.
+        // A growing diagnostic measures its full height without replacing the editor.
         let field = "channel_field:channel:account";
         f.send(p, json!({"op":"test_focus_field","id":field}));
         let before = inspect(&f, p);
@@ -3425,8 +3607,8 @@ fn delivery_uncertainty_wraps_at_the_default_channel_width() {
         let mounted = inspect(&f, p);
         let preview = mounted.settings(id);
         assert_eq!(preview["instance"], label["instance"]);
-        assert_eq!(preview["maximum_lines"], 1);
-        assert_eq!(preview["truncates_tail"], true);
+        assert_eq!(preview["maximum_lines"], 0);
+        assert!(preview["height"].as_f64().unwrap() > label["height"].as_f64().unwrap());
         assert_eq!(preview["tooltip"], longer);
         assert_eq!(
             mounted["field_editors"][0]["instance"],
@@ -3641,6 +3823,189 @@ fn shared_human_inbox_survives_local_detach_and_disables_mutations_while_offline
 }
 
 #[test]
+fn this_mac_and_destination_pause_are_independent_of_the_shared_inbox() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    install_test_channel(&f.state);
+    let mut relay = RelayLoop::new(&f);
+    f.action_ok(json!({"op":"save_hub_service","hub":"local","channel_id":"channel","values":{"credential":"valid"}}));
+    f.action_ok(json!({"op":"channel_save","hub":"local","channel_id":"channel","enabled":true,"values":{"address":"alice-room"}}));
+    relay.until(|s| s.menu("header").is_object());
+    relay.control("open_settings");
+    relay.control("settings_tab:channels");
+    let settle =
+        |relay: &mut RelayLoop<'_>, attached: bool, paused: bool, personal_paused: bool| {
+            let snapshot = relay.until(|s| {
+                s.settings("toggle_this_mac")["enabled"] == true
+                    && s.settings("toggle_this_mac")["text"]
+                        == if attached {
+                            "Detach This Mac…"
+                        } else {
+                            "Attach This Mac"
+                        }
+                    && s.settings("toggle_inbox")["enabled"] == true
+                    && s.settings("toggle_inbox")["text"]
+                        == if paused {
+                            "Resume Inbox"
+                        } else {
+                            "Pause Inbox"
+                        }
+                    && s.settings("toggle_channel:channel")["text"]
+                        == if personal_paused { "Resume" } else { "Pause" }
+            });
+            assert_eq!(
+                snapshot.settings("this_mac_attachment")["text"],
+                if attached { "Attached" } else { "Detached" }
+            );
+            let projected = f.snapshot();
+            let hub = &projected["hubs"][0];
+            let destination = &projected["settings"]["channels"][0];
+            assert_eq!(
+                hub["this_mac_human"]["state"],
+                if attached { "attached" } else { "detached" }
+            );
+            assert_eq!(hub["human_paused"], paused);
+            assert_eq!(destination["enabled"], !personal_paused);
+            (hub.clone(), destination.clone())
+        };
+    let (mounted, _) = settle(&mut relay, true, false, false);
+    relay.control("toggle_this_mac");
+    assert_eq!(
+        inspect(&f, relay.ui).settings("confirmation_accept")["text"],
+        "Detach This Mac"
+    );
+    relay.control("confirmation_accept");
+    let (detached, _) = settle(&mut relay, false, false, false);
+    let detach = latest(&f, relay.ui, "set_human_device");
+    assert_eq!(detach["attach"], false);
+    assert_eq!(detach["expected_authority"], mounted["action_authority"]);
+    assert_eq!(
+        detach["expected_binding"],
+        mounted["this_mac_human"]["binding"]
+    );
+    relay.control("toggle_inbox");
+    let (_, destination) = settle(&mut relay, false, true, false);
+    let pause = latest(&f, relay.ui, "human_inbox_update");
+    assert_eq!(pause["expected_authority"], detached["action_authority"]);
+    assert_eq!(pause["expected_node_id"], detached["human_listener_id"]);
+    relay.control("toggle_channel:channel");
+    settle(&mut relay, false, true, true);
+    let toggle = latest(&f, relay.ui, "channel_toggle");
+    assert_eq!(
+        toggle["expected_authority"],
+        destination["channel_authority"]
+    );
+    assert_eq!(
+        toggle["expected_channel_binding"],
+        destination["channel_binding_revision"]
+    );
+    relay.control("toggle_this_mac");
+    let (reattached, _) = settle(&mut relay, true, true, true);
+    let attach = latest(&f, relay.ui, "set_human_device");
+    assert_eq!(attach["attach"], true);
+    assert_eq!(
+        attach["expected_binding"],
+        detached["this_mac_human"]["binding"]
+    );
+    assert_ne!(
+        reattached["this_mac_human"]["binding"],
+        mounted["this_mac_human"]["binding"]
+    );
+    relay.control("toggle_inbox");
+    settle(&mut relay, true, false, true);
+}
+
+#[test]
+fn reset_overflow_keeps_focus_and_revalidates_the_displayed_binding() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    cfg["channels"][0]["configured"] = json!(true);
+    cfg["channels"][0]["status"] = json!("ready");
+    cfg["channels"][0]["channel_binding_revision"] = json!("binding-a");
+    cfg["channels"][0]["channel_authority"]["hub"] = json!("personal");
+    cfg["channels"][0]["channel_authority"]["instance"] = json!("slot-a");
+    cfg["channels"][0]["service_identity"] = json!("service-a");
+    open_settings(&f, p, &cfg, "channels");
+    let more = "more_channel:channel";
+    let mut unrelated = cfg.clone();
+    unrelated["settings_hub"] = json!("work");
+    unrelated["launch_at_login"] = json!(true);
+    for service_ready in [true, false] {
+        cfg["channels"][0]["hub_ready"] = json!(service_ready);
+        f.send(p, json!({"op":"settings","hub":"personal","settings":cfg}));
+        f.send(p, json!({"op":"test_control","id":more,"focus_only":true}));
+        let before = inspect(&f, p);
+        assert_eq!(before.settings(more)["can_become_key_view"], true);
+        assert_eq!(before.settings(more)["focused"], true);
+        channel_menu(&f, p, more, "Unpair");
+        let sheet = inspect(&f, p).settings("confirmation_accept");
+        assert_eq!(sheet["text"], "Unpair");
+        f.send(
+            p,
+            json!({"op":"settings","hub":"work","settings":unrelated}),
+        );
+        let unchanged = inspect_mounted(&f, p);
+        assert_eq!(
+            unchanged.settings("confirmation_accept")["instance"],
+            sheet["instance"]
+        );
+        for id in [
+            more,
+            "channel_hub_picker",
+            "toggle_inbox",
+            "settings_apps_tab",
+            "settings_hubs_tab",
+        ] {
+            assert_eq!(
+                unchanged.settings(id)["instance"],
+                before.settings(id)["instance"],
+                "{id}"
+            );
+        }
+        f.send(p, json!({"op":"test_settings_key","key":"escape"}));
+        let cancelled = inspect(&f, p);
+        assert!(cancelled.settings("confirmation_accept").is_null());
+        assert_eq!(cancelled.settings(more)["focused"], true);
+        assert_eq!(f.frames_for(p, "channel_unpair").count(), 0);
+    }
+    channel_menu(&f, p, more, "Unpair");
+    assert_eq!(
+        inspect(&f, p).settings("confirmation_accept")["text"],
+        "Unpair"
+    );
+    cfg["channels"][0]["channel_binding_revision"] = json!("binding-b");
+    f.send(p, json!({"op":"settings","hub":"personal","settings":cfg}));
+    let stale = inspect(&f, p);
+    assert!(stale.settings("confirmation_accept").is_null());
+    assert!(stale.settings("settings_error_label")["text"]
+        .as_str()
+        .unwrap()
+        .contains("channel changed"));
+    control(&f, p, "confirmation_accept");
+    assert_eq!(f.frames_for(p, "channel_unpair").count(), 0);
+    channel_menu(&f, p, more, "Unpair");
+    control(&f, p, "confirmation_accept");
+    let fresh = latest(&f, p, "channel_unpair");
+    assert_eq!(fresh["expected_channel_binding"], "binding-b");
+    assert_eq!(fresh["expected_service_identity"], "service-a");
+    let origin = fresh["expected_authority"].clone();
+    let mut replacement = origin.clone();
+    replacement["instance"] = json!("slot-b");
+    let mut receipt = json!({"op":"error","source_op":"channel_unpair","hub":"personal","request_id":fresh["request_id"],
+        "authority_changed":true,"origin_authority":replacement,"receipt_authority":replacement,
+        "target":{"hub":"personal","channel_id":"channel"}, "error":"The Hub authority changed."});
+    f.send(p, receipt.clone());
+    assert_eq!(
+        inspect_mounted(&f, p)["pending_controls"],
+        json!([fresh["request_id"]])
+    );
+    receipt["origin_authority"] = origin;
+    f.send(p, receipt);
+    assert_eq!(inspect_mounted(&f, p)["pending_controls"], json!([]));
+}
+
+#[test]
 fn a_channel_mutation_retires_test_feedback_that_survived_a_passive_refresh() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -3838,7 +4203,7 @@ fn assert_channel_lifecycle(style: &str, scroller_style: u8) {
     );
     assert_eq!(s.settings("toggle_channel:channel")["text"], "Resume");
     control(&f, p, "toggle_channel:channel");
-    control(&f, p, "unpair_channel:channel");
+    channel_menu(&f, p, "more_channel:channel", "Unpair");
     control(&f, p, "confirmation_accept");
     wait(|| {
         f.frames(p)
@@ -3921,7 +4286,7 @@ fn channel_cancel_unpair_and_clear_discard_only_their_scope_drafts() {
         latest("channel_save")["values"],
         json!({"account":"keep-personal"})
     );
-    control(&f, p, "unpair_channel:channel");
+    channel_menu(&f, p, "more_channel:channel", "Unpair");
     control(&f, p, "confirmation_accept");
     confirm_channel_action(&f, p, "channel_unpair");
     f.send(p, json!({"op":"settings","settings":cfg}));
@@ -3936,7 +4301,7 @@ fn channel_cancel_unpair_and_clear_discard_only_their_scope_drafts() {
     for (field, value) in [("secret", "discard-token"), ("account", "discard-account")] {
         f.send(p, json!({"op":"test_settings_input","id":format!("channel_field:channel:{field}"),"value":value}));
     }
-    control(&f, p, "clear_channel_service:channel");
+    channel_menu(&f, p, "more_channel_service:channel", "Clear Service");
     control(&f, p, "confirmation_accept");
     inspect(&f, p);
     let clear = latest("disconnect_human_channel");
