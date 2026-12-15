@@ -80493,7 +80493,7 @@ phases:
   - id: v107.fix-delivery-picker-sync-and-captures
     name: 'Close v107.verify-visual Findings (Delivery Picker Sync, Outbound-Only
       Captures & Site Export Parity) [REQUIRES_SKILL: dse-closure]'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver ([REQUIRES_SKILL: dse-closure]):\n- Close the 2 `DISPROVEN` findings\
       \ from `/tmp/cito-v107-verify-visual.report.json` (`57097527`) plus missing\
@@ -80608,3 +80608,5 @@ phases:
     depends_on:
     - v107.fix-channels-ownership-and-delivery
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-15T05:25:35.567655Z'
