@@ -81674,7 +81674,7 @@ phases:
       both Swift typechecks on integration HEAD e71eee12.'
   - id: v108.oracle-and-continuity-harness
     name: Adversarial Harness & Real-SSE Continuity / Negative-Case Tracers (F10 Core)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [F10]\
       \ `src/macos/HeadlessOracle.swift` + `crates/cito-native/src/core/daemon/event_tests.rs`\
@@ -81729,6 +81729,22 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-15T19:03:32.505767Z'
+    done_at: '2026-12-15T20:43:16.673471+00:00'
+    evidence: 'Implemented and verified v108.oracle-and-continuity-harness (commit
+      84127f0856759128fae4aabdfbdc45ab82c332ed). Made HeadlessOracle.swift strictly
+      passive during inspection/rendering (removing applyVisualState and implicit
+      view materialization on observation), closed draftEditFenceActive field-editor
+      updates and setup_remove_hub Settings-absence receipt settlement in Companion.swift,
+      bound local draft actions in SettingsChannelsTab.swift, added/verified F01..F10
+      and S01..S07 tracers (real SSE reader ordering + intermediate frames + mounted
+      geometry/control/IME/confirmation continuity, stale-target cancel, keyboard
+      More/Unpair/Escape, and single-line native clipping negative control), and reconciled
+      cross-surface UI expectations. Verified by software-engineer 03366b9c: all three
+      Swift -warnings-as-errors typechecks, rustfmt --check, workspace clippy --all-targets
+      -- -D warnings, daemon::event_tests (27 passed, 0 failed), ui::* (385 passed,
+      0 failed, 1 ignored screenshot generator), 8 targeted core tests, and the restart
+      opt-out test passed; verified all three Swift typechecks on integration HEAD
+      84127f08.'
   - id: v108.consolidate-docs-captures-release
     name: 'Consolidation: Docs Alignment, Retina Light/Dark Captures, Full Workspace/Packaging
       Regression, Locked 0.32.0 Release & Isolated Smoke (S07, F10)'
