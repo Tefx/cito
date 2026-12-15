@@ -80493,7 +80493,7 @@ phases:
   - id: v107.fix-delivery-picker-sync-and-captures
     name: 'Close v107.verify-visual Findings (Delivery Picker Sync, Outbound-Only
       Captures & Site Export Parity) [REQUIRES_SKILL: dse-closure]'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver ([REQUIRES_SKILL: dse-closure]):\n- Close the 2 `DISPROVEN` findings\
       \ from `/tmp/cito-v107-verify-visual.report.json` (`57097527`) plus missing\
@@ -80610,3 +80610,18 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-15T05:25:35.567655Z'
+    done_at: '2026-12-15T06:16:34.345101+00:00'
+    evidence: Integrated as e300946e31deb19191f996cc370b6cd4d83c9a6d onto ux/experience-rebuild
+      (worktree removed, CodeGraph synced, 312 PNGs copied to target/v107-captures).
+      Closed V107-CHANNEL-DELIVERY-MODE-PARITY (mounted refresh syncs InventoryPicker
+      selection/AX/Save payload without replacing focused Secret editor; explicit
+      drafts survive passive projections; regressions focused_secret_follows_passive_delivery_flip_without_draft
+      and focused_secret_preserves_delivery_draft_across_passive_flips), V107-OUTBOUND-ONLY-STATE-CAPTURES
+      (all 32 light/dark/overlay/legacy/compact/standard delivery-state PNGs + 397
+      pt connectors), and V107-SITE-EXPORT-PARITY (deterministic snapshot clock; 5/6
+      site PNGs byte-for-byte identical, menu-dark.png differs solely by intentional
+      48px padding). Verified 1,473 workspace tests + screenshot opt-in, both Swift
+      -warnings-as-errors typechecks, fmt, Clippy -D warnings, locked 0.32.0 release
+      build + strict codesign + 0/0 HeadlessOracle matches, packaging 64/64 + release.py
+      check, site-clipboard 41/41, and isolated Cito.app 0.32.0 @self smoke (0->1->0
+      + persisted ACK).
