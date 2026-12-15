@@ -80005,7 +80005,7 @@ phases:
     agent: uiux-auditor
   - id: v107.gate
     name: Independent FULL Acceptance Gate (v107, no_repo_change)
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent FULL acceptance gate (`gate.report.v2`) for phase `v107` on the\
       \ post-`v107.fix-gate-closure` HEAD (peer terminal acceptance barrier alongside\
@@ -80072,8 +80072,6 @@ phases:
     - v107.fix-visual-scroll-docs-and-captures
     - v107.fix-gate-closure
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-15T04:01:18.452472Z'
   - id: v107.fix-visual-scroll-docs-and-captures
     name: 'Repair Settings 480x360 Scroll Anchor & Channels Fit, DESIGN.md Sync, State-Matched
       Captures & Quick-Picker Reactivation Observability [REQUIRES_SKILL: dse-closure]'
