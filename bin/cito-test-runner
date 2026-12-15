@@ -1,17 +1,26 @@
 #!/bin/sh
 # Isolate legacy in-process unit tests as well as Cargo integration targets.
 set -eu
-root="$(mktemp -d /tmp/cito-cargo.XXXXXX)"
+scratch="${CITO_TEST_SCRATCH_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p "$scratch"
+scratch="$(cd "$scratch" && pwd)"
+root="$(mktemp -d "$scratch/cito-cargo.XXXXXX")"
 trap 'rm -rf "$root"' EXIT HUP INT TERM
 mkdir -p "$root/home" "$root/state"
 printf '#!/bin/sh\nexit 0\n' > "$root/mock"
 chmod 700 "$root/mock"
-# Forward only the explicit opt-in visual-review artifact directory.
+# Forward only explicit opt-ins for visual-review artifacts.
+if [ "${CITO_UPDATE_SCREENSHOTS:-}" = 1 ]; then
+  set -- /usr/bin/env CITO_UPDATE_SCREENSHOTS=1 "$@"
+  if [ -n "${CITO_SCREENSHOT_DIR:-}" ]; then
+    set -- /usr/bin/env CITO_SCREENSHOT_DIR="$CITO_SCREENSHOT_DIR" "$@"
+  fi
+fi
 if [ -n "${CITO_TEST_SNAPSHOT_DIR:-}" ]; then
   set -- /usr/bin/env CITO_TEST_SNAPSHOT_DIR="$CITO_TEST_SNAPSHOT_DIR" "$@"
 fi
 # env -i prevents inherited credentials, plugin paths and harness homes leaking in.
-env -i PATH="$PATH" TMPDIR=/tmp HOME="$root/home" USER=alice \
+env -i PATH="$PATH" TMPDIR="$scratch" CITO_TEST_SCRATCH_DIR="$scratch" HOME="$root/home" USER=alice \
   RUST_TEST_THREADS="${RUST_TEST_THREADS:-2}" \
   CITO_STATE_DIR="$root/state" CITO_CONFIG_PATH="$root/state/config.json" \
   CITO_DAEMON_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')" \

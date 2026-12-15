@@ -332,6 +332,10 @@ impl DaemonService {
             "can_login":enabled && oidc && status != "connected",
             "error":live.filter(|(_,sample)| sample.capabilities.role_denied()).map(|_|crate::core::http_boundary::OIDC_ROLE_DENIAL).or_else(|| self.hub_error(name).filter(|_| enabled).map(|(error,_)|error.as_str()))});
         if !builtin {
+            // Legacy token-mode profiles may have an empty or missing credential.
+            hub["has_saved_token"] = json!(config["token"]
+                .as_str()
+                .is_some_and(crate::core::config::valid_hub_token));
             let mcp = live.and_then(|_| self.mcp_health(name));
             hub["mcp_enabled"] = json!(mcp.map(|health| health.enabled));
             hub["mcp_url"] = json!(mcp.and_then(|health| health.url.as_deref()));

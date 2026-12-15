@@ -75,6 +75,8 @@ extension Companion {
         // Legacy offscreen fixtures also inspect rows beyond the viewport. Only
         // an explicit preparation command may materialize those AppKit views.
         if let table = directoryTableView {
+            directoryScrollView?.layoutSubtreeIfNeeded()
+            table.layoutSubtreeIfNeeded()
             for row in 0..<min(table.numberOfRows, 100) {
                 _ = table.view(atColumn: 0, row: row, makeIfNecessary: true)
             }
@@ -940,13 +942,11 @@ extension Companion {
 
     // Headless inspection projects real AppKit objects; it does not synthesize a parallel menu model.
     private func renderPNG(surface: String, path: String) {
-        prepareOffscreenViews()
         let view: NSView
         if surface == "settings", let content = settingsInteractionWindow?.contentView { view = content }
         else if surface == "directory", let content = directoryInteractionWindow?.contentView { view = content }
         else if surface == "menu", let viewport = menuPopover.contentViewController?.view { view = viewport }
         else { diagnostic("render failed: unavailable surface " + surface); return }
-        if surface == "directory" { directoryTableView?.layoutSubtreeIfNeeded() }
         // Behind-window effects cannot sample a desktop in an offscreen panel.
         // Substitute the declared appearance backdrop only for capture, restoring
         // the live material and its root fill before returning to event handling.
@@ -960,7 +960,6 @@ extension Companion {
             for (effect, hidden) in zip(effects, effectVisibility) { effect.isHidden = hidden }
             if let fill = originalFill { surface?.fillColor = fill }
         }
-        view.layoutSubtreeIfNeeded()
         guard let bitmap=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:Int(view.bounds.width*2),pixelsHigh:Int(view.bounds.height*2),bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0) else { diagnostic("render failed: bitmap allocation"); return }
         bitmap.size=view.bounds.size
         // Offscreen visual effects have no desktop to sample. Provide the same opaque

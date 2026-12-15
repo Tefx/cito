@@ -86,6 +86,20 @@ extension NSView {
     }
 }
 
+// NSAlert replaces attributed titles during layout. Keep its native button,
+// target and keyboard handling, but draw a contrast-safe fill and label together.
+private final class DestructiveConfirmationCell: NSButtonCell {
+    override func draw(withFrame frame: NSRect, in controlView: NSView) {
+        (isHighlighted ? CitoPalette.destructivePressedFill : CitoPalette.destructiveFill).setFill()
+        NSBezierPath(roundedRect: frame, xRadius: frame.height / 2, yRadius: frame.height / 2).fill()
+        let label = NSAttributedString(string: title, attributes: [
+            .font: NSFont.systemFont(ofSize: CitoMetrics.rowText, weight: .medium), .foregroundColor: NSColor.white
+        ])
+        let size = label.size()
+        label.draw(at: NSPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2))
+    }
+}
+
 final class ConfirmationSheet {
     struct Binding {
         /// Compare the captured target and authority with the live projection.
@@ -135,7 +149,14 @@ extension Companion {
         let commit = alert.addButton(withTitle: confirm)
         commit.identifier = NSUserInterfaceItemIdentifier("confirmation_accept")
         commit.keyEquivalent = ""
-        commit.hasDestructiveAction = destructive
+        if destructive {
+            let cell = DestructiveConfirmationCell(textCell: confirm)
+            cell.bezelStyle = commit.bezelStyle
+            cell.target = commit.target
+            cell.action = commit.action
+            commit.cell = cell
+            commit.hasDestructiveAction = true
+        }
         return alert
     }
 

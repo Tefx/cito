@@ -91,34 +91,51 @@ extension ChannelSetupItem {
 // The mounted document owns its editor routing until AppKit releases it.
 final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
     let hub: String
-    let channels: [ChannelSetupItem]
+    var channels: [ChannelSetupItem] { builtPresentation.inventory }
     private let authority: Hub?
     private var principal: String { authority?.channelEditorPrincipal ?? "local" }
     var settlementFocus: [String]?
     private weak var companion: Companion?
     private var actionRefreshes: [() -> Void] = []
     private var inboxRefresh: ((ChannelsPresentation) -> Void)?
+    private weak var inboxFooter: NSView?
     fileprivate private(set) var displayedInbox: ChannelsPresentation?
-    private var builtPresentation: ChannelsPresentation?
+    private var builtPresentation: ChannelsPresentation
 
-    fileprivate func bindInbox(_ inbox: ChannelsPresentation, refresh: @escaping (ChannelsPresentation) -> Void) {
-        builtPresentation = inbox
+    fileprivate func bindInbox(_ inbox: ChannelsPresentation, footer: NSView, refresh: @escaping (ChannelsPresentation) -> Void) {
+        inboxFooter = footer
         displayedInbox = inbox
         inboxRefresh = refresh
         refresh(inbox)
     }
 
-    fileprivate func canRetainDocument(for inbox: ChannelsPresentation, in companion: Companion) -> Bool {
-        guard let built = builtPresentation, ownsAuthority(in: companion), settlementFocus == nil else { return false }
-        return built.inventory == inbox.inventory && built.editors == inbox.editors &&
-            built.feedbackDeadlines == inbox.feedbackDeadlines && built.user == inbox.user &&
+    fileprivate func canRetainInbox(for inbox: ChannelsPresentation, in companion: Companion) -> Bool {
+        let built = builtPresentation
+        return ownsAuthority(in: companion) && settlementFocus == nil && inboxFooter != nil && built.user == inbox.user &&
             built.enabledHubs == inbox.enabledHubs && built.scopeListener == inbox.scopeListener && (built.thisMac == nil) == (inbox.thisMac == nil)
     }
 
-    init(hub: String, authority: Hub?, channels: [ChannelSetupItem], companion: Companion) {
-        self.hub = hub
+    fileprivate func replaceDestinationsIfNeeded(_ inbox: ChannelsPresentation) -> CGFloat? {
+        let built = builtPresentation
+        guard built.inventory != inbox.inventory || built.editors != inbox.editors ||
+              built.feedbackDeadlines != inbox.feedbackDeadlines else { return nil }
+        // Keep the account controls mounted. Destination actions must bind to
+        // the new revision, including when only an enabled flag changed.
+        actionRefreshes.removeAll()
+        for view in subviews.reversed() {
+            if view === inboxFooter { break }
+            view.removeFromSuperview()
+        }
+        builtPresentation = inbox
+        displayedInbox = inbox
+        inboxRefresh?(inbox)
+        return inboxFooter?.frame.minY
+    }
+
+    init(inbox: ChannelsPresentation, authority: Hub?, companion: Companion) {
+        self.hub = inbox.hub
         self.authority = authority
-        self.channels = channels
+        self.builtPresentation = inbox
         self.companion = companion
         super.init(frame: NSRect(x: 0, y: 0, width: 520, height: 368))
     }
@@ -1180,7 +1197,7 @@ extension Companion {
         document.addSubview(ack)
 
         var displayedMac: Hub?
-        document.bindInbox(inbox) { [weak self, weak document, attach] current in
+        document.bindInbox(inbox, footer: ack) { [weak self, weak document, attach] current in
             guard let self, let document else { return }
             let usable = document.ownsAuthority(in: self) && !draftEditFenceActive
             let inboxEnabled = usable && current.inboxCurrent && !inboxUpdatePending(hub: hub)
@@ -1280,26 +1297,31 @@ extension Companion {
         let stratumTextWidth = stratumWidth - 24
         let allowance = settingsScrollerAllowance(scroll)
         let inbox = channelsPresentation(hub: renderedHub)
-        if let mounted = scroll.documentView as? ChannelsSettingsView, mounted.hub == renderedHub,
-           !channelsAuthorityInvalidated, mounted.canRetainDocument(for: inbox, in: self) {
-            // SettingsSurface clears the registry before delegating a tab build.
-            // Re-register the existing controls instead of remounting their editors.
-            for channel in mounted.channels {
-                let ids = channel.fields.map { "channel_field:\(channel.id):\($0.key)" } + ["pairing_instruction:\(channel.id)"]
-                for id in ids { settingsFieldControls[id] = findView(in: mounted, id: id, as: NSTextField.self) }
-            }
-            mounted.refreshMountedActions()
-            mounted.refreshMountedInbox()
-            return
-        }
-        let resolvedChannels = inbox.inventory
         let inventoryCurrent = inbox.freshness == .current
         let visibleChannels = inbox.visibleChannels
-        let channelsView = ChannelsSettingsView(hub: renderedHub, authority: channelHubMetadata(renderedHub), channels: resolvedChannels, companion: self)
-        channelsView.frame.size.width = scroll.contentSize.width
-        channelsView.identifier = NSUserInterfaceItemIdentifier(SettingsTab.channels.scrollId)
-        let inboxBottom = mountInbox(inbox, in: channelsView, frame: NSRect(x: inset,
-            y: channelsView.bounds.height - CitoMetrics.inlineGap, width: cardWidth, height: 0))
+        let channelsView: ChannelsSettingsView
+        let inboxBottom: CGFloat
+        if let mounted = scroll.documentView as? ChannelsSettingsView, mounted.hub == renderedHub,
+           !channelsAuthorityInvalidated, mounted.canRetainInbox(for: inbox, in: self) {
+            guard let bottom = mounted.replaceDestinationsIfNeeded(inbox) else {
+                // SettingsSurface clears the registry before delegating a tab build.
+                for channel in mounted.channels {
+                    let ids = channel.fields.map { "channel_field:\(channel.id):\($0.key)" } + ["pairing_instruction:\(channel.id)"]
+                    for id in ids { settingsFieldControls[id] = findView(in: mounted, id: id, as: NSTextField.self) }
+                }
+                mounted.refreshMountedActions()
+                mounted.refreshMountedInbox()
+                return
+            }
+            channelsView = mounted
+            inboxBottom = bottom
+        } else {
+            channelsView = ChannelsSettingsView(inbox: inbox, authority: channelHubMetadata(renderedHub), companion: self)
+            channelsView.frame.size.width = scroll.contentSize.width
+            channelsView.identifier = NSUserInterfaceItemIdentifier(SettingsTab.channels.scrollId)
+            inboxBottom = mountInbox(inbox, in: channelsView, frame: NSRect(x: inset,
+                y: channelsView.bounds.height - CitoMetrics.inlineGap, width: cardWidth, height: 0))
+        }
         let section = textLabel("Personal Destinations", .zero, size: CitoMetrics.rowText, weight: .semibold)
         let headingHeight = section.measuredIntrinsicHeight
         section.frame = NSRect(x: inset, y: inboxBottom - CitoMetrics.groupGap - headingHeight, width: cardWidth, height: headingHeight)

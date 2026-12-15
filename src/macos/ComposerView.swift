@@ -79,15 +79,11 @@ extension Companion {
         guard !draftEditFenceActive, let draft = composerState.draft else { return }
         guard !composerDraftText.isEmpty else { closeComposer(); return }
         guard let panel = directoryPanel, panel.attachedSheet == nil else { return }
-        let alert = NSAlert()
-        alert.messageText = "Discard this draft?"
-        alert.informativeText = pendingComposer == nil ? "Your unsent text will be removed." :
+        let detail = pendingComposer == nil ? "Your unsent text will be removed." :
             "Your editable text will be removed. This will not cancel the message already submitted."
-        alert.addButton(withTitle: "Keep Editing").keyEquivalent = "\u{1b}"
-        let discard = alert.addButton(withTitle: "Discard Draft")
-        discard.hasDestructiveAction = true
-        alert.beginSheetModal(for: panel) { [weak self] response in
-            guard let self, response == .alertSecondButtonReturn,
+        let alert = makeConfirmationAlert(title: "Discard this draft?", detail: detail, confirm: "Discard Draft", destructive: true)
+        presentConfirmationSheet(alert, over: panel) { [weak self] confirmed in
+            guard let self, confirmed,
                   self.composerState.draft?.intent.key == draft.intent.key else { return }
             self.closeComposer()
         }

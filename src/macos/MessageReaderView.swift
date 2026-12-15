@@ -161,7 +161,7 @@ final class MessageReaderView: NSView {
             var code = inline.contains(.code)
             switch block.kind {
             case .header(let level):
-                size = max(17, 23 - CGFloat(level) * 2)
+                size = level == 1 ? 21 : level == 2 ? CitoMetrics.questionText : CitoMetrics.primaryText
                 bold = true
             case .codeBlock:
                 code = true

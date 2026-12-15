@@ -77,6 +77,17 @@ fn menu_visibility_defers_views_but_status_updates_and_visibility_ipc_are_immedi
     assert_eq!(opened["menu_dirty"], false);
     assert_eq!(opened["menu_rebuilds"], 1);
     assert_eq!(f.frames(p).last().unwrap()["op"], "open_menu");
+    frame["unread_count"] = json!(0);
+    send_ui_fixture(&f, p, frame.clone());
+    let cleared = inspect_mounted(&f, p);
+    assert_eq!(cleared["rebuilds"], 1);
+    assert_eq!(cleared.menu("activity_unread_badge")["hidden"], true);
+    assert_eq!(cleared.menu("activity_unread_badge")["text"], "");
+    let cleared = render_state(&f, p);
+    assert!(!cleared["button_tooltip"]
+        .as_str()
+        .unwrap()
+        .contains("unread"));
     frame["listeners"][0]["title"] = json!("Visible title");
     send_ui_fixture(&f, p, frame.clone());
     assert_eq!(render_state(&f, p)["menu_rebuilds"], 2);
@@ -124,7 +135,7 @@ fn menu_visibility_defers_views_but_status_updates_and_visibility_ipc_are_immedi
     assert_eq!(tooltip["status_image"], active_image);
     assert_eq!(
         tooltip["status_updates"].as_u64(),
-        unread["status_updates"].as_u64().map(|n| n + 1)
+        cleared["status_updates"].as_u64().map(|n| n + 1)
     );
 
     // Returning through other states reuses the exact static image object.
@@ -333,7 +344,10 @@ fn hidden_panels_retain_models_and_render_only_on_open_or_explicit_setup() {
         p,
         json!({"op":"test_render_png","surface":"directory","path":path}),
     );
+    assert_eq!(render_state(&f, p), before_capture);
+    prepare_offscreen(&f, p);
     let captured = render_state(&f, p);
+    assert_eq!(captured["directory_dirty"], false);
     assert_eq!(
         captured["directory_reloads"].as_u64(),
         before_capture["directory_reloads"].as_u64().map(|n| n + 1)

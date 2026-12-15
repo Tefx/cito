@@ -1687,7 +1687,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 settingsFieldControls["settings_hub_name"]?.setEntryPlaceholder(hubNamePlaceholder)
             }
             let endpoint = cfg.endpoint.flatMap { $0.isEmpty ? nil : $0 }
-            hubForm.resolvedDraft = endpoint.map { .init(url: hubForm.effectiveURL, endpoint: $0) }
+            hubForm.resolvedDraft = cfg.endpoint.map { _ in .init(url: hubForm.effectiveURL, endpoint: endpoint) }
             let urlEditing = settingsFieldControls["settings_hub_url"]?.currentEditor() != nil
             hubForm.resolveToken(endpoint: endpoint, commit: !urlEditing && endpoint != nil)
             hubForm.resolveTrust(endpoint: endpoint, commit: !urlEditing)
@@ -1713,7 +1713,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             let hasAny = frame.activity_has_any ?? activityHasAny
             if (unread, hasAny) != (unreadCount, activityHasAny) {
                 (unreadCount, activityHasAny) = (unread, hasAny)
-                rebuild(preservingEditor: true)
+                refreshMenuActivity()
                 refreshDirectoryViews()
             }
         }
@@ -1892,11 +1892,12 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             } ?? false
             if !hasRenderedState || updateChanged || menuReceipt || discoveryChanged || harnessesChanged ||
                 previousAppsConfigured != settings?.apps.contains(where: \.isConfigured) || previousMenuHub != menuHub ||
-                visibleMenuBanner != previousMenuBanner || activityChanged || hubRowsChanged || menuListenersChanged ||
+                visibleMenuBanner != previousMenuBanner || hubRowsChanged || menuListenersChanged ||
                 availableChanged || fleetChanged {
                 hasRenderedState = true
                 rebuild(preservingEditor: true)
-            } else if listenerRowsChanged || networkCountChanged { updateStatusItem() }
+            } else if activityChanged { refreshMenuActivity() }
+            else if listenerRowsChanged || networkCountChanged { updateStatusItem() }
             if directoryDirty || directoryHubsChanged || activityChanged { refreshDirectoryViews() }
             let legacyDirectoryChange = !hasDirectoryRevision && (hubRowsChanged || listenerRowsChanged || networkCountChanged || frame.activity_hub != nil)
             let directoryNeedsRefresh = activeDirectoryMode == .directory && (directoryRevisionChanged || legacyDirectoryChange)
@@ -1952,7 +1953,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             }
             if let u = frame.unread_count { unreadCount = u }
             if directoryDirty || rowsChanged || warningsChanged { refreshDirectoryViews(resetDirectoryViewport: selectorChanged) }
-            if hasRenderedState && (menuChanged || settledControl) { rebuild(preservingEditor: true) }
+            if hasRenderedState && settledControl { rebuild(preservingEditor: true) }
+            else if menuChanged { refreshMenuActivity() }
             if headless { diagnostic("directory peers=\(peers.count) matched=\(directoryMatchedCount) online=\(scopedDirectoryOnlineCount)") }
         } else if frame.op == "state" {
             showStateBanner()

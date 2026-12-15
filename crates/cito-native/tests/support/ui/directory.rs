@@ -235,6 +235,7 @@ fn local_candidate_sections_and_actions_render_at_both_widths() {
             for appearance in ["light", "dark"] {
                 let path = std::path::Path::new(&dir)
                     .join(format!("directory-candidates-{width}_{appearance}.png"));
+                prepare_offscreen(&f, ui);
                 f.send(ui, json!({"op":"test_render_png","surface":"directory","path":path,"appearance":appearance}));
                 wait(|| {
                     f.output(ui, true)
@@ -3495,7 +3496,8 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
     for (hub, id, _, _, address, scoped, destination) in cases {
         let key = format!("{hub}:{id}");
         control(&f, p, &format!("activity_row:{key}"));
-        let snapshot = inspect(&f, p);
+        let snapshot = inspect_mounted(&f, p);
+        assert_snapshot_clean(&snapshot);
         assert_eq!(snapshot["directory_selected_activity"]["hub"], hub);
         assert_eq!(snapshot["directory_selected_activity"]["signal_id"], id);
         let row = snapshot.directory(&format!("act_title:{key}"));
@@ -7693,6 +7695,14 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
     };
     assert_eq!(style("Ordinary")["size"], 16);
     assert!(style("Heading")["size"].as_f64().unwrap() > 16.0);
+    let question = show("## Ready for review?\n\nPlease check the notes.");
+    let typography = question["runs"].as_array().unwrap();
+    assert_eq!(typography[0]["size"], 17);
+    for (text, size) in [("Ready for review?", 20), ("Please check the notes.", 16)] {
+        assert!(typography
+            .iter()
+            .any(|run| run["text"] == text && run["size"] == size));
+    }
     assert_eq!(style("**literal**")["monospace"], true);
     assert_eq!(style("indented")["monospace"], true);
     assert_eq!(style("docs")["link"], "https://id.example.com");

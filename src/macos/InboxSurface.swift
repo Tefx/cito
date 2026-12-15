@@ -157,6 +157,7 @@ extension Companion {
         guard activeDirectoryMode == .activity, matchesActivityProjection, !activityClearConfirm,
               activityFilteredItems.indices.contains(row), row == directorySelectedIndex,
               let item = selectedActivity else { return }
+        directoryTableView?.scrollRowToVisible(row)
         workspaceView?.reading = true
         if activityResultsUsable, item.message_truncated == true, activityBody?.identity != item.activityIdentity { requestActivityBody(item) }
         refreshMessageReader()

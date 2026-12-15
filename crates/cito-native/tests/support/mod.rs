@@ -274,8 +274,13 @@ pub struct Fixture {
 }
 impl Fixture {
     pub fn new(config: Value) -> Self {
-        let dir = PathBuf::from(format!(
-            "/tmp/ct-{}-{}",
+        let scratch = ["CITO_TEST_SCRATCH_DIR", "TMPDIR"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .find(|path| !path.is_empty())
+            .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+        let dir = std::path::absolute(scratch).unwrap().join(format!(
+            "ct-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));

@@ -271,6 +271,7 @@ struct Hub: Decodable, Equatable {
     var hasDefaultMarker: Bool { wireDefault != nil }
     var url: String { wireURL ?? "" }
     private(set) var endpoint: String? = nil
+    var has_saved_token: Bool? = nil
     // Older or synthetic projections without an endpoint can match only by spelling.
     var resolvedEndpoint: String { endpoint ?? url }
     var auto_listen: Bool? = nil
@@ -325,7 +326,7 @@ struct Hub: Decodable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name, status, auth_mode, user, error, auto_listen, human_paused, human_ack_on_delivery,
+        case name, status, auth_mode, has_saved_token, user, error, auto_listen, human_paused, human_ack_on_delivery,
              human_listener_id, human_can_set_scope, human_control_revision, human_availability,
              available_count, needs_reload_count, fleet_active_count, fleet_offline_count,
              human_scope, human_state_status, attachments, is_builtin,

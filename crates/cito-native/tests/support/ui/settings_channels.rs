@@ -3939,7 +3939,12 @@ fn shared_human_inbox_survives_local_detach_and_disables_mutations_while_offline
 #[test]
 fn this_mac_and_destination_pause_are_independent_of_the_shared_inbox() {
     let _lock = serial();
-    let f = Fixture::new(json!({}));
+    let remote = Fixture::new(json!({}));
+    let (_, port) = remote.hub();
+    let f = Fixture::new(
+        json!({"default_hub":"local","hubs":{"local":{"url":"local://"},
+        "work":{"url":format!("http://127.0.0.1:{port}"),"autoListen":false}}}),
+    );
     install_test_channel(&f.state);
     let mut relay = RelayLoop::new(&f);
     f.action_ok(json!({"op":"save_hub_service","hub":"local","channel_id":"channel","values":{"credential":"valid"}}));
@@ -3983,6 +3988,32 @@ fn this_mac_and_destination_pause_are_independent_of_the_shared_inbox() {
             (hub.clone(), destination.clone())
         };
     let (mounted, _) = settle(&mut relay, true, false, false);
+    let before = inspect_mounted(&f, relay.ui);
+    for (paused, status) in [(true, "Paused"), (false, "Connected")] {
+        relay.control("toggle_channel:channel");
+        settle(&mut relay, true, false, paused);
+        let after = inspect_mounted(&f, relay.ui);
+        assert_eq!(
+            after.settings("settings_channel_status:channel")["text"],
+            status
+        );
+        assert_eq!(after.settings("toggle_channel:channel")["enabled"], true);
+        for id in [
+            "toggle_inbox",
+            "toggle_this_mac",
+            "channel_hub_picker",
+            "settings_apps_tab",
+            "settings_channels_tab",
+            "settings_hubs_tab",
+        ] {
+            assert!(before.settings(id)["instance"].is_string(), "{id}");
+            assert_eq!(
+                after.settings(id)["instance"],
+                before.settings(id)["instance"],
+                "{id}"
+            );
+        }
+    }
     relay.control("toggle_this_mac");
     assert_eq!(
         inspect(&f, relay.ui).settings("confirmation_accept")["text"],

@@ -209,6 +209,7 @@ extension Companion {
                     principal_id: hub.principal_id, sub: hub.sub, can_configure_hub: hub.can_configure_hub,
                     authority_epoch: hub.authority_epoch, trust: hub.trust, endpoint: hub.endpoint, capabilities: readiness.capabilities,
                     mcp_enabled: hub.mcp_enabled, mcp_url: hub.mcp_url)
+                row.has_saved_token = hub.has_saved_token
                 row.auto_listen = hub.auto_listen
                 row.action_authority = hub.action_authority
                 return row
@@ -220,6 +221,7 @@ extension Companion {
                 issuer: nil, client_id: nil, is_builtin: hub.is_builtin, can_login: hub.can_login,
                 principal_id: hub.principal_id, sub: hub.sub, can_configure_hub: hub.can_configure_hub,
                 authority_epoch: hub.authority_epoch, trust: hub.trust, endpoint: hub.endpoint, capabilities: hub.capabilities)
+            row.has_saved_token = hub.has_saved_token
             row.auto_listen = hub.auto_listen
             row.action_authority = hub.action_authority
             return row
@@ -364,7 +366,12 @@ extension Companion {
         let oldHeight = form.frame.height
         updateHubFormMCPRow(form)
         form.setDefaultName(hubForm.proposedName.map { "Default: \($0)" })
-        form.setError(hubForm.error ?? preflightHubError)
+        if let help: NSTextField = findView(in: form, id: "hub_token_instructions") {
+            let source = hubForm.tokenSource(knownHubs: settings?.hubs ?? hubs)
+            help.stringValue = source.instructions
+            settingsFieldControls["settings_hub_token"]?.setEntryPlaceholder(source == .replacement ? "Paste token from host Mac" : "Optional replacement")
+        }
+        form.setError(preflightHubError ?? hubForm.error)
         if oldHeight != form.frame.height, let scroll = form.enclosingScrollView, let document = scroll.documentView {
             positionSharingCard(in: document)
             preserveHubViewport(in: scroll, fitting: document)
@@ -373,7 +380,7 @@ extension Companion {
 
     private var preflightHubError: HubInlineError? {
         guard hubForm.isOpen, hubForm.clipboardSource == nil, !hubForm.isInviteDraft,
-              !hubForm.reviewingInvite, hubForm.pendingSave == nil else { return nil }
+              hubForm.pendingSave == nil else { return nil }
         let knownHubs = settings?.hubs ?? hubs
         let endpoint = hubForm.knownEndpoint(knownHubs: knownHubs)
         return hubValidationError(knownHubs: knownHubs, endpoint: endpoint, submitting: false).map { .init($0) }
@@ -402,10 +409,14 @@ extension Companion {
                 return hub.name != name && !hub.url.utf8.elementsEqual(url.utf8)
             }) { return "Hub name already exists. Choose a different name." }
         }
-        if submitting || !validationURL.isEmpty {
-            if validationURL != "local" && validationURL != "local://" &&
-                !["http://", "https://"].contains(where: { validationURL.lowercased().hasPrefix($0) }) {
+        if (submitting || hubForm.urlEdited || !validationURL.isEmpty), validationURL != "local", validationURL != "local://" {
+            guard ["http://", "https://"].contains(where: { validationURL.lowercased().hasPrefix($0) }) else {
                 return "Hub URL must start with http:// or https://."
+            }
+            // The daemon can accept IDNA spellings that Foundation cannot parse.
+            let rejected = hubForm.resolvedDraft.map { $0.url.utf8.elementsEqual(url.utf8) && $0.endpoint == nil } ?? false
+            if rejected || (endpoint == nil && !HubFormState.hasRemoteHost(validationURL)) {
+                return "Enter a valid Hub URL with a host and no credentials, query or fragment."
             }
         }
         if hubForm.authMode == .token {
@@ -1120,15 +1131,9 @@ extension Companion {
                     let userX = cardWidth - 184
                     fieldLabel("Shared Access Token",NSRect(x:14,y:97,width:userX-22,height:14))
                     fieldLabel("Username (Optional)",NSRect(x:userX,y:97,width:170,height:14),sizing:[.minXMargin])
-                    let review = hubForm.join?.config.review
-                    let hasInvite = review?.has_invite_token == true
-                    let hasSaved = hubForm.initialHub?.auth == .token || review?.has_saved_token == true
-                    let placeholder = hasInvite || hasSaved ? "Optional replacement" : "Paste token from host Mac"
                     var tokenY: CGFloat = 71
-                    if hasInvite || hasSaved {
-                        let instructions = hasInvite ? "Leave blank to use the invite token. Enter a new token to replace it."
-                            : "Leave blank to keep the saved token for this Hub. Enter a new token to replace it."
-                        let help = NSTextField(wrappingLabelWithString: instructions)
+                    if hubForm.isEditing || hubForm.join != nil {
+                        let help = NSTextField(wrappingLabelWithString: HubFormState.TokenSource.replacement.instructions)
                         help.identifier = NSUserInterfaceItemIdentifier("hub_token_instructions")
                         help.font = .systemFont(ofSize: CitoMetrics.supportingBodyText)
                         help.textColor = CitoPalette.secondaryText
@@ -1143,7 +1148,7 @@ extension Companion {
                         tokenY += space
                     }
                     add(makeEditableField("settings_hub_token", frame: NSRect(x: 14, y: tokenY, width: userX - 22, height: 24),
-                                          placeholder: placeholder, value: hubForm.token, secret: true, accessibilityLabel: "Hub token"))
+                                          placeholder: "Paste token from host Mac", value: hubForm.token, secret: true, accessibilityLabel: "Hub token"))
                     add(makeEditableField("settings_hub_user", frame: NSRect(x: userX, y: tokenY, width: 170, height: 24),
                                           placeholder: "e.g. alice", value: hubForm.user, accessibilityLabel: "Hub username"), sizing: [.minXMargin])
                 } else if isOIDC {
@@ -1634,9 +1639,8 @@ extension Companion {
         if !hubForm.isEditing && hubForm.url.trimmedWhitespace.isEmpty { return "e.g. studio or work" }
         if let name = hubForm.proposedName {
             let text = "Default: \(name)"
-            if measureTextWidth(text, font: .systemFont(ofSize: CitoMetrics.supportingBodyText)) <= 138 { return text }
+            return measureTextWidth(text, font: .systemFont(ofSize: CitoMetrics.supportingBodyText)) <= 138 ? text : "See default above"
         }
-        // The full proposal is also a wrapping label above the fields.
-        return "Automatic name"
+        return HubFormState.hasRemoteHost(hubForm.effectiveURL) ? "From Hub URL" : "Automatic name"
     }
 }

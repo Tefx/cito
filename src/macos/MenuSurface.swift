@@ -535,13 +535,8 @@ extension Companion: NSPopoverDelegate {
             button.style = .subtleHeader
             button.pressed = action
             row.addSubview(button)
-            switch id {
-            case "open_activity":
-                button.setHelp("Inbox (⌘2 in the Cito menu)")
-                configureMenuUnreadBadge(in: button)
-            case "open_directory": configureDirectoryShortcutHelp(in: button)
-            default: button.setHelp("Settings (⌘, in Cito)")
-            }
+            if id == "open_activity" { button.setHelp("Inbox (⌘2 in the Cito menu)") }
+            if id == "open_settings" { button.setHelp("Settings (⌘, in Cito)") }
         }
         row.addSubview(separator(NSRect(x: CitoMetrics.menuInset, y: 0, width: CitoMetrics.menuRailWidth, height: 1)))
         return row
@@ -566,6 +561,12 @@ extension Companion: NSPopoverDelegate {
         button.inlineBadge?.stringValue = unreadCount > 99 ? "99+" : unreadCount > 0 ? String(unreadCount) : ""
         button.inlineBadge?.isHidden = unreadCount <= 0
         button.setAccessibilityLabel("Inbox, \(unreadCount) unread")
+    }
+
+    func refreshMenuActivity() {
+        updateStatusItem()
+        if menuState.isOpen { refreshMenuUnreadBadge() }
+        else { menuState.dirty = true }
     }
 
     private func refreshMenuUnreadBadge() {
@@ -665,12 +666,15 @@ extension Companion: NSPopoverDelegate {
         let renameEditor = existingRenameField?.currentEditor() as? NSTextView
         let renameSelection = renameEditor?.selectedRange()
         if discardMountedMenuScroll { discardMountedMenuScroll = false } else { captureScrollOffsets() }
-        for row in root.subviews where row !== retainedRoot { row.removeFromSuperview() }
+        // The entrance actions are independent of Hub and Fleet revisions, even
+        // when a delivery also changes a listener or settles menu tracking.
+        let entrances = mountedMenuEntrances
+        for row in root.subviews where row !== retainedRoot && row !== entrances { row.removeFromSuperview() }
         var previousRoot: NSView?
         func insert(_ row: NSView) {
-            if row !== retainedRoot {
+            if row !== retainedRoot && row !== entrances {
                 if let previousRoot { root.addSubview(row, positioned: .above, relativeTo: previousRoot) }
-                else if let retainedRoot { root.addSubview(row, positioned: .below, relativeTo: retainedRoot) }
+                else if let first = entrances ?? retainedRoot { root.addSubview(row, positioned: .below, relativeTo: first) }
                 else { root.addSubview(row) }
             }
             previousRoot = row
@@ -900,7 +904,9 @@ extension Companion: NSPopoverDelegate {
         let revealAvailable = sortedFleet.isEmpty && !visibleAvailable.isEmpty
         let availableExpanded = revealAvailable || !availableCollapsed
         let autoListen = targetHubObj?.auto_listen == true
-        host(makeMenuEntrances(), id: "directory_row")
+        host(entrances ?? makeMenuEntrances(), id: "directory_row")
+        refreshMenuUnreadBadge()
+        refreshMenuDirectoryShortcut()
         if let hub = targetHubObj, hub.human_paused == true {
             let row = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 30))
             let notice = textLabel("Inbox paused", NSRect(x: 0, y: 0, width: 0, height: 16), color: CitoPalette.secondaryText)

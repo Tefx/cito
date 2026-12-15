@@ -521,7 +521,7 @@ extension Companion {
         scroll.identifier = NSUserInterfaceItemIdentifier(id)
         scroll.isHidden = content.isHidden
         content.isHidden = false
-        scroll.documentView = content
+        if scroll.documentView !== content { scroll.documentView = content }
         retileSettingsScroll(scroll, style: testScrollerStyleOverride ?? scroll.scrollerStyle)
         let top = max(0, content.frame.height - scroll.contentSize.height)
         scroll.contentView.scroll(to: NSPoint(x: 0, y: top - min(top, settingsScrollOffsets[settingsScrollKey(for: content)] ?? 0)))

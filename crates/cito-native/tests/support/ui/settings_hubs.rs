@@ -244,7 +244,8 @@ fn hub_form_exposes_the_default_name_token_guidance_and_preflight_without_hover(
     let token = "fixture-saved-token-never-rendered";
     let f = Fixture::new(json!({"hubs":{
         "local":{"url":"local://"},
-        "work":{"url":"https://work.example.com","enabled":false,"authMode":"token","token":token,"user":"alice"}
+        "work":{"url":"https://studio.example.com","enabled":false,"authMode":"token","token":token,"user":"alice"},
+        "legacy":{"url":"https://legacy.example.com","enabled":false,"authMode":"token","token":""}
     }}));
     f.recording_daemon();
     let p = start(&f);
@@ -254,6 +255,26 @@ fn hub_form_exposes_the_default_name_token_guidance_and_preflight_without_hover(
     control(&f, p, "hub_options:work");
     control(&f, p, "edit_hub:work");
     input(&f, p, "settings_hub_name", "");
+    let preview = latest(&f, p, "paste_hub_invite");
+    assert_eq!(preview["original_name"], "work");
+    assert_eq!(preview["invite"], "https://studio.example.com");
+    send_ui_fixture(&f, p, hub_form_reply(&f, preview, 200));
+    let unchanged = inspect(&f, p);
+    assert_eq!(
+        unchanged.settings("hub_default_name")["text"],
+        "Default: studio"
+    );
+    assert_eq!(
+        unchanged.settings("settings_hub_name")["placeholder"],
+        "Default: studio"
+    );
+    let saved = unchanged.settings("hub_token_instructions")["text"].clone();
+    assert!(saved
+        .as_str()
+        .unwrap()
+        .contains("Leave blank to keep the saved token"));
+    f.send(p, json!({"op":"test_focus_field","id":"settings_hub_url"}));
+    let field = inspect(&f, p).settings("settings_hub_url")["instance"].clone();
     input(
         &f,
         p,
@@ -264,6 +285,10 @@ fn hub_form_exposes_the_default_name_token_guidance_and_preflight_without_hover(
     let reply = hub_form_reply(&f, preview, 200);
     assert_eq!(reply["config"]["resolved_name"], name);
     send_ui_fixture(&f, p, reply);
+    assert_eq!(
+        inspect(&f, p).settings("settings_hub_url")["instance"],
+        field
+    );
     let expected = format!("Default: {name}");
     for (style, width, height) in [
         ("legacy", 480, 360),
@@ -282,14 +307,18 @@ fn hub_form_exposes_the_default_name_token_guidance_and_preflight_without_hover(
         assert_eq!(default_name["maximum_lines"], 0);
         assert_eq!(
             s.settings("settings_hub_name")["placeholder"],
-            "Automatic name"
+            "See default above"
         );
         let instruction = s.settings("hub_token_instructions");
         assert_eq!(instruction["hidden"], false);
         assert!(instruction["text"]
             .as_str()
             .unwrap()
-            .contains("Leave blank to keep the saved token"));
+            .starts_with("Enter a token for this Hub."));
+        assert_eq!(
+            s.settings("settings_hub_token")["placeholder"],
+            "Paste token from host Mac"
+        );
         assert_eq!(s.settings("settings_hub_token")["secure"], true);
         assert!(!s.to_string().contains(token));
     }
@@ -306,8 +335,28 @@ fn hub_form_exposes_the_default_name_token_guidance_and_preflight_without_hover(
     assert!(!invalid.to_string().contains(token));
     assert_eq!(read_json(&f.config)["hubs"]["work"]["token"], token);
     assert_eq!(f.frames_for(p, "setup_save_hub").count(), 0);
-    input(&f, p, "settings_hub_url", "https://work.example.com");
-    assert!(inspect(&f, p).settings("add_hub_error").is_null());
+    input(&f, p, "settings_hub_url", "https://STUDIO.example.com:443/");
+    send_ui_fixture(
+        &f,
+        p,
+        hub_form_reply(&f, latest(&f, p, "paste_hub_invite"), 200),
+    );
+    let restored = inspect(&f, p);
+    assert!(restored.settings("add_hub_error").is_null());
+    assert_eq!(restored.settings("hub_token_instructions")["text"], saved);
+    assert_eq!(
+        restored.settings("settings_hub_token")["placeholder"],
+        "Optional replacement"
+    );
+    assert!(!restored.to_string().contains(token));
+    control(&f, p, "cancel_add_hub");
+    control(&f, p, "hub_options:legacy");
+    control(&f, p, "edit_hub:legacy");
+    let empty = inspect(&f, p);
+    assert!(empty.settings("hub_token_instructions")["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("Enter a token for this Hub."));
 }
 
 #[test]
@@ -2366,6 +2415,28 @@ fn hub_token_binding_survives_delayed_hints_and_equivalent_edits() {
                 true
             );
             if token_first {
+                for invalid in [
+                    "https://",
+                    "https:///team",
+                    "http://:443",
+                    "ftp://hub.example.com",
+                    "https://bad host",
+                    "https://host:65536",
+                    "https://user@host",
+                ] {
+                    input(&f, p, "settings_hub_url", invalid);
+                    let snapshot = inspect(&f, p);
+                    assert_eq!(
+                        snapshot.settings("add_hub_error")["hidden"],
+                        false,
+                        "{form} {invalid}"
+                    );
+                    assert!(snapshot.settings("add_hub_error")["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Hub URL"));
+                    assert_eq!(f.frames_for(p, "setup_save_hub").count(), 0);
+                }
                 input(&f, p, "settings_hub_url", "");
                 input(&f, p, "settings_hub_token", secret);
                 f.send(p, json!({"op":"test_focus_field","id":"settings_hub_url"}));
@@ -3565,7 +3636,7 @@ fn receipt_without_inventory_keeps_an_automatic_name_under_daemon_ownership() {
     input(&f, p, "settings_hub_url", "http://127.1:1");
     assert_eq!(
         inspect(&f, p).settings("settings_hub_name")["placeholder"],
-        "Automatic name"
+        "From Hub URL"
     );
     // No preview has arrived. Never substitute a guess in the save request.
     let first = submit();

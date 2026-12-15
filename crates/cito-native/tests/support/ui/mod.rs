@@ -290,6 +290,7 @@ fn capture_png(
     panel_size: Option<(u32, u32)>,
 ) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
+    prepare_offscreen(f, p);
     f.send(
         p,
         json!({"op":"test_render_png","surface":surface,"path":path,"appearance":appearance}),

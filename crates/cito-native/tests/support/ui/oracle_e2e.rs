@@ -2629,6 +2629,51 @@ fn daemon_late_sign_in_rejection_cannot_settle_the_pending_retry() {
 }
 
 #[test]
+fn daemon_menu_keeps_entrances_while_exact_ack_clears_the_badge() {
+    let _lock = serial();
+    let remote = Fixture::new(json!({}));
+    let (_, port) = remote.hub();
+    let f = Fixture::new(
+        json!({"default_hub":"local","hubs":{"local":{"url":"local://"},
+        "work":{"url":format!("http://127.0.0.1:{port}"),"autoListen":false}}}),
+    );
+    let caller = f.provider("delivered_unconfirmed");
+    let mut cycle = ClosedLoop::new(&f);
+    cycle.until(|s| s.menu("menu_hub_picker").option("work").is_object());
+    cycle.send_command(json!({"op":"test_menu_open"}));
+    let initial = cycle.until(|s| s["popover_shown"] == true && s["unread_count"] == 0);
+    let check = |s: &Value, count: u64, badge: &str| {
+        assert_eq!(s["unread_count"], count);
+        assert_eq!(s.menu("activity_unread_badge")["hidden"], count == 0);
+        assert_eq!(s.menu("activity_unread_badge")["text"], badge);
+        assert_eq!(
+            s.menu("open_activity")["accessibility_label"],
+            format!("Inbox, {count} unread")
+        );
+        for id in ["open_activity", "open_directory", "open_settings"] {
+            assert!(initial.menu(id)["instance"].is_string());
+            assert_eq!(s.menu(id)["instance"], initial.menu(id)["instance"], "{id}");
+        }
+    };
+    check(&initial, 0, "");
+    let delivery = f.tool(
+        "cito_send",
+        json!({"hub":"local","to":"@self","message":"Review ready"}),
+        caller,
+    );
+    let scoped = delivery["signal_id"].as_str().unwrap();
+    assert!(scoped.starts_with("local:"));
+    let unread = cycle.until(|s| s["unread_count"] == 1);
+    check(&unread, 1, "1");
+    // An explicit Hub pairs with an opaque raw ID, not an MCP qualified reference.
+    f.action_ok(json!({"op":"ack_signals","hub":"local","signal_id":scoped}));
+    assert_eq!(f.snapshot()["unread_count"], 1);
+    f.action_ok(json!({"op":"ack_signals","signal_ids":[scoped]}));
+    assert_eq!(f.snapshot()["unread_count"], 0);
+    check(&cycle.until(|s| s["unread_count"] == 0), 0, "");
+}
+
+#[test]
 fn daemon_unread_projection_keeps_exact_accessibility_counts_while_hovered() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
@@ -2670,7 +2715,8 @@ fn daemon_unread_projection_keeps_exact_accessibility_counts_while_hovered() {
         previous = count;
     }
     cycle.send_command(json!({"op":"test_hover_exit"}));
-    let settled = cycle.until(|s| s.menu(id)["instance"] != initial.menu(id)["instance"]);
+    let settled = cycle.until(|s| s.menu(id)["hovered"] == false);
+    assert_eq!(settled.menu(id)["instance"], initial.menu(id)["instance"]);
     assert_eq!(settled.menu(id)["accessibility_label"], "Inbox, 100 unread");
 }
 
@@ -6805,8 +6851,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     assert_eq!(inspect(&f, p)["settings_open"], false);
 }
 
-// The default Cargo test runner clears the environment. For this fixture-only test, run
-// with CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=/usr/bin/env to forward the opt-in variables.
+// The isolated runner forwards only explicit screenshot opt-ins.
 #[test]
 #[ignore = "writes website assets when CITO_UPDATE_SCREENSHOTS=1"]
 fn generate_site_screenshots() {
@@ -6851,7 +6896,7 @@ fn generate_site_screenshots() {
             f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
             for &(width, height) in sizes {
                 resize(width, height);
-                if name == "settings-hubs-add" {
+                if name.starts_with("settings-hubs-") {
                     let snapshot = inspect(&f, p);
                     let viewport = snapshot.settings("settings_hubs_tab");
                     let top = viewport["document_height"].as_f64().unwrap()
@@ -7156,7 +7201,7 @@ fn generate_site_screenshots() {
                 );
             }
         }
-        send_companion(&f, p, frame);
+        send_companion(&f, p, frame.clone());
     }
 
     let peers: Vec<_> = [
@@ -7283,7 +7328,9 @@ fn generate_site_screenshots() {
             composing.directory("directory_selection_actions")["hidden"],
             true
         );
+        f.send(p, json!({"op":"test_composer_input","value":"Please check the release notes before approval."}));
         capture("directory", "directory-composing", false);
+        f.send(p, json!({"op":"test_composer_input","value":""}));
         control(&f, p, "composer_cancel");
         control(&f, p, "close_directory");
         f.send(
@@ -7435,11 +7482,16 @@ fn generate_site_screenshots() {
         assert!(text.starts_with(&format!("{sender} → {to}\n{hub} · studio · ")));
         if first_line.starts_with("## ") {
             assert!(text.ends_with("\n\nHold the release?\n\nThe rollback test is missing. Should I wait for it before approving the release?"));
-            assert!(body["runs"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|run| run["text"] == "rollback test" && run["bold"] == true));
+            let runs = body["runs"].as_array().unwrap();
+            assert_eq!(runs[0]["size"], 17);
+            for (text, size) in [("Hold the release?", 20), ("rollback test", 16)] {
+                assert!(
+                    runs.iter().any(|run| run["text"] == text
+                        && run["bold"] == true
+                        && run["size"] == size),
+                    "{runs:?}"
+                );
+            }
         } else {
             assert!(text.ends_with(&format!("\n\n{message}")));
         }
@@ -7480,7 +7532,12 @@ fn generate_site_screenshots() {
         let reply = inspect(&f, p);
         assert!(reply.directory("reader_reply:work:example-0").is_null());
         assert_eq!(reply.directory("composer_send")["text"], "Send ⏎");
+        f.send(
+            p,
+            json!({"op":"test_composer_input","value":"Please wait for the rollback test."}),
+        );
         capture("directory", "inbox-reply", false);
+        f.send(p, json!({"op":"test_composer_input","value":""}));
     }
     control(&f, p, "close_directory");
     control(&f, p, "open_settings");
@@ -7659,18 +7716,62 @@ fn generate_site_screenshots() {
         capture("settings", "settings-hubs-add", false);
         control(&f, p, "cancel_add_hub");
 
-        let mut update = state_with_settings(builtin_settings_fixture(&inventory));
-        update["update"] = super::capabilities::update_fixture(
-            &paired["update"],
-            "standalone_managed",
-            "available",
-            Some("1.2.3"),
-        );
-        send_companion(&f, p, update);
-        control(&f, p, "open_updates");
-        assert_eq!(inspect(&f, p).settings("install_update")["enabled"], true);
-        capture("settings", "settings-updates", false);
-        control(&f, p, "close_updates");
+        let mut edit = frame.clone();
+        for path in ["/hubs/1", "/settings/hubs/1"] {
+            let hub = edit.pointer_mut(path).unwrap();
+            hub["auth_mode"] = json!("token");
+            hub["has_saved_token"] = json!(true);
+            hub["endpoint"] = json!("https://cito.example.com");
+        }
+        send_companion(&f, p, edit);
+        control(&f, p, "hub_options:work");
+        control(&f, p, "edit_hub:work");
+        let help = || inspect(&f, p).settings("hub_token_instructions")["text"].clone();
+        assert!(help().as_str().unwrap().starts_with("Leave blank"));
+        capture("settings", "settings-hubs-edit-token", false);
+        super::settlement::input(&f, p, "settings_hub_url", "https://team.example.com");
+        assert!(help().as_str().unwrap().starts_with("Enter a token"));
+        capture("settings", "settings-hubs-token-change", false);
+        super::settlement::input(&f, p, "settings_hub_url", "https://");
+        assert_eq!(inspect(&f, p).settings("add_hub_error")["hidden"], false);
+        capture("settings", "settings-hubs-invalid-url", false);
+        control(&f, p, "cancel_add_hub");
+
+        for (ownership, status, action, name) in [
+            (
+                "standalone_managed",
+                "available",
+                "install_update",
+                "settings-updates",
+            ),
+            (
+                "homebrew_managed",
+                "homebrew_available",
+                "copy_update_homebrew_command",
+                "settings-updates-homebrew",
+            ),
+        ] {
+            let mut update = state_with_settings(builtin_settings_fixture(&inventory));
+            update["update"] = super::capabilities::update_fixture(
+                &paired["update"],
+                ownership,
+                status,
+                Some("1.2.3"),
+            );
+            send_companion(&f, p, update);
+            control(&f, p, "open_updates");
+            assert_eq!(inspect(&f, p).settings(action)["enabled"], true);
+            capture("settings", name, false);
+            control(&f, p, "close_updates");
+        }
+        let mut signed_out = frame.clone();
+        signed_out["hubs"][1]["status"] = json!("auth_required");
+        signed_out["hubs"][1]["can_login"] = json!(true);
+        send_companion(&f, p, signed_out);
+        control(&f, p, "settings_tab:channels");
+        pick(&f, p, "channel_hub_picker", "work");
+        assert_eq!(inspect(&f, p).settings("sign_in_inbox")["enabled"], true);
+        capture("settings", "settings-channels-oidc-recovery", false);
 
         // Use the daemon's local Hub frames for device, policy and destination states.
         send_companion(&f, p, paired);
@@ -7680,6 +7781,22 @@ fn generate_site_screenshots() {
             "Attached"
         );
         capture("settings", "settings-channels-attached", false);
+        // Native tracking windows aren't part of the offscreen Settings view.
+        // Check the mounted overflow item, then capture its actual sheet.
+        let overflow = inspect_mounted(&f, p).settings("more_channel:telegram");
+        assert_eq!(overflow["enabled"], true);
+        assert!(overflow["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["title"] == "Unpair" && item["enabled"] == true));
+        super::settings_channels::channel_menu(&f, p, "more_channel:telegram", "Unpair");
+        assert_eq!(
+            inspect(&f, p).settings("confirmation_accept")["text"],
+            "Unpair"
+        );
+        capture("settings", "settings-channels-unpair", false);
+        control(&f, p, "confirmation_cancel");
         control(&f, p, "toggle_this_mac");
         assert_eq!(
             inspect(&f, p).settings("confirmation_accept")["text"],

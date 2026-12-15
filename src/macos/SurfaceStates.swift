@@ -26,7 +26,9 @@ extension Companion {
     }
     struct HubFormState: Equatable {
         struct ResolvedDraft: Equatable {
-            let url: String, endpoint: String
+            let url: String
+            // A rejected preview differs from one that has not arrived yet.
+            let endpoint: String?
         }
         struct Join: Equatable {
             let source: String
@@ -94,8 +96,11 @@ extension Companion {
         }
         // Only a shape check for unfinished edits. Rust owns URL admission and identity.
         static func hasRemoteHost(_ text: String) -> Bool {
-            guard let url = URL(string: text), let scheme = url.scheme?.lowercased() else { return false }
-            return ["http", "https"].contains(scheme) && url.host?.isEmpty == false
+            guard !text.contains(where: \.isWhitespace), !text.contains("\\"),
+                  let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+                  ["http", "https"].contains(scheme), url.host?.isEmpty == false,
+                  url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { return false }
+            return url.port.map { (1...65535).contains($0) } ?? true
         }
         var proposedName: String? = nil
         var pendingSave: PendingHubSave?
@@ -123,6 +128,32 @@ extension Companion {
             if let resolvedDraft, resolvedDraft.url.utf8.elementsEqual(draft.utf8) { return resolvedDraft.endpoint }
             return knownHubs.first { $0.url.utf8.elementsEqual(draft.utf8) && $0.endpoint != nil }?.endpoint
         }
+        enum TokenSource {
+            case saved, invite, replacement
+
+            var instructions: String {
+                switch self {
+                case .saved: return "Leave blank to keep the saved token, or enter a replacement."
+                case .invite: return "Leave blank to use the invite token, or enter a replacement."
+                case .replacement: return "Enter a token for this Hub. Tokens from other URLs won’t be reused."
+                }
+            }
+        }
+
+        func tokenSource(knownHubs: [Hub]) -> TokenSource {
+            let endpoint = knownEndpoint(knownHubs: knownHubs)
+            if let join, let review = join.config.review,
+               (endpoint != nil && endpoint == join.config.endpoint) || effectiveURL.utf8.elementsEqual((join.config.url ?? "").utf8) {
+                if review.has_invite_token { return .invite }
+                if review.has_saved_token { return .saved }
+            }
+            if let initial = initialHub, initial.matches(url: effectiveURL, endpoint: endpoint),
+               knownHubs.contains(where: { $0.name == initial.name && $0.has_saved_token == true && initial.matches(url: $0.url, endpoint: $0.endpoint) }) {
+                return .saved
+            }
+            return .replacement
+        }
+
         func inheritedTrust(endpoint: String?) -> HubTrust {
             if let join, join.config.review != nil, let endpoint, endpoint == join.config.endpoint {
                 return HubTrust(projected: join.config.trust)
@@ -640,7 +671,7 @@ extension Companion {
         let needsName = key == \.name && hubForm.name.trimmedWhitespace.isEmpty && hubForm.proposedName == nil
         let url = hubForm.effectiveURL
         let scheme = url.lowercased()
-        if (editingURL || (needsName && hubForm.urlChanged)) && (hubForm.isInviteDraft || url == "local" || url == "local://" ||
+        if (editingURL || needsName) && (hubForm.isInviteDraft || url == "local" || url == "local://" ||
             ["http://", "https://"].contains { scheme.hasPrefix($0) && url.count > $0.count }) {
             hubForm.parseRequest = UUID().uuidString
             var action: [String: Any] = ["op":"paste_hub_invite", "invite":url, "parse_only":true, "request_id":hubForm.parseRequest]
