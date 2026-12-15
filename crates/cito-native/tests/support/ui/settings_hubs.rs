@@ -2423,8 +2423,13 @@ fn hub_token_binding_survives_delayed_hints_and_equivalent_edits() {
                     "https://bad host",
                     "https://host:65536",
                     "https://user@host",
+                    "http://alice@0XAC.04000000.:4291",
                 ] {
                     input(&f, p, "settings_hub_url", invalid);
+                    if invalid == "https:///team" {
+                        let action = latest(&f, p, "paste_hub_invite");
+                        f.send(p, hub_form_reply(&f, action, 200));
+                    }
                     let snapshot = inspect(&f, p);
                     assert_eq!(
                         snapshot.settings("add_hub_error")["hidden"],
@@ -3907,7 +3912,7 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
         ("", "http://10.16777216", "remote-5"),
         ("", "http://10.1", "lan-4"),
         ("", "http://10.1.", "lan-5"),
-        ("", "http://alice@0XAC.04000000.:4291", "lan-6"),
+        ("", "http://0XAC.04000000.:4291", "lan-6"),
         ("", "http://100.100.0.1:4291", "tailscale"),
         ("", "http://0x64400000", "tailscale-2"),
         ("", "  https://studio.example.com/  ", "studio"),

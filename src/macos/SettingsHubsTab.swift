@@ -410,13 +410,14 @@ extension Companion {
             }) { return "Hub name already exists. Choose a different name." }
         }
         if (submitting || hubForm.urlEdited || !validationURL.isEmpty), validationURL != "local", validationURL != "local://" {
-            guard ["http://", "https://"].contains(where: { validationURL.lowercased().hasPrefix($0) }) else {
+            guard let prefix = ["http://", "https://"].first(where: { validationURL.lowercased().hasPrefix($0) }) else {
                 return "Hub URL must start with http:// or https://."
             }
             // The daemon can accept IDNA spellings that Foundation cannot parse.
             let rejected = hubForm.resolvedDraft.map { $0.url.utf8.elementsEqual(url.utf8) && $0.endpoint == nil } ?? false
-            if rejected || (endpoint == nil && !HubFormState.hasRemoteHost(validationURL)) {
-                return "Enter a valid Hub URL with a host and no credentials, query or fragment."
+            if rejected || (hubForm.urlChanged && validationURL.dropFirst(prefix.count).first == "/") ||
+                (endpoint == nil && !HubFormState.hasRemoteHost(validationURL)) {
+                return "Enter a Hub URL using HTTP or HTTPS, without credentials, query, or fragment."
             }
         }
         if hubForm.authMode == .token {

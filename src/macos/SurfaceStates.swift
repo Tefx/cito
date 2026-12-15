@@ -669,7 +669,9 @@ extension Companion {
         if editingURL || hubForm.isInviteDraft || hubForm.join != nil { hubForm.parseRequest = "" }
         if editingURL { hubForm.proposedName = nil }
         let needsName = key == \.name && hubForm.name.trimmedWhitespace.isEmpty && hubForm.proposedName == nil
-        let url = hubForm.effectiveURL
+        // Preview requests trim authored text. For an untouched saved URL,
+        // preserve significant trailing path whitespace via its canonical endpoint.
+        let url = hubForm.urlChanged ? hubForm.effectiveURL : (hubForm.initialHub?.endpoint ?? hubForm.effectiveURL)
         let scheme = url.lowercased()
         if (editingURL || needsName) && (hubForm.isInviteDraft || url == "local" || url == "local://" ||
             ["http://", "https://"].contains { scheme.hasPrefix($0) && url.count > $0.count }) {

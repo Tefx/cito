@@ -15,9 +15,10 @@ import {join} from 'node:path';
 import bridge from '../../../../plugins/pi/cito-bridge.ts';
 test('Pi bridge rendering, socket repair, and shutdown', async t => {
 const [pluginBin, daemonStatusPath] = process.argv.slice(2);
-const root=fs.mkdtempSync(join(process.env.TMPDIR || '/tmp','ct-pi-'));
+// Keep the nested fixture short enough for Darwin's 104-byte sun_path under TMPDIR.
+const root=fs.mkdtempSync(join(process.env.TMPDIR || '/tmp','p'));
 t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
-const state=join(root,'state'), path=join(state,'sockets',`pi-pid-${process.pid}.sock`);
+const state=join(root,'s'), path=join(state,'sockets',`pi-pid-${process.pid}.sock`);
 const sentinel=join(state,'pi','endpoints',`pi-pid-${process.pid}.watch`);
 process.env.HOME=root;
 process.env.CITO_STATE_DIR=state;

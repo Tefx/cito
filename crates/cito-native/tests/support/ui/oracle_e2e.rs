@@ -4586,8 +4586,14 @@ fn edit_live_token_hub_keeps_stream_and_listener_only_at_the_same_endpoint() {
     l.control("edit_hub:work");
     let previews = f.frames_for(l.ui, "paste_hub_invite").count();
     l.input("settings_hub_name", "");
-    assert_eq!(f.frames_for(l.ui, "paste_hub_invite").count(), previews);
-    let form = inspect(&f, l.ui);
+    assert_eq!(f.frames_for(l.ui, "paste_hub_invite").count(), previews + 1);
+    let hint = latest(&f, l.ui, "paste_hub_invite");
+    assert_eq!(hint["invite"], endpoint);
+    assert_eq!(hint["original_name"], "work");
+    assert_eq!(hint["parse_only"], true);
+    let form = l.until(|s| s.settings("hub_default_name")["hidden"] == false);
+    assert_eq!(requests("/team/health"), 1);
+    assert_eq!(requests("/team/%20/v1/events"), stream_count);
     assert_eq!(form.settings("settings_hub_url")["text"], saved_url);
     assert_eq!(
         form.settings("settings_hub_trust_track")["selected_id"],
@@ -4843,12 +4849,24 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
     l.snapshot("settings", "r3_add_hub_validation.png");
     l.input("settings_hub_name", "Office Mac");
     l.input("settings_hub_url", "http://");
-    l.control("submit_add_hub");
     l.until(|s| {
         s.settings("add_hub_error")["text"]
             == "Enter a Hub URL using HTTP or HTTPS, without credentials, query, or fragment."
     });
+    l.control("submit_add_hub");
+    assert_eq!(f.frames_for(l.ui, "setup_save_hub").count(), 0);
+    l.snapshot("settings", "r3_add_hub_invalid_url.png");
+    // Exercise a daemon-owned rejection too: invalid URLs no longer reach save.
+    l.input("settings_hub_url", &format!("http://127.0.0.1:{}", port()));
+    l.input("settings_hub_user", "invalid user");
+    l.control("submit_add_hub");
+    l.until(|s| {
+        s.settings("add_hub_error")["text"]
+            .as_str()
+            .is_some_and(|message| message.to_lowercase().contains("user"))
+    });
     l.snapshot("settings", "r3_add_hub_daemon_error.png");
+    l.input("settings_hub_user", "");
     let persisted = || serde_json::from_slice::<Value>(&fs::read(&f.config).unwrap()).unwrap();
     for (name, url, canonical) in [
         (
@@ -5150,6 +5168,9 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
     assert_eq!(s.directory("composer_input")["text"], "Closed-loop message");
     l.snapshot("directory", "r3_real_composer_error.png");
     l.control("composer_cancel");
+    l.until(|s| s.directory("confirmation_accept")["text"] == "Discard Draft");
+    l.control("confirmation_accept");
+    l.until(|s| s["composer_open"] == false);
     db.execute("DROP TRIGGER reject_send", &[]).unwrap();
     l.control(&msg);
     l.until(|s| s["composer_open"] == true);
@@ -6569,6 +6590,23 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     assert_eq!(inspect(&f, p)["composer_target"], "local:review");
     capture("directory", "directory_composer");
     control(&f, p, "composer_cancel");
+    let discard = inspect_mounted(&f, p);
+    assert_eq!(
+        discard.directory("confirmation_sheet")["default_id"],
+        "confirmation_cancel"
+    );
+    assert_eq!(
+        discard.directory("confirmation_accept")["text"],
+        "Discard Draft"
+    );
+    f.send(p, json!({"op":"test_directory_key","key":"return"}));
+    assert_eq!(
+        inspect_mounted(&f, p).directory("composer_input")["text"],
+        "Ready to review"
+    );
+    control(&f, p, "composer_cancel");
+    control(&f, p, "confirmation_accept");
+    assert_eq!(inspect_mounted(&f, p)["composer_open"], false);
     control(&f, p, "dir_mode:activity");
     send_fixture(
         &f,
