@@ -80056,7 +80056,7 @@ phases:
   - id: v107.fix-visual-scroll-docs-and-captures
     name: 'Repair Settings 480x360 Scroll Anchor & Channels Fit, DESIGN.md Sync, State-Matched
       Captures & Quick-Picker Reactivation Observability [REQUIRES_SKILL: dse-closure]'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver ([REQUIRES_SKILL: dse-closure]):\n- [V107-V2] (S7 / M5) `480x360` Settings\
       \ Scroll Anchor & Resting Channels Fit:\n  - `src/macos/SettingsSurface.swift:layoutSettingsScroll`\
@@ -80145,3 +80145,16 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-15T02:11:59.217777Z'
+    done_at: '2026-12-15T02:47:02.063786+00:00'
+    evidence: Integrated as d353839886dd9769ee7cab1091f5925faf919c64 onto ux/experience-rebuild
+      (worktree removed, CodeGraph synced, target/v107-captures updated with 83 PNGs).
+      Generalized SettingsSurface.layoutSettingsScroll top-anchor preservation across
+      all Settings tabs and tightened SettingsChannelsTab resting layout so 480x360
+      fits unclipped without scrolling (V107-V2); synced docs/DESIGN.md §7.1 & §8.2
+      (V107-V3); added state-matched Menu 302/287pt overflow/99+/0, composing Directory,
+      narrow 397pt Remote MCP/First Signal, and failed Apply Port beside Running captures
+      (V107-V4); added HeadlessOracle last_reactivated_pid quick-picker reactivation
+      observability (M8). Verified 262 targeted tests + screenshot opt-in, both Swift
+      -warnings-as-errors typechecks, cargo fmt --check, Clippy -D warnings, locked
+      0.32.0 release rebuild (codesign --verify --deep --strict & 0 HeadlessOracle
+      symbols), packaging/release.py check, and 41/41 site-clipboard.mjs.
