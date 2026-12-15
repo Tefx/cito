@@ -3170,11 +3170,9 @@ fn listening_viewport_fits_native_actions_with_overlay_and_legacy_scrollers() {
         assert_eq!(scroll["document_height"], 276);
         assert_eq!(
             scroll["fully_visible_rows"],
-            json!(
-                (0..5)
-                    .map(|i| format!("session:personal:session-{i}"))
-                    .collect::<Vec<_>>()
-            )
+            json!((0..5)
+                .map(|i| format!("session:personal:session-{i}"))
+                .collect::<Vec<_>>())
         );
         let badge = mounted.menu(&format!("session_badge:{id}"));
         let actions = mounted.menu(&format!("more:{id}"));
