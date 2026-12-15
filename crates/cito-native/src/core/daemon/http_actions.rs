@@ -468,7 +468,18 @@ fn settle_action(
         };
         if !has_receipt {
             let mut frame = json!({"op":"error","error":error,"request_id":action["request_id"],"hub":action["hub"]});
-            correlate_receipt(&mut frame, action, action["hub"].as_str(), Value::Null);
+            let origin = action
+                .get("expected_authority")
+                .filter(|_| authority_bound_action(action));
+            if origin.is_some() {
+                frame["authority_changed"] = json!(s.validate_action_authority(action).is_err());
+            }
+            correlate_receipt(
+                &mut frame,
+                action,
+                action["hub"].as_str(),
+                origin.cloned().unwrap_or_default(),
+            );
             if committed_error {
                 frame["committed"] = json!(true);
             }
@@ -1376,7 +1387,12 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                 run_captured(owner, access.clone(), &work)
             };
             let result_hub = result.as_ref().ok().and_then(|value| value["hub"].as_str());
-            let target_hub = result_hub.or_else(|| match &work {
+            let target_hub = if authority_bound_action(action) {
+                action["hub"].as_str().or(result_hub)
+            } else {
+                result_hub
+            }
+            .or_else(|| match &work {
                 ToolCall::Send { hub, args, .. } => Some(
                     string(args, "to")
                         .split_once(':')
@@ -1385,9 +1401,17 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                 ToolCall::Listen { hub, .. } | ToolCall::HubControl { hub, .. } => Some(hub),
                 _ => action["hub"].as_str(),
             });
-            authority = target_hub
-                .and_then(|hub| access.slots.get(hub))
-                .map_or(Value::Null, receipt_authority);
+            authority = if authority_bound_action(action) {
+                action.get("expected_authority")
+            } else {
+                None
+            }
+            .cloned()
+            .unwrap_or_else(|| {
+                target_hub
+                    .and_then(|hub| access.slots.get(hub))
+                    .map_or(Value::Null, receipt_authority)
+            });
             guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
             let s = (*guard).borrow_mut();
             let ui_current = s.check_action(ui).is_ok();
@@ -1420,7 +1444,10 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                     result
                 }
             };
-            if let (true, Ok(value)) = (send || op == "listen_session", &mut result) {
+            if let (true, Ok(value)) = (
+                send || op == "listen_session" || authority_bound_action(action),
+                &mut result,
+            ) {
                 value["authority_changed"] = json!(stale);
                 value["request_id"] = action["request_id"].clone();
                 // send_from returns a publication or an idempotent replay, not queue admission.
@@ -1477,6 +1504,7 @@ pub(super) fn mutating_action(action: &Value) -> bool {
                 | "rename_session"
                 | "cli_rename"
                 | "cli_human_device"
+                | "set_human_device"
                 | "unlisten_session"
                 | "unlisten_all"
                 | "ack_signals"
@@ -1513,10 +1541,74 @@ fn human_send_args(action: &Value) -> Result<(Value, SendMode), String> {
     Ok((args, mode))
 }
 
+fn authority_bound_action(action: &Value) -> bool {
+    matches!(
+        string(action, "op"),
+        "unlisten_session"
+            | "unlisten_all"
+            | "set_auto_listen"
+            | "set_listen_mode"
+            | "set_human_device"
+            | "cli_human_device"
+            | "human_inbox_update"
+            | "set_scope"
+    )
+}
+
+fn current_human_record(slot: &crate::core::transport::HubClient) -> Option<Value> {
+    slot.cached_directory().into_iter().find(|row| {
+        row["harness"] == "human"
+            && crate::core::auth::principal_matches(string(row, "principal_id"), &slot.identity)
+    })
+}
+
+fn action_binding(
+    state: &crate::core::state::LocalState,
+    slot: &crate::core::transport::HubClient,
+    action: &Value,
+) -> Result<Value, String> {
+    use crate::core::registration::{binding_stamp, local_node};
+    let row = if matches!(
+        action["op"].as_str(),
+        Some("set_human_device" | "cli_human_device")
+    ) {
+        local_node(state, slot, "human", "default")?
+    } else if action["op"] == "unlisten_session" {
+        let row = local_node(
+            state,
+            slot,
+            string(action, "harness"),
+            string(action, "session_id"),
+        )?;
+        if action["listener_id"]
+            .as_str()
+            .is_some_and(|id| row.as_ref().is_none_or(|row| row["listener_id"] != id))
+        {
+            return Err(super::mcp::STALE_HUB.into());
+        }
+        row
+    } else if let Some(id) = action["listener_id"].as_str() {
+        state.listener(&slot.name, id)?.filter(|row| {
+            row["status"] != "FENCED_INACTIVE"
+                && slot.matches_endpoint(string(row, "hub_url"))
+                && crate::core::auth::principal_matches(string(row, "principal_id"), &slot.identity)
+        })
+    } else {
+        local_node(
+            state,
+            slot,
+            string(action, "harness"),
+            string(action, "session_id"),
+        )?
+    };
+    Ok(binding_stamp(row.as_ref()))
+}
+
 pub(super) fn hub_control(
     slot: &crate::core::transport::HubClient,
     state: &crate::core::state::LocalState,
     host: &str,
+    host_name: &crate::core::registration::HostName,
     action: &Value,
 ) -> Result<Value, String> {
     let registration = state.registration_lock(&slot.name)?;
@@ -1525,6 +1617,14 @@ pub(super) fn hub_control(
         .map_err(|_| "STATE_ERROR: Registration lock poisoned")?;
     if slot.closed.load(Ordering::Acquire) {
         return Err("STALE_GENERATION: Hub authority replaced".into());
+    }
+    if let Some(expected) = action.get("expected_binding") {
+        if *expected != action_binding(state, slot, action)? {
+            return Err(super::mcp::STALE_HUB.into());
+        }
+    }
+    if action["op"] == "set_human_device" {
+        return crate::core::registration::register_human_device(state, slot, host, host_name);
     }
     let human_update = |params: Value| {
         let result = slot.human_request("human_inbox_update", &params)?;
@@ -1554,20 +1654,17 @@ pub(super) fn hub_control(
         }) {
             return Err("INVALID_INPUT: Invalid scope".into());
         }
-        let id = slot
-            .cached_directory()
-            .into_iter()
-            .find(|r| {
-                r["harness"] == "human"
-                    && crate::core::auth::principal_ids_equal(
-                        string(r, "principal_id"),
-                        string(&slot.identity, "principal_id"),
-                    )
-            })
+        let id = current_human_record(slot)
             .map(|r| string(&r, "listener_id").to_owned())
             .unwrap_or_else(|| {
                 listener_id(string(&slot.identity, "principal_id"), "human", "default")
             });
+        if action
+            .get("expected_node_id")
+            .is_some_and(|value| *value != id)
+        {
+            return Err(super::mcp::STALE_HUB.into());
+        }
         let mut params = action.clone();
         params["node_id"] = json!(id);
         if params
@@ -2328,7 +2425,12 @@ impl DaemonService {
         if let Some(value) = state_receipt {
             let mut frame = json!({"op":"state","ok":true,"committed":true,"source_op":action["op"],"request_id":action["request_id"]});
             if !settings_receipt {
-                for key in ["warning", "maintenance_warning", "authority_changed"] {
+                for key in [
+                    "warning",
+                    "maintenance_warning",
+                    "authority_changed",
+                    "detach_status",
+                ] {
                     if let Some(field) = value.get(key) {
                         frame[key] = field.clone();
                     }
@@ -2342,7 +2444,12 @@ impl DaemonService {
                 .or_else(|| (action["op"] == "set_host_hub").then_some("local"))
                 .map(str::to_owned);
             correlate_receipt(&mut frame, action, hub.as_deref(), authority);
-            s.push_ui_receipt(Some(frame), true);
+            if frame["authority_changed"] == true {
+                s.emit(frame);
+                s.push_ui();
+            } else {
+                s.push_ui_receipt(Some(frame), true);
+            }
         } else {
             s.push_ui();
         }
@@ -2728,6 +2835,96 @@ impl DaemonService {
         Ok(json!({"ok":true,"committed":true}))
     }
 
+    fn validate_action_authority(&self, action: &Value) -> Result<(), String> {
+        if let Some(expected) = action
+            .get("expected_authority")
+            .filter(|_| authority_bound_action(action))
+        {
+            if !self
+                .slot(string(action, "hub"))
+                .is_ok_and(|slot| self.hub_authority_matches(slot, expected))
+            {
+                return Err(super::mcp::STALE_HUB.into());
+            }
+        }
+        Ok(())
+    }
+
+    fn action_binding(&self, hub: &str, action: &Value) -> Result<Value, String> {
+        action_binding(&self.state, self.slot(hub)?, action)
+    }
+
+    /// Bind older companion frames at ingress, never after queueing.
+    pub(super) fn bind_companion_action(&self, action: &mut Value) -> Result<(), String> {
+        if (!authority_bound_action(action)
+            && super::channels::channel_action_kind(action)
+                != Some(super::channels::ChannelActionKind::Mutation))
+            || action["op"] == "set_human_device"
+        {
+            return Ok(());
+        }
+        if action["hub"].is_null()
+            && matches!(string(action, "op"), "unlisten_session" | "unlisten_all")
+        {
+            return Ok(()); // Deliberately bulk, not the default Hub.
+        }
+        let hub = action["hub"]
+            .as_str()
+            .unwrap_or(&self.config.default_hub)
+            .to_owned();
+        let slot = self.slot(&hub)?;
+        if action["hub"].is_null() {
+            action["hub"] = json!(hub);
+        }
+        let channel_mutation = super::channels::channel_action_kind(action)
+            == Some(super::channels::ChannelActionKind::Mutation);
+        if action.get("expected_authority").is_none()
+            && !matches!(
+                string(action, "op"),
+                "channel_unpair" | "disconnect_human_channel"
+            )
+        {
+            action["expected_authority"] = self.hub_authority(slot);
+        }
+        if channel_mutation && action.get("expected_channel_binding").is_none() {
+            let (inventory, status, _) = self.settings_channel_inventory(&hub);
+            if status != super::projection::InventoryStatus::Current {
+                return Err("STALE_GENERATION: Channel inventory is not current".into());
+            }
+            let row = inventory["channels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|row| row["id"] == action["channel_id"])
+                .ok_or("INVALID_INPUT: Unknown channel")?;
+            action["expected_channel_binding"] =
+                json!(super::channels::channel_binding_revision(row));
+        }
+        if channel_mutation
+            && action["op"] == "channel_save"
+            && action["scope"] == "user"
+            && action["display_label"].is_string()
+            && action["expected_service_identity"].is_string()
+            && action.get("expected_reuse_source").is_none()
+        {
+            return Err("INVALID_INPUT: Link requires the selected reuse source authority".into());
+        }
+        if action.get("expected_binding").is_none()
+            && matches!(
+                string(action, "op"),
+                "unlisten_session" | "set_listen_mode" | "set_scope"
+            )
+        {
+            action["expected_binding"] = self.action_binding(&hub, action)?;
+        }
+        if action["op"] == "human_inbox_update" && action.get("expected_node_id").is_none() {
+            if let Some(row) = current_human_record(slot) {
+                action["expected_node_id"] = row["listener_id"].clone();
+            }
+        }
+        Ok(())
+    }
+
     fn prepare_action(
         &mut self,
         action: &Value,
@@ -2747,7 +2944,7 @@ impl DaemonService {
             {
                 return Err("INVALID_INPUT: Unknown hub action".into())
             }
-            "cli_human_device" if !action["attach"].is_boolean() => {
+            "cli_human_device" | "set_human_device" if !action["attach"].is_boolean() => {
                 return Err("INVALID_INPUT: attach must be a boolean".into())
             }
             "set_launch_at_login" if !action["enabled"].is_boolean() => {
@@ -2810,7 +3007,18 @@ impl DaemonService {
         if !(recover || op == "setup_disconnect_all" && action["purge_data"] == true) {
             self.reload_slots()?;
         }
-        if (op == "cli_human_device" && action["attach"] == false)
+        self.validate_action_authority(action)?;
+        if op == "set_human_device"
+            && (action.get("expected_authority").is_none()
+                || action.get("expected_binding").is_none()
+                || !action["hub"].is_string())
+        {
+            return Err(
+                "INVALID_INPUT: This Mac device edits require the captured Hub and local binding"
+                    .into(),
+            );
+        }
+        if (matches!(op, "cli_human_device" | "set_human_device") && action["attach"] == false)
             || matches!(
                 op,
                 "set_auto_listen"
@@ -2860,6 +3068,13 @@ impl DaemonService {
                     hub,
                     args: json!({"about":"Human"}),
                     caller,
+                });
+            }
+            "set_human_device" => {
+                self.slot(&hub)?;
+                return Ok(ToolCall::HubControl {
+                    hub,
+                    action: action.clone(),
                 });
             }
             "set_scope" | "human_inbox_update" => {
@@ -3302,7 +3517,10 @@ impl DaemonService {
     }
 
     pub(super) fn registration_targets(&self, action: &Value) -> Result<Vec<String>, String> {
-        if action["op"] == "cli_human_device" {
+        if matches!(
+            action["op"].as_str(),
+            Some("cli_human_device" | "set_human_device")
+        ) {
             let hub = action["hub"].as_str().unwrap_or(&self.config.default_hub);
             self.session_node_id(hub, "human", "default")?;
             return Ok(vec![hub.into()]);
@@ -3350,9 +3568,24 @@ impl DaemonService {
         hub: String,
         expected_profile: Option<&Value>,
     ) -> Result<ToolCall, String> {
+        self.validate_action_authority(action)?;
+        if let Some(expected) = action.get("expected_binding") {
+            if *expected != self.action_binding(&hub, action)? {
+                return Err(super::mcp::STALE_HUB.into());
+            }
+        }
         let op = string(action, "op");
         let mut detaches = Detaches::default();
         match op {
+            "set_human_device" => {
+                let id = self.session_node_id(&hub, "human", "default")?;
+                let removed = detaches.retire(self, &hub, &id, "user")?;
+                wake_daemon();
+                Ok(ToolCall::Ready(
+                    json!({"ok":true,"committed":true,"hub":hub,"removed":u8::from(removed),
+                    "detach_status":if detaches.is_empty() {"complete"} else {"pending"}}),
+                ))
+            }
             "cli_human_device" => {
                 let id = self.session_node_id(&hub, "human", "default")?;
                 let removed = detaches.retire(self, &hub, &id, "user")?;
@@ -3375,12 +3608,15 @@ impl DaemonService {
                         let slot = self.slots.get(&name);
                         let rows=self.state.db.query("SELECT * FROM local_listeners WHERE hub=? AND harness=? AND session_id=? AND status!='FENCED_INACTIVE'",&[json!(name),action["harness"].clone(),action["session_id"].clone()])?;
                         for row in rows.into_iter().filter(|row| {
-                            slot.is_none_or(|slot| {
-                                crate::core::auth::principal_ids_equal(
-                                    string(row, "principal_id"),
-                                    string(&slot.identity, "principal_id"),
-                                )
-                            })
+                            action["expected_binding"]["listener_id"]
+                                .as_str()
+                                .is_none_or(|id| row["listener_id"] == id)
+                                && slot.is_none_or(|slot| {
+                                    crate::core::auth::principal_ids_equal(
+                                        string(row, "principal_id"),
+                                        string(&slot.identity, "principal_id"),
+                                    )
+                                })
                         }) {
                             if let Err(error) =
                                 detaches.retire(self, &name, string(&row, "listener_id"), "user")
@@ -3405,7 +3641,13 @@ impl DaemonService {
                 if !detach_errors.is_empty() {
                     return Err(format!("DETACH_PENDING: {}", detach_errors.join("; ")));
                 }
-                Ok(detaches.settle(json!({"ok":true}), true))
+                let bound = action.get("expected_authority").is_some();
+                let mut result = json!({"ok":true});
+                if bound {
+                    result["detach_status"] = json!("complete");
+                    result["warnings"] = json!([]);
+                }
+                Ok(detaches.settle(result, !bound))
             }
             "setup_remove_app" => {
                 let id = action["harness"]

@@ -1010,8 +1010,10 @@ pub struct HubClient {
     endpoint: String,
     binding_url: Arc<Mutex<String>>,
     pub identity: Value,
+    pub(super) authority_id: Arc<str>,
     route_trusted: Arc<AtomicBool>,
-    directory_cache: Arc<Mutex<Vec<Value>>>,
+    directory_cache: Arc<Mutex<(u64, Vec<Value>)>>,
+    observation_sequence: Arc<AtomicU64>,
     directory_revision: Arc<AtomicU64>,
     // Serialize network writers without holding the cache lock used by UI projections.
     directory_updates: Arc<Mutex<()>>,
@@ -1021,6 +1023,8 @@ pub struct HubClient {
     rpc_status: Arc<Mutex<RpcStatus>>,
     stream_live: Arc<AtomicBool>,
     reconnect_revision: Arc<AtomicU64>,
+    channel_connection_revision: Arc<AtomicU64>,
+    credential_revision: Arc<AtomicU64>,
     event_revision: Arc<AtomicU64>,
     event_wait: Arc<(Mutex<()>, std::sync::Condvar)>,
     local_event_wake: Arc<Mutex<Option<Arc<crate::support::WakePipe>>>>,
@@ -1054,12 +1058,14 @@ impl HubClient {
             config,
             endpoint,
             identity: principal(user),
+            authority_id: Arc::from(crate::plugins::random_uuid_v4()),
             credentials: Arc::new(Mutex::new(ActiveCredential {
                 bearer,
                 expires_at: u64::MAX,
                 rejection: None,
             })),
-            directory_cache: Arc::new(Mutex::new(Vec::new())),
+            directory_cache: Arc::default(),
+            observation_sequence: Arc::default(),
             directory_revision: Arc::new(AtomicU64::new(0)),
             directory_updates: Arc::new(Mutex::new(())),
             server_clock: Arc::new(Mutex::new(None)),
@@ -1067,6 +1073,8 @@ impl HubClient {
             rpc_status: Arc::new(Mutex::new(rpc_status)),
             stream_live: Arc::new(AtomicBool::new(false)),
             reconnect_revision: Arc::default(),
+            channel_connection_revision: Arc::default(),
+            credential_revision: Arc::default(),
             event_revision: Arc::new(AtomicU64::new(1)),
             event_wait: Arc::new((Mutex::new(()), std::sync::Condvar::new())),
             local_event_wake: Arc::new(Mutex::new(None)),
@@ -1177,7 +1185,7 @@ impl HubClient {
     }
     fn disconnected(&self, error: impl std::fmt::Display) -> String {
         if let Ok(mut status) = self.rpc_status.lock() {
-            *status = RpcStatus::Disconnected;
+            self.set_rpc_status(&mut status, RpcStatus::Disconnected);
         }
         format!("HUB_UNAVAILABLE: {error}")
     }
@@ -1215,14 +1223,7 @@ impl HubClient {
             } else {
                 RpcStatus::Disconnected
             };
-            if matches!(
-                (*state, next),
-                (RpcStatus::Disconnected, RpcStatus::Connected)
-            ) {
-                self.reconnect_revision.fetch_add(1, Ordering::Release);
-                super::daemon::wake_daemon();
-            }
-            *state = next;
+            self.set_rpc_status(&mut state, next);
         }
         if status != 200 || response["ok"] == false || !error.is_null() {
             let fallback = match status {
@@ -1251,20 +1252,40 @@ impl HubClient {
         self.accept_static_token(bearer);
         Ok(result)
     }
+    fn set_rpc_status(&self, current: &mut RpcStatus, next: RpcStatus) {
+        match (*current, next) {
+            (RpcStatus::Idle | RpcStatus::Connected, RpcStatus::Disconnected) => {
+                self.channel_connection_revision
+                    .fetch_add(1, Ordering::Release);
+                super::daemon::wake_daemon();
+            }
+            (RpcStatus::Disconnected, RpcStatus::Connected) => {
+                self.reconnect_revision.fetch_add(1, Ordering::Release);
+                super::daemon::wake_daemon();
+            }
+            _ => {}
+        }
+        *current = next;
+    }
+
     fn reject_request(&self, bearer: Option<&str>, role_denied: bool) {
         // An old in-flight request must not reject a newly verified credential.
         let changed = self.credentials.lock().is_ok_and(|mut credential| {
             if credential.bearer.as_deref() != bearer {
                 return false;
             }
-            match bearer {
+            let changed = match bearer {
                 Some(token) => credential.reject_token(token, role_denied),
                 None if matches!(credential.rejection, Some(RequestRejection::Anonymous)) => false,
                 None => {
                     credential.rejection = Some(RequestRejection::Anonymous);
                     true
                 }
+            };
+            if changed {
+                self.credential_revision.fetch_add(1, Ordering::Release);
             }
+            changed
         });
         if changed {
             self.mutation();
@@ -1308,6 +1329,9 @@ impl HubClient {
     pub fn set_credentials(&self, bearer: Option<String>, expires_at: u64) {
         if let Ok(mut credential) = self.credentials.lock() {
             if credential.bearer != bearer {
+                if self.credential_state(&credential) != HubAuthState::Valid || bearer.is_none() {
+                    self.credential_revision.fetch_add(1, Ordering::Release);
+                }
                 credential.rejection = None;
             }
             credential.bearer = bearer;
@@ -1322,6 +1346,7 @@ impl HubClient {
             .credentials
             .lock()
             .map_err(|_| "STATE_ERROR: Credentials lock poisoned")?;
+        self.credential_revision.fetch_add(1, Ordering::Release);
         credential.bearer = None;
         credential.expires_at = 0;
         credential.rejection = rejection.map(RequestRejection::Token);
@@ -1334,14 +1359,18 @@ impl HubClient {
             .lock()
             .map(|credential| (credential.bearer.clone(), credential.expires_at))
             .unwrap_or((None, 0));
+        self.authority_id = old.authority_id.clone();
         self.binding_url = old.binding_url.clone();
         self.directory_cache = old.directory_cache.clone();
+        self.observation_sequence = old.observation_sequence.clone();
         self.directory_revision = old.directory_revision.clone();
         self.directory_updates = old.directory_updates.clone();
         self.server_clock = old.server_clock.clone();
         self.rpc_status = old.rpc_status.clone();
         self.stream_live = old.stream_live.clone();
         self.reconnect_revision = old.reconnect_revision.clone();
+        self.channel_connection_revision = old.channel_connection_revision.clone();
+        self.credential_revision = old.credential_revision.clone();
         self.event_revision = old.event_revision.clone();
         self.event_wait = old.event_wait.clone();
         self.local_event_wake = old.local_event_wake.clone();
@@ -1468,9 +1497,14 @@ impl HubClient {
         self.capability_state().status().into()
     }
     pub fn cached_directory(&self) -> Vec<Value> {
+        self.directory_observation().1
+    }
+
+    pub(super) fn directory_observation(&self) -> (u64, Vec<Value>) {
         self.directory_cache
             .lock()
-            .map(|rows| {
+            .map(|cache| {
+                let (sequence, rows) = &*cache;
                 let mut rows = rows.clone();
                 if let Ok(clock) = self.server_clock.lock() {
                     if let Some((now, observed)) = *clock {
@@ -1481,10 +1515,38 @@ impl HubClient {
                         }
                     }
                 }
-                rows
+                (*sequence, rows)
             })
             .unwrap_or_default()
     }
+
+    /// Authority-local observation order, never a clock comparison across Hubs.
+    pub(super) fn observe_channels(&self) -> Result<(u64, Value), String> {
+        let _update = self
+            .directory_updates
+            .lock()
+            .map_err(|_| "STATE_ERROR: Directory update lock poisoned")?;
+        let result = self.rpc("human_channels_list", &json!({}))?;
+        Ok((self.next_observation(), result))
+    }
+
+    fn next_observation(&self) -> u64 {
+        self.observation_sequence.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    pub(super) fn channel_authority_revision(&self) -> (u64, u64) {
+        (
+            self.channel_connection_revision.load(Ordering::Acquire),
+            self.credential_revision.load(Ordering::Acquire),
+        )
+    }
+
+    pub(super) fn channel_rpc_current(&self) -> bool {
+        !self.closed.load(Ordering::Acquire)
+            && self.auth_valid()
+            && matches!(self.rpc_observation(), RpcStatus::Connected)
+    }
+
     pub fn server_now(&self) -> u64 {
         self.server_clock
             .lock()
@@ -1634,6 +1696,9 @@ impl HubClient {
                             client.mutation();
                             break;
                         };
+                        client
+                            .channel_connection_revision
+                            .fetch_add(1, Ordering::Release);
                         subscription = next;
                         if let Ok(mut wake) = client.local_event_wake.lock() {
                             *wake = Some(subscription.wake.clone());
@@ -1711,6 +1776,9 @@ impl HubClient {
                     client.accept_static_token(&bearer);
                     if reconnect {
                         client.reconnect_revision.fetch_add(1, Ordering::Release);
+                        client
+                            .channel_connection_revision
+                            .fetch_add(1, Ordering::Release);
                         client.mutation();
                     }
                     let mut reader = BufReader::new(body);
@@ -1822,8 +1890,11 @@ impl HubClient {
                 fields.remove("server_now_ms");
             }
             if let Ok(mut cache) = self.directory_cache.lock() {
-                cache.retain(|row| row["listener_id"] != record["listener_id"]);
-                cache.push(record);
+                cache.0 = self.next_observation();
+                cache
+                    .1
+                    .retain(|row| row["listener_id"] != record["listener_id"]);
+                cache.1.push(record);
                 self.directory_revision.fetch_add(1, Ordering::Release);
             }
         }
@@ -1929,8 +2000,9 @@ impl HubClient {
             }
         }
         if let Ok(mut cache) = self.directory_cache.lock() {
-            if *cache != rows {
-                *cache = rows.clone();
+            cache.0 = self.next_observation();
+            if cache.1 != rows {
+                cache.1 = rows.clone();
                 self.directory_revision.fetch_add(1, Ordering::Release);
             }
         }

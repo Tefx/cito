@@ -1540,7 +1540,8 @@ fn malformed_snapshot_pages_preserve_the_last_complete_observation() {
         committed,
         vec![json!({"listener_id":"committed","server_now_ms":1000})]
     );
-    assert_eq!(before.0, vec![json!({"listener_id":"committed"})]);
+    assert_eq!(before.0 .1, vec![json!({"listener_id":"committed"})]);
+    assert!(before.0 .0 > 0);
     assert!(before.1 > 0 && before.2.is_some() && before.3.is_some() && before.4.is_some());
     for later in [false, true] {
         let encoding_error = STANDARD.decode("%%%").unwrap_err().to_string();
@@ -1600,12 +1601,13 @@ fn malformed_snapshot_pages_preserve_the_last_complete_observation() {
     assert_eq!(recovered[0]["listener_id"], "first");
     assert_eq!(recovered[1]["listener_id"], "recovered");
     assert_eq!(
-        after.0,
+        after.0 .1,
         vec![
             json!({"listener_id":"first"}),
             json!({"listener_id":"recovered"})
         ]
     );
+    assert_eq!(after.0 .0, before.0 .0 + 1);
     assert_eq!(after.1, before.1 + 1);
     assert_eq!(after.2.unwrap().0, 100_000);
     assert!(after.3 > before.3 && after.4 > before.4);

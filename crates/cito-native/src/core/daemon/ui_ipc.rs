@@ -220,7 +220,7 @@ pub(super) fn spawn_ui_binary(
             if !complete {
                 break;
             }
-            if let Ok(action) = serde_json::from_slice::<Value>(&line) {
+            if let Ok(mut action) = serde_json::from_slice::<Value>(&line) {
                 if action["op"] == "reopen_ack" {
                     mailbox.acknowledge_reopen(string(&action, "reopen_id"));
                     continue;
@@ -257,8 +257,27 @@ pub(super) fn spawn_ui_binary(
                             mailbox.emit(receipt);
                         }
                     }
-                } else if actions.send(action).is_err() {
-                    break;
+                } else {
+                    let bound = service
+                        .lock()
+                        .map_err(|_| "Daemon lock poisoned".to_owned())
+                        .and_then(|s| {
+                            s.validate_ui_generation(Some(ui_generation))?;
+                            s.bind_companion_action(&mut action)
+                        });
+                    if let Err(error) = bound {
+                        let mut frame = json!({"op":"error","ok":false,"committed":false,"error":error,
+                            "source_op":action["op"],"request_id":action["request_id"],"hub":action["hub"]});
+                        super::companion_projection::correlate_receipt(
+                            &mut frame,
+                            &action,
+                            action["hub"].as_str(),
+                            action["expected_authority"].clone(),
+                        );
+                        mailbox.emit(frame);
+                    } else if actions.send(action).is_err() {
+                        break;
+                    }
                 }
             }
         }

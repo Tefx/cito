@@ -273,6 +273,56 @@ fn surfaces_are_projected_in_app_settings_and_harnesses() -> Result<(), String> 
 }
 
 #[test]
+fn directory_revision_covers_same_count_replacements_and_permissions_in_scope() -> Result<(), String>
+{
+    let f = Fixture::new()?;
+    let slot = f.service.slot("work")?.clone();
+    let state = LocalState::open(&f.root.join("peer"))?;
+    let enroll = |id| {
+        registration::register_endpoint(
+            &state,
+            &slot,
+            "peer",
+            &json!({"about":"Receiver"}),
+            &json!({"harness":"agent","session_id":id,"title":"Review"}),
+        )
+    };
+    let first = enroll("first")?;
+    slot.directory()?;
+    let revision = || Ok::<_, String>(f.service.snapshot()?["directory_revision"].clone());
+    let original = revision()?;
+    let id = string(&first, "canonical_listener_id");
+    slot.rpc("kv_delete", &json!({"key":id}))?;
+    let second = enroll("second")?;
+    let before = slot.cached_directory().len();
+    let id = string(&second, "canonical_listener_id");
+    slot.directory()?;
+    assert_eq!(before, slot.cached_directory().len());
+    let swapped = revision()?;
+    assert_ne!(swapped["by_hub"]["work"], original["by_hub"]["work"]);
+    assert_eq!(swapped["by_hub"]["local"], original["by_hub"]["local"]);
+    let (mut record, rev) = slot.kv_get(id)?.ok_or("Missing peer")?;
+    record["title"] = json!("Renamed");
+    slot.kv_save(id, &record, Some(rev))?;
+    slot.directory()?;
+    let renamed = revision()?;
+    assert_ne!(renamed["by_hub"]["work"], swapped["by_hub"]["work"]);
+    let (mut record, rev) = slot.kv_get(id)?.ok_or("Missing peer")?;
+    record["scope"] = json!(if record["scope"] == "workspace" {
+        "self"
+    } else {
+        "workspace"
+    });
+    record["scope_explicit"] = json!(true);
+    slot.kv_save(id, &record, Some(rev))?;
+    slot.directory()?;
+    let scope_changed = revision()?;
+    assert_ne!(scope_changed["by_hub"]["work"], renamed["by_hub"]["work"]);
+    assert_eq!(scope_changed["by_hub"]["local"], renamed["by_hub"]["local"]);
+    Ok(())
+}
+
+#[test]
 fn session_actions_validate_selectors_titles_and_retained_sessions() -> Result<(), String> {
     let mut f = Fixture::new()?;
     let mut raw = f.service.raw_config()?;
@@ -663,6 +713,7 @@ fn paused_discovery_skips_unconfigured_providers_and_refreshes_on_snapshot_and_m
     let mut f = Fixture::new()?;
     f.service.poll()?;
     assert!(f.calls("discover_sessions").is_empty());
+    let mut previous = f.service.snapshot()?["directory_revision"]["by_hub"]["local"].clone();
     for (op, session) in [
         ("get_snapshot", "first"),
         ("open_menu", "second"),
@@ -680,7 +731,14 @@ fn paused_discovery_skips_unconfigured_providers_and_refreshes_on_snapshot_and_m
         } else {
             f.service.snapshot()?
         };
+        assert_eq!(snapshot["available"].as_array().unwrap().len(), 1);
         assert_eq!(snapshot["available"][0]["session_id"], session);
+        let next = snapshot["directory_revision"]["by_hub"]["local"].clone();
+        assert_ne!(
+            next, previous,
+            "A same-count local candidate replacement invalidates Directory"
+        );
+        previous = next;
         assert!(f
             .calls("discover_sessions")
             .iter()

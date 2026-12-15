@@ -5534,10 +5534,18 @@ fn channel_inventory_preserves_channels_on_transport_failure() -> Result<(), Str
     assert_eq!(current["channel_inventory_status"], "current");
     assert_eq!(current["channels"][0]["status"], "ready");
     slot.set_route_trust(crate::core::config::HubTrust::Trusted);
-    let stale = service.settings_for_hub("work");
-    assert_eq!(stale["channel_inventory_status"], "stale");
-    assert_eq!(stale["channels"][0]["status"], "ready");
-    assert!(stale["channel_inventory_error"].is_null());
+    let revalidating = service.settings_for_hub("work");
+    assert_eq!(revalidating["channel_inventory_status"], "current");
+    assert_eq!(revalidating["channels"], current["channels"]);
+    assert!(revalidating["channel_inventory_error"].is_null());
+    assert_eq!(
+        inventory
+            .cached
+            .lock()
+            .unwrap()
+            .validity_at(&slot, Instant::now() + Duration::from_secs(30)),
+        super::channels::InventoryValidity::Expired
+    );
     for generation in 2..4 {
         let error = inventory.refresh(&slot, generation).unwrap_err();
         let settings = service.settings_for_hub("work");
@@ -5594,7 +5602,7 @@ fn channel_settings_offer_ordered_reuse_only_for_matching_services() -> Result<(
         (
             "target",
             json!([
-                {"id":"fixture","configured":false,"hub_ready":true,"service_identity":"shared-service","fields":[{"scope":"user","key":"destination","required":true},{"scope":"user","key":"note"},{"scope":"hub","key":"different_scope"}]},
+                {"id":"fixture","configured":false,"hub_ready":true,"can_edit_personal":true,"service_identity":"shared-service","fields":[{"scope":"user","key":"destination","required":true},{"scope":"user","key":"note"},{"scope":"hub","key":"different_scope"}]},
                 {"id":"different","configured":false,"hub_ready":true,"service_identity":"shared-service","reusable_binding":{"source_hub":"unverified"}},
                 {"id":"already-configured","configured":true,"hub_ready":true,"service_identity":"shared-service"},
                 {"id":"not-ready","configured":false,"hub_ready":false,"service_identity":"shared-service"}
@@ -5634,7 +5642,7 @@ fn channel_settings_offer_ordered_reuse_only_for_matching_services() -> Result<(
         let channels = settings["channels"].as_array().unwrap();
         assert_eq!(
             channels[0]["reusable_binding"],
-            json!({"source_hub":first,"display_label":label,"values":{"destination":destination}})
+            json!({"source_hub":first,"source_authority":service.hub_authority(service.slot(first)?),"display_label":label,"values":{"destination":destination}})
         );
         assert!(channels[1..]
             .iter()
@@ -6038,7 +6046,7 @@ fn builtin_channel_inventory_drives_reuse_and_ui_revisions() -> Result<(), Strin
     assert_eq!(ch["inbound_mode"], "primary");
     assert_eq!(
         ch["reusable_binding"],
-        json!({ "source_hub": "local", "display_label": "Preferred Account", "values": { "destination": destination } })
+        json!({ "source_hub": "local", "source_authority": initial["settings"]["hubs"][0]["action_authority"], "display_label": "Preferred Account", "values": { "destination": destination } })
     );
 
     service.lock().unwrap().ui = None;
@@ -6075,12 +6083,48 @@ fn builtin_channel_inventory_drives_reuse_and_ui_revisions() -> Result<(), Strin
         push_expecting_frame(&ui)["settings"]["channels"][0]["inbound_mode"],
         "outbound_only"
     );
-    let link = &ch["reusable_binding"];
-    http_actions::dispatch_action(
-        &service,
-        &json!({"op":"channel_save","hub":"work","channel_id":"fixture","enabled":true,"scope":"user","values":link["values"],"display_label":link["display_label"]}),
-        None,
+    let current = service.lock().unwrap().settings_for_hub("work");
+    let target = &current["channels"][0];
+    let link = &target["reusable_binding"];
+    let intent = json!({"op":"channel_save","hub":"work","channel_id":"fixture","enabled":true,"scope":"user",
+        "values":link["values"],"expected_authority":target["channel_authority"],"expected_service_identity":target["service_identity"],
+        "expected_channel_binding":target["channel_binding_revision"],"expected_reuse_source":link["source_authority"]});
+    let (source, state_dir) = {
+        let daemon = service.lock().unwrap();
+        (daemon.local.clone(), daemon.config.state_dir.clone())
+    };
+    let db = crate::core::database::Database::open(&state_dir.join("hub.sqlite"))?;
+    let dispatch = || http_actions::dispatch_action(&service, &intent, None);
+    db.execute(
+        "ALTER TABLE hub_pairing_codes RENAME TO unavailable_codes",
+        &[],
     )?;
+    assert!(
+        dispatch().is_err(),
+        "A failed source read must not be replaced by cached values"
+    );
+    db.execute(
+        "ALTER TABLE unavailable_codes RENAME TO hub_pairing_codes",
+        &[],
+    )?;
+    let owner = crate::core::identity::principal("alice");
+    let configure_source =
+        |patch: Value| source.rpc("human_channels_configure", &patch, Some(&owner));
+    configure_source(json!({"plugin_id":"fixture","reset_user":true}))?;
+    assert!(
+        dispatch().unwrap_err().starts_with("CONFLICT:"),
+        "Revocation beats the captured link"
+    );
+    assert_eq!(
+        service.lock().unwrap().settings_for_hub("work")["channels"][0]["configured"],
+        false
+    );
+    configure_source(json!({"plugin_id":"fixture","user_config":{"destination":destination}}))?;
+    assert_eq!(
+        dispatch()?["committed"],
+        true,
+        "Live recovery must supersede an earlier failure"
+    );
     let linked = &service.lock().unwrap().settings_for_hub("work")["channels"][0];
     assert_eq!(linked["configured"], true);
     assert_eq!(linked["fields"][1]["value"], destination);
@@ -6620,6 +6664,58 @@ fn malformed_control_actions_leave_config_unchanged() -> Result<(), String> {
 }
 
 #[test]
+fn a_pending_detach_cannot_fail_a_different_target_on_the_same_hub() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let enrolled = ["blocked", "healthy"].map(|session| {
+        service.listen(
+            "local",
+            &json!({"about":"Receiver"}),
+            &json!({"harness":"fixture","session_id":session,"title":"Receiver"}),
+        )
+    });
+    let [blocked, healthy] = enrolled;
+    let (blocked, healthy) = (blocked?, healthy?);
+    let backend =
+        crate::core::database::Database::open(&service.config.state_dir.join("hub.sqlite"))?;
+    backend.execute("CREATE TRIGGER reject_one_detach BEFORE UPDATE ON hub_kv WHEN json_extract(CAST(OLD.value AS TEXT),'$.session_id')='blocked' BEGIN SELECT RAISE(ABORT,'Target unavailable'); END", &[])?;
+    let stop = |session| json!({"op":"unlisten_session","hub":"local","harness":"fixture","session_id":session});
+    assert!(service
+        .action(&stop("blocked"))
+        .unwrap_err()
+        .starts_with("DETACH_PENDING:"));
+    assert_eq!(service.action(&stop("healthy"))?["committed"], true);
+    let pending = || {
+        service
+            .state
+            .db
+            .query("SELECT listener_id FROM pending_hub_detaches", &[])
+    };
+    assert_eq!(
+        pending()?,
+        vec![json!({"listener_id":blocked["canonical_listener_id"]})]
+    );
+    let slot = service.slot("local")?;
+    for (enrolled, expected) in [(&blocked, "ACTIVE"), (&healthy, "UNLISTENED")] {
+        let id = string(enrolled, "canonical_listener_id");
+        assert_eq!(
+            service
+                .state
+                .listener("local", id)?
+                .ok_or("Missing local binding")?["status"],
+            "UNLISTENED"
+        );
+        assert_eq!(
+            slot.kv_get(id)?.ok_or("Missing remote Node")?.0["state"],
+            expected
+        );
+    }
+    backend.execute("DROP TRIGGER reject_one_detach", &[])?;
+    DaemonService::reconcile_unlistened(&service.state, slot, &service.host_id)?;
+    assert!(pending()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn reconnect_preserves_registration_authority_and_fences_stale_detach_completions(
 ) -> Result<(), String> {
     let (_dir, mut service) = TestService::local()?;
@@ -6722,6 +6818,13 @@ fn reconnect_preserves_registration_authority_and_fences_stale_detach_completion
         pending,
         "Old completion or wrong generation cannot erase newer cleanup"
     );
+    let stale = crate::core::state::DetachTarget::capture(&prior, &prior["hub_url"]);
+    {
+        let _guard = authority
+            .lock()
+            .map_err(|_| "Test registration lock poisoned")?;
+        DaemonService::reconcile_detach_locked(&service.state, &current, &service.host_id, &stale)?;
+    }
     let channel = format!("{}:fixture", service.host_id);
     assert_eq!(
         current.kv_get(id)?.ok_or("Missing orphan")?.0["channels"][&channel]["state"],
@@ -7858,6 +7961,78 @@ fn human_heartbeat_refreshes_only_aged_channel_observations() -> Result<(), Stri
     }
 
     Ok(())
+}
+
+#[test]
+fn inbox_projection_orders_channel_reads_and_directory_commits_on_the_same_hub(
+) -> Result<(), String> {
+    let (dir, mut service) = TestService::local()?;
+    let peer = TestEngine(HubEngine::open(&dir.join("work"))?);
+    install_inventory_channel(&dir, &peer)?;
+    let server = peer.start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
+    let slot = HubClient::new(
+        "work".into(),
+        json!({"url":format!("http://{}",server.address),"authMode":"none"}),
+        "alice",
+        None,
+    );
+    service.replace_slot(slot.clone());
+    let events = slot.start_events().ok_or("Missing event stream")?;
+    let result = (|| {
+        slot.human_request("human_device_attach", &json!({"channel_id":"other:human","host_id":"other","host_name":"Other","binding_generation":1,"owner_token":"other"}))?;
+        peer.rpc("human_channels_configure", &json!({"plugin_id":"fixture","hub_config":{"credential":"shared:secret"},"user_config":{"destination":"room"}}), Some(&slot.identity))?;
+        slot.directory()?;
+        let inventory = service.channel_inventory(&slot);
+        inventory.refresh(&slot, 0)?;
+        let settings = || service.settings_for_hub("work");
+        let initial = settings()["channels"][0].clone();
+        assert_eq!(initial["delivery_enabled"], true);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while slot.capabilities()["sse_live"] != true {
+            if Instant::now() >= deadline {
+                return Err("Event stream never connected".into());
+            }
+            thread::yield_now();
+        }
+        let revision = slot.event_revision();
+        peer.rpc(
+            "kv_put",
+            &json!({"key":"unrelated","data_b64":"e30="}),
+            Some(&slot.identity),
+        )?;
+        slot.wait_for_event(revision, deadline);
+        assert_ne!(
+            slot.event_revision(),
+            revision,
+            "The unrelated event must reach the transport"
+        );
+        assert_eq!(settings()["channel_inventory_status"], "current");
+        assert_eq!(settings()["channels"][0], initial);
+
+        // A second client commits a pause. A newer inventory must not be overwritten
+        // by the older Directory sample even though that sample is still valid.
+        peer.rpc(
+            "human_inbox_update",
+            &json!({"expected_control_revision":1,"paused":true}),
+            Some(&slot.identity),
+        )?;
+        inventory.refresh(&slot, 1)?;
+        let newest = settings();
+        assert_eq!(newest["channels"][0]["inbox_paused"], true);
+        assert_eq!(newest["channels"][0]["delivery_enabled"], false);
+        slot.human_request(
+            "human_inbox_update",
+            &json!({"expected_control_revision":2,"paused":false}),
+        )?;
+        let resumed = &settings()["channels"][0];
+        assert_eq!(resumed["inbox_paused"], false);
+        assert_eq!(resumed["delivery_enabled"], true);
+        assert_eq!(resumed["detail"], initial["detail"]);
+        Ok(())
+    })();
+    slot.close();
+    events.join().map_err(|_| "Event worker panicked")?;
+    result
 }
 
 #[test]

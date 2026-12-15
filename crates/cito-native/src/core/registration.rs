@@ -125,6 +125,17 @@ pub fn local_node(
     )?.into_iter().find(|row| (row["hub_url"].is_null() || client.matches_endpoint(string(row,"hub_url"))) && principal_matches(string(row,"principal_id"), &client.identity)))
 }
 
+/// Companion action fence for a local binding. The owner token never leaves
+/// the daemon; the opaque revision distinguishes replacement owners as well as generations.
+pub(super) fn binding_stamp(row: Option<&Value>) -> Value {
+    row.map_or(Value::Null, |row| {
+        json!({
+            "listener_id":row["listener_id"],"generation":row["binding_generation"],
+            "status":row["status"],"revision":super::identity::hash(string(row, "owner_token"))
+        })
+    })
+}
+
 pub fn local_node_id(
     state: &LocalState,
     client: &HubClient,
@@ -332,12 +343,13 @@ pub(super) fn attach_human_device(
     client.human_request("human_device_attach", &request)
 }
 
-fn register_human_device(
+pub(super) fn register_human_device(
     state: &LocalState,
     client: &HubClient,
     host: &str,
     name: &HostName,
 ) -> Result<Value, String> {
+    client.check_current()?;
     let previous = local_node(state, client, "human", "default")?;
     // The Hub owns Human identity, including retained keys and verified aliases.
     let matches = |record: &Value| {

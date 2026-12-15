@@ -109,6 +109,37 @@ enum DispatchCheck {
     Submit(HubTrust),
 }
 
+/// Identity of one committed local detach, not all work on its Hub.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct DetachTarget {
+    pub(super) hub: String,
+    pub(super) id: String,
+    pub(super) endpoint: Option<String>,
+    pub(super) principal: String,
+    pub(super) generation: u64,
+    pub(super) owner: String,
+}
+
+impl DetachTarget {
+    pub(super) fn capture(row: &Value, url: &Value) -> Self {
+        Self {
+            hub: string(row, "hub").into(),
+            id: string(row, "listener_id").into(),
+            endpoint: url
+                .as_str()
+                .and_then(|url| crate::plugins::canonical_hub_endpoint(url).ok()),
+            principal: string(row, "principal_id").into(),
+            generation: row["binding_generation"].as_u64().unwrap_or(0),
+            owner: string(row, "owner_token").into(),
+        }
+    }
+
+    pub(super) fn pending_on(db: &Connection, hub: &str, id: &str) -> Result<Option<Self>, String> {
+        Ok(db.query("SELECT l.*, p.hub_url AS detach_url FROM pending_hub_detaches p JOIN local_listeners l USING (hub, listener_id) WHERE p.hub=? AND p.listener_id=? AND l.status='UNLISTENED'", &[json!(hub),json!(id)])?
+            .first().map(|row| Self::capture(row, &row["detach_url"])))
+    }
+}
+
 #[derive(Clone)]
 pub struct LocalState {
     pub db: Database,

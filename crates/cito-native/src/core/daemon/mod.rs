@@ -7,7 +7,7 @@ use crate::core::{
         same_effective_hub_config_ignoring_trust, ConfigSnapshot, HubProbeOutcome,
     },
     hub::HubEngine,
-    identity::{effective_host_name, format_signal_reference, listener_id, os_host_name, string},
+    identity::{effective_host_name, format_signal_reference, os_host_name, string},
     receiver::{detach_channel_expected, poll_listener},
     registration::{self, HostName},
     state::LocalState,
@@ -40,6 +40,8 @@ mod projection;
 pub use companion_projection::project_companion_frame;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+use super::identity::listener_id;
 mod ui_ipc;
 
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -971,10 +973,20 @@ impl DaemonService {
             .map_or(1, |c| c.authority_epoch.max(1))
     }
 
+    fn hub_authority(&self, slot: &HubClient) -> Value {
+        json!({"hub":slot.name,"endpoint":slot.endpoint(),"epoch":self.hub_authority_epoch(&slot.name),
+            "principal_id":slot.identity["principal_id"],"auth_mode":super::hub::configured_auth_mode(&slot.config),
+            "instance":slot.authority_id.as_ref()})
+    }
+
     fn hub_authority_matches(&self, slot: &HubClient, expected: &Value) -> bool {
         expected["epoch"] == self.hub_authority_epoch(&slot.name)
             && expected["endpoint"] == slot.endpoint()
             && expected["auth_mode"].as_str() == super::hub::configured_auth_mode(&slot.config)
+            && expected.get("hub").is_none_or(|hub| *hub == slot.name)
+            && expected
+                .get("instance")
+                .is_none_or(|id| *id == slot.authority_id.as_ref())
             && super::auth::principal_matches(string(expected, "principal_id"), &slot.identity)
     }
 
@@ -1666,81 +1678,88 @@ impl DaemonService {
         client: &HubClient,
         host_id: &str,
     ) -> Result<(), String> {
+        let mut errors = Vec::new();
         for pending in state.db.query(
-            "SELECT * FROM pending_hub_detaches WHERE hub=?",
+            "SELECT listener_id FROM pending_hub_detaches WHERE hub=? ORDER BY listener_id",
             &[json!(client.name)],
         )? {
-            if client.closed.load(Ordering::Acquire) {
-                return Err("DETACH_PENDING: Hub changed before detach".into());
-            }
-            let endpoint = canonical_hub_endpoint(string(&pending, "hub_url")).ok();
-            if endpoint
-                .as_deref()
-                .is_some_and(|url| url != client.endpoint())
-            {
-                continue;
-            }
             let id = string(&pending, "listener_id");
-            let Some(row) = state
-                .listener(&client.name, id)?
-                .filter(|row| row["status"] == "UNLISTENED")
-            else {
-                state.db.execute("DELETE FROM pending_hub_detaches WHERE hub=?1 AND listener_id=?2 AND NOT EXISTS (SELECT 1 FROM local_listeners WHERE hub=?1 AND listener_id=?2 AND status='UNLISTENED')", &[json!(client.name),json!(id)])?;
-                continue;
-            };
-            // Fence the local intent, including a pre-enrollment Human pause whose
-            // remote detach must adopt the remote generation and owner.
-            let clear = || {
-                state.clear_pending_detach_if_current(
-                    &client.name,
-                    id,
-                    row["binding_generation"].as_u64().unwrap_or(0),
-                    string(&row, "owner_token"),
-                )
-            };
-            if endpoint.is_none() {
-                clear()?;
-                continue;
-            }
-            if !client.matches_endpoint(string(&row, "hub_url"))
-                || !super::auth::principal_ids_equal(
-                    string(&row, "principal_id"),
-                    string(&client.identity, "principal_id"),
-                )
-            {
-                continue;
-            }
-            let channel = format!("{host_id}:{}", string(&row, "harness"));
-            let Some((remote, _)) = client.kv_get(id)? else {
-                clear()?;
-                continue;
-            };
-            let human = row["harness"] == "human";
-            let captured = if human
-                && row["binding_generation"] == 0
-                && id == listener_id(string(&client.identity, "principal_id"), "human", "default")
-            {
-                // Pause can precede automatic enrollment on this Mac.
-                let mut captured = remote.clone();
-                if let Some(owner) = remote["channels"][&channel]["owner_token"].as_str() {
-                    captured["owner_token"] = json!(owner);
-                    captured["binding_generation"] =
-                        remote["channels"][&channel]["binding_generation"].clone();
+            let result = (|| {
+                let target = state
+                    .db
+                    .read(|db| super::state::DetachTarget::pending_on(db, &client.name, id))?;
+                let Some(target) = target else {
+                    state.db.execute("DELETE FROM pending_hub_detaches WHERE hub=?1 AND listener_id=?2 AND NOT EXISTS (SELECT 1 FROM local_listeners WHERE hub=?1 AND listener_id=?2 AND status='UNLISTENED')", &[json!(client.name),json!(id)])?;
+                    return Ok(());
+                };
+                if target
+                    .endpoint
+                    .as_deref()
+                    .is_some_and(|url| url != client.endpoint())
+                    || !super::auth::principal_matches(&target.principal, &client.identity)
+                {
+                    return Ok(());
                 }
-                captured
-            } else {
-                row.clone()
-            };
-            if !super::registration::remote_matches_listener(&remote, &captured, &channel) {
-                clear()?;
-                continue;
+                Self::reconcile_detach_locked(state, client, host_id, &target)
+            })();
+            if let Err(error) = result {
+                errors.push(format!("{id}: {error}"));
             }
-            if remote["channels"][&channel]["state"] == "ACTIVE" {
-                detach_channel_expected(client, id, &channel, &captured)?;
-            }
-            clear()?;
         }
-        Ok(())
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("DETACH_PENDING: {}", errors.join("; ")))
+        }
+    }
+
+    pub(super) fn reconcile_detach_locked(
+        state: &LocalState,
+        client: &HubClient,
+        host_id: &str,
+        target: &super::state::DetachTarget,
+    ) -> Result<(), String> {
+        if state
+            .db
+            .read(|db| super::state::DetachTarget::pending_on(db, &target.hub, &target.id))?
+            .as_ref()
+            != Some(target)
+        {
+            return Ok(()); // This exact intent has already settled or been superseded.
+        }
+        let clear = || {
+            state.clear_pending_detach_if_current(
+                &target.hub,
+                &target.id,
+                target.generation,
+                &target.owner,
+            )
+        };
+        // An opt-out recorded before enrollment has no remote owner to retire.
+        if target.generation == 0 || target.owner.is_empty() || target.endpoint.is_none() {
+            return clear();
+        }
+        let row = state
+            .listener(&target.hub, &target.id)?
+            .ok_or("STATE_ERROR: Missing detach binding")?;
+        if client.closed.load(Ordering::Acquire)
+            || target.hub != client.name
+            || target.endpoint.as_deref() != Some(client.endpoint())
+            || !client.matches_endpoint(string(&row, "hub_url"))
+            || !super::auth::principal_matches(&target.principal, &client.identity)
+            || row["host_id"] != host_id
+        {
+            return Err("STALE_GENERATION: Detach target authority changed".into());
+        }
+        let channel = format!("{host_id}:{}", string(&row, "harness"));
+        if let Some((remote, _)) = client.kv_get(&target.id)? {
+            if super::registration::remote_matches_listener(&remote, &row, &channel)
+                && remote["channels"][&channel]["state"] == "ACTIVE"
+            {
+                detach_channel_expected(client, &target.id, &channel, &row)?;
+            }
+        }
+        clear()
     }
 
     // Callers hold the Hub registration lock across the authoritative read/write
@@ -1852,7 +1871,7 @@ impl DaemonService {
                 continue;
             }
             if super::registration::local_node(&self.state, &client, "human", "default")?
-                .is_some_and(|r| r["status"] == "ACTIVE")
+                .is_some_and(|r| matches!(r["status"].as_str(), Some("ACTIVE" | "UNLISTENED")))
             {
                 continue;
             }
@@ -2185,7 +2204,7 @@ impl DaemonService {
                     let selected = &slot.name == selected;
                     let key = (slot.name.clone(), HubWorker::Channels);
                     (slot.local.is_none()
-                        && (selected || slot.connection_status() == "connected")
+                        && (selected || slot.auth_valid())
                         && !self.workers.contains_key(&key))
                     .then(|| (key, slot.clone(), selected))
                 })
@@ -2336,6 +2355,24 @@ impl DaemonService {
                 key,
                 thread::spawn(move || {
                     if row["harness"] == "human" {
+                        let Ok(lock) = state.registration_lock(&slot.name) else {
+                            return;
+                        };
+                        let Ok(_guard) = lock.lock() else {
+                            return;
+                        };
+                        let Ok(Some(current)) =
+                            state.listener(&slot.name, string(&row, "listener_id"))
+                        else {
+                            return;
+                        };
+                        if slot.closed.load(Ordering::Acquire)
+                            || current["status"] != "ACTIVE"
+                            || current["binding_generation"] != row["binding_generation"]
+                            || current["owner_token"] != row["owner_token"]
+                        {
+                            return;
+                        }
                         if let Err(error) = Self::heartbeat_human(
                             &slot,
                             &host_id,

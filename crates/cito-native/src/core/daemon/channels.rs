@@ -16,24 +16,56 @@ pub(super) struct CachedChannelInventory {
     pub(super) value: Value,
     pub(super) completed_gen: u64,
     pub(super) failed_test_refresh: Option<String>,
+    pub(super) observation: u64,
     refreshed_at: Instant,
-    event_revision: u64,
+    revalidation_revision: u64,
+    authority_revision: (u64, u64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum InventoryValidity {
+    Unfetched,
+    Current,
+    Failed,
+    Disconnected,
+    AuthorityChanged,
+    Revoked,
+    Expired,
 }
 
 impl CachedChannelInventory {
+    pub(super) fn validity_at(&self, slot: &HubClient, now: Instant) -> InventoryValidity {
+        use InventoryValidity::*;
+        if !slot.auth_valid() {
+            Revoked
+        } else if self.value["status"] == "error" {
+            Failed
+        } else if !self.value["channels"].is_array() {
+            Unfetched
+        } else if !slot.channel_rpc_current() {
+            Disconnected
+        } else if self.authority_revision != slot.channel_authority_revision() {
+            AuthorityChanged
+        } else if now.duration_since(self.refreshed_at) >= Duration::from_secs(30) {
+            Expired
+        } else {
+            Current
+        }
+    }
+
     pub(super) fn current_for(&self, slot: &HubClient) -> bool {
-        self.value["status"] != "error"
-            && self.event_revision == slot.event_revision()
-            && self.refreshed_at.elapsed() < Duration::from_secs(30)
+        self.validity_at(slot, Instant::now()) == InventoryValidity::Current
     }
 
     pub(super) fn refresh_due(&self, slot: &HubClient, selected: bool) -> bool {
         slot.auth_valid()
             && (self.completed_gen == 0
+                || self.authority_revision != slot.channel_authority_revision()
                 || if self.value["status"] == "error" {
                     self.refreshed_at.elapsed() >= Duration::from_secs(1)
                 } else {
                     !self.current_for(slot)
+                        || self.revalidation_revision != slot.event_revision()
                         || (selected && self.refreshed_at.elapsed() >= Duration::from_secs(1))
                 })
     }
@@ -49,7 +81,9 @@ impl ChannelInventory {
                 completed_gen: 0,
                 failed_test_refresh: None,
                 refreshed_at: Instant::now(),
-                event_revision: 0,
+                observation: 0,
+                revalidation_revision: 0,
+                authority_revision: (0, 0),
             }),
         }
     }
@@ -70,12 +104,13 @@ impl ChannelInventory {
         slot: &HubClient,
         plugins: &LoadedPlugins,
         action: &Value,
+        source: Option<&HubClient>,
     ) -> Result<Value, String> {
         let _serial = self.serial.lock().map_err(|e| e.to_string())?;
         if slot.closed.load(Ordering::SeqCst) || shutdown_requested() {
             return Err("HUB_UNAVAILABLE: Channel request cancelled".into());
         }
-        let mut result = run_channel_action(slot, plugins, action)?;
+        let mut result = run_channel_action(slot, plugins, action, source)?;
         // A Hub result (including a delivered test failure) can change inventory.
         // Preflight and admission errors never reach this post-operation read.
         let test_request = action["request_id"]
@@ -92,8 +127,9 @@ impl ChannelInventory {
             return Err("HUB_UNAVAILABLE: Channel request cancelled".into());
         }
         // An event during the read belongs to the next refresh.
-        let event_revision = slot.event_revision();
-        let result = channel_list(slot);
+        let revalidation_revision = slot.event_revision();
+        let authority_revision = slot.channel_authority_revision();
+        let result = observed_channel_list(slot);
         if slot.closed.load(Ordering::SeqCst) || shutdown_requested() {
             return Err("HUB_UNAVAILABLE: Channel request cancelled".into());
         }
@@ -112,7 +148,10 @@ impl ChannelInventory {
         let refresh_error = result.as_ref().err().cloned();
         cached.failed_test_refresh = refresh_error.as_ref().and(test_request).map(str::to_owned);
         cached.value = match result {
-            Ok(value) => value,
+            Ok((observation, value)) => {
+                cached.observation = observation;
+                value
+            }
             Err(error) => {
                 let mut value = json!({"status":"error","detail":error});
                 if let Some(channels) = cached.value["channels"].as_array() {
@@ -122,21 +161,33 @@ impl ChannelInventory {
             }
         };
         cached.refreshed_at = Instant::now();
-        cached.event_revision = event_revision;
+        cached.revalidation_revision = revalidation_revision;
+        cached.authority_revision = authority_revision;
         refresh_error.map_or(Ok(()), Err)
     }
 }
 
 pub(super) fn overlay_inbox_state(channel: &mut Value, paused: bool) {
+    let changed = channel["inbox_paused"] != paused;
     channel["inbox_paused"] = json!(paused);
     channel["delivery_enabled"] =
         json!(channel["enabled"] == true && channel["configured"] == true && !paused);
-    if paused
-        && channel["warning"] != true
-        && matches!(string(channel, "status"), "ready" | "paused")
-    {
-        channel["detail"] = json!("Delivery is paused while the Human Inbox is paused");
+    if !changed || channel["warning"] == true {
+        return;
     }
+    let label = channel["display_label"].as_str().filter(|s| !s.is_empty());
+    channel["detail"] = match string(channel, "status") {
+        "ready" | "paused" if paused => json!("Delivery is paused while the Human Inbox is paused"),
+        "ready" => json!(label.map_or_else(
+            || "Connected and ready for notifications".into(),
+            |label| format!("Connected as {label} · Ready for notifications")
+        )),
+        "paused" => json!(label.map_or_else(
+            || "Paused · Enable to resume notifications".into(),
+            |label| format!("Paused ({label}) · Enable to resume notifications")
+        )),
+        _ => return,
+    };
 }
 
 pub(super) fn remote_channels_identity(slot: &HubClient) -> Value {
@@ -165,14 +216,82 @@ pub(super) fn channel_action_kind(action: &Value) -> Option<ChannelActionKind> {
 }
 
 fn channel_list(slot: &HubClient) -> Result<Value, String> {
-    let inventory = slot.rpc("human_channels_list", &json!({}))?;
+    observed_channel_list(slot).map(|(_, value)| value)
+}
+
+pub(super) fn observed_channel_list(slot: &HubClient) -> Result<(u64, Value), String> {
+    let (observation, inventory) = slot.observe_channels()?;
     if !inventory["channels"]
         .as_array()
         .is_some_and(|items| items.iter().all(Value::is_object))
     {
         return Err("INVALID_INPUT: Channel inventory must contain an array of objects".into());
     }
-    Ok(inventory)
+    Ok((observation, inventory))
+}
+
+pub(super) fn reusable_binding(target: &Value, inventory: &Value) -> Option<Value> {
+    if target["hub_ready"] != true
+        || target["configured"] == true
+        || target["can_edit_personal"] != true
+        || string(target, "service_identity").is_empty()
+    {
+        return None;
+    }
+    let source = find_channel(inventory, string(target, "id"))?;
+    if source["configured"] != true || source["service_identity"] != target["service_identity"] {
+        return None;
+    }
+    let reusable =
+        |f: &Value| f["scope"] == "user" && f["redacted"] != true && f["type"] != "secret";
+    let fields = target["fields"].as_array()?;
+    let values: Map<_, _> = source["fields"]
+        .as_array()?
+        .iter()
+        .filter_map(|field| {
+            let key = string(field, "key");
+            let value = string(field, "value");
+            (reusable(field)
+                && !key.is_empty()
+                && !value.trim().is_empty()
+                && fields.iter().any(|f| reusable(f) && f["key"] == key))
+            .then(|| (key.into(), json!(value)))
+        })
+        .collect();
+    let ready = fields.iter().all(|f| {
+        f["scope"] != "user"
+            || f["required"] != true
+            || f["configured"] == true
+            || values.contains_key(string(f, "key"))
+    });
+    (ready && !values.is_empty()).then(|| json!({"values":values,
+        "display_label":crate::core::hub::channel_display_label(&source["display_label"]).unwrap_or("Account")}))
+}
+
+/// Draft/commit fence for a destination. Do not include Inbox policy, delivery
+/// diagnostics, or unrelated SSE traffic in its identity.
+pub(super) fn channel_binding_revision(channel: &Value) -> String {
+    crate::core::identity::hash(
+        &json!([
+            channel["id"],
+            channel["service_identity"],
+            channel["configured"],
+            channel["enabled"],
+            channel["fields"],
+            channel["display_label"],
+            channel["pairing_code"],
+            channel["inbound_mode"],
+            channel["can_configure_hub"]
+        ])
+        .to_string(),
+    )
+}
+
+fn find_channel<'a>(inventory: &'a Value, id: &str) -> Option<&'a Value> {
+    inventory["channels"]
+        .as_array()?
+        .iter()
+        .find(|row| row["id"] == id)
 }
 
 fn channel_id(action: &Value) -> Result<&str, String> {
@@ -205,17 +324,51 @@ fn run_channel_action(
     slot: &HubClient,
     plugins: &LoadedPlugins,
     action: &Value,
+    source: Option<&HubClient>,
 ) -> Result<Value, String> {
     let rpc = channel_rpc(action)?;
     let id = channel_id(action)?;
     let op = string(action, "op");
     let mut params = action.clone();
+    let target_revision = slot.channel_authority_revision();
+    let target_inventory = (source.is_some()
+        || action.get("expected_channel_binding").is_some()
+        || action["values"].is_object())
+    .then(|| channel_list(slot))
+    .transpose()?;
+    let target = target_inventory
+        .as_ref()
+        .and_then(|inventory| find_channel(inventory, id));
+    if let Some(expected) = action.get("expected_channel_binding") {
+        if !target.is_some_and(|row| *expected == channel_binding_revision(row)) {
+            return Err(
+                "CHANNEL_AUTHORITY_MISMATCH: Channel binding changed. Review it before retrying."
+                    .into(),
+            );
+        }
+    }
+    let mut source_revision = None;
+    if let Some(source) = source {
+        let revision = source.channel_authority_revision();
+        let observed = channel_list(source)?;
+        // A recovery caused by this successful observation is admissible. A
+        // concurrent revocation or authority replacement is not.
+        let current = source.channel_authority_revision();
+        if !source.channel_rpc_current() || revision != current {
+            return Err("CHANNEL_AUTHORITY_MISMATCH: Reuse source authorization changed".into());
+        }
+        let binding = target
+            .filter(|row| row["service_identity"] == action["expected_service_identity"])
+            .and_then(|row| reusable_binding(row, &observed))
+            .filter(|binding| binding["values"] == action["values"])
+            .ok_or("CONFLICT: The selected reusable binding changed. Review it before linking.")?;
+        params = json!({"scope":"user","enabled":true,"expected_service_identity":action["expected_service_identity"],
+            "expected_authority":action["expected_authority"],"display_label":binding["display_label"]});
+        source_revision = Some((source, current));
+    }
     params["plugin_id"] = json!(id);
     if let Some(values) = action["values"].as_object() {
-        let inventory = channel_list(slot)?;
-        let fields = inventory["channels"]
-            .as_array()
-            .and_then(|cs| cs.iter().find(|ch| ch["id"] == id))
+        let fields = target
             .and_then(|ch| ch["fields"].as_array())
             .or_else(|| plugins.find_by_id(id).map(|p| &p.fields))
             .ok_or_else(|| format!("INVALID_INPUT: Unknown human channel plugin: {id}"))?;
@@ -269,6 +422,22 @@ fn run_channel_action(
             params["inbound_mode"] = mode.clone();
         }
     }
+    if source_revision.is_some_and(|(source, revision)| {
+        !source.channel_rpc_current() || source.channel_authority_revision() != revision
+    }) {
+        return Err("CHANNEL_AUTHORITY_MISMATCH: Reuse source authorization changed".into());
+    }
+    if target_inventory.is_some()
+        && action.get("expected_authority").is_some()
+        && (!slot.channel_rpc_current() || slot.channel_authority_revision() != target_revision)
+    {
+        return Err("CHANNEL_AUTHORITY_MISMATCH: Target channel authorization changed".into());
+    }
+    if let Some(fields) = params.as_object_mut() {
+        for field in ["expected_reuse_source", "expected_channel_binding"] {
+            fields.remove(field);
+        }
+    }
     let result = slot.rpc(rpc, &params)?;
     if !result.is_object() {
         Err("INVALID_INPUT: Channel result must be an object".into())
@@ -285,7 +454,7 @@ pub(super) fn dispatch_channel_action(
 ) -> Result<Value, String> {
     let mut settled = false;
     let outcome = (|| {
-        let (slot, inventory, plugins, observed_gen) = {
+        let (slot, inventory, plugins, observed_gen, source, authority) = {
             let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
             s.validate_ui_generation(ui_generation)?;
             if s.closing || shutdown_requested() {
@@ -358,11 +527,23 @@ pub(super) fn dispatch_channel_action(
                         return Ok(json!({"ok":true}));
                     }
                     let result = Err(error);
-                    s.finish_channel_action(&hub, action, &result, true, false);
+                    s.finish_channel_action(&hub, action, &result, true, false, &Value::Null);
                     settled = true;
                     return result;
                 }
             };
+            let source = action.get("expected_reuse_source").map(|expected| {
+                if action["op"] != "channel_save" || action["scope"] != "user"
+                    || !action["values"].is_object() || string(action, "expected_service_identity").is_empty()
+                    || action.get("expected_authority").is_none()
+                {
+                    return Err("INVALID_INPUT: Link requires captured source and target authorities and service identity");
+                }
+                s.slot(string(expected, "hub")).ok().filter(|source| {
+                    source.name != slot.name && s.hub_authority_matches(source, expected)
+                }).cloned().ok_or("CHANNEL_AUTHORITY_MISMATCH: Reuse source authority changed")
+            }).transpose()?;
+            let authority = s.hub_authority(&slot);
             let inventory = s.channel_inventory(&slot);
             // Pure reads can use the cached projection while this slot's owner is
             // busy. Its completion publishes fresh settings, without another RPC.
@@ -380,14 +561,23 @@ pub(super) fn dispatch_channel_action(
                 .lock()
                 .map_err(|e| e.to_string())?
                 .completed_gen;
-            (slot, inventory, s.plugins.clone(), observed_gen)
+            (
+                slot,
+                inventory,
+                s.plugins.clone(),
+                observed_gen,
+                source,
+                authority,
+            )
         };
         // All waits and channel I/O use the shared per-hub owner without service.
         let mut result = match kind {
             ChannelActionKind::Read => inventory
                 .refresh(&slot, observed_gen)
                 .map(|_| json!({"ok":true})),
-            ChannelActionKind::Mutation => inventory.mutate(&slot, &plugins, action),
+            ChannelActionKind::Mutation => {
+                inventory.mutate(&slot, &plugins, action, source.as_ref())
+            }
         };
         if kind == ChannelActionKind::Mutation {
             if let Ok(value) = &mut result {
@@ -418,7 +608,7 @@ pub(super) fn dispatch_channel_action(
             || !s
                 .slots
                 .get(&slot.name)
-                .is_some_and(|current| remote_channels_identity(current) == inventory.identity);
+                .is_some_and(|current| s.hub_authority_matches(current, &authority));
         if reload.is_err() || authority_changed {
             let warning = reload
                 .err()
@@ -428,13 +618,20 @@ pub(super) fn dispatch_channel_action(
                 value
             });
             if kind == ChannelActionKind::Mutation {
-                s.finish_channel_action(&slot.name, action, &result, false, authority_changed);
+                s.finish_channel_action(
+                    &slot.name,
+                    action,
+                    &result,
+                    false,
+                    authority_changed,
+                    &authority,
+                );
                 settled = true;
             }
             return result;
         }
         if kind == ChannelActionKind::Mutation {
-            s.finish_channel_action(&slot.name, action, &result, true, false);
+            s.finish_channel_action(&slot.name, action, &result, true, false, &authority);
             settled = true;
         } else if result.is_ok() {
             s.emit(
@@ -447,7 +644,7 @@ pub(super) fn dispatch_channel_action(
         let s = service.lock().map_err(|_| "Daemon lock poisoned")?;
         s.validate_ui_generation(ui_generation)?;
         let hub = action["hub"].as_str().unwrap_or(&s.config.default_hub);
-        s.finish_channel_action(hub, action, &outcome, true, false);
+        s.finish_channel_action(hub, action, &outcome, true, false, &Value::Null);
     }
     outcome
 }
@@ -491,6 +688,7 @@ impl DaemonService {
         result: &Result<Value, String>,
         project_state: bool,
         authority_changed: bool,
+        authority: &Value,
     ) {
         let id = channel_id(action).unwrap_or_default();
         let op = string(action, "op");
@@ -515,10 +713,23 @@ impl DaemonService {
                         frame["detail"] = json!(format!("{detail}; {warning}"));
                     }
                 }
+                super::companion_projection::correlate_receipt(
+                    &mut frame,
+                    action,
+                    Some(hub),
+                    authority.clone(),
+                );
                 self.emit(frame);
             }
             Err(error) if op == "channel_test" => {
-                self.emit(json!({"op":"channel_test_result","channel_id":id,"hub":hub,"action":action["op"],"source_op":action["op"],"request_id":action["request_id"],"ok":false,"error":error}));
+                let mut frame = json!({"op":"channel_test_result","channel_id":id,"hub":hub,"action":action["op"],"source_op":action["op"],"request_id":action["request_id"],"ok":false,"error":error});
+                super::companion_projection::correlate_receipt(
+                    &mut frame,
+                    action,
+                    Some(hub),
+                    authority.clone(),
+                );
+                self.emit(frame);
             }
             _ => {}
         }
@@ -558,6 +769,12 @@ impl DaemonService {
         if project_state {
             settlement["settings"] = self.settings_for_hub(hub);
         }
+        super::companion_projection::correlate_receipt(
+            &mut settlement,
+            action,
+            Some(hub),
+            authority.clone(),
+        );
         self.emit(settlement);
         if project_state {
             self.push_ui_result(Some(action));

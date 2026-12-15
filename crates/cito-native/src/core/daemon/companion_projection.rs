@@ -41,9 +41,41 @@ pub(super) fn correlate_receipt(
             target.insert(key.into(), value.clone());
         }
     }
+    if action["op"] == "set_human_device" && action["attach"].is_boolean() {
+        target.insert("attach".into(), action["attach"].clone());
+    }
     frame["operation"] = action["op"].clone();
     frame["target"] = Value::Object(target);
-    frame["receipt_authority"] = authority;
+    // A stale completion may describe its origin, but must not be applied as
+    // a receipt of the currently mounted authority.
+    let authority = if authority.is_object() {
+        Value::Object(
+            [
+                "hub",
+                "endpoint",
+                "principal_id",
+                "auth_mode",
+                "epoch",
+                "instance",
+            ]
+            .into_iter()
+            .filter_map(|key| {
+                authority
+                    .get(key)
+                    .filter(|v| v.is_string() || v.is_u64())
+                    .map(|v| (key.into(), v.clone()))
+            })
+            .collect(),
+        )
+    } else {
+        Value::Null
+    };
+    if frame["authority_changed"] == true {
+        frame["origin_authority"] = authority;
+        frame["receipt_authority"] = Value::Null;
+    } else {
+        frame["receipt_authority"] = authority;
+    }
 }
 
 // Legacy action receipts do not carry a sampled Hub capability row.

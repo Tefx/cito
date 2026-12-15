@@ -9,7 +9,7 @@ use super::{
 use crate::core::{
     auth::principal_ids_equal,
     config::ordered_hub_names,
-    hub::{channel_display_label, configured_auth_mode, HubServer},
+    hub::{configured_auth_mode, HubServer},
     identity::{
         canonical_node_id, hash, host_name_status, is_live_peer, iso, same_node_id, string,
         ReferenceClass,
@@ -225,6 +225,7 @@ pub(super) struct HubSample {
     pub(super) directory: Vec<Value>,
     capabilities: HubCapabilities,
     human_current: bool,
+    directory_observation: u64,
 }
 impl HubSample {
     pub(super) fn capture(slot: &HubClient, directory: Vec<Value>) -> Self {
@@ -232,6 +233,7 @@ impl HubSample {
         let capabilities = slot.capability_state();
         Self {
             directory,
+            directory_observation: 0,
             // Credential rejection between the reads must not leave a current
             // Human observation on a frame that reports invalid authorization.
             human_current: human_current && capabilities.auth_valid(),
@@ -266,7 +268,7 @@ impl HubAccess {
 }
 
 #[derive(PartialEq)]
-enum InventoryStatus {
+pub(super) enum InventoryStatus {
     Unfetched,
     Stale,
     Current,
@@ -335,6 +337,8 @@ impl DaemonService {
             hub["mcp_url"] = json!(mcp.and_then(|health| health.url.as_deref()));
         }
         let projection = if let Some((slot, sample)) = live {
+            hub["action_authority"] = self.hub_authority(slot);
+            hub["this_mac_human"] = self.this_mac_human(slot);
             hub["user"] = slot.identity["owner_user"].clone();
             hub["principal_id"] = slot.identity["principal_id"].clone();
             hub["sub"] = slot.identity["sub"].clone();
@@ -390,6 +394,37 @@ impl DaemonService {
         hub
     }
 
+    /// This Mac's attachment is a local durable binding, not a count of
+    /// devices on the shared Inbox. Echo `binding` and `action_authority` in
+    /// `set_human_device` as `expected_binding` and `expected_authority`.
+    fn this_mac_human(&self, slot: &HubClient) -> Value {
+        let Ok(row) = crate::core::registration::local_node(&self.state, slot, "human", "default")
+        else {
+            return json!({"state":"unknown","can_attach":false,"can_detach":false});
+        };
+        let attached = row.as_ref().is_some_and(|row| row["status"] == "ACTIVE");
+        let cleanup = row
+            .as_ref()
+            .filter(|row| row["status"] == "UNLISTENED")
+            .map_or(Ok(false), |row| {
+                self.state
+                    .db
+                    .read(|db| {
+                        crate::core::state::DetachTarget::pending_on(
+                            db,
+                            &slot.name,
+                            string(row, "listener_id"),
+                        )
+                    })
+                    .map(|pending| pending.is_some())
+            })
+            .ok();
+        json!({"state":if attached {"attached"} else {"detached"},
+            "binding":crate::core::registration::binding_stamp(row.as_ref()),
+            "can_attach":!attached && slot.capability_state().status() == "connected",
+            "can_detach":attached,"cleanup_pending":cleanup})
+    }
+
     fn enabled_hubs(&self, order: &[String], samples: &HashMap<&str, HubSample>) -> Vec<Value> {
         order
             .iter()
@@ -403,7 +438,12 @@ impl DaemonService {
     pub(super) fn hub_samples(&self) -> HashMap<&str, HubSample> {
         self.slots
             .iter()
-            .map(|(h, s)| (h.as_str(), HubSample::capture(s, s.cached_directory())))
+            .map(|(h, s)| {
+                let (observation, directory) = s.directory_observation();
+                let mut sample = HubSample::capture(s, directory);
+                sample.directory_observation = observation;
+                (h.as_str(), sample)
+            })
             .collect()
     }
     pub(super) fn settings_for_hub(&self, channel_hub: &str) -> Value {
@@ -460,11 +500,10 @@ impl DaemonService {
             .collect()
     }
 
-    fn settings_channel_inventory(&self, hub: &str) -> (Value, InventoryStatus) {
-        let inventory = match self.slots.get(hub) {
-            Some(slot) if slot.local.is_some() => slot
-                .rpc("human_channels_list", &json!({}))
-                .unwrap_or_else(|e| json!({"status":"error","detail":e})),
+    pub(super) fn settings_channel_inventory(&self, hub: &str) -> (Value, InventoryStatus, u64) {
+        let (observation, inventory) = match self.slots.get(hub) {
+            Some(slot) if slot.local.is_some() => super::channels::observed_channel_list(slot)
+                .unwrap_or_else(|e| (0, json!({"status":"error","detail":e}))),
             Some(slot) => {
                 return self
                     .hubs
@@ -478,15 +517,15 @@ impl DaemonService {
                             cached.current_for(slot),
                             cached.failed_test_refresh.clone(),
                         );
-                        Some((cached.value.clone(), status))
+                        Some((cached.value.clone(), status, cached.observation))
                     })
-                    .unwrap_or((Value::Null, InventoryStatus::Unfetched))
+                    .unwrap_or((Value::Null, InventoryStatus::Unfetched, 0))
             }
-            None if hub == "local" => self.builtin_channel_inventory(),
-            None => Value::Null,
+            None if hub == "local" => (0, self.builtin_channel_inventory()),
+            None => (0, Value::Null),
         };
         let status = InventoryStatus::observe(&inventory, true, None);
-        (inventory, status)
+        (inventory, status, observation)
     }
 
     fn builtin_channel_inventory(&self) -> Value {
@@ -510,7 +549,7 @@ impl DaemonService {
         order: &[String],
         samples: &HashMap<&str, HubSample>,
     ) -> (Vec<Value>, InventoryStatus, Option<String>) {
-        let (inventory, mut status) = self.settings_channel_inventory(hub);
+        let (inventory, mut status, observation) = self.settings_channel_inventory(hub);
         let sample = samples.get(hub);
         let authorized = sample.is_some_and(|sample| sample.capabilities.auth_valid());
         if sample.is_some() && !authorized {
@@ -524,12 +563,18 @@ impl DaemonService {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let authority = self.slots.get(hub).filter(|_| {
-            matches!(status, InventoryStatus::Current | InventoryStatus::Stale) && authorized
-        }).map(|slot| json!({"endpoint":slot.endpoint(),"epoch":self.hub_authority_epoch(hub),
-            "principal_id":slot.identity["principal_id"],"auth_mode":configured_auth_mode(&slot.config)}));
+        let authority = self
+            .slots
+            .get(hub)
+            .filter(|_| {
+                matches!(status, InventoryStatus::Current | InventoryStatus::Stale) && authorized
+            })
+            .map(|slot| self.hub_authority(slot));
         for channel in &mut channels {
             channel["channel_authority"] = json!(authority);
+            channel["channel_binding_revision"] = (status == InventoryStatus::Current)
+                .then(|| super::channels::channel_binding_revision(channel))
+                .map_or(Value::Null, |revision| json!(revision));
             // Suggestions and file paths belong to this daemon, not the target Hub.
             let icon_path = self
                 .plugins
@@ -540,8 +585,26 @@ impl DaemonService {
                 fields.remove("reusable_binding");
                 fields.insert("icon_path".into(), json!(icon_path));
             }
-            if let Some(inbox_paused) = paused {
+            if let Some(inbox_paused) = paused.filter(|_| {
+                sample.is_some_and(|sample| {
+                    sample.human_current && sample.directory_observation > observation
+                })
+            }) {
                 super::channels::overlay_inbox_state(channel, inbox_paused);
+            }
+            if status != InventoryStatus::Current || !authorized {
+                // Retain the row for layout, not its former grants or delivery claim.
+                for key in [
+                    "delivery_enabled",
+                    "can_configure_hub",
+                    "can_clear_hub",
+                    "can_edit_personal",
+                    "can_pair",
+                    "can_test",
+                    "can_unpair",
+                ] {
+                    channel[key] = json!(false);
+                }
             }
         }
         if !authorized || status != InventoryStatus::Current {
@@ -569,43 +632,17 @@ impl DaemonService {
                             .is_some_and(|sample| sample.capabilities.status() == "connected")
                 })
                 .filter_map(|name| {
-                    let (inventory, status) = self.settings_channel_inventory(name);
+                    let (inventory, status, _) = self.settings_channel_inventory(name);
                     (status == InventoryStatus::Current).then_some((name, inventory))
                 })
                 .collect();
             for channel in targets {
-                let reusable_field = |f: &&Value| {
-                    f["scope"] == "user" && f["redacted"] != true && f["type"] != "secret"
-                };
-                let fields = channel["fields"].as_array().into_iter().flatten();
-                let keys: HashSet<_> = fields
-                    .clone()
-                    .filter(reusable_field)
-                    .map(|f| string(f, "key"))
-                    .collect();
                 let suggestion = sources.iter().find_map(|(name, inventory)| {
-                    let other = inventory["channels"]
-                        .as_array()?
-                        .iter()
-                        .find(|other| {
-                            other["id"] == channel["id"]
-                                && other["configured"] == true
-                                && other["service_identity"] == channel["service_identity"]
-                        })?;
-                    let values: Map<_, _> = other["fields"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(reusable_field)
-                        .filter_map(|field| {
-                            let key = string(field, "key");
-                            let value = string(field, "value");
-                            (!key.is_empty() && keys.contains(key) && !value.trim().is_empty())
-                                .then(|| (key.into(), json!(value)))
-                        })
-                        .collect();
-                    let ready = fields.clone().all(|f| f["scope"] != "user" || f["required"] != true || f["configured"] == true || values.contains_key(string(f, "key")));
-                    (ready && !values.is_empty()).then(|| json!({"source_hub":name,"display_label":channel_display_label(&other["display_label"]).unwrap_or("Account"),"values":values}))
+                    let mut binding = super::channels::reusable_binding(channel, inventory)?;
+                    binding["source_hub"] = json!(name);
+                    // Echo as expected_reuse_source on Link; ordinary manual saves omit it.
+                    binding["source_authority"] = self.hub_authority(self.slots.get(*name)?);
+                    Some(binding)
                 });
                 if let Some(binding) = suggestion {
                     channel["reusable_binding"] = binding;
@@ -623,7 +660,7 @@ impl DaemonService {
     ) -> (Value, Vec<String>) {
         let apps = self.app_settings_snapshot();
         let (order, configured, host) = self.hub_projection_config();
-        let hubs: Vec<_> = order
+        let mut hubs: Vec<_> = order
             .iter()
             .map(|name| {
                 let config = &configured[name];
@@ -643,13 +680,52 @@ impl DaemonService {
             .slots
             .contains_key(hub)
             .then(|| {
-                hubs.iter()
-                    .find(|row| row["name"] == hub)
-                    .and_then(|row| row["human_paused"].as_bool())
+                hubs.iter().find(|row| row["name"] == hub).and_then(|row| {
+                    row["human_paused"].as_bool().or_else(|| {
+                        samples
+                            .get(hub)
+                            .filter(|sample| {
+                                sample.capabilities.status() == "connected" && sample.human_current
+                            })
+                            .map(|_| false)
+                    })
+                })
             })
             .flatten();
         let projected_channels =
             include_channels.then(|| self.channel_settings_snapshot(hub, paused, &order, samples));
+        // A newer inventory can prove the Inbox changed, but legacy channel lists
+        // don't carry the control CAS revision. Wait for Directory before editing it.
+        if let Some((channels, InventoryStatus::Current, _)) = &projected_channels {
+            if let Some(paused) = channels
+                .first()
+                .and_then(|row| row["inbox_paused"].as_bool())
+            {
+                if let Some(row) = hubs.iter_mut().find(|row| row["name"] == hub) {
+                    if row["human_paused"] != paused {
+                        row["human_paused"] = json!(paused);
+                        row["human_control_revision"] = Value::Null;
+                        row["human_availability"] = json!(if paused {
+                            "UNLISTENED"
+                        } else if let Some(record) = samples.get(hub).and_then(|sample| sample
+                            .directory
+                            .iter()
+                            .find(|record| record["listener_id"] == row["human_listener_id"]))
+                        {
+                            let mut record = record.clone();
+                            record["human_paused"] = json!(false);
+                            crate::core::lease::evaluate_node_lease(&record, now_ms())
+                        } else {
+                            "UNLISTENED"
+                        });
+                        if row["human_state_status"] == "current" {
+                            row["human_state_status"] = json!("stale");
+                        }
+                        row["human_can_set_scope"] = json!(false);
+                    }
+                }
+            }
+        }
         let channel_inventory_error = projected_channels
             .as_ref()
             .and_then(|(_, _, error)| error.as_deref());
@@ -1039,6 +1115,7 @@ impl DaemonService {
         frame["update"] = settings["update"].clone();
         frame["global_shortcut"] = settings["global_shortcut"].clone();
         frame["fleet"] = json!(fleet);
+        frame["directory_revision"] = self.directory_invalidation(&order)?;
         self.project_activity_from(&mut frame, &addresses, samples)?;
         Ok(frame)
     }
@@ -1564,6 +1641,7 @@ impl super::HubAccess {
             });
         if let Some(listener) = &local {
             row["listen_mode"] = listener["listen_mode"].clone();
+            row["local_binding"] = crate::core::registration::binding_stamp(Some(listener));
         }
         let local_controls = own && local.is_some() && row["harness"] != "human";
         row["is_self_principal"] = json!(own);
@@ -1725,31 +1803,6 @@ pub(super) fn project_directory_peers(hub: &str, listeners: Option<&mut Vec<Valu
 impl DaemonService {
     pub(super) fn emit(&self, mut frame: Value) -> bool {
         self.ui.as_ref().is_some_and(|ui| {
-            // Channel settlement emits under the service guard, after checking
-            // that the captured slot still owns this result. A retired slot's
-            // settings receipt must never borrow its replacement's principal.
-            if let (Some(channel), Some(op)) =
-                (frame["channel_id"].as_str(), frame["source_op"].as_str())
-            {
-                let hub = frame["hub"].as_str().map(str::to_owned);
-                let action = json!({"op":op,"channel_id":channel});
-                let hub_result = frame["committed"].is_boolean() && frame["error_code"].is_null()
-                    || matches!(
-                        frame["op"].as_str(),
-                        Some("pair_code" | "channel_test_result")
-                    );
-                let authority = hub
-                    .as_deref()
-                    .filter(|_| hub_result && frame["authority_changed"] == false)
-                    .and_then(|hub| self.slots.get(hub))
-                    .map_or(Value::Null, super::companion_projection::receipt_authority);
-                super::companion_projection::correlate_receipt(
-                    &mut frame,
-                    &action,
-                    hub.as_deref(),
-                    authority,
-                );
-            }
             super::project_companion_frame(&mut frame, &self.config.home_dir);
             ui.emit(frame)
         })
@@ -1757,6 +1810,76 @@ impl DaemonService {
 
     pub(super) fn push_ui(&self) {
         self.push_ui_result(None);
+    }
+
+    /// Companion contract: compare only entries in the effective Directory Hub
+    /// scope, and compare `order` for an all-Hubs query. Values are opaque.
+    fn directory_invalidation(&self, order: &[String]) -> Result<Value, String> {
+        let titles = self.state.db.query(
+            "SELECT * FROM session_custom_titles ORDER BY harness,session_id",
+            &[],
+        )?;
+        let listeners = self.state.db.query("SELECT hub, listener_id, status, scope, title, binding_generation, listen_mode, user_stopped FROM local_listeners WHERE harness!='human' AND status!='FENCED_INACTIVE' ORDER BY hub,listener_id", &[])?;
+        let mut listeners_by_hub = BTreeMap::<&str, Vec<&Value>>::new();
+        for row in &listeners {
+            listeners_by_hub
+                .entry(string(row, "hub"))
+                .or_default()
+                .push(row);
+        }
+        let local_revision = hash(
+            &json!([
+                self.discovery_revision,
+                titles,
+                self.setup_inspections
+                    .iter()
+                    .map(|(id, entry)| (id, &entry.value))
+                    .collect::<BTreeMap<_, _>>(),
+                self.host_name.current()
+            ])
+            .to_string(),
+        );
+        let enabled = self.directory_enabled_hubs();
+        let now = now_ms();
+        let by_hub: BTreeMap<_, _> = order
+            .iter()
+            .map(|name| {
+                let remote = self.slots.get(name).map(|slot| {
+                    let caps = slot.capability_state();
+                    let availability: Vec<_> = slot
+                        .cached_directory()
+                        .iter()
+                        .map(|row| {
+                            crate::core::lease::evaluate_node_lease(
+                                row,
+                                row["server_now_ms"].as_u64().unwrap_or(now),
+                            )
+                        })
+                        .collect();
+                    json!([
+                        slot.authority_id.as_ref(),
+                        slot.directory_revision(),
+                        caps.status(),
+                        caps.auth_valid(),
+                        slot.route_trust().as_str(),
+                        availability
+                    ])
+                });
+                let local = listeners_by_hub.get(name.as_str());
+                let revision = hash(
+                    &json!([
+                        self.hub_authority_epoch(name),
+                        enabled.contains(name),
+                        remote,
+                        local,
+                        local_revision
+                    ])
+                    .to_string(),
+                );
+                (name, revision)
+            })
+            .collect();
+        Ok(json!({"order":enabled,"by_hub":by_hub}))
     }
 
     pub(super) fn ui_revision(&self, settings_hub: Option<&str>) -> Result<Value, String> {
@@ -1858,6 +1981,7 @@ impl DaemonService {
             "default_hub": self.config.default_hub,
             // Advance on cache installation, not the earlier worker wakeup.
             "activity_revision": self.discovery_revision,
+            "directory_revision": self.directory_invalidation(&order)?,
             "menu_open": self.menu_open,
             "directory_open": self.directory_open,
             "settings_hub": settings_hub,
@@ -1947,6 +2071,7 @@ impl DaemonService {
         frame["fleet"] = json!(fleet);
         frame["hubs"] = json!(hubs);
         frame["hub"] = json!(self.config.default_hub);
+        frame["directory_revision"] = self.directory_invalidation(&order)?;
         Ok(frame)
     }
 

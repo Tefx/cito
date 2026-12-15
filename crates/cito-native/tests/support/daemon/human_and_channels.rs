@@ -295,6 +295,7 @@ fn disabled_hub_retirement_reaches_durable_agent_and_human_bindings() {
         "mcp",
         "cli-agent",
         "cli_human_device",
+        "this-mac-offline",
         "cli-human",
         "unlisten_session",
         "unlisten_session-hub",
@@ -329,7 +330,14 @@ fn disabled_hub_retirement_reaches_durable_agent_and_human_bindings() {
         ))[0]
             .clone();
         let id = before["listener_id"].as_str().unwrap();
-        if route == "disconnect-unreachable" {
+        let snapshot = f.snapshot();
+        let work = snapshot["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|hub| hub["name"] == "work")
+            .unwrap();
+        if matches!(route, "disconnect-unreachable" | "this-mac-offline") {
             f.stop(peer);
         } else {
             f.action_ok(json!({"op":"setup_toggle_hub","hub":"work","enabled":false}));
@@ -350,6 +358,21 @@ fn disabled_hub_retirement_reaches_durable_agent_and_human_bindings() {
                 let config: Value = read_json(&f.config);
                 assert_eq!(config["hubs"].get("work").is_none(), purge);
                 assert!(!f.rows("SELECT * FROM local_listeners WHERE hub='local' AND harness='human' AND status='ACTIVE'").is_empty());
+            }
+            "this-mac-offline" => {
+                let result = f.action_ok(json!({"op":"set_human_device","hub":"work","attach":false,
+                    "expected_authority":work["action_authority"],"expected_binding":work["this_mac_human"]["binding"]}));
+                assert_eq!(result["committed"], true);
+                assert_eq!(result["detach_status"], "pending");
+                let detached = f.snapshot();
+                let work = detached["hubs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|hub| hub["name"] == "work")
+                    .unwrap();
+                assert_eq!(work["this_mac_human"]["state"], "detached");
+                assert_eq!(work["this_mac_human"]["cleanup_pending"], true);
             }
             "mcp" => {
                 let result = f.tool_result("cito_unlisten", json!({"hub":"work"}), meta);
@@ -820,7 +843,40 @@ fn lifecycle_remote_only_channel_schema_and_selected_settings_hub() {
     let paused = f.snapshot();
     assert_eq!(paused["settings"]["channels"][0]["inbox_paused"], true);
     assert_eq!(paused["settings"]["channels"][0]["delivery_enabled"], false);
+    let hub_row = |state: &Value| {
+        state["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|hub| hub["name"] == "shared")
+            .unwrap()
+            .clone()
+    };
+    let edit_device = |row: &Value, attach| {
+        json!({"op":"set_human_device","hub":"shared","attach":attach,
+        "expected_authority":row["action_authority"],"expected_binding":row["this_mac_human"]["binding"]})
+    };
+    // The earlier CLI detach left a shared destination but no This Mac attachment.
+    let detached = hub_row(&paused);
+    assert_eq!(detached["this_mac_human"]["state"], "detached");
+    assert_eq!(detached["human_paused"], true);
+    f.action_ok(edit_device(&detached, true));
+    let attached = hub_row(&f.snapshot());
+    assert_eq!(attached["this_mac_human"]["state"], "attached");
+    assert_eq!(attached["human_paused"], true);
+    assert!(
+        attached["this_mac_human"]["binding"]["generation"].as_u64()
+            > detached["this_mac_human"]["binding"]["generation"].as_u64()
+    );
+    let (status, stale) = f.action(edit_device(&detached, false));
+    assert_ne!(
+        status, 200,
+        "Old binding must not detach the newly attached Mac: {stale}"
+    );
     f.action_ok(json!({"op":"human_inbox_update","hub":"shared","paused":false}));
+    let resumed = hub_row(&f.snapshot());
+    assert_eq!(resumed["this_mac_human"]["state"], "attached");
+    assert_eq!(resumed["human_paused"], false);
     assert_eq!(
         f.snapshot()["settings"]["channels"][0]["delivery_enabled"],
         true
@@ -830,6 +886,13 @@ fn lifecycle_remote_only_channel_schema_and_selected_settings_hub() {
         bindings
     );
     assert_eq!(f.action(json!({"op":"channel_toggle","hub":"shared","channel_id":"remote-channel","enabled":false})).1["channels"][0]["status"],"paused");
+    let toggled = hub_row(&f.snapshot());
+    assert_eq!(toggled["this_mac_human"]["state"], "attached");
+    assert_eq!(toggled["human_paused"], false);
+    f.action_ok(edit_device(&toggled, false));
+    let detached = hub_row(&f.snapshot());
+    assert_eq!(detached["this_mac_human"]["state"], "detached");
+    assert_eq!(detached["human_paused"], false);
     f.action_ok(json!({"op":"channel_pair","hub":"shared","channel_id":"remote-channel"}));
     f.action_ok(json!({"op":"channel_cancel_pair","hub":"shared","channel_id":"remote-channel"}));
     assert!(db
@@ -1298,6 +1361,7 @@ fn selected_remote_channel_refresh_is_nonblocking_and_recovers_invalidated_slots
     assert_eq!(receipt["committed"], true);
     assert_eq!(receipt["authority_changed"], true);
     assert!(receipt["receipt_authority"].is_null());
+    assert_eq!(receipt["origin_authority"], unpair["expected_authority"]);
     assert!(receipt["settings"].is_null());
     assert!(receipt["error"].is_null());
     assert!(receipt["maintenance_warning"].is_string());
@@ -2964,7 +3028,7 @@ fn cli_human_devices_inbox_policy_and_mcp_authority_are_distinct() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered");
-    f.daemon(&[]);
+    let daemon = f.daemon(&[]);
     f.tool(
         "cito_listen",
         json!({"about":"Agent receiver"}),
@@ -3045,7 +3109,28 @@ fn cli_human_devices_inbox_policy_and_mcp_authority_are_distinct() {
             .iter()
             .any(|r| r["status"] == "ACTIVE"));
     }
-    run(&["listen", "--harness", "human", "--json"]);
+    assert_eq!(detached["hubs"][0]["this_mac_human"]["state"], "detached");
+    f.stop(daemon);
+    f.daemon(&[]);
+    let after_restart = f.snapshot();
+    let hub = &after_restart["hubs"][0];
+    assert_eq!(hub["this_mac_human"]["state"], "detached");
+    assert_eq!(
+        hub["this_mac_human"]["binding"],
+        detached["hubs"][0]["this_mac_human"]["binding"]
+    );
+    assert_eq!(hub["human_paused"], false);
+    let reattached = f.action_ok(json!({"op":"set_human_device","hub":"local","attach":true,
+        "expected_authority":hub["action_authority"],"expected_binding":hub["this_mac_human"]["binding"]}));
+    assert_eq!(reattached["committed"], true);
+    let (status, stale) = f.action(json!({"op":"human_inbox_update","hub":"local","paused":true,
+        "principal_id":hub["principal_id"],"expected_control_revision":hub["human_control_revision"],
+        "expected_authority":detached["hubs"][0]["action_authority"]}));
+    assert_ne!(
+        status, 200,
+        "Previous daemon authority may not update Inbox policy: {stale}"
+    );
+    assert_eq!(f.snapshot()["hubs"][0]["human_paused"], false);
     assert_eq!(
         run(&["unlisten", "--all", "--hub", "local", "--json"])["removed"],
         1

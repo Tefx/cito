@@ -10,7 +10,7 @@ use crate::core::{
         signal_reference, string, valid_raw_id, InboxAckSelector,
     },
     registration::{distinct_label, is_generic_session_label},
-    state::{INBOX_SIGNAL_BYTES, SINGLE_ROW_RESERVE},
+    state::{DetachTarget, INBOX_SIGNAL_BYTES, SINGLE_ROW_RESERVE},
 };
 use crate::plugins::{now_ms, random_uuid_v4};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -163,10 +163,10 @@ impl Stops {
     }
 }
 
-/// A batch action commits local stop intent first. Drain each remote Hub once,
-/// outside service, before reporting its existing pending/error contract.
+/// Local intent is committed under the registration lock. Remote cleanup owns
+/// only the exact binding incarnations returned by those commits.
 #[derive(Default)]
-pub(super) struct Detaches(std::collections::BTreeSet<String>);
+pub(super) struct Detaches(Vec<DetachTarget>);
 impl Detaches {
     pub(super) fn retire(
         &mut self,
@@ -175,12 +175,16 @@ impl Detaches {
         id: &str,
         reason: &str,
     ) -> Result<bool, String> {
-        let active = s.retire_local_locked(hub, id, reason, None)?;
-        if s.slot(hub).is_ok() {
-            self.0.insert(hub.into());
+        let (active, target) = s.retire_local_locked(hub, id, reason, None)?;
+        if let Some(target) = target.filter(|target| !self.0.contains(target)) {
+            self.0.push(target);
         }
         Ok(active)
     }
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub(super) fn settle(self, value: Value, pending_is_error: bool) -> ToolCall {
         if self.0.is_empty() {
             ToolCall::Ready(value)
@@ -273,18 +277,11 @@ impl ToolCall {
                 let errors: Vec<_> = batch
                     .0
                     .iter()
-                    .filter_map(|hub| {
+                    .filter_map(|target| {
                         snapshot
-                            .slot(hub)
-                            .and_then(|slot| {
-                                DaemonService::reconcile_unlistened(
-                                    &snapshot.state,
-                                    slot,
-                                    &snapshot.host_id,
-                                )
-                            })
+                            .drain_detach(target)
                             .err()
-                            .map(|e| format!("{hub}: {e}"))
+                            .map(|e| format!("{} ({}): {e}", target.hub, target.id))
                     })
                     .collect();
                 if !errors.is_empty() {
@@ -336,6 +333,7 @@ impl ToolCall {
                 snapshot.slot(hub)?,
                 &snapshot.state,
                 &snapshot.host_id,
+                &snapshot.host_name,
                 action,
             ),
             Self::Unlisten {
@@ -420,7 +418,7 @@ impl ToolCall {
         match self {
             Self::Ready(_) => false,
             Self::RegistrationEdit { hubs, .. } => hubs.iter().any(|hub| hub == name),
-            Self::Drain { batch, .. } => batch.0.contains(name),
+            Self::Drain { batch, .. } => batch.0.iter().any(|target| target.hub == name),
             Self::Find { args, .. } | Self::McpFind(args) => {
                 args["hub"].as_str().is_none_or(|hub| hub == name)
             }
@@ -1150,31 +1148,35 @@ impl HubAccess {
     ) -> Result<bool, String> {
         let lock = self.state.registration_lock(hub)?;
         let client = self.slot(hub).ok();
-        let guard = client
-            .filter(|s| !s.closed.load(Ordering::Acquire))
-            .map(|_| {
-                lock.lock()
-                    .map_err(|_| "STATE_ERROR: Registration lock poisoned")
-            })
-            .transpose()?;
-        let active =
+        let guard = lock
+            .lock()
+            .map_err(|_| "STATE_ERROR: Registration lock poisoned")?;
+        let (active, target) =
             self.retire_local_locked(hub, id, reason, client.map(|slot| slot.closed.as_ref()))?;
         drop(guard);
-        if let Some(client) = client {
-            if client.closed.load(Ordering::Acquire) {
-                return Err("DETACH_PENDING: Hub changed before detach".into());
-            }
-            DaemonService::reconcile_unlistened(&self.state, client, &self.host_id)?;
+        if let Some(target) = target {
+            self.drain_detach(&target)
+                .map_err(|e| format!("DETACH_PENDING: {e}"))?;
         }
         Ok(active)
     }
+
+    fn drain_detach(&self, target: &DetachTarget) -> Result<(), String> {
+        let client = self.slot(&target.hub)?;
+        let lock = self.state.registration_lock(&target.hub)?;
+        let _guard = lock
+            .lock()
+            .map_err(|_| "STATE_ERROR: Registration lock poisoned")?;
+        DaemonService::reconcile_detach_locked(&self.state, client, &self.host_id, target)
+    }
+
     fn retire_local_locked(
         &self,
         hub: &str,
         id: &str,
         reason: &str,
         replaced: Option<&std::sync::atomic::AtomicBool>,
-    ) -> Result<bool, String> {
+    ) -> Result<(bool, Option<DetachTarget>), String> {
         let client = self.slot(hub).ok();
         let row = self.state.listener(hub, id)?;
         if row
@@ -1197,7 +1199,7 @@ impl HubAccess {
         };
         let active = row.as_ref().is_some_and(|row| row["status"] == "ACTIVE");
         let host_name = self.host_name.current();
-        self.state.db.transaction(|c| {
+        let target = self.state.db.transaction(|c| {
             if replaced.is_some_and(|closed| closed.load(Ordering::Acquire)) { return Err(STALE_HUB.into()); }
             c.execute("DELETE FROM wake_retries WHERE hub=? AND listener_id=?", &[json!(hub),json!(id)])?;
             if row.is_some() {
@@ -1208,30 +1210,17 @@ impl HubAccess {
                 c.execute("INSERT OR IGNORE INTO local_listeners(hub,listener_id,public_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status) VALUES(?,?,?,?,?,?,?,'human','default','','','Human','self','UNLISTENED')",&[
                     json!(hub),json!(id),json!(crate::core::identity::public_listener_id(string(&client.identity,"owner_user"),id)),
                     client.identity["principal_id"].clone(),client.identity["owner_user"].clone(),json!(self.host_id),json!(host_name)])?;
-            } else { return Ok(()); }
+            } else { return Ok(None); }
             if let Some(url) = client.map(|slot| slot.binding_url()).or(offline_url) {
                 c.execute("UPDATE local_listeners SET hub_url=? WHERE hub=? AND listener_id=? AND hub_url IS NULL", &[json!(url),json!(hub),json!(id)])?;
             }
             c.execute("INSERT INTO pending_hub_detaches(hub,listener_id,hub_url) SELECT hub,listener_id,hub_url FROM local_listeners WHERE hub=? AND listener_id=? AND hub_url<>'' ON CONFLICT(hub,listener_id) DO UPDATE SET hub_url=excluded.hub_url", &[json!(hub),json!(id)])?;
-            Ok(())
+            DetachTarget::pending_on(c, hub, id)
         })?;
         if let Some(row) = &row {
             self.state.invalidate_discovery(string(row, "harness"))?;
         }
-        // A failed Hub write leaves durable pending work; poll/reconnect retries it.
-        if client.is_none()
-            && !self
-                .state
-                .db
-                .query(
-                    "SELECT 1 FROM pending_hub_detaches WHERE hub=? AND listener_id=?",
-                    &[json!(hub), json!(id)],
-                )?
-                .is_empty()
-        {
-            return Err("DETACH_PENDING: Hub is disabled; remote detach remains pending".into());
-        }
-        Ok(active)
+        Ok((active, target))
     }
 
     fn find_listeners(
