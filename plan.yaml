@@ -81578,7 +81578,7 @@ phases:
   - id: v108.surface-settings-apps-hubs-updates
     name: 'Settings Apps, Hubs & Updates Surfaces: Pre-Submit Non-Hover Clarity, Tab
       Scoping & S07 Redesign (F09, S03, S07)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -81645,6 +81645,19 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-15T17:04:09.245877Z'
+    done_at: '2026-12-15T18:49:07.653158+00:00'
+    evidence: 'Implemented and verified v108.surface-settings-apps-hubs-updates (commit
+      e71eee12, rebased from 91047885 onto d27c5fbe). Changes across src/macos/{SettingsAppsTab.swift,SettingsHubsTab.swift,UpdateSurface.swift}
+      and crates/cito-native/tests/support/ui/settings_hubs.rs: exposed full proposed
+      default Hub name, saved-token instructions, and preflight diagnostics inline
+      without hover or secret exposure; preserved Apps/Channels views across Hub actions;
+      applied CitoMetrics typography/spacing across Apps, Hubs, and Updates; kept
+      Homebrew-managed updates under Homebrew ownership with native scrollable layout.
+      Verified after rebase onto 31d5268c by frontend-engineer dda85ff1: both Swift
+      typechecks (-warnings-as-errors, with and without HeadlessOracle), rustfmt --check,
+      workspace clippy --all-targets -- -D warnings, and combined ui::settings_hubs
+      (66 passed) + ui::lazy_rendering (13 passed) passed (79 passed, 0 failed); verified
+      both Swift typechecks on integration HEAD e71eee12.'
   - id: v108.oracle-and-continuity-harness
     name: Adversarial Harness & Real-SSE Continuity / Negative-Case Tracers (F10 Core)
     status: pending
