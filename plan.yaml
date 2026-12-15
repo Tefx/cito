@@ -79859,7 +79859,7 @@ phases:
       and physical UI click vs /ui ack recorded UNPROVEN).
   - id: v107.verify-runtime
     name: Independent Runtime, Keyboard/AX & Live Sandbox Verification (no_repo_change)
-    status: claimed
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent dynamic runtime, keyboard/AX, and real producer-to-UI\
       \ verification on the post-`v107.fix-personal-outbound-mode-parity` HEAD in\
@@ -79949,6 +79949,17 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-15T08:00:49.188476Z'
+    done_at: '2026-12-15T08:18:21.293271+00:00'
+    evidence: 'Validated /tmp/cito-v107-verify-runtime.report.json (integration-verifier
+      c7df05a2 DELTA bound to git:272cb1c1d7c1c48b95623c389def10fa9a01154e) via review_report_validator.py:
+      POSITIVE_EVIDENCE (21/21 PROVEN within scope, 0 DISPROVEN). Verified real external
+      Hub plugin -> daemon -> mounted AppKit personal-only both modes + negative oracle
+      rejection, shared-service regressions, 32 delivery-state capture variants, 6/6
+      site screenshot parity, both Swift -warnings-as-errors typechecks, strict codesign
+      + 0/0 HeadlessOracle matches, and isolated signed Cito.app 0.32.0 @self smoke
+      (0->1->0 + persisted /ui ACK). Explicit UNPROVEN exclusions preserved: privileged
+      VoiceOver & live announcements, physical Tab traversal, WindowServer compositing,
+      cross-app foreground activation, physical mouse ACK.'
   - id: v107.verify-visual
     name: Independent Visual, Contrast & Design-Contract Capture Audit (no_repo_change)
     status: claimed
