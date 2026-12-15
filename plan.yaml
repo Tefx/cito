@@ -79860,55 +79860,49 @@ phases:
   - id: v107.verify-runtime
     name: Independent Runtime, Keyboard/AX & Live Sandbox Verification (no_repo_change)
     status: pending
-    description: 'step_type: verification
-
-      repo_change_policy: no_repo_change
-
-
-      Deliver:
-
-      - Independent dynamic runtime, keyboard/AX, and real producer-to-UI verification
-      on the consolidated HEAD in an isolated temp `CITO_STATE_DIR` sandbox (zero
-      repo writes, zero OS prompts/permissions, zero writes to `~/.cito`, `/Applications/Cito.app`,
-      or `~/Applications/Cito Candidates`).
-
-      - Verify `HeadlessOracle.flushDirtyViews` does not repair measured transitions
-      during passive mounted observation.
-
-      - Exercise real daemon -> native AppKit transitions and adverse timing/actions
-      across Menu (`340`), Workspace (`736x440` and compact `480x420` incl. 24-line
-      diagnostics), and Settings (`520x460` and `480x360`) under both overlay and
-      legacy scrollbars (`302` vs `287` session width, `397pt` MCP instructions vs
-      buttons): target-owned diagnostics/single-flight, cross-window copy release,
-      `All` + `hub:work` unrelated outage isolation, stale same-query refresh & open
-      Rename commit, Escape/Return/Shift-Return/external-picker/IME, Preview→Markdown
-      selection stability, occupied-port Apply Port keeping healthy committed invite/MCP
-      copy, non-admin Unpair when service unready, and Connected Hubs-before-Sharing
-      Tab/AX order.
-
-      - Record inaccessible privileged VoiceOver/material checks explicitly as `UNPROVEN`
-      without triggering system prompts.
-
-
-      Boundary:
-
-      - scope.allowed_paths: (read-only; `no_repo_change`)
-
-      - scope.blocked_paths: `plan.yaml`, `src/**`, `crates/**`, `docs/**`, `~/.cito/**`,
-      `/Applications/Cito.app/**`, `~/Applications/Cito Candidates/**`
-
-
-      Admit:
-
-      - Emit `verifier.report.v2` with HEAD SHA, executed commands, sandbox live smoke
-      & keyboard/AX receipts, `M1..M12`/`S1..S9` runtime coverage mapping, and explicit
-      `UNPROVEN` exclusions.
-
-
-      Recovery:
-
-      - Report concrete counterexamples with reproduction steps if any invariant fails;
-      do not edit repository files.'
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
+      Deliver:\n- Independent dynamic runtime, keyboard/AX, and real producer-to-UI\
+      \ verification on the post-`v107.fix-visual-scroll-docs-and-captures` HEAD in\
+      \ an isolated temp `CITO_STATE_DIR` sandbox (zero repo writes, zero OS prompts/permissions,\
+      \ zero writes to `~/.cito`, `/Applications/Cito.app`, or `~/Applications/Cito\
+      \ Candidates`).\n- Verify `HeadlessOracle.flushDirtyViews` does not repair measured\
+      \ transitions during passive mounted observation, and confirm shipping `bin/cito-ui-darwin-arm64`\
+      \ contains `0` `HeadlessOracle` symbols.\n- Exercise real daemon -> native AppKit\
+      \ transitions and adverse timing/actions across Menu (`340`), Workspace (`736x440`\
+      \ and compact `480x420` incl. 24-line diagnostics), and Settings (`520x460`\
+      \ and `480x360`, including `520x460 -> 480x360` top-anchor preservation across\
+      \ all tabs and resting no-scroll Channels fit `[V107-V2]`) under both overlay\
+      \ and legacy scrollbars (`302` vs `287` session width, `397pt` MCP instructions\
+      \ vs buttons): target-owned diagnostics/single-flight, cross-window copy release,\
+      \ `All` + `hub:work` unrelated outage isolation, stale same-query refresh &\
+      \ open Rename commit, Escape/Return/Shift-Return/external-picker/IME including\
+      \ `[M8]` `last_reactivated_pid` (`> 0` on live helper process after successful\
+      \ quick-picker copy, `0` on failed copy), Preview→Markdown selection stability,\
+      \ occupied-port Apply Port keeping healthy committed invite/MCP copy, non-admin\
+      \ Unpair when service unready, and Connected Hubs-before-Sharing Tab/AX order.\n\
+      - Explicitly record verified `SCOPE_BOUNDARY_CLOSE` / native-substrate and headless\
+      \ exclusions:\n  - **`V107-V1` (Native AppKit Aqua Checkbox Substrate — `SCOPE_BOUNDARY_CLOSE`)**:\
+      \ `Start Cito at Login` and `Auto-Listen` use standard macOS `NSButton(checkboxWithTitle:)`\
+      \ controls per `UX-01` (\"No ... gallery of fake platform controls\") and `AGENTS.md`\
+      \ Law I (native execution substrate); offscreen translucent Aqua unchecked-bezel\
+      \ pixel ratios (`1.35:1` / `1.24:1` without live WindowServer material compositing)\
+      \ are an explicit platform exclusion rather than replacing native AppKit controls\
+      \ with custom-painted boxes (`Auto-Listen` also surfaces explicit `On`/`Off`\
+      \ text and both expose native AX role/value).\n  - **Headless Exclusions (`UNPROVEN`)**:\
+      \ Privileged VoiceOver traversal, full physical Tab traversal, live WindowServer\
+      \ material compositing & cross-app foreground window activation, and physical\
+      \ mouse click vs `/ui` ACK remain explicitly `UNPROVEN` in headless mode.\n\n\
+      Boundary:\n- scope.allowed_paths: (read-only; `no_repo_change`)\n- scope.blocked_paths:\
+      \ `plan.yaml`, `src/**`, `crates/**`, `docs/**`, `~/.cito/**`, `/Applications/Cito.app/**`,\
+      \ `~/Applications/Cito Candidates/**`\n\nAdmit:\n- Emit `verifier.report.v2`\
+      \ with HEAD SHA, executed commands, sandbox live smoke & keyboard/AX receipts,\
+      \ `M1..M12`/`S1..S9` (including `[V107-V2]` and `[M8]`) runtime coverage mapping,\
+      \ verified `V107-V1` native AppKit Aqua checkbox substrate `SCOPE_BOUNDARY_CLOSE`\
+      \ exclusion, and explicit headless `UNPROVEN` exclusions (privileged VoiceOver\
+      \ traversal, full physical Tab traversal, live WindowServer material compositing\
+      \ & cross-app foreground window activation, and physical mouse click vs `/ui`\
+      \ ACK).\n\nRecovery:\n- Report concrete counterexamples with reproduction steps\
+      \ if any invariant fails; do not edit repository files."
     verification: Read-only execution of targeted native UI/oracle tests and isolated
       sandbox live native runtime/UI smoke against HEAD; git status --porcelain must
       remain clean.
@@ -79921,40 +79915,64 @@ phases:
     - docs/EXPERIENCE.md
     depends_on:
     - v107.consolidate
+    - v107.fix-visual-scroll-docs-and-captures
     agent: integration-verifier
   - id: v107.verify-visual
     name: Independent Visual, Contrast & Design-Contract Capture Audit (no_repo_change)
     status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent multimodal visual, contrast, typography, hierarchy,\
-      \ and `docs/EXPERIENCE.md` (`UX-04`/`UX-05`, `MAC-01..09`) conformance audit\
-      \ of actual light and dark rendered PNG captures (from `target/v107-captures/`\
-      \ and `site/assets/screenshots/`) across all changed surfaces:\n  - `340` status\
-      \ popover (light & dark, overlay & legacy scrollbars `302` vs `287`): single-line\
-      \ entrances, `99+` badge, flat identity-first fleet, management overflow, zero\
-      \ duplicate counts/cards/redundant status dots.\n  - `736x440` and compact `480x420`\
-      \ workspace (light & dark, overlay & legacy scrollbars): two-line disambiguated\
-      \ Directory rows, single selection strip hidden while composing, reader-first\
-      \ Inbox, 24-line / long diagnostic expansion without losing reader, Back, or\
-      \ draft.\n  - `520x460` and `480x360` Settings Apps, Channels, and Hubs tabs\
-      \ (light & dark, overlay & legacy scrollbars): `397pt` Remote MCP instructions\
-      \ vs buttons intrinsic fit without overlap/clipping, separate Remote MCP disclosure\
-      \ vs First Signal, Channels hierarchy (inbox/account -> personal destinations\
-      \ -> admin services, delivery fact once), Hubs hierarchy (Connected Hubs before\
-      \ Share This Mac), separators & semantic color, secondary chrome collapsed before\
-      \ content, zero hover-only actions.\n- Explicitly record inaccessible privileged\
-      \ VoiceOver/material checks as `UNPROVEN` (no OS prompts).\n\nBoundary:\n- scope.allowed_paths:\
-      \ (read-only; `no_repo_change`)\n- scope.blocked_paths: `plan.yaml`, `src/**`,\
-      \ `crates/**`, `docs/**`, `~/.cito/**`, `/Applications/Cito.app/**`, `~/Applications/Cito\
-      \ Candidates/**`\n\nAdmit:\n- Emit `verifier.report.v2` with inspected capture\
-      \ file list, HEAD SHA, per-surface light/dark & overlay/legacy visual/contrast/AX\
-      \ findings mapped to `M1..M12`/`S1..S9` and `UX-04`/`UX-05`/`MAC-01..09`, and\
-      \ explicit `UNPROVEN` exclusions.\n\nRecovery:\n- Report concrete visual/layout/contrast\
-      \ counterexamples with exact capture paths and bounding measurements; do not\
-      \ modify repository files."
+      \ and `docs/EXPERIENCE.md` (`UX-04`/`UX-05`, `MAC-01..09`) / `docs/DESIGN.md`\
+      \ (§7.1, §8.2 `[V107-V3]`) conformance audit of actual light and dark rendered\
+      \ PNG captures (from `/tmp/cito-v107-captures/`, `target/v107-captures/`, and\
+      \ `site/assets/screenshots/`) across all changed surfaces and `[V107-V4]` state-matched\
+      \ captures:\n  - `340` status popover (light & dark, overlay & legacy scrollbars\
+      \ `302` vs `287`): single-line entrances, overflowing `302/287 pt` Menu rail\
+      \ + `99+` and `0` unread badges, flat identity-first fleet, management overflow,\
+      \ zero duplicate counts/cards/redundant status dots.\n  - `736x440` and compact\
+      \ `480x420` workspace (light & dark, overlay & legacy scrollbars): two-line\
+      \ disambiguated Directory rows, Directory while composing with `selectionActions`\
+      \ hidden, reader-first Inbox, 24-line / long diagnostic expansion without losing\
+      \ reader, Back, or draft.\n  - `520x460` and `480x360` Settings Apps, Channels,\
+      \ and Hubs tabs (light & dark, overlay & legacy scrollbars): narrow/scrolled\
+      \ `397 pt` Remote MCP + First Signal region intrinsic fit without overlap/clipping,\
+      \ separate Remote MCP disclosure vs First Signal, Channels hierarchy (inbox/account\
+      \ -> personal destinations -> admin services, delivery fact once) with resting\
+      \ unclipped `480x360` fit without scrolling (`[V107-V2]`), refreshed top-anchored\
+      \ `settings-{channels,hubs}-480x360-*` renders, Hubs hierarchy (Connected Hubs\
+      \ before Share This Mac), failed `Apply Port` beside `Running` sharing + retained\
+      \ `Copy Invite Code` / `Copy MCP URL`, separators & semantic color (including\
+      \ adaptive `CitoPalette.destructiveFill`), secondary chrome collapsed before\
+      \ content, zero hover-only actions.\n- Explicitly record verified `SCOPE_BOUNDARY_CLOSE`\
+      \ / native-substrate and headless exclusions:\n  - **`V107-V1` (Native AppKit\
+      \ Aqua Checkbox Substrate — `SCOPE_BOUNDARY_CLOSE`)**: `Start Cito at Login`\
+      \ and `Auto-Listen` use standard macOS `NSButton(checkboxWithTitle:)` controls\
+      \ per `UX-01` (\"No ... gallery of fake platform controls\") and `AGENTS.md`\
+      \ Law I (native execution substrate); offscreen translucent Aqua unchecked-bezel\
+      \ pixel ratios (`1.35:1` / `1.24:1` without live WindowServer material compositing)\
+      \ are an explicit platform exclusion rather than replacing native AppKit controls\
+      \ with custom-painted boxes (`Auto-Listen` also surfaces explicit `On`/`Off`\
+      \ text and both expose native AX role/value).\n  - **Headless Exclusions (`UNPROVEN`)**:\
+      \ Privileged VoiceOver traversal, full physical Tab traversal, live WindowServer\
+      \ material compositing & cross-app foreground window activation, and physical\
+      \ mouse click vs `/ui` ACK remain explicitly `UNPROVEN` in headless mode.\n\n\
+      Boundary:\n- scope.allowed_paths: (read-only; `no_repo_change`)\n- scope.blocked_paths:\
+      \ `plan.yaml`, `src/**`, `crates/**`, `docs/**`, `~/.cito/**`, `/Applications/Cito.app/**`,\
+      \ `~/Applications/Cito Candidates/**`\n\nAdmit:\n- Emit `verifier.report.v2`\
+      \ with inspected capture file list (including `/tmp/cito-v107-captures/` state-matched\
+      \ renders), HEAD SHA, per-surface light/dark & overlay/legacy visual/contrast/AX\
+      \ findings mapped to `M1..M12`/`S1..S9`, `[V107-V2..V4]`, and `UX-04`/`UX-05`/`MAC-01..09`,\
+      \ verified `V107-V1` native AppKit Aqua checkbox substrate `SCOPE_BOUNDARY_CLOSE`\
+      \ exclusion, and explicit headless `UNPROVEN` exclusions (privileged VoiceOver\
+      \ traversal, full physical Tab traversal, live WindowServer material compositing\
+      \ & cross-app foreground window activation, and physical mouse click vs `/ui`\
+      \ ACK).\n\nRecovery:\n- Report concrete visual/layout/contrast counterexamples\
+      \ with exact capture paths and bounding measurements; do not modify repository\
+      \ files."
     verification: Read-only multimodal inspection of light/dark and overlay/legacy
-      PNG captures in target/v107-captures/ and site/assets/screenshots/ against docs/EXPERIENCE.md
-      UX-04/05 and MAC-01..09; git status --porcelain must remain clean.
+      PNG captures in /tmp/cito-v107-captures/, target/v107-captures/, and site/assets/screenshots/
+      against docs/EXPERIENCE.md UX-04/05 and MAC-01..09 and docs/DESIGN.md; git status
+      --porcelain must remain clean.
     evidence_template: verifier.report.v2 containing HEAD SHA, inspected light/dark
       + overlay/legacy PNG inventory, UX-04/05 & MAC-01..09 conformance matrix mapped
       to M1..M12/S1..S9, and explicit UNPROVEN exclusions.
@@ -79969,35 +79987,58 @@ phases:
     - site/assets/screenshots/settings-hubs-dark.png
     depends_on:
     - v107.consolidate
+    - v107.fix-visual-scroll-docs-and-captures
     agent: uiux-auditor
   - id: v107.gate
     name: Independent FULL Acceptance Gate (v107, no_repo_change)
     status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent FULL acceptance gate (`gate.report.v2`) for phase `v107` on the\
-      \ consolidated HEAD (peer terminal acceptance barrier alongside `v107.verify-runtime`\
-      \ and `v107.verify-visual`).\n- Audit full `eafea299415d59f2e41a72ef2e4736c7043cc642..HEAD`\
-      \ diff against:\n  1. Complete `M1..M12` (Bucket 1) and `S1..S9` (Bucket 2)\
-      \ contract closure, zero UI shadow parser/state engine, zero custom layout engine\
-      \ or global font shrink, zero CLI/MCP contract regressions.\n  2. `HeadlessOracle.flushDirtyViews`\
-      \ honesty (passive observation does not repair transitions) and zero weakened\
-      \ assertions across all test files.\n  3. `docs/EXPERIENCE.md` (`UX-04`/`UX-05`,\
-      \ `MAC-01..09`) and `docs/DESIGN.md` English/vendor-neutral accuracy and parity.\n\
-      \  4. Hard prohibitions: branch `ux/experience-rebuild` only (`main` untouched),\
-      \ `crates/cito-native/Cargo.toml` version remains `0.32.0`, zero tags/releases/Pages/live\
-      \ installs/new OS permissions, zero company/environment-specific names.\n  5.\
-      \ Complete `M1..M12`/`S1..S9` mapping, HEAD SHA, test/build/live-smoke/capture\
-      \ receipts, and explicit `UNPROVEN` exclusions (privileged VoiceOver/material\
-      \ checks).\n\nBoundary:\n- scope.allowed_paths: (read-only; `no_repo_change`)\n\
+      \ post-`v107.fix-visual-scroll-docs-and-captures` HEAD (peer terminal acceptance\
+      \ barrier alongside `v107.verify-runtime` and `v107.verify-visual`).\n- Audit\
+      \ full `eafea299415d59f2e41a72ef2e4736c7043cc642..HEAD` diff against:\n  1.\
+      \ Complete `M1..M12` (Bucket 1) and `S1..S9` (Bucket 2) contract closure plus\
+      \ `v107.fix-visual-scroll-docs-and-captures` remediation (`[V107-V2]` `480x360`\
+      \ all-tab top-anchor & resting Channels fit, `[V107-V3]` `docs/DESIGN.md` §7.1/§8.2\
+      \ sync, `[V107-V4]` state-matched captures, `[M8]` `last_reactivated_pid` observability),\
+      \ zero UI shadow parser/state engine, zero custom layout engine or global font\
+      \ shrink, zero CLI/MCP contract regressions.\n  2. `HeadlessOracle.flushDirtyViews`\
+      \ honesty (passive observation does not repair transitions), `0` `HeadlessOracle`\
+      \ symbols in shipping `bin/cito-ui-darwin-arm64`, and zero weakened assertions\
+      \ across all test files.\n  3. `docs/EXPERIENCE.md` (`UX-04`/`UX-05`, `MAC-01..09`)\
+      \ and `docs/DESIGN.md` English/vendor-neutral accuracy and parity.\n  4. Hard\
+      \ prohibitions: branch `ux/experience-rebuild` only (`main` untouched), `crates/cito-native/Cargo.toml`\
+      \ version remains `0.32.0`, zero tags/releases/Pages/live installs/new OS permissions,\
+      \ zero company/environment-specific names, untouched `DONE` steps (`v101..v106`,\
+      \ `v107.daemon-producers`..`v107.consolidate`).\n  5. Complete `M1..M12`/`S1..S9`\
+      \ mapping, HEAD SHA, test/build/live-smoke/capture receipts, and explicit recording\
+      \ of verified `SCOPE_BOUNDARY_CLOSE` / native-substrate and headless exclusions:\n\
+      \     - **`V107-V1` (Native AppKit Aqua Checkbox Substrate — `SCOPE_BOUNDARY_CLOSE`)**:\
+      \ `Start Cito at Login` and `Auto-Listen` use standard macOS `NSButton(checkboxWithTitle:)`\
+      \ controls per `UX-01` (\"No ... gallery of fake platform controls\") and `AGENTS.md`\
+      \ Law I (native execution substrate); offscreen translucent Aqua unchecked-bezel\
+      \ pixel ratios (`1.35:1` / `1.24:1` without live WindowServer material compositing)\
+      \ are an explicit platform exclusion rather than replacing native AppKit controls\
+      \ with custom-painted boxes (`Auto-Listen` also surfaces explicit `On`/`Off`\
+      \ text and both expose native AX role/value).\n     - **Headless Exclusions\
+      \ (`UNPROVEN`)**: Privileged VoiceOver traversal, full physical Tab traversal,\
+      \ live WindowServer material compositing & cross-app foreground window activation,\
+      \ and physical mouse click vs `/ui` ACK remain explicitly `UNPROVEN` in headless\
+      \ mode.\n\nBoundary:\n- scope.allowed_paths: (read-only; `no_repo_change`)\n\
       - scope.blocked_paths: `plan.yaml`, `src/**`, `crates/**`, `docs/**`, `~/.cito/**`,\
       \ `/Applications/Cito.app/**`, `~/Applications/Cito Candidates/**`\n\nAdmit:\n\
       - Emit `gate.report.v2` with PASS/FAIL verdict, HEAD SHA, full `M1..M12`/`S1..S9`\
-      \ witness table, evidence citations, and `UNPROVEN` exclusions.\n\nRecovery:\n\
-      - On FAIL, enumerate blocking counterexamples with exact `path:line` and minimal\
-      \ repair cut-set; do not edit repository files."
+      \ and `V107-V2..V4`/`M8` witness table, evidence citations, verified `V107-V1`\
+      \ native AppKit Aqua checkbox substrate `SCOPE_BOUNDARY_CLOSE` exclusion, and\
+      \ explicit headless `UNPROVEN` exclusions (privileged VoiceOver traversal, full\
+      \ physical Tab traversal, live WindowServer material compositing & cross-app\
+      \ foreground window activation, and physical mouse click vs `/ui` ACK).\n\n\
+      Recovery:\n- On FAIL, enumerate blocking counterexamples with exact `path:line`\
+      \ and minimal repair cut-set; do not edit repository files."
     verification: Read-only FULL gate review of eafea299415d59f2e41a72ef2e4736c7043cc642..HEAD
-      diff, v107.consolidate + v107.verify-runtime + v107.verify-visual evidence,
-      and prohibition checks; git status --porcelain must remain clean.
+      diff, v107.consolidate + v107.fix-visual-scroll-docs-and-captures + v107.verify-runtime
+      + v107.verify-visual evidence, and prohibition checks; git status --porcelain
+      must remain clean.
     evidence_template: gate.report.v2 with PASS/FAIL verdict, HEAD SHA, full M1..M12
       & S1..S9 mapping, diff/prohibition/no-weakened-assertion checks, runtime & visual
       verification citations, and explicit UNPROVEN exclusions.
@@ -80010,4 +80051,95 @@ phases:
     - crates/cito-native/src/core/daemon/projection.rs
     depends_on:
     - v107.consolidate
+    - v107.fix-visual-scroll-docs-and-captures
     agent: gate-reviewer
+  - id: v107.fix-visual-scroll-docs-and-captures
+    name: 'Repair Settings 480x360 Scroll Anchor & Channels Fit, DESIGN.md Sync, State-Matched
+      Captures & Quick-Picker Reactivation Observability [REQUIRES_SKILL: dse-closure]'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver ([REQUIRES_SKILL: dse-closure]):\n- [V107-V2] (S7 / M5) `480x360` Settings\
+      \ Scroll Anchor & Resting Channels Fit:\n  - `src/macos/SettingsSurface.swift:layoutSettingsScroll`\
+      \ — generalize top-anchor preservation (`atTop`) across ALL `SettingsScrollView`\
+      \ tabs (not just `.apps`), so `520x460 -> 480x360` resize keeps `Channels` (`Inbox\
+      \ · @alice`) and `Hubs` (`This Mac · Host Name` / `Connected Hubs`) scrolled\
+      \ at the top instead of leaving them clipped/scrolled partway down.\n  - `src/macos/SettingsChannelsTab.swift:buildChannelsTab`\
+      \ — reduce resting vertical spacing/padding cleanly so the resting two-Hub single-channel\
+      \ state (`Inbox · @alice`, `Mark read...`, `PERSONAL DESTINATIONS`, `Telegram`,\
+      \ `HUB SERVICES`) fits completely unclipped inside the `230 pt` `480x360` viewport\
+      \ without scrolling, and add a `480x360` no-scroll resting-fit assertion in\
+      \ `crates/cito-native/tests/support/ui/settings_channels.rs`.\n- [V107-V3] (S2\
+      \ / S9) `docs/DESIGN.md` Sync:\n  - Update `docs/DESIGN.md` §8.2 (replace the\
+      \ obsolete `expandedSessionActions` / inline strip collapse bullet with the\
+      \ flat identity-first fleet + native **More** `⋯` overflow menu & disabled-action\
+      \ semantics) and §7.1 (document adaptive `CitoPalette.destructiveFill` `#BD1924`\
+      \ Light `6.31:1` / `#D53943` Dark `4.67:1`).\n- [V107-V4] State-Matched Capture\
+      \ Matrix (`crates/cito-native/tests/support/ui/oracle_e2e.rs` & `/tmp/cito-v107-captures/`):\n\
+      \  - Expand AppKit capture generation so `/tmp/cito-v107-captures/` includes\
+      \ state-matched renders for:\n    (a) overflowing `302/287 pt` Menu rail + `99+`\
+      \ and `0` unread badges,\n    (b) Directory while composing (`selectionActions`\
+      \ hidden),\n    (c) narrow/scrolled `397 pt` Remote MCP + First Signal region,\n\
+      \    (d) failed `Apply Port` beside `Running` sharing + retained `Copy Invite\
+      \ Code` / `Copy MCP URL`, and\n    (e) refreshed top-anchored `settings-{channels,hubs}-480x360-*`\
+      \ renders.\n- [M8] Quick-Picker Reactivation Observability (`src/macos/DirectorySurface.swift`\
+      \ / `src/macos/HeadlessOracle.swift` / `crates/cito-native/tests/support/ui/directory.rs`):\n\
+      \  - Record `last_reactivated_pid` when `DirectorySurface.swift:1830` invokes\
+      \ `previous.activate(options: [])` (guarded/exposed in `HeadlessOracle.swift`\
+      \ with zero shipping Oracle leaks), and verify in `crates/cito-native/tests/support/ui/directory.rs`\
+      \ that successful quick-picker copy triggers reactivation of a live helper process\
+      \ (`> 0`) while failed copy leaves `0`.\n- Build, Codesign & Verification:\n\
+      \  - Rebuild locked `0.32.0` release binaries (`cargo build --locked --release`,\
+      \ verifying `codesign --verify --deep --strict` and `0` `HeadlessOracle` symbols\
+      \ in shipping `bin/cito-ui-darwin-arm64`), verify touched Swift typechecks (both\
+      \ oracle & shipping with `-warnings-as-errors`), run `cargo test --workspace\
+      \ --test native -- ui::settings_channels ui::settings_hubs ui::directory ui::menu\
+      \ ui::oracle_e2e -q`, `python3 packaging/release.py check`, and `node --test\
+      \ crates/cito-native/tests/support/site-clipboard.mjs`, and verify `git status`\
+      \ clean.\n\nBoundary:\n- Owner: `software-engineer` (`[REQUIRES_SKILL: dse-closure]`).\n\
+      - scope.allowed_paths: `src/macos/SettingsSurface.swift`, `src/macos/SettingsChannelsTab.swift`,\
+      \ `src/macos/DirectorySurface.swift`, `src/macos/HeadlessOracle.swift`, `crates/cito-native/tests/support/ui/settings_channels.rs`,\
+      \ `crates/cito-native/tests/support/ui/settings_hubs.rs`, `crates/cito-native/tests/support/ui/directory.rs`,\
+      \ `crates/cito-native/tests/support/ui/menu.rs`, `crates/cito-native/tests/support/ui/oracle_e2e.rs`,\
+      \ `docs/DESIGN.md`, `bin/**`, `plugins/*/bin/**` (plus state-matched captures\
+      \ written to `/tmp/cito-v107-captures/` outside the repository).\n- scope.blocked_paths:\
+      \ `plan.yaml`, `crates/cito-native/Cargo.toml`, `~/.cito/**`, `/Applications/Cito.app/**`,\
+      \ `~/Applications/Cito Candidates/**`.\n- Hard prohibitions: branch `ux/experience-rebuild`\
+      \ only (`main` untouched), version stays `0.32.0`, zero tags/releases/Pages/live\
+      \ installs/new OS permissions, English-only and vendor-neutral.\n\nAdmit:\n\
+      - Both oracle and shipping Swift `-warnings-as-errors` typechecks exit `0`;\
+      \ `cargo build --locked --release` exits `0` with `codesign --verify --deep\
+      \ --strict` passing and `0` `HeadlessOracle` symbols in shipping binaries; `cargo\
+      \ test --workspace --test native -- ui::settings_channels ui::settings_hubs\
+      \ ui::directory ui::menu ui::oracle_e2e -q`, `python3 packaging/release.py check`,\
+      \ and `node --test crates/cito-native/tests/support/site-clipboard.mjs` all\
+      \ exit `0` with zero weakened assertions; `/tmp/cito-v107-captures/` contains\
+      \ all required state-matched PNG renders; `git status --porcelain` is clean.\n\
+      \nRecovery:\n- Fix any regression in place within the allowed paths without\
+      \ weakening assertions or touching DONE steps, `main`, `0.32.0` version, or\
+      \ live host state."
+    verification: cargo build --locked --release && codesign --verify --deep --strict
+      bin/cito-ui-darwin-arm64 && cargo test --workspace --test native -- ui::settings_channels
+      ui::settings_hubs ui::directory ui::menu ui::oracle_e2e -q && python3 packaging/release.py
+      check && node --test crates/cito-native/tests/support/site-clipboard.mjs &&
+      git status --porcelain
+    evidence_template: HEAD SHA, V107-V2/V107-V3/V107-V4/M8 diff summary, oracle+shipping
+      Swift -warnings-as-errors typecheck receipts, targeted cargo test + packaging/release.py
+      check + site-clipboard.mjs receipts, cargo build --locked --release + codesign
+      --verify --deep --strict + 0 HeadlessOracle symbols proof, /tmp/cito-v107-captures/
+      PNG inventory, and clean git status.
+    refs:
+    - src/macos/SettingsSurface.swift
+    - src/macos/SettingsChannelsTab.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/settings_channels.rs
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/menu.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - docs/DESIGN.md
+    - packaging/release.py
+    depends_on:
+    - v107.consolidate
+    agent: software-engineer
