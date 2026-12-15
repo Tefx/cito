@@ -81317,7 +81317,7 @@ phases:
   - id: v108.surface-channels
     name: 'Settings Channels Surface: Bidirectional This Mac Binding, Reuse/Confirmation
       Closure & S07 Redesign (F02, F03, F05, F06, F08, S01, S02, S03, S07)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -81405,6 +81405,20 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-15T17:04:09.244760Z'
+    done_at: '2026-12-15T19:03:12.804319+00:00'
+    evidence: 'Implemented and verified v108.surface-channels (commit bd5bd8c3, rebased
+      from 9fea6879 onto 060eeb6b). Changes across src/macos/SettingsChannelsTab.swift
+      and crates/cito-native/tests/support/ui/settings_channels.rs: rebuilt Human
+      Channels around pinned scoped Hub selection, Inbox identity, This Mac Attach/Detach
+      independent of shared Inbox Pause/Resume and individual destination pause, ACK
+      toggle, Hub service summary/quiet health, accessible Send Test, and confirmed
+      destructive overflow (keeping OIDC/admin/recovery and live editor preservation
+      across deferred rebuilds). Verified after rebase onto 31d5268c by frontend-engineer
+      c20d30b9: both Swift typechecks (-warnings-as-errors, with and without HeadlessOracle),
+      rustfmt --check, workspace clippy --all-targets -- -D warnings, full ui::settings_channels
+      suite (47 passed, 0 failed, 0 ignored), and 4 rendered AppKit screenshots (520x460
+      and 480x360, light/dark, legacy/overlay) passed; verified both Swift typechecks
+      on integration HEAD bd5bd8c3.'
   - id: v108.surface-menu
     name: 'Menu Surface: Bound Target Actions, Scoped Inputs/Badges & S07 Redesign
       (F05, F06, S04, S07)'
