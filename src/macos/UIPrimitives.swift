@@ -1023,12 +1023,12 @@ final class MenuControl: NSControl {
     override var canBecomeKeyView: Bool { acceptsFirstResponder }
     override func becomeFirstResponder() -> Bool {
         guard super.becomeFirstResponder() else { return false }
-        needsDisplay = true
+        applyVisualState(focused: true)
         return true
     }
     override func resignFirstResponder() -> Bool {
         guard super.resignFirstResponder() else { return false }
-        needsDisplay = true
+        applyVisualState(focused: false)
         return true
     }
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -1122,7 +1122,7 @@ final class MenuControl: NSControl {
             applyVisualState()
         }
     }
-    func applyVisualState(animateHover: Bool = false) {
+    func applyVisualState(animateHover: Bool = false, focused: Bool? = nil) {
         alphaValue = isEnabled ? 1 : 0.45
         let emphasized = (superview as? NSTableCellView)?.backgroundStyle == .emphasized
         let visual = ControlVisuals(style: style, normal: normalColor, hovered: isHovered, pressed: isPressed, emphasized: emphasized)
@@ -1145,7 +1145,7 @@ final class MenuControl: NSControl {
             } else {
                 layer.backgroundColor = visual.fill.cgColor
             }
-            if window?.firstResponder === self && isEnabled {
+            if (focused ?? (window?.firstResponder === self)) && isEnabled {
                 let ring = exteriorFocusRing ?? CALayer()
                 if exteriorFocusRing == nil { layer.addSublayer(ring); exteriorFocusRing = ring }
                 ring.frame = bounds.insetBy(dx: -2, dy: -2)

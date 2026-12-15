@@ -1,6 +1,6 @@
 use super::*;
 
-/// Observe the UI without invoking the inspection/render hooks that flush views.
+/// Read the render counters without requesting offscreen preparation.
 fn report(f: &Fixture, p: usize, command: Value, prefix: &str) -> Value {
     let count = f
         .output(p, true)
@@ -86,7 +86,15 @@ fn menu_visibility_defers_views_but_status_updates_and_visibility_ipc_are_immedi
     assert_eq!(f.frames(p).last().unwrap()["op"], "close_menu");
     frame["listeners"][0]["title"] = json!("Latest hidden title");
     send_ui_fixture(&f, p, frame.clone());
-    assert_eq!(render_state(&f, p)["menu_rebuilds"], 2);
+    let dirty = render_state(&f, p);
+    assert_eq!(dirty["menu_dirty"], true);
+    assert_eq!(dirty["menu_rebuilds"], 2);
+    let mounted = inspect_mounted(&f, p);
+    assert_eq!(mounted["rebuilds"], 2);
+    assert!(nodes(&mounted["items"])
+        .iter()
+        .all(|n| n["text"] != "Latest hidden title"));
+    assert_eq!(render_state(&f, p), dirty);
     let snapshot = inspect(&f, p);
     assert_eq!(snapshot["rebuilds"], 3);
     assert!(nodes(&snapshot["items"])

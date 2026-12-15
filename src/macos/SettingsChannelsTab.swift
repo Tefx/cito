@@ -276,6 +276,13 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
         return companion.pendingControls.values.contains { $0.bannerOwner.control == target }
     }
 
+    fileprivate func bindLocalDraftAction(_ control: MenuControl) {
+        actionRefreshes.append { [weak self, weak control] in
+            guard let self, let companion else { return }
+            control?.isEnabled = ownsAuthority(in: companion) && !companion.draftEditFenceActive
+        }
+    }
+
     fileprivate func bindInventoryControl(_ control: NSControl, channel id: String,
                                           allows: @escaping (ChannelSetupItem, Companion) -> Bool) {
         actionRefreshes.append { [weak self, weak control] in
@@ -1532,7 +1539,7 @@ extension Companion {
                     }
                     if gatewayActive {
                         let cancel=MenuControl("Cancel",frame:NSRect(x:232,y:6,width:66,height:24))
-                        cancel.isEnabled = !draftEditFenceActive
+                        channelsView.bindLocalDraftAction(cancel)
                         cancel.identifier=NSUserInterfaceItemIdentifier("cancel_edit_hub_service:\(ch.id)")
                         cancel.pressed = { [weak self, weak channelsView] in
                             guard let channelsView else { return }
@@ -1588,9 +1595,9 @@ extension Companion {
                 manual.setAccessibilityLabel(manual.toolTip)
                 manual.label.alignment = .left; manual.layoutContents()
                 manual.style = .subtleHeader; manual.identifier=NSUserInterfaceItemIdentifier("manual_channel:\(ch.id)")
-                manual.isEnabled = !draftEditFenceActive
+                channelsView.bindLocalDraftAction(manual)
                 manual.pressed = { [weak self, weak channelsView] in
-                    guard let self, channelsView?.ownsAuthority(in: self) == true else { return }
+                    guard let self, !draftEditFenceActive, channelsView?.ownsAuthority(in: self) == true else { return }
                     settingsChannels.editors[channelKey, default: ChannelUiState()].manualEntry.toggle()
                     rebuildSettingsPanel(revealChannel: ch.id, revealEditorScope: "user", tabs: [.channels])
                 }
@@ -1769,7 +1776,7 @@ extension Companion {
                 var trailing = [testBtn, saveBtn]
                 if channelUi.editingPersonal && ch.configured {
                     let cancel=MenuControl("Cancel",frame:NSRect(x:0,y:8,width:62,height:24))
-                    cancel.isEnabled = !draftEditFenceActive
+                    channelsView.bindLocalDraftAction(cancel)
                     cancel.identifier=NSUserInterfaceItemIdentifier("cancel_edit_user_channel:\(ch.id)")
                     cancel.pressed = { [weak self, weak channelsView] in
                         guard let channelsView else { return }

@@ -279,6 +279,9 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             composerInputField?.isEditable = !draftEditFenceActive
             renameField?.isEditable = !draftEditFenceActive
             directoryRenameSheet?.input.isEditable = !draftEditFenceActive
+            for field in settingsFieldControls.values where field is EntryField || field is SecureEntryField {
+                field.isEditable = !draftEditFenceActive
+            }
             refreshDirectoryRenameSheet()
             layoutComposer()
             rebuild(preservingEditor: !draftEditFenceActive)
@@ -1139,12 +1142,18 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             (value.channels.map { settingsChannels.inventory[target] != $0 } ?? false)
     }
 
-    private func takeControlReceipt(_ frame: ReceiptEnvelope, projectionUnavailable: Bool = false) -> PendingControl? {
+    private func takeControlReceipt(_ frame: ReceiptEnvelope, projection: Frame?) -> PendingControl? {
         // A usable pair code supplies instructions; settings carries the final receipt.
-        guard frame.op != "pair_code" || frame.authority_changed == true || projectionUnavailable,
+        guard frame.op != "pair_code" || frame.authority_changed == true || projection == nil,
               let request = frame.request_id, let pending = pendingControls[request] else { return nil }
         let operation = frame.operation ?? ""
-        guard controlReceiptMatches(frame, pending) else { return nil }
+        // Local profile removal cannot return a live receipt authority. Only a
+        // committed state for the exact target that proves its absence settles it.
+        let removedProfile = pending.op == "setup_remove_hub" && operation == pending.op &&
+            frame.op == "state" && frame.ok == true && frame.committed == true &&
+            frame.authority_changed != true && frame.receipt_authority == nil && frame.target?.hub == pending.hub &&
+            projection?.settings.map { !$0.hubs.contains { $0.name == pending.hub } } == true
+        guard removedProfile || controlReceiptMatches(frame, pending) else { return nil }
         let isChannel = Self.channelControlOps.contains(pending.op)
         if pending.op == "hub_action" {
             // A full state receipt's Hub is the default, not the action target.
@@ -1462,9 +1471,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         let expectedProjection = nextControlProjection
         nextControlProjection = nil
         let pendingReceipt = envelope.request_id.flatMap { pendingControls[$0] }
-        var matched = takeControlReceipt(envelope)
         let projection = decodeProjection()
-        if projection == nil, matched == nil { matched = takeControlReceipt(envelope, projectionUnavailable: true) }
+        let matched = takeControlReceipt(envelope, projection: projection)
         if let request = envelope.request_id {
             if let pendingReceipt, matched == nil,
                envelope.op != "pair_code" || !controlReceiptMatches(envelope, pendingReceipt) { return }

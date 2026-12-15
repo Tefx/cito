@@ -314,7 +314,7 @@ fn global_shortcut_stays_above_the_fold_with_settings_banner() {
     );
     for appearance in ["light", "dark"] {
         let s = inspect_as(&f, p, Some(appearance));
-        assert_eq!(s.settings("settings_error_banner")["height"], 40);
+        assert_eq!(s.settings("settings_error_banner")["height"], 36);
         let apps = s.settings("settings_apps_tab");
         assert_eq!(apps["scroll_required"], true);
         assert!(apps["fully_visible_rows"]
@@ -1700,7 +1700,12 @@ fn daemon_projects_distinct_clear_and_unpair_permissions_when_service_is_removed
         relay.until(|s| s.settings("settings_channel:channel").is_object());
     }
     administrator.control("edit_hub_service:channel");
-    administrator.control("clear_channel_service:channel");
+    super::settings_channels::channel_menu(
+        &admin,
+        administrator.ui,
+        "more_channel_service:channel",
+        "Clear Service",
+    );
     let clear = inspect_mounted(&admin, administrator.ui);
     assert_eq!(
         clear.settings("confirmation_accept")["text"],
@@ -1718,11 +1723,11 @@ fn daemon_projects_distinct_clear_and_unpair_permissions_when_service_is_removed
     assert_eq!(clear["reset_hub"], true);
 
     member.action_ok(json!({"op":"open_settings","hub":"work"}));
-    let unpair = "unpair_channel:channel";
+    let unpair = "more_channel:channel";
     let retained = personal.until(|s| {
         s.settings(unpair)["enabled"] == true && s.settings("stratum_hub:channel").is_null()
     });
-    assert!(retained.settings("clear_channel_service:channel").is_null());
+    assert!(retained.settings("more_channel_service:channel").is_null());
     assert!(personal
         .frames
         .iter()
@@ -1735,7 +1740,7 @@ fn daemon_projects_distinct_clear_and_unpair_permissions_when_service_is_removed
                         && row["can_configure_hub"] == false
                         && row["can_unpair"] == true))
         ));
-    personal.control(unpair);
+    super::settings_channels::channel_menu(&member, personal.ui, unpair, "Unpair");
     let confirm = inspect_mounted(&member, personal.ui);
     assert_eq!(confirm.settings("confirmation_accept")["text"], "Unpair");
     assert!(confirm.settings("confirmation_sheet")["informative_text"]
@@ -2346,7 +2351,7 @@ fn assert_settings_retile(tab: &str, field: &str) {
                 .unwrap();
             for id in ["inbox_control_title", "inbox_control_summary"] {
                 let text = after.settings(id);
-                assert_eq!(right(&text) + 12.0, actions_left, "{style}: {id}");
+                assert_eq!(right(&text) + 8.0, actions_left, "{style}: {id}");
             }
         }
     }
@@ -2415,7 +2420,7 @@ fn failed_state_and_directory_receipts_route_errors_before_projection_guards() {
         assert_eq!(label["text"], "Mutation failed");
         assert_eq!(label["wraps"], true);
         assert_eq!(label["maximum_lines"], 2);
-        assert_eq!(label["height"], 13);
+        assert_eq!(label["height"], 15);
     }
     control(&f, p, "toggle_inbox");
     let request = latest(&f, p, "human_inbox_update");
@@ -2425,10 +2430,10 @@ fn failed_state_and_directory_receipts_route_errors_before_projection_guards() {
     let wrapped = inspect(&f, p);
     let label = wrapped.settings("settings_error_label");
     assert_eq!(label["text"], long);
-    assert_eq!(label["height"], 26, "{label}");
+    assert_eq!(label["height"], 30, "{label}");
     let banner = wrapped.settings("settings_error_banner");
     assert!(label["y"].as_i64().unwrap() >= 0);
-    assert!(label["y"].as_i64().unwrap() + 26 <= banner["height"].as_i64().unwrap());
+    assert!(label["y"].as_i64().unwrap() + 30 <= banner["height"].as_i64().unwrap());
     control(&f, p, "open_directory");
     for (index, (op, source)) in [
         ("directory", "open_directory"),
@@ -2508,7 +2513,7 @@ fn partial_settings_keep_channels_and_actions_use_saved_values_and_drafts() {
         action["values"],
         json!({"account":"draft-account","gateway":"saved-gateway"})
     );
-    control(&f, p, "unpair_channel:channel");
+    super::settings_channels::channel_menu(&f, p, "more_channel:channel", "Unpair");
     control(&f, p, "confirmation_accept");
     let s = inspect(&f, p);
     let action = f.frames_for(p, "channel_unpair").next_back().unwrap();
@@ -2802,7 +2807,10 @@ fn inbox_summary_truncates_while_channel_diagnostics_wrap_without_displacing_con
         let action = s.settings("toggle_inbox");
         let summary = s.settings("inbox_control_summary");
         assert_eq!(height, 50.0);
-        assert_eq!(action["y"].as_f64().unwrap(), (height - 22.0) / 2.0);
+        assert_eq!(
+            action["y"].as_f64().unwrap(),
+            (height - action["height"].as_f64().unwrap()) / 2.0
+        );
         assert_eq!(summary["wraps"], false);
         assert_eq!(summary["maximum_lines"], 1);
         assert!(summary["tooltip"].as_str().unwrap().contains("workgroup 7"));
@@ -2824,7 +2832,7 @@ fn ink_oracle_rejects_bad_label_geometry_at_an_unchanged_frame_center() {
     super::settlement::open_settings(&f, p, &settings(), "apps");
     let id = "global_shortcut_status";
     let baseline = inspect(&f, p).settings(id);
-    assert_eq!(baseline["height"], 13);
+    assert_eq!(baseline["height"], 14);
     let changed = inspect_frame(
         &f,
         p,
@@ -2846,19 +2854,20 @@ fn ink_oracle_rejects_bad_label_geometry_at_an_unchanged_frame_center() {
             issue.as_str().is_some_and(|s| s.starts_with("global_shortcut_row > global_shortcut_status: zero-area or crushed view"))
         }), "{}", crushed["clipped_views"]);
     }
-    let restored = inspect(&f, p).settings(id);
+    let restored = inspect_mounted(&f, p).settings(id);
+    assert_eq!(restored["instance"], baseline["instance"]);
     assert_eq!(restored["y"], baseline["y"]);
     assert_eq!(restored["height"], baseline["height"]);
 
-    f.send(p, json!({"op":"test_resize_settings_scroll","width":400}));
+    f.send(p, json!({"op":"test_resize_settings_scroll","width":480}));
     control(&f, p, "record_global_shortcut");
     f.send(p, json!({"op":"test_key_event","surface":"settings","character":"k","key_code":40,"modifiers":["command"]}));
     let snapshot = inspect(&f, p);
     let wrapped = snapshot.settings(id);
-    assert_eq!(wrapped["height"], 26, "{wrapped}");
-    assert_eq!(snapshot.settings("global_shortcut_row")["height"], 34);
-    assert_eq!(wrapped["maximum_lines"], 2);
-    assert_eq!(wrapped["truncates_last_visible_line"], true);
+    assert_eq!(wrapped["height"], 42, "{wrapped}");
+    assert_eq!(snapshot.settings("global_shortcut_row")["height"], 42);
+    assert_eq!(wrapped["maximum_lines"], 0);
+    assert_eq!(wrapped["truncates_last_visible_line"], false);
     assert_eq!(wrapped["tooltip"], wrapped["text"]);
     let clipped = inspect_frame(
         &f,
@@ -2870,6 +2879,66 @@ fn ink_oracle_rejects_bad_label_geometry_at_an_unchanged_frame_center() {
     let restored = inspect(&f, p).settings(id);
     assert_eq!(restored["y"], wrapped["y"]);
     assert_eq!(restored["height"], wrapped["height"]);
+}
+
+#[test]
+fn oracle_detects_fixed_height_native_field_clipping_above_the_crush_threshold() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    send_ui_fixture(&f, p, state());
+    f.send(p, json!({"op":"test_menu_open"}));
+    pick(&f, p, "more:personal:repo-abcdefghijkl", "rename");
+    let id = "rename_field:personal:repo-abcdefghijkl";
+    let before = inspect_mounted(&f, p);
+    assert_snapshot_clean(&before);
+    let field = before.menu(id);
+    let line = field["line_height"].as_f64().expect("native rename field");
+    assert!(field["drawing_height"].as_f64().unwrap() >= line);
+    assert!(field["height"].as_f64().unwrap() > line);
+
+    // The frame is still nonempty and above the generic 12pt crush threshold.
+    // Only the native cell's drawing rect is too small for its single line.
+    let height = 13;
+    let clipped = inspect_frame(
+        &f,
+        p,
+        json!({"op":"test_inspect_label_height","surface":"menu","id":id,"height":height}),
+    );
+    let short = clipped.menu(id);
+    assert_eq!(short["height"], height);
+    assert_eq!(short["instance"], field["instance"]);
+    assert_eq!(short["width"], field["width"]);
+    assert!(short["drawing_height"].as_f64().unwrap() < line);
+    assert!(
+        clipped["clipped_views"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| {
+                issue
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&format!("{id}: cell clips single-line text"))
+            }),
+        "{}",
+        clipped["clipped_views"]
+    );
+
+    let after = inspect_mounted(&f, p);
+    assert_snapshot_clean(&after);
+    let restored = after.menu(id);
+    for key in [
+        "instance",
+        "text",
+        "x",
+        "y",
+        "width",
+        "height",
+        "drawing_height",
+        "enabled",
+    ] {
+        assert_eq!(restored[key], field[key], "{id}: {key}");
+    }
 }
 
 #[test]
@@ -2897,11 +2966,14 @@ fn add_hub_errors_wrap_below_fields_and_above_actions() {
     assert_eq!(editing["settings_rebuild_deferred"], true);
     let inline = editing.settings("add_hub_error");
     assert_eq!(inline["tooltip"], clean.trim());
-    assert_eq!(inline["maximum_lines"], 2);
-    assert_eq!(inline["height"], 26, "{inline}");
+    assert_eq!(inline["text"], clean.trim());
+    assert_eq!(inline["maximum_lines"], 0);
     let form = editing.settings("add_hub_form");
     assert!(inline["y"].as_i64().unwrap() >= 0);
-    assert!(inline["y"].as_i64().unwrap() + 26 <= form["height"].as_i64().unwrap());
+    assert!(
+        inline["y"].as_i64().unwrap() + inline["height"].as_i64().unwrap()
+            <= form["height"].as_i64().unwrap()
+    );
     f.send(p, json!({"op":"test_end_editing"}));
     for appearance in ["light", "dark"] {
         let s = inspect_as(&f, p, Some(appearance));
@@ -3606,7 +3678,10 @@ fn native_edit_shortcuts_use_real_field_editors_for_secure_text_search_and_compo
     let tabs = s.settings("settings_tab_track");
     let x = tabs["x"].as_f64().unwrap();
     assert!(x >= 78.0);
-    assert!((2.0 * x + tabs["width"].as_f64().unwrap() - 520.0).abs() <= 2.0);
+    let content_width = s.settings("settings_footer")["width"].as_f64().unwrap();
+    let width = tabs["width"].as_f64().unwrap();
+    assert_eq!(x, ((content_width - width) / 2.0).floor().max(78.0));
+    assert!(x + width <= content_width);
     assert_eq!(s.directory("directory_mode_track")["x"], 78);
     let mode = s.directory("directory_mode_track");
     let search = s.directory("directory_search");
@@ -4799,6 +4874,21 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
         l.control(&format!("remove_hub:{canonical}"));
         l.control("confirmation_accept");
         l.until(|s| s.settings(&format!("settings_hub:{canonical}")).is_null());
+        let removal = latest(&f, l.ui, "setup_remove_hub");
+        assert!(persisted()["hubs"][canonical].is_null());
+        let receipt = l
+            .frames
+            .iter()
+            .find(|frame| frame["request_id"] == removal["request_id"])
+            .expect("Correlated Hub removal receipt");
+        assert_eq!(receipt["target"]["hub"], canonical);
+        assert_eq!(receipt["committed"], true);
+        assert!(receipt["receipt_authority"].is_null());
+        assert!(receipt["settings"]["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["name"] != canonical));
     }
     l.control("open_add_hub");
     l.input("settings_hub_name", "scratch");
@@ -4819,7 +4909,7 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
     let hubs = inspect_mounted(&f, l.ui);
     assert_eq!(
         hubs.settings("connected_hubs_heading")["text"],
-        "CONNECTED HUBS"
+        "Connected Hubs"
     );
     assert!(
         hubs.settings("settings_hub:scratch")["y"].as_f64().unwrap()
@@ -5248,11 +5338,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
         control(&f, p, &format!("settings_tab:{tab}"));
         let s = inspect(&f, p);
         assert!(s.settings("onboarding_banner").is_null());
-        let height = if s.settings("channel_hub_picker").is_object() {
-            330
-        } else {
-            368
-        };
+        let height = if tab == "channels" { 330 } else { 368 };
         assert_eq!(s.settings(&format!("settings_{tab}_tab"))["height"], height);
     }
     control(&f, p, "settings_tab:channels");
@@ -5356,7 +5442,7 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
         "test_channel",
         "toggle_channel",
         "edit_user_channel",
-        "unpair_channel",
+        "more_channel",
     ] {
         let button = saved.settings(&format!("{id}:channel"));
         assert!(
@@ -6666,10 +6752,15 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     let mounted_error = inspect(&f, p);
     assert_eq!(mounted_error["settings_rebuild_deferred"], true);
     assert_eq!(
-        mounted_error.settings("add_hub_form")["height"],
-        local_form_height
+        mounted_error.settings("add_hub_error")["text"],
+        "Username is invalid"
     );
-    assert_eq!(mounted_error.settings("add_hub_error")["height"], 13);
+    assert!(
+        mounted_error.settings("add_hub_form")["height"]
+            .as_f64()
+            .unwrap()
+            > local_form_height
+    );
     f.send(p, json!({"op":"test_end_editing"}));
     let local_error = inspect(&f, p);
     let error = local_error.settings("add_hub_error");
@@ -6678,11 +6769,11 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
         local_error.settings("add_hub_form")["height"]
             .as_f64()
             .unwrap(),
-        local_form_height + error["height"].as_f64().unwrap() + 6.0
+        local_form_height + error["height"].as_f64().unwrap() + 8.0
     );
     assert!(
         user["y"].as_f64().unwrap()
-            >= error["y"].as_f64().unwrap() + error["height"].as_f64().unwrap() + 6.0
+            >= error["y"].as_f64().unwrap() + error["height"].as_f64().unwrap() + 8.0
     );
     control(&f, p, "cancel_add_hub");
     control(&f, p, "hub_options:work");
@@ -7897,6 +7988,10 @@ with open(os.environ['HOME'] + '/ui-frames', 'a') as out:
     let listeners =
         f.rows("SELECT listener_id FROM local_listeners WHERE hub='local' AND harness='fixture'");
     assert_eq!(listeners.len(), 1);
+    let authority = f.snapshot()["hubs"][0]["action_authority"].clone();
+    assert_eq!(authority["hub"], "local");
+    assert_eq!(authority["endpoint"], "local://");
+    assert_eq!(authority["principal_id"], "none#alice");
     assert_eq!(
         frames
             .iter()
@@ -7911,7 +8006,7 @@ with open(os.environ['HOME'] + '/ui-frames', 'a') as out:
                 |row| json!({"op":"composer_result","ok":true,"request_id":null,
                 "hub":"local","signal_id":format!("local:{}", row["signal_id"].as_str().unwrap()),
                 "maintenance_warning":null,"operation":"send_signal",
-                "receipt_authority":{"hub":"local","endpoint":"local://","principal_id":"none#alice"},
+                "receipt_authority":authority,
                 "target":{"hub":"local","to":listeners[0]["listener_id"]}})
             )
             .collect::<Vec<_>>()
@@ -8406,8 +8501,19 @@ fn closed_loop_matrix_offline_and_disabled_cover_four_surfaces_and_toggle() {
         cycle.control("hub_options:work");
     }
     cycle.control("toggle_hub:work");
-    let reenabled = cycle.until(|s| s.settings("toggle_hub:work")["text"] == "Disable");
-    assert!(!reenabled.menu("menu_hub_picker").option("work").is_null());
+    let reenabled =
+        cycle.until(|s| s.menu("menu_hub_picker").option("work")["tooltip"] == "work · Offline");
+    assert_eq!(
+        reenabled.settings("settings_hub_status_dot:work")["matches_live_status"],
+        true
+    );
+    if reenabled.settings("toggle_hub:work").is_null() {
+        cycle.control("hub_options:work");
+    }
+    assert_eq!(
+        cycle.inspect().settings("toggle_hub:work")["text"],
+        "Disable"
+    );
 }
 
 #[test]

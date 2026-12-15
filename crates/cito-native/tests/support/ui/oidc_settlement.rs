@@ -72,13 +72,16 @@ fn payload_free_save_errors_have_only_the_form_as_their_owner() {
     control(&f, p, "submit_add_hub");
     f.send(p, json!({"op":"test_settings_scroll","offset":10000}));
     let request = latest(&f, p, "setup_save_hub");
+    let before = inspect_mounted(&f, p);
     f.send(p, json!({"op":"settings","source_op":"setup_save_hub","request_id":request["request_id"],"ok":false,"warning":"Save failed"}));
     let s = inspect(&f, p);
     let error = s.settings("add_hub_error");
     assert_eq!(error["text"], "Save failed");
     assert_eq!(
-        s.settings("add_hub_form")["height"],
-        initial.settings("add_hub_form")["height"]
+        s.settings("add_hub_form")["height"].as_f64().unwrap(),
+        before.settings("add_hub_form")["height"].as_f64().unwrap()
+            + error["height"].as_f64().unwrap()
+            + 8.0
     );
     assert_eq!(s["field_editors"][0]["id"], "settings_hub_url");
     assert_eq!(s["settings_rebuild_deferred"], true);
@@ -89,7 +92,7 @@ fn payload_free_save_errors_have_only_the_form_as_their_owner() {
     assert_eq!(settled.settings("add_hub_error")["text"], "Save failed");
     assert!(
         settled.settings("add_hub_form")["height"].as_f64().unwrap()
-            > initial.settings("add_hub_form")["height"].as_f64().unwrap()
+            > before.settings("add_hub_form")["height"].as_f64().unwrap()
     );
     assert!(s.settings("settings_error_banner").is_null());
     assert!(s.menu("menu_error_row").is_null());
@@ -122,13 +125,16 @@ fn assert_same_active_editor(before: &Value, after: &Value, field: &str, scroll:
         after.settings(field)["instance"],
         before.settings(field)["instance"]
     );
-    for key in ["content_x", "content_y"] {
-        assert_eq!(
-            after.settings(scroll)[key],
-            before.settings(scroll)[key],
-            "{scroll}: {key}"
-        );
-    }
+    assert_eq!(
+        after.settings(scroll)["content_x"],
+        before.settings(scroll)["content_x"],
+        "{scroll}: horizontal offset"
+    );
+    assert_eq!(
+        after.settings(field)["window_y"],
+        before.settings(field)["window_y"],
+        "{field}: mounted position"
+    );
 }
 
 pub(super) fn install_delayed_role_denied_sign_in(f: &Fixture) -> std::path::PathBuf {
@@ -300,7 +306,7 @@ fn inbox_sign_in_and_cached_channel_actions_follow_live_readiness_during_editing
         "save_channel:channel",
         "test_channel:channel",
         "toggle_channel:channel",
-        "unpair_channel:channel",
+        "more_channel:channel",
     ] {
         assert_eq!(signed_out.settings(id)["enabled"], false, "{id}");
     }
@@ -867,9 +873,15 @@ fn v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases() {
     // Drafts keep their fields visible even when the manual disclosure flag is off.
     input(&f, p, "settings_hub_redirect_port", "65536");
     control(&f, p, "manual_hub_oidc");
+    let invalid = inspect(&f, p);
     assert_eq!(
-        inspect(&f, p).settings("add_hub_form")["height"],
-        EXPANDED_OIDC_FORM_HEIGHT
+        invalid.settings("settings_hub_redirect_port")["text"],
+        "65536"
+    );
+    let error = invalid.settings("add_hub_error");
+    assert_eq!(
+        invalid.settings("add_hub_form")["height"].as_f64().unwrap(),
+        EXPANDED_OIDC_FORM_HEIGHT as f64 + error["height"].as_f64().unwrap() + 8.0
     );
     control(&f, p, "submit_add_hub");
     assert_eq!(

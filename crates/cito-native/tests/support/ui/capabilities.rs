@@ -542,11 +542,11 @@ fn v48_non_admin_channel_authority_and_gateway_health() {
     let after_clear = channels(&f, ui, &cfg);
     assert!(!after_clear.settings("settings_channel:channel").is_null());
     assert_eq!(
-        after_clear.settings("unpair_channel:channel")["hidden"],
+        after_clear.settings("more_channel:channel")["hidden"],
         false
     );
     assert_eq!(
-        after_clear.settings("unpair_channel:channel")["enabled"],
+        after_clear.settings("more_channel:channel")["enabled"],
         true
     );
     assert!(after_clear.settings("save_channel:channel").is_null());
@@ -576,7 +576,7 @@ fn v48_non_admin_channel_authority_and_gateway_health() {
         if status == "hub_ready" {
             assert_eq!(
                 s.settings("stratum_user_title:channel")["text"],
-                "Your Personal Account (@alice)"
+                "Personal Account (@alice)"
             );
         }
     }
@@ -604,7 +604,7 @@ fn v48_non_admin_channel_authority_and_gateway_health() {
     for id in [
         "edit_hub_service:channel",
         "toggle_channel:channel",
-        "unpair_channel:channel",
+        "more_channel:channel",
         "test_channel:channel",
         "edit_user_channel:channel",
     ] {
@@ -616,7 +616,7 @@ fn v48_non_admin_channel_authority_and_gateway_health() {
         true
     );
     control(&f, ui, "edit_hub_service:channel");
-    control(&f, ui, "clear_channel_service:channel");
+    super::settings_channels::channel_menu(&f, ui, "more_channel_service:channel", "Clear Service");
     let sheet = inspect(&f, ui).settings("confirmation_sheet");
     assert_eq!(
         sheet["message_text"],
@@ -632,7 +632,7 @@ fn v48_non_admin_channel_authority_and_gateway_health() {
     control(&f, ui, "confirmation_accept");
     inspect(&f, ui);
     assert_eq!(f.frames_for(ui, "disconnect_human_channel").count(), 0);
-    control(&f, ui, "clear_channel_service:channel");
+    super::settings_channels::channel_menu(&f, ui, "more_channel_service:channel", "Clear Service");
     control(&f, ui, "confirmation_accept");
     inspect(&f, ui);
     let action = f.frames_for(ui, "disconnect_human_channel").next().unwrap();
@@ -653,7 +653,7 @@ fn v48_non_admin_channel_authority_and_gateway_health() {
         .as_str()
         .unwrap()
         .contains("your personal destination only"));
-    control(&f, ui, "unpair_channel:channel");
+    super::settings_channels::channel_menu(&f, ui, "more_channel:channel", "Unpair");
     assert!(
         inspect(&f, ui).settings("confirmation_sheet")["informative_text"]
             .as_str()
@@ -911,7 +911,7 @@ fn v48_failed_destructive_receipts_preserve_drafts_and_newer_intent() {
     );
     for (ok, value) in [(false, "draft"), (true, "newer")] {
         let before = f.frames_for(ui, "channel_unpair").count();
-        control(&f, ui, "unpair_channel:channel");
+        super::settings_channels::channel_menu(&f, ui, "more_channel:channel", "Unpair");
         assert_eq!(
             inspect(&f, ui).settings("confirmation_accept")["text"],
             "Unpair"
@@ -926,7 +926,7 @@ fn v48_failed_destructive_receipts_preserve_drafts_and_newer_intent() {
         f.send(ui, json!({"op":if ok {"settings"} else {"error"},"ok":ok,"committed":ok,"source_op":"channel_unpair","request_id":request["request_id"],"hub":request["hub"],"channel_id":"channel","error_code":if ok {Value::Null} else {json!("CHANNEL_AUTHORITY_MISMATCH")},"error":if ok {Value::Null} else {json!("Review the current channel and try again.")}}));
         let settled = inspect(&f, ui);
         if !ok {
-            assert_eq!(settled.settings("unpair_channel:channel")["enabled"], true);
+            assert_eq!(settled.settings("more_channel:channel")["enabled"], true);
             assert!(settled.settings("settings_error_label")["text"]
                 .as_str()
                 .unwrap()
@@ -989,9 +989,7 @@ fn v48_centered_channel_bars_bound_long_summaries_and_expanded_controls() {
         assert_eq!(inbox_summary["maximum_lines"], 1);
         for id in ["inbox_control_title", "inbox_control_summary"] {
             let label = s.settings(id);
-            assert!(
-                label["x"].as_f64().unwrap() + label["width"].as_f64().unwrap() <= min_x - 10.0
-            );
+            assert!(label["x"].as_f64().unwrap() + label["width"].as_f64().unwrap() <= min_x - 8.0);
         }
         let badge = s.settings("settings_channel_badge:channel");
         let status = s.settings("settings_channel_status:channel");
@@ -1001,7 +999,7 @@ fn v48_centered_channel_bars_bound_long_summaries_and_expanded_controls() {
             "test_channel:channel",
             "toggle_channel:channel",
             "edit_user_channel:channel",
-            "unpair_channel:channel",
+            "more_channel:channel",
         ]
         .into_iter()
         .map(|id| s.settings(id))
@@ -1009,7 +1007,7 @@ fn v48_centered_channel_bars_bound_long_summaries_and_expanded_controls() {
         .map(|n| n["y"].as_f64().unwrap() + n["height"].as_f64().unwrap())
         .fold(f64::NEG_INFINITY, f64::max);
         assert!(trailing_top.is_finite());
-        assert!(summary["y"].as_f64().unwrap() >= trailing_top + 6.0);
+        assert!(summary["y"].as_f64().unwrap() >= trailing_top + 4.0);
         assert_eq!(summary["x"], 12);
         let stratum = s.settings("stratum_user:channel");
         assert_eq!(
@@ -1088,7 +1086,7 @@ fn v48_centered_channel_bars_bound_long_summaries_and_expanded_controls() {
     control(&f, ui, "edit_user_channel:channel");
     let s = inspect(&f, ui);
     let band = s.settings("stratum_user:channel");
-    for id in ["toggle_channel:channel", "unpair_channel:channel"] {
+    for id in ["toggle_channel:channel", "more_channel:channel"] {
         let button = s.settings(id);
         assert!(
             band["height"].as_f64().unwrap()

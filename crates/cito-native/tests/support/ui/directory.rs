@@ -114,7 +114,7 @@ fn real_daemon_empty_search_placeholder_meets_aa_in_both_modes_and_appearances()
     }
 }
 
-fn register_search_peer(port: u16, suffix: &str, title: &str, repo: &str, about: &str) {
+pub(super) fn register_search_peer(port: u16, suffix: &str, title: &str, repo: &str, about: &str) {
     let id = format!("c_{suffix}");
     let now = cito_native::plugins::now_ms();
     let (status, receipt) = http(
@@ -4508,7 +4508,7 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
     send_ui_fixture(&f, p, frame.clone());
     assert_eq!(
         inspect(&f, p).menu("available_scroll")["content_y"],
-        106,
+        120,
         "Keep the anchor after a row above it grows"
     );
     frame["available"].as_array_mut().unwrap().remove(0);
@@ -7661,12 +7661,10 @@ fn inbox_markdown_reader_keeps_raw_copy_and_a_single_reply_editor_across_resizes
         selected.directory("reader_body_scroll")["content_y"]
     );
     control(&f, p, "activity_details:personal:update");
-    assert!(
-        inspect(&f, p).directory("details_text")["text"]
-            .as_str()
-            .unwrap()
-            .ends_with(&raw)
-    );
+    assert!(inspect(&f, p).directory("details_text")["text"]
+        .as_str()
+        .unwrap()
+        .ends_with(&raw));
 }
 
 #[test]

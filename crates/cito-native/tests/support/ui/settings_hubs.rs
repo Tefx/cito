@@ -303,6 +303,7 @@ fn hub_form_exposes_the_default_name_token_guidance_and_preflight_without_hover(
     assert_eq!(diagnostic["hidden"], false);
     assert_eq!(diagnostic["maximum_lines"], 0);
     assert!(invalid.settings("hub_default_name")["hidden"] == true);
+    assert!(!invalid.to_string().contains(token));
     assert_eq!(read_json(&f.config)["hubs"]["work"]["token"], token);
     assert_eq!(f.frames_for(p, "setup_save_hub").count(), 0);
     input(&f, p, "settings_hub_url", "https://work.example.com");

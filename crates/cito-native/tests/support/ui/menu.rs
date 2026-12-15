@@ -1332,7 +1332,7 @@ fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
     assert_eq!(pause["text"], "Pause Inbox");
     assert_eq!(
         pause["tooltip"],
-        "Pause your Hub inbox on local across all devices and external channels; individual destinations stay paired"
+        "Pause Inbox on local across all devices and external channels. Individual destinations stay paired."
     );
     assert!(s.menu(&format!("switch_hub:{id}")).is_null());
     l.control("toggle_inbox");
@@ -1731,7 +1731,7 @@ fn dynamic_identity_and_error_labels_keep_full_tooltips_without_layout_overflow(
         control(&f, p, "edit_user_channel:channel");
         let expanded = stress_inspect();
         let title = expanded.settings("stratum_user_title:channel");
-        assert_eq!(title["text"], format!("Your Personal Account (@{handle})"));
+        assert_eq!(title["text"], format!("Personal Account (@{handle})"));
         assert_eq!(title["tooltip"], title["text"]);
         send_companion(&f, p, json!({"op":"error","error":error}));
         let s = stress_inspect();

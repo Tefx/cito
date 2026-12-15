@@ -1,5 +1,5 @@
-use super::lazy_rendering::render_state;
 use super::*;
+use super::{lazy_rendering::render_state, settings_channels::channel_menu};
 
 pub(super) fn open_settings(f: &Fixture, p: usize, cfg: &Value, tab: &str) {
     let frame = state_with_settings(cfg.clone());
@@ -1077,7 +1077,7 @@ fn menu_card_failure_stays_on_menu_and_is_scoped_to_its_hub_and_retry() {
             .find(|node| node["diagnostic_tone"] == "error")
             .unwrap()
     };
-    assert_eq!(child(&failed)["height"], 13);
+    assert_eq!(child(&failed)["height"], 14);
     assert!(failed.settings("settings_error_banner").is_null());
     control(&f, p, "toggle_auto_listen");
     let rejected = latest(&f, p, "set_auto_listen");
@@ -1087,10 +1087,10 @@ fn menu_card_failure_stays_on_menu_and_is_scoped_to_its_hub_and_retry() {
     let wrapped = inspect(&f, p);
     let label = child(&wrapped);
     assert_eq!(label["text"], long);
-    assert_eq!(label["height"], 26, "{label}");
+    assert_eq!(label["height"], 28, "{label}");
     assert!(label["y"].as_i64().unwrap() >= 0);
     assert!(
-        label["y"].as_i64().unwrap() + 26
+        label["y"].as_i64().unwrap() + 28
             <= wrapped.menu("menu_error_row")["height"].as_i64().unwrap()
     );
 
@@ -3004,7 +3004,7 @@ fn hub_only_disconnect_discards_only_its_submitted_gateway_draft() {
         before.settings("channel_field:channel:account")["text"],
         "Unsaved account"
     );
-    control(&f, p, "clear_channel_service:channel");
+    channel_menu(&f, p, "more_channel_service:channel", "Clear Service");
     assert_eq!(
         inspect(&f, p).settings("confirmation_accept")["text"],
         "Clear Service"
@@ -3060,7 +3060,7 @@ fn channel_receipts_without_channel_ids_settle_resets_and_retire_only_committed_
     input("account", "new draft");
     for fenced in [true, false] {
         let before = f.frames_for(p, "channel_unpair").count();
-        control(&f, p, "unpair_channel:channel");
+        channel_menu(&f, p, "more_channel:channel", "Unpair");
         assert_eq!(
             inspect(&f, p).settings("confirmation_accept")["text"],
             "Unpair"
@@ -3185,10 +3185,14 @@ fn gateway_clear_only_bar_fits_and_new_channel_edits_remove_saved_feedback() {
     cfg["channels"][0]["fields"][0]["hidden"] = json!(true);
     open_settings(&f, p, &cfg, "channels");
     let snapshot = inspect(&f, p);
-    let clear = snapshot.settings("clear_channel_service:channel");
+    let more = snapshot.settings("more_channel_service:channel");
     let stratum = snapshot.settings("stratum_hub:channel");
-    assert_eq!(clear["x"], 12);
-    assert_eq!(stratum["height"], 62);
+    assert_eq!(more["enabled"], true);
+    assert_eq!(more["x"], 12);
+    assert!(
+        more["y"].as_f64().unwrap() + more["height"].as_f64().unwrap()
+            <= stratum["height"].as_f64().unwrap()
+    );
     cfg["channels"][0]["hub_ready"] = json!(true);
     f.send(p, json!({"op":"settings","settings":cfg}));
     let input = |value| {

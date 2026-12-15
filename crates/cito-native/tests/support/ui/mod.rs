@@ -28,6 +28,13 @@ impl<'a> RelayLoop<'a> {
     /// Pause after a particular producer frame so tests can observe one settlement
     /// before its following projections enter AppKit.
     fn pump_through(&mut self, stop: impl Fn(&Value) -> bool) -> bool {
+        let (f, ui) = (self.f, self.ui);
+        self.relay_through(|frame| {
+            inspect(f, ui);
+            stop(frame)
+        })
+    }
+    fn relay_through(&mut self, mut stop: impl FnMut(&Value) -> bool) -> bool {
         let actions = self.f.frames(self.ui);
         for action in &actions[self.actions..] {
             let (status, result) = self.f.action(action.clone());
@@ -36,7 +43,6 @@ impl<'a> RelayLoop<'a> {
         self.actions = actions.len();
         for frame in ui_frames(self.f).into_iter().skip(self.frames.len()) {
             self.f.send(self.ui, frame.clone());
-            inspect(self.f, self.ui);
             let reached = stop(&frame);
             self.frames.push(frame);
             if reached {

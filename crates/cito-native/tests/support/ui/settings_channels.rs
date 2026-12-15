@@ -1,7 +1,7 @@
 use super::settlement::{assert_compact_checkbox, input, latest, open_settings};
 use super::*;
 
-fn channel_menu(f: &Fixture, p: usize, id: &str, title: &str) {
+pub(super) fn channel_menu(f: &Fixture, p: usize, id: &str, title: &str) {
     f.send(
         p,
         json!({"op":"test_settings_menu_command","id":id,"title":title}),
@@ -96,7 +96,7 @@ fn same_id_daemon_receipt_does_not_interrupt_the_other_hubs_editor() {
     let _lock = serial();
     let remote = Fixture::new(json!({}));
     install_test_channel(&remote.state.join("hub"));
-    let (_, port) = remote.hub();
+    let (server, port) = remote.hub();
     let f = Fixture::new(
         json!({"default_hub":"local","hubs":{"local":{"url":"local://"},
         "work":{"url":format!("http://127.0.0.1:{port}"),"autoListen":false}}}),
@@ -144,30 +144,139 @@ fn same_id_daemon_receipt_does_not_interrupt_the_other_hubs_editor() {
         before.settings(field)["instance"],
         local.settings(field)["instance"]
     );
-    let settled = relay.until(|s| s["pending_controls"] == json!([]));
-    assert!(relay
-        .frames
-        .iter()
-        .any(|frame| frame["op"] == "channel_test_result"
-            && frame["request_id"] == sent["request_id"]
-            && frame["ok"] == false));
-    assert_eq!(settled.settings(test)["enabled"], true);
+    wait(|| {
+        f.snapshot()["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == "work" && row["capabilities"]["sse_live"] == true)
+    });
+    let ui = relay.ui;
+    let stable = |sample: &Value| {
+        assert_snapshot_clean(sample);
+        for id in [field, test, picker, "toggle_inbox"] {
+            let actual = sample.settings(id);
+            let original = before.settings(id);
+            assert!(original.is_object(), "{id}");
+            for key in [
+                "instance", "x", "y", "width", "height", "enabled", "focused",
+            ] {
+                assert_eq!(actual[key], original[key], "{id}: {key}");
+            }
+        }
+        for key in [
+            "instance",
+            "marked",
+            "can_undo",
+            "selection_location",
+            "selection_length",
+        ] {
+            assert_eq!(
+                sample["field_editors"][0][key], before["field_editors"][0][key],
+                "{key}"
+            );
+        }
+    };
+    // Change the real Hub Directory after its SSE reader is live. Hold companion
+    // delivery after the correlated receipt, then inspect every intervening frame.
+    let directory_revision = |frame: &Value| frame["directory_revision"]["by_hub"]["work"].clone();
+    let prior_revision = directory_revision(&f.snapshot());
+    assert!(prior_revision.is_string());
+    super::directory::register_search_peer(
+        port,
+        "new-peer",
+        "New peer",
+        "acme/service",
+        "Available",
+    );
+    // Wait for the daemon to publish, not for a synchronous snapshot request
+    // that could itself refresh the Directory cache.
+    wait(|| {
+        ui_frames(&f).iter().skip(relay.frames.len()).any(|frame| {
+            let revision = directory_revision(frame);
+            revision.is_string() && revision != prior_revision
+        })
+    });
+    let mut saw_directory_before_receipt = false;
+    wait(|| {
+        relay.relay_through(|frame| {
+            stable(&inspect_mounted(&f, ui));
+            let revision = directory_revision(frame);
+            saw_directory_before_receipt |= revision.is_string() && revision != prior_revision;
+            frame["op"] == "channel_test_result"
+                && frame["request_id"] == sent["request_id"]
+                && frame["ok"] == false
+        })
+    });
+    assert!(saw_directory_before_receipt);
+    wait(|| {
+        relay.relay_through(|_| {
+            stable(&inspect_mounted(&f, ui));
+            false
+        });
+        inspect_mounted(&f, ui)["pending_controls"] == json!([])
+    });
+    let settled = inspect_mounted(&f, ui);
     assert!(settled
         .settings("settings_channel_detail:channel")
         .is_null());
     assert!(settled.settings("settings_error_banner").is_null());
-    for key in [
-        "instance",
-        "marked",
-        "can_undo",
-        "selection_location",
-        "selection_length",
-    ] {
-        assert_eq!(
-            settled["field_editors"][0][key], before["field_editors"][0][key],
-            "{key}"
-        );
-    }
+
+    // Unlike a Directory hint or a receipt from the other Hub, losing this
+    // transport must eventually revoke the selected Hub's enabled action.
+    remote.stop(server);
+    let offline = relay.until(|s| s.settings(test)["enabled"] == false);
+    assert_eq!(offline["settings_channel_hub"], "work");
+    remote.hub_on(port);
+    let recovered = relay.until(|s| s.settings(test)["enabled"] == true);
+    assert_eq!(recovered["settings_channel_hub"], "work");
+    assert!(recovered.settings("settings_error_banner").is_null());
+    f.send(ui, json!({"op":"test_end_editing"}));
+    assert_eq!(inspect_mounted(&f, ui)["field_editors"], json!([]));
+
+    let save_destination = |address| {
+        f.action_ok(json!({"op":"channel_save","hub":"work","channel_id":"channel","enabled":true,"values":{"address":address}}))
+    };
+    save_destination("alice-room");
+    let more = "more_channel:channel";
+    relay.until(|s| s.settings(more)["enabled"] == true);
+    channel_menu(&f, ui, more, "Unpair");
+    let original = inspect_mounted(&f, ui);
+    let accept = "confirmation_accept";
+    assert_eq!(original.settings(accept)["text"], "Unpair");
+    let prior_revision = directory_revision(&f.snapshot());
+    super::directory::register_search_peer(
+        port,
+        "other-peer",
+        "Other peer",
+        "acme/service",
+        "Available",
+    );
+    wait(|| {
+        relay.relay_through(|frame| {
+            let mounted = inspect_mounted(&f, ui);
+            assert_snapshot_clean(&mounted);
+            for id in [more, accept] {
+                for key in ["instance", "x", "y", "width", "height", "enabled"] {
+                    assert_eq!(
+                        mounted.settings(id)[key],
+                        original.settings(id)[key],
+                        "{id}: {key}"
+                    );
+                }
+            }
+            let revision = directory_revision(frame);
+            revision.is_string() && revision != prior_revision
+        })
+    });
+
+    save_destination("new-room");
+    let stale = relay.until(|s| s.settings(accept).is_null());
+    assert!(stale.settings("settings_error_label")["text"]
+        .as_str()
+        .unwrap()
+        .contains("channel changed"));
+    assert_eq!(f.frames_for(ui, "channel_unpair").count(), 0);
 }
 
 /// Standalone shared channel with independent admin and member clients.
@@ -2531,7 +2640,12 @@ fn personal_only_channel_shows_committed_delivery_without_service_controls() {
                 .unwrap()
                 .contains(&json!("stratum_hub:channel")));
             f.send(ui, json!({"op":"test_settings_scroll","offset":1000}));
-            assert!(s.settings("channel_field:channel:address").is_null());
+            assert!(
+                s.settings("channel_field:channel:address").is_null(),
+                "Resting {mode}: confirmation {:?}, cancel {:?}",
+                s.settings("confirmation_sheet")["message_text"],
+                s.settings("cancel_edit_user_channel:channel")["enabled"]
+            );
         }
     };
     project("outbound_only");
@@ -3934,10 +4048,24 @@ fn reset_overflow_keeps_focus_and_revalidates_the_displayed_binding() {
     for service_ready in [true, false] {
         cfg["channels"][0]["hub_ready"] = json!(service_ready);
         f.send(p, json!({"op":"settings","hub":"personal","settings":cfg}));
-        f.send(p, json!({"op":"test_control","id":more,"focus_only":true}));
-        let before = inspect(&f, p);
+        f.send(
+            p,
+            json!({"op":"test_control","id":"settings_tab:channels","focus_only":true}),
+        );
+        let mut before = inspect_mounted(&f, p);
+        for _ in 0..nodes(&before["settings_items"]).len() {
+            if before.settings(more)["focused"] == true {
+                break;
+            }
+            f.send(p, json!({"op":"test_tab","surface":"settings"}));
+            before = inspect_mounted(&f, p);
+        }
         assert_eq!(before.settings(more)["can_become_key_view"], true);
-        assert_eq!(before.settings(more)["focused"], true);
+        assert_eq!(
+            before.settings(more)["focused"],
+            true,
+            "More must be reachable by Tab (service ready: {service_ready})"
+        );
         channel_menu(&f, p, more, "Unpair");
         let sheet = inspect(&f, p).settings("confirmation_accept");
         assert_eq!(sheet["text"], "Unpair");

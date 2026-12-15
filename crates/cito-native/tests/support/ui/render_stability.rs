@@ -483,7 +483,7 @@ fn v45_settings_dedup_scroll_editor_and_inventory_diagnostics() {
 }
 
 #[test]
-fn settings_errors_cap_previews_without_truncating_the_full_form() {
+fn settings_errors_cap_banner_previews_but_keep_the_full_form_error_during_editing() {
     let _lock = serial();
     let message =
         "The destination did not respond. Check the connection before trying again. ".repeat(8);
@@ -529,16 +529,18 @@ fn settings_errors_cap_previews_without_truncating_the_full_form() {
             before["field_editors"][0]["instance"]
         );
         let preview = mounted.settings("add_hub_error");
-        assert_eq!(preview["height"], 26);
-        assert_eq!(preview["maximum_lines"], 2);
-        assert_eq!(preview["truncates_last_visible_line"], true);
+        assert_eq!(preview["text"], message);
+        assert!(preview["height"].as_f64().unwrap() > 26.0);
+        assert_eq!(preview["maximum_lines"], 0);
+        assert_eq!(preview["truncates_last_visible_line"], false);
         assert_eq!(preview["tooltip"], message);
 
         cfg["host_hub"]["error"] = json!(message);
         send_companion(&f, p, json!({"op":"settings","settings":cfg}));
         let host = inspect(&f, p).settings("host_hub_error");
-        assert_eq!(host["maximum_lines"], 1);
-        assert_eq!(host["truncates_tail"], true);
+        assert_eq!(host["maximum_lines"], 0);
+        assert_eq!(host["wraps"], true);
+        assert_eq!(host["text"], message);
         assert_eq!(host["tooltip"], message);
 
         f.send(p, json!({"op":"test_end_editing"}));
@@ -1364,7 +1366,7 @@ fn v45_menu_candidate_timestamp_empty_drawer_and_active_rename_stability() {
     let card = mounted.menu(&format!("session:{session}"));
     let number = |view: &Value, key: &str| view[key].as_f64().unwrap();
     assert_eq!(field["text"], title);
-    assert_eq!(field["font_size"], 12.5);
+    assert_eq!(field["font_size"], 13);
     assert!(number(&field, "drawing_height") >= number(&field, "line_height"));
     assert!(number(&field, "editor_clip_height") >= number(&field, "line_height"));
     assert_eq!(field["visible_height"], field["height"]);

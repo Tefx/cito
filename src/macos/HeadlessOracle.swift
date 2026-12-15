@@ -72,6 +72,13 @@ extension Companion {
         if !menuState.isOpen && menuState.dirty && hasRenderedState { rebuild(preservingEditor: true) }
         if !settingsVisible && settingsDirty && settingsPanel != nil { rebuildSettingsPanel(preservingEditor: true) }
         if !directoryVisible && directoryDirty && directoryPanel != nil { refreshDirectoryViews() }
+        // Legacy offscreen fixtures also inspect rows beyond the viewport. Only
+        // an explicit preparation command may materialize those AppKit views.
+        if let table = directoryTableView {
+            for row in 0..<min(table.numberOfRows, 100) {
+                _ = table.view(atColumn: 0, row: row, makeIfNecessary: true)
+            }
+        }
     }
 
     private func activityControlSelection(_ id: String) -> Int? {
@@ -363,7 +370,7 @@ extension Companion {
                 // Observe after previously enqueued AppKit delegate work, just as
                 // the next user event would. Do not flush deferred rendering here.
                 DispatchQueue.main.async { [weak self] in
-                    self?.observe(in: appearance) { self?.inspectMenu(mountedOnly: op == "test_inspect_mounted") }
+                    self?.observe(in: appearance) { self?.inspectMenu() }
                 }
                 return true
             }
@@ -381,7 +388,7 @@ extension Companion {
                 let original = picker.selectedItem
                 defer { picker.select(original) }
                 picker.select(picker.itemArray.first { $0.identifier?.rawValue == choice })
-                observe(in: requestedAppearance()) { inspectMenu(mountedOnly: true) }
+                observe(in: requestedAppearance()) { inspectMenu() }
                 return true
             }
             if op == "test_inspect_status", let id = object["id"] as? String,
@@ -390,13 +397,15 @@ extension Companion {
                 defer { label.stringValue = text; label.textColor = color }
                 if let replacement = object["text"] as? String { label.stringValue = replacement }
                 if object["green"] as? Bool == true { label.textColor = CitoPalette.successText }
-                observe(in: requestedAppearance()) { inspectMenu(mountedOnly: true) }
+                observe(in: requestedAppearance()) { inspectMenu() }
                 return true
             }
-            if op == "test_inspect_label_height", let root = settingsPanel?.contentView,
+            if op == "test_inspect_label_height",
+               let root = object["surface"] as? String == "menu" ? menuPopover.rows : settingsPanel?.contentView,
                let id = object["id"] as? String, let height = object["height"] as? CGFloat,
                let label: NSTextField = findView(in: root, id: id) {
-                // Change the ink center or line capacity without moving the frame center.
+                // Explicit fault injection, not part of normal observation. Keep the
+                // mounted instance and frame center; change only its line capacity.
                 let original = label.frame
                 defer { label.frame = original }
                 label.frame = NSRect(x: original.minX, y: original.midY - height / 2,
@@ -937,12 +946,7 @@ extension Companion {
         else if surface == "directory", let content = directoryInteractionWindow?.contentView { view = content }
         else if surface == "menu", let viewport = menuPopover.contentViewController?.view { view = viewport }
         else { diagnostic("render failed: unavailable surface " + surface); return }
-        if surface == "directory", let table = directoryTableView {
-            for row in 0..<min(table.numberOfRows, 100) {
-                _ = table.view(atColumn:0, row:row, makeIfNecessary:true)
-            }
-            table.layoutSubtreeIfNeeded()
-        }
+        if surface == "directory" { directoryTableView?.layoutSubtreeIfNeeded() }
         // Behind-window effects cannot sample a desktop in an offscreen panel.
         // Substitute the declared appearance backdrop only for capture, restoring
         // the live material and its root fill before returning to event handling.
@@ -1031,7 +1035,7 @@ extension Companion {
         catch { diagnostic("render failed: " + error.localizedDescription) }
     }
 
-    private func inspectMenu(mountedOnly: Bool = false) {
+    private func inspectMenu() {
         var truncatedLabels: [String] = []
         var overlappingSiblings: [String] = []
         var clippedViews: [String] = []
@@ -1170,8 +1174,6 @@ extension Companion {
             return value
         }
         func project(_ view: NSView, visible: Bool = true, background: NSColor? = nil, opacity: CGFloat = 1, enabled: Bool = true) -> [String: Any] {
-            // Only the offscreen geometry probe prepares deferred layer visuals.
-            if !mountedOnly { (view as? MenuControl)?.applyVisualState() }
             let visible = visible && !view.isHidden
             let opacity = opacity * view.alphaValue
             let enabled = enabled && ((view as? NSControl)?.isEnabled ?? true)
@@ -1522,7 +1524,7 @@ extension Companion {
                 childViews = []
             } else if let table = view as? NSTableView {
                 let count = min(table.numberOfRows, 100)
-                childViews = (0..<count).compactMap { table.view(atColumn: 0, row: $0, makeIfNecessary: !mountedOnly) }
+                childViews = (0..<count).compactMap { table.view(atColumn: 0, row: $0, makeIfNecessary: false) }
             } else if let scroll = view as? NSScrollView, let doc = scroll.documentView {
                 if doc is NSTableView || doc is NSTextView {
                     childViews = [doc]
@@ -1688,7 +1690,7 @@ extension Companion {
                         // including controls displaced beyond a row tolerance.
                         let singleRow = !wrappedFacets && ["inbox_control_bar","footer","settings_footer","directory_footer","directory_facet_bar"].contains(id)
                         let items = singleRow ? barItems : barItems.filter { abs($0.frame.midY-y) <= 8 }
-                        let leadingClearOnly = id.hasPrefix("stratum_hub:") && row == "bottom" && items.count == 1 && name(items[0]).hasPrefix("clear_channel_service:")
+                        let leadingClearOnly = id.hasPrefix("stratum_hub:") && row == "bottom" && items.count == 1 && name(items[0]).hasPrefix("more_channel_service:")
                         let unanchored = leadingClearOnly ? abs(items[0].frame.minX - CitoMetrics.cardInset) > 1.5 :
                             (items.map { $0.frame.maxX }.max() ?? 0) < parentBounds.width - 20.5
                         if unanchored {
@@ -1725,7 +1727,9 @@ extension Companion {
                 if (paddedSurface || view is DirectoryResultCellView || view is UpdateSurface) && view.frame.width >= 60 && view.frame.height >= 32
                    && !["settings_panel","directory_panel"].contains(id) {
                     func checkPadding(_ child: NSView) {
-                        guard !child.isHidden, !(child is NSVisualEffectView) else { return }
+                        // A scroll view is a separate viewport; its AppKit chrome
+                        // is not authored card content. Its document is audited separately.
+                        guard !child.isHidden, !(child is NSVisualEffectView), !(child is NSScrollView) else { return }
                         let terminal = child is NSControl || child is NSImageView || child.subviews.isEmpty
                         let painted = (child as? SurfaceView).map { $0.fillColor.alphaComponent > 0 || ($0.layer?.borderWidth ?? 0) > 0 } ?? false
                         if terminal || painted {

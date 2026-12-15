@@ -207,10 +207,29 @@ fn reconnect_refreshes_mcp_before_the_health_ttl_without_replacing_the_slot() ->
     };
     assert_eq!(health_revision(&f.service)?, json!([false, null]));
     let reconnect = slot.reconnect_revision();
-    // Reconnect the client without releasing the listening socket.
-    if let Some(stream) = events {
-        let _ = stream.shutdown(std::net::Shutdown::Both);
+    let event_revision = slot.event_revision();
+    let mut established = events.expect("established SSE stream");
+    established
+        .write_all(b"data: {\"op\":\"directory_changed\"}\n\n")
+        .map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while slot.event_revision() == event_revision {
+        assert!(
+            Instant::now() < deadline,
+            "the active SSE reader missed the hint"
+        );
+        thread::sleep(Duration::from_millis(10));
     }
+    f.service.poll()?;
+    assert_eq!(slot.reconnect_revision(), reconnect);
+    assert_eq!(slot.capabilities()["sse_live"], true);
+    assert_eq!(health_revision(&f.service)?, json!([false, null]));
+
+    // Reconnect the client without releasing the listening socket. The upgraded
+    // health response is deliberately unavailable until after the hint is observed.
+    established
+        .shutdown(std::net::Shutdown::Both)
+        .map_err(|e| e.to_string())?;
     let mut upgraded = HubAuth::new("none", None, None, None)?;
     upgraded.set_mcp_config(Some("https://hub.example.com/team"), None)?;
     let _server =
