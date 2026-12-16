@@ -80920,7 +80920,7 @@ phases:
   name: 'V108 Authority & Continuity Closure (F01..F10), Structural Simplification
     (S01..S06), Full Native Typography/Hierarchy Redesign (S07) & Independent FULL
     Gate [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]'
-  status: in_progress
+  status: done
   gate: All F01..F10 and S01..S07 contract invariants pass on the same HEAD with zero
     UI shadow layout/diff engine, zero flag soup, and zero weakened assertions; cargo
     test --workspace --locked, Clippy -D warnings, both Swift -warnings-as-errors
@@ -81987,7 +81987,7 @@ phases:
       git status.'
   - id: v108.gate
     name: Independent FULL Acceptance Gate (v108, no_repo_change)
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Independent\
       \ FULL acceptance gate (`gate.report.v2`) for phase `v108` on the consolidated\
@@ -82051,6 +82051,91 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-16T06:38:19.295009Z'
+    done_at: '2026-12-16T06:52:31.557510+00:00'
+    evidence: 'Validated gate.report.v2: /tmp/cito-v108-gate.report.json (binding
+      /tmp/cito-v108-gate.binding.json -> exit 0, valid=true, binding_checked=true,
+      evidence_disposition=POSITIVE_GATE_EVIDENCE).
+
+      Verdict: PASS (PHASE_GATE / DELTA) at git:47c67be84e0e07c436c8e50e00ff06b1b576eae0
+      (code commit 65f576eeb9abb48ef4810d0441260ad75a64c9f8 on ux/experience-rebuild;
+      Cargo.toml 0.32.0 unchanged).
+
+
+      Independent verifier bindings on 47c67be8:
+
+      - /tmp/cito-v108-verify-runtime.report.json -> POSITIVE_EVIDENCE, 16/16 PROVEN
+      (F01..F10, S01..S06)
+
+      - /tmp/cito-v108-verify-visual.report.json -> retained on unchanged src/macos/,
+      site/, docs/ (F09 & S07 PROVEN; 268 Retina captures; 0 visual blockers)
+
+
+      F01..F10 & S01..S07 Witness Table:
+
+      - F01 PROVEN: Unrelated Hub events preserved Channel health, Link actions, and
+      mounted controls; evidence loss revoked them.
+
+      - F02 PROVEN: Matching Settings receipt/timeout settled request; passive inventory
+      updates did not retry or collapse failure to empty account.
+
+      - F03 PROVEN: Link revalidated selected source and destination at commit without
+      silent fallback.
+
+      - F04 PROVEN: Newer Inbox observations/commits superseded older readings strictly
+      within same authority.
+
+      - F05 PROVEN: Packaged smoke covered all 4 combinations of This Mac attach/detach
+      & shared Inbox pause/resume, plus restart opt-out & explicit reattach.
+
+      - F06 PROVEN: Queued Listen/Hub mutations respected authority & binding fences;
+      stale authority/binding rejected.
+
+      - F07 PROVEN: Staged daemon distinguished active retirement (HTTP 200/committed:true/removed:1
+      + exact detach), blocked zero-change retry (HTTP 500/committed:false/removed:0,
+      CLI exit 1, unchanged DB/config/queue), genuine inactive-field flips (HTTP 200/committed:true/removed:0),
+      and clean idempotent no-op.
+
+      - F08 PROVEN: Unrelated refresh preserved confirmation & editor; target change
+      cancelled confirmation without mutation; native key-view & Escape verified.
+
+      - F09 PROVEN: Hub forms showed full derived names, inline validation, and endpoint-specific
+      saved-token guidance without exposing secrets.
+
+      - F10 PROVEN: Real daemon/AppKit IPC, exact ACK & unread transitions (0->1->0),
+      and retained SSE/passive-rendering/native capture evidence.
+
+      - S01 PROVEN: Inventory validity, readiness, authorization, and request settlement
+      remained distinct.
+
+      - S02 PROVEN: Settings chrome, pickers, editors, and unaffected controls stayed
+      mounted during updates.
+
+      - S03 PROVEN: Hubs and sharing edits did not replace mounted Apps or Channels
+      documents.
+
+      - S04 PROVEN: Other-Hub enrollment preserved selected Hub candidate order &
+      mounted controls; selected-Hub enrollment refreshed them.
+
+      - S05 PROVEN: Scoped Directory revisions refreshed same-count changes without
+      relying on Inbox/Activity/count changes.
+
+      - S06 PROVEN: Directory and Inbox kept separate scopes while reusing native
+      workspace controls without a second layout/state engine.
+
+      - S07 PROVEN: Retained 268-image Retina matrix & 6 refreshed site captures support
+      hierarchy, typography, contrast, and reflow.
+
+
+      Prohibition Audit: Clean git status, 0.32.0 & v1..v107 immutable, zero shims/company
+      names/CJK UI/shadow engines/flag soup/weakened assertions, 8/8 strict codesign,
+      0/0 HeadlessOracle in bin/cito-ui-darwin-arm64.
+
+      UNPROVEN: Privileged VoiceOver, physical Tab/trackpad/mouse/hardware IME, live
+      WindowServer material/sheet compositing & cross-app activation, on-screen Dark
+      Aqua checkbox contrast, open native Unpair tracking popup, external OIDC/Telegram/push,
+      formal Developer ID notarization/stapling/Homebrew/deployment, opt-in historical
+      upgrade checks, ignored helper-mode/screenshot-gen tests, and fresh independent
+      rerun of worker 1,502-passed/0-failed/10-ignored workspace suite on 65f576ee.'
   - id: v108.repair-verify-findings
     name: Repair Independent Verification Findings (VV-01..04, VR-01..04), Captures
       & Locked 0.32.0 Release Closure
