@@ -220,7 +220,7 @@ pub(super) fn spawn_ui_binary(
             if !complete {
                 break;
             }
-            if let Ok(mut action) = serde_json::from_slice::<Value>(&line) {
+            if let Ok(action) = serde_json::from_slice::<Value>(&line) {
                 if action["op"] == "reopen_ack" {
                     mailbox.acknowledge_reopen(string(&action, "reopen_id"));
                     continue;
@@ -263,7 +263,7 @@ pub(super) fn spawn_ui_binary(
                         .map_err(|_| "Daemon lock poisoned".to_owned())
                         .and_then(|s| {
                             s.validate_ui_generation(Some(ui_generation))?;
-                            s.bind_companion_action(&mut action)
+                            s.validate_companion_action(&action)
                         });
                     if let Err(error) = bound {
                         let mut frame = json!({"op":"error","ok":false,"committed":false,"error":error,

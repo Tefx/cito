@@ -292,15 +292,19 @@ extension Companion {
     struct SettingsChannelsState {
         var selectedHub = ""
         struct Subscription {
-            enum Phase { case waiting(String), observing, failed }
+            enum Phase { case waiting(String, previousError: String?), observing, failed(String?) }
             let hub: String
             var phase: Phase
-            var request: String? { if case .waiting(let request) = phase { return request }; return nil }
+            var request: String? { if case .waiting(let request, _) = phase { return request }; return nil }
+            var error: String? {
+                switch phase {
+                case .waiting(_, let message), .failed(let message): return message
+                case .observing: return nil
+                }
+            }
         }
         var subscription: Subscription?
         var subscribedHub: String { subscription?.hub ?? "" }
-        // Compatibility with the channel tab's legacy inventory callback.
-        var failedSubscriptionHub: String?
 
         func shouldSubscribe(to hub: String, explicitly: Bool) -> Bool {
             guard let subscription, subscription.hub == hub else { return true }
@@ -308,15 +312,6 @@ extension Companion {
             return false
         }
 
-        mutating func failSubscription(hub: String) {
-            guard subscription?.hub == hub else { return }
-            subscription?.phase = .failed
-            // A subscription failure is not a revocation of a separately
-            // projected inventory. With no successful projection, show Error.
-            if inventory[hub] != nil {
-                if inventoryStatus[hub] == nil { inventoryStatus[hub] = .current }
-            } else { inventoryStatus[hub] = .error }
-        }
         var inventory: [String: [ChannelSetupItem]] = [:]
         var inventoryStatus: [String: ChannelInventoryStatus] = [:]
         var errors: [String: ChannelInventoryFailure] = [:]

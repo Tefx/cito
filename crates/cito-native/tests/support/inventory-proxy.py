@@ -2,15 +2,15 @@
 # usage: python3 inventory-proxy.py LISTEN_PORT HUB_PORT
 # effects: Loopback HTTP only; Fixture owns and reaps the process.
 # requires: Python standard library and the sandbox Hub.
-import http.server, json, socketserver, sys, threading, urllib.request
+import http.server, json, socketserver, sys, threading, urllib.error, urllib.request
 lock = threading.Lock()
 gates = []
 pending = {}
 completed = []
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
-    def reply(self, body):
-        self.send_response(200)
+    def reply(self, body, status=200):
+        self.send_response(status)
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         try: self.wfile.write(body)
@@ -30,7 +30,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         request = urllib.request.Request('http://127.0.0.1:' + sys.argv[2] + '/v1/rpc', data=body,
             headers={k: v for k, v in self.headers.items() if k.lower() in ('authorization', 'x-cito-user', 'content-type')})
-        with urllib.request.urlopen(request, timeout=2) as response: result = response.read()
+        try:
+            with urllib.request.urlopen(request, timeout=2) as response: result = response.read()
+        except urllib.error.HTTPError as error:
+            with error: self.reply(error.read(), error.code)
+            return
         gate = None
         name = None
         if json.loads(body)['op'] == 'human_channels_list':

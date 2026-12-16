@@ -4781,14 +4781,17 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
     });
     assert_ne!(saves[0]["request_id"], saves[1]["request_id"]);
     l.control("open_settings");
+    let refresh = latest(&f, l.ui, "open_settings");
+    assert!(refresh["request_id"].is_string());
     wait(|| {
         l.pump();
         let frames = &l.frames[frame_start..];
         frames.iter().enumerate().any(|(index, frame)| {
             frame["op"] == "settings"
                 && frame["hub"] == "local"
-                && frame["request_id"].is_null()
-                && frame["source_op"].is_null()
+                && frame["request_id"] == refresh["request_id"]
+                && frame["source_op"] == "open_settings"
+                && frame["ok"] == true
                 && saves.iter().all(|save| {
                     frames[..index].iter().any(|ack| {
                         ack["op"] == "settings" && ack["request_id"] == save["request_id"]

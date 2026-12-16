@@ -187,7 +187,6 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     func resetDirectoryActionContext() {
         exitActivityReader()
-        dismissActivityBulkConfirmation()
         listenAndCompose = nil
         removeAddressFallback()
         resetActivityTransfer()
@@ -277,7 +276,9 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         guard includes(directoryHub) else { return }
         // Unscoped sheets and bulk Activity context still expire across All Hubs.
         // Rename only owns its sheet and the authority of its destination Hub.
-        if directoryRenameSheet == nil { dismissDirectorySheet() }
+        // Bound sheets revalidate after the entire projection and visit reset,
+        // so cleanup cannot erase the stale-target notice.
+        if directoryRenameSheet == nil && confirmationSheet?.binding == nil { dismissDirectorySheet() }
         directoryViewports.removeAll()
         mountedDirectoryMode = nil // Do not recapture the invalidated mounted viewport.
         directoryDirty = true
@@ -668,6 +669,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         refreshMessageReader()
     }
     func queryDirectory(op: String = "query_directory") {
+        revalidateConfirmationSheet(for: directoryPanel)
         let directoryRequestId = UUID().uuidString
         directoryQueryOwner = bannerOwner(surface: .directory, op: op, hub: directoryHub,
                                           requestID: directoryRequestId, inlineTarget: .directoryQuery)
@@ -1882,21 +1884,19 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let alert = makeConfirmationAlert(title: "Remove unread message?",
             detail: "Remove this message from local history and mark it read across devices on \(current.hub).",
             confirm: "Remove and Mark Read", destructive: true)
-        presentConfirmationSheet(alert, over: window, from: invoker) { [weak self] confirmed in
-            guard let self else { return }
-            // A projection received under the sheet may have disabled the reader actions.
-            self.refreshMessageReader()
-            guard confirmed else { return }
-            let live = self.hubs.first { $0.name == current.hub && $0.enabled }
-            guard self.directoryVisible, self.canDeleteActivity, self.directoryVisitGeneration == visit,
-                  self.workspaceNavigation.scopeRevision == revision, self.activitySnapshot == snapshot,
-                  authority.map({ $0.sharesChannelAuthority(with: live) }) ?? (live == nil),
-                  self.selectedActivity?.activityIdentity == current.activityIdentity,
-                  self.selectedActivity?.isUnreadHuman == true else {
-                self.settleDirectoryAction("The message changed. Review it and try again.")
-                return
-            }
-            self.emit(action, from: .directory)
+        let binding = ConfirmationSheet.Binding(isCurrent: { [weak self] in
+            guard let self else { return false }
+            let live = hubs.first { $0.name == current.hub && $0.enabled }
+            return directoryVisible && activeDirectoryMode == .activity && activityResultsUsable && directoryVisitGeneration == visit &&
+                workspaceNavigation.scopeRevision == revision && activitySnapshot == snapshot &&
+                (authority.map { $0.sharesChannelAuthority(with: live) } ?? (live == nil)) &&
+                selectedActivity?.activityIdentity == current.activityIdentity && selectedActivity?.isUnreadHuman == true
+        }, showStaleNotice: { [weak self] in
+            self?.settleDirectoryAction("The message changed. Review it and try again.")
+        })
+        presentConfirmationSheet(alert, over: window, from: invoker, binding: binding) { [weak self] confirmed in
+            self?.refreshMessageReader()
+            if confirmed { self?.emit(action, from: .directory) }
         }
     }
 
@@ -2218,27 +2218,37 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                           $0.scoped_id == peer.scoped_id && $0.listener_id == peer.listener_id && $0.hub == name
                       }),
                       let currentHub = self.hubs.first(where: { $0.name == name && $0.enabled }),
-                      current.is_self_principal == true, currentHub.sharesChannelAuthority(with: hub), canUse(current, currentHub) else { return }
+                      current.is_self_principal == true, current.local_binding == peer.local_binding,
+                      currentHub.action_authority == hub.action_authority, currentHub.sharesChannelAuthority(with: hub),
+                      canUse(current, currentHub) else { return }
                 run(self, current)
             }
+        }
+        func submit(_ app: Companion, _ fields: [String: Any]) {
+            var action = fields
+            action["hub"] = name
+            action["listener_id"] = peer.listener_id
+            action["expected_authority"] = hub.action_authority?.wireValue
+            // A remote scope change has no local binding. Capture that absence
+            // explicitly rather than substituting a newer local listener.
+            action["expected_binding"] = peer.local_binding?.wireValue as Any? ?? NSNull()
+            app.emit(action, from: .directory)
         }
         add("Rename…", canUse: { $0.can_rename == true && $0.session_id != nil && $1.enabled }) { $0.renameDirectorySession($1, on: hub) }
         add(peer.listen_mode == "manual" ? "Unpin" : "Pin", canUse: {
             $0.can_pin == true && $1.auto_listen == true && $0.listen_mode == peer.listen_mode
         }) { app, row in
-            app.emit(["op":"set_listen_mode", "hub":name, "listener_id":row.listener_id,
-                      "listen_mode":row.listen_mode == "manual" ? "auto" : "manual"], from: .directory)
+            submit(app, ["op":"set_listen_mode", "listen_mode":row.listen_mode == "manual" ? "auto" : "manual"])
         }
         add(peer.scope == "workspace" ? "Only Me" : "Everyone", canUse: {
             $0.can_set_scope == true && $1.auth_mode == "oidc" && $1.supports_workspace_scope == true &&
                 $1.readiness == .connected && $0.scope == peer.scope
         }) { app, row in
-            app.emit(["op":"set_scope", "hub":name, "listener_id":row.listener_id,
-                      "scope":row.scope == "workspace" ? "self" : "workspace"], from: .directory)
+            submit(app, ["op":"set_scope", "scope":row.scope == "workspace" ? "self" : "workspace"])
         }
         add("Stop", canUse: { $0.can_stop == true && $0.session_id != nil && $1.enabled }) { app, row in
             guard let session = row.session_id else { return }
-            app.emit(["op":"unlisten_session", "hub":name, "harness":row.harness, "session_id":session], from: .directory)
+            submit(app, ["op":"unlisten_session", "harness":row.harness, "session_id":session])
         }
         return menu.items.isEmpty ? nil : menu
     }

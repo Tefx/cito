@@ -466,6 +466,7 @@ struct RemotePeer: Decodable, Equatable {
     var custom_title: Bool? = nil
     let cwd: String?, repo: String?, branch: String?
     let is_self_principal: Bool?
+    var local_binding: LocalBinding? = nil
     @OptionalProjection var listen_mode: String?
     @OptionalProjection var scope: String?
     @OptionalProjection var can_set_scope: Bool?

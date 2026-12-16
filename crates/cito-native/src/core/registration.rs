@@ -174,6 +174,7 @@ pub(super) fn register_endpoint(
     register_endpoint_with_host_name(state, client, host, &HostName::default(), args, caller)
 }
 
+#[cfg(test)]
 pub(super) fn register_endpoint_with_host_name(
     state: &LocalState,
     client: &HubClient,

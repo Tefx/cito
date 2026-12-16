@@ -222,7 +222,7 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
         if let retry = subviews.first(where: { $0.identifier?.rawValue == "retry_channel_inventory" }) as? MenuControl {
             let wasHidden = retry.isHidden
             retry.isHidden = inbox.freshness != .error && (inbox.error?.testRequestID != nil || inbox.error == nil)
-            retry.isEnabled = ownsAuthority(in: companion) && companion.settingsChannels.subscription?.request == nil
+            retry.isEnabled = ownsAuthority(in: companion) && !inbox.refreshPending
             if wasHidden != retry.isHidden { window?.recalculateKeyViewLoop() }
         }
         let id = diagnostic == nil ? "channels_managed_notice" : "channel_inventory_error"
@@ -646,6 +646,7 @@ struct ChannelsPresentation: Equatable {
     var readiness: HubReadiness { validity.readiness }
     let readyReuseChannels: Set<String>
     let error: ChannelInventoryFailure?
+    let refreshPending: Bool
     let editors: [String: ChannelUiState]
     let feedbackDeadlines: [TransientFeedbackStore.Key: Date]
     let user: String
@@ -779,11 +780,7 @@ extension Companion {
     }
 
     fileprivate func channelFreshness(_ hub: String) -> ChannelInventoryStatus {
-        if let status = settingsChannels.inventoryStatus[hub] { return status }
-        // Older daemons omit the envelope; an actual inventory (not connectivity)
-        // is their evidence of a completed read.
-        if settingsChannels.errors[hub] != nil { return .error }
-        return settingsChannels.inventory[hub] == nil ? .unfetched : .current
+        settingsChannels.inventoryStatus[hub] ?? .unfetched
     }
 
     fileprivate func channelValidity(_ hub: String) -> ChannelsPresentation.Validity {
@@ -818,9 +815,11 @@ extension Companion {
             }
         }
         let readyReuse = inventory.filter { $0.reusable_binding.map(canReuseChannel) == true }
+        let subscription = settingsChannels.subscribedHub == hub ? settingsChannels.subscription : nil
+        let failure = subscription?.error.map { ChannelInventoryFailure(message: $0, testRequestID: nil) } ?? settingsChannels.errors[hub]
         return ChannelsPresentation(hub: hub, enabledHubs: enabledChannelHubs, inventory: inventory,
             validity: validity, readyReuseChannels: Set(readyReuse.map(\.id)),
-            error: settingsChannels.errors[hub], editors: editors, feedbackDeadlines: feedbackDeadlines,
+            error: failure, refreshPending: subscription?.request != nil, editors: editors, feedbackDeadlines: feedbackDeadlines,
             user: user, principalID: metadata?.principal_id, paused: metadata?.human_paused ?? false,
             ackOnDelivery: metadata?.human_ack_on_delivery ?? runtimeHub?.human_ack_on_delivery ?? true,
             attachments: metadata?.attachments ?? [], actionAuthority: metadata?.action_authority ?? runtimeHub?.action_authority,
@@ -841,17 +840,7 @@ extension Companion {
 
     func reconcileChannelSettings(_ value: SettingsPayload, target: String, channelSave: PendingControl?, sourceOp: String?) {
         let previousChannels = settingsChannels.inventory[target]
-        let legacyFailure = value.channel_inventory_status == nil && value.inventoryFailure != nil
-        let readFailed = value.channel_inventory_status == .error || legacyFailure
-        if legacyFailure {
-            // A legacy read can return retained rows together with its error.
-            // Do not let an earlier subscription settlement's .current linger.
-            settingsChannels.inventoryStatus[target] = value.channels?.isEmpty == false || previousChannels?.isEmpty == false ? .stale : .error
-        }
-        if readFailed, settingsChannels.subscription?.hub == target,
-           settingsChannels.subscription?.request != nil {
-            settingsChannels.failedSubscriptionHub = target
-        }
+        let readFailed = value.channel_inventory_status == .error
         let evidence = reuseRecovery
         evidence.recovered = evidence.recovered.filter { source, authority in
             enabledChannelHubs.contains(source) && channelHubMetadata(source)?.action_authority.map { $0 == authority } != false

@@ -92,6 +92,79 @@ fn install_test_channel(directory: &std::path::Path) {
 }
 
 #[test]
+fn hub_commit_rejects_a_second_macs_destination_replacement_after_preflight() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    install_test_channel(&host.state.join("hub"));
+    let (_, hub_port) = host.hub();
+    let proxy = port();
+    host.inventory_proxy(proxy, hub_port);
+    let client = |port| {
+        let f = Fixture::new(
+            json!({"hubs":{"work":{"url":format!("http://127.0.0.1:{port}"),"autoListen":false}}}),
+        );
+        f.daemon(&[]);
+        f
+    };
+    let first = client(proxy);
+    let second = client(hub_port);
+    let save = |address| {
+        second.action_ok(json!({"op":"channel_save","hub":"work","channel_id":"channel","enabled":true,"values":{"address":address}}))
+    };
+    save("original");
+    for (op, replacement) in [
+        ("channel_unpair", "new-room"),
+        ("channel_toggle", "other-room"),
+        ("channel_save", "final-room"),
+    ] {
+        first.action_ok(json!({"op":"open_settings","hub":"work"}));
+        let channel = &first.snapshot()["settings"]["channels"][0];
+        assert!(channel["channel_binding_revision"].is_string(), "{channel}");
+        let mut action = json!({"op":op,"hub":"work","channel_id":"channel","expected_authority":channel["channel_authority"],
+            "expected_channel_binding":channel["channel_binding_revision"]});
+        if op == "channel_unpair" {
+            action["expected_service_identity"] = channel["service_identity"].clone();
+        }
+        if op == "channel_save" {
+            action["values"] = json!({"address":"stale"});
+        }
+        if op == "channel_toggle" {
+            action["enabled"] = json!(false);
+        }
+        assert_eq!(http(proxy, "/gate", Some(&json!({"name":op}))).0, 200);
+        let daemon = first.port;
+        std::thread::scope(|scope| {
+            let mutation = scope.spawn(move || http(daemon, "/ui", Some(&action)));
+            wait(|| http(proxy, "/status", None).1["waiting"] == json!([op]));
+            save(replacement);
+            assert_eq!(http(proxy, &format!("/release/{op}"), None).0, 200);
+            let (status, result) = mutation.join().unwrap();
+            assert_ne!(status, 200, "{result}");
+            assert!(
+                result.to_string().contains("CHANNEL_AUTHORITY_MISMATCH"),
+                "{result}"
+            );
+        });
+        second.action_ok(json!({"op":"open_settings","hub":"work"}));
+        let current = &second.snapshot()["settings"]["channels"][0];
+        assert_eq!(current["enabled"], true);
+        assert_eq!(
+            current["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|field| field["key"] == "address")
+                .unwrap()["value"],
+            replacement
+        );
+        assert_ne!(
+            current["channel_binding_revision"],
+            channel["channel_binding_revision"]
+        );
+    }
+}
+
+#[test]
 fn same_id_daemon_receipt_does_not_interrupt_the_other_hubs_editor() {
     let _lock = serial();
     let remote = Fixture::new(json!({}));
@@ -461,6 +534,17 @@ fn connected_unfetched_inventory_becomes_current_empty_without_claiming_the_hub_
             unknown.settings("inbox_control_summary")["text"],
             "Hub unavailable"
         );
+        relay.pump();
+        let subscription = latest(&f, relay.ui, "open_settings");
+        assert_eq!(subscription["hub"], "work");
+        let busy = relay
+            .results
+            .iter()
+            .find(|(action, _, _)| *action == subscription)
+            .unwrap();
+        assert_eq!(busy.2["request_id"], subscription["request_id"]);
+        assert_eq!(busy.2["source_op"], "open_settings");
+        assert_eq!(busy.2["hub"], "work");
         assert_eq!(http(proxy, "/release/inventory", None).0, 200);
         assert_eq!(owning_read.join().unwrap().0, 200);
     });
@@ -470,12 +554,35 @@ fn connected_unfetched_inventory_becomes_current_empty_without_claiming_the_hub_
         fresh["settings"]["channel_inventory_status"] == "current"
     });
     assert_eq!(fresh["settings"]["channels"], json!([]));
+    f.send(relay.ui, fresh.clone());
+    assert_eq!(
+        inspect_mounted(&f, relay.ui).settings(notice)["text"],
+        empty_text
+    );
+    relay.pump();
+    pick(&f, relay.ui, "channel_hub_picker", "local");
+    relay.pump();
+    pick(&f, relay.ui, "channel_hub_picker", "work");
+    let pending = latest(&f, relay.ui, "open_settings");
+    assert_eq!(pending["hub"], "work");
     f.send(relay.ui, fresh);
     assert_eq!(
         inspect_mounted(&f, relay.ui).settings(notice)["text"],
         empty_text
     );
     hub.shutdown();
+    wait(|| {
+        relay.pump_through(|frame| {
+            frame["source_op"] == "open_settings" && frame["request_id"] == pending["request_id"]
+        })
+    });
+    let failed = relay.frames.last().unwrap();
+    assert_eq!(failed["ok"], false, "{failed}");
+    assert_eq!(failed["hub"], "work");
+    assert_eq!(
+        inspect_mounted(&f, relay.ui).settings("retry_channel_inventory")["enabled"],
+        true
+    );
     let _ = f.action(json!({"op":"hub_action","action":"reconnect","hub":"work"}));
     let offline = relay.until(|s| s.settings("inbox_control_summary")["text"] == "Hub unavailable");
     assert_eq!(offline.settings("toggle_inbox")["enabled"], false);
@@ -511,6 +618,12 @@ fn failed_initial_inventory_can_be_retried_and_partial_settings_keep_the_result(
         p,
         json!({"op":"settings","hub":"personal","settings":failed}),
     );
+    assert_eq!(
+        inspect(&f, p).settings("retry_channel_inventory")["enabled"],
+        false
+    );
+    f.send(p, json!({"op":"settings","ok":false,"source_op":"open_settings","hub":"personal",
+        "request_id":latest(&f,p,"open_settings")["request_id"],"error":failed["channel_inventory_error"],"settings":failed}));
     let unavailable = inspect(&f, p);
     assert!(unavailable.settings("settings_channel:channel").is_null());
     assert_eq!(
@@ -545,7 +658,7 @@ fn failed_initial_inventory_can_be_retried_and_partial_settings_keep_the_result(
     failed["channel_inventory_status"] = json!("error");
     failed["channel_inventory_error"] = json!("Inventory still unavailable");
     let receipt = json!({"op":"settings","ok":false,"source_op":"open_settings","hub":"personal",
-        "error":failed["channel_inventory_error"],"settings":failed});
+        "request_id":latest(&f,p,"open_settings")["request_id"],"error":failed["channel_inventory_error"],"settings":failed});
     f.send_raw(p, format!("{receipt}\n{retry_key}\n").as_bytes());
     wait(|| subscriptions() > count + 1);
     assert_eq!(subscriptions(), count + 2);
@@ -556,7 +669,7 @@ fn failed_initial_inventory_can_be_retried_and_partial_settings_keep_the_result(
     f.send(p, retry_key.clone());
     inspect(&f, p);
     assert_eq!(subscriptions(), count + 2);
-    let receipt = json!({"op":"error","source_op":"open_settings","request_id":request["request_id"],"error":"Cannot open Settings"});
+    let receipt = json!({"op":"error","source_op":"open_settings","hub":"personal","request_id":request["request_id"],"error":"Cannot open Settings"});
     f.send_raw(p, format!("{receipt}\n{retry_key}\n").as_bytes());
     wait(|| subscriptions() == count + 3);
     assert_eq!(
@@ -565,7 +678,7 @@ fn failed_initial_inventory_can_be_retried_and_partial_settings_keep_the_result(
     );
 
     cfg["channel_inventory_status"] = json!("stale");
-    f.send(p, json!({"op":"settings","hub":"personal","settings":cfg}));
+    f.send(p, json!({"op":"settings","source_op":"open_settings","request_id":latest(&f,p,"open_settings")["request_id"],"ok":true,"hub":"personal","settings":cfg}));
     let stale = inspect(&f, p);
     assert_eq!(
         stale.settings("settings_channel_status:channel")["text"],
@@ -1356,6 +1469,7 @@ fn multi_frame_channel_receipts_preserve_pairing_and_latest_test_feedback() {
     cfg["channels"][0]["status"] = json!("ready");
     cfg["channels"][0]["fields"][1]["value"] = json!("account");
     for degraded in [false, true] {
+        cfg["channel_inventory_status"] = json!(if degraded { "error" } else { "current" });
         cfg["channel_inventory_error"] = if degraded {
             json!("Refresh temporarily unavailable")
         } else {
@@ -1366,7 +1480,7 @@ fn multi_frame_channel_receipts_preserve_pairing_and_latest_test_feedback() {
         } else {
             pair["request_id"].clone()
         };
-        f.send(p, json!({"op":"settings","source_op":if degraded { "open_settings" } else { "channel_pair" },"request_id":request,"settings":cfg,"ok":true}));
+        f.send(p, json!({"op":"settings","hub":"personal","source_op":if degraded { "open_settings" } else { "channel_pair" },"request_id":request,"settings":cfg,"ok":true}));
         let second = inspect(&f, p);
         assert_eq!(
             second.settings("pairing_instruction:channel")["text"],
@@ -1386,6 +1500,7 @@ fn multi_frame_channel_receipts_preserve_pairing_and_latest_test_feedback() {
         "Reload the channel settings before sending a test."
     );
     cfg["channel_inventory_error"] = Value::Null;
+    cfg["channel_inventory_status"] = json!("current");
     f.send(p, json!({"op":"settings","settings":cfg}));
     control(&f, p, "test_channel:channel");
     let test = latest(&f, p, "channel_test");
@@ -1450,6 +1565,7 @@ fn committed_channel_test_warnings_stay_advisory_with_or_without_detail() {
     control(&f, p, "test_channel:channel");
     let test = latest(&f, p, "channel_test");
     // An existing inventory diagnostic cannot belong to a subsequent test.
+    cfg["channel_inventory_status"] = json!("error");
     cfg["channel_inventory_error"] = json!(format!("  {warning}  "));
     f.send(p, json!({"op":"settings","hub":"personal","settings":cfg}));
     assert_eq!(

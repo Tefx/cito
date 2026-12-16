@@ -229,6 +229,7 @@ pub(super) enum ToolCall {
         hub: String,
         args: Value,
         caller: Value,
+        expected_authority: Option<Value>,
     },
     Send {
         mode: SendMode,
@@ -278,10 +279,20 @@ impl ToolCall {
                     .0
                     .iter()
                     .filter_map(|target| {
-                        snapshot
-                            .drain_detach(target)
-                            .err()
-                            .map(|e| format!("{} ({}): {e}", target.hub, target.id))
+                        let error = snapshot.drain_detach(target).err()?;
+                        if let Some(row) = result
+                            .get_mut("outcomes")
+                            .and_then(Value::as_array_mut)
+                            .and_then(|rows| {
+                                rows.iter_mut().find(|row| {
+                                    row["hub"] == target.hub && row["listener_id"] == target.id
+                                })
+                            })
+                        {
+                            row["detach_status"] = json!("pending");
+                            row["error"] = json!(error);
+                        }
+                        Some(format!("{} ({}): {error}", target.hub, target.id))
                     })
                     .collect();
                 if !errors.is_empty() {
@@ -289,7 +300,23 @@ impl ToolCall {
                     if *pending_is_error {
                         return Err(error);
                     }
-                    add_warning(&mut result, "warning", &error);
+                    if result["outcomes"].is_array() {
+                        let sessions = if errors.len() == 1 {
+                            "session"
+                        } else {
+                            "sessions"
+                        };
+                        add_warning(
+                            &mut result,
+                            "warning",
+                            &format!(
+                                "Stopped on this Mac. Remote cleanup is pending for {} {sessions}.",
+                                errors.len()
+                            ),
+                        );
+                    } else {
+                        add_warning(&mut result, "warning", &error);
+                    }
                     if result.get("detach_status").is_some() {
                         result["detach_status"] = json!("pending");
                         if let Some(w) = result["warnings"].as_array_mut() {
@@ -311,7 +338,15 @@ impl ToolCall {
             } => {
                 return snapshot.find_listeners(args, Some((harness.as_deref(), *mine)), |_| Ok(()))
             }
-            Self::Listen { hub, args, caller } => snapshot.listen(hub, args, caller),
+            Self::Listen {
+                hub,
+                args,
+                caller,
+                expected_authority: None,
+            } => snapshot.listen(hub, args, caller),
+            Self::Listen { .. } => {
+                Err("STATE_ERROR: Bound enrollment requires a service owner".into())
+            }
             Self::Send {
                 hub,
                 args,
@@ -636,7 +671,40 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
     }
     let mut retried = false;
     loop {
-        let (mut result, retry_find_auth) = match work.execute_with_retry_hint(&access) {
+        let execution = if let ToolCall::Listen {
+            hub,
+            args,
+            caller,
+            expected_authority: Some(expected),
+        } = work
+        {
+            let lock = access.state.registration_lock(hub)?;
+            let registration = loop {
+                let mut guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
+                let s = (*guard).borrow_mut();
+                if let Some(registration) = super::try_registration(&lock)? {
+                    if !work.revalidate(s, &access, None)
+                        || !s
+                            .slot(hub)
+                            .is_ok_and(|slot| s.hub_authority_matches(slot, expected))
+                    {
+                        return Err(STALE_HUB.into());
+                    }
+                    break registration;
+                }
+                drop(guard);
+                drop(
+                    lock.lock()
+                        .map_err(|_| "STATE_ERROR: Registration lock poisoned")?,
+                );
+            };
+            access
+                .listen_locked(hub, args, caller, registration)
+                .map(|value| (value, false))
+        } else {
+            work.execute_with_retry_hint(&access)
+        };
+        let (mut result, retry_find_auth) = match execution {
             Ok((value, retry)) => (Ok(value), retry),
             Err(error) => (Err(error), false),
         };
@@ -993,6 +1061,21 @@ impl HubAccess {
     }
 
     pub(super) fn listen(&self, hub: &str, args: &Value, caller: &Value) -> Result<Value, String> {
+        self.slot(hub)?;
+        let lock = self.state.registration_lock(hub)?;
+        let registration = lock
+            .lock()
+            .map_err(|_| "STATE_ERROR: Registration lock poisoned")?;
+        self.listen_locked(hub, args, caller, registration)
+    }
+
+    fn listen_locked(
+        &self,
+        hub: &str,
+        args: &Value,
+        caller: &Value,
+        registration: std::sync::MutexGuard<'_, ()>,
+    ) -> Result<Value, String> {
         let mut caller = caller.clone();
         if caller["harness"] != "human"
             && self
@@ -1015,7 +1098,7 @@ impl HubAccess {
             ));
         }
         let caller = &caller;
-        let mut result = crate::core::registration::register_endpoint_with_host_name(
+        let mut result = crate::core::registration::register_endpoint_locked(
             &self.state,
             self.slot(hub)?,
             &self.host_id,
@@ -1023,6 +1106,7 @@ impl HubAccess {
             args,
             caller,
         )?;
+        drop(registration);
         // The new remote/local binding commits before the previous endpoint is revoked.
         let mut warnings = Vec::new();
         if caller["endpoint_pid"].is_number() {
@@ -1706,7 +1790,12 @@ impl DaemonService {
                 {
                     args["title"] = json!(about);
                 }
-                Ok(ToolCall::Listen { hub, args, caller })
+                Ok(ToolCall::Listen {
+                    hub,
+                    args,
+                    caller,
+                    expected_authority: None,
+                })
             }
             "cito_status" => {
                 let caller = caller.ok_or("BINDING_REQUIRED: Caller required")?;

@@ -99,17 +99,17 @@ extension Companion {
         let description = "Hub and account: \(accounts.isEmpty ? "Unavailable" : accounts.joined(separator: ", "))\nFilter: \(filter) · Search: \(search)\n\(consequence)"
         let alert = makeConfirmationAlert(title: "\(intent.title)?", detail: description,
             confirm: intent.title, destructive: intent == .clearHistory)
-        presentConfirmationSheet(alert, over: window, from: invoker) { [weak self] confirmed in
-            guard let self else { return }
-            self.refreshMessageReader()
-            guard confirmed else { return }
-            guard self.directoryVisible, self.activityResultsUsable, self.workspaceNavigation.scopeRevision == revision,
-                  self.directoryVisitGeneration == visit, self.pendingBulkActivityRequest == nil,
-                  self.activityProjection.protectedBulk?.supported == true, self.hasActivityAuthorities(authorities) else {
-                self.settleDirectoryAction("The activity scope changed. Review it and confirm again.")
-                return
-            }
-            self.submitActivityBulk(intent, snapshot: snapshot, scope: scope)
+        let binding = ConfirmationSheet.Binding(isCurrent: { [weak self] in
+            guard let self else { return false }
+            return directoryVisible && activityResultsUsable && workspaceNavigation.scopeRevision == revision &&
+                directoryVisitGeneration == visit && pendingBulkActivityRequest == nil &&
+                activityProjection.protectedBulk?.supported == true && hasActivityAuthorities(authorities)
+        }, showStaleNotice: { [weak self] in
+            self?.settleDirectoryAction("The activity scope changed. Review it and confirm again.")
+        })
+        presentConfirmationSheet(alert, over: window, from: invoker, binding: binding) { [weak self] confirmed in
+            self?.refreshMessageReader()
+            if confirmed { self?.submitActivityBulk(intent, snapshot: snapshot, scope: scope) }
         }
     }
 

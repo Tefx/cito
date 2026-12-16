@@ -165,26 +165,17 @@ extension Companion {
             settingsChannels.selectedHub = value.hubs.first(where: { $0.enabled })?.name ?? ""
         }
         reconcileHubSettings(value, savedRequest: savedRequest, confirmHubSave: confirmHubSave, savedHub: savedHub, receiptFailed: receiptFailed)
-        // A passive 'not fetched' frame carries no result and cannot clear a
-        // settled error. A fresh read (including stale retained rows) can.
-        let fetched = settingsChannels.inventoryStatus[target] != .error || value.channel_inventory_status != .unfetched
-        if fetched {
-            if let status = value.channel_inventory_status {
-                settingsChannels.inventoryStatus[target] = status
-                if status == .unfetched { settingsChannels.inventory.removeValue(forKey: target) }
-            }
-            if let failure = value.inventoryFailure {
-                settingsChannels.errors[target] = failure
-            } else if value.channel_inventory_status == .current || value.channel_inventory_status == .stale ||
-                        (value.channel_inventory_status == nil && value.channels != nil) {
-                settingsChannels.errors[target] = nil
-                if value.channel_inventory_status == nil { settingsChannels.inventoryStatus[target] = nil }
-            }
-            if value.channel_inventory_status != .unfetched {
+        // A partial Settings projection is not a channel observation. Inventory
+        // freshness never acknowledges the subscription that requested updates.
+        if let status = value.channel_inventory_status {
+            settingsChannels.inventoryStatus[target] = status
+            if status == .unfetched {
+                settingsChannels.inventory[target] = nil
+            } else {
+                settingsChannels.errors[target] = value.inventoryFailure
                 reconcileChannelSettings(value, target: target, channelSave: channelSave, sourceOp: sourceOp)
             }
         }
-        observeChannelSettings(value, hub: target, failed: receiptFailed && sourceOp == "open_settings")
         reconcileFirstLaunch(value.apps)
     }
 

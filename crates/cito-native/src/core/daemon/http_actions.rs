@@ -468,19 +468,17 @@ fn settle_action(
             _ => channel_action_kind(action) == Some(super::channels::ChannelActionKind::Mutation),
         };
         if !has_receipt {
-            let mut frame = json!({"op":"error","error":error,"request_id":action["request_id"],"hub":action["hub"]});
+            let hub = action["hub"]
+                .as_str()
+                .or_else(|| (op == "open_settings").then_some(s.config.default_hub.as_str()));
+            let mut frame = json!({"op":"error","ok":false,"error":error,"request_id":action["request_id"],"hub":hub});
             let origin = action
                 .get("expected_authority")
                 .filter(|_| authority_bound_action(action));
             if origin.is_some() {
                 frame["authority_changed"] = json!(s.validate_action_authority(action).is_err());
             }
-            correlate_receipt(
-                &mut frame,
-                action,
-                action["hub"].as_str(),
-                origin.cloned().unwrap_or_default(),
-            );
+            correlate_receipt(&mut frame, action, hub, origin.cloned().unwrap_or_default());
             if committed_error {
                 frame["committed"] = json!(true);
             }
@@ -1521,10 +1519,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                     result
                 }
             };
-            if let (true, Ok(value)) = (
-                send || op == "listen_session" || authority_bound_action(action),
-                &mut result,
-            ) {
+            if let (true, Ok(value)) = (send || authority_bound_action(action), &mut result) {
                 value["authority_changed"] = json!(stale);
                 value["request_id"] = action["request_id"].clone();
                 // send_from returns a publication or an idempotent replay, not queue admission.
@@ -1621,7 +1616,8 @@ fn human_send_args(action: &Value) -> Result<(Value, SendMode), String> {
 fn authority_bound_action(action: &Value) -> bool {
     matches!(
         string(action, "op"),
-        "unlisten_session"
+        "listen_session"
+            | "unlisten_session"
             | "unlisten_all"
             | "set_auto_listen"
             | "set_listen_mode"
@@ -1667,6 +1663,7 @@ fn action_binding(
     } else if let Some(id) = action["listener_id"].as_str() {
         state.listener(&slot.name, id)?.filter(|row| {
             row["status"] != "FENCED_INACTIVE"
+                && (action["op"] != "set_scope" || row["status"] == "ACTIVE")
                 && slot.matches_endpoint(string(row, "hub_url"))
                 && crate::core::auth::principal_matches(string(row, "principal_id"), &slot.identity)
         })
@@ -2461,6 +2458,9 @@ impl DaemonService {
                     "maintenance_warning",
                     "authority_changed",
                     "detach_status",
+                    "removed",
+                    "outcomes",
+                    "warnings",
                 ] {
                     if let Some(field) = value.get(key) {
                         frame[key] = field.clone();
@@ -2887,73 +2887,42 @@ impl DaemonService {
         action_binding(&self.state, self.slot(hub)?, action)
     }
 
-    /// Bind older companion frames at ingress, never after queueing.
-    pub(super) fn bind_companion_action(&self, action: &mut Value) -> Result<(), String> {
-        if (!authority_bound_action(action)
-            && super::channels::channel_action_kind(action)
-                != Some(super::channels::ChannelActionKind::Mutation))
-            || action["op"] == "set_human_device"
-        {
+    /// Only the companion knows which projection the user acted on. Never
+    /// substitute the daemon's current target for a missing capture.
+    pub(super) fn validate_companion_action(&self, action: &Value) -> Result<(), String> {
+        let channel_mutation =
+            channel_action_kind(action) == Some(super::channels::ChannelActionKind::Mutation);
+        if !channel_mutation && !authority_bound_action(action) {
             return Ok(());
         }
-        if action["hub"].is_null()
-            && matches!(string(action, "op"), "unlisten_session" | "unlisten_all")
+        let op = string(action, "op");
+        let expected = &action["expected_authority"];
+        if !action["hub"].is_string()
+            || !expected["instance"].is_string()
+            || expected["hub"] != action["hub"]
+            || (channel_mutation && !action["expected_channel_binding"].is_string())
+            || (matches!(op, "unlisten_session" | "set_listen_mode")
+                && !action["expected_binding"].is_object())
+            || (matches!(op, "set_scope" | "set_human_device")
+                && action.get("expected_binding").is_none())
+            || (op == "human_inbox_update"
+                && (!action["expected_node_id"].is_string()
+                    || !action["expected_control_revision"].is_u64()))
         {
-            return Ok(()); // Deliberately bulk, not the default Hub.
+            return Err("INVALID_INPUT: Missing captured Hub or target binding".into());
         }
-        let hub = action["hub"]
-            .as_str()
-            .unwrap_or(&self.config.default_hub)
-            .to_owned();
-        let slot = self.slot(&hub)?;
-        if action["hub"].is_null() {
-            action["hub"] = json!(hub);
-        }
-        let channel_mutation = super::channels::channel_action_kind(action)
-            == Some(super::channels::ChannelActionKind::Mutation);
-        if action.get("expected_authority").is_none()
-            && !matches!(
-                string(action, "op"),
-                "channel_unpair" | "disconnect_human_channel"
-            )
-        {
-            action["expected_authority"] = self.hub_authority(slot);
-        }
-        if channel_mutation && action.get("expected_channel_binding").is_none() {
-            let (inventory, status, _) = self.settings_channel_inventory(&hub);
-            if status != super::projection::InventoryStatus::Current {
-                return Err("STALE_GENERATION: Channel inventory is not current".into());
-            }
-            let row = inventory["channels"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|row| row["id"] == action["channel_id"])
-                .ok_or("INVALID_INPUT: Unknown channel")?;
-            action["expected_channel_binding"] =
-                json!(super::channels::channel_binding_revision(row));
+        let slot = self.slot(string(action, "hub"))?;
+        if !self.hub_authority_matches(slot, expected) {
+            return Err(super::mcp::STALE_HUB.into());
         }
         if channel_mutation
             && action["op"] == "channel_save"
             && action["scope"] == "user"
             && action["display_label"].is_string()
             && action["expected_service_identity"].is_string()
-            && action.get("expected_reuse_source").is_none()
+            && !action["expected_reuse_source"]["instance"].is_string()
         {
             return Err("INVALID_INPUT: Link requires the selected reuse source authority".into());
-        }
-        if action.get("expected_binding").is_none()
-            && matches!(
-                string(action, "op"),
-                "unlisten_session" | "set_listen_mode" | "set_scope"
-            )
-        {
-            action["expected_binding"] = self.action_binding(&hub, action)?;
-        }
-        if action["op"] == "human_inbox_update" && action.get("expected_node_id").is_none() {
-            if let Some(row) = current_human_record(slot) {
-                action["expected_node_id"] = row["listener_id"].clone();
-            }
         }
         Ok(())
     }
@@ -3101,6 +3070,7 @@ impl DaemonService {
                     hub,
                     args: json!({"about":"Human"}),
                     caller,
+                    expected_authority: action.get("expected_authority").cloned(),
                 });
             }
             "set_human_device" => {
@@ -3426,7 +3396,12 @@ impl DaemonService {
                         args["title"] = title.clone();
                     }
                 }
-                return Ok(ToolCall::Listen { hub, args, caller });
+                return Ok(ToolCall::Listen {
+                    hub,
+                    args,
+                    caller,
+                    expected_authority: action.get("expected_authority").cloned(),
+                });
             }
             "set_host_hub" => {
                 let mut prepared = None;
@@ -3746,7 +3721,7 @@ impl DaemonService {
                 for name in &targets {
                     self.stop_discovery(name);
                 }
-                let mut removed = 0;
+                let mut outcomes = Vec::new();
                 let mut detach_errors = Vec::new();
                 for row in self.state.active()?.into_iter().filter(|row| {
                     row["harness"] != "human" && selected_hub.is_none_or(|hub| row["hub"] == *hub)
@@ -3757,7 +3732,9 @@ impl DaemonService {
                         string(&row, "listener_id"),
                         "user",
                     ) {
-                        Ok(true) => removed += 1,
+                        Ok(true) => outcomes
+                            .push(json!({"hub":row["hub"],"listener_id":row["listener_id"],
+                            "removed":true,"detach_status":"complete"})),
                         Ok(false) => {}
                         Err(error) => {
                             detach_errors.push(format!("{}: {error}", string(&row, "hub")))
@@ -3788,7 +3765,8 @@ impl DaemonService {
                 if !detach_errors.is_empty() {
                     return Err(format!("DETACH_PENDING: {}", detach_errors.join("; ")));
                 }
-                let mut value = json!({"ok":true,"removed":removed});
+                let mut value = json!({"ok":true,"committed":true,"removed":outcomes.len(),
+                    "outcomes":outcomes,"detach_status":"complete","warnings":[]});
                 if let Some(error) = damaged_error {
                     super::mcp::add_warning(
                         &mut value,
@@ -3798,7 +3776,7 @@ impl DaemonService {
                         ),
                     );
                 }
-                Ok(detaches.settle(value, true))
+                Ok(detaches.settle(value, false))
             }
             "set_listen_mode" => {
                 let mode = string(action, "listen_mode");
@@ -3953,6 +3931,63 @@ impl DaemonService {
         self.clear_disconnected_candidates();
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn companion_listen_rejects_missing_and_replaced_authority_before_enrollment() -> Result<(), String>
+{
+    let mut fixture = super::event_tests::Fixture::new()?;
+    let s = &mut fixture.service;
+    let authority = s.hub_authority(s.slot("work")?);
+    let mut listen =
+        json!({"op":"listen_session","hub":"work","harness":"agent","session_id":"initial"});
+    assert!(s.validate_companion_action(&listen).is_err());
+    listen["expected_authority"] = authority.clone();
+    for op in [
+        "channel_save",
+        "channel_unpair",
+        "unlisten_session",
+        "set_scope",
+        "set_listen_mode",
+        "human_inbox_update",
+        "set_human_device",
+    ] {
+        let action = json!({"op":op,"hub":"work","expected_authority":authority});
+        assert!(s.validate_companion_action(&action).is_err(), "{op}");
+    }
+    s.validate_companion_action(&listen)?;
+    let queued = s.prepare_action(&listen, None, false)?;
+    let access = s.access.clone();
+    s.mutate_config(|raw| {
+        raw["hubs"]["work"]["enabled"] = json!(false);
+        Ok(())
+    })?;
+    s.reload_slots()?;
+    s.mutate_config(|raw| {
+        raw["hubs"]["work"]["enabled"] = json!(true);
+        Ok(())
+    })?;
+    s.reload_slots()?;
+    assert_ne!(authority, s.hub_authority(s.slot("work")?));
+    assert_eq!(
+        s.validate_companion_action(&listen).unwrap_err(),
+        super::mcp::STALE_HUB
+    );
+    assert_eq!(s.action(&listen).unwrap_err(), super::mcp::STALE_HUB);
+    assert_eq!(
+        run_captured(&Mutex::new(&mut *s), access, &queued).unwrap_err(),
+        super::mcp::STALE_HUB
+    );
+    assert!(!s
+        .state
+        .active()?
+        .iter()
+        .any(|row| row["harness"] == "agent"));
+    listen["expected_authority"] = s.hub_authority(s.slot("work")?);
+    s.validate_companion_action(&listen)?;
+    assert_eq!(s.action(&listen)?["ok"], true);
+    Ok(())
 }
 
 #[cfg(test)]

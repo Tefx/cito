@@ -548,6 +548,67 @@ extension Companion: NSPopoverDelegate {
         rebuild(allowMovingTrackedActions: true)
     }
 
+    // State inputs to mounted controls, not the complete Hub or Settings DTOs.
+    // Badge and StatusItem counters update in place outside this projection.
+    struct MenuInputs: Equatable {
+        struct Drawer: Equatable {
+            let name: String
+            let authority: ControlAuthority
+            let readiness: HubReadiness
+            let authentication: HubReadiness.Recovery?
+            let diagnostic: String?
+        }
+        struct Selection: Equatable {
+            let hub: Drawer
+            let account: String?
+            let workspace: Bool
+            let autoListen: Bool
+            let available, reload, active, offline: Int?
+            let listening, paused, inboxCurrent: Bool
+            let inboxID: String?
+            let revision: Int?
+            let device: ThisMacHuman?
+        }
+        let selected: Selection?
+        let choices: [InventoryPicker.Choice]
+        let attention: [String]
+        let expanded: Drawer?
+        let listeners: [Listener]
+        let fleet: [FleetEntry]
+        let candidates: [Candidate]
+        let discovery: [DiscoveryState]
+        let harnesses: [HarnessMeta]
+        let configured: Bool
+    }
+
+    var menuInputs: MenuInputs {
+        let target = effectiveTargetHub
+        func drawer(_ hub: Hub) -> MenuInputs.Drawer {
+            .init(name: hub.name, authority: ControlAuthority(hub), readiness: hub.readiness,
+                  authentication: hub.authenticationAction, diagnostic: hub.error)
+        }
+        let selected = hubs.first { $0.name == target }.map { hub in
+            let paused = hub.human_paused == true
+            return MenuInputs.Selection(hub: drawer(hub), account: hub.user,
+                workspace: hub.auth_mode == "oidc" && hub.supports_workspace_scope == true, autoListen: hub.auto_listen == true,
+                available: hub.available_count, reload: hub.needs_reload_count, active: hub.fleet_active_count, offline: hub.fleet_offline_count,
+                listening: hub.human_availability == "ACTIVE", paused: paused, inboxCurrent: paused && hub.human_state_status == "current",
+                inboxID: paused ? hub.human_listener_id : nil, revision: paused ? hub.human_control_revision : nil, device: hub.this_mac_human)
+        }
+        let attention = hubs.filter(needsAttention)
+        return .init(selected: selected, choices: showsMenuHubControls ? menuHubChoices() : [],
+            attention: attention.map(\.name), expanded: attention.first { $0.name == menuState.inspectedOtherHub }.map(drawer),
+            listeners: listeners.filter { $0.hub == target && $0.harness != "human" },
+            fleet: fleet.filter { $0.hub == target && $0.is_self_principal && $0.harness != "human" }
+                .map { menuState.isOpen ? $0.withoutRecency : $0 },
+            candidates: menuCandidates(for: target), discovery: discovery.filter { $0.status == "scanning" || $0.status == "error" },
+            harnesses: harnesses, configured: settings?.apps.contains(where: \.isConfigured) == true)
+    }
+
+    private func menuCandidates(for target: String) -> [Candidate] {
+        available.filter { target.isEmpty || $0.listening_hubs?.contains(target) != true }
+    }
+
     private func menuHubChoices() -> [InventoryPicker.Choice] {
         hubs.map { hub in
             let singleLocal = hubs.count == 1 && hub.is_builtin == true
@@ -880,7 +941,7 @@ extension Companion: NSPopoverDelegate {
         var activeRows: [(id: String, view: NSView)] = []
         let targetHubObj = humanHub
         let hubConnected = targetReadiness == .connected
-        let hubAvailable = available.filter { targetHub.isEmpty || $0.listening_hubs?.contains(targetHub) != true }
+        let hubAvailable = menuCandidates(for: targetHub)
         let availableTotal = max(targetHubObj?.available_count ?? 0, hubAvailable.count)
         let candidatesByHarness = Dictionary(grouping: hubAvailable, by: \.harness)
         let availableHarnesses = candidatesByHarness.keys.sorted {

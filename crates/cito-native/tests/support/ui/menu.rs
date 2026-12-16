@@ -957,6 +957,81 @@ fn stop_all_real_daemon_receipts_settle_mutation_and_idempotent_success() {
     });
 }
 #[test]
+fn stop_all_preserves_local_retirement_and_reports_only_pending_remote_targets() {
+    let _lock = serial();
+    let f = Fixture::new(json!({"hubs":{"local":{"url":"local://","autoListen":true}}}));
+    let meta = f.provider("delivered");
+    let mut cycle = RelayLoop::new(&f);
+    f.tool("cito_listen", json!({"about":"First session"}), meta);
+    fs::write(f.state.join("plugins/fixture/options.json"),json!({"session_id":"session-2","status":"alive","outcome":"delivered","endpoint_pid":std::process::id()}).to_string()).unwrap();
+    f.action_ok(
+        json!({"op":"listen_session","hub":"local","harness":"fixture","session_id":"session-2"}),
+    );
+    cycle.until(|s| s.menu("stop_all")["enabled"] == true);
+    let backend = f.db("hub.sqlite");
+    backend.execute("CREATE TRIGGER reject_one_detach BEFORE UPDATE ON hub_kv WHEN json_extract(CAST(OLD.value AS TEXT),'$.session_id')='session-1' BEGIN SELECT RAISE(ABORT,'Target unavailable'); END", &[]).unwrap();
+    cycle.control("stop_all");
+    wait(|| cycle.pump_through(|frame| frame["source_op"] == "unlisten_all"));
+    let receipt = cycle.frames.last().unwrap();
+    let (action, status, result) = cycle
+        .results
+        .iter()
+        .find(|(a, _, _)| a["op"] == "unlisten_all")
+        .unwrap();
+    assert_eq!(*status, 200, "{result}");
+    assert_eq!(receipt["request_id"], action["request_id"]);
+    for key in [
+        "ok",
+        "committed",
+        "removed",
+        "detach_status",
+        "outcomes",
+        "warnings",
+    ] {
+        assert_eq!(receipt[key], result[key], "{key}");
+    }
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["committed"], true);
+    assert_eq!(result["removed"], 2);
+    assert_eq!(result["detach_status"], "pending");
+    assert_eq!(result["warnings"].as_array().unwrap().len(), 1);
+    assert_eq!(f.snapshot()["hubs"][0]["auto_listen"], false);
+    let rows = f.rows("SELECT listener_id,session_id,status,user_stopped FROM local_listeners WHERE harness='fixture'");
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let pending = row["session_id"] == "session-1";
+        assert_eq!(row["status"], "UNLISTENED");
+        assert_eq!(row["user_stopped"], 1);
+        let outcome = result["outcomes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|target| target["listener_id"] == row["listener_id"])
+            .unwrap();
+        assert_eq!(outcome["hub"], "local");
+        assert_eq!(outcome["removed"], true);
+        assert_eq!(
+            outcome["detach_status"],
+            if pending { "pending" } else { "complete" }
+        );
+        assert_eq!(outcome["error"].is_string(), pending);
+        let remote = backend.query("SELECT json_extract(CAST(value AS TEXT),'$.state') AS state FROM hub_kv WHERE key=?", &[row["listener_id"].clone()]).unwrap();
+        assert_eq!(
+            remote[0]["state"],
+            if pending { "ACTIVE" } else { "UNLISTENED" }
+        );
+    }
+    let settled = inspect(&f, cycle.ui);
+    assert_eq!(settled["pending_controls"], json!([]));
+    assert!(
+        nodes(&settled.menu("menu_error_row")["children"])
+            .iter()
+            .any(|row| row["text"] == result["warning"]),
+        "{receipt}"
+    );
+}
+
+#[test]
 fn menu_stop_and_detach_keep_hub_device_and_session_scopes_distinct() {
     let _lock = serial();
     let host = Fixture::new(json!({}));
@@ -2349,6 +2424,7 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
     let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
+    frame["hubs"][1]["action_authority"] = json!({"hub":"work","instance":"displayed","epoch":3,"endpoint":"https://example.com","principal_id":"none#alice","auth_mode":"none"});
     frame["available"]=json!((0..5).map(|i|json!({"harness":"fixture","session_id":format!("candidate-{i}"),"title":format!("Candidate {i}"),"cwd":if i == 1 { "~/Documents/A-very-long-ancestor/Projects/service" } else if i == 2 { "~/Documents/Projects/VeryLongParentDirectory/project-directory-with-long-name" } else if i == 3 { "/srv/Documents/A-very-long-ancestor/Projects/service" } else if i == 4 { "/srv/Documents/Projects/VeryLongParentDirectory/project-directory-with-long-name" } else { "/tmp/work" },"branch":"main","endpoint_pid":4242,"listening_hubs":["personal"]})).collect::<Vec<_>>());
     send_ui_fixture(&f, p, frame.clone());
     assert_eq!(
@@ -2453,6 +2529,10 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
             v["op"] == "listen_session" && v["hub"] == "work" && v["session_id"] == "candidate-0"
         })
     });
+    assert_eq!(
+        latest(&f, p, "listen_session")["expected_authority"],
+        frame["hubs"][1]["action_authority"]
+    );
     for appearance in ["dark", "light"] {
         let picker = inspect_as(&f, p, Some(appearance)).menu("menu_hub_picker");
         assert_eq!(picker["kind"], "popup");

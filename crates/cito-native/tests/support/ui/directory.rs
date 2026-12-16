@@ -1282,6 +1282,11 @@ fn local_candidate_quick_select_and_correlated_listen_promote_without_sending() 
         .is_none());
     let listen = latest(&f, ui, "listen_session");
     assert_eq!(listen["session_id"], "session-1");
+    assert_eq!(
+        listen["expected_authority"],
+        f.snapshot()["hubs"][0]["action_authority"]
+    );
+    assert!(listen["expected_authority"]["instance"].is_string());
     assert!(listen.get("title").is_none());
     let promoted = cycle.until(|s| {
         s["directory_matched_count"] == 1 && !s.directory("dir_section:network").is_null()
@@ -2510,6 +2515,8 @@ fn directory_actions_follow_the_mounted_projection_not_refresh_latency() {
     let copy = "copy_dir:personal:review";
 
     frame["directory_online_count"] = json!(3);
+    frame["directory_revision"] =
+        json!({"order":["personal","work"],"by_hub":{"personal":"peer-added","work":"stable"}});
     send_ui_fixture(&f, p, frame);
     let pending = inspect(&f, p);
     let refresh = latest(&f, p, "query_directory");
@@ -5290,8 +5297,10 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
         let mut changed = state();
         if membership == "listeners" {
             changed["listeners"] = json!([]);
+            changed["directory_revision"] = json!({"order":["personal","work"],"by_hub":{"personal":"stopped","work":"stable"}});
         } else {
             changed["hubs"][0]["enabled"] = json!(false);
+            changed["directory_revision"] = json!({"order":["work"],"by_hub":{"work":"stable"}});
         }
         send_ui_fixture(&f, p, changed);
         inspect(&f, p);
@@ -7050,14 +7059,41 @@ fn activity_bulk_fences_confirmations_after_a_same_name_account_switch() {
             true
         );
         list_command(&f, ui, title);
+        let mounted = inspect_mounted(&f, ui).directory("confirmation_sheet");
+        assert!(mounted.is_object());
+        f.send(ui, f.snapshot());
+        assert_eq!(
+            inspect_mounted(&f, ui).directory("confirmation_sheet")["instance"],
+            mounted["instance"]
+        );
         control(&f, ui, "confirmation_accept");
         let request = latest(&f, ui, op);
         assert!(request["activity_snapshot"].is_string());
-        held.push((ui, request));
+        // Hold both the sent mutation and a second still-open sheet across a real account switch.
+        let open = start(&f);
+        f.send(open, f.snapshot());
+        f.send(
+            open,
+            json!({"op":"test_open_panel","surface":"directory","mode":"activity"}),
+        );
+        f.send(open, f.action_ok(latest(&f, open, "open_directory")));
+        list_command(&f, open, title);
+        assert!(inspect_mounted(&f, open)
+            .directory("confirmation_sheet")
+            .is_object());
+        held.push((ui, request, open, op));
     }
     f.action_ok(json!({"op":"hub_action","action":"switch_account","hub":"work"}));
     wait(|| authenticated(&format!("oidc:{issuer}|shared")));
-    for (ui, request) in held {
+    for (ui, request, open, op) in held {
+        f.send(open, f.snapshot());
+        let cancelled = inspect_mounted(&f, open);
+        assert!(cancelled.directory("confirmation_sheet").is_null());
+        assert_eq!(
+            cancelled.directory("directory_warning_label")["text"],
+            "The activity scope changed. Review it and confirm again."
+        );
+        assert_eq!(f.frames_for(open, op).count(), 0);
         let (status, result) = f.action(request.clone());
         assert_eq!(status, 400, "{result}");
         assert!(result["error"]
@@ -7117,6 +7153,8 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
 
     // A revision-gated state push can have identical summary fields. It must
     // replace the query that may have captured a retired Hub slot.
+    passive["directory_revision"] =
+        json!({"order":["personal","work"],"by_hub":{"personal":"first","work":"first"}});
     send_ui_fixture(&f, p, passive.clone());
     let requery = latest(&f, p, "query_directory");
     assert_ne!(requery["request_id"], first["request_id"]);

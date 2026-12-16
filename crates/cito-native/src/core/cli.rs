@@ -1157,7 +1157,9 @@ fn format_receipt(
         }
         "unlisten" if input["all"] == true => {
             let scope = selected.unwrap_or("all configured Hubs");
-            let policy = if receipt_warnings(payload).is_empty() {
+            let policy = if payload["detach_status"] == "pending" {
+                "Remote cleanup is pending. Check the affected sessions below."
+            } else if receipt_warnings(payload).is_empty() {
                 "Local Auto-Listen turned off."
             } else {
                 "Check warnings for incomplete changes."

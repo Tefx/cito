@@ -528,7 +528,7 @@ impl HubEngine {
                     INSERT INTO hub_event_deliveries SELECT * FROM old_deliveries;
                     DROP TABLE old_deliveries; DROP TABLE old_subscriptions", &[])?;
             }
-            for(table,column,ty)in [("hub_signals","remote_ingress","INTEGER DEFAULT NULL"),("hub_human_channels","remote_ingress","INTEGER DEFAULT NULL"),("hub_pairing_codes","remote_ingress","INTEGER DEFAULT NULL"),("hub_signals","signal_id","TEXT"),("hub_signals","claimed_by_channel","TEXT"),("hub_signals","claim_until_ms","INTEGER"),("hub_signals","acked_at_ms","INTEGER"),("hub_pairing_codes","initial_human_scope","TEXT NOT NULL DEFAULT 'self'"),("hub_pairing_codes","instruction","TEXT"),("hub_pairing_codes","pairing_command","TEXT"),("hub_pairing_codes","pairing_url","TEXT"),("hub_pairing_codes","bot_username","TEXT"),("hub_pairing_codes","redemption_json","TEXT"),("hub_human_channels","delivery_verified_ms","INTEGER"),("hub_channel_deliveries","reservation_id","TEXT"),("hub_channel_deliveries","attempts","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","next_retry_ms","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","last_error","TEXT")]{let columns=c.query(&format!("PRAGMA table_info({table})"),&[])?;if !columns.iter().any(|v|s(v,"name")==column){c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"),&[])?;}}
+            for(table,column,ty)in [("hub_signals","remote_ingress","INTEGER DEFAULT NULL"),("hub_human_channels","remote_ingress","INTEGER DEFAULT NULL"),("hub_pairing_codes","remote_ingress","INTEGER DEFAULT NULL"),("hub_signals","signal_id","TEXT"),("hub_signals","claimed_by_channel","TEXT"),("hub_signals","claim_until_ms","INTEGER"),("hub_signals","acked_at_ms","INTEGER"),("hub_pairing_codes","initial_human_scope","TEXT NOT NULL DEFAULT 'self'"),("hub_pairing_codes","instruction","TEXT"),("hub_pairing_codes","pairing_command","TEXT"),("hub_pairing_codes","pairing_url","TEXT"),("hub_pairing_codes","bot_username","TEXT"),("hub_pairing_codes","redemption_json","TEXT"),("hub_human_channels","delivery_verified_ms","INTEGER"),("hub_human_channels","binding_generation","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","reservation_id","TEXT"),("hub_channel_deliveries","attempts","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","next_retry_ms","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","last_error","TEXT")]{let columns=c.query(&format!("PRAGMA table_info({table})"),&[])?;if !columns.iter().any(|v|s(v,"name")==column){c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"),&[])?;}}
             for sql in ["CREATE INDEX IF NOT EXISTS idx_hub_signals_subject_seq ON hub_signals(subject,seq)","CREATE INDEX IF NOT EXISTS idx_hub_signals_signal_id ON hub_signals(signal_id)","CREATE INDEX IF NOT EXISTS idx_hub_channel_deliveries_recent ON hub_channel_deliveries(plugin_id,principal_id,delivered_ms DESC)"]{c.execute(sql,&[])?;}
             c.execute("CREATE INDEX IF NOT EXISTS idx_hub_kv_principal ON hub_kv(principal_id)", &[])?;
             c.execute("INSERT OR IGNORE INTO hub_meta(key,int_val) VALUES('kv_seq',0)",&[])?;
@@ -1818,6 +1818,28 @@ impl HubEngine {
         if destructive && !reset_user && !reset_hub {
             return Err("INVALID_INPUT: Channel disconnect requires a reset target".into());
         }
+        // Pairing redemption and another Mac's edits can race the daemon's read.
+        // Compare the same row that channel_list projects, inside the write transaction.
+        let check_binding = |c: &Connection| -> Result<(), String> {
+            if let Some(expected) = p.get("expected_channel_binding") {
+                let (cfg, health) = service(c, id)?;
+                let binding = channel_binding(c, id, pid)?.unwrap_or(Value::Null);
+                let pair = pending_pair(c, id, pid)?;
+                if *expected
+                    != channel_binding_revision(
+                        &plugin,
+                        &cfg,
+                        &health,
+                        &binding,
+                        &pair,
+                        admin(Some(caller)).is_ok(),
+                    )
+                {
+                    return Err("CHANNEL_AUTHORITY_MISMATCH: Channel binding changed. Review it before retrying.".into());
+                }
+            }
+            Ok(())
+        };
         let reconcile_bindings = |c: &Connection,
                                   cfg: &Value,
                                   changed: bool|
@@ -1963,6 +1985,7 @@ impl HubEngine {
             let mut events = Vec::new();
             let mut ack_frames = Vec::new();
             self.inner.db.transaction(|c| {
+                check_binding(c)?;
                 if let Some(expected) = expected {
                     check_identity(expected, &service(c, id)?.0)?;
                 }
@@ -1987,7 +2010,7 @@ impl HubEngine {
                     };
                     let enabled = !reset_user && enabled_patch.unwrap_or_else(|| old.as_ref().is_none_or(|b| n(b,"enabled")==1));
                     let boundary = if enabled && old.as_ref().is_none_or(|b| n(b,"enabled")==0) { max_seq(c)? } else { old.as_ref().map(|b| n(b,"last_delivered_seq")).unwrap_or(0) };
-                    c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,enabled,user_config_json,display_label,last_delivered_seq,updated_ms,remote_ingress) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(principal_id,plugin_id) DO UPDATE SET remote_ingress=excluded.remote_ingress,owner_user=excluded.owner_user,enabled=excluded.enabled,user_config_json=excluded.user_config_json,display_label=excluded.display_label,last_delivered_seq=excluded.last_delivered_seq,updated_ms=MAX(updated_ms,excluded.updated_ms)",
+                    c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,enabled,user_config_json,display_label,last_delivered_seq,updated_ms,remote_ingress) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(principal_id,plugin_id) DO UPDATE SET binding_generation=binding_generation+1,remote_ingress=excluded.remote_ingress,owner_user=excluded.owner_user,enabled=excluded.enabled,user_config_json=excluded.user_config_json,display_label=excluded.display_label,last_delivered_seq=excluded.last_delivered_seq,updated_ms=MAX(updated_ms,excluded.updated_ms)",
                         &[json!(binding_pid),json!(id),caller["owner_user"].clone(),json!(if enabled{1}else{0}),json!(serialized),label,json!(boundary),json!(updated_ms),remote_ingress])?;
                     Some((binding_pid.to_owned(), old.as_ref().map(|b|parse(b,"user_config_json")), config))
                 } else {
@@ -2051,6 +2074,7 @@ impl HubEngine {
             return Err("INVALID_INPUT: pairing is not supported".into());
         }
         let (cfg, user, changed, saved_user_ready) = self.inner.db.transaction(|c| {
+            check_binding(c)?;
             let (old, state) = service(c, id)?;
             if op == "human_channel_pair_start" && inbound_mode(&state) == "outbound_only" {
                 return Err("INVALID_INPUT: Pairing requires Replies enabled (Primary mode); link an existing account or enter your destination manually".into());
@@ -2140,6 +2164,7 @@ impl HubEngine {
         let mut events = Vec::new();
         let mut ack_frames = Vec::new();
         self.inner.db.transaction(|c| {
+            check_binding(c)?;
             if changed || hub_patch {
                 retire_service_warnings(c, id)?;
                 let candidates = save_channel_service(c, &plugin, &cfg)?;
@@ -2186,7 +2211,7 @@ impl HubEngine {
             let mut channels=Vec::new();
             let mut bytes = PAGE_OVERHEAD + account.to_string().len();
             let pid = s(caller,"principal_id");
-            for plugin in plugins {
+            for plugin in &plugins {
                 let (cfg,health) = service(c,&plugin.id)?;
                 let binding=channel_binding(c,&plugin.id,pid)?.unwrap_or(Value::Null);
                 let user=parse(&binding,"user_config_json");
@@ -2198,10 +2223,10 @@ impl HubEngine {
                 let mode=inbound_mode(&health);
                 let outbound_only=mode == "outbound_only";
                 let pairing_enabled=pairing_supported && !outbound_only;
-                let hub_ready=ready(&plugin,&cfg,"hub");
-                let user_ready=ready(&plugin,&user,"user");
+                let hub_ready=ready(plugin,&cfg,"hub");
+                let user_ready=ready(plugin,&user,"user");
                 let enabled=!binding.is_null() && n(&binding,"enabled")==1 && user_ready;
-                let pair=one(c,"SELECT code,instruction,pairing_command,pairing_url,bot_username FROM hub_pairing_codes WHERE principal_id IN (?,?) AND plugin_id=? AND consumed_ms IS NULL AND expires_ms>? ORDER BY created_ms DESC, rowid DESC LIMIT 1", &[json!(pid),json!(alternate_oidc_principal(pid)),json!(plugin.id),json!(now_ms())])?.unwrap_or(Value::Null);
+                let pair = pending_pair(c, &plugin.id, pid)?;
                 let status=if hub_ready && !pair.is_null() && !user_ready { "pairing_pending" }
                     else if hub_ready && user_ready && enabled { "ready" }
                     else if hub_ready && user_ready { "paused" }
@@ -2278,7 +2303,7 @@ impl HubEngine {
                     "can_clear_hub":can_configure_hub&&hub_configured_any,"can_edit_personal":can_edit_personal,
                     "can_pair":pairing_enabled&&(hub_ready||can_configure_hub),
                     "supports_outbound_only":plugin.channel.supports_outbound_only,
-                    "inbound_mode":(is_admin || hub_ready).then_some(mode),"service_label":hub_ready.then_some(&health["service_label"]),"service_identity":public_service_identity(&plugin,&cfg),
+                    "inbound_mode":(is_admin || hub_ready).then_some(mode),"service_label":hub_ready.then_some(&health["service_label"]),"service_identity":public_service_identity(plugin,&cfg),
                     "can_test":((hub_ready&&user_ready)||can_edit_personal)&&(hub_ready||can_configure_hub),
                     "can_unpair":user_ready||!pair.is_null(),"error_origin":error_origin,
                     "enabled":enabled,"configured":hub_ready&&user_ready,"inbox_paused":inbox_paused,"delivery_enabled":enabled&&hub_ready&&user_ready&&!inbox_paused,"status":status,"detail":detail,"display_label":binding["display_label"],
@@ -2297,6 +2322,7 @@ impl HubEngine {
                         channel[key] = json!(label);
                     }
                 }
+                channel["channel_binding_revision"] = json!(channel_binding_revision(plugin, &cfg, &health, &binding, &pair, is_admin));
                 bytes += channel.to_string().len() + 1;
                 if bytes >= MAX_RPC_BYTES {
                     return Err("RESOURCE_LIMIT: Channel inventory exceeds response frame budget".into());
@@ -2735,7 +2761,7 @@ impl HubEngine {
             let (service_cfg, _) = service(c, id)?;
             let active = ready(&plugin, &service_cfg, "hub") && ready(&plugin, &config, "user");
             let boundary = if let Some(old) = old.as_ref().filter(|old| n(old,"enabled") != 0) { n(old,"last_delivered_seq") } else { max_seq(c)? };
-            c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,enabled,user_config_json,display_label,last_delivered_seq,updated_ms,remote_ingress) VALUES(?,?,?,1,?,?,?,?,?) ON CONFLICT(principal_id,plugin_id) DO UPDATE SET remote_ingress=excluded.remote_ingress,enabled=1,user_config_json=excluded.user_config_json,display_label=excluded.display_label,last_delivered_seq=excluded.last_delivered_seq,updated_ms=MAX(updated_ms,excluded.updated_ms)",
+            c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,enabled,user_config_json,display_label,last_delivered_seq,updated_ms,remote_ingress) VALUES(?,?,?,1,?,?,?,?,?) ON CONFLICT(principal_id,plugin_id) DO UPDATE SET binding_generation=binding_generation+1,remote_ingress=excluded.remote_ingress,enabled=1,user_config_json=excluded.user_config_json,display_label=excluded.display_label,last_delivered_seq=excluded.last_delivered_seq,updated_ms=MAX(updated_ms,excluded.updated_ms)",
                 &[json!(binding_pid), json!(id), row["owner_user"].clone(), json!(channel_config_json(&config)?), f["display_label"].clone(), json!(boundary), json!(updated_ms),row["remote_ingress"].clone()])?;
             let candidates = replace_destination(c, &plugin, binding_pid, old.as_ref().map(|b|parse(b,"user_config_json")).as_ref(), &config)?;
             c.execute("UPDATE hub_channel_deliveries SET status='failed',attempts=0,next_retry_ms=0,last_error=NULL WHERE plugin_id=? AND principal_id IN (?,?) AND status='failed_permanent'", &[json!(id),json!(binding_pid),json!(alternate_oidc_principal(binding_pid))])?;
@@ -4002,6 +4028,34 @@ fn replace_destination(
     Ok(Vec::new())
 }
 // Preserve the stored binding key: delivery reservations and reply mappings refer to it.
+fn pending_pair(c: &Connection, id: &str, pid: &str) -> Result<Value, String> {
+    Ok(one(c,"SELECT code,instruction,pairing_command,pairing_url,bot_username FROM hub_pairing_codes WHERE principal_id IN (?,?) AND plugin_id=? AND consumed_ms IS NULL AND expires_ms>? ORDER BY created_ms DESC, rowid DESC LIMIT 1", &[json!(pid),json!(alternate_oidc_principal(pid)),json!(id),json!(now_ms())])?.unwrap_or(Value::Null))
+}
+
+/// Personal writes, including redacted edits and pairing callbacks, advance the
+/// generation. Delivery diagnostics, verification and Inbox edits do not.
+fn channel_binding_revision(
+    plugin: &ChannelPlugin,
+    cfg: &Value,
+    health: &Value,
+    binding: &Value,
+    pair: &Value,
+    is_admin: bool,
+) -> String {
+    crate::core::identity::hash(
+        &json!([
+            plugin.id,
+            public_service_identity(plugin, cfg),
+            ready(plugin, cfg, "hub"),
+            binding["binding_generation"],
+            pair["code"],
+            inbound_mode(health),
+            is_admin
+        ])
+        .to_string(),
+    )
+}
+
 fn channel_binding(c: &Connection, id: &str, pid: &str) -> Result<Option<Value>, String> {
     one(c, "SELECT * FROM hub_human_channels WHERE plugin_id=? AND principal_id IN (?,?) ORDER BY principal_id DESC LIMIT 1", &[json!(id),json!(pid),json!(alternate_oidc_principal(pid))])
 }

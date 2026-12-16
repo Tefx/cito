@@ -1100,7 +1100,14 @@ pub fn uninstall_setup_native(
             let receipt: Value = serde_json::from_str(&response.body)
                 .map_err(|_| "Invalid daemon unlisten_all receipt; uninstall aborted")?;
             if response.status == 200 && receipt["ok"] == true {
-                if let Some(warning) = receipt["warning"].as_str() {
+                if receipt["detach_status"] == "pending" {
+                    actions.push(removal_action(
+                        "cito",
+                        state_dir,
+                        &receipt,
+                        "Agent listeners stopped on this Mac",
+                    ));
+                } else if let Some(warning) = receipt["warning"].as_str() {
                     actions.push(cleanup_warning("cito", state_dir, warning));
                 }
             } else if let Some(error) = deferred_detach(response.status, &receipt) {

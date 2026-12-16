@@ -576,9 +576,10 @@ impl DaemonService {
             .map(|slot| self.hub_authority(slot));
         for channel in &mut channels {
             channel["channel_authority"] = json!(authority);
-            channel["channel_binding_revision"] = (status == InventoryStatus::Current)
-                .then(|| super::channels::channel_binding_revision(channel))
-                .map_or(Value::Null, |revision| json!(revision));
+            // Only the Hub owns the destination generation, including redacted fields.
+            if status != InventoryStatus::Current {
+                channel["channel_binding_revision"] = Value::Null;
+            }
             // Suggestions and file paths belong to this daemon, not the target Hub.
             let icon_path = self
                 .plugins

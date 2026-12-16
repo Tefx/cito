@@ -1467,7 +1467,9 @@ extension Companion {
                     if op == "setup_toggle_hub" {
                         guard !live.enabled || resolvedSettingsHubs.filter(\.enabled).count > 1 else { return }
                     }
-                    emit(fields.merging(["op":op, "hub":name]) { _, value in value }, from: .settings)
+                    var action = fields.merging(["op":op, "hub":name]) { _, value in value }
+                    if op == "set_auto_listen" { action["expected_authority"] = hub.action_authority?.wireValue }
+                    emit(action, from: .settings)
                     if op == "set_auto_listen" { rebuildSettingsPanel(tabs: [.hubs]) }
                 }
                 if op == "setup_set_default_hub" || op == "setup_toggle_hub" {

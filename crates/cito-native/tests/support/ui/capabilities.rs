@@ -552,11 +552,13 @@ fn v48_non_admin_channel_authority_and_gateway_health() {
     assert!(after_clear.settings("save_channel:channel").is_null());
     assert_eq!(after_clear.settings("test_channel:channel")["hidden"], true);
     cfg["channels"][0]["can_unpair"] = json!(false);
+    cfg["channel_inventory_status"] = json!("error");
     cfg["channel_inventory_error"] = json!("Service unavailable");
     assert!(channels(&f, ui, &cfg)
         .settings("channels_managed_notice")
         .is_null());
     cfg["channel_inventory_error"] = Value::Null;
+    cfg["channel_inventory_status"] = json!("current");
     cfg["channels"][0]["hub_ready"] = json!(true);
     cfg["channels"][0]["enabled"] = json!(true);
     cfg["channels"][0]["service_label"] = json!("@example_service");
@@ -599,6 +601,7 @@ fn v48_non_admin_channel_authority_and_gateway_health() {
     cfg["channels"][0]["can_clear_hub"] = json!(true);
     cfg["channels"][0]["can_unpair"] = json!(true);
     cfg["channels"][0]["fields"][0]["hidden"] = json!(false);
+    cfg["channel_inventory_status"] = json!("error");
     cfg["channel_inventory_error"] = json!("Inventory refresh failed");
     let stale = channels(&f, ui, &cfg);
     for id in [
@@ -611,6 +614,7 @@ fn v48_non_admin_channel_authority_and_gateway_health() {
         assert_eq!(stale.settings(id)["enabled"], false, "{id}");
     }
     cfg["channel_inventory_error"] = Value::Null;
+    cfg["channel_inventory_status"] = json!("current");
     assert_eq!(
         channels(&f, ui, &cfg).settings("edit_hub_service:channel")["enabled"],
         true

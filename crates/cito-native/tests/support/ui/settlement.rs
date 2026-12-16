@@ -857,6 +857,8 @@ fn blocked_outbound_pipe_keeps_appkit_responsive_and_preserves_order() {
     let query = "a".repeat(512 * 1024);
     let mut changed = state();
     changed["listeners"] = json!([]);
+    changed["directory_revision"] =
+        json!({"order":["personal","work"],"by_hub":{"personal":"stopped","work":"stable"}});
     for frame in [
         state(),
         json!({"op":"test_directory_query","query":query}),

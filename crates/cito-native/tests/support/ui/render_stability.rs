@@ -283,6 +283,83 @@ fn state_replaces_collections_and_updates_scalars() {
 }
 
 #[test]
+fn menu_rebuilds_only_for_rendered_hub_inputs() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    send_ui_fixture(&f, p, frame.clone());
+    f.send(p, json!({"op":"test_menu_open"}));
+    let before = inspect_mounted(&f, p);
+    let instance = before.menu("stop_all")["instance"].clone();
+    assert!(!instance.is_null());
+    for (hub, field) in [
+        (1, "human_ack_on_delivery"),
+        (1, "auto_listen"),
+        (0, "human_ack_on_delivery"),
+    ] {
+        frame["hubs"][hub][field] = json!(true);
+        send_ui_fixture(&f, p, frame.clone());
+        let steady = inspect_mounted(&f, p);
+        assert_eq!(steady.menu("stop_all")["instance"], instance);
+        assert_eq!(steady["rebuilds"], before["rebuilds"]);
+    }
+    frame["hubs"][1]["status"] = json!("offline");
+    send_ui_fixture(&f, p, frame.clone());
+    let attention = inspect_mounted(&f, p);
+    assert!(attention.menu("other_hub_attention:work").is_object());
+    frame["hubs"][0]["human_paused"] = json!(true);
+    send_ui_fixture(&f, p, frame);
+    assert!(inspect_mounted(&f, p).menu("resume_inbox").is_object());
+}
+
+#[test]
+fn another_hubs_shared_ack_revision_does_not_remount_the_open_menu() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    let f = Fixture::new(
+        json!({"default_hub":"local","hubs":{"local":{"url":"local://","autoListen":true},
+        "work":{"url":format!("http://127.0.0.1:{port}"),"autoListen":false}}}),
+    );
+    f.daemon(&[]);
+    let ui = start(&f);
+    let work = |state: &Value| {
+        state["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["name"] == "work")
+            .unwrap()
+            .clone()
+    };
+    wait(|| work(&f.snapshot())["human_control_revision"].is_number());
+    let first = f.snapshot();
+    let remote = work(&first);
+    assert_eq!(remote["status"], "connected");
+    f.send(ui, first);
+    f.send(ui, json!({"op":"test_menu_open"}));
+    let before = inspect_mounted(&f, ui);
+    assert!(!before.menu("stop_all")["instance"].is_null());
+    f.action_ok(
+        json!({"op":"human_inbox_update","hub":"work","principal_id":remote["principal_id"],
+        "expected_control_revision":remote["human_control_revision"],"ack_on_delivery":false}),
+    );
+    let changed = f.snapshot();
+    assert_ne!(
+        remote["human_control_revision"],
+        work(&changed)["human_control_revision"]
+    );
+    assert_eq!(work(&changed)["human_ack_on_delivery"], false);
+    f.send(ui, changed);
+    let after = inspect_mounted(&f, ui);
+    assert_eq!(after["rebuilds"], before["rebuilds"]);
+    assert_eq!(
+        after.menu("stop_all")["instance"],
+        before.menu("stop_all")["instance"]
+    );
+}
+
+#[test]
 fn pushed_remote_and_online_changes_requery_only_the_open_directory() {
     let _lock = serial();
     let (f, p) = ui_fixture();
@@ -307,6 +384,12 @@ fn pushed_remote_and_online_changes_requery_only_the_open_directory() {
     assert!(inspect(&f, p)["rebuilds"].as_u64().unwrap() > before_menu);
 
     frame["directory_online_count"] = json!(3);
+    frame["activity_hub"] = json!("");
+    send_ui_fixture(&f, p, frame.clone());
+    super::lazy_rendering::render_state(&f, p);
+    assert_eq!(queries().len(), initial);
+    frame["directory_revision"] =
+        json!({"order":["personal","work"],"by_hub":{"personal":"first","work":"first"}});
     send_ui_fixture(&f, p, frame.clone());
     send_ui_fixture(&f, p, frame.clone());
     let after_count = super::lazy_rendering::render_state(&f, p);
@@ -350,6 +433,7 @@ fn scoped_directory_revision_refreshes_same_count_rows_not_activity_badges() {
     let mut badge = initial.clone();
     badge["activity_hub"] = json!("");
     badge["unread_count"] = json!(2);
+    badge["directory_online_count"] = json!(42);
     f.send(p, badge);
     assert_eq!(
         super::lazy_rendering::render_state(&f, p)["unread_count"],
@@ -661,6 +745,7 @@ fn mounted_peer_menu_tracks_hub_policy_without_replacing_the_row() {
     row["can_pin"] = json!(true);
     row["can_rename"] = json!(true);
     row["session_id"] = json!("review-session");
+    row["local_binding"] = json!({"listener_id":row["listener_id"],"generation":7,"status":"ACTIVE","revision":"displayed"});
     send_fixture(&f, p, json!({"op":"directory","peers":[row]}));
     let id = "dir_peer:personal:review";
     let pinned = || f.frames_for(p, "set_listen_mode").count();
@@ -689,6 +774,7 @@ fn mounted_peer_menu_tracks_hub_policy_without_replacing_the_row() {
     pin_from_row();
     let pin = latest(&f, p, "set_listen_mode");
     assert_eq!(pin["listener_id"], row["listener_id"]);
+    assert_eq!(pin["expected_binding"], row["local_binding"]);
     assert_eq!(pin["hub"], "personal");
     assert_eq!(pin["listen_mode"], "manual");
 

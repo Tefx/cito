@@ -268,25 +268,6 @@ pub(super) fn reusable_binding(target: &Value, inventory: &Value) -> Option<Valu
         "display_label":crate::core::hub::channel_display_label(&source["display_label"]).unwrap_or("Account")}))
 }
 
-/// Draft/commit fence for a destination. Do not include Inbox policy, delivery
-/// diagnostics, or unrelated SSE traffic in its identity.
-pub(super) fn channel_binding_revision(channel: &Value) -> String {
-    crate::core::identity::hash(
-        &json!([
-            channel["id"],
-            channel["service_identity"],
-            channel["configured"],
-            channel["enabled"],
-            channel["fields"],
-            channel["display_label"],
-            channel["pairing_code"],
-            channel["inbound_mode"],
-            channel["can_configure_hub"]
-        ])
-        .to_string(),
-    )
-}
-
 fn find_channel<'a>(inventory: &'a Value, id: &str) -> Option<&'a Value> {
     inventory["channels"]
         .as_array()?
@@ -340,7 +321,9 @@ fn run_channel_action(
         .as_ref()
         .and_then(|inventory| find_channel(inventory, id));
     if let Some(expected) = action.get("expected_channel_binding") {
-        if !target.is_some_and(|row| *expected == channel_binding_revision(row)) {
+        if !expected.is_string()
+            || !target.is_some_and(|row| *expected == row["channel_binding_revision"])
+        {
             return Err(
                 "CHANNEL_AUTHORITY_MISMATCH: Channel binding changed. Review it before retrying."
                     .into(),
@@ -434,8 +417,9 @@ fn run_channel_action(
         return Err("CHANNEL_AUTHORITY_MISMATCH: Target channel authorization changed".into());
     }
     if let Some(fields) = params.as_object_mut() {
-        for field in ["expected_reuse_source", "expected_channel_binding"] {
-            fields.remove(field);
+        fields.remove("expected_reuse_source");
+        if let Some(expected) = action.get("expected_channel_binding") {
+            fields.insert("expected_channel_binding".into(), expected.clone());
         }
     }
     let result = slot.rpc(rpc, &params)?;
@@ -521,10 +505,7 @@ pub(super) fn dispatch_channel_action(
                 Err(error) => {
                     if kind == ChannelActionKind::Read {
                         // Settings still opens for disabled hubs so they can be restored.
-                        s.emit(
-                            json!({"op":"settings","hub":hub,"settings":s.settings_for_hub(&hub)}),
-                        );
-                        return Ok(json!({"ok":true}));
+                        return Ok(s.open_settings_receipt(&hub, action));
                     }
                     let result = Err(error);
                     s.finish_channel_action(&hub, action, &result, true, false, &Value::Null);
@@ -553,8 +534,7 @@ pub(super) fn dispatch_channel_action(
                     Err(std::sync::TryLockError::WouldBlock)
                 )
             {
-                s.emit(json!({"op":"settings","hub":hub,"settings":s.settings_for_hub(&hub)}));
-                return Ok(json!({"ok":true}));
+                return Ok(s.open_settings_receipt(&hub, action));
             }
             let observed_gen = inventory
                 .cached
@@ -634,9 +614,7 @@ pub(super) fn dispatch_channel_action(
             s.finish_channel_action(&slot.name, action, &result, true, false, &authority);
             settled = true;
         } else if result.is_ok() {
-            s.emit(
-                json!({"op":"settings","hub":slot.name,"settings":s.settings_for_hub(&slot.name)}),
-            );
+            return Ok(s.open_settings_receipt(&slot.name, action));
         }
         result
     })();
@@ -679,6 +657,15 @@ impl DaemonService {
             *entry = Arc::new(ChannelInventory::new(identity));
         }
         entry.clone()
+    }
+
+    fn open_settings_receipt(&self, hub: &str, action: &Value) -> Value {
+        let result = json!({"ok":true,"hub":hub,"source_op":"open_settings","request_id":action["request_id"]});
+        let mut frame = result.clone();
+        frame["op"] = json!("settings");
+        frame["settings"] = self.settings_for_hub(hub);
+        self.emit(frame);
+        result
     }
 
     fn finish_channel_action(

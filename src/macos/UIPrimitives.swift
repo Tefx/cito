@@ -434,7 +434,7 @@ final class SegmentBar: NSView {
 
 /// Menu items keep their full titles and identities even when the button is narrow.
 final class InventoryPicker: NSPopUpButton {
-    struct Choice {
+    struct Choice: Equatable {
         let id: String
         let title: String
         let help: String?
