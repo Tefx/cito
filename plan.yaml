@@ -82016,7 +82016,7 @@ phases:
   - id: v108.repair-verify-findings
     name: Repair Independent Verification Findings (VV-01..04, VR-01..04), Captures
       & Locked 0.32.0 Release Closure
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Closes\
       \ all blocking findings from independent verification passes `v108.verify-visual`\
@@ -82175,3 +82175,52 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-15T22:51:08.991429Z'
+    done_at: '2026-12-16T00:20:27.914082+00:00'
+    evidence: "## Repair Closure Receipt (`v108.repair-verify-findings`)\n- Final\
+      \ HEAD SHA (branch `ux/experience-rebuild`, `Cargo.toml` version `0.32.0`):\
+      \ `bad585d2cd8c8caffe250d944c4c1cf7ec8a64f6` (atop `b820c4ee8db26c62a017623cfe5c63010cf2194d`)\n\
+      - Findings & Sibling Orbits Closed:\n  - `VV-01` (`F09`): `src/macos/SurfaceStates.swift`,\
+      \ `src/macos/SettingsHubsTab.swift`, `crates/cito-native/tests/support/ui/settings_hubs.rs`,\
+      \ `oracle_e2e.rs` — clearing an existing Hub name requests daemon-derived default\
+      \ (`paste_hub_invite` `parse_only`) preserving canonical endpoint identity;\
+      \ live inline validation across create/edit/join drafts verified.\n  - `VV-02`\
+      \ (`F09`): `crates/cito-native/src/core/daemon/projection.rs` (`has_saved_token`\
+      \ boolean without secret), `src/macos/Models.swift`, `src/macos/SurfaceStates.swift`,\
+      \ `src/macos/SettingsHubsTab.swift` — saved-token reuse guidance strictly gated\
+      \ on actual saved credential presence and matching endpoints; changed endpoints\
+      \ and legacy empty-token profiles receive replacement instructions with secret-redaction\
+      \ regressions passing.\n  - `VV-03` (`S07`): `src/macos/UIPrimitives.swift`\
+      \ (`DestructiveConfirmationCell`), `src/macos/ComposerView.swift` — shared native\
+      \ destructive confirmation styling across alerts (`Cancel` default `\\r`); measured\
+      \ RGB contrast across 24 Detach/Unpair PNGs: `6.3095:1` Light (`#BD1924`/white),\
+      \ `4.6713:1` Dark (`#D53943`/white).\n  - `VV-04` (`S07`): `src/macos/MessageReaderView.swift`\
+      \ — `17 pt` primary heading, `20 pt` Markdown level-2 question (`CitoMetrics.questionText`),\
+      \ `16 pt` body (`CitoMetrics.readerText`) verified.\n  - `VR-01` (`F10`): `src/macos/HeadlessOracle.swift`,\
+      \ `src/macos/InboxSurface.swift`, `crates/cito-native/tests/support/ui/{directory,mod,oracle_e2e}.rs`\
+      \ — removed implicit `prepareOffscreenViews()` from `renderPNG`; `activity_row:{key}`\
+      \ / `openActivitySelection` scrolls row into view and `activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selection`\
+      \ passed 5/5 under `--test-threads=2`.\n  - `VR-02` (`S02`): `src/macos/SettingsChannelsTab.swift`,\
+      \ `src/macos/SettingsSurface.swift`, `crates/cito-native/tests/support/ui/settings_channels.rs`\
+      \ — destination-only pause/resume retains mounted `toggle_inbox`, `toggle_this_mac`,\
+      \ tab roots, and picker identities while updating destination status/actions\
+      \ in place.\n  - `VR-03` (`S04`): `src/macos/Companion.swift`, `src/macos/MenuSurface.swift`,\
+      \ `crates/cito-native/tests/support/ui/oracle_e2e.rs` — `refreshMenuActivity()`\
+      \ updates `activity_unread_badge` in place across `0 -> 1 -> ACK -> 0` while\
+      \ preserving `open_activity`, `open_directory`, and `open_settings` identities\
+      \ (5/5 paired runs).\n  - `VR-04` (`F01`, `project_harness_gap`): `bin/cito-test-runner`,\
+      \ `crates/cito-native/tests/support/mod.rs`, `crates/cito-native/tests/support/pi-bridge.mjs`\
+      \ — `CITO_TEST_SCRATCH_DIR`/`TMPDIR` scratch-root support verified cleanly;\
+      \ regenerated 268 Retina PNGs (`target/v108-captures/`, `/tmp/cito-v108-captures/`)\
+      \ and `site/assets/screenshots/*-dark.png` with `diff -qr` parity exit 0.\n\
+      - Full verification on `bad585d2`: `cargo fmt --check`, `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`, all three Swift `-warnings-as-errors` typechecks\
+      \ (also verified on integration HEAD), `cargo test --workspace --locked -- --test-threads=2`\
+      \ (1,492 passed, 0 failed, 10 ignored), Python 3.12.15 `packaging/test_release.py`\
+      \ (64/64 OK), `cargo build --locked --release` (0.32.0, 8/8 strict codesign\
+      \ PASS, 0/0 `HeadlessOracle` via `nm`/`strings`), and isolated signed-bundle\
+      \ smoke (`/tmp/cito-v108-repair-smoke.log`).\n- UNPROVEN: Open native Unpair\
+      \ tracking popup screenshot unavailable offscreen (command/dispatch/confirmation\
+      \ sheet verified); destructive contrast measured from offscreen AppKit captures\
+      \ rather than live desktop photo; 2 opt-in historical upgrade tests requiring\
+      \ prior release binaries not run; privileged VoiceOver/Tab/WindowServer/external\
+      \ OIDC/Telegram/notarization/Homebrew remain excluded."
