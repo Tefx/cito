@@ -83424,7 +83424,7 @@ phases:
   - id: v109.repair-f10-oracle
     name: Repair F10 Compact Settings Viewport Oracle & Remove assert_channels_snapshot
       Shim
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nContext:\n- `v109.gate` (`03398646`) at `0808d9bf` passed\
       \ 16/17 requirements (closing both `F04` and `S05`) and reported one single\
@@ -83506,3 +83506,5 @@ phases:
     depends_on:
     - v109.repair-f04-s05-closure
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-16T10:21:36.887394Z'
