@@ -81987,7 +81987,7 @@ phases:
       git status.'
   - id: v108.gate
     name: Independent FULL Acceptance Gate (v108, no_repo_change)
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Independent\
       \ FULL acceptance gate (`gate.report.v2`) for phase `v108` on the consolidated\
@@ -82048,8 +82048,6 @@ phases:
     - v108.repair-gate-3-remaining
     - v108.repair-gate-2-remaining
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-16T05:20:02.265304Z'
   - id: v108.repair-verify-findings
     name: Repair Independent Verification Findings (VV-01..04, VR-01..04), Captures
       & Locked 0.32.0 Release Closure
