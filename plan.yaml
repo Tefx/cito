@@ -82047,6 +82047,7 @@ phases:
     - v108.repair-gate-g1-g6
     - v108.repair-gate-3-remaining
     - v108.repair-gate-2-remaining
+    - v108.repair-gate-1-remaining
     agent: gate-reviewer
   - id: v108.repair-verify-findings
     name: Repair Independent Verification Findings (VV-01..04, VR-01..04), Captures
@@ -82930,3 +82931,73 @@ phases:
       UNPROVEN: 10 explicitly ignored tests (subprocess workers, opt-in historical-release
       upgrade checks, screenshot gen), non-headless physical desktop/WindowServer/VoiceOver/Tab/IME,
       external OIDC/Telegram/push, formal Developer ID signing/notarization & Homebrew.'
+  - id: v108.repair-gate-1-remaining
+    name: Repair Final v108.gate Blocker (F07 Policy-Blocked Zero-Change Retry) &
+      Locked 0.32.0 Release Closure
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nContext:\n- Closes the final remaining `v108.gate` DELTA blocker\
+      \ (`F07` policy-blocked zero-change retry, reduced from `2 -> 1`) on `git:6487285018eedbadc5d0ccbc82fcde2260124e4b`,\
+      \ followed by locked `0.32.0` binary restaging and full workspace/smoke verification.\n\
+      \nDeliver:\n1. [`F07`] Policy-Blocked Zero-Change Retry Must Not Report `committed:\
+      \ true` (`crates/cito-native/src/core/daemon/http_actions.rs:3757-3787`, `crates/cito-native/tests/support/ui/menu.rs:1164-1192`):\n\
+      \   - In `http_actions.rs` (`unlisten_all`), tighten the inactive-row `UPDATE\
+      \ local_listeners` predicate to `AND (user_stopped != 1 OR retirement_reason\
+      \ IS NOT NULL)` so SQLite `rows > 0` counts ONLY inactive rows whose stop fields\
+      \ actually changed, rather than matching an already-normalized `user_stopped=1,\
+      \ retirement_reason=NULL` row.\n   - Verify retrying a partial stop while the\
+      \ profile directory remains read-only (with zero listener, profile, binding,\
+      \ or detach-queue changes) returns HTTP 500, `ok: false`, `committed: false`,\
+      \ and CLI non-zero exit, while preserving:\n     * Clean idempotent no-op (`local_errors.is_empty()\
+      \ && policy_errors.is_empty()` -> `ok: true, committed: true, removed: 0`);\n\
+      \     * Genuine partial commit when an active listener retires OR an inactive\
+      \ row actually flips `user_stopped=0 -> 1` or clears `retirement_reason` while\
+      \ policy fails (`ok: true, committed: true` + `policy_errors` + `detaches.settle`).\n\
+      \   - Update `crates/cito-native/tests/support/ui/menu.rs:1164-1192` (`stop_all_drains_exact_targets_even_when_auto_listen_publication_fails`)\
+      \ to explicitly test BOTH the zero-change policy-blocked retry (non-zero exit\
+      \ / `committed: false` / HTTP 500) AND an actual inactive-row `user_stopped=0`\
+      \ / `retirement_reason` flip under read-only profile dir (`stopped == true`\
+      \ warning + incomplete Auto-Listen), before writable `setup --uninstall`.\n\
+      2. [Full Gate Verification & Locked `0.32.0` Restaging]:\n   - Run targeted\
+      \ tests, then full `cargo fmt --check`, `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`, all 3 Swift `-warnings-as-errors` typechecks, Python 3.12\
+      \ `packaging/test_release.py`, `cargo test --workspace --locked -- --test-threads=2`,\
+      \ `cargo build --locked --release` (`0.32.0` unchanged, `8/8` strict `codesign`,\
+      \ `0/0` `HeadlessOracle` via `nm`/`strings`), and isolated `daemon <-> AppKit`\
+      \ smoke.\n\nBoundary:\n- Branch `ux/experience-rebuild` only (`main` untouched);\
+      \ `crates/cito-native/Cargo.toml` version stays `0.32.0`; zero edits to `~/.cito`,\
+      \ `/Applications`, `~/Applications/Cito Candidates`, Homebrew, tags, or external\
+      \ accounts; zero real device/account mutations or external sends; English-only\
+      \ with vendor-neutral examples (`personal`, `work`, `alice`, `bob`, `acme/service`,\
+      \ `https://id.example.com`); zero human notifications from workers/orchestrator.\n\
+      - scope.allowed_paths: `crates/cito-native/src/core/**`, `crates/cito-native/tests/**`,\
+      \ `bin/*`, `plugins/*/bin/*`\n- scope.blocked_paths: `plan.yaml`, `.vectl/**`,\
+      \ `crates/cito-native/Cargo.toml`, `~/.cito/**`, `/Applications/**`, `~/Applications/Cito\
+      \ Candidates/**`\n\nAdmit:\n- The final `F07` zero-change retry blocker is closed\
+      \ with discriminating regressions covering both the zero-change policy-blocked\
+      \ retry (`committed: false` / HTTP 500 / CLI non-zero exit) and genuine inactive-row\
+      \ `user_stopped=0` / `retirement_reason` flips under read-only profile dir,\
+      \ plus clean no-op and active partial-commit preservation; `cargo fmt --check`,\
+      \ `cargo clippy --workspace --all-targets -- -D warnings`, all 3 Swift `-warnings-as-errors`\
+      \ typechecks, Python 3.12 `packaging/test_release.py`, `cargo test --workspace\
+      \ --locked -- --test-threads=2`, `cargo build --locked --release` at unchanged\
+      \ `0.32.0` (`8/8` strict `codesign`, `0/0` `HeadlessOracle` via `nm`/`strings`),\
+      \ and isolated `daemon <-> AppKit` smoke all PASS on the final commit with clean\
+      \ `git status`.\n\nRecovery:\n- Fix the inactive-row `UPDATE` predicate and\
+      \ regression coverage cleanly without reintroducing legacy shims/fallbacks,\
+      \ weakening assertions, touching `blocked_paths`, or altering version `0.32.0`."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      -DCITO_HEADLESS_ORACLE src/macos/*.swift && swiftc -typecheck -warnings-as-errors
+      -target arm64-apple-macos13.0 src/macos/*.swift && swiftc -typecheck -warnings-as-errors
+      -target arm64-apple-macos13.0 $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && python3.12 -m unittest packaging/test_release.py && cargo test --workspace
+      --locked -- --test-threads=2 && cargo build --locked --release
+    refs:
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/tests/support/ui/menu.rs
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/setup.rs
+    depends_on:
+    - v108.repair-gate-2-remaining
+    agent: senior-engineer
