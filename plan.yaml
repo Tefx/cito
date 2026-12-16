@@ -83339,7 +83339,7 @@ phases:
       checks.'
   - id: v109.gate
     name: Independent FULL Acceptance Gate (v109, no_repo_change)
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Fresh\
       \ independent `PHASE_GATE / FULL` (`gate.report.v2`) on the repaired candidate\
@@ -83420,5 +83420,3 @@ phases:
     depends_on:
     - v109.repair-f04-s05-closure
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-16T09:58:58.661564Z'
