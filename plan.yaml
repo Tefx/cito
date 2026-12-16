@@ -82044,6 +82044,7 @@ phases:
     - v108.consolidate-docs-captures-release
     - v108.verify-runtime
     - v108.verify-visual
+    - v108.repair-gate-g1-g6
     agent: gate-reviewer
   - id: v108.repair-verify-findings
     name: Repair Independent Verification Findings (VV-01..04, VR-01..04), Captures
@@ -82405,3 +82406,150 @@ phases:
       \ screenshot unavailable offscreen; destructive contrast measured from offscreen\
       \ AppKit captures; 2 opt-in historical upgrade tests not run; privileged VoiceOver/Tab/WindowServer/external\
       \ OIDC/Telegram/notarization/Homebrew remain excluded."
+  - id: v108.repair-gate-g1-g6
+    name: Repair v108.gate Blockers (G1..G6), Wire-Shim Closure & Locked 0.32.0 Release
+      Verification
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nContext:\n- Closes all 6 blocking `v108.gate` (`FAIL` / `CONTRADICTION`)\
+      \ findings (`G1..G6`) plus wire-shim audit findings recorded on `git:23d523a65aa471aa9351ea391612db5ba3f8dc94`,\
+      \ together with their coupled Rust<->Swift Producer-Consumer seams and 1-hop\
+      \ horizontal sibling orbits via downward projection (`Pi_down` — zero UI shadow\
+      \ layout/diff engine, zero flag soup, zero weakened assertions), followed by\
+      \ locked `0.32.0` binary restaging and full workspace/smoke verification.\n\n\
+      Deliver:\n1. [`G1` / `F02`, `S01`] `open_settings` Request Correlation & Passive\
+      \ Inventory Independence (`crates/cito-native/src/core/daemon/channels.rs`,\
+      \ `crates/cito-native/src/core/daemon/ui_ipc.rs`, `crates/cito-native/src/core/daemon/http_actions.rs`,\
+      \ `src/macos/Companion.swift`, `src/macos/SettingsChannelsTab.swift`, `src/macos/SettingsSurface.swift`,\
+      \ `src/macos/SurfaceStates.swift`):\n   - Correlate `open_settings` success\
+      \ and failure receipts at the daemon producer with `request_id`, `source_op:\
+      \ \"open_settings\"`, and `hub`.\n   - In `src/macos/Companion.swift` (`1093-1120`,\
+      \ `1569-1573`), `SettingsChannelsTab.swift`, `SettingsSurface.swift`, and `SurfaceStates.swift`:\
+      \ keep passive inventory observations (`acceptSettings` / `settingsChannels.inventory`)\
+      \ completely independent of pending `open_settings` request settlement so passive\
+      \ inventory frames never retire `settingsChannels.subscription?.request` before\
+      \ its own response or timeout arrives (preventing correlated failures from being\
+      \ discarded as late).\n   - Remove `failedSubscriptionHub` and legacy `channel_inventory_status\
+      \ == nil` inference (`Companion.swift:1094-1100`, `SettingsChannelsTab.swift:844-853`,\
+      \ `SettingsSurface.swift:179`).\n2. [`G2` / `F06`] Hub-Commit Personal Channel\
+      \ Binding Fence, Queued `listen_session` Authority Enforcement & Removal of\
+      \ Daemon Fence Reconstruction (`crates/cito-native/src/core/daemon/channels.rs`,\
+      \ `crates/cito-native/src/core/hub.rs`, `crates/cito-native/src/core/daemon/http_actions.rs`,\
+      \ `crates/cito-native/src/core/daemon/mcp.rs`, `src/macos/Companion.swift`):\n\
+      \   - In `channels.rs` (`333-446`) and `hub.rs` (`1921-1988` `save_human_channel`):\
+      \ stop stripping `expected_channel_binding` before `slot.rpc`; pass `expected_channel_binding`\
+      \ into `hub.rs` and verify it **inside** the Hub transaction before mutating\
+      \ `hub_human_channels` (failing closed with `CHANNEL_AUTHORITY_MISMATCH` if\
+      \ another Mac modified the personal binding in between).\n   - In `http_actions.rs`\
+      \ (`1621-1631`, `3362-3424`), `mcp.rs`, and `Companion.swift` (`195`, `653`\
+      \ `hubBoundOps`): include `listen_session` in `authority_bound_action` / `hubBoundOps`,\
+      \ send captured `expected_authority` from both Menu and Directory Listen, and\
+      \ validate `expected_authority` at ingress AND inside `ToolCall::Listen` against\
+      \ the live slot so queued enrollment can never bind a same-name replacement\
+      \ Hub.\n   - Audit and remove legacy daemon reconstruction of missing incoming\
+      \ fences in `http_actions.rs:2891-2960` (`bind_companion_action`) so companion\
+      \ IPC frames supply explicit captured fences rather than silently inferring\
+      \ them on the daemon side; update any legacy test inputs that omitted fences\
+      \ to supply current explicit fences from displayed projections.\n3. [`G3` /\
+      \ `F07`] Bound Bulk Stop (`unlisten_all`) Reporting Committed Local Result &\
+      \ Per-Target Pending Cleanup (`crates/cito-native/src/core/daemon/http_actions.rs`,\
+      \ `crates/cito-native/src/core/daemon/mcp.rs`, `crates/cito-native/src/core/cli.rs`,\
+      \ `crates/cito-native/src/core/setup.rs`, `src/macos/Companion.swift`, `src/macos/MenuSurface.swift`,\
+      \ `crates/cito-native/tests/**`):\n   - In `http_actions.rs` (`3726-3790`) and\
+      \ `mcp.rs` (`273-303`) plus callers (`cli.rs`, `setup.rs`, `Companion.swift`,\
+      \ `MenuSurface.swift`, tests): when `unlisten_all` commits local listener retirement\
+      \ and Auto-Listen policy changes but remote detach cleanup fails on one or more\
+      \ targets, return the committed local result (`committed: true`, `removed`,\
+      \ per-target local outcomes) together with structured per-target pending cleanup\
+      \ status/warnings (`detach_status: \"pending\"`, per-target errors) instead\
+      \ of losing the committed local state inside a bare `DETACH_PENDING` error.\n\
+      4. [`G4` / `F08`] Visible Stale-Target Cancellation for Inbox Bulk Confirmation\
+      \ Sheets (`src/macos/InboxSurface.swift`, `src/macos/DirectorySurface.swift`,\
+      \ `src/macos/UIPrimitives.swift`):\n   - Attach a `ConfirmationSheet.Binding`\
+      \ (matching Channels Unpair semantics) to `confirmActivityBulk` (`InboxSurface.swift:87-118`)\
+      \ and ensure `invalidateDirectoryAuthority` (`DirectorySurface.swift:247-284`)\
+      \ does not silently `.cancelled`-dismiss a bound confirmation sheet — routing\
+      \ in-scope account/authority replacement through visible stale-target cancellation\
+      \ (`\"The activity scope changed...\"` / `settleDirectoryAction` notice, no\
+      \ mutation) while keeping explicit Escape/Cancel/close as ordinary cancellation.\n\
+      5. [`G5` / `S04`] Narrow Rendered-Input Invalidation for Open Menu (`src/macos/Companion.swift`,\
+      \ `src/macos/MenuSurface.swift`):\n   - In `Companion.swift` (`1884-1908`) and\
+      \ `MenuSurface.swift` (`599-698`): compare a narrow Menu-rendered projection\
+      \ (only the inputs and captured authorities actually rendered by the open Menu\
+      \ / switcher) instead of `h != hubs`, so changing only `human_ack_on_delivery`\
+      \ (or other non-Menu fields) on an unselected healthy Hub never remounts steady\
+      \ non-entrance Menu controls.\n6. [`G6` / `S05`] Remove Legacy Directory Activity/Count\
+      \ Fallback (`src/macos/Companion.swift`, `crates/cito-native/tests/support/ui/*.rs`):\n\
+      \   - In `Companion.swift` (`1847`, `1912-1918`): delete `hasDirectoryRevision`\
+      \ and `legacyDirectoryChange` so Directory requeries on `state` strictly via\
+      \ `directoryRevisionChanged` and `scopedAuthorityChanged`, updating any affected\
+      \ UI harness tests (`crates/cito-native/tests/support/ui/*.rs`) to drive current\
+      \ daemon `directory_revision` values.\n7. [Full Verification & Locked `0.32.0`\
+      \ Packaging Closure]:\n   - Add discriminating parameter-matrix tests covering\
+      \ every `G1..G6` closure across Rust core/daemon/hub and AppKit UI suites (zero\
+      \ weakened assertions).\n   - Update `docs/DESIGN.md` / `docs/EXPERIENCE.md`\
+      \ only if any documented wire/contract detail changed (English-only, vendor-neutral\
+      \ examples).\n   - Rebuild/restage `0.32.0` shipping binaries (`cargo build\
+      \ --locked --release`, `8/8` strict `codesign --verify --deep --strict`, `0/0`\
+      \ `HeadlessOracle` via `nm`/`strings` in `bin/cito-ui-darwin-arm64`), run `cargo\
+      \ fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, all\
+      \ 3 Swift `-warnings-as-errors` typechecks, full `cargo test --workspace --locked\
+      \ -- --test-threads=2`, Python `python3 -m unittest packaging/test_release.py`,\
+      \ and isolated `daemon <-> AppKit` smoke.\n\nBoundary:\n- Branch `ux/experience-rebuild`\
+      \ only (`main` untouched); `crates/cito-native/Cargo.toml` version stays `0.32.0`;\
+      \ zero edits to `~/.cito`, `/Applications`, `~/Applications/Cito Candidates`,\
+      \ Homebrew, tags, or external accounts; zero real device/account mutations or\
+      \ external sends; English-only with vendor-neutral examples (`personal`, `work`,\
+      \ `alice`, `bob`, `acme/service`, `https://id.example.com`); zero human notifications\
+      \ from workers/orchestrator.\n- scope.allowed_paths: `crates/cito-native/src/core/**`,\
+      \ `crates/cito-native/tests/**`, `src/macos/*.swift`, `bin/*`, `plugins/*/bin/*`,\
+      \ `docs/**`\n- scope.blocked_paths: `plan.yaml`, `.vectl/**`, `crates/cito-native/Cargo.toml`,\
+      \ `~/.cito/**`, `/Applications/**`, `~/Applications/Cito Candidates/**`\n\n\
+      Admit:\n- All six blockers (`G1..G6`) and wire-shim audit findings are closed\
+      \ across their Rust<->Swift Producer-Consumer seams and horizontal sibling orbits\
+      \ via downward projection (`Pi_down`), with discriminating parameter-matrix\
+      \ regressions and zero weakened assertions; `cargo fmt --check`, `cargo clippy\
+      \ --workspace --all-targets -- -D warnings`, all 3 Swift `-warnings-as-errors`\
+      \ typechecks, `cargo test --workspace --locked -- --test-threads=2`, `python3\
+      \ -m unittest packaging/test_release.py`, `cargo build --locked --release` at\
+      \ unchanged `0.32.0` (`8/8` strict `codesign`, `0/0` `HeadlessOracle` via `nm`/`strings`),\
+      \ and isolated `daemon <-> AppKit` smoke all PASS on the final commit with clean\
+      \ `git status`.\n\nRecovery:\n- Close root causes across coupled Rust<->Swift\
+      \ seams via downward projection without reintroducing legacy shims/fallbacks,\
+      \ weakening assertions, touching `blocked_paths`, or altering version `0.32.0`."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      -DCITO_HEADLESS_ORACLE src/macos/*.swift && swiftc -typecheck -warnings-as-errors
+      -target arm64-apple-macos13.0 src/macos/*.swift && swiftc -typecheck -warnings-as-errors
+      -target arm64-apple-macos13.0 $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && python3 -m unittest packaging/test_release.py && cargo test --workspace --locked
+      -- --test-threads=2 && cargo build --locked --release
+    evidence_template: 'HEAD SHA (branch ux/experience-rebuild, Cargo.toml 0.32.0):
+      <sha>; G1..G6 closure witnesses (file:line + test names); cargo fmt/clippy/3x
+      swiftc/cargo test --workspace --locked -- --test-threads=2/packaging test_release.py
+      receipts; cargo build --locked --release + 8/8 strict codesign + 0/0 HeadlessOracle
+      (nm/strings); isolated daemon<->AppKit smoke log; UNPROVEN exclusions.'
+    refs:
+    - crates/cito-native/src/core/daemon/channels.rs
+    - crates/cito-native/src/core/daemon/ui_ipc.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - src/macos/Companion.swift
+    - src/macos/SettingsChannelsTab.swift
+    - src/macos/SettingsSurface.swift
+    - src/macos/SurfaceStates.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/UIPrimitives.swift
+    - src/macos/MenuSurface.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/settings_channels.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    depends_on:
+    - v108.verify-runtime
+    - v108.verify-visual
+    agent: senior-engineer
