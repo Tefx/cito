@@ -948,6 +948,7 @@ fn stop_all_real_daemon_receipts_settle_mutation_and_idempotent_success() {
     let (status, result) =
         f.action(json!({"op":"unlisten_all","hub":"local","request_id":"stop-noop"}));
     assert_eq!(status, 200);
+    assert_eq!(result["ok"], true);
     assert_eq!(result["removed"], 0);
     assert_eq!(result["committed"], true);
     assert_eq!(result["local_errors"], json!([]));
@@ -1125,15 +1126,22 @@ fn stop_two_sessions(read_only: bool) {
         read_only
     );
     assert_eq!(f.snapshot()["hubs"][0]["auto_listen"], read_only);
-    let rows = f.rows("SELECT listener_id,session_id,status,user_stopped FROM local_listeners WHERE harness='fixture'");
+    let listeners = || {
+        f.rows(
+            "SELECT listener_id,session_id,status,user_stopped,retirement_reason
+                FROM local_listeners WHERE harness='fixture' ORDER BY session_id",
+        )
+    };
+    let rows = listeners();
     assert_eq!(rows.len(), 2);
     let queue = f.rows("SELECT listener_id FROM pending_hub_detaches WHERE hub='local'");
     assert_eq!(queue.len(), 1);
-    for row in rows {
+    for row in &rows {
         let pending = row["session_id"] == "session-1";
         assert_eq!(queue[0]["listener_id"] == row["listener_id"], pending);
         assert_eq!(row["status"], "UNLISTENED");
         assert_eq!(row["user_stopped"], 1);
+        assert_eq!(row["retirement_reason"], Value::Null);
         let outcome = result["outcomes"]
             .as_array()
             .unwrap()
@@ -1162,18 +1170,66 @@ fn stop_two_sessions(read_only: bool) {
         "{receipt}"
     );
     if read_only {
-        // Existing inactive rows still accept user_stopped even without a retirement.
+        let stop = || f.command(NATIVE, &["unlisten", "--all", "--hub", "local"], "");
+        let uninstall = || f.command(NATIVE, &["setup", "--uninstall", "--json"], "");
+        let before = fs::read(&f.config).unwrap();
         fs::set_permissions(profile, fs::Permissions::from_mode(0o500)).unwrap();
-        let (stopped, out, err) = f.command(NATIVE, &["unlisten", "--all", "--hub", "local"], "");
-        let (ok, setup, error) = f.command(NATIVE, &["setup", "--uninstall", "--json"], "");
+        let (status, retry) = f.action(json!({"op":"unlisten_all","hub":"local"}));
+        let (stopped, out, err) = stop();
+        let (ok, setup, error) = uninstall();
+        fs::set_permissions(profile, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(status, 500, "{retry}");
+        assert_eq!(retry["ok"], false);
+        assert_eq!(retry["committed"], false);
+        assert_eq!(retry["removed"], 0);
+        assert_eq!(retry["outcomes"], json!([]));
+        assert_eq!(retry["local_errors"], json!([]));
+        assert_eq!(retry["policy_errors"].as_array().unwrap().len(), 1);
+        assert!(!stopped, "{out} {err}");
+        assert!(!ok, "{setup} {error}");
+        assert!(error.contains("Uninstall aborted"), "{error}");
+        for diagnostic in [err, error] {
+            assert!(
+                diagnostic.contains("Auto-Listen could not be turned off"),
+                "{diagnostic}"
+            );
+        }
+        assert_eq!(fs::read(&f.config).unwrap(), before);
+        assert_eq!(listeners(), rows);
+        assert_eq!(
+            f.rows("SELECT listener_id FROM pending_hub_detaches WHERE hub='local'"),
+            queue
+        );
+        assert_eq!(f.snapshot()["hubs"][0]["auto_listen"], true);
+
+        // Either inactive field can independently make the stop durable.
+        let db = f.db("state.sqlite");
+        db.execute(
+            "UPDATE local_listeners SET user_stopped=0 WHERE listener_id=?",
+            &[rows[0]["listener_id"].clone()],
+        )
+        .unwrap();
+        fs::set_permissions(profile, fs::Permissions::from_mode(0o500)).unwrap();
+        let (stopped, out, err) = stop();
         fs::set_permissions(profile, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(stopped, "{out} {err}");
+        assert!(out.contains("Removed: 0"), "{out}");
         assert!(
             out.contains("Local Auto-Listen update incomplete"),
             "{out} {err}"
         );
         assert!(!out.contains("Auto-Listen turned off"));
         assert!(err.contains("Auto-Listen could not be turned off"), "{err}");
+        assert_eq!(listeners(), rows);
+
+        db.execute(
+            "UPDATE local_listeners SET retirement_reason='user' WHERE listener_id=?",
+            &[rows[0]["listener_id"].clone()],
+        )
+        .unwrap();
+        fs::set_permissions(profile, fs::Permissions::from_mode(0o500)).unwrap();
+        let (ok, setup, error) = uninstall();
+        fs::set_permissions(profile, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(ok, "{setup} {error}");
         let report: Value = serde_json::from_str(&setup).unwrap();
         assert!(
@@ -1184,6 +1240,30 @@ fn stop_two_sessions(read_only: bool) {
                         detail.contains("Auto-Listen could not be turned off")
                     })
             }),
+            "{report}"
+        );
+        assert_eq!(listeners(), rows);
+        assert_eq!(fs::read(&f.config).unwrap(), before);
+
+        backend
+            .execute("DROP TRIGGER reject_one_detach", &[])
+            .unwrap();
+        f.daemon(&[]);
+        let (stopped, out, err) = stop();
+        assert!(
+            stopped && out.contains("Auto-Listen turned off") && err.is_empty(),
+            "{out} {err}"
+        );
+        assert_eq!(read_json(&f.config)["hubs"]["local"]["autoListen"], false);
+        let (ok, setup, error) = uninstall();
+        assert!(ok, "{setup} {error}");
+        let report: Value = serde_json::from_str(&setup).unwrap();
+        assert!(
+            report["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|a| a["status"] != "warning"),
             "{report}"
         );
     }

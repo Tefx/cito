@@ -3758,7 +3758,8 @@ impl DaemonService {
                 for name in targets {
                     match self.state.db.execute(
                         "UPDATE local_listeners SET user_stopped=1,retirement_reason=NULL
-                         WHERE hub=? AND harness!='human' AND status NOT IN ('FENCED_INACTIVE','ACTIVE')",
+                         WHERE hub=? AND harness!='human' AND status NOT IN ('FENCED_INACTIVE','ACTIVE')
+                           AND (user_stopped!=1 OR retirement_reason IS NOT NULL)",
                         &[json!(name)],
                     ) {
                         Ok(rows) => durable_commit |= rows > 0,
