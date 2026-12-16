@@ -82229,7 +82229,7 @@ phases:
   - id: v108.repair-hub-form-preview-f09
     name: Repair Hub Form Pre-Submit Preview & Retargeted Join Token Guidance (VV-01,
       VV-02 / F09), Captures & Locked 0.32.0 Release Closure
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Closes\
       \ blocking `F09` findings `VV-01` and `VV-02` reported by `uiux-auditor` (`a2bfa3e9`)\
@@ -82341,3 +82341,37 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-16T00:38:26.815318Z'
+    done_at: '2026-12-16T01:25:14.841748+00:00'
+    evidence: "## Repair Closure Receipt (`v108.repair-hub-form-preview-f09`)\n- Final\
+      \ HEAD SHA (branch `ux/experience-rebuild`, `Cargo.toml` version `0.32.0`):\
+      \ `6ddf431c3a2a73edff173d224116bda373acb313`\n- Findings & Sibling Orbits Closed:\n\
+      \  - `VV-01` (`F09`): `src/macos/SettingsHubsTab.swift:1308`, `src/macos/SurfaceStates.swift:680`,\
+      \ `src/macos/Companion.swift:1356,1644`, `crates/cito-native/src/core/daemon/http_actions.rs:852,1358,1367`\
+      \ (`HubSaveTarget`), `crates/cito-native/src/core/daemon/tests.rs:2045`, `crates/cito-native/tests/support/ui/settings_hubs.rs:2077`\
+      \ — blank-name Add, Reset, and unnamed Join gate submission via `requestHubPreview()`\
+      \ until `proposedName` is visible (`hub_default_name` scrolled into view on\
+      \ compact viewports), and `setup_save_hub` compares `expected_name` against\
+      \ `HubSaveTarget` returning an uncommitted `committed: false` review when discovery\
+      \ advertises or collision-suffixes a different name before confirmation.\n \
+      \ - `VV-02` (`F09`): `src/macos/SurfaceStates.swift:63,154` (`join.reviewed(edits)`),\
+      \ `crates/cito-native/tests/support/ui/settings_hubs.rs:2393` — saved-token\
+      \ reuse guidance strictly requires matching reviewed selector and canonical\
+      \ endpoint (`join.reviewed(join.edits(in: self))`); retargeting a reviewed join\
+      \ to an unused Hub name suppresses saved-token reuse guidance immediately while\
+      \ preserving invite-token guidance with zero secret exposure.\n- Captures &\
+      \ Assets:\n  - Regenerated 268 Retina PNGs in `target/v108-captures/` & `/tmp/cito-v108-captures/`\
+      \ (`diff -qr` exit 0); refreshed 6 tracked `site/assets/screenshots/*-dark.png`\
+      \ with deterministic export `diff -qr` exit 0.\n- Final-commit Verification\
+      \ on `6ddf431c`:\n  - `cargo fmt --check`: PASS\n  - `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`: PASS\n  - Swift `-warnings-as-errors` typechecks\
+      \ (all / `-DCITO_HEADLESS_ORACLE` / shipping): 3/3 PASS (also verified on integration\
+      \ HEAD)\n  - Python 3.12.15 `packaging/test_release.py`: 64/64 PASS\n  - `cargo\
+      \ test --workspace --locked -- --test-threads=2`: 1,493 passed (730 library,\
+      \ 63 bin, 700 native), 0 failed, 10 ignored\n  - `cargo build --locked --release`\
+      \ (`0.32.0`): PASS, 8/8 `codesign --verify --deep --strict` PASS, 0/0 `HeadlessOracle`\
+      \ via `nm` and `strings`\n  - Isolated `daemon <-> AppKit` smoke (`/tmp/cito-v108-f09-smoke.log`):\
+      \ PASS (health, reopen_ack, `@self` unread `0->1->0`, restart opt-out, stale-authority\
+      \ rejection, clean teardown)\n- UNPROVEN: Open native Unpair tracking popup\
+      \ screenshot unavailable offscreen; destructive contrast measured from offscreen\
+      \ AppKit captures; 2 opt-in historical upgrade tests not run; privileged VoiceOver/Tab/WindowServer/external\
+      \ OIDC/Telegram/notarization/Homebrew remain excluded."
