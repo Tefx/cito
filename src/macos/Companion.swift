@@ -445,8 +445,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             updateComposerPendingPresentation()
         }
         invalidateMenuAuthority(hub)
-        localCandidates.removeAll { $0.hub == hub }
-        if serverDirectoryHub.isEmpty || serverDirectoryHub == hub { localCandidateTotal = nil }
         invalidateDirectoryAuthority(hub)
         fleet.removeAll { $0.hub == hub }
         for target in feedback.deadlines(for: .menuCopy).keys {
@@ -1812,14 +1810,15 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             let nextUnread = frame.unread_count ?? unreadCount
             let previouslyShowHub = showDirectoryRowHub
             let previousDirectoryHubs = enabledDirectoryHubs
-            let previousDirectoryHub = directoryHub
-            let liveChanges = changedHubAuthorities(from: hubs, to: h, live: true)
-            for hub in liveChanges.union(settingsChanges) {
+            // Capture the settled scope before authority retirement can end the visit.
+            let watch = directoryWatch
+            let authorityChanges = changedHubAuthorities(from: hubs, to: h, live: true).union(settingsChanges)
+            for hub in authorityChanges {
                 let replacement = settingsChanges.contains(hub) ? nextSettings?.hubs.first { $0.name == hub } : h.first { $0.name == hub }
                 invalidateHubAuthority(hub, replacement: replacement)
             }
             let listenerRowsChanged = l != listeners
-            let directoryRevisionChanged = frame.directory_revision.map { workspaceNavigation.observeDirectoryRevision($0) } ?? false
+            let directoryRevisionChanged = frame.directory_revision.map { workspaceNavigation.observeDirectoryRevision($0, watching: watch) } ?? false
             let readinessChanged = !h.elementsEqual(hubs) { $0.name == $1.name && $0.readiness == $1.readiness }
             if readinessChanged, localCandidates.contains(where: { candidate in
                 blockedDirectoryRoute(for: candidate) != candidate.blockedRoute(h.first { $0.name == candidate.hub }?.readiness)
@@ -1871,8 +1870,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             else if listenerRowsChanged || networkCountChanged { updateStatusItem() }
             if directoryDirty || directoryHubsChanged || activityChanged { refreshDirectoryViews() }
             let directoryNeedsRefresh = activeDirectoryMode == .directory && directoryRevisionChanged
-            let authorityChanges = liveChanges.union(settingsChanges)
-            let scopedAuthorityChanged = previousDirectoryHub.isEmpty ? !authorityChanges.isEmpty : authorityChanges.contains(previousDirectoryHub)
+            let scopedAuthorityChanged = authorityChanges.contains(where: watch.includes)
             if directoryVisible {
                 if scopedAuthorityChanged || activityNeedsRefresh || directoryNeedsRefresh {
                     queryDirectory()
@@ -1895,7 +1893,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             guard mode == directoryHarnessFilter.wireMode else { return }
             directoryQueryAttempt.succeed(request)
             directoryQuerySynchronized = true
-            if let revision = frame.directory_revision { _ = workspaceNavigation.observeDirectoryRevision(revision) }
+            if let revision = frame.directory_revision { workspaceNavigation.directoryRevision = revision }
             let coverage = frame.effective_scope.flatMap { scope in
                 frame.query_outcome.map { DirectoryCoverage(scope: scope, outcome: $0, hubs: frame.hub_outcomes ?? []) }
             }

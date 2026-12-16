@@ -7,13 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub(super) struct ChannelInventory {
-    pub(super) identity: Value,
+    pub(super) authority: Arc<str>,
     serial: Mutex<()>,
     pub(super) cached: Mutex<CachedChannelInventory>,
 }
 
 pub(super) struct CachedChannelInventory {
-    pub(super) value: Value,
+    pub(super) value: Arc<Value>,
     pub(super) completed_gen: u64,
     pub(super) failed_test_refresh: Option<String>,
     pub(super) observation: u64,
@@ -72,12 +72,12 @@ impl CachedChannelInventory {
 }
 
 impl ChannelInventory {
-    pub(super) fn new(identity: Value) -> Self {
+    fn new(authority: Arc<str>) -> Self {
         Self {
-            identity,
+            authority,
             serial: Mutex::new(()),
             cached: Mutex::new(CachedChannelInventory {
-                value: json!({"status":"loading"}),
+                value: Arc::new(json!({"status":"loading"})),
                 completed_gen: 0,
                 failed_test_refresh: None,
                 refreshed_at: Instant::now(),
@@ -147,7 +147,7 @@ impl ChannelInventory {
         // read may replace it before the mutation's settings receipt is emitted.
         let refresh_error = result.as_ref().err().cloned();
         cached.failed_test_refresh = refresh_error.as_ref().and(test_request).map(str::to_owned);
-        cached.value = match result {
+        cached.value = Arc::new(match result {
             Ok((observation, value)) => {
                 cached.observation = observation;
                 value
@@ -159,7 +159,7 @@ impl ChannelInventory {
                 }
                 value
             }
-        };
+        });
         cached.refreshed_at = Instant::now();
         cached.revalidation_revision = revalidation_revision;
         cached.authority_revision = authority_revision;
@@ -188,10 +188,6 @@ pub(super) fn overlay_inbox_state(channel: &mut Value, paused: bool) {
         )),
         _ => return,
     };
-}
-
-pub(super) fn remote_channels_identity(slot: &HubClient) -> Value {
-    json!([slot.endpoint(), slot.identity["principal_id"]])
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -646,15 +642,14 @@ fn after_channel_action(
 
 impl DaemonService {
     pub(super) fn channel_inventory(&mut self, slot: &HubClient) -> Arc<ChannelInventory> {
-        let identity = remote_channels_identity(slot);
         let entry = self
             .hubs
             .entry(slot.name.clone())
             .or_default()
             .channel_inventory
-            .get_or_insert_with(|| Arc::new(ChannelInventory::new(identity.clone())));
-        if entry.identity != identity {
-            *entry = Arc::new(ChannelInventory::new(identity));
+            .get_or_insert_with(|| Arc::new(ChannelInventory::new(slot.authority_id.clone())));
+        if entry.authority != slot.authority_id {
+            *entry = Arc::new(ChannelInventory::new(slot.authority_id.clone()));
         }
         entry.clone()
     }

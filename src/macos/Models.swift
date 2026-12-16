@@ -765,6 +765,7 @@ struct DirectoryCoverage: Equatable {
     struct Scope: Decodable, Equatable {
         enum Constraint: String, Decodable { case resolved, unknown, conflict }
         let constraint: Constraint
+        let all_hubs: Bool?
         let hubs: [String]
         let searched_hubs: [String]
     }

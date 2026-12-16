@@ -2721,7 +2721,7 @@ impl DaemonService {
         }
         let scope = match route {
             Ok(Some(target)) => DirectoryScope::Resolved(vec![target.to_owned()]),
-            Ok(None) => DirectoryScope::Resolved(enabled),
+            Ok(None) => DirectoryScope::All(enabled),
             Err(mcp_protocol::HubConstraintError::UnknownOrAmbiguous) => DirectoryScope::Unknown,
             Err(mcp_protocol::HubConstraintError::Conflict) => DirectoryScope::Conflict,
         };

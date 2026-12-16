@@ -16,6 +16,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try: self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError): pass
     def do_GET(self):
+        if self.path == '/v1/events' and any(spec['name'] == 'events' for spec in gates):
+            request = urllib.request.Request('http://127.0.0.1:' + sys.argv[2] + self.path,
+                headers={'X-Cito-User': self.headers['X-Cito-User']})
+            with urllib.request.urlopen(request, timeout=15) as response:
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.end_headers()
+                for line in response:
+                    if line.startswith(b'data:'):
+                        with lock: gate = pending.setdefault('events', threading.Event())
+                        if not gate.wait(12): return
+                    self.wfile.write(line)
+            return
         with lock:
             if self.path.startswith('/release/'):
                 pending[self.path.rsplit('/', 1)[1]].set()
@@ -41,7 +54,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             channels = json.loads(result)['result']['channels']
             with lock:
                 for spec in gates:
-                    if (spec['name'] not in pending and
+                    if (spec['name'] != 'events' and spec['name'] not in pending and
                         ('user' not in spec or spec['user'] == self.headers.get('X-Cito-User')) and
                         ('token' not in spec or 'Bearer ' + spec['token'] == self.headers.get('Authorization')) and
                         ('configured' not in spec or spec['configured'] == channels[0]['configured'])):

@@ -246,12 +246,12 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func invalidateDirectoryAuthority(_ hub: String) {
+        let watched = directoryWatch.includes(hub)
         // Fence the open draft even if live Hub metadata has not caught up to Settings.
         if composerState.draft?.hub == hub {
             composerState.draft?.authority = nil
             layoutComposer()
         }
-        func includes(_ selection: String) -> Bool { selection.isEmpty || selection == hub }
         func belongs(_ peer: RemotePeer) -> Bool { peer.hub == hub || (peer.hub == nil && peer.scoped_id.hasPrefix(hub + ":")) }
         for peer in directoryAllPeers where belongs(peer) { feedback.expire(peer.copyFeedbackKey) }
         for item in activityAllItems where item.hub == hub { feedback.expire(item.copyFeedbackKey) }
@@ -260,20 +260,20 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         refreshDirectoryRenameSheet()
         activityAllItems.removeAll { $0.hub == hub }
         activityFilteredItems.removeAll { $0.hub == hub }
-        if includes(serverDirectoryHub) {
+        if serverDirectoryHub == hub || (serverDirectoryHub.isEmpty && watched) {
             directoryProjectionRevision = nil
             directoryMatchedCount = directoryAllPeers.count
             scopedDirectoryOnlineCount = directoryAllPeers.count
             directoryWarnings = []
             directoryWarningKinds = [:]
         }
-        if includes(serverActivityHub) {
+        if serverActivityHub.isEmpty || serverActivityHub == hub {
             serverActivityFilter = nil
             activitySnapshot = nil
             activityTotal = nil
             activityUnreadCount = activityAllItems.count(where: \.unread)
         }
-        guard includes(directoryHub) else { return }
+        guard watched else { return }
         // Unscoped sheets and bulk Activity context still expire across All Hubs.
         // Rename only owns its sheet and the authority of its destination Hub.
         // Bound sheets revalidate after the entire projection and visit reset,
@@ -282,7 +282,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         directoryViewports.removeAll()
         mountedDirectoryMode = nil // Do not recapture the invalidated mounted viewport.
         directoryDirty = true
-        endDirectoryVisit()
+        endDirectoryVisit() // Also retires the visit's local candidates and count.
     }
 
     private var directoryResultsUsable: Bool { directoryActionsAvailable && currentDirectoryQueryNotice == nil }

@@ -7995,6 +7995,30 @@ fn human_heartbeat_refreshes_only_aged_channel_observations() -> Result<(), Stri
 }
 
 #[test]
+fn embedded_inbox_projection_uses_current_channels_without_open_settings() -> Result<(), String> {
+    let (dir, service) = TestService::local()?;
+    install_inventory_channel(&dir, &service.local)?;
+    let local = service.slot("local")?;
+    local.directory()?;
+    let project = || service.snapshot_from(&service.hub_samples(), false);
+    let initial = project()?;
+    assert_eq!(initial["hubs"][0]["human_control_revision"], 1);
+    service.local.rpc(
+        "human_inbox_update",
+        &json!({"expected_control_revision":1,"paused":true}),
+        Some(&local.identity),
+    )?;
+    let frame = project()?;
+    assert!(frame["settings"].get("channels").is_none());
+    assert_eq!(frame["hubs"][0]["human_paused"], true);
+    assert_eq!(frame["hubs"][0]["human_control_revision"], Value::Null);
+    assert_eq!(frame["hubs"][0]["human_state_status"], "stale");
+    local.directory()?;
+    assert_eq!(project()?["hubs"][0]["human_control_revision"], 2);
+    Ok(())
+}
+
+#[test]
 fn inbox_projection_orders_channel_reads_and_directory_commits_on_the_same_hub(
 ) -> Result<(), String> {
     let (dir, mut service) = TestService::local()?;
@@ -8015,9 +8039,24 @@ fn inbox_projection_orders_channel_reads_and_directory_commits_on_the_same_hub(
         slot.directory()?;
         let inventory = service.channel_inventory(&slot);
         inventory.refresh(&slot, 0)?;
+        let ui = Arc::new(UiMailbox::default());
+        service.ui = Some(ui.clone());
         let settings = || service.settings_for_hub("work");
         let initial = settings()["channels"][0].clone();
         assert_eq!(initial["delivery_enabled"], true);
+        let work = |frame: &Value| {
+            frame["hubs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"] == "work")
+                .unwrap()
+                .clone()
+        };
+        service.push_ui();
+        let first = work(&take_state_frame(&ui));
+        assert_eq!(first["human_paused"], false);
+        assert_eq!(first["human_control_revision"], 1);
         let deadline = Instant::now() + Duration::from_secs(3);
         while slot.capabilities()["sse_live"] != true {
             if Instant::now() >= deadline {
@@ -8047,18 +8086,69 @@ fn inbox_projection_orders_channel_reads_and_directory_commits_on_the_same_hub(
             &json!({"expected_control_revision":1,"paused":true}),
             Some(&slot.identity),
         )?;
+        let before = service.ui_revision(None)?;
         inventory.refresh(&slot, 1)?;
+        assert_ne!(
+            service.ui_revision(None)?["inventories"],
+            before["inventories"]
+        );
+        service.push_ui();
+        let light = take_state_frame(&ui);
+        assert!(light.get("settings").is_none());
         let newest = settings();
+        for frame in [
+            light,
+            newest.clone(),
+            service.settings_for_hub("local"),
+            service.snapshot_from(&service.hub_samples(), false)?,
+        ] {
+            let row = work(&frame);
+            assert_eq!(row["human_paused"], true);
+            assert_eq!(row["human_control_revision"], Value::Null);
+            assert_eq!(row["human_state_status"], "stale");
+            assert_eq!(row["human_availability"], "UNLISTENED");
+            assert_eq!(row["human_can_set_scope"], false);
+        }
         assert_eq!(newest["channels"][0]["inbox_paused"], true);
         assert_eq!(newest["channels"][0]["delivery_enabled"], false);
         slot.human_request(
             "human_inbox_update",
             &json!({"expected_control_revision":2,"paused":false}),
         )?;
+        let current = work(&settings());
+        assert_eq!(current["human_control_revision"], 3);
+        assert_eq!(current["human_state_status"], "current");
+        assert_eq!(current["human_paused"], false);
         let resumed = &settings()["channels"][0];
         assert_eq!(resumed["inbox_paused"], false);
         assert_eq!(resumed["delivery_enabled"], true);
         assert_eq!(resumed["detail"], initial["detail"]);
+        // The same cached bytes become decisive again after a Directory-owned Resume.
+        peer.rpc(
+            "human_inbox_update",
+            &json!({"expected_control_revision":3,"paused":true}),
+            Some(&slot.identity),
+        )?;
+        let before = service.ui_revision(None)?;
+        inventory.refresh(&slot, 2)?;
+        assert_ne!(
+            before["inventories"],
+            service.ui_revision(None)?["inventories"]
+        );
+        assert_eq!(work(&settings())["human_control_revision"], Value::Null);
+        peer.rpc(
+            "human_inbox_update",
+            &json!({"expected_control_revision":4,"paused":false}),
+            Some(&slot.identity),
+        )?;
+        // A replacement with the same endpoint and principal starts its own clock.
+        let replacement = HubClient::new("work".into(), slot.config.clone(), "alice", None);
+        replacement.directory()?;
+        service.replace_slot(replacement);
+        let replaced = service.settings_for_hub("work");
+        assert_eq!(work(&replaced)["human_control_revision"], 5);
+        assert_eq!(work(&replaced)["human_paused"], false);
+        assert_eq!(replaced["channel_inventory_status"], "unfetched");
         Ok(())
     })();
     slot.close();

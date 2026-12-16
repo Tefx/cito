@@ -1141,6 +1141,207 @@ fn empty_healthy_directory_guides_setup_but_filtered_empty_results_offer_reset()
 }
 
 #[test]
+fn settled_directory_watches_only_daemon_resolved_hubs_and_membership() {
+    let _lock = serial();
+    let work = Fixture::new(json!({}));
+    let archive = Fixture::new(json!({}));
+    let (_, work_port) = work.hub();
+    let (_, archive_port) = archive.hub();
+    let f = Fixture::new(
+        json!({"default_hub":"work","hub_order":["work","archive","local"],"hubs":{
+            "local":{"url":"local://","enabled":false},
+            "work":{"url":format!("http://127.0.0.1:{work_port}"),"authMode":"none"},
+            "archive":{"url":format!("http://127.0.0.1:{archive_port}"),"authMode":"none","enabled":false}
+        }}),
+    );
+    f.recording_daemon();
+    wait(|| f.snapshot()["directory_online_count"] == 1);
+    let ui = start(&f);
+    let queries = || f.frames_for(ui, "query_directory").count();
+    let settle = |op, query: &str| {
+        let action = latest(&f, ui, op);
+        assert_eq!(action["hub"], "");
+        assert_eq!(action["query"], query);
+        f.action_ok(action.clone());
+        let receipt = || {
+            ui_frames(&f).into_iter().find(|frame| {
+                frame["op"] == "directory" && frame["request_id"] == action["request_id"]
+            })
+        };
+        wait(|| receipt().is_some());
+        let frame = receipt().unwrap();
+        f.send(ui, frame.clone());
+        inspect_mounted(&f, ui);
+        frame["effective_scope"].clone()
+    };
+    let search = |query: &str| {
+        let before = queries();
+        f.send(ui, json!({"op":"test_directory_query","query":query}));
+        let scope = settle("query_directory", query);
+        assert_eq!(queries(), before + 1);
+        scope
+    };
+    let observe = |frame: &Value, refresh: Option<&str>| {
+        let before = queries();
+        f.send(ui, frame.clone());
+        let mounted = inspect_mounted(&f, ui);
+        assert_eq!(
+            queries(),
+            before + usize::from(refresh.is_some()),
+            "Expected refresh: {refresh:?}"
+        );
+        if let Some(query) = refresh {
+            settle("query_directory", query);
+        }
+        mounted
+    };
+    let toggle = |enabled| {
+        f.action_ok(json!({"op":"setup_toggle_hub","hub":"archive","enabled":enabled}));
+        f.snapshot()
+    };
+    let authority = |hub, user, previous: &Value| {
+        f.action_ok(
+            json!({"op":"setup_save_hub","edit":true,"original_name":hub,"name":hub,"user":user}),
+        );
+        let mut frame = f.snapshot();
+        let owner = |state: &Value| {
+            state["hubs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"] == hub)
+                .unwrap()["action_authority"]
+                .clone()
+        };
+        assert_ne!(owner(&frame), owner(previous));
+        // Deliver the real authority transition before its revision, isolating the two triggers.
+        frame["directory_revision"] = previous["directory_revision"].clone();
+        frame
+    };
+    let initial = f.snapshot();
+    f.send(ui, initial.clone());
+    f.send(ui, json!({"op":"test_open_panel","surface":"directory"}));
+    assert_eq!(settle("open_directory", "")["all_hubs"], true);
+    let typed = "hub:work";
+    let scope = search(typed);
+    assert_eq!(scope["hubs"], json!(["work"]));
+    assert!(scope.get("all_hubs").is_none());
+    let mounted = inspect_mounted(&f, ui);
+    let copy = format!(
+        "copy_dir:{}",
+        mounted["directory_selected_id"].as_str().unwrap()
+    );
+    let check = |s: Value| {
+        assert_eq!(s.directory(&copy)["enabled"], true);
+        assert_eq!(
+            s.directory(&copy)["instance"],
+            mounted.directory(&copy)["instance"]
+        );
+    };
+    let both = toggle(true);
+    assert_eq!(
+        both["directory_revision"]["order"],
+        json!(["work", "archive"])
+    );
+    assert_eq!(
+        both["directory_revision"]["by_hub"]["work"],
+        initial["directory_revision"]["by_hub"]["work"]
+    );
+    check(observe(&both, None));
+    // The other observer changes only archive. Consume the passive SSE-driven state,
+    // not get_snapshot (which would also schedule a Directory read).
+    let observer = cito_native::core::transport::HubClient::new(
+        "archive".into(),
+        json!({"url":format!("http://127.0.0.1:{archive_port}"),"authMode":"none"}),
+        "alice",
+        None,
+    );
+    wait(|| {
+        ui_frames(&f).iter().any(|frame| {
+            frame["hubs"][1]["human_control_revision"] == 1
+                && frame["hubs"][1]["capabilities"]["sse_live"] == true
+        })
+    });
+    observer
+        .human_request(
+            "human_inbox_update",
+            &json!({"expected_control_revision":1,"paused":true}),
+        )
+        .unwrap();
+    let paused = || {
+        ui_frames(&f).into_iter().find(|frame| {
+            frame["hubs"][1]["human_control_revision"] == 2
+                && frame["hubs"][1]["human_paused"] == true
+        })
+    };
+    wait(|| paused().is_some());
+    let paused = paused().unwrap();
+    assert_eq!(
+        paused["directory_revision"]["by_hub"]["work"],
+        both["directory_revision"]["by_hub"]["work"]
+    );
+    assert_ne!(
+        paused["directory_revision"]["by_hub"]["archive"],
+        both["directory_revision"]["by_hub"]["archive"]
+    );
+    check(observe(&paused, None));
+    let archive_changed = authority("archive", "bob", &paused);
+    check(observe(&archive_changed, None));
+    let revised = f.snapshot();
+    assert_ne!(
+        revised["directory_revision"]["by_hub"]["archive"],
+        both["directory_revision"]["by_hub"]["archive"]
+    );
+    check(observe(&revised, None));
+    let work_changed = authority("work", "bob", &revised);
+    observe(&work_changed, Some(typed));
+    let revised = f.snapshot();
+    assert_ne!(
+        revised["directory_revision"]["by_hub"]["work"],
+        work_changed["directory_revision"]["by_hub"]["work"]
+    );
+    observe(&revised, Some(typed));
+    assert_eq!(search("hub:archive")["hubs"], json!(["archive"]));
+    assert_eq!(search("alice")["all_hubs"], true);
+    let changed = authority("archive", "alice", &revised);
+    observe(&changed, Some("alice"));
+    observe(&f.snapshot(), Some("alice"));
+    f.action_ok(json!({"op":"setup_reorder_hub","hub":"archive","direction":"up"}));
+    let reordered = f.snapshot();
+    assert_eq!(
+        reordered["directory_revision"]["order"],
+        json!(["archive", "work"])
+    );
+    observe(&reordered, Some("alice"));
+    for (query, constraint) in [
+        ("hub:missing", "unknown"),
+        ("hub:work hub:archive", "conflict"),
+    ] {
+        assert_eq!(search(query)["constraint"], constraint);
+        let previous = f.snapshot();
+        let changed = authority(
+            "archive",
+            if constraint == "unknown" {
+                "bob"
+            } else {
+                "alice"
+            },
+            &previous,
+        );
+        observe(&changed, None);
+        let revised = f.snapshot();
+        assert_ne!(
+            revised["directory_revision"]["by_hub"]["archive"],
+            previous["directory_revision"]["by_hub"]["archive"]
+        );
+        observe(&revised, None);
+        observe(&toggle(false), Some(query));
+        observe(&toggle(true), Some(query));
+    }
+    assert_eq!(search("")["all_hubs"], true);
+}
+
+#[test]
 fn scoped_directory_receipts_update_a_mounted_rename_and_same_count_swap() {
     let _lock = serial();
     let f = Fixture::new(

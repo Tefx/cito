@@ -22,16 +22,34 @@ struct WorkspaceNavigation {
     private(set) var scopeRevision = 0
     var visit = 0
     var viewports: [DirectoryMode: Companion.DirectoryViewport] = [:]
-    private(set) var directoryRevision: DirectoryRevision?
+    var directoryRevision: DirectoryRevision?
 
-    // Only the selected Hub (or the ordered enabled Hubs in All Hubs) can
-    // invalidate the mounted Directory. Activity has its own projection.
-    mutating func observeDirectoryRevision(_ revision: DirectoryRevision) -> Bool {
-        let previous = directoryRevision
-        directoryRevision = revision
-        let hub = scope.directoryHub
-        if !hub.isEmpty { return previous?.by_hub[hub] != revision.by_hub[hub] }
-        return previous?.order != revision.order || revision.order.contains { previous?.by_hub[$0] != revision.by_hub[$0] }
+    enum DirectoryWatch {
+        case all, hubs([String]), membership
+
+        func includes(_ hub: String) -> Bool {
+            switch self {
+            case .all: return true
+            case .hubs(let hubs): return hubs.contains(hub)
+            case .membership: return false
+            }
+        }
+
+        func changed(from previous: DirectoryRevision?, to revision: DirectoryRevision) -> Bool {
+            switch self {
+            case .all:
+                return previous?.order != revision.order || revision.order.contains { previous?.by_hub[$0] != revision.by_hub[$0] }
+            case .hubs(let hubs):
+                return hubs.contains { previous?.by_hub[$0] != revision.by_hub[$0] ||
+                    previous?.order.contains($0) != revision.order.contains($0) }
+            case .membership: return previous?.order != revision.order
+            }
+        }
+    }
+
+    mutating func observeDirectoryRevision(_ revision: DirectoryRevision, watching watch: DirectoryWatch) -> Bool {
+        defer { directoryRevision = revision }
+        return watch.changed(from: directoryRevision, to: revision)
     }
 
     func selecting(_ requested: Scope) -> Self? {
@@ -235,6 +253,16 @@ struct ComposerAttempts {
 }
 
 extension Companion {
+    var directoryWatch: WorkspaceNavigation.DirectoryWatch {
+        if !directoryHub.isEmpty { return .hubs([directoryHub]) }
+        guard activeDirectoryMode == .directory, directoryQuerySynchronized, matchesDirectoryProjection,
+              let scope = directoryCoverage?.scope else { return .all }
+        switch scope.constraint {
+        case .resolved: return scope.all_hubs == true ? .all : .hubs(scope.hubs)
+        case .unknown, .conflict: return .membership
+        }
+    }
+
     // Callers bind both spellings to the same Hub before comparing. Never
     // rewrite the submitted target: the daemon binds it to the retry intent.
     static func sameReplyTarget(_ projected: String?, _ submitted: String, in hub: String) -> Bool {

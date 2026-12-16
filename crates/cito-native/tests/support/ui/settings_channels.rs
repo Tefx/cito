@@ -4053,6 +4053,108 @@ fn shared_human_inbox_survives_local_detach_and_disables_mutations_while_offline
 }
 
 #[test]
+fn inbox_projection_survives_channels_menu_round_trip_before_delayed_sse() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    install_test_channel(&host.state.join("hub"));
+    let (_, port_hub) = host.hub();
+    let proxy = port();
+    host.inventory_proxy(proxy, port_hub);
+    assert_eq!(http(proxy, "/gate", Some(&json!({"name":"events"}))).0, 200);
+    let client = |port| {
+        Fixture::new(json!({"default_hub":"work","hubs":{
+        "local":{"url":"local://","enabled":false},
+        "work":{"url":format!("http://127.0.0.1:{port}"),"authMode":"none"}}}))
+    };
+    let other = client(port_hub);
+    other.daemon(&[]);
+    other.action_ok(json!({"op":"save_hub_service","hub":"work","channel_id":"channel","values":{"credential":"valid"}}));
+    other.action_ok(json!({"op":"channel_save","hub":"work","channel_id":"channel","enabled":true,"values":{"address":"alice-room"}}));
+    let f = client(proxy);
+    let mut relay = RelayLoop::new(&f);
+    relay.until(|s| s.menu("header").is_object());
+    relay.control("open_settings");
+    relay.control("settings_tab:channels");
+    relay.until(|s| {
+        s.settings("toggle_inbox")["enabled"] == true
+            && s.settings("toggle_channel:channel")["text"] == "Pause"
+    });
+    let initial = &relay
+        .frames
+        .iter()
+        .rev()
+        .find(|frame| frame["op"] == "state" && frame["hubs"][0]["human_state_status"] == "current")
+        .unwrap()["hubs"][0];
+    assert_eq!(initial["human_control_revision"], 1);
+    assert_eq!(initial["human_paused"], false);
+    let authority = initial["action_authority"].clone();
+    other.action_ok(
+        json!({"op":"human_inbox_update","hub":"work","expected_control_revision":1,"paused":true}),
+    );
+    wait(|| http(proxy, "/status", None).1["waiting"] == json!(["events"]));
+    wait(|| relay.pump_through(|frame| frame["settings"]["channels"][0]["inbox_paused"] == true));
+    let first = relay.frames.len() - 1;
+    assert_eq!(
+        relay.frames[first]["settings"]["channels"][0]["delivery_enabled"],
+        false
+    );
+    relay.control("close_settings");
+    f.send(relay.ui, json!({"op":"test_status_click"}));
+    wait(|| relay.pump_through(|frame| frame["source_op"] == "open_menu"));
+    let mounted = inspect_mounted(&f, relay.ui);
+    assert_eq!(mounted.menu("inbox_paused_notice")["text"], "Inbox paused");
+    assert_eq!(mounted.menu("resume_inbox")["enabled"], false);
+    relay.control("paused_inbox_channels");
+    wait(|| {
+        relay.pump_through(|frame| {
+            frame["source_op"] == "open_settings" && frame["settings"]["channels"].is_array()
+        })
+    });
+    assert_eq!(
+        inspect_mounted(&f, relay.ui).settings("toggle_inbox")["enabled"],
+        false
+    );
+    assert!(relay
+        .results
+        .iter()
+        .any(|(action, status, _)| action["op"] == "close_settings" && *status == 200));
+    for frame in &relay.frames[first..] {
+        for hubs in [&frame["hubs"], &frame["settings"]["hubs"]] {
+            for row in hubs
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| row["name"] == "work")
+            {
+                assert_eq!(row["action_authority"], authority);
+                assert_eq!(row["human_paused"], true);
+                assert_eq!(row["human_control_revision"], Value::Null);
+                assert_eq!(row["human_state_status"], "stale");
+            }
+        }
+        if let Some(channel) = frame["settings"]["channels"].get(0) {
+            assert_eq!(channel["inbox_paused"], true);
+            assert_eq!(channel["delivery_enabled"], false);
+        }
+    }
+    assert_eq!(http(proxy, "/release/events", None).0, 200);
+    wait(|| relay.pump_through(|frame| frame["hubs"][0]["human_control_revision"] == 2));
+    let current = &relay.frames.last().unwrap()["hubs"][0];
+    assert_eq!(current["action_authority"], authority);
+    assert_eq!(current["human_state_status"], "current");
+    assert_eq!(current["human_paused"], true);
+    relay.control("close_settings");
+    f.send(relay.ui, json!({"op":"test_status_click"}));
+    relay.until(|s| s.menu("resume_inbox")["enabled"] == true);
+    relay.control("resume_inbox");
+    assert_eq!(
+        latest(&f, relay.ui, "human_inbox_update")["expected_control_revision"],
+        2
+    );
+    relay.until(|s| s.menu("inbox_paused_notice").is_null());
+}
+
+#[test]
 fn this_mac_and_destination_pause_are_independent_of_the_shared_inbox() {
     let _lock = serial();
     let remote = Fixture::new(json!({}));

@@ -292,6 +292,37 @@ fn surfaces_are_projected_in_app_settings_and_harnesses() -> Result<(), String> 
 }
 
 #[test]
+fn directory_scope_preserves_unconstrained_search_with_one_enabled_hub() -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    f.service.mutate_config(|raw| {
+        raw["hubs"]["work"]["enabled"] = json!(false);
+        Ok(())
+    })?;
+    f.service.reload_slots()?;
+    let ui = Arc::new(UiMailbox::default());
+    f.service.ui = Some(ui.clone());
+    for (query, all) in [("alice", true), ("hub:local alice", false)] {
+        f.service
+            .action(&json!({"op":"query_directory","hub":"","query":query,"request_id":query}))?;
+        let frames = ui
+            .pending
+            .lock()
+            .unwrap()
+            .drain(..)
+            .map(|(_, bytes)| serde_json::from_slice::<Value>(&bytes).unwrap())
+            .collect::<Vec<_>>();
+        let scope = &frames
+            .iter()
+            .find(|frame| frame["op"] == "directory")
+            .ok_or("Missing Directory receipt")?["effective_scope"];
+        assert_eq!(scope["constraint"], "resolved");
+        assert_eq!(scope["hubs"], json!(["local"]));
+        assert_eq!(scope["all_hubs"].as_bool(), all.then_some(true));
+    }
+    Ok(())
+}
+
+#[test]
 fn directory_revision_covers_same_count_replacements_and_permissions_in_scope() -> Result<(), String>
 {
     let f = Fixture::new()?;

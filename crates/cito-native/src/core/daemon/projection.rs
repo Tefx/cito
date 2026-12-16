@@ -1,5 +1,4 @@
 use super::{
-    channels::remote_channels_identity,
     host_hub::{
         advertised_hub_host, host_hub_auth_mode, hub_name_from_url, lan_advertised_host,
         tailscale_advertised_host,
@@ -25,6 +24,7 @@ use crate::setup::inspect_launch_at_login;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 const SESSION_FIELDS: &[&str] = &[
     "hub",
@@ -226,14 +226,61 @@ pub(super) struct HubSample {
     capabilities: HubCapabilities,
     human_current: bool,
     directory_observation: u64,
+    inventory: InventorySample,
 }
+
+#[derive(Clone, Default)]
+struct InventorySample {
+    value: Arc<Value>,
+    status: InventoryStatus,
+    observation: u64,
+}
+
+fn own_inbox(slot: &HubClient, row: &Value) -> bool {
+    row["harness"] == "human"
+        && crate::core::auth::principal_matches(string(row, "principal_id"), &slot.identity)
+}
+
+impl InventorySample {
+    fn cached(cached: &super::channels::CachedChannelInventory, slot: &HubClient) -> Self {
+        Self {
+            value: cached.value.clone(),
+            status: InventoryStatus::observe(
+                &cached.value,
+                cached.current_for(slot),
+                cached.failed_test_refresh.clone(),
+            ),
+            observation: cached.observation,
+        }
+    }
+
+    fn newer_pause(&self, human_current: bool, directory_observation: u64) -> Option<bool> {
+        if self.status == InventoryStatus::Current
+            && (!human_current || self.observation > directory_observation)
+        {
+            self.value["channels"][0]["inbox_paused"].as_bool()
+        } else {
+            None
+        }
+    }
+}
+
 impl HubSample {
+    fn inventory_pause(&self) -> Option<bool> {
+        if !self.capabilities.auth_valid() {
+            return None;
+        }
+        self.inventory
+            .newer_pause(self.human_current, self.directory_observation)
+    }
+
     pub(super) fn capture(slot: &HubClient, directory: Vec<Value>) -> Self {
         let human_current = slot.human_observation_current();
         let capabilities = slot.capability_state();
         Self {
             directory,
             directory_observation: 0,
+            inventory: InventorySample::default(),
             // Credential rejection between the reads must not leave a current
             // Human observation on a frame that reports invalid authorization.
             human_current: human_current && capabilities.auth_valid(),
@@ -267,12 +314,15 @@ impl HubAccess {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) enum InventoryStatus {
+    #[default]
     Unfetched,
     Stale,
     Current,
-    Error { test_request: Option<String> },
+    Error {
+        test_request: Option<String>,
+    },
 }
 
 impl InventoryStatus {
@@ -352,17 +402,8 @@ impl DaemonService {
                         .rpc("account_info", &json!({}), Some(&slot.identity))
                         .ok()
                 } else {
-                    self.hubs
-                        .get(name)
-                        .and_then(|runtime| runtime.channel_inventory.as_ref())
-                        .filter(|entry| entry.identity == remote_channels_identity(slot))
-                        .and_then(|entry| {
-                            entry.cached.lock().ok().and_then(|cached| {
-                                cached
-                                    .current_for(slot)
-                                    .then(|| cached.value["account"].clone())
-                            })
-                        })
+                    (sample.inventory.status == InventoryStatus::Current)
+                        .then(|| sample.inventory.value["account"].clone())
                 };
                 let account = account
                     .as_ref()
@@ -373,17 +414,16 @@ impl DaemonService {
                 }
             }
             hub["capabilities"] = sample.capabilities.into_json();
-            let record = sample.directory.iter().find(|row| {
-                row["harness"] == "human"
-                    && crate::core::auth::principal_matches(
-                        string(row, "principal_id"),
-                        &slot.identity,
-                    )
-            });
+            let record = sample.directory.iter().find(|row| own_inbox(slot, row));
             hub["attachments"] = json!(record
                 .map(|row| crate::core::lease::attachments(row, &self.host_id, now_ms()))
                 .unwrap_or_default());
-            self.project_human(record, sample.human_current, status == "connected" && oidc)
+            let mut human =
+                self.project_human(record, sample.human_current, status == "connected" && oidc);
+            if record.is_none() {
+                human["human_paused"] = json!(sample.inventory_pause());
+            }
+            human
         } else {
             hub["user"] = json!(self.config.effective_user(name).ok());
             hub["attachments"] = json!([]);
@@ -446,6 +486,21 @@ impl DaemonService {
                 let (observation, directory) = s.directory_observation();
                 let mut sample = HubSample::capture(s, directory);
                 sample.directory_observation = observation;
+                sample.inventory = self.settings_channel_inventory(h);
+                // Reconcile the frame's own record before projecting Hub, peers or leases.
+                // Channels can prove a change, but cannot supply its control revision.
+                if let Some(paused) = sample.inventory_pause() {
+                    if let Some(record) = sample
+                        .directory
+                        .iter_mut()
+                        .find(|row| own_inbox(s, row))
+                        .filter(|row| row["human_paused"].as_bool().unwrap_or(false) != paused)
+                    {
+                        record["human_paused"] = json!(paused);
+                        record["human_control_revision"] = Value::Null;
+                        sample.human_current = false;
+                    }
+                }
                 (h.as_str(), sample)
             })
             .collect()
@@ -504,7 +559,7 @@ impl DaemonService {
             .collect()
     }
 
-    pub(super) fn settings_channel_inventory(&self, hub: &str) -> (Value, InventoryStatus, u64) {
+    fn settings_channel_inventory(&self, hub: &str) -> InventorySample {
         let (observation, inventory) = match self.slots.get(hub) {
             Some(slot) if slot.local.is_some() => super::channels::observed_channel_list(slot)
                 .unwrap_or_else(|e| (0, json!({"status":"error","detail":e}))),
@@ -513,23 +568,22 @@ impl DaemonService {
                     .hubs
                     .get(hub)
                     .and_then(|runtime| runtime.channel_inventory.as_ref())
-                    .filter(|entry| entry.identity == remote_channels_identity(slot))
+                    .filter(|entry| entry.authority == slot.authority_id)
                     .and_then(|entry| {
                         let cached = entry.cached.lock().ok()?;
-                        let status = InventoryStatus::observe(
-                            &cached.value,
-                            cached.current_for(slot),
-                            cached.failed_test_refresh.clone(),
-                        );
-                        Some((cached.value.clone(), status, cached.observation))
+                        Some(InventorySample::cached(&cached, slot))
                     })
-                    .unwrap_or((Value::Null, InventoryStatus::Unfetched, 0))
+                    .unwrap_or_default()
             }
             None if hub == "local" => (0, self.builtin_channel_inventory()),
             None => (0, Value::Null),
         };
         let status = InventoryStatus::observe(&inventory, true, None);
-        (inventory, status, observation)
+        InventorySample {
+            value: Arc::new(inventory),
+            status,
+            observation,
+        }
     }
 
     fn builtin_channel_inventory(&self) -> Value {
@@ -549,12 +603,17 @@ impl DaemonService {
     fn channel_settings_snapshot(
         &self,
         hub: &str,
-        paused: Option<bool>,
         order: &[String],
         samples: &HashMap<&str, HubSample>,
     ) -> (Vec<Value>, InventoryStatus, Option<String>) {
-        let (inventory, mut status, observation) = self.settings_channel_inventory(hub);
         let sample = samples.get(hub);
+        let InventorySample {
+            value: inventory,
+            mut status,
+            observation,
+        } = sample
+            .map(|sample| sample.inventory.clone())
+            .unwrap_or_else(|| self.settings_channel_inventory(hub));
         let authorized = sample.is_some_and(|sample| sample.capabilities.auth_valid());
         if sample.is_some() && !authorized {
             status = if inventory["channels"].is_array() {
@@ -563,6 +622,17 @@ impl DaemonService {
                 InventoryStatus::Unfetched
             };
         }
+        let paused = sample
+            .filter(|s| s.human_current && s.directory_observation > observation)
+            .and_then(|sample| {
+                let slot = self.slots.get(hub)?;
+                sample
+                    .directory
+                    .iter()
+                    .find(|row| own_inbox(slot, row))
+                    .map(|row| row["human_paused"].as_bool().unwrap_or(false))
+                    .or_else(|| (sample.capabilities.status() == "connected").then_some(false))
+            });
         let mut channels = inventory["channels"]
             .as_array()
             .cloned()
@@ -590,11 +660,7 @@ impl DaemonService {
                 fields.remove("reusable_binding");
                 fields.insert("icon_path".into(), json!(icon_path));
             }
-            if let Some(inbox_paused) = paused.filter(|_| {
-                sample.is_some_and(|sample| {
-                    sample.human_current && sample.directory_observation > observation
-                })
-            }) {
+            if let Some(inbox_paused) = paused {
                 super::channels::overlay_inbox_state(channel, inbox_paused);
             }
             if status != InventoryStatus::Current || !authorized {
@@ -637,8 +703,9 @@ impl DaemonService {
                             .is_some_and(|sample| sample.capabilities.status() == "connected")
                 })
                 .filter_map(|name| {
-                    let (inventory, status, _) = self.settings_channel_inventory(name);
-                    (status == InventoryStatus::Current).then_some((name, inventory))
+                    let inventory = &samples[name.as_str()].inventory;
+                    (inventory.status == InventoryStatus::Current)
+                        .then_some((name, &inventory.value))
                 })
                 .collect();
             for channel in targets {
@@ -665,7 +732,7 @@ impl DaemonService {
     ) -> (Value, Vec<String>) {
         let apps = self.app_settings_snapshot();
         let (order, configured, host) = self.hub_projection_config();
-        let mut hubs: Vec<_> = order
+        let hubs: Vec<_> = order
             .iter()
             .map(|name| {
                 let config = &configured[name];
@@ -681,56 +748,8 @@ impl DaemonService {
                 self.hub_dto(name, config, None)
             })
             .collect();
-        let paused = self
-            .slots
-            .contains_key(hub)
-            .then(|| {
-                hubs.iter().find(|row| row["name"] == hub).and_then(|row| {
-                    row["human_paused"].as_bool().or_else(|| {
-                        samples
-                            .get(hub)
-                            .filter(|sample| {
-                                sample.capabilities.status() == "connected" && sample.human_current
-                            })
-                            .map(|_| false)
-                    })
-                })
-            })
-            .flatten();
         let projected_channels =
-            include_channels.then(|| self.channel_settings_snapshot(hub, paused, &order, samples));
-        // A newer inventory can prove the Inbox changed, but legacy channel lists
-        // don't carry the control CAS revision. Wait for Directory before editing it.
-        if let Some((channels, InventoryStatus::Current, _)) = &projected_channels {
-            if let Some(paused) = channels
-                .first()
-                .and_then(|row| row["inbox_paused"].as_bool())
-            {
-                if let Some(row) = hubs.iter_mut().find(|row| row["name"] == hub) {
-                    if row["human_paused"] != paused {
-                        row["human_paused"] = json!(paused);
-                        row["human_control_revision"] = Value::Null;
-                        row["human_availability"] = json!(if paused {
-                            "UNLISTENED"
-                        } else if let Some(record) = samples.get(hub).and_then(|sample| sample
-                            .directory
-                            .iter()
-                            .find(|record| record["listener_id"] == row["human_listener_id"]))
-                        {
-                            let mut record = record.clone();
-                            record["human_paused"] = json!(false);
-                            crate::core::lease::evaluate_node_lease(&record, now_ms())
-                        } else {
-                            "UNLISTENED"
-                        });
-                        if row["human_state_status"] == "current" {
-                            row["human_state_status"] = json!("stale");
-                        }
-                        row["human_can_set_scope"] = json!(false);
-                    }
-                }
-            }
-        }
+            include_channels.then(|| self.channel_settings_snapshot(hub, &order, samples));
         let channel_inventory_error = projected_channels
             .as_ref()
             .and_then(|(_, _, error)| error.as_deref());
@@ -1667,6 +1686,7 @@ impl super::HubAccess {
     }
 }
 pub(super) enum DirectoryScope {
+    All(Vec<String>),
     Resolved(Vec<String>),
     Unknown,
     Conflict,
@@ -1675,7 +1695,7 @@ pub(super) enum DirectoryScope {
 impl DirectoryScope {
     pub(super) fn hubs(&self) -> &[String] {
         match self {
-            Self::Resolved(hubs) => hubs,
+            Self::All(hubs) | Self::Resolved(hubs) => hubs,
             Self::Unknown | Self::Conflict => &[],
         }
     }
@@ -1715,12 +1735,15 @@ impl DaemonService {
     ) {
         use DirectoryStatus::*;
         let constraint = match scope {
-            DirectoryScope::Resolved(_) => "resolved",
+            DirectoryScope::All(_) | DirectoryScope::Resolved(_) => "resolved",
             DirectoryScope::Unknown => "unknown",
             DirectoryScope::Conflict => "conflict",
         };
         frame["effective_scope"] =
             json!({"constraint":constraint,"hubs":scope.hubs(),"searched_hubs":[]});
+        if matches!(scope, DirectoryScope::All(_)) {
+            frame["effective_scope"]["all_hubs"] = json!(true);
+        }
         if frame["op"] == "error" {
             return;
         }
@@ -1775,7 +1798,7 @@ impl DaemonService {
         let status = match scope {
             DirectoryScope::Unknown => Unknown,
             DirectoryScope::Conflict => Conflict,
-            DirectoryScope::Resolved(_) => match statuses.first() {
+            DirectoryScope::All(_) | DirectoryScope::Resolved(_) => match statuses.first() {
                 None => Unknown,
                 Some(&first) if statuses.iter().all(|&status| status == first) => first,
                 Some(_) if statuses.contains(&Ok) => Partial,
@@ -1912,25 +1935,39 @@ impl DaemonService {
             .hubs
             .iter()
             .filter_map(|(name, runtime)| {
-                runtime
-                    .channel_inventory
-                    .as_ref()
-                    .map(|entry| (name, entry))
+                let slot = self.slots.get(name)?;
+                let entry = runtime.channel_inventory.as_ref()?;
+                (entry.authority == slot.authority_id).then_some((name, slot, entry))
             })
-            .map(|(name, entry)| {
+            .map(|(name, slot, entry)| {
                 entry
                     .cached
                     .lock()
                     .map(|cached| {
-                        let current = self
-                            .slots
-                            .get(name)
-                            .is_some_and(|slot| cached.current_for(slot));
+                        let inventory = InventorySample::cached(&cached, slot);
+                        // Compare the effective override, not monotonically advancing read tokens.
+                        drop(cached);
+                        let inbox = inventory.value["channels"][0]["inbox_paused"]
+                            .as_bool()
+                            .and_then(|_| {
+                                let (observation, rows) = slot.directory_observation();
+                                let paused = inventory
+                                    .newer_pause(slot.human_observation_current(), observation)?;
+                                let prior = rows
+                                    .iter()
+                                    .find(|row| own_inbox(slot, row))
+                                    .map(|row| row["human_paused"].as_bool().unwrap_or(false));
+                                (prior != Some(paused)).then_some(paused)
+                            });
                         json!([
                             name,
-                            current,
-                            hash(&cached.value.to_string()),
-                            cached.failed_test_refresh
+                            inventory.status.wire(),
+                            inbox,
+                            hash(&inventory.value.to_string()),
+                            match inventory.status {
+                                InventoryStatus::Error { test_request } => test_request,
+                                _ => None,
+                            }
                         ])
                     })
                     .map_err(|_| "Channel inventory lock poisoned")
@@ -1958,7 +1995,7 @@ impl DaemonService {
                 (local || (name == selected && selected == "local")).then(|| {
                     (
                         name.as_str(),
-                        hash(&self.settings_channel_inventory(name).0.to_string()),
+                        hash(&self.settings_channel_inventory(name).value.to_string()),
                     )
                 })
             }));
