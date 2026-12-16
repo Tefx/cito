@@ -82409,7 +82409,7 @@ phases:
   - id: v108.repair-gate-g1-g6
     name: Repair v108.gate Blockers (G1..G6), Wire-Shim Closure & Locked 0.32.0 Release
       Verification
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nContext:\n- Closes all 6 blocking `v108.gate` (`FAIL` / `CONTRADICTION`)\
       \ findings (`G1..G6`) plus wire-shim audit findings recorded on `git:23d523a65aa471aa9351ea391612db5ba3f8dc94`,\
@@ -82555,3 +82555,54 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-16T01:46:11.529024Z'
+    done_at: '2026-12-16T03:13:18.901695+00:00'
+    evidence: 'HEAD SHA (branch ux/experience-rebuild, Cargo.toml 0.32.0): d81bc45f209b0eac47816345157884aa4aa6076c.
+      Closed all 6 v108.gate blockers (G1..G6) + wire-shim audit findings across coupled
+      Rust<->Swift seams:
+
+      - G1 (F02, S01): daemon/channels.rs:508,537,617,662 (open_settings_receipt),
+      http_actions.rs:471, Companion.swift:1456, SettingsSurface.swift:170, SettingsChannelsTab.swift:222,780,840,
+      SurfaceStates.swift:295 — correlated open_settings receipts at producer, removed
+      failedSubscriptionHub and nil-status inventory inference, kept passive inventory
+      independent of subscription settlement (settings_channels.rs:476,592; settlement.rs:103).
+
+      - G2 (F06): hub.rs:531,1823,1988,2013,2077,2167,2325,2764,4037 (binding_generation
+      + channel_binding_revision + transactional check_binding), channels.rs:324,422,
+      projection.rs:580, http_actions.rs:1619,2892,3073,3403, mcp.rs:232,674,1063,
+      ui_ipc.rs:266, Companion.swift:197,653,1945, DirectorySurface.swift:2231, SettingsHubsTab.swift:1471
+      — Hub commit verifies personal expected_channel_binding inside write transaction,
+      listen_session enforces displayed expected_authority under registration_lock,
+      and bind_companion_action legacy reconstruction replaced by strict validate_companion_action
+      (settings_channels.rs:95, http_actions.rs:3938, directory.rs:1233, menu.rs:2423).
+
+      - G3 (F07): http_actions.rs:3724,3769, mcp.rs:282, cli.rs:1160, setup.rs:1103
+      — unlisten_all reports committed local retirement and per-target pending remote
+      cleanup outcomes instead of bare DETACH_PENDING error (menu.rs:918,960).
+
+      - G4 (F08): InboxSurface.swift:102, DirectorySurface.swift:281,672,1887 — ConfirmationSheet.Binding
+      on Inbox bulk & message confirmations with revalidation on authority/navigation
+      changes so account replacement settles as visible stale-target cancellation
+      without mutation (directory.rs:6955).
+
+      - G5 (S04): MenuSurface.swift:553,584 (MenuInputs: Equatable), Companion.swift:1867
+      — open Menu rebuilds only for rendered Menu inputs/authorities, preserving mounted
+      controls across unselected-Hub delivery-ACK edits (render_stability.rs:286,316).
+
+      - G6 (S05): Companion.swift:1822,1873 — deleted hasDirectoryRevision and legacyDirectoryChange;
+      updated test fixtures to emit directory_revision (render_stability.rs:363,412;
+      directory.rs:7124).
+
+      docs/DESIGN.md:89,347-348 updated (English-only, neutral examples).
+
+      Verification on d81bc45f: cargo fmt --check PASS (also verified on integration
+      HEAD); cargo clippy --workspace --all-targets -- -D warnings PASS; all 3 swiftc
+      -warnings-as-errors typechecks PASS (also verified on integration HEAD); Python
+      3.12.15 unittest packaging/test_release.py 64/64 PASS; cargo test --workspace
+      --locked -- --test-threads=2 1,498 passed, 0 failed, 10 ignored (/tmp/v108-g1-g6-workspace2.log);
+      cargo build --locked --release 0.32.0 PASS, 8/8 codesign --verify --deep --strict
+      PASS, 0/0 HeadlessOracle via nm/strings in bin/cito-ui-darwin-arm64; isolated
+      daemon<->AppKit smoke (/tmp/v108-g1-g6-smoke.log) PASS; site/assets/screenshots
+      diff -qr exit 0. UNPROVEN: privileged VoiceOver/Tab/physical desktop input,
+      live WindowServer compositing/cross-app activation, external OIDC/Telegram/push,
+      2 opt-in historical-release upgrade tests, formal Developer ID notarization
+      & Homebrew, freshly regenerated Retina pixels (layout unchanged).'
