@@ -83139,3 +83139,231 @@ phases:
       UNPROVEN: 10 ignored tests as standalone executions (historical upgrade fixtures,
       screenshot gen), non-headless physical desktop/WindowServer/VoiceOver/Tab/IME,
       external OIDC/Telegram/push, formal Developer ID signing/notarization & Homebrew.'
+- id: v109
+  name: 'V109 Architect PIVOT_PI_DOWN Closure: F04 Shared-Inbox Causal Precedence
+    & S05 Canonical Directory Membership Dependencies + Independent FULL Gate [REQUIRES_SKILL:
+    dse-closure] [REQUIRES_SKILL: contract-and-simplicity]'
+  status: pending
+  gate: All 17 requirements (F01..F10, S01..S07) — including F04 surface-independent
+    shared-Inbox causal precedence & clean refresh error decoupling and S05 canonical
+    daemon-derived Directory membership dependencies (with authorized internal contract
+    repair of docs/DESIGN.md:337 and ui::directory) — pass on the repaired candidate
+    HEAD under a fresh independent PHASE_GATE / FULL (gate.report.v2, no exemptions,
+    immutable per-SHA report path); cargo fmt --check, cargo clippy --workspace --all-targets
+    -- -D warnings, 3x swiftc -warnings-as-errors, Python 3.12.15 packaging/test_release.py,
+    full cargo test --workspace --locked -- --test-threads=2, locked cargo build --locked
+    --release at unchanged version 0.32.0, 8/8 strict codesign, 0/0 HeadlessOracle
+    in shipping bin/cito-ui-darwin-arm64, isolated packaged daemon<->AppKit smoke,
+    and unchanged 268-image visual matrix all pass; v1..v108 DONE history is strictly
+    untouched and all branch/version/deployment/language/notification boundaries hold.
+  context: 'Base commit: df4dbad3c7795d9ebd4e1a4e6d4e856fffde8a5e on branch ux/experience-rebuild
+    (v1..v108 DONE history strictly preserved and untouched; zero backward dependency
+    injection). Authority: upstream software-architect PIVOT_PI_DOWN ruling (local:sig_2a911fc005954962b52e8ef72fd24dc8).
+    Scope: close F04 (surface-independent shared-Inbox causal precedence & clean refresh
+    error decoupling in channels.rs/projection.rs) and S05 (canonical daemon-derived
+    Directory membership dependencies from mcp_protocol.rs, WorkspaceState.swift picker+query
+    closure, and authorized internal contract repair of docs/DESIGN.md:337 and crates/cito-native/tests/support/ui/directory.rs:1144-1342
+    with zero public name/casing/parser semantic changes), consolidate and verify
+    at unchanged version 0.32.0, and pass a fresh independent PHASE_GATE / FULL (gate.report.v2,
+    no exemptions, immutable per-SHA report path) covering all 17 requirements (F01..F10,
+    S01..S07) plus unchanged 268-image visual matrix. Strict Boundaries: branch ux/experience-rebuild
+    only (main untouched); crates/cito-native/Cargo.toml version stays 0.32.0; zero
+    deployment, release, tags, Pages, Homebrew, /Applications, ~/Applications/Cito
+    Candidates, or ~/.cito changes; English-only with vendor-neutral examples (personal,
+    work, alice, bob, acme/service, https://id.example.com); zero human notifications.'
+  depends_on:
+  - v108
+  steps:
+  - id: v109.repair-f04-s05-closure
+    name: Repair F04 Shared-Inbox Causal Precedence & S05 Canonical Directory Membership
+      Dependencies + Consolidation Closure
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nContext:\n- Executes upstream `software-architect` `PIVOT_PI_DOWN`\
+      \ ruling (`local:sig_2a911fc005954962b52e8ef72fd24dc8`) from base `df4dbad3c7795d9ebd4e1a4e6d4e856fffde8a5e`\
+      \ on branch `ux/experience-rebuild`, closing `F04` and `S05` and running full\
+      \ consolidation verification at unchanged version `0.32.0`.\n\nDeliver:\n1.\
+      \ [F04 — Surface-Independent Shared-Inbox Causal Precedence & Clean Refresh\
+      \ Error Decoupling]:\n   - `crates/cito-native/src/core/daemon/channels.rs:126-167`:\
+      \ do NOT overwrite `cached.authority_revision` on `Err` while retaining older\
+      \ `cached.value[\"channels\"]` / `cached.observation`; keep provenance bound\
+      \ to the actual successful policy observation and retire on credential/authority\
+      \ mismatch or revocation without disturbing refresh scheduling.\n   - `crates/cito-native/src/core/daemon/projection.rs`:\
+      \ keep `crates/cito-native/src/core/transport.rs:1523-1542,1893,2003` unique\
+      \ same-authority `observation` order, enforce strictly newer positive policy\
+      \ evidence (`observation > directory_observation`), remove `!human_current`\
+      \ as a bypass for older policy, keep freshness (`Current`/`Stale`/`Error`) gating\
+      \ channel delivery/editability & error display rather than ordering, ensure\
+      \ zero older CAS resurrection after contradiction (including pause -> resume\
+      \ back to same value before delayed SSE), never disable valid controls on identical\
+      \ routine revalidation, ensure a failed or policy-less read proves no replacement,\
+      \ and reconcile once for all projections (`HubSample` / `hub_dto` / `settings_snapshot`\
+      \ / `status_frame` / `snapshot_from`) and `ui_revision` without restoring failed\
+      \ channel delivery/editability.\n   - Exercise both directions in discriminating\
+      \ tests: Pause & Resume, delayed SSE failure/expiry then recovery, newer Directory\
+      \ commit, authority/credential turnover including failed first refresh, and\
+      \ Menu/Settings/lightweight frames plus actual controls.\n\n2. [S05 — Canonical\
+      \ Daemon-Derived Directory Membership Dependencies]:\n   - Derive minimal canonical\
+      \ membership dependencies directly from `crates/cito-native/src/core/mcp_protocol.rs:386-423,452-498`\
+      \ (`exact-first` then ASCII case-insensitive unique fallback, operator/address\
+      \ precedence — including potential operator addresses even when currently parsed\
+      \ as facets, reverse transitions, selected picker PLUS query without `src/macos/WorkspaceState.swift:256`\
+      \ early return masking it, unknown/conflict recovery, avoiding watching every\
+      \ colon prefix, comparing relevant membership rather than irrelevant Hub reordering,\
+      \ preserving unconstrained `all_hubs` order & exact identity, and fencing stale\
+      \ actions when resolution can change before the new receipt without discarding\
+      \ unrelated controls).\n   - Execute authorized internal contract repair: update\
+      \ `docs/DESIGN.md:337` and `crates/cito-native/tests/support/ui/directory.rs:1144-1342`\
+      \ to replace the incidental expectation that toggling unrelated `archive` requeries\
+      \ `hub:missing` with stronger unrelated-zero + genuinely enabling `missing`\
+      \ / recovery assertions while preserving all functional tests and changing zero\
+      \ public names, casing, or parser semantics.\n   - Verify both FULL reproducer\
+      \ witnesses (`hub:WORK` + enabling disabled `Work`; `hub:work host:@alice` +\
+      \ enabling `host`) and reverse transitions, explicit picker + query, unknown/conflict,\
+      \ and zero refetch on `archive`-only SSE/authority or non-influential membership\
+      \ changes for settled `work`.\n\n3. [Consolidation & Verification (`df4dbad3`\
+      \ base)]:\n   - Run targeted test loops first (`channels`, `projection`, `mcp_protocol`,\
+      \ `ui::directory`, `ui::settings_channels`, `daemon_event`), then once at consolidation\
+      \ run:\n     * `cargo fmt --check`\n     * `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`\n     * 3x `swiftc -warnings-as-errors` (`-DCITO_HEADLESS_ORACLE`,\
+      \ full `src/macos/*.swift`, and shipping without `HeadlessOracle.swift`)\n \
+      \    * Python 3.12.15 `packaging/test_release.py`\n     * Full `cargo test --workspace\
+      \ --locked -- --test-threads=2`\n     * Locked `cargo build --locked --release`\
+      \ at unchanged version `0.32.0`\n     * `8/8` strict `codesign --verify --deep\
+      \ --strict`\n     * `0/0` `HeadlessOracle` symbols in shipping `bin/cito-ui-darwin-arm64`\n\
+      \     * Isolated packaged `daemon <-> AppKit` smoke\n   - Clean up all transient\
+      \ scratch before committing.\n\nBoundary:\n- Branch `ux/experience-rebuild`\
+      \ only (`main` untouched); `crates/cito-native/Cargo.toml` version remains `0.32.0`;\
+      \ `v1..v108` DONE history strictly preserved untouched; zero deployment, release,\
+      \ tags, Pages, Homebrew, `/Applications`, `~/Applications/Cito Candidates`,\
+      \ or `~/.cito` changes; English-only with vendor-neutral examples (`personal`,\
+      \ `work`, `alice`, `bob`, `acme/service`, `https://id.example.com`); zero human\
+      \ notifications.\n- scope.allowed_paths: `crates/cito-native/src/core/**`, `crates/cito-native/tests/**`,\
+      \ `src/macos/**`, `docs/DESIGN.md`, `bin/*`, `plugins/*/bin/*`\n- scope.blocked_paths:\
+      \ `plan.yaml`, `.vectl/**`, `crates/cito-native/Cargo.toml`, `site/**`, `packaging/**`,\
+      \ `~/.cito/**`, `/Applications/**`, `~/Applications/Cito Candidates/**`\n\n\
+      Admit:\n- Both `F04` and `S05` closures, all required reproducer & regression\
+      \ witnesses, and authorized internal contract repair of `docs/DESIGN.md:337`\
+      \ and `crates/cito-native/tests/support/ui/directory.rs:1144-1342` (zero public\
+      \ name/casing/parser semantic changes) pass; targeted loops plus consolidation\
+      \ `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,\
+      \ 3x `swiftc -warnings-as-errors`, Python 3.12.15 `packaging/test_release.py`,\
+      \ full `cargo test --workspace --locked -- --test-threads=2`, locked `cargo\
+      \ build --locked --release` at unchanged `0.32.0`, `8/8` strict `codesign`,\
+      \ `0/0` `HeadlessOracle` in shipping `bin/cito-ui-darwin-arm64`, and isolated\
+      \ packaged `daemon <-> AppKit` smoke all PASS on the final commit with scratch\
+      \ cleaned and clean `git status`.\n\nRecovery:\n- Repair any defect via downward\
+      \ projection (`Pi_down`) and DSE closure without introducing shadow engines,\
+      \ flag soup, weakened assertions, public contract drift, or blocked-path / version\
+      \ `0.32.0` edits."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      -DCITO_HEADLESS_ORACLE src/macos/*.swift && swiftc -typecheck -warnings-as-errors
+      -target arm64-apple-macos13.0 src/macos/*.swift && swiftc -typecheck -warnings-as-errors
+      -target arm64-apple-macos13.0 $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && python3.12 -m unittest packaging/test_release.py && cargo test --workspace
+      --locked -- --test-threads=2 && cargo build --locked --release
+    evidence_template: Commit SHA on ux/experience-rebuild; F04 & S05 changed files
+      + witness test receipts; targeted loop results; consolidation receipts (fmt,
+      clippy, 3x swiftc, Python 3.12.15 packaging/test_release.py, full cargo test
+      --workspace --locked -- --test-threads=2, cargo build --locked --release @ 0.32.0,
+      8/8 strict codesign, 0/0 HeadlessOracle, isolated packaged daemon<->AppKit smoke);
+      scratch cleanup & clean git status; explicit UNPROVEN list.
+    refs:
+    - crates/cito-native/src/core/daemon/channels.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/mcp_protocol.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - src/macos/WorkspaceState.swift
+    - src/macos/Models.swift
+    - src/macos/Companion.swift
+    - src/macos/DirectorySurface.swift
+    - docs/DESIGN.md
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/settings_channels.rs
+    agent: senior-engineer
+  - id: v109.gate
+    name: Independent FULL Acceptance Gate (v109, no_repo_change)
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
+      \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Fresh\
+      \ independent `PHASE_GATE / FULL` (`gate.report.v2`) on the repaired candidate\
+      \ HEAD (`df4dbad3c7795d9ebd4e1a4e6d4e856fffde8a5e..HEAD` plus full phase lineage)\
+      \ with **no exemptions** and an **immutable per-SHA report path** (bound to\
+      \ the exact candidate HEAD SHA):\n  1. Complete verification across **all 17**\
+      \ requirements (`F01..F10`, `S01..S07`), including original & regression witnesses\
+      \ for:\n     - `F04`: `channels.rs:126-167` error-path `authority_revision`\
+      \ preservation & provenance binding; `projection.rs` strictly newer same-authority\
+      \ positive policy evidence (`observation > directory_observation`), removal\
+      \ of `!human_current` bypass, freshness gating delivery/editability & error\
+      \ display rather than ordering, zero older CAS resurrection across pause ->\
+      \ resume -> delayed SSE, routine revalidation stability, failed/policy-less\
+      \ read non-replacement, and unified reconciliation across `HubSample`/`hub_dto`/`settings_snapshot`/`status_frame`/`snapshot_from`/`ui_revision`\
+      \ plus Pause/Resume, delayed SSE recovery, authority/credential turnover (including\
+      \ failed first refresh), and Menu/Settings/lightweight controls;\n     - `S05`:\
+      \ canonical daemon-derived membership dependencies directly from `mcp_protocol.rs:386-423,452-498`,\
+      \ both FULL reproducer witnesses (`hub:WORK` + enabling disabled `Work`; `hub:work\
+      \ host:@alice` + enabling `host`) and reverse transitions, selected picker +\
+      \ query without `WorkspaceState.swift:256` masking, unknown/conflict recovery,\
+      \ zero refetch on `archive`-only SSE/authority or non-influential membership\
+      \ changes for settled `work`, unconstrained `all_hubs` order & exact identity,\
+      \ stale-action fencing, and authorized internal contract repair of `docs/DESIGN.md:337`\
+      \ & `crates/cito-native/tests/support/ui/directory.rs:1144-1342` with zero public\
+      \ name/casing/parser semantic changes;\n  2. Real isolated packaged `daemon\
+      \ <-> AppKit` smoke on the candidate HEAD;\n  3. Matching-SHA heavy suite &\
+      \ packaging verification (`cargo fmt --check`, `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`, 3x `swiftc -warnings-as-errors`, Python 3.12.15 `packaging/test_release.py`,\
+      \ full `cargo test --workspace --locked -- --test-threads=2`, locked `cargo\
+      \ build --locked --release` at unchanged `0.32.0`, `8/8` strict `codesign`,\
+      \ `0/0` `HeadlessOracle` symbols in shipping `bin/cito-ui-darwin-arm64`);\n\
+      \  4. Unchanged `268`-image visual matrix verification confirming parity with\
+      \ zero unapproved visual regressions;\n  5. Strict boundaries & prohibitions\
+      \ audit: `v1..v108` `DONE` history strictly preserved untouched, branch `ux/experience-rebuild`\
+      \ only (`main` untouched), version `0.32.0` unchanged, zero deployment/release/tags/Pages/Homebrew/`/Applications`/`~/Applications/Cito\
+      \ Candidates`/`~/.cito` changes, English-only & vendor-neutral examples, zero\
+      \ human notifications, and explicit `UNPROVEN` exclusions only for genuinely\
+      \ unreachable OS/hardware/external checks (no exemptions on any of the 17 requirements\
+      \ or matching-SHA checks).\n\nBoundary:\n- scope.allowed_paths: (read-only;\
+      \ `no_repo_change`)\n- scope.blocked_paths: `plan.yaml`, `src/**`, `crates/**`,\
+      \ `docs/**`, `site/**`, `bin/**`, `plugins/**`, `packaging/**`, `~/.cito/**`,\
+      \ `/Applications/**`, `~/Applications/Cito Candidates/**`\n\nAdmit:\n- Emit\
+      \ validated `gate.report.v2` (`PHASE_GATE / FULL`, `no exemptions`, immutable\
+      \ per-SHA report path) with PASS/FAIL verdict bound to the exact candidate HEAD\
+      \ SHA, full 17-requirement (`F01..F10`, `S01..S07`) witness table, real isolated\
+      \ smoke + matching-SHA heavy suite/packaging + unchanged `268`-image visual\
+      \ matrix receipts, prohibition audit, and clean `git status --porcelain`.\n\n\
+      Recovery:\n- On FAIL, list every blocking counterexample with exact `path:line`\
+      \ and smallest replaceable cut-set; do not modify repository files."
+    verification: Read-only fresh independent PHASE_GATE / FULL (gate.report.v2, no
+      exemptions, immutable per-SHA report path) verifying all 17 requirements (F01..F10,
+      S01..S07), F04 & S05 original + regression witnesses, real isolated packaged
+      smoke, matching-SHA heavy suite/packaging/codesign/0-HeadlessOracle checks,
+      unchanged 268-image visual matrix, and all strict boundaries; git status --porcelain
+      must remain clean.
+    evidence_template: Validated gate.report.v2 immutable per-SHA report & binding
+      paths; PHASE_GATE / FULL verdict at exact HEAD SHA (no exemptions); 17/17 (F01..F10,
+      S01..S07) witness table incl. F04 & S05 original + regression witnesses; matching-SHA
+      heavy suite/packaging/codesign/0-HeadlessOracle receipts; real isolated packaged
+      smoke receipt; unchanged 268-image visual matrix parity receipt; prohibition
+      audit; clean git status; explicit UNPROVEN list.
+    refs:
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    - crates/cito-native/src/core/daemon/channels.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/mcp_protocol.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/settings_channels.rs
+    - src/macos/WorkspaceState.swift
+    - src/macos/Models.swift
+    - src/macos/Companion.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/HeadlessOracle.swift
+    depends_on:
+    - v109.repair-f04-s05-closure
+    agent: gate-reviewer
