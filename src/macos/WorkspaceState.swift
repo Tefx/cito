@@ -25,31 +25,28 @@ struct WorkspaceNavigation {
     var directoryRevision: DirectoryRevision?
 
     enum DirectoryWatch {
-        case all, hubs([String]), membership
+        case all, scoped([String], DirectoryCoverage.Membership?)
 
         func includes(_ hub: String) -> Bool {
             switch self {
             case .all: return true
-            case .hubs(let hubs): return hubs.contains(hub)
-            case .membership: return false
+            case .scoped(let hubs, _): return hubs.contains(hub)
             }
         }
 
-        func changed(from previous: DirectoryRevision?, to revision: DirectoryRevision) -> Bool {
+        enum Change { case unchanged, data, membership }
+
+        func change(from previous: DirectoryRevision, to revision: DirectoryRevision) -> Change {
+            let changed = Set(previous.order).symmetricDifference(revision.order)
             switch self {
             case .all:
-                return previous?.order != revision.order || revision.order.contains { previous?.by_hub[$0] != revision.by_hub[$0] }
-            case .hubs(let hubs):
-                return hubs.contains { previous?.by_hub[$0] != revision.by_hub[$0] ||
-                    previous?.order.contains($0) != revision.order.contains($0) }
-            case .membership: return previous?.order != revision.order
+                if !changed.isEmpty { return .membership }
+                if previous.order != revision.order { return .data }
+            case .scoped(_, let membership):
+                if changed.contains(where: { membership?.includes($0) ?? true }) { return .membership }
             }
+            return revision.order.contains { includes($0) && previous.by_hub[$0] != revision.by_hub[$0] } ? .data : .unchanged
         }
-    }
-
-    mutating func observeDirectoryRevision(_ revision: DirectoryRevision, watching watch: DirectoryWatch) -> Bool {
-        defer { directoryRevision = revision }
-        return watch.changed(from: directoryRevision, to: revision)
     }
 
     func selecting(_ requested: Scope) -> Self? {
@@ -254,13 +251,11 @@ struct ComposerAttempts {
 
 extension Companion {
     var directoryWatch: WorkspaceNavigation.DirectoryWatch {
-        if !directoryHub.isEmpty { return .hubs([directoryHub]) }
-        guard activeDirectoryMode == .directory, directoryQuerySynchronized, matchesDirectoryProjection,
-              let scope = directoryCoverage?.scope else { return .all }
-        switch scope.constraint {
-        case .resolved: return scope.all_hubs == true ? .all : .hubs(scope.hubs)
-        case .unknown, .conflict: return .membership
+        if activeDirectoryMode == .activity {
+            return directoryHub.isEmpty ? .all : .scoped([directoryHub], nil)
         }
+        guard matchesDirectoryProjection, let coverage = directoryCoverage, coverage.scope.all_hubs != true else { return .all }
+        return .scoped(coverage.scope.hubs, coverage.membership)
     }
 
     // Callers bind both spellings to the same Hub before comparing. Never

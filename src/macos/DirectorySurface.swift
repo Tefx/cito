@@ -260,7 +260,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         refreshDirectoryRenameSheet()
         activityAllItems.removeAll { $0.hub == hub }
         activityFilteredItems.removeAll { $0.hub == hub }
-        if serverDirectoryHub == hub || (serverDirectoryHub.isEmpty && watched) {
+        if watched && (serverDirectoryHub == hub || serverDirectoryHub.isEmpty) {
             directoryProjectionRevision = nil
             directoryMatchedCount = directoryAllPeers.count
             scopedDirectoryOnlineCount = directoryAllPeers.count

@@ -1003,6 +1003,15 @@ impl ActiveCredential {
     }
 }
 
+// Keep the latest proof of each value: a round trip can invalidate a control
+// revision even when the final value agrees with the Directory again.
+#[derive(Default)]
+struct InboxObservations {
+    credential_revision: u64,
+    paused: u64,
+    resumed: u64,
+}
+
 #[derive(Clone)]
 pub struct HubClient {
     pub name: String,
@@ -1014,6 +1023,7 @@ pub struct HubClient {
     route_trusted: Arc<AtomicBool>,
     directory_cache: Arc<Mutex<(u64, Vec<Value>)>>,
     observation_sequence: Arc<AtomicU64>,
+    inbox_observations: Arc<Mutex<InboxObservations>>,
     directory_revision: Arc<AtomicU64>,
     // Serialize network writers without holding the cache lock used by UI projections.
     directory_updates: Arc<Mutex<()>>,
@@ -1066,6 +1076,7 @@ impl HubClient {
             })),
             directory_cache: Arc::default(),
             observation_sequence: Arc::default(),
+            inbox_observations: Arc::default(),
             directory_revision: Arc::new(AtomicU64::new(0)),
             directory_updates: Arc::new(Mutex::new(())),
             server_clock: Arc::new(Mutex::new(None)),
@@ -1363,6 +1374,7 @@ impl HubClient {
         self.binding_url = old.binding_url.clone();
         self.directory_cache = old.directory_cache.clone();
         self.observation_sequence = old.observation_sequence.clone();
+        self.inbox_observations = old.inbox_observations.clone();
         self.directory_revision = old.directory_revision.clone();
         self.directory_updates = old.directory_updates.clone();
         self.server_clock = old.server_clock.clone();
@@ -1395,13 +1407,12 @@ impl HubClient {
             })
         })
     }
-    pub(super) fn human_observation_current(&self) -> bool {
+    pub(super) fn human_observation_current(&self, now: Instant) -> bool {
         self.auth_valid()
             && (self.local.is_some()
-                || self
-                    .human_observed_at
-                    .lock()
-                    .is_ok_and(|at| at.is_some_and(|at| at.elapsed() < Duration::from_secs(60))))
+                || self.human_observed_at.lock().is_ok_and(|at| {
+                    at.is_some_and(|at| now.duration_since(at) < Duration::from_secs(60))
+                }))
     }
     pub(super) fn can_schedule_rpc(&self) -> bool {
         self.rpc_admission().is_ok()
@@ -1521,13 +1532,45 @@ impl HubClient {
     }
 
     /// Authority-local observation order, never a clock comparison across Hubs.
-    pub(super) fn observe_channels(&self) -> Result<(u64, Value), String> {
+    pub(super) fn observe_channels(&self) -> Result<Value, String> {
         let _update = self
             .directory_updates
             .lock()
             .map_err(|_| "STATE_ERROR: Directory update lock poisoned")?;
+        let credential_revision = self.credential_revision.load(Ordering::Acquire);
         let result = self.rpc("human_channels_list", &json!({}))?;
-        Ok((self.next_observation(), result))
+        let rows = result["channels"]
+            .as_array()
+            .filter(|items| items.iter().all(Value::is_object))
+            .ok_or("INVALID_INPUT: Channel inventory must contain an array of objects")?;
+        let paused = rows.iter().find_map(|row| row["inbox_paused"].as_bool());
+        if let Some(paused) = paused.filter(|_| result["status"] != "error" && self.auth_valid()) {
+            let mut policy = self.inbox_observations.lock().map_err(|e| e.to_string())?;
+            if policy.credential_revision != credential_revision {
+                *policy = InboxObservations {
+                    credential_revision,
+                    ..Default::default()
+                };
+            }
+            if paused {
+                policy.paused = self.next_observation();
+            } else {
+                policy.resumed = self.next_observation();
+            }
+        }
+        Ok(result)
+    }
+
+    pub(super) fn inbox_override(&self, directory: u64, prior: Option<bool>) -> Option<bool> {
+        let policy = self.inbox_observations.lock().ok()?;
+        if !self.auth_valid()
+            || policy.credential_revision != self.credential_revision.load(Ordering::Acquire)
+        {
+            return None;
+        }
+        let contradicted = (policy.paused > directory && prior != Some(true))
+            || (policy.resumed > directory && prior != Some(false));
+        contradicted.then_some(policy.paused > policy.resumed)
     }
 
     fn next_observation(&self) -> u64 {

@@ -433,7 +433,7 @@ fn rpc_stream_and_observation_capabilities_do_not_overwrite_each_other() {
         assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0);
     });
     client.human_request("human_get", &json!({})).unwrap();
-    assert!(client.human_observation_current());
+    assert!(client.human_observation_current(Instant::now()));
     assert_eq!(client.capabilities()["observation_current"], false);
     client.directory().unwrap();
     assert_eq!(client.connection_status(), "connected");

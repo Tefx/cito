@@ -1150,6 +1150,8 @@ fn settled_directory_watches_only_daemon_resolved_hubs_and_membership() {
     let f = Fixture::new(
         json!({"default_hub":"work","hub_order":["work","archive","local"],"hubs":{
             "local":{"url":"local://","enabled":false},
+            "host":{"url":format!("http://127.0.0.1:{}",port()),"authMode":"none","enabled":false},
+            "missing":{"url":format!("http://127.0.0.1:{}",port()),"authMode":"none","enabled":false},
             "work":{"url":format!("http://127.0.0.1:{work_port}"),"authMode":"none"},
             "archive":{"url":format!("http://127.0.0.1:{archive_port}"),"authMode":"none","enabled":false}
         }}),
@@ -1160,7 +1162,7 @@ fn settled_directory_watches_only_daemon_resolved_hubs_and_membership() {
     let queries = || f.frames_for(ui, "query_directory").count();
     let settle = |op, query: &str| {
         let action = latest(&f, ui, op);
-        assert_eq!(action["hub"], "");
+        assert_eq!(action["hub"], inspect_mounted(&f, ui)["directory_hub"]);
         assert_eq!(action["query"], query);
         f.action_ok(action.clone());
         let receipt = || {
@@ -1195,8 +1197,8 @@ fn settled_directory_watches_only_daemon_resolved_hubs_and_membership() {
         }
         mounted
     };
-    let toggle = |enabled| {
-        f.action_ok(json!({"op":"setup_toggle_hub","hub":"archive","enabled":enabled}));
+    let toggle = |hub: &str, enabled| {
+        f.action_ok(json!({"op":"setup_toggle_hub","hub":hub,"enabled":enabled}));
         f.snapshot()
     };
     let authority = |hub, user, previous: &Value| {
@@ -1238,7 +1240,7 @@ fn settled_directory_watches_only_daemon_resolved_hubs_and_membership() {
             mounted.directory(&copy)["instance"]
         );
     };
-    let both = toggle(true);
+    let both = toggle("archive", true);
     assert_eq!(
         both["directory_revision"]["order"],
         json!(["work", "archive"])
@@ -1318,6 +1320,22 @@ fn settled_directory_watches_only_daemon_resolved_hubs_and_membership() {
         ("hub:work hub:archive", "conflict"),
     ] {
         assert_eq!(search(query)["constraint"], constraint);
+        if constraint == "unknown" {
+            observer
+                .human_request(
+                    "human_inbox_update",
+                    &json!({"expected_control_revision":2,"paused":false}),
+                )
+                .unwrap();
+            let resumed = || {
+                ui_frames(&f).into_iter().find(|frame| {
+                    frame["hubs"][0]["name"] == "archive"
+                        && frame["hubs"][0]["human_control_revision"] == 3
+                })
+            };
+            wait(|| resumed().is_some());
+            observe(&resumed().unwrap(), None);
+        }
         let previous = f.snapshot();
         let changed = authority(
             "archive",
@@ -1335,9 +1353,73 @@ fn settled_directory_watches_only_daemon_resolved_hubs_and_membership() {
             previous["directory_revision"]["by_hub"]["archive"]
         );
         observe(&revised, None);
-        observe(&toggle(false), Some(query));
-        observe(&toggle(true), Some(query));
+        let refresh = (constraint == "conflict").then_some(query);
+        observe(&toggle("archive", false), refresh);
+        if constraint == "conflict" {
+            assert_eq!(
+                inspect_mounted(&f, ui).directory("directory_empty_heading")["text"],
+                "Search Hub not resolved"
+            );
+        }
+        observe(&toggle("archive", true), refresh);
+        if constraint == "unknown" {
+            let before = queries();
+            f.send(ui, toggle("missing", true));
+            assert_eq!(settle("query_directory", query)["hubs"], json!(["missing"]));
+            assert_eq!(queries(), before + 1);
+            observe(&toggle("missing", false), Some(query));
+        } else {
+            observe(&toggle("missing", true), None);
+            observe(&toggle("missing", false), None);
+        }
     }
+    // Existing profiles may collide in case even though Setup disallows creating such names.
+    let mut config: Value = serde_json::from_slice(&fs::read(&f.config).unwrap()).unwrap();
+    config["hubs"]["Work"] =
+        json!({"url":format!("http://127.0.0.1:{}",port()),"authMode":"none","enabled":false});
+    fs::write(&f.config, config.to_string()).unwrap();
+    let transition = |query: &str, hub: &str, heading: &str| {
+        assert_eq!(search(query)["hubs"], json!(["work"]));
+        let before = queries();
+        f.send(ui, toggle(hub, true));
+        let pending = inspect_mounted(&f, ui);
+        assert_eq!(queries(), before + 1);
+        if hub == "Work" {
+            let id = format!(
+                "copy_dir:{}",
+                pending["directory_selected_id"].as_str().unwrap()
+            );
+            assert_eq!(pending.directory(&id)["enabled"], false);
+        }
+        let scope = settle("query_directory", query);
+        assert_eq!(
+            scope["constraint"],
+            if hub == "Work" { "unknown" } else { "conflict" }
+        );
+        assert_eq!(
+            inspect_mounted(&f, ui).directory("directory_empty_heading")["text"],
+            heading
+        );
+        f.send(ui, toggle(hub, false));
+        assert_eq!(settle("query_directory", query)["hubs"], json!(["work"]));
+        assert_eq!(queries(), before + 2);
+    };
+    transition("hub:WORK", "Work", "Search Hub not resolved");
+    transition("hub:work host:@alice", "host", "Conflicting Hub filters");
+    assert_eq!(search("hub:work")["hubs"], json!(["work"]));
+    observe(&toggle("Work", true), None);
+    observe(&toggle("Work", false), None);
+    pick(&f, ui, "directory_hub_picker", "work");
+    assert_eq!(
+        settle("query_directory", "hub:work")["hubs"],
+        json!(["work"])
+    );
+    transition("host:@alice", "host", "Conflicting Hub filters");
+    assert_eq!(search("hub:archive")["constraint"], "conflict");
+    observe(&toggle("archive", false), Some("hub:archive"));
+    observe(&toggle("archive", true), Some("hub:archive"));
+    pick(&f, ui, "directory_hub_picker", "");
+    settle("query_directory", "hub:archive");
     assert_eq!(search("")["all_hubs"], true);
 }
 

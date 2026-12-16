@@ -762,6 +762,14 @@ struct HostNameSettings: Codable, Equatable {
 enum ChannelInventoryStatus: String, Decodable { case unfetched, stale, current, error }
 
 struct DirectoryCoverage: Equatable {
+    struct Membership: Decodable, Equatable {
+        let exact: Set<String>
+        let folded: Set<String>
+
+        func includes(_ name: String) -> Bool {
+            exact.contains(name) || folded.contains(name.lowercased())
+        }
+    }
     struct Scope: Decodable, Equatable {
         enum Constraint: String, Decodable { case resolved, unknown, conflict }
         let constraint: Constraint
@@ -780,6 +788,7 @@ struct DirectoryCoverage: Equatable {
         let detail: String?
     }
     let scope: Scope
+    let membership: Membership?
     let outcome: Outcome
     let hubs: [HubOutcome]
 }
@@ -1020,6 +1029,7 @@ struct FrameProjection: Decodable {
     let warnings: [String]?
     let warning_kinds: [String: String]?
     let effective_scope: DirectoryCoverage.Scope?
+    @OptionalProjection var directory_membership: DirectoryCoverage.Membership?
     let query_outcome: DirectoryCoverage.Outcome?
     let hub_outcomes: [DirectoryCoverage.HubOutcome]?
     let code: String?

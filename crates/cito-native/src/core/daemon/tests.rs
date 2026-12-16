@@ -8013,8 +8013,16 @@ fn embedded_inbox_projection_uses_current_channels_without_open_settings() -> Re
     assert_eq!(frame["hubs"][0]["human_paused"], true);
     assert_eq!(frame["hubs"][0]["human_control_revision"], Value::Null);
     assert_eq!(frame["hubs"][0]["human_state_status"], "stale");
+    service.local.rpc(
+        "human_inbox_update",
+        &json!({"expected_control_revision":2,"paused":false}),
+        Some(&local.identity),
+    )?;
+    let resumed = project()?;
+    assert_eq!(resumed["hubs"][0]["human_paused"], false);
+    assert_eq!(resumed["hubs"][0]["human_control_revision"], Value::Null);
     local.directory()?;
-    assert_eq!(project()?["hubs"][0]["human_control_revision"], 2);
+    assert_eq!(project()?["hubs"][0]["human_control_revision"], 3);
     Ok(())
 }
 
@@ -8154,6 +8162,95 @@ fn inbox_projection_orders_channel_reads_and_directory_commits_on_the_same_hub(
     slot.close();
     events.join().map_err(|_| "Event worker panicked")?;
     result
+}
+
+#[test]
+fn inbox_evidence_survives_failed_reads_but_not_revoked_credentials() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let slot = HubClient::new(
+        "work".into(),
+        json!({"url":format!("http://{}",listener.local_addr().unwrap()),"authMode":"token","token":"first"}),
+        "alice",
+        None,
+    );
+    service.replace_slot(slot.clone());
+    let inventory = service.channel_inventory(&slot);
+    let directory = |paused, revision| {
+        (
+            200,
+            json!({"ok":true,"result":{"entries":[{"listener_id":"human","principal_id":"none#alice","harness":"human","human_paused":paused,"human_control_revision":revision}]}}),
+        )
+    };
+    let channels = |paused| {
+        (
+            200,
+            json!({"ok":true,"result":{"channels":[{"id":"fixture","configured":true,"enabled":true,"can_test":true,"inbox_paused":paused}]}}),
+        )
+    };
+    let failure = (503, json!({"message":"Inventory unavailable"}));
+    let server = serve_responses(
+        listener,
+        [
+            directory(true, 1),
+            channels(true),
+            channels(false),
+            failure.clone(),
+            (200, json!({"ok":true,"result":{"channels":[]}})),
+            channels(false),
+            directory(false, 2),
+            channels(true),
+            failure,
+        ],
+    );
+    let check = |paused: bool, revision: Value, status: &str| {
+        let settings = service.settings_for_hub("work");
+        let hub = settings["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["name"] == "work")
+            .unwrap();
+        assert_eq!(hub["human_paused"], paused);
+        assert_eq!(hub["human_control_revision"], revision);
+        assert_eq!(
+            hub["human_state_status"],
+            if revision.is_null() {
+                "stale"
+            } else {
+                "current"
+            }
+        );
+        assert_eq!(settings["channel_inventory_status"], status);
+        if let Some(row) = settings["channels"].get(0) {
+            assert_eq!(row["inbox_paused"], paused);
+            assert_eq!(row["delivery_enabled"], status == "current" && !paused);
+            assert_eq!(row["can_test"], status == "current");
+        }
+    };
+    slot.directory()?;
+    inventory.refresh(&slot, 0)?;
+    check(true, json!(1), "current");
+    inventory.refresh(&slot, 1)?;
+    check(false, Value::Null, "current");
+    assert!(inventory.refresh(&slot, 2).is_err());
+    check(false, Value::Null, "error");
+    for generation in 3..5 {
+        inventory.refresh(&slot, generation)?;
+        check(false, Value::Null, "current");
+    }
+    slot.directory()?;
+    check(false, json!(2), "current");
+    inventory.refresh(&slot, 5)?;
+    check(true, Value::Null, "current");
+    slot.clear_credentials(None)?;
+    let revoked = service.settings_for_hub("work");
+    assert_eq!(revoked["channel_inventory_status"], "stale");
+    assert_eq!(revoked["channels"][0]["inbox_paused"], Value::Null);
+    slot.set_credentials(Some("next".into()), u64::MAX);
+    assert!(inventory.refresh(&slot, 6).is_err());
+    check(false, json!(2), "error");
+    server.join().unwrap()
 }
 
 #[test]
@@ -10263,7 +10360,7 @@ fn check_remote_scope_projection(mut mode_fields: Value, auth_mode: &str) -> Res
             }
             client.rpc("human_channels_list", &json!({}))?;
         }
-        assert_ne!(client.human_observation_current(), current);
+        assert_ne!(client.human_observation_current(Instant::now()), current);
         let frame = service.snapshot_from(&samples, true)?;
         for (key, name_field) in [("hubs", "name"), ("my_remote_listeners", "hub")] {
             let projected = frame[key]

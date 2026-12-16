@@ -1818,7 +1818,16 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 invalidateHubAuthority(hub, replacement: replacement)
             }
             let listenerRowsChanged = l != listeners
-            let directoryRevisionChanged = frame.directory_revision.map { workspaceNavigation.observeDirectoryRevision($0, watching: watch) } ?? false
+            let directoryChange = frame.directory_revision.map { revision in
+                let previous = workspaceNavigation.directoryRevision ?? DirectoryRevision(order: previousDirectoryHubs, by_hub: [:])
+                workspaceNavigation.directoryRevision = revision
+                return watch.change(from: previous, to: revision)
+            } ?? .unchanged
+            if activeDirectoryMode == .directory && directoryChange == .membership {
+                // The same picker and text may now select a different route.
+                directoryProjectionRevision = nil
+                listenAndCompose = nil
+            }
             let readinessChanged = !h.elementsEqual(hubs) { $0.name == $1.name && $0.readiness == $1.readiness }
             if readinessChanged, localCandidates.contains(where: { candidate in
                 blockedDirectoryRoute(for: candidate) != candidate.blockedRoute(h.first { $0.name == candidate.hub }?.readiness)
@@ -1869,7 +1878,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             } else if activityChanged { refreshMenuActivity() }
             else if listenerRowsChanged || networkCountChanged { updateStatusItem() }
             if directoryDirty || directoryHubsChanged || activityChanged { refreshDirectoryViews() }
-            let directoryNeedsRefresh = activeDirectoryMode == .directory && directoryRevisionChanged
+            let directoryNeedsRefresh = activeDirectoryMode == .directory && directoryChange != .unchanged
             let scopedAuthorityChanged = authorityChanges.contains(where: watch.includes)
             if directoryVisible {
                 if scopedAuthorityChanged || activityNeedsRefresh || directoryNeedsRefresh {
@@ -1895,7 +1904,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             directoryQuerySynchronized = true
             if let revision = frame.directory_revision { workspaceNavigation.directoryRevision = revision }
             let coverage = frame.effective_scope.flatMap { scope in
-                frame.query_outcome.map { DirectoryCoverage(scope: scope, outcome: $0, hubs: frame.hub_outcomes ?? []) }
+                frame.query_outcome.map { DirectoryCoverage(scope: scope, membership: frame.directory_membership, outcome: $0, hubs: frame.hub_outcomes ?? []) }
             }
             var warningsChanged = directoryQueryNotice != nil || directoryCoverage != coverage
             directoryCoverage = coverage

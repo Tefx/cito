@@ -16,7 +16,6 @@ pub(super) struct CachedChannelInventory {
     pub(super) value: Arc<Value>,
     pub(super) completed_gen: u64,
     pub(super) failed_test_refresh: Option<String>,
-    pub(super) observation: u64,
     refreshed_at: Instant,
     revalidation_revision: u64,
     authority_revision: (u64, u64),
@@ -53,10 +52,6 @@ impl CachedChannelInventory {
         }
     }
 
-    pub(super) fn current_for(&self, slot: &HubClient) -> bool {
-        self.validity_at(slot, Instant::now()) == InventoryValidity::Current
-    }
-
     pub(super) fn refresh_due(&self, slot: &HubClient, selected: bool) -> bool {
         slot.auth_valid()
             && (self.completed_gen == 0
@@ -64,7 +59,7 @@ impl CachedChannelInventory {
                 || if self.value["status"] == "error" {
                     self.refreshed_at.elapsed() >= Duration::from_secs(1)
                 } else {
-                    !self.current_for(slot)
+                    self.validity_at(slot, Instant::now()) != InventoryValidity::Current
                         || self.revalidation_revision != slot.event_revision()
                         || (selected && self.refreshed_at.elapsed() >= Duration::from_secs(1))
                 })
@@ -81,7 +76,6 @@ impl ChannelInventory {
                 completed_gen: 0,
                 failed_test_refresh: None,
                 refreshed_at: Instant::now(),
-                observation: 0,
                 revalidation_revision: 0,
                 authority_revision: (0, 0),
             }),
@@ -129,7 +123,7 @@ impl ChannelInventory {
         // An event during the read belongs to the next refresh.
         let revalidation_revision = slot.event_revision();
         let authority_revision = slot.channel_authority_revision();
-        let result = observed_channel_list(slot);
+        let result = slot.observe_channels();
         if slot.closed.load(Ordering::SeqCst) || shutdown_requested() {
             return Err("HUB_UNAVAILABLE: Channel request cancelled".into());
         }
@@ -143,15 +137,12 @@ impl ChannelInventory {
         if result.is_err() && !slot.auth_valid() {
             return Ok(());
         }
-        // Bind provenance to this observation under the cache lock. A later
-        // read may replace it before the mutation's settings receipt is emitted.
+        // These stamps describe the refresh attempt. Successful Inbox evidence
+        // belongs to the slot, never to rows retained after a failed attempt.
         let refresh_error = result.as_ref().err().cloned();
         cached.failed_test_refresh = refresh_error.as_ref().and(test_request).map(str::to_owned);
         cached.value = Arc::new(match result {
-            Ok((observation, value)) => {
-                cached.observation = observation;
-                value
-            }
+            Ok(value) => value,
             Err(error) => {
                 let mut value = json!({"status":"error","detail":error});
                 if let Some(channels) = cached.value["channels"].as_array() {
@@ -209,21 +200,6 @@ pub(super) fn channel_action_kind(action: &Value) -> Option<ChannelActionKind> {
         | "channel_pair" => Some(ChannelActionKind::Mutation),
         _ => None,
     }
-}
-
-fn channel_list(slot: &HubClient) -> Result<Value, String> {
-    observed_channel_list(slot).map(|(_, value)| value)
-}
-
-pub(super) fn observed_channel_list(slot: &HubClient) -> Result<(u64, Value), String> {
-    let (observation, inventory) = slot.observe_channels()?;
-    if !inventory["channels"]
-        .as_array()
-        .is_some_and(|items| items.iter().all(Value::is_object))
-    {
-        return Err("INVALID_INPUT: Channel inventory must contain an array of objects".into());
-    }
-    Ok((observation, inventory))
 }
 
 pub(super) fn reusable_binding(target: &Value, inventory: &Value) -> Option<Value> {
@@ -311,7 +287,7 @@ fn run_channel_action(
     let target_inventory = (source.is_some()
         || action.get("expected_channel_binding").is_some()
         || action["values"].is_object())
-    .then(|| channel_list(slot))
+    .then(|| slot.observe_channels())
     .transpose()?;
     let target = target_inventory
         .as_ref()
@@ -329,7 +305,7 @@ fn run_channel_action(
     let mut source_revision = None;
     if let Some(source) = source {
         let revision = source.channel_authority_revision();
-        let observed = channel_list(source)?;
+        let observed = source.observe_channels()?;
         // A recovery caused by this successful observation is admissible. A
         // concurrent revocation or authority replacement is not.
         let current = source.channel_authority_revision();

@@ -2706,24 +2706,16 @@ impl DaemonService {
         let hub = Self::directory_hub(action)?;
         let query = string(action, "query");
         let enabled = self.directory_enabled_hubs();
-        let folded = query.to_lowercase();
-        let tokens = mcp_protocol::directory_tokens(query, &folded, |name| {
-            mcp_protocol::enabled_hub(&enabled, name).is_some()
-        });
-        let route = mcp_protocol::directory_hub_constraint(
-            &enabled,
-            (!hub.is_empty()).then_some(hub),
-            &tokens,
-        );
+        let (route, membership) =
+            mcp_protocol::directory_route(&enabled, (!hub.is_empty()).then_some(hub), query);
         let mut args = json!({"query":query,"limit":50});
         if let Ok(Some(name)) = route {
             args["hub"] = json!(name);
         }
         let scope = match route {
-            Ok(Some(target)) => DirectoryScope::Resolved(vec![target.to_owned()]),
             Ok(None) => DirectoryScope::All(enabled),
-            Err(mcp_protocol::HubConstraintError::UnknownOrAmbiguous) => DirectoryScope::Unknown,
-            Err(mcp_protocol::HubConstraintError::Conflict) => DirectoryScope::Conflict,
+            Ok(Some(target)) => DirectoryScope::Constrained(Ok([target.to_owned()]), membership),
+            Err(error) => DirectoryScope::Constrained(Err(error), membership),
         };
         validate_tool_input("cito_find", &args)?;
         let id = action["harness"].as_str();
@@ -4046,9 +4038,10 @@ fn directory_forbidden_warnings_do_not_request_credential_refresh() -> Result<()
         fixture.service.directory_result(
             &json!({"request_id":"search"}),
             None,
-            Some(&super::projection::DirectoryScope::Resolved(vec![
-                "work".into()
-            ])),
+            Some(&super::projection::DirectoryScope::Constrained(
+                Ok(["work".into()]),
+                Default::default(),
+            )),
             Ok(json!({"warnings":[{"hub":"work","message":error}]})),
         )?;
         assert!(!mailbox.pending.lock().unwrap().is_empty());

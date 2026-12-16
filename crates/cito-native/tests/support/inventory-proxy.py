@@ -62,6 +62,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         gate = pending[name] = threading.Event()
                         break
             if gate and not gate.wait(10): return
+            if gate and spec.get('fail'):
+                self.reply(b'{"ok":false,"error":{"message":"Inventory unavailable"}}', 400)
+                return
         self.reply(result)
         if gate:
             with lock: completed.append(name)

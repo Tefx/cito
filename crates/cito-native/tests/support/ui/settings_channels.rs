@@ -4098,6 +4098,30 @@ fn inbox_projection_survives_channels_menu_round_trip_before_delayed_sse() {
         relay.frames[first]["settings"]["channels"][0]["delivery_enabled"],
         false
     );
+    let fail_refresh = |relay: &mut RelayLoop<'_>, name: &str| {
+        assert_eq!(
+            http(proxy, "/gate", Some(&json!({"name":name,"fail":true}))).0,
+            200
+        );
+        wait(|| {
+            http(proxy, "/status", None).1["waiting"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n == name)
+        });
+        assert_eq!(http(proxy, &format!("/release/{name}"), None).0, 200);
+        wait(|| {
+            relay.pump_through(|frame| frame["settings"]["channel_inventory_status"] == "error")
+        });
+        let settings = &relay.frames.last().unwrap()["settings"];
+        assert_eq!(settings["channels"][0]["delivery_enabled"], false);
+        assert_eq!(settings["channels"][0]["can_test"], false);
+        let mounted = inspect_mounted(&f, relay.ui);
+        assert_eq!(mounted.settings("toggle_inbox")["enabled"], false);
+        assert_ne!(mounted.settings("toggle_channel:channel")["enabled"], true);
+    };
+    fail_refresh(&mut relay, "pause");
     relay.control("close_settings");
     f.send(relay.ui, json!({"op":"test_status_click"}));
     wait(|| relay.pump_through(|frame| frame["source_op"] == "open_menu"));
@@ -4137,8 +4161,28 @@ fn inbox_projection_survives_channels_menu_round_trip_before_delayed_sse() {
             assert_eq!(channel["delivery_enabled"], false);
         }
     }
+    // Return to the original value before the Directory stream catches up.
+    other.action_ok(json!({"op":"human_inbox_update","hub":"work","expected_control_revision":2,"paused":false}));
+    wait(|| relay.pump_through(|frame| frame["settings"]["channels"][0]["inbox_paused"] == false));
+    fail_refresh(&mut relay, "resume");
+    let resumed = relay.frames.last().unwrap();
+    for hubs in [&resumed["hubs"], &resumed["settings"]["hubs"]] {
+        assert_eq!(hubs[0]["human_paused"], false);
+        assert_eq!(hubs[0]["human_control_revision"], Value::Null);
+        assert_eq!(hubs[0]["human_state_status"], "stale");
+    }
+    assert!(inspect_mounted(&f, relay.ui).menu("resume_inbox").is_null());
+    other.action_ok(
+        json!({"op":"human_inbox_update","hub":"work","expected_control_revision":3,"paused":true}),
+    );
+    wait(|| {
+        relay.pump_through(|frame| {
+            frame["settings"]["channels"][0]["inbox_paused"] == true
+                && frame["settings"]["channel_inventory_status"] == "current"
+        })
+    });
     assert_eq!(http(proxy, "/release/events", None).0, 200);
-    wait(|| relay.pump_through(|frame| frame["hubs"][0]["human_control_revision"] == 2));
+    wait(|| relay.pump_through(|frame| frame["hubs"][0]["human_control_revision"] == 4));
     let current = &relay.frames.last().unwrap()["hubs"][0];
     assert_eq!(current["action_authority"], authority);
     assert_eq!(current["human_state_status"], "current");
@@ -4149,7 +4193,7 @@ fn inbox_projection_survives_channels_menu_round_trip_before_delayed_sse() {
     relay.control("resume_inbox");
     assert_eq!(
         latest(&f, relay.ui, "human_inbox_update")["expected_control_revision"],
-        2
+        4
     );
     relay.until(|s| s.menu("inbox_paused_notice").is_null());
 }

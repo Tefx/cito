@@ -10,7 +10,7 @@ use super::{
 use crate::plugins::{validate_harness_id, validate_hub_name};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{hint::black_box, ops::Range, sync::LazyLock};
+use std::{collections::BTreeSet, hint::black_box, ops::Range, sync::LazyLock};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum RpcEnvelope {
@@ -403,9 +403,12 @@ impl<'a> DirectoryToken<'a> {
                 _ => None,
             };
             // A pasted address wins on a configured Hub named after an operator.
-            if (facet.is_none() || known_hub(hub)) && validate_hub_name(hub) {
+            // Consult membership only where it can affect tokenization.
+            if validate_hub_name(hub) {
                 if let Some(address) = NodeAddress::parse(value) {
-                    return Self::Address(Some(hub), address);
+                    if facet.is_none() || known_hub(hub) {
+                        return Self::Address(Some(hub), address);
+                    }
                 }
             }
             if let Some(facet) = facet {
@@ -452,12 +455,12 @@ impl<'a> DirectoryToken<'a> {
 pub fn directory_tokens<'a>(
     query: &'a str,
     folded_query: &'a str,
-    known_hub: impl Fn(&str) -> bool,
+    mut known_hub: impl FnMut(&str) -> bool,
 ) -> Vec<DirectoryToken<'a>> {
     query
         .split_whitespace()
         .zip(folded_query.split_whitespace())
-        .map(|(raw, token)| DirectoryToken::parse(raw, token, &known_hub))
+        .map(|(raw, token)| DirectoryToken::parse(raw, token, &mut known_hub))
         .collect()
 }
 
@@ -481,18 +484,61 @@ pub fn directory_hub_constraint<'a>(
     selected: Option<&str>,
     tokens: &[DirectoryToken<'_>],
 ) -> Result<Option<&'a str>, HubConstraintError> {
+    resolve_constraint(selected, tokens, |name| enabled_hub(hubs, name))
+}
+
+fn resolve_constraint<'a>(
+    selected: Option<&str>,
+    tokens: &[DirectoryToken<'_>],
+    mut resolve: impl FnMut(&str) -> Option<&'a str>,
+) -> Result<Option<&'a str>, HubConstraintError> {
     let mut target = None;
     for requested in selected
         .into_iter()
         .chain(tokens.iter().filter_map(DirectoryToken::hub))
     {
-        let hub = enabled_hub(hubs, requested).ok_or(HubConstraintError::UnknownOrAmbiguous)?;
+        let hub = resolve(requested).ok_or(HubConstraintError::UnknownOrAmbiguous)?;
         if target.is_some_and(|previous| previous != hub) {
             return Err(HubConstraintError::Conflict);
         }
         target = Some(hub);
     }
     Ok(target)
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+pub(super) struct DirectoryMembership {
+    pub exact: BTreeSet<String>,
+    pub folded: BTreeSet<String>,
+}
+
+/// Record the resolver's lookup keys, including operator/address decisions
+/// made before reducing the selected Hub and token constraints.
+pub(super) fn directory_route<'a>(
+    enabled: &'a [String],
+    selected: Option<&str>,
+    query: &str,
+) -> (
+    Result<Option<&'a str>, HubConstraintError>,
+    DirectoryMembership,
+) {
+    let mut membership = DirectoryMembership::default();
+    let mut resolve = |requested: &str| {
+        let hub = enabled_hub(enabled, requested);
+        if hub == Some(requested) {
+            membership.exact.insert(requested.to_owned());
+        } else {
+            let key = requested.to_ascii_lowercase();
+            if validate_hub_name(&key) {
+                membership.folded.insert(key);
+            }
+        }
+        hub
+    };
+    let folded = query.to_lowercase();
+    let tokens = directory_tokens(query, &folded, |name| resolve(name).is_some());
+    let route = resolve_constraint(selected, &tokens, resolve);
+    (route, membership)
 }
 
 fn boundary_prefix(field: &str, token: &str) -> bool {
@@ -637,6 +683,39 @@ mod tests {
             route(None, "hub:disabled"),
             Err(HubConstraintError::UnknownOrAmbiguous)
         );
+    }
+
+    #[test]
+    fn directory_membership_tracks_resolver_lookups_not_arbitrary_facets() {
+        let hubs = ["work".to_owned(), "archive".to_owned()];
+        for (picker, query, exact, folded) in [
+            (
+                None,
+                "hub:work repo:acme/service scope:self",
+                vec!["work"],
+                vec![],
+            ),
+            (None, "hub:WORK", vec![], vec!["work"]),
+            (None, "hub:missing", vec![], vec!["missing"]),
+            (None, "hub:work host:@alice", vec!["work"], vec!["host"]),
+            (Some("work"), "Host:@Alice", vec!["work"], vec!["host"]),
+            (Some("work"), "hub:archive", vec!["archive", "work"], vec![]),
+        ] {
+            let (route, membership) = directory_route(&hubs, picker, query);
+            let lower = query.to_lowercase();
+            let tokens = directory_tokens(query, &lower, |h| enabled_hub(&hubs, h).is_some());
+            assert_eq!(route, directory_hub_constraint(&hubs, picker, &tokens));
+            assert_eq!(
+                membership.exact.into_iter().collect::<Vec<_>>(),
+                exact,
+                "{query}"
+            );
+            assert_eq!(
+                membership.folded.into_iter().collect::<Vec<_>>(),
+                folded,
+                "{query}"
+            );
+        }
     }
 
     #[test]
