@@ -4089,10 +4089,12 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
     assert!(inspect(&f, p).directory("confirmation_sheet").is_null());
     assert_eq!(f.frames_for(p, "clear_activity_history").count(), 0);
     message_command(&f, p, "personal:personal:sig_unread", "Remove…");
+    let mut replacement = activity[0].clone();
+    replacement["listener_id"] = json!("replacement");
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":[],"activity":[activity[0]],"activity_filter":"me","activity_snapshot":"3:fixture"}),
+        json!({"op":"directory","peers":[],"activity":[replacement],"activity_filter":"me","activity_snapshot":"3:fixture"}),
     );
     control(&f, p, "confirmation_accept");
     assert_eq!(
@@ -6578,6 +6580,91 @@ fn activity_selector_disambiguates_the_same_opaque_id_on_two_hubs() {
 }
 
 #[test]
+fn individual_remove_keeps_its_ceiling_across_arrivals_but_cancels_when_read() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    f.tool("cito_listen", json!({"about":"Review"}), meta.clone());
+    let send = |message: &str, unread| {
+        f.tool(
+            "cito_send",
+            json!({"to":"@self","message":message}),
+            meta.clone(),
+        );
+        wait(|| f.snapshot()["unread_count"] == unread);
+    };
+    send("First", 1);
+    let ui = start(&f);
+    f.send(ui, f.snapshot());
+    f.send(ui, json!({"op":"test_open_panel","mode":"activity"}));
+    let page = f.action_ok(latest(&f, ui, "open_directory"));
+    let first = page["activity"][0]["signal_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ceiling = page["activity_snapshot"].clone();
+    f.send(ui, page);
+    let open = |id: &str| {
+        message_command(&f, ui, &format!("local:{id}"), "Remove…");
+        let sheet = inspect_mounted(&f, ui).directory("confirmation_sheet");
+        assert!(sheet["instance"].is_string(), "{sheet}");
+        sheet["instance"].clone()
+    };
+    let sheet = open(&first);
+    send("Second", 2);
+    f.send(ui, f.snapshot());
+    let refreshed = f.action_ok(latest(&f, ui, "query_directory"));
+    assert_ne!(refreshed["activity_snapshot"], ceiling);
+    let second = refreshed["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["signal_id"] != first)
+        .unwrap()["signal_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    f.send(ui, refreshed);
+    let steady = inspect_mounted(&f, ui);
+    assert_eq!(steady.directory("confirmation_sheet")["instance"], sheet);
+    assert_eq!(steady["directory_selected_activity"]["signal_id"], first);
+    assert!(steady
+        .directory(&format!("activity_row:local:{second}"))
+        .is_object());
+    control(&f, ui, "confirmation_accept");
+    let action = latest(&f, ui, "clear_activity_history");
+    assert_eq!(action["signal_id"], first);
+    assert_eq!(action["activity_snapshot"], ceiling);
+    let receipt = f.action_ok(action);
+    assert_eq!(receipt["acknowledged_count"], 1, "{receipt}");
+    assert_eq!(f.rows("SELECT signal_id FROM local_signals WHERE activity_hidden=1 AND acknowledged_at_ms IS NOT NULL"), [json!({"signal_id":first})]);
+    assert_eq!(f.rows("SELECT signal_id FROM local_signals WHERE activity_hidden=0 AND acknowledged_at_ms IS NULL"), [json!({"signal_id":second})]);
+
+    let refresh = || {
+        let count = f.frames_for(ui, "query_directory").count();
+        f.send(ui, f.snapshot());
+        wait(|| f.frames_for(ui, "query_directory").count() > count);
+        f.send(ui, f.action_ok(latest(&f, ui, "query_directory")));
+    };
+    refresh();
+    open(&second);
+    f.action_ok(json!({"op":"ack_signals","hub":"local","signal_id":second}));
+    refresh();
+    let cancelled = inspect_mounted(&f, ui);
+    assert!(cancelled.directory("confirmation_sheet").is_null());
+    assert_eq!(
+        cancelled.directory("directory_warning_label")["text"],
+        "The message changed. Review it and try again."
+    );
+    assert_eq!(f.frames_for(ui, "clear_activity_history").count(), 1);
+    assert_eq!(
+        f.rows("SELECT signal_id FROM local_signals WHERE activity_hidden=0"),
+        [json!({"signal_id":second})]
+    );
+}
+
+#[test]
 fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
     use base64::{engine::general_purpose::STANDARD, Engine};
 
@@ -7083,8 +7170,33 @@ fn activity_bulk_fences_confirmations_after_a_same_name_account_switch() {
             .is_object());
         held.push((ui, request, open, op));
     }
+    let individual = start(&f);
+    f.send(individual, f.snapshot());
+    f.send(
+        individual,
+        json!({"op":"test_open_panel","mode":"activity"}),
+    );
+    f.send(
+        individual,
+        f.action_ok(latest(&f, individual, "open_directory")),
+    );
+    message_command(&f, individual, &format!("work:{id}"), "Remove…");
+    assert!(inspect_mounted(&f, individual)
+        .directory("confirmation_sheet")
+        .is_object());
     f.action_ok(json!({"op":"hub_action","action":"switch_account","hub":"work"}));
     wait(|| authenticated(&format!("oidc:{issuer}|shared")));
+    f.send(individual, f.snapshot());
+    let cancelled = inspect_mounted(&f, individual);
+    assert!(cancelled.directory("confirmation_sheet").is_null());
+    assert_eq!(
+        cancelled.directory("directory_warning_label")["text"],
+        "The message changed. Review it and try again."
+    );
+    assert_eq!(
+        f.frames_for(individual, "clear_activity_history").count(),
+        0
+    );
     for (ui, request, open, op) in held {
         f.send(open, f.snapshot());
         let cancelled = inspect_mounted(&f, open);

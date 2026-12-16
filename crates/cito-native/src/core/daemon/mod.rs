@@ -2735,15 +2735,14 @@ impl DaemonService {
             .fetch_max(now_ms(), Ordering::Release);
     }
 
-    // The outer result owns the config commit; the inner result owns only its
-    // secondary local projection, which cannot turn a confirmed save into failure.
-    fn set_auto_listen_locked(
+    // Bulk stop already owns every retirement. Publish policy without also
+    // running the single-toggle projection over the same listeners.
+    fn publish_auto_listen_locked(
         &mut self,
         hub: &str,
         enabled: bool,
         expected: &Value,
-        detaches: &mut mcp::Detaches,
-    ) -> Result<Result<(), String>, String> {
+    ) -> Result<(), String> {
         // Compare before changing the shape of the implicit local profile.
         self.mutate_config(|v| {
             if self.normalized_hub_profile(v, hub)?.as_ref() != Some(expected) {
@@ -2761,6 +2760,19 @@ impl DaemonService {
         if !enabled {
             self.stop_discovery(hub);
         }
+        Ok(())
+    }
+
+    // The outer result owns the config commit; the inner result owns only its
+    // secondary local projection, which cannot turn a confirmed save into failure.
+    fn set_auto_listen_locked(
+        &mut self,
+        hub: &str,
+        enabled: bool,
+        expected: &Value,
+        detaches: &mut mcp::Detaches,
+    ) -> Result<Result<(), String>, String> {
+        self.publish_auto_listen_locked(hub, enabled, expected)?;
         let projection = (|| {
             if !enabled {
                 let mut errors = Vec::new();

@@ -575,7 +575,27 @@ extension Companion: NSPopoverDelegate {
         let expanded: Drawer?
         let listeners: [Listener]
         let fleet: [FleetEntry]
-        let candidates: [Candidate]
+        struct MenuCandidate: Equatable {
+            let harness, session_id, cwd: String
+            let title, branch: String?
+            let endpoint_pid: Int?
+            let needs_reload: Bool
+            let reload_hint, reload_command: String?
+
+            init?(_ row: Candidate, on hub: String) {
+                guard hub.isEmpty || row.listening_hubs?.contains(hub) != true else { return nil }
+                harness = row.harness
+                session_id = row.session_id
+                cwd = row.cwd
+                title = row.generic_title == true || row.title_fallback_hubs?.contains(hub) == true ? nil : row.title
+                branch = row.branch
+                endpoint_pid = row.endpoint_pid
+                needs_reload = row.needs_reload == true
+                reload_hint = needs_reload ? row.reload_hint : nil
+                reload_command = needs_reload ? row.reload_command : nil
+            }
+        }
+        let candidates: [MenuCandidate]
         let discovery: [DiscoveryState]
         let harnesses: [HarnessMeta]
         let configured: Bool
@@ -605,8 +625,8 @@ extension Companion: NSPopoverDelegate {
             harnesses: harnesses, configured: settings?.apps.contains(where: \.isConfigured) == true)
     }
 
-    private func menuCandidates(for target: String) -> [Candidate] {
-        available.filter { target.isEmpty || $0.listening_hubs?.contains(target) != true }
+    private func menuCandidates(for target: String) -> [MenuInputs.MenuCandidate] {
+        available.compactMap { MenuInputs.MenuCandidate($0, on: target) }
     }
 
     private func menuHubChoices() -> [InventoryPicker.Choice] {
@@ -950,16 +970,16 @@ extension Companion: NSPopoverDelegate {
         // The daemon publishes a union of Hub previews. Re-rank each provider
         // after filtering so a different Hub's early rounds cannot fill this preview.
         let visibleAvailable = (0..<8).lazy.flatMap { index in
-            availableHarnesses.compactMap { harness -> Candidate? in
+            availableHarnesses.compactMap { harness -> MenuInputs.MenuCandidate? in
                 guard let group = candidatesByHarness[harness], group.indices.contains(index) else { return nil }
                 return group[index]
             }
         }.prefix(8)
-        func candidateIsOpen(_ candidate: Candidate) -> Bool {
+        func candidateIsOpen(_ candidate: MenuInputs.MenuCandidate) -> Bool {
             candidate.endpoint_pid != nil || map[candidate.harness]?.pid_bound == false
         }
-        func candidateCanListen(_ candidate: Candidate) -> Bool {
-            hubConnected && candidate.needs_reload != true && candidateIsOpen(candidate)
+        func candidateCanListen(_ candidate: MenuInputs.MenuCandidate) -> Bool {
+            hubConnected && !candidate.needs_reload && candidateIsOpen(candidate)
         }
         let showAvailable = !visibleAvailable.isEmpty || !targetHub.isEmpty
         let revealAvailable = sortedFleet.isEmpty && !visibleAvailable.isEmpty
@@ -1252,7 +1272,7 @@ extension Companion: NSPopoverDelegate {
                 layoutBar(in: card, insetLeft: 44, y: 8, height: 22, leading: [apps, channels])
                 row.addSubview(card); host(row, id: "empty")
         }
-        func reloadCommand(_ candidate: Candidate) -> String? {
+        func reloadCommand(_ candidate: MenuInputs.MenuCandidate) -> String? {
             let command = map[candidate.harness]?.reload_command
             // Older snapshots supplied a per-session command. Never offer a
             // conflicting command from a mixed-generation frame.
@@ -1379,8 +1399,8 @@ extension Companion: NSPopoverDelegate {
             let listenWidth = max(MenuControl.intrinsicWidth("Listen", leadingSymbol: "plus", paddingX: actionPadding),
                 listenTitles.map { MenuControl.intrinsicWidth($0.0, leadingSymbol: $0.1, paddingX: listenPadding) }.max() ?? 0)
             let textInset = CitoMetrics.menuInset + max(reloadWidth, listenWidth) + 54
-            func candidateHint(_ candidate: Candidate, harnessName: String) -> String? {
-                guard candidate.needs_reload == true else { return nil }
+            func candidateHint(_ candidate: MenuInputs.MenuCandidate, harnessName: String) -> String? {
+                guard candidate.needs_reload else { return nil }
                 if let hint = candidate.reload_hint { return hint }
                 if let command = reloadCommand(candidate) { return "Run \(command) in \(harnessName) to enable 1-click listen" }
                 return "Reload \(harnessName) to enable 1-click listen"
@@ -1446,7 +1466,7 @@ extension Companion: NSPopoverDelegate {
                         let row = NSView(frame: NSRect(x: 0, y: 0, width: candidateWidth, height: rowHeight))
                         let shortCwd = compactHomePath(c.cwd)
                         let branchSuffix = sessionBranchSuffix(c.branch)
-                        let candidateTitle = c.generic_title == true || c.title_fallback_hubs?.contains(targetHub) == true ? visual.name : c.title
+                        let candidateTitle = c.title ?? visual.name
                         let detailY = hintText == nil ? CitoMetrics.inlineGap : hintHeight + CitoMetrics.relatedGap
                         let location = textLabel(shortCwd + branchSuffix, NSRect(x: 46, y: detailY, width: textWidth, height: 0),
                                                  size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
@@ -1501,7 +1521,8 @@ extension Companion: NSPopoverDelegate {
                         info.showMenuOverflow()
                         location.showMenuOverflow(c.cwd + branchSuffix)
                         let listenRun = { [weak self, weak listenBtn] in
-                            guard let self, let hub = targetHubObj, isCurrentMenuHub(hub), available.contains(c) else { return }
+                            guard let self, let hub = targetHubObj, isCurrentMenuHub(hub),
+                                  available.contains(where: { MenuInputs.MenuCandidate($0, on: targetHub) == c }) else { return }
                             listenBtn?.setPending("Listening…")
                             var action: [String: Any] = ["op": "listen_session", "harness": c.harness, "session_id": c.session_id, "cwd": c.cwd]
                             if let pid = c.endpoint_pid { action["endpoint_pid"] = pid }

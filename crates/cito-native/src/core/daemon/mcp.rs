@@ -306,11 +306,16 @@ impl ToolCall {
                         } else {
                             "sessions"
                         };
+                        let summary = if result["warning"].is_null() {
+                            "Stopped on this Mac. "
+                        } else {
+                            ""
+                        };
                         add_warning(
                             &mut result,
                             "warning",
                             &format!(
-                                "Stopped on this Mac. Remote cleanup is pending for {} {sessions}.",
+                                "{summary}Remote cleanup is pending for {} {sessions}.",
                                 errors.len()
                             ),
                         );

@@ -313,7 +313,7 @@ fn menu_rebuilds_only_for_rendered_hub_inputs() {
 }
 
 #[test]
-fn another_hubs_shared_ack_revision_does_not_remount_the_open_menu() {
+fn another_hubs_shared_ack_and_candidate_enrollment_keep_menu_and_listen_mounted() {
     let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
@@ -321,7 +321,13 @@ fn another_hubs_shared_ack_revision_does_not_remount_the_open_menu() {
         json!({"default_hub":"local","hubs":{"local":{"url":"local://","autoListen":true},
         "work":{"url":format!("http://127.0.0.1:{port}"),"autoListen":false}}}),
     );
+    let meta = f.provider("delivered");
     f.daemon(&[]);
+    // Leave Hub Auto-Listen on but keep this candidate available for a manual Listen.
+    f.action_ok(
+        json!({"op":"unlisten_session","hub":"local","harness":"fixture","session_id":"session-1"}),
+    );
+    f.action_ok(json!({"op":"refresh_available"}));
     let ui = start(&f);
     let work = |state: &Value| {
         state["hubs"]
@@ -336,6 +342,8 @@ fn another_hubs_shared_ack_revision_does_not_remount_the_open_menu() {
     let first = f.snapshot();
     let remote = work(&first);
     assert_eq!(remote["status"], "connected");
+    assert_eq!(first["available"][0]["session_id"], "session-1");
+    assert!(first["available"][0]["listening_hubs"].is_null());
     f.send(ui, first);
     f.send(ui, json!({"op":"test_menu_open"}));
     let before = inspect_mounted(&f, ui);
@@ -357,6 +365,35 @@ fn another_hubs_shared_ack_revision_does_not_remount_the_open_menu() {
         after.menu("stop_all")["instance"],
         before.menu("stop_all")["instance"]
     );
+
+    let listen = "listen:fixture:session-1";
+    assert_eq!(before.menu(listen)["enabled"], true);
+    f.tool("cito_listen", json!({"hub":"work","about":"Review"}), meta);
+    let enrolled = f.snapshot();
+    assert_eq!(enrolled["available"][0]["listening_hubs"], json!(["work"]));
+    f.send(ui, enrolled);
+    let steady = inspect_mounted(&f, ui);
+    assert_eq!(steady["rebuilds"], before["rebuilds"]);
+    for id in [listen, "quit"] {
+        assert!(!before.menu(id)["instance"].is_null());
+        assert_eq!(steady.menu(id)["instance"], before.menu(id)["instance"]);
+    }
+    control(&f, ui, listen);
+    let action = latest(&f, ui, "listen_session");
+    assert_eq!(action["hub"], "local");
+    assert_eq!(action["session_id"], "session-1");
+    assert_eq!(f.action_ok(action)["committed"], true);
+    let local = f.snapshot();
+    assert!(local["listeners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["hub"] == "local" && row["session_id"] == "session-1"));
+    assert!(local["available"].as_array().unwrap().is_empty());
+    f.send(ui, local);
+    let updated = inspect_mounted(&f, ui);
+    assert_ne!(updated["rebuilds"], before["rebuilds"]);
+    assert!(updated.menu(listen).is_null());
 }
 
 #[test]
@@ -1423,8 +1460,23 @@ fn v45_menu_candidate_timestamp_empty_drawer_and_active_rename_stability() {
     let before = inspect(&f, p);
     assert!(before.menu("empty").is_null());
     frame["available"][0]["updated_at_ms"] = json!(2);
+    frame["available"][0]["title_fallback_hubs"] = json!(["work"]);
     send_ui_fixture(&f, p, frame.clone());
     assert_eq!(inspect(&f, p)["rebuilds"], before["rebuilds"]);
+    frame["available"][0]["title_fallback_hubs"] = json!(["personal"]);
+    send_ui_fixture(&f, p, frame.clone());
+    let title_id = "candidate_title:fixture:s1";
+    let relabeled = inspect(&f, p);
+    assert_eq!(before.menu(title_id)["text"], "Available");
+    assert_ne!(
+        relabeled.menu(title_id)["text"],
+        before.menu(title_id)["text"]
+    );
+    frame["available"][0]["endpoint_pid"] = json!(456);
+    send_ui_fixture(&f, p, frame.clone());
+    assert_ne!(inspect(&f, p)["rebuilds"], relabeled["rebuilds"]);
+    control(&f, p, "listen:fixture:s1");
+    assert_eq!(latest(&f, p, "listen_session")["endpoint_pid"], 456);
     frame["available"] = json!([]);
     frame["hubs"][0]["status"] = json!("connecting");
     send_ui_fixture(&f, p, frame.clone());

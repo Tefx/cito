@@ -1711,7 +1711,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         let settledControl = matched != nil
         let receiptOwner = settledControl ? pendingReceipt?.bannerOwner : nil
         let showStateBanner = {
-            if frame.request_id == nil, frame.ok != false, let message = frame.error ?? frame.warning, !message.isEmpty {
+            if frame.request_id == nil, frame.ok != false, let message = frame.error ?? envelope.advisoryText, !message.isEmpty {
                 self.updateActionBanner(message, owner: self.bannerOwner(surface: self.activeBannerSurface, op: "state"), advisory: frame.error == nil)
             }
         }

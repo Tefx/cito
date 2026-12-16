@@ -2460,6 +2460,8 @@ impl DaemonService {
                     "detach_status",
                     "removed",
                     "outcomes",
+                    "local_errors",
+                    "policy_errors",
                     "warnings",
                 ] {
                     if let Some(field) = value.get(key) {
@@ -3722,7 +3724,8 @@ impl DaemonService {
                     self.stop_discovery(name);
                 }
                 let mut outcomes = Vec::new();
-                let mut detach_errors = Vec::new();
+                let mut local_errors = Vec::new();
+                let mut policy_errors = Vec::new();
                 for row in self.state.active()?.into_iter().filter(|row| {
                     row["harness"] != "human" && selected_hub.is_none_or(|hub| row["hub"] == *hub)
                 }) {
@@ -3736,13 +3739,22 @@ impl DaemonService {
                             .push(json!({"hub":row["hub"],"listener_id":row["listener_id"],
                             "removed":true,"detach_status":"complete"})),
                         Ok(false) => {}
-                        Err(error) => {
-                            detach_errors.push(format!("{}: {error}", string(&row, "hub")))
-                        }
+                        Err(error) => local_errors.push(format!(
+                            "{} ({}): {error}",
+                            string(&row, "hub"),
+                            string(&row, "listener_id")
+                        )),
                     }
                 }
+                // From the first retirement onward, no failure may bypass settlement.
                 for name in targets {
-                    self.state.db.execute("UPDATE local_listeners SET user_stopped=1,retirement_reason=NULL WHERE hub=? AND harness!='human' AND status!='FENCED_INACTIVE'", &[json!(name)])?;
+                    if let Err(error) = self.state.db.execute(
+                        "UPDATE local_listeners SET user_stopped=1,retirement_reason=NULL
+                         WHERE hub=? AND harness!='human' AND status NOT IN ('FENCED_INACTIVE','ACTIVE')",
+                        &[json!(name)],
+                    ) {
+                        local_errors.push(format!("{name}: {error}"));
+                    }
                     // A damaged profile cannot safely receive a policy patch. Keep
                     // the file intact and stop enrollment in the running authority.
                     if damaged_error.is_some() {
@@ -3751,30 +3763,33 @@ impl DaemonService {
                         }
                         continue;
                     }
-                    // Bulk stop reports incomplete detaches across all targets.
                     if let Err(error) = self
                         .auto_listen_profile(&name)
-                        .and_then(|profile| {
-                            self.set_auto_listen_locked(&name, false, &profile, &mut detaches)
-                        })
-                        .and_then(|projection| projection)
+                        .and_then(|profile| self.publish_auto_listen_locked(&name, false, &profile))
                     {
-                        detach_errors.push(format!("{name}: {error}"));
+                        policy_errors.push(format!("{name}: {error}"));
                     }
                 }
-                if !detach_errors.is_empty() {
-                    return Err(format!("DETACH_PENDING: {}", detach_errors.join("; ")));
+                if let Some(error) = damaged_error {
+                    policy_errors.push(format!("config.json: {error}"));
                 }
                 let mut value = json!({"ok":true,"committed":true,"removed":outcomes.len(),
-                    "outcomes":outcomes,"detach_status":"complete","warnings":[]});
-                if let Some(error) = damaged_error {
-                    super::mcp::add_warning(
-                        &mut value,
-                        "warning",
-                        &format!(
-                            "Active listeners stopped; config.json could not be updated: {error}"
-                        ),
-                    );
+                    "outcomes":outcomes,"detach_status":"complete","warnings":[],
+                    "local_errors":local_errors,"policy_errors":policy_errors});
+                if !local_errors.is_empty() || !policy_errors.is_empty() {
+                    value["warning"] = json!(format!("Removed on this Mac: {}", outcomes.len()));
+                    for (label, errors) in [
+                        ("Local stop incomplete", local_errors),
+                        ("Auto-Listen could not be turned off", policy_errors),
+                    ] {
+                        if !errors.is_empty() {
+                            super::mcp::add_warning(
+                                &mut value,
+                                "warning",
+                                &format!("{label}: {}", errors.join("; ")),
+                            );
+                        }
+                    }
                 }
                 Ok(detaches.settle(value, false))
             }

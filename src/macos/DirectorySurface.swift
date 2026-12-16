@@ -1867,9 +1867,12 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         directorySummaryLabel?.stringValue = stale ? "Stale · \(summary)" : summary
     }
 
-    var canDeleteActivity: Bool {
-        canMarkActivityRead && activitySnapshot != nil
+    // An open sheet blocks another command, not validation of its own target.
+    private var hasDeletionProjection: Bool {
+        activeDirectoryMode == .activity && activityResultsUsable && activitySnapshot != nil
     }
+
+    var canDeleteActivity: Bool { hasDeletionProjection && !activityClearConfirm }
 
     func deleteActivity(_ item: ActivityItem, from invoker: NSView? = nil) {
         guard directoryVisible, canDeleteActivity, let current = selectedActivity,
@@ -1885,12 +1888,13 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             detail: "Remove this message from local history and mark it read across devices on \(current.hub).",
             confirm: "Remove and Mark Read", destructive: true)
         let binding = ConfirmationSheet.Binding(isCurrent: { [weak self] in
-            guard let self else { return false }
+            guard let self, directoryVisible, hasDeletionProjection, directoryVisitGeneration == visit,
+                  workspaceNavigation.scopeRevision == revision, let selected = selectedActivity,
+                  selected.activityIdentity == current.activityIdentity, selected.listener_id == current.listener_id,
+                  selected.isUnreadHuman else { return false }
+            // The original snapshot bounds the submitted delete, not unrelated page arrivals.
             let live = hubs.first { $0.name == current.hub && $0.enabled }
-            return directoryVisible && activeDirectoryMode == .activity && activityResultsUsable && directoryVisitGeneration == visit &&
-                workspaceNavigation.scopeRevision == revision && activitySnapshot == snapshot &&
-                (authority.map { $0.sharesChannelAuthority(with: live) } ?? (live == nil)) &&
-                selectedActivity?.activityIdentity == current.activityIdentity && selectedActivity?.isUnreadHuman == true
+            return authority.map { $0.sharesChannelAuthority(with: live) } ?? (live == nil)
         }, showStaleNotice: { [weak self] in
             self?.settleDirectoryAction("The message changed. Review it and try again.")
         })

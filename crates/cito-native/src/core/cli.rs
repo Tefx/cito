@@ -1157,14 +1157,27 @@ fn format_receipt(
         }
         "unlisten" if input["all"] == true => {
             let scope = selected.unwrap_or("all configured Hubs");
-            let policy = if payload["detach_status"] == "pending" {
-                "Remote cleanup is pending. Check the affected sessions below."
-            } else if receipt_warnings(payload).is_empty() {
-                "Local Auto-Listen turned off."
+            let stop = if payload["local_errors"]
+                .as_array()
+                .is_some_and(|errors| !errors.is_empty())
+            {
+                "Incomplete stop of"
             } else {
-                "Check warnings for incomplete changes."
+                "Stopped"
             };
-            format!("Stopped this Mac's agent listeners on {scope}\n  Removed: {}\n  {policy}\n  Human delivery and remote agents are unaffected.\n", count("removed"))
+            let policy = match payload["policy_errors"].as_array() {
+                Some(errors) if !errors.is_empty() => "Local Auto-Listen update incomplete.",
+                None if !receipt_warnings(payload).is_empty() => {
+                    "Check warnings for incomplete changes."
+                }
+                _ => "Local Auto-Listen turned off.",
+            };
+            let pending = if payload["detach_status"] == "pending" {
+                "\n  Remote cleanup is pending. Check the affected sessions below."
+            } else {
+                ""
+            };
+            format!("{stop} this Mac's agent listeners on {scope}\n  Removed: {}\n  {policy}{pending}\n  Human delivery and remote agents are unaffected.\n", count("removed"))
         }
         "unlisten" if meta["expected_harness"] == "human" => {
             let result = if count("removed") == 0 {
