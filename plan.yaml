@@ -81893,6 +81893,7 @@ phases:
     depends_on:
     - v108.consolidate-docs-captures-release
     - v108.repair-verify-findings
+    - v108.repair-hub-form-preview-f09
     agent: integration-verifier
   - id: v108.verify-visual
     name: Independent Visual, Typography/Hierarchy & Retina Capture Audit (S07, F10,
@@ -81952,6 +81953,7 @@ phases:
     depends_on:
     - v108.consolidate-docs-captures-release
     - v108.repair-verify-findings
+    - v108.repair-hub-form-preview-f09
     agent: uiux-auditor
   - id: v108.gate
     name: Independent FULL Acceptance Gate (v108, no_repo_change)
@@ -82224,3 +82226,116 @@ phases:
       \ rather than live desktop photo; 2 opt-in historical upgrade tests requiring\
       \ prior release binaries not run; privileged VoiceOver/Tab/WindowServer/external\
       \ OIDC/Telegram/notarization/Homebrew remain excluded."
+  - id: v108.repair-hub-form-preview-f09
+    name: Repair Hub Form Pre-Submit Preview & Retargeted Join Token Guidance (VV-01,
+      VV-02 / F09), Captures & Locked 0.32.0 Release Closure
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Closes\
+      \ blocking `F09` findings `VV-01` and `VV-02` reported by `uiux-auditor` (`a2bfa3e9`)\
+      \ on `git:875a8a09f392aac569d189bdc947cbb49b1cd876`, together with their 1-hop\
+      \ horizontal sibling orbits, downward-projection simplification (`Pi_down` —\
+      \ zero UI shadow layout/diff engine, zero flag soup, zero weakened assertions),\
+      \ targeted capture refresh, locked `0.32.0` release rebuild, and full workspace\
+      \ verification.\n\nDeliver:\n1. [`VV-01` / `F09`] Show full current derived/discovered\
+      \ Hub name before blank-name Add or Reset can commit (`src/macos/SurfaceStates.swift`,\
+      \ `src/macos/SettingsHubsTab.swift`, `src/macos/Companion.swift`, `crates/cito-native/src/core/daemon/http_actions.rs`,\
+      \ `crates/cito-native/tests/support/ui/settings_hubs.rs`):\n   - Plain-URL blank-name\
+      \ Add or Reset (`Save Hub` / `Join Hub`) must NOT submit and commit before its\
+      \ derived name (`proposedName`) is resolved and visible in the form; if `proposedName`\
+      \ has not yet arrived (or URL changed while blank), request/wait for `paste_hub_invite`\
+      \ `parse_only` preview and display it before committing.\n   - If an enabled\
+      \ Hub advertises a `discovered_name` during `setup_save_hub` discovery that\
+      \ differs from the visible URL-only preview (`expected_name` / `proposedName`)\
+      \ on a blank-name Add or Reset (`reset_name`), surface the discovered name to\
+      \ the user before committing rather than silently saving under an unshown advertised\
+      \ name.\n   - Audit and close symmetric sibling submit/edit/reset/join draft\
+      \ paths across `SurfaceStates.swift`, `SettingsHubsTab.swift`, `Companion.swift`,\
+      \ and `http_actions.rs` via downward projection (`Pi_down`, no flag soup).\n\
+      2. [`VV-02` / `F09`] Reviewed join saved-token reuse bound to matching target\
+      \ profile & canonical endpoint (`src/macos/SurfaceStates.swift`, `src/macos/SettingsHubsTab.swift`,\
+      \ `crates/cito-native/tests/support/ui/settings_hubs.rs`):\n   - In a reviewed\
+      \ join (`hubForm.join`), changing the Hub name to an unused name (or changing\
+      \ away from the reviewed target profile when `join.edits(in: self) != join.changes`)\
+      \ must immediately suppress stale `\"Leave blank to keep the saved token...\"\
+      ` reuse instructions until a retargeted draft has a matching review for that\
+      \ profile and canonical endpoint.\n   - Retain invite-token reuse instructions\
+      \ only when the invite token itself applies, with zero secret exposure.\n3.\
+      \ [Verification, Captures & Locked `0.32.0` Release Closure]:\n   - Add targeted\
+      \ discriminating regressions in `crates/cito-native/tests/support/ui/settings_hubs.rs`\
+      \ (and `crates/cito-native/src/core/daemon/tests.rs` if `http_actions.rs` changes)\
+      \ covering blank-name preview gating, advertised-name surprise rejection/review,\
+      \ and retargeted-join saved-token guidance suppression.\n   - Regenerate any\
+      \ affected captures in `target/v108-captures/` (and `/tmp/cito-v108-captures/`)\
+      \ plus tracked `site/assets/screenshots/*-dark.png` with deterministic parity\
+      \ if visual layout changed; update `docs/DESIGN.md` / `docs/EXPERIENCE.md` only\
+      \ if any documented contract detail changed (English-only, vendor-neutral examples).\n\
+      \   - Rebuild locked `0.32.0` release binaries (`cargo build --locked --release`),\
+      \ verify `codesign --verify --deep --strict` (8/8 staged executables) and `0/0`\
+      \ `HeadlessOracle` symbols (`nm` / `strings`) in shipping `bin/cito-ui-darwin-arm64`,\
+      \ and pass `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D\
+      \ warnings`, all three Swift `-warnings-as-errors` typechecks, Python 3.12 `packaging/test_release.py`,\
+      \ `cargo test --workspace --locked`, and isolated daemon<->AppKit smoke.\n\n\
+      Boundary:\n- Branch `ux/experience-rebuild` only (`main` untouched); `crates/cito-native/Cargo.toml`\
+      \ version stays `0.32.0`; zero edits to `~/.cito`, `/Applications`, `~/Applications/Cito\
+      \ Candidates`, Homebrew, tags, or external accounts; zero real device/account\
+      \ mutations or external sends; English-only with vendor-neutral examples (`personal`,\
+      \ `work`, `alice`, `bob`, `acme/service`, `https://id.example.com`); zero human\
+      \ notifications from workers/orchestrator.\n- scope.allowed_paths: `src/macos/**`,\
+      \ `crates/cito-native/src/core/daemon/**`, `crates/cito-native/tests/support/**`,\
+      \ `bin/**`, `plugins/*/bin/**`, `site/assets/screenshots/**`, `docs/DESIGN.md`,\
+      \ `docs/EXPERIENCE.md`\n- scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`,\
+      \ `~/.cito/**`, `/Applications/**`, `~/Applications/Cito Candidates/**`\n\n\
+      Admit:\n- Both `VV-01` and `VV-02` (`F09`) and their horizontal sibling orbits\
+      \ are closed with targeted discriminating regressions (zero weakened assertions,\
+      \ zero UI shadow layout/diff engine, zero flag soup, zero secret exposure);\
+      \ `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,\
+      \ all three Swift `-warnings-as-errors` typechecks, Python 3.12 `packaging/test_release.py`,\
+      \ `cargo test --workspace --locked`, `cargo build --locked --release` at unchanged\
+      \ `0.32.0` (`codesign --verify --deep --strict` 8/8, `0/0` `HeadlessOracle`\
+      \ via `nm`/`strings`), regenerated affected captures in `target/v108-captures/`\
+      \ & `/tmp/cito-v108-captures/` (+ `site/assets/screenshots/*-dark.png` deterministic\
+      \ parity if visual layout changed), and isolated sandbox daemon<->AppKit live\
+      \ smoke all PASS on the final commit with clean `git status`.\n\nRecovery:\n\
+      - Fix root causes across sibling orbits via downward projection without weakening\
+      \ assertions, exposing secrets, touching `blocked_paths`, or altering version\
+      \ `0.32.0`."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      -DCITO_HEADLESS_ORACLE src/macos/*.swift && swiftc -typecheck -warnings-as-errors
+      -target arm64-apple-macos13.0 src/macos/*.swift && swiftc -typecheck -warnings-as-errors
+      -target arm64-apple-macos13.0 $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && python3 -m unittest packaging/test_release.py && cargo test --workspace --locked
+      && cargo build --locked --release
+    evidence_template: "## Repair Closure Receipt (`v108.repair-hub-form-preview-f09`)\n\
+      - Final HEAD SHA (branch `ux/experience-rebuild`, `Cargo.toml` version `0.32.0`):\
+      \ `<sha>`\n- Findings & Sibling Orbits Closed:\n  - `VV-01` (`F09`): <files\
+      \ + regression tests + blank-name preview gating (`paste_hub_invite` `parse_only`\
+      \ / `proposedName`) + advertised `discovered_name` mismatch review before commit\
+      \ proof>\n  - `VV-02` (`F09`): <files + regression tests + retargeted-join (`join.edits(in:\
+      \ self) != join.changes` / unused name) saved-token guidance suppression + invite-token\
+      \ preservation + zero-secret exposure proof>\n- Captures & Assets:\n  - Affected\
+      \ captures regenerated in `target/v108-captures/` & `/tmp/cito-v108-captures/`:\
+      \ <list/count>\n  - `site/assets/screenshots/*-dark.png`: <unchanged or refreshed\
+      \ + deterministic parity proof>\n- Verification Commands & Outputs:\n  - `cargo\
+      \ fmt --check`: PASS\n  - `cargo clippy --workspace --all-targets -- -D warnings`:\
+      \ PASS\n  - All 3 Swift `-warnings-as-errors` typechecks (oracle `-DCITO_HEADLESS_ORACLE`,\
+      \ full `src/macos/*.swift` without define, shipping excluding `HeadlessOracle.swift`):\
+      \ PASS\n  - Python 3.12 `packaging/test_release.py`: PASS (<counts>)\n  - `cargo\
+      \ test --workspace --locked`: PASS (<counts>, 0 failed)\n  - `cargo build --locked\
+      \ --release` (unchanged `0.32.0`) + `codesign --verify --deep --strict` (8/8)\
+      \ + `0/0` `HeadlessOracle` symbols (`nm`/`strings` on `bin/cito-ui-darwin-arm64`):\
+      \ PASS\n  - Isolated sandbox daemon<->AppKit smoke: PASS\n- Explicit `UNPROVEN`\
+      \ Exclusions: <list unreachable OS/privileged checks>"
+    refs:
+    - src/macos/SurfaceStates.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/Companion.swift
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v108.repair-verify-findings
+    agent: senior-engineer
