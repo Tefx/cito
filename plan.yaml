@@ -82229,7 +82229,7 @@ phases:
   - id: v108.repair-hub-form-preview-f09
     name: Repair Hub Form Pre-Submit Preview & Retargeted Join Token Guidance (VV-01,
       VV-02 / F09), Captures & Locked 0.32.0 Release Closure
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Closes\
       \ blocking `F09` findings `VV-01` and `VV-02` reported by `uiux-auditor` (`a2bfa3e9`)\
@@ -82339,3 +82339,5 @@ phases:
     depends_on:
     - v108.repair-verify-findings
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-16T00:38:26.815318Z'
