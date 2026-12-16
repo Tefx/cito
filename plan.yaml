@@ -82409,7 +82409,7 @@ phases:
   - id: v108.repair-gate-g1-g6
     name: Repair v108.gate Blockers (G1..G6), Wire-Shim Closure & Locked 0.32.0 Release
       Verification
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nContext:\n- Closes all 6 blocking `v108.gate` (`FAIL` / `CONTRADICTION`)\
       \ findings (`G1..G6`) plus wire-shim audit findings recorded on `git:23d523a65aa471aa9351ea391612db5ba3f8dc94`,\
@@ -82553,3 +82553,5 @@ phases:
     - v108.verify-runtime
     - v108.verify-visual
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-16T01:46:11.529024Z'
