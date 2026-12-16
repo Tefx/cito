@@ -81839,7 +81839,7 @@ phases:
   - id: v108.verify-runtime
     name: Independent Runtime, Real-SSE Continuity, Keyboard/AX & Isolated Smoke Verification
       (F10, no_repo_change)
-    status: claimed
+    status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent read-only runtime, real-SSE continuity, keyboard/AX,\
       \ release-artifact, and isolated sandbox daemon<->AppKit live smoke verification\
@@ -81894,8 +81894,6 @@ phases:
     - v108.consolidate-docs-captures-release
     - v108.repair-verify-findings
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-16T00:20:35.698501Z'
   - id: v108.verify-visual
     name: Independent Visual, Typography/Hierarchy & Retina Capture Audit (S07, F10,
       no_repo_change)
