@@ -81839,7 +81839,7 @@ phases:
   - id: v108.verify-runtime
     name: Independent Runtime, Real-SSE Continuity, Keyboard/AX & Isolated Smoke Verification
       (F10, no_repo_change)
-    status: claimed
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent read-only runtime, real-SSE continuity, keyboard/AX,\
       \ release-artifact, and isolated sandbox daemon<->AppKit live smoke verification\
@@ -81897,6 +81897,20 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-16T01:25:22.857896Z'
+    done_at: '2026-12-16T01:35:54.613993+00:00'
+    evidence: 'Independent runtime verification (integration-verifier 83c95cd0) COMPLETED
+      + PROVEN on git:bec7eebc00bbf38575b3ba79a26549f95d9b6f4e (code commit 6ddf431c3a2a73edff173d224116bda373acb313).
+      Validated report /tmp/cito-v108-verify-runtime.report.json (exit 0, valid:true,
+      binding_checked:true, evidence_disposition:POSITIVE_EVIDENCE): 16/16 PROVEN
+      (F01..F10, S01..S06), 0 DISPROVEN, 0 UNPROVEN. Fresh delta verification: 8 Rust
+      library + 76 native integration tests passed (0 failed, 2 threads); version
+      0.32.0 unchanged; 8/8 strict deep codesign passed; 0/0 HeadlessOracle matches
+      via nm/strings in shipping bin/cito-ui-darwin-arm64; isolated packaged daemon<->AppKit
+      smoke passed (health, reopen_ack, exact ACK unread 0->1->0, restart opt-out,
+      explicit reattach, clean SIGTERM child reap). Preserved UNPROVEN exclusions:
+      privileged VoiceOver/Tab/WindowServer/cross-app activation/physical click/Dark
+      Aqua offscreen checkbox contrast/external OIDC+Telegram+push/formal notarization+Homebrew.
+      Clean git status.'
   - id: v108.verify-visual
     name: Independent Visual, Typography/Hierarchy & Retina Capture Audit (S07, F10,
       no_repo_change)
