@@ -1505,7 +1505,11 @@ extension Companion {
                         settingsHubRows.allSatisfy { $0.enabled && $0.status == "connected" && $0.error == nil }
                 default: defaultLayout = false
                 }
+                // Settings uses a full-size content view; contentLayoutRect excludes the title bar.
                 if defaultLayout && settingsBannerError == nil && (settingsScrollOffsets[name(scroll)] ?? 0) == 0,
+                   let size = settingsPanel?.contentView?.bounds.size,
+                   size.width >= Self.settingsDefaultSize.width - 0.5,
+                   size.height >= Self.settingsDefaultSize.height - 0.5,
                    let doc = scroll.documentView, doc.frame.height > scroll.contentSize.height + 0.75 {
                     clippedViews.append("\(name(scroll)): default viewport needs scrolling (\(doc.frame.height) pt in \(scroll.contentSize.height) pt)")
                 }

@@ -8,27 +8,6 @@ pub(super) fn channel_menu(f: &Fixture, p: usize, id: &str, title: &str) {
     );
 }
 
-fn assert_channels_snapshot(snapshot: &Value) {
-    let viewport = snapshot.settings("settings_channels_tab");
-    if viewport["height"] == 230 && viewport["scroll_required"] == true {
-        // The shared oracle still applies its stock no-scroll rule at 480×360.
-        // Only that legacy diagnostic is superseded by the checks at both
-        // scroll endpoints below; actual clipping and hit tests still fail.
-        let legacy = format!(
-            "settings_channels_tab: default viewport needs scrolling ({:.1} pt in 230.0 pt)",
-            viewport["document_height"].as_f64().unwrap()
-        );
-        let mut checked = snapshot.clone();
-        checked["clipped_views"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|issue| issue != &json!(legacy));
-        assert_snapshot_clean(&checked);
-    } else {
-        assert_snapshot_clean(snapshot);
-    }
-}
-
 #[test]
 fn retiring_the_rendered_hub_detaches_its_editor_on_passive_reselection() {
     let _lock = serial();
@@ -2708,7 +2687,7 @@ fn personal_only_channel_shows_committed_delivery_without_service_controls() {
     let heading = "stratum_hub_title:channel";
     let check = |mode: &str, status: &str| {
         let s = inspect_mounted(&f, ui);
-        assert_channels_snapshot(&s);
+        assert_snapshot_clean(&s);
         assert_eq!(
             s.settings("settings_channel_status:channel")["text"],
             status
@@ -2973,7 +2952,7 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
                 f.send(p, json!({"op":"test_settings_scroll","offset":0}));
                 for appearance in ["light", "dark"] {
                     let s = inspect_unchecked(&f, p, Some(appearance));
-                    assert_channels_snapshot(&s);
+                    assert_snapshot_clean(&s);
                     let viewport = s.settings("settings_channels_tab");
                     assert_eq!(viewport["scroller_style"], raw);
                     assert!(viewport["fully_visible_rows"]
@@ -3707,7 +3686,7 @@ fn resting_telegram_fits_the_two_hub_viewport_after_resize() {
         let mut frame = state_with_settings(cfg);
         frame["hubs"][0]["this_mac_human"] =
             json!({"state":"detached","can_attach":true,"can_detach":false});
-        send_ui_fixture(&f, p, frame);
+        send_ui_fixture(&f, p, frame.clone());
         control(&f, p, "open_settings");
         control(&f, p, "settings_tab:channels");
         f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
@@ -3715,12 +3694,12 @@ fn resting_telegram_fits_the_two_hub_viewport_after_resize() {
             f.send(p, json!({"op":"test_resize_panel","surface":"settings","width":width,"height":height}));
             f.send(p, json!({"op":"test_settings_scroll","offset":1000}));
             let snapshot = inspect_unchecked(&f, p, None);
-            assert_channels_snapshot(&snapshot);
+            assert_snapshot_clean(&snapshot);
             let viewport = snapshot.settings("settings_channels_tab");
             assert_eq!(viewport["content_height"], height - 130);
             assert_eq!(viewport["document_width"], viewport["content_width"]);
-            let scrolls = viewport["scroll_required"] == true;
-            assert!(!scrolls || width == 480, "{style}/{width}: {viewport}");
+            let scrolls = width == 480;
+            assert_eq!(viewport["scroll_required"], scrolls, "{style}/{width}");
             assert_eq!(
                 snapshot.settings("inbox_control_title")["text"],
                 "Inbox · @alice"
@@ -3743,7 +3722,7 @@ fn resting_telegram_fits_the_two_hub_viewport_after_resize() {
                 f.send(p, json!({"op":"test_settings_scroll","offset":0}));
             }
             let bottom = inspect_unchecked(&f, p, None);
-            assert_channels_snapshot(&bottom);
+            assert_snapshot_clean(&bottom);
             let bottom = bottom.settings("settings_channels_tab");
             for id in [
                 "settings_channel:telegram",
@@ -3751,6 +3730,24 @@ fn resting_telegram_fits_the_two_hub_viewport_after_resize() {
                 "stratum_hub:telegram",
             ] {
                 assert!(visible(&bottom, id), "{style}/{width}: {id}");
+            }
+        }
+
+        // Force a resting document taller than the stock viewport to exercise both size guards.
+        frame["settings"]["channels"][0]["display_label"] = json!("Personal account ".repeat(32));
+        send_ui_fixture(&f, p, frame);
+        for (width, height) in [(480, 460), (520, 360), (520, 460)] {
+            f.send(p, json!({"op":"test_resize_panel","surface":"settings","width":width,"height":height}));
+            let s = inspect_unchecked(&f, p, None);
+            assert_eq!(s.settings("settings_channels_tab")["scroll_required"], true);
+            if (width, height) == (520, 460) {
+                assert!(s["clipped_views"].as_array().unwrap().iter().any(|issue| {
+                    issue.as_str().is_some_and(|s| {
+                        s.starts_with("settings_channels_tab: default viewport needs scrolling")
+                    })
+                }));
+            } else {
+                assert_snapshot_clean(&s);
             }
         }
     }

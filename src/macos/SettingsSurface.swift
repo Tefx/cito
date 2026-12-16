@@ -335,8 +335,9 @@ extension Companion {
         return guide
     }
 
-    // MARK: - Surface 3: Native AppKit Settings Window (520 × 460 pt)
+    // MARK: - Surface 3: Native AppKit Settings Window
 
+    static let settingsDefaultSize = NSSize(width: 520, height: 460)
     private static let settingsHeaderHeight = 2 * CitoMetrics.majorSectionGap
     private static let settingsFooterHeight = CitoMetrics.majorSectionGap + CitoMetrics.sectionGap + CitoMetrics.inlineGap
 
@@ -345,14 +346,15 @@ extension Companion {
     func ensureSettingsPanel() {
         guard settingsPanel == nil else { return }
         ensureEditMainMenu()
-        let window = makeKeyWindow(title: "Settings", width: 520, height: 460, headerHeight: Self.settingsHeaderHeight, appearance: testAppearance)
+        let size = Self.settingsDefaultSize
+        let window = makeKeyWindow(title: "Settings", width: size.width, height: size.height, headerHeight: Self.settingsHeaderHeight, appearance: testAppearance)
         window.styleMask.insert(.resizable)
         window.contentMinSize = NSSize(width: 480, height: 360)
         window.standardWindowButton(.zoomButton)?.isEnabled = true
         window.delegate = self
         window.onKey = { [weak self] key in self?.handleSettingsKey(key) }
         window.handlesNativeShortcuts = headless
-        let root = SettingsRootView(frame:NSRect(x:0,y:0,width:520,height:460))
+        let root = SettingsRootView(frame: NSRect(origin: .zero, size: size))
         root.identifier = NSUserInterfaceItemIdentifier("settings_panel")
         if pendingOnboardingMarker != nil, let first = resolvedSettingsApps.first(where: { $0.status == "not_configured" }) {
             root.firstSignal = FirstSignalFlow(app: first.id)
