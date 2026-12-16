@@ -83143,7 +83143,7 @@ phases:
   name: 'V109 Architect PIVOT_PI_DOWN Closure: F04 Shared-Inbox Causal Precedence
     & S05 Canonical Directory Membership Dependencies + Independent FULL Gate [REQUIRES_SKILL:
     dse-closure] [REQUIRES_SKILL: contract-and-simplicity]'
-  status: pending
+  status: in_progress
   gate: All 17 requirements (F01..F10, S01..S07) — including F04 surface-independent
     shared-Inbox causal precedence & clean refresh error decoupling and S05 canonical
     daemon-derived Directory membership dependencies (with authorized internal contract
@@ -83177,7 +83177,7 @@ phases:
   - id: v109.repair-f04-s05-closure
     name: Repair F04 Shared-Inbox Causal Precedence & S05 Canonical Directory Membership
       Dependencies + Consolidation Closure
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nContext:\n- Executes upstream `software-architect` `PIVOT_PI_DOWN`\
       \ ruling (`local:sig_2a911fc005954962b52e8ef72fd24dc8`) from base `df4dbad3c7795d9ebd4e1a4e6d4e856fffde8a5e`\
@@ -83284,6 +83284,8 @@ phases:
     - crates/cito-native/tests/support/ui/directory.rs
     - crates/cito-native/tests/support/ui/settings_channels.rs
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-16T08:32:10.034087Z'
   - id: v109.gate
     name: Independent FULL Acceptance Gate (v109, no_repo_change)
     status: pending
