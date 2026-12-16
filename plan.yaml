@@ -83424,7 +83424,7 @@ phases:
   - id: v109.repair-f10-oracle
     name: Repair F10 Compact Settings Viewport Oracle & Remove assert_channels_snapshot
       Shim
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nContext:\n- `v109.gate` (`03398646`) at `0808d9bf` passed\
       \ 16/17 requirements (closing both `F04` and `S05`) and reported one single\
@@ -83508,3 +83508,51 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-16T10:21:36.887394Z'
+    done_at: '2026-12-16T11:06:51.995442+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 2eef98ec20a100167e5eb88899cc7bbd80b10c93 on ux/experience-rebuild
+      (0.32.0 unchanged; clean git status; temporary worktree/branch removed; CodeGraph
+      synced 4 files / 208 nodes)
+
+
+      Changes:
+
+      - src/macos/SettingsSurface.swift:340,349-350,357 — shared settingsDefaultSize
+      (520x460) between ensureSettingsPanel() and HeadlessOracle
+
+      - src/macos/HeadlessOracle.swift:1508-1514 — scoped default viewport no-scroll
+      rule to settingsPanel?.contentView?.bounds.size >= settingsDefaultSize (verified
+      520x460 vs 480x360 via real AppKit probe) while keeping horizontal/bounds clipping,
+      scroller geometry, overlap, and hit-test checks strict at all sizes
+
+      - crates/cito-native/tests/support/ui/settings_channels.rs — deleted assert_channels_snapshot
+      completely and replaced all 4 callers (2687, 2952, 3694, 3722) with assert_snapshot_clean;
+      added both-dimension boundary checks (480x460, 520x360, 520x460) in resting_telegram_fits_the_two_hub_viewport_after_resize
+
+
+      Verification on 2eef98ec:
+
+      - Targeted UI: 228 passed, 0 failed, 1 ignored (ui::settings_channels 49, ui::settlement
+      46, ui::oracle_e2e 66/1 ignored, ui::settings_hubs 67)
+
+      - cargo fmt --check: PASS (verified on worktree and integration HEAD)
+
+      - cargo clippy --workspace --all-targets -- -D warnings: PASS
+
+      - 3/3 swiftc -warnings-as-errors (HeadlessOracle/default/release): PASS
+
+      - Python 3.12.15 packaging/test_release.py: 64/64 PASS
+
+      - Full locked workspace (--test-threads=2): 1,509 passed, 0 failed, 10 ignored
+
+      - cargo build --locked --release (0.32.0): PASS; 8/8 strict codesign PASS; nm/strings
+      HeadlessOracle in bin/cito-ui-darwin-arm64: 0/0
+
+      - Isolated packaged smoke: CLI v0.32.0, daemon PID 22565, AppKit PID 22569,
+      /health 200, 2x reopen_ui ack, clean process-group teardown & scratch removal.
+
+
+      Spec link: docs/EXPERIENCE.md:128. UNPROVEN: 10 ignored tests as standalone
+      runs; non-headless physical OS/WindowServer/VoiceOver/IME/external-account/notarization/Homebrew
+      checks; v109.gate re-check pending.'
