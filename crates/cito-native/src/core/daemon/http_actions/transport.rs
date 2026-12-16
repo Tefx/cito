@@ -369,6 +369,9 @@ fn handle_http_request(
             Err(_) => respond(stream, 400, &json!({"error":"Invalid JSON"})),
             Ok(parsed) if matches!(path, "/ui" | "/action" | "/control") => {
                 match dispatch_action(service, &parsed, None) {
+                    Ok(v) if parsed["op"] == "unlisten_all" && v["ok"] == false => {
+                        respond(stream, 500, &v)
+                    }
                     Ok(v) => respond(stream, 200, &v),
                     Err(e)
                         if channel_action_kind(&parsed)

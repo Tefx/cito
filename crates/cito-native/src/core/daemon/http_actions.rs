@@ -2445,13 +2445,20 @@ impl DaemonService {
         // Keep the legacy state refresh paired with Settings receipts. Only
         // Settings owns their advisory; Composer uses its dedicated receipt.
         let state_receipt = result.as_ref().ok().filter(|value| {
-            value["committed"] == true
-                && value["ok"] != false
-                && action["op"] != "send_signal"
-                && !refreshes_setup(action)
+            action["op"] == "unlisten_all"
+                || (value["committed"] == true
+                    && value["ok"] != false
+                    && action["op"] != "send_signal"
+                    && !refreshes_setup(action))
         });
         if let Some(value) = state_receipt {
-            let mut frame = json!({"op":"state","ok":true,"committed":true,"source_op":action["op"],"request_id":action["request_id"]});
+            let failed = value["ok"] == false;
+            let mut frame = json!({"op":if failed {"error"} else {"state"},"ok":!failed,
+                "committed":value["committed"],"source_op":action["op"],"request_id":action["request_id"]});
+            if failed {
+                frame["error"] = value["error"].clone();
+                frame["hub"] = action["hub"].clone();
+            }
             if !settings_receipt {
                 for key in [
                     "warning",
@@ -2477,7 +2484,7 @@ impl DaemonService {
                 .or_else(|| (action["op"] == "set_host_hub").then_some("local"))
                 .map(str::to_owned);
             correlate_receipt(&mut frame, action, hub.as_deref(), authority);
-            if frame["authority_changed"] == true {
+            if failed || frame["authority_changed"] == true {
                 s.emit(frame);
                 s.push_ui();
             } else {
@@ -3747,13 +3754,15 @@ impl DaemonService {
                     }
                 }
                 // From the first retirement onward, no failure may bypass settlement.
+                let mut durable_commit = !outcomes.is_empty();
                 for name in targets {
-                    if let Err(error) = self.state.db.execute(
+                    match self.state.db.execute(
                         "UPDATE local_listeners SET user_stopped=1,retirement_reason=NULL
                          WHERE hub=? AND harness!='human' AND status NOT IN ('FENCED_INACTIVE','ACTIVE')",
                         &[json!(name)],
                     ) {
-                        local_errors.push(format!("{name}: {error}"));
+                        Ok(rows) => durable_commit |= rows > 0,
+                        Err(error) => local_errors.push(format!("{name}: {error}")),
                     }
                     // A damaged profile cannot safely receive a policy patch. Keep
                     // the file intact and stop enrollment in the running authority.
@@ -3763,21 +3772,29 @@ impl DaemonService {
                         }
                         continue;
                     }
-                    if let Err(error) = self
+                    match self
                         .auto_listen_profile(&name)
                         .and_then(|profile| self.publish_auto_listen_locked(&name, false, &profile))
                     {
-                        policy_errors.push(format!("{name}: {error}"));
+                        Ok(()) => durable_commit = true,
+                        Err(error) => policy_errors.push(format!("{name}: {error}")),
                     }
                 }
                 if let Some(error) = damaged_error {
                     policy_errors.push(format!("config.json: {error}"));
                 }
-                let mut value = json!({"ok":true,"committed":true,"removed":outcomes.len(),
+                let incomplete = !local_errors.is_empty() || !policy_errors.is_empty();
+                let committed = durable_commit || !incomplete;
+                let mut value = json!({"ok":committed,"committed":committed,"removed":outcomes.len(),
                     "outcomes":outcomes,"detach_status":"complete","warnings":[],
                     "local_errors":local_errors,"policy_errors":policy_errors});
-                if !local_errors.is_empty() || !policy_errors.is_empty() {
-                    value["warning"] = json!(format!("Removed on this Mac: {}", outcomes.len()));
+                if incomplete {
+                    let diagnostic = if committed { "warning" } else { "error" };
+                    value[diagnostic] = if committed {
+                        json!(format!("Removed on this Mac: {}", outcomes.len()))
+                    } else {
+                        json!("Stop failed. No changes were saved on this Mac.")
+                    };
                     for (label, errors) in [
                         ("Local stop incomplete", local_errors),
                         ("Auto-Listen could not be turned off", policy_errors),
@@ -3785,7 +3802,7 @@ impl DaemonService {
                         if !errors.is_empty() {
                             super::mcp::add_warning(
                                 &mut value,
-                                "warning",
+                                diagnostic,
                                 &format!("{label}: {}", errors.join("; ")),
                             );
                         }

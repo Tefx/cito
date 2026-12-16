@@ -394,6 +394,10 @@ impl ToolCall {
         reason: &str,
     ) -> Result<Value, String> {
         match result {
+            // A structured rejection has no commit to preserve on authority change.
+            Ok(value) if matches!(self, Self::RegistrationEdit { .. }) && value["ok"] == false => {
+                Ok(value)
+            }
             Ok(mut value)
                 if !matches!(self, Self::Find { .. } | Self::McpFind(_) | Self::Ready(_)) =>
             {
@@ -648,6 +652,9 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
             break s.apply_registration_edit(action, hub, expected_profile.as_ref())?;
         };
         let result = drain.execute(&access);
+        if result.as_ref().is_ok_and(|value| value["ok"] == false) {
+            return result;
+        }
         let mut guard = match service.lock() {
             Ok(guard) => guard,
             Err(_) => return work.degraded(result, "Daemon lock poisoned during settlement"),

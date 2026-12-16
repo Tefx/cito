@@ -949,6 +949,9 @@ fn stop_all_real_daemon_receipts_settle_mutation_and_idempotent_success() {
         f.action(json!({"op":"unlisten_all","hub":"local","request_id":"stop-noop"}));
     assert_eq!(status, 200);
     assert_eq!(result["removed"], 0);
+    assert_eq!(result["committed"], true);
+    assert_eq!(result["local_errors"], json!([]));
+    assert_eq!(result["policy_errors"], json!([]));
     wait(|| {
         cycle.pump();
         cycle.frames.iter().any(|v| {
@@ -966,9 +969,7 @@ fn stop_all_drains_exact_targets_even_when_auto_listen_publication_fails() {
     stop_two_sessions(true);
 }
 
-fn stop_two_sessions(read_only: bool) {
-    use std::os::unix::fs::PermissionsExt;
-    let _lock = serial();
+fn stop_fixture() -> Fixture {
     let mut f = Fixture::new(json!({"hubs":{"local":{"url":"local://","autoListen":true}}}));
     let profile = f.dir.join("profile");
     fs::create_dir(&profile).unwrap();
@@ -977,6 +978,91 @@ fn stop_two_sessions(read_only: bool) {
     f.config = path;
     f.env
         .insert("CITO_CONFIG_PATH".into(), f.config.display().to_string());
+    fs::File::create(profile.join("config.json.lock")).unwrap();
+    f
+}
+
+#[test]
+fn stop_all_rejects_zero_durable_changes_and_preserves_active_listener() {
+    use std::os::unix::fs::PermissionsExt;
+    let _lock = serial();
+    let f = stop_fixture();
+    let meta = f.provider("delivered");
+    let mut cycle = RelayLoop::new(&f);
+    f.tool("cito_listen", json!({"about":"Review"}), meta);
+    cycle.until(|s| s.menu("stop_all")["enabled"] == true);
+    let before = fs::read(&f.config).unwrap();
+    let profile = f.config.parent().unwrap();
+    f.db("state.sqlite").execute("CREATE TRIGGER reject_stop BEFORE UPDATE OF status ON local_listeners WHEN OLD.harness='fixture' AND OLD.status='ACTIVE' AND NEW.status='UNLISTENED' BEGIN SELECT RAISE(ABORT,'Retirement blocked'); END", &[]).unwrap();
+    fs::set_permissions(profile, fs::Permissions::from_mode(0o500)).unwrap();
+    cycle.control("stop_all");
+    wait(|| cycle.pump_through(|frame| frame["source_op"] == "unlisten_all"));
+    let cli = f.command(NATIVE, &["unlisten", "--all", "--hub", "local"], "");
+    let uninstall = f.command(NATIVE, &["setup", "--uninstall", "--json"], "");
+    fs::set_permissions(profile, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let receipt = cycle.frames.last().unwrap();
+    let (action, status, result) = cycle
+        .results
+        .iter()
+        .find(|(a, _, _)| a["op"] == "unlisten_all")
+        .unwrap();
+    assert_eq!(*status, 500, "{result}");
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["committed"], false);
+    assert_eq!(result["removed"], 0);
+    assert_eq!(result["outcomes"], json!([]));
+    assert_eq!(result["local_errors"].as_array().unwrap().len(), 1);
+    assert_eq!(result["policy_errors"].as_array().unwrap().len(), 1);
+    assert_eq!(receipt["op"], "error");
+    assert!(receipt["error"]
+        .as_str()
+        .unwrap()
+        .contains("Retirement blocked"));
+    assert!(receipt["error"]
+        .as_str()
+        .unwrap()
+        .contains("Auto-Listen could not be turned off"));
+    assert_eq!(receipt["request_id"], action["request_id"]);
+    assert_eq!(receipt["receipt_authority"], action["expected_authority"]);
+    for key in ["ok", "committed", "local_errors", "policy_errors"] {
+        assert_eq!(receipt[key], result[key], "{key}");
+    }
+    let settled = inspect(&f, cycle.ui);
+    assert_eq!(settled["pending_controls"], json!([]));
+    assert_eq!(settled.menu("stop_all")["enabled"], true);
+    assert!(nodes(&settled.menu("menu_error_row")["children"])
+        .iter()
+        .any(|row| row["text"] == receipt["error"]));
+    for (ok, out, err) in [cli, uninstall] {
+        assert!(!ok, "{out} {err}");
+        assert!(
+            err.contains("Retirement blocked")
+                && err.contains("Auto-Listen could not be turned off"),
+            "{out} {err}"
+        );
+    }
+    assert_eq!(fs::read(&f.config).unwrap(), before);
+    assert_eq!(
+        f.rows("SELECT status,user_stopped FROM local_listeners WHERE harness='fixture'"),
+        vec![json!({"status":"ACTIVE","user_stopped":0})]
+    );
+    assert!(f.rows("SELECT * FROM pending_hub_detaches").is_empty());
+
+    // Restoring just the policy writer now yields a partial commit, not a failure.
+    let saved = f.action_ok(json!({"op":"unlisten_all","hub":"local"}));
+    assert_eq!(saved["committed"], true);
+    assert_eq!(saved["removed"], 0);
+    assert_eq!(saved["local_errors"], result["local_errors"]);
+    assert_eq!(saved["policy_errors"], json!([]));
+    assert_eq!(read_json(&f.config)["hubs"]["local"]["autoListen"], false);
+}
+
+fn stop_two_sessions(read_only: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let _lock = serial();
+    let f = stop_fixture();
+    let profile = f.config.parent().unwrap();
     let meta = f.provider("delivered");
     let mut cycle = RelayLoop::new(&f);
     f.tool("cito_listen", json!({"about":"First session"}), meta);
@@ -988,14 +1074,12 @@ fn stop_two_sessions(read_only: bool) {
     let backend = f.db("hub.sqlite");
     backend.execute("CREATE TRIGGER reject_one_detach BEFORE UPDATE ON hub_kv WHEN json_extract(CAST(OLD.value AS TEXT),'$.session_id')='session-1' BEGIN SELECT RAISE(ABORT,'Target unavailable'); END", &[]).unwrap();
     if read_only {
-        // Keep the writer lock usable; fail publication of the new profile itself.
-        fs::File::create(profile.join("config.json.lock")).unwrap();
-        fs::set_permissions(&profile, fs::Permissions::from_mode(0o500)).unwrap();
+        fs::set_permissions(profile, fs::Permissions::from_mode(0o500)).unwrap();
     }
     cycle.control("stop_all");
     wait(|| cycle.pump_through(|frame| frame["source_op"] == "unlisten_all"));
     if read_only {
-        fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(profile, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let receipt = cycle.frames.last().unwrap();
     let (action, status, result) = cycle
@@ -1078,11 +1162,12 @@ fn stop_two_sessions(read_only: bool) {
         "{receipt}"
     );
     if read_only {
-        // With no newly retired listeners, the policy failure must stand on its own.
-        fs::set_permissions(&profile, fs::Permissions::from_mode(0o500)).unwrap();
-        let (_, out, err) = f.command(NATIVE, &["unlisten", "--all", "--hub", "local"], "");
+        // Existing inactive rows still accept user_stopped even without a retirement.
+        fs::set_permissions(profile, fs::Permissions::from_mode(0o500)).unwrap();
+        let (stopped, out, err) = f.command(NATIVE, &["unlisten", "--all", "--hub", "local"], "");
         let (ok, setup, error) = f.command(NATIVE, &["setup", "--uninstall", "--json"], "");
-        fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(profile, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(stopped, "{out} {err}");
         assert!(
             out.contains("Local Auto-Listen update incomplete"),
             "{out} {err}"

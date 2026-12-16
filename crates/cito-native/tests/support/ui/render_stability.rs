@@ -397,6 +397,117 @@ fn another_hubs_shared_ack_and_candidate_enrollment_keep_menu_and_listen_mounted
 }
 
 #[test]
+fn another_hubs_enrollment_preserves_candidate_order_and_visible_menu_slice() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let (hub, port) = host.hub();
+    let f = Fixture::new(json!({"default_hub":"local","hubs":{
+        "local":{"url":"local://","autoListen":false},
+        "work":{"url":format!("http://127.0.0.1:{port}"),"autoListen":false}}}));
+    f.provider("delivered");
+    let daemon = f.daemon(&[]);
+    let ui = start(&f);
+    let options = f.state.join("plugins/fixture/options.json");
+    let sessions: Vec<_> = ('a'..='j').enumerate().map(|(i, id)| {
+        let pid = [std::process::id(), f.pid(daemon), host.pid(hub)].get(i).copied();
+        json!({"harness":"fixture","session_id":id,"title":format!("Review {id}"),"cwd":f.home,"updated_at_ms":10-i,"endpoint_pid":pid})
+    }).collect();
+    let discover = |index: usize, count: usize| {
+        let row = &sessions[index];
+        fs::write(
+            &options,
+            json!({"session_id":row["session_id"],"endpoint_pid":row["endpoint_pid"],
+            "status":"alive","outcome":"delivered","sessions":sessions[..count]})
+            .to_string(),
+        )
+        .unwrap();
+        f.action_ok(json!({"op":"refresh_available"}));
+    };
+    let enroll = |id: &str| {
+        f.action_ok(
+            json!({"op":"listen_session","hub":"work","harness":"fixture","session_id":id}),
+        );
+    };
+    let check = |before: &Value, frame: Value| {
+        let ids: Vec<_> = frame["available"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .take(3)
+            .map(|row| row["session_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert_eq!(frame["available"][0]["listening_hubs"], json!(["work"]));
+        assert_eq!(frame["available"][1]["listening_hubs"], json!(["work"]));
+        f.send(ui, frame);
+        let after = inspect_mounted(&f, ui);
+        assert_eq!(after["rebuilds"], before["rebuilds"]);
+        for id in [
+            "quit",
+            "listen:fixture:a",
+            "listen:fixture:b",
+            "listen:fixture:c",
+        ] {
+            assert_eq!(before.menu(id)["enabled"], true, "{id}");
+            assert!(!before.menu(id)["instance"].is_null());
+            assert_eq!(
+                after.menu(id)["instance"],
+                before.menu(id)["instance"],
+                "{id}"
+            );
+        }
+    };
+    discover(0, 3);
+    enroll("a");
+    let first = f.snapshot();
+    assert_eq!(first["available"].as_array().unwrap().len(), 3);
+    assert!(first["available"][1]["listening_hubs"].is_null());
+    f.send(ui, first);
+    f.send(ui, json!({"op":"test_menu_open"}));
+    let before = inspect_mounted(&f, ui);
+    discover(1, 3);
+    enroll("b");
+    check(&before, f.snapshot());
+
+    // Repeating the transition with a full preview pulls a tenth row into
+    // the union for work only. Local's total and first eight do not change.
+    f.action_ok(json!({"op":"unlisten_session","hub":"work","harness":"fixture","session_id":"b"}));
+    discover(1, 10);
+    let nine = f.snapshot();
+    assert_eq!(nine["available"].as_array().unwrap().len(), 9);
+    f.send(ui, nine);
+    let full = inspect_mounted(&f, ui);
+    assert_eq!(
+        full.menu("toggle_available")["text"],
+        "AVAILABLE ON THIS MAC · 10"
+    );
+    assert!(full.menu("candidate:fixture:h").is_object());
+    assert!(full.menu("candidate:fixture:i").is_null());
+    enroll("b");
+    let ten = f.snapshot();
+    assert_eq!(ten["available"].as_array().unwrap().len(), 10);
+    check(&full, ten);
+
+    control(&f, ui, "listen:fixture:b");
+    let action = latest(&f, ui, "listen_session");
+    assert_eq!(action["hub"], "local");
+    assert_eq!(action["session_id"], "b");
+    assert_eq!(f.action_ok(action)["committed"], true);
+    f.send(ui, f.snapshot());
+    let updated = inspect_mounted(&f, ui);
+    assert_ne!(updated["rebuilds"], full["rebuilds"]);
+    assert_eq!(
+        updated.menu("toggle_available")["text"],
+        "AVAILABLE ON THIS MAC · 9"
+    );
+    // The first local listener ends the empty Fleet's automatic expansion.
+    control(&f, ui, "toggle_available");
+    let expanded = inspect_mounted(&f, ui);
+    assert!(expanded.menu("listen:fixture:b").is_null());
+    assert!(expanded.menu("candidate:fixture:i").is_object());
+}
+
+#[test]
 fn pushed_remote_and_online_changes_requery_only_the_open_directory() {
     let _lock = serial();
     let (f, p) = ui_fixture();

@@ -563,7 +563,9 @@ extension Companion: NSPopoverDelegate {
             let account: String?
             let workspace: Bool
             let autoListen: Bool
-            let available, reload, active, offline: Int?
+            let available: Int
+            let reloadNotice: String?
+            let active, offline: Int?
             let listening, paused, inboxCurrent: Bool
             let inboxID: String?
             let revision: Int?
@@ -594,6 +596,13 @@ extension Companion: NSPopoverDelegate {
                 reload_hint = needs_reload ? row.reload_hint : nil
                 reload_command = needs_reload ? row.reload_command : nil
             }
+
+            func reloadCommand(in harnesses: [String: HarnessMeta]) -> String? {
+                let command = harnesses[harness]?.reload_command
+                // Never offer a conflicting legacy command from a mixed-generation frame.
+                if let reload_command, let command, reload_command != command { return nil }
+                return command ?? reload_command
+            }
         }
         let candidates: [MenuCandidate]
         let discovery: [DiscoveryState]
@@ -607,11 +616,14 @@ extension Companion: NSPopoverDelegate {
             .init(name: hub.name, authority: ControlAuthority(hub), readiness: hub.readiness,
                   authentication: hub.authenticationAction, diagnostic: hub.error)
         }
+        let map = harnessMap
+        let candidates = visibleMenuCandidates(for: target, harnesses: map)
         let selected = hubs.first { $0.name == target }.map { hub in
             let paused = hub.human_paused == true
+            let summary = menuAvailability(for: hub, preview: candidates, harnesses: map)
             return MenuInputs.Selection(hub: drawer(hub), account: hub.user,
                 workspace: hub.auth_mode == "oidc" && hub.supports_workspace_scope == true, autoListen: hub.auto_listen == true,
-                available: hub.available_count, reload: hub.needs_reload_count, active: hub.fleet_active_count, offline: hub.fleet_offline_count,
+                available: summary.total, reloadNotice: summary.notice, active: hub.fleet_active_count, offline: hub.fleet_offline_count,
                 listening: hub.human_availability == "ACTIVE", paused: paused, inboxCurrent: paused && hub.human_state_status == "current",
                 inboxID: paused ? hub.human_listener_id : nil, revision: paused ? hub.human_control_revision : nil, device: hub.this_mac_human)
         }
@@ -621,12 +633,47 @@ extension Companion: NSPopoverDelegate {
             listeners: listeners.filter { $0.hub == target && $0.harness != "human" },
             fleet: fleet.filter { $0.hub == target && $0.is_self_principal && $0.harness != "human" }
                 .map { menuState.isOpen ? $0.withoutRecency : $0 },
-            candidates: menuCandidates(for: target), discovery: discovery.filter { $0.status == "scanning" || $0.status == "error" },
+            candidates: candidates,
+            discovery: discovery.filter { $0.status == "scanning" || $0.status == "error" },
             harnesses: harnesses, configured: settings?.apps.contains(where: \.isConfigured) == true)
     }
 
-    private func menuCandidates(for target: String) -> [MenuInputs.MenuCandidate] {
-        available.compactMap { MenuInputs.MenuCandidate($0, on: target) }
+    private func menuAvailability(for hub: Hub, preview: [MenuInputs.MenuCandidate],
+                                  harnesses: [String: HarnessMeta]) -> (total: Int, notice: String?) {
+        // Legacy frames without totals describe their entire inventory inline.
+        // For a bounded union, only the preview can justify a specific command.
+        let rows = hub.available_count == nil || hub.needs_reload_count == nil
+            ? available.compactMap { MenuInputs.MenuCandidate($0, on: hub.name) } : preview
+        let total = hub.available_count ?? rows.count
+        guard hub.readiness == .connected, hub.auto_listen == true else { return (total, nil) }
+        let pending = rows.filter(\.needs_reload)
+        let count = hub.needs_reload_count ?? pending.count
+        guard count > 0 else { return (total, nil) }
+        let sessions = count == 1 ? "1 session" : "\(count) sessions"
+        let instruction: String
+        if pending.count == count, let command = pending.first?.reloadCommand(in: harnesses),
+           pending.allSatisfy({ $0.reloadCommand(in: harnesses) == command }) {
+            instruction = "Run \(command) in \(sessions)"
+        } else {
+            instruction = "Reload \(sessions)"
+        }
+        return (total, "\(instruction) to finish connecting with Auto-Listen.")
+    }
+
+    private func visibleMenuCandidates(for target: String, harnesses: [String: HarnessMeta]) -> [MenuInputs.MenuCandidate] {
+        // The daemon sends a union of Hub previews. Only the selected Hub's
+        // round-robin slice owns mounted controls and participates in their diff.
+        let eligible = available.compactMap { MenuInputs.MenuCandidate($0, on: target) }
+        let groups = Dictionary(grouping: eligible, by: \.harness)
+        let ordered = groups.keys.sorted {
+            (harnesses[$0]?.order ?? Int.max, $0) < (harnesses[$1]?.order ?? Int.max, $1)
+        }
+        return Array((0..<8).lazy.flatMap { index in
+            ordered.compactMap { harness -> MenuInputs.MenuCandidate? in
+                guard let group = groups[harness], group.indices.contains(index) else { return nil }
+                return group[index]
+            }
+        }.prefix(8))
     }
 
     private func menuHubChoices() -> [InventoryPicker.Choice] {
@@ -961,20 +1008,9 @@ extension Companion: NSPopoverDelegate {
         var activeRows: [(id: String, view: NSView)] = []
         let targetHubObj = humanHub
         let hubConnected = targetReadiness == .connected
-        let hubAvailable = menuCandidates(for: targetHub)
-        let availableTotal = max(targetHubObj?.available_count ?? 0, hubAvailable.count)
-        let candidatesByHarness = Dictionary(grouping: hubAvailable, by: \.harness)
-        let availableHarnesses = candidatesByHarness.keys.sorted {
-            (map[$0]?.order ?? Int.max, $0) < (map[$1]?.order ?? Int.max, $1)
-        }
-        // The daemon publishes a union of Hub previews. Re-rank each provider
-        // after filtering so a different Hub's early rounds cannot fill this preview.
-        let visibleAvailable = (0..<8).lazy.flatMap { index in
-            availableHarnesses.compactMap { harness -> MenuInputs.MenuCandidate? in
-                guard let group = candidatesByHarness[harness], group.indices.contains(index) else { return nil }
-                return group[index]
-            }
-        }.prefix(8)
+        let visibleAvailable = visibleMenuCandidates(for: targetHub, harnesses: map)
+        let summary = targetHubObj.map { menuAvailability(for: $0, preview: visibleAvailable, harnesses: map) }
+        let availableTotal = summary?.total ?? visibleAvailable.count
         func candidateIsOpen(_ candidate: MenuInputs.MenuCandidate) -> Bool {
             candidate.endpoint_pid != nil || map[candidate.harness]?.pid_bound == false
         }
@@ -1272,13 +1308,6 @@ extension Companion: NSPopoverDelegate {
                 layoutBar(in: card, insetLeft: 44, y: 8, height: 22, leading: [apps, channels])
                 row.addSubview(card); host(row, id: "empty")
         }
-        func reloadCommand(_ candidate: MenuInputs.MenuCandidate) -> String? {
-            let command = map[candidate.harness]?.reload_command
-            // Older snapshots supplied a per-session command. Never offer a
-            // conflicting command from a mixed-generation frame.
-            if let legacy = candidate.reload_command, let command, legacy != command { return nil }
-            return command ?? candidate.reload_command
-        }
         // Sessions available to listen from this Mac on the selected Hub.
         if showAvailable {
             let availHeader = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth,
@@ -1347,19 +1376,8 @@ extension Companion: NSPopoverDelegate {
                 emptyTarget.addSubview(label)
                 host(emptyTarget, id: "available_empty_target")
             }
-            let pendingReload = hubAvailable.filter { $0.needs_reload == true }
-            let reloadCount = targetHubObj?.needs_reload_count ?? pendingReload.count
-            if hubConnected && autoListen && reloadCount > 0 {
-                let sessions = reloadCount == 1 ? "1 session" : "\(reloadCount) sessions"
-                // A clipped inventory or mixed commands cannot speak for every session.
-                let instruction: String
-                if pendingReload.count == reloadCount, let first = pendingReload.first, let command = reloadCommand(first),
-                   pendingReload.allSatisfy({ reloadCommand($0) == command }) {
-                    instruction = "Run \(command) in \(sessions)"
-                } else {
-                    instruction = "Reload \(sessions)"
-                }
-                let caption = NSTextField(wrappingLabelWithString: "\(instruction) to finish connecting with Auto-Listen.")
+            if let notice = summary?.notice {
+                let caption = NSTextField(wrappingLabelWithString: notice)
                 caption.font = .systemFont(ofSize: CitoMetrics.supportingText)
                 caption.textColor = CitoPalette.secondaryText
                 let width = CitoMetrics.menuWidth - 2 * CitoMetrics.majorSectionGap
@@ -1387,7 +1405,7 @@ extension Companion: NSPopoverDelegate {
             let maxAvailableHeight: CGFloat = 200
             let actionPadding: CGFloat = 7.5
             let reloadFont = NSFont.systemFont(ofSize: CitoMetrics.supportingText)
-            let commands = visibleAvailable.filter { $0.needs_reload == true }.compactMap(reloadCommand)
+            let commands = visibleAvailable.filter(\.needs_reload).compactMap { $0.reloadCommand(in: map) }
             let listenTitles: [(String, String?)] = [("Listen", "plus"), ("Listening…", nil)]
             let copiedWidth = MenuControl.intrinsicWidth("✓ Copied", font: reloadFont, paddingX: actionPadding)
             let reloadWidth = min(CitoMetrics.menuWidth / 3, max(copiedWidth, commands.map {
@@ -1402,7 +1420,7 @@ extension Companion: NSPopoverDelegate {
             func candidateHint(_ candidate: MenuInputs.MenuCandidate, harnessName: String) -> String? {
                 guard candidate.needs_reload else { return nil }
                 if let hint = candidate.reload_hint { return hint }
-                if let command = reloadCommand(candidate) { return "Run \(command) in \(harnessName) to enable 1-click listen" }
+                if let command = candidate.reloadCommand(in: map) { return "Run \(command) in \(harnessName) to enable 1-click listen" }
                 return "Reload \(harnessName) to enable 1-click listen"
             }
             func reloadHintHeight(_ hint: String?, textWidth: CGFloat) -> CGFloat {
@@ -1486,7 +1504,7 @@ extension Companion: NSPopoverDelegate {
                             location.showMenuOverflow(c.cwd + branchSuffix)
                             hint.identifier=NSUserInterfaceItemIdentifier("candidate_hint:\(c.harness):\(c.session_id)")
                             row.addSubview(hint)
-                            guard let command = reloadCommand(c) else { continue }
+                            guard let command = c.reloadCommand(in: map) else { continue }
                             let reload = MenuControl(command, frame: NSRect(x: actionRight - reloadWidth, y: floor((rowHeight-22)/2), width: reloadWidth, height: 22), leadingSymbol: "doc.on.doc", paddingX: actionPadding)
                             reload.reservedTitles = [(command, "doc.on.doc"), ("✓ Copied", nil)]
                             reload.label.font = reloadFont; reload.layoutContents()
@@ -1522,7 +1540,7 @@ extension Companion: NSPopoverDelegate {
                         location.showMenuOverflow(c.cwd + branchSuffix)
                         let listenRun = { [weak self, weak listenBtn] in
                             guard let self, let hub = targetHubObj, isCurrentMenuHub(hub),
-                                  available.contains(where: { MenuInputs.MenuCandidate($0, on: targetHub) == c }) else { return }
+                                  visibleMenuCandidates(for: targetHub, harnesses: harnessMap).contains(c) else { return }
                             listenBtn?.setPending("Listening…")
                             var action: [String: Any] = ["op": "listen_session", "harness": c.harness, "session_id": c.session_id, "cwd": c.cwd]
                             if let pid = c.endpoint_pid { action["endpoint_pid"] = pid }

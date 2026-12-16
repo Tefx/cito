@@ -1112,7 +1112,10 @@ pub fn uninstall_setup_native(
             } else if let Some(error) = deferred_detach(response.status, &receipt) {
                 actions.push(cleanup_warning("cito", state_dir, error));
             } else {
-                return Err("Daemon refused unlisten_all; uninstall aborted".into());
+                let error = receipt["error"]
+                    .as_str()
+                    .unwrap_or("Daemon refused unlisten_all");
+                return Err(format!("Uninstall aborted: {error}"));
             }
             // unlisten_all can persist Auto-Listen Off. Fence host cleanup against
             // subsequent writers using the generation returned to disk by that operation.

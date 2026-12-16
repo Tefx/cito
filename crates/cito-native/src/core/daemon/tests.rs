@@ -10623,13 +10623,18 @@ fn control_scope_damaged_unlisten_all_and_auto_listen_profile_lock() -> Result<(
     assert!(stale.starts_with("STALE_GENERATION:"), "{stale}");
     assert_eq!(service.raw_config()?["hubs"]["local"]["autoListen"], true);
 
-    // Damaged config.json during unscoped unlisten_all emits a warning.
+    // The in-memory fallback alone cannot commit a stop on a damaged profile.
     fs::write(&service.config.config_path, "{").map_err(|e| e.to_string())?;
     let stopped = service.action(&json!({"op":"unlisten_all"}))?;
-    assert_eq!(stopped["ok"], true);
+    assert_eq!(stopped["ok"], false);
+    assert_eq!(stopped["committed"], false);
+    assert_eq!(stopped["removed"], 0);
+    assert_eq!(stopped["policy_errors"].as_array().unwrap().len(), 1);
     assert!(
-        string(&stopped, "warning").contains("config.json"),
+        string(&stopped, "error").contains("config.json"),
         "{stopped}"
     );
+    assert_eq!(service.slots["local"].config["autoListen"], false);
+    assert_eq!(fs::read(&service.config.config_path).unwrap(), b"{");
     Ok(())
 }

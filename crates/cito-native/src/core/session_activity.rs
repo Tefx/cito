@@ -581,7 +581,7 @@ impl SessionActivity {
         }
         let mut seen = HashSet::new();
         let mut result = Vec::new();
-        for provider in &self.discovery {
+        for (provider_index, provider) in self.discovery.iter().enumerate() {
             if unconfigured_harnesses.contains(provider.plugin.id.as_str()) {
                 continue;
             }
@@ -622,7 +622,11 @@ impl SessionActivity {
                 }
                 group.push(candidate);
             }
-            if group.iter().any(|row| endpoint_pid(row).is_some()) {
+            if provider
+                .cached
+                .iter()
+                .any(|row| endpoint_pid(row).is_some())
+            {
                 group.sort_by(|a, b| {
                     b["updated_at_ms"]
                         .as_u64()
@@ -639,13 +643,11 @@ impl SessionActivity {
                 .iter_mut()
                 .map(|(&hub, count)| (hub, 0, count))
                 .collect();
-            // Publish the union of each Hub's first eight eligible sessions.
-            // A candidate's best eligible round prevents sessions listening on
-            // one Hub from using up that Hub's turn for this provider.
-            let mut round_ties = [0; 8];
-            for candidate in group {
+            // Hub quotas determine membership, never order. The Menu interleaves
+            // providers again after filtering the union for its selected Hub.
+            for (group_index, candidate) in group.into_iter().enumerate() {
                 let needs_reload = usize::from(candidate["needs_reload"] == true);
-                let mut best = None;
+                let mut admitted = false;
                 for (hub, rank, count) in &mut quotas {
                     if hub.is_none_or(|name| {
                         !candidate["listening_hubs"]
@@ -656,21 +658,18 @@ impl SessionActivity {
                     }) {
                         count.available += 1;
                         count.needs_reload += needs_reload;
-                        if *rank < round_ties.len() {
-                            best = Some(best.map_or(*rank, |old: usize| old.min(*rank)));
+                        if *rank < 8 {
+                            admitted = true;
                             *rank += 1;
                         }
                     }
                 }
-                if let Some(rank) = best {
-                    result.push(((rank, round_ties[rank]), candidate));
-                    round_ties[rank] += 1;
+                if admitted {
+                    result.push(((group_index, provider_index), candidate));
                 }
             }
         }
-        // Stable sorting interleaves providers while retaining discovery order
-        // for candidates with equal rank within a provider.
-        result.sort_by_key(|(rank, _)| *rank);
+        result.sort_unstable_by_key(|(order, _)| *order);
         AvailableInventory {
             rows: result.into_iter().map(|(_, candidate)| candidate).collect(),
             counts,
@@ -1998,23 +1997,38 @@ print(json.dumps(response), flush=True)
             a.available(&listening, 2).len() == 26
         })?;
         let available = activity.available(&listening, 2);
-        for hub in ["east", "west"] {
-            let visible: Vec<_> = available
+        let providers = ["editor", "terminal", "viewer", "writer"];
+        assert_eq!(
+            available[..4]
                 .iter()
-                .filter(|r| r["listening_hubs"] != json!([hub]))
-                .take(8)
-                .collect();
-            let choices: HashSet<_> = visible[..4].iter().map(|r| string(r, "harness")).collect();
-            assert_eq!(
-                choices,
-                HashSet::from(["editor", "terminal", "viewer", "writer"]),
-                "{hub}: {visible:?}"
-            );
-            let terminal = visible.iter().find(|r| r["harness"] == "terminal").unwrap();
-            assert_eq!(
-                terminal["session_id"],
-                if hub == "east" { "s8" } else { "s0" }
-            );
+                .map(|r| string(r, "harness"))
+                .collect::<Vec<_>>(),
+            providers
+        );
+        // The union preserves each provider's order, even when the two Hubs
+        // need entirely disjoint previews from one provider.
+        for (hub, start) in [("east", 8), ("west", 0)] {
+            for harness in providers {
+                let sessions: Vec<_> = available
+                    .iter()
+                    .filter(|r| r["harness"] == harness && r["listening_hubs"] != json!([hub]))
+                    .take(8)
+                    .map(|r| string(r, "session_id"))
+                    .collect();
+                let first = if harness == "terminal" { start } else { 0 };
+                let count = if matches!(harness, "viewer" | "writer") {
+                    1
+                } else {
+                    8
+                };
+                assert_eq!(
+                    sessions,
+                    (first..first + count)
+                        .map(|i| format!("s{i}"))
+                        .collect::<Vec<_>>(),
+                    "{hub}: {harness}"
+                );
+            }
         }
         Ok(())
     }
