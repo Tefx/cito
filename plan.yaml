@@ -83177,7 +83177,7 @@ phases:
   - id: v109.repair-f04-s05-closure
     name: Repair F04 Shared-Inbox Causal Precedence & S05 Canonical Directory Membership
       Dependencies + Consolidation Closure
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nContext:\n- Executes upstream `software-architect` `PIVOT_PI_DOWN`\
       \ ruling (`local:sig_2a911fc005954962b52e8ef72fd24dc8`) from base `df4dbad3c7795d9ebd4e1a4e6d4e856fffde8a5e`\
@@ -83286,6 +83286,57 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-16T08:32:10.034087Z'
+    done_at: '2026-12-16T09:58:44.199607+00:00'
+    evidence: 'Commit f4aea50b66784205cb66b5e94868bdc491f4639a integrated cleanly
+      onto ux/experience-rebuild (cargo fmt --check passed, worktree/branch removed,
+      CodeGraph synced 14 files / 2,000 nodes, cargo version 0.32.0 unchanged).
+
+
+      F04 & S05 Closure:
+
+      - F04 (transport.rs:1532-1575, channels.rs, projection.rs:220-760,1980): Separated
+      same-authority InboxObservations (credential_revision, paused, resumed) from
+      channel refresh health/error status (fetch_locked never relabels failed attempts
+      with failed credentials; inbox_override enforces strict observation > directory
+      without !human_current bypass; pause->resume round-trip keeps contradictory
+      CAS fenced until newer Directory arrives; routine revalidation preserves valid
+      controls).
+
+      - S05 (mcp_protocol.rs:509-543, http_actions.rs:2706, projection.rs:1752-1875,
+      Models.swift, WorkspaceState.swift:27-50,253-259, Companion.swift:1818-1907,
+      DirectorySurface.swift:260, docs/DESIGN.md:337,345): Derived canonical DirectoryMembership
+      (exact + folded) from the resolver, separated .unchanged / .data / .membership
+      invalidation, watched picker + query without masking, fenced stale actions on
+      membership change, and completed authorized internal contract repair on docs/DESIGN.md:337
+      & directory.rs:1144-1342.
+
+
+      Consolidation Receipts on f4aea50b:
+
+      - Targeted Rust cone: 209 passed; UI delta: 5/5 passed
+
+      - cargo fmt --check: PASS (verified on worktree and integration HEAD)
+
+      - cargo clippy --workspace --all-targets -- -D warnings: PASS
+
+      - 3/3 swiftc -warnings-as-errors (HeadlessOracle/default/release): PASS
+
+      - Python 3.12.15 packaging/test_release.py: 64/64 PASS
+
+      - Clean foreground workspace rerun (/tmp/cito-v109-f04-workspace-clean.log):
+      1,509 passed, 0 failed, 10 ignored (0 doc-tests; prior Activity intermittent
+      test passed unchanged 1/1 in isolation and in clean full rerun)
+
+      - cargo build --locked --release (0.32.0): PASS; 8/8 strict codesign PASS; nm/strings
+      HeadlessOracle in bin/cito-ui-darwin-arm64: 0/0
+
+      - Isolated packaged smoke: daemon PID 29840 / AppKit PID 29841, /health 0.32.0,
+      2x reopen_ui ack, clean exit 0, scratch removed.
+
+
+      UNPROVEN: Independent post-commit FULL v109.gate yet to run; 10 existing ignored
+      tests; non-headless physical OS/WindowServer/VoiceOver/IME/external-account/notarization/Homebrew
+      checks.'
   - id: v109.gate
     name: Independent FULL Acceptance Gate (v109, no_repo_change)
     status: pending
