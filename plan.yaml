@@ -82046,6 +82046,7 @@ phases:
     - v108.verify-visual
     - v108.repair-gate-g1-g6
     - v108.repair-gate-3-remaining
+    - v108.repair-gate-2-remaining
     agent: gate-reviewer
   - id: v108.repair-verify-findings
     name: Repair Independent Verification Findings (VV-01..04, VR-01..04), Captures
@@ -82767,3 +82768,108 @@ phases:
       tests (subprocess workers, optional historical upgrade checks, screenshot gen),
       non-headless physical desktop/WindowServer/VoiceOver/Tab/IME, external OIDC/Telegram/push,
       formal Developer ID notarization & Homebrew.'
+  - id: v108.repair-gate-2-remaining
+    name: Repair Remaining 2 v108.gate Blockers (V108-G3-ZERO-COMMIT, V108-G5-CANDIDATE-RANK)
+      & Locked 0.32.0 Release Closure
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nContext:\n- Closes the 2 remaining adjacent `v108.gate` DELTA\
+      \ blockers (`V108-G3-ZERO-COMMIT` and `V108-G5-CANDIDATE-RANK`, reduced from\
+      \ `3 -> 2`) recorded on `git:9507479ece0a4f2183a97802e5dab2a5a3ff8c98`, together\
+      \ with their coupled Rust<->Swift Producer-Consumer seams and 1-hop horizontal\
+      \ sibling orbits via downward projection (`Pi_down` — zero UI shadow layout/diff\
+      \ engine, zero flag soup, zero weakened assertions), followed by locked `0.32.0`\
+      \ binary restaging and full workspace/smoke verification.\n\nDeliver:\n1. [`V108-G3-ZERO-COMMIT`\
+      \ / `F07`] Honest Commitment Tracking on Wholly Unsuccessful Bulk Stop (`crates/cito-native/src/core/daemon/http_actions.rs`\
+      \ `3703-3794`, `crates/cito-native/src/core/daemon/mcp.rs`, `crates/cito-native/src/core/daemon/mod.rs`,\
+      \ `crates/cito-native/src/core/cli.rs`, `crates/cito-native/src/core/setup.rs`,\
+      \ `src/macos/Companion.swift`, `crates/cito-native/tests/support/ui/menu.rs`,\
+      \ `docs/DESIGN.md`):\n   - When `unlisten_all` attempts local retirements (`detaches.retire`),\
+      \ `user_stopped` updates, and `publish_auto_listen_locked` policy saves:\n \
+      \    * Derive durable commitment (`durable_commits`) strictly from actual committed\
+      \ local/policy effects (e.g., `!outcomes.is_empty()`, `user_stopped` rows actually\
+      \ updated `> 0`, or `publish_auto_listen_locked` succeeded), NOT from merely\
+      \ entering the settlement branch.\n     * Preserve true partial-commit + `detaches.settle`\
+      \ draining whenever ANY local retirement or durable policy change succeeded\
+      \ (`committed: true`).\n     * Keep a genuinely satisfied idempotent no-op (`local_errors.is_empty()\
+      \ && policy_errors.is_empty()` with 0 active listeners) distinct (`committed:\
+      \ true`, `removed: 0`) from wholly unsuccessful execution (`!durable_commits\
+      \ && (!local_errors.is_empty() || !policy_errors.is_empty())`), which MUST NOT\
+      \ return `ok: true, committed: true` (must fail with an accurate non-200 / `ok:\
+      \ false, committed: false` error summarizing `local_errors` / `policy_errors`).\n\
+      \   - Verify all coupled Rust/MCP/CLI/setup/Swift consumers (`mcp.rs`, `mod.rs`,\
+      \ `cli.rs`, `setup.rs`, `Companion.swift`) and `docs/DESIGN.md` reflect the\
+      \ honest commitment contract.\n   - Extend the `menu.rs` / daemon `unlisten_all`\
+      \ matrix to cover zero successful durable effects (SQLite trigger aborting retirement\
+      \ + read-only profile dir -> non-committed failure, listener stays `ACTIVE`,\
+      \ config & queue unchanged) alongside partial commit + drain.\n2. [`V108-G5-CANDIDATE-RANK`\
+      \ / `S04`] Selected-Hub Candidate Order & Rendered Slice Isolation (`crates/cito-native/src/core/session_activity.rs`\
+      \ `587-675`, `crates/cito-native/src/core/daemon/projection.rs`, `src/macos/MenuSurface.swift`\
+      \ `578-630, 962-978`, `crates/cito-native/tests/support/ui/render_stability.rs`):\n\
+      \   - In `session_activity.rs:available_inventory`, preserve canonical per-provider\
+      \ discovery order (`(group_idx, provider_idx)`) when collecting the bounded\
+      \ multi-Hub union instead of sorting by `best = min_over_hubs(rank)` so another\
+      \ Hub's enrollment never reorders `a, b, c -> a, c, b` for an unaffected Hub.\n\
+      \   - In `MenuSurface.swift`, project `MenuInputs.candidates` from the selected\
+      \ Hub's rendered candidate slice (`visibleAvailable`) so both reordering AND\
+      \ `>8th`-slot overflow pulled solely for another Hub leave the open Menu unmounted/unchanged\
+      \ while real selected-Hub eligibility, order, endpoint, or label changes still\
+      \ update.\n   - Verify coupled `projection.rs` / Menu consumer seams stay aligned\
+      \ without duplicate projection logic.\n   - Extend the real two-Hub Menu regression\
+      \ in `render_stability.rs` to test three same-provider candidates (`a, b, c`)\
+      \ in fixed discovery order across `local` and `work` (enrolling `b` only on\
+      \ `work` leaves `local`'s `rebuildCount` and `Quit`/all 3 `Listen` control identities\
+      \ unchanged) plus a selected-Hub positive control.\n3. [Full Gate Verification\
+      \ & Locked `0.32.0` Restaging]:\n   - Run targeted tests for `V108-G3-ZERO-COMMIT`\
+      \ and `V108-G5-CANDIDATE-RANK`, then full `cargo fmt --check`, `cargo clippy\
+      \ --workspace --all-targets -- -D warnings`, all 3 Swift `-warnings-as-errors`\
+      \ typechecks, Python 3.12 `packaging/test_release.py`, `cargo test --workspace\
+      \ --locked -- --test-threads=2`, `cargo build --locked --release` (`0.32.0`\
+      \ unchanged, `8/8` strict `codesign --verify --deep --strict`, `0/0` `HeadlessOracle`\
+      \ via `nm`/`strings` in `bin/cito-ui-darwin-arm64`), and isolated `daemon <->\
+      \ AppKit` smoke.\n   - Keep `docs/DESIGN.md` aligned in English with vendor-neutral\
+      \ examples (`personal`, `work`, `alice`, `bob`, `acme/service`, `https://id.example.com`).\n\
+      \nBoundary:\n- Branch `ux/experience-rebuild` only (`main` untouched); `crates/cito-native/Cargo.toml`\
+      \ version stays `0.32.0`; zero edits to `~/.cito`, `/Applications`, `~/Applications/Cito\
+      \ Candidates`, Homebrew, tags, or external accounts; zero real device/account\
+      \ mutations or external sends; English-only with vendor-neutral examples (`personal`,\
+      \ `work`, `alice`, `bob`, `acme/service`, `https://id.example.com`); zero human\
+      \ notifications from workers/orchestrator.\n- scope.allowed_paths: `crates/cito-native/src/core/**`,\
+      \ `crates/cito-native/tests/**`, `src/macos/*.swift`, `bin/*`, `plugins/*/bin/*`,\
+      \ `docs/**`\n- scope.blocked_paths: `plan.yaml`, `.vectl/**`, `crates/cito-native/Cargo.toml`,\
+      \ `~/.cito/**`, `/Applications/**`, `~/Applications/Cito Candidates/**`\n\n\
+      Admit:\n- Both remaining gate findings (`V108-G3-ZERO-COMMIT` and `V108-G5-CANDIDATE-RANK`)\
+      \ are closed across their coupled Rust<->Swift seams and sibling orbits via\
+      \ downward projection (`Pi_down`), with discriminating positive and negative\
+      \ regressions and zero weakened assertions; `cargo fmt --check`, `cargo clippy\
+      \ --workspace --all-targets -- -D warnings`, all 3 Swift `-warnings-as-errors`\
+      \ typechecks, Python 3.12 `packaging/test_release.py`, `cargo test --workspace\
+      \ --locked -- --test-threads=2`, `cargo build --locked --release` at unchanged\
+      \ `0.32.0` (`8/8` strict `codesign`, `0/0` `HeadlessOracle` via `nm`/`strings`),\
+      \ and isolated `daemon <-> AppKit` smoke all PASS on the final commit with clean\
+      \ `git status`.\n\nRecovery:\n- Fix root causes across coupled Rust<->Swift\
+      \ seams via downward projection without reintroducing legacy shims/fallbacks,\
+      \ weakening assertions, touching `blocked_paths`, or altering version `0.32.0`."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      -DCITO_HEADLESS_ORACLE src/macos/*.swift && swiftc -typecheck -warnings-as-errors
+      -target arm64-apple-macos13.0 src/macos/*.swift && swiftc -typecheck -warnings-as-errors
+      -target arm64-apple-macos13.0 $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && python3.12 -m unittest packaging/test_release.py && cargo test --workspace
+      --locked -- --test-threads=2 && cargo build --locked --release
+    refs:
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/src/core/session_activity.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - src/macos/Companion.swift
+    - src/macos/MenuSurface.swift
+    - crates/cito-native/tests/support/ui/menu.rs
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    - docs/DESIGN.md
+    depends_on:
+    - v108.repair-gate-3-remaining
+    agent: senior-engineer
