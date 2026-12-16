@@ -82771,7 +82771,7 @@ phases:
   - id: v108.repair-gate-2-remaining
     name: Repair Remaining 2 v108.gate Blockers (V108-G3-ZERO-COMMIT, V108-G5-CANDIDATE-RANK)
       & Locked 0.32.0 Release Closure
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nContext:\n- Closes the 2 remaining adjacent `v108.gate` DELTA\
       \ blockers (`V108-G3-ZERO-COMMIT` and `V108-G5-CANDIDATE-RANK`, reduced from\
@@ -82875,3 +82875,58 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-16T04:36:54.457374Z'
+    done_at: '2026-12-16T05:19:54.622437+00:00'
+    evidence: 'Artifact:
+
+      - Commit: e54466998e95de4148f81247662b3b2fb630d558 (branch ux/experience-rebuild,
+      Cargo.toml 0.32.0 unchanged; clean git status)
+
+
+      Closures:
+
+      - V108-G3-ZERO-COMMIT (F07): crates/cito-native/src/core/daemon/http_actions.rs:2448,3757-3811,
+      http_actions/transport.rs:372, mcp.rs:397,655, setup.rs:1115 — durable_commit
+      tracks actual retired listeners, SQLite user_stopped rows > 0, and saved Auto-Listen
+      policy; wholly unsuccessful stops return HTTP 500 with ok:false/committed:false
+      and correlated UI error receipt while partial commits still preserve outcomes
+      and drain exact detaches, and clean no-ops remain ok:true/committed:true. Regressions:
+      menu.rs:986 stop_all_rejects_zero_durable_changes_and_preserves_active_listener,
+      :918/:963/:968, daemon/tests.rs:10594.
+
+      - V108-G5-CANDIDATE-RANK (S04): crates/cito-native/src/core/session_activity.rs:622-675,
+      src/macos/MenuSurface.swift:620,663,1011,1543 — separates per-Hub union quota
+      admission from canonical (group_index, provider_index) order and shares selected-Hub
+      visibleMenuCandidates + menuAvailability across MenuInputs, rendering, and listenRun.
+      Regressions: render_stability.rs:400 another_hubs_enrollment_preserves_candidate_order_and_visible_menu_slice,
+      session_activity.rs:1975, daemon/tests.rs:4938.
+
+
+      Verification on e5446699:
+
+      - Targeted unit (35/35) & native integration (16/16): PASS
+
+      - cargo fmt --check: PASS (also verified on integration HEAD)
+
+      - cargo clippy --workspace --all-targets -- -D warnings: PASS
+
+      - 3/3 swiftc -warnings-as-errors typechecks: PASS (also verified on integration
+      HEAD)
+
+      - Python 3.12.15 unittest packaging/test_release.py: 64/64 PASS (19.400s)
+
+      - cargo test --workspace --locked -- --test-threads=2: 1,502 passed, 0 failed,
+      10 ignored (lib 731/6 ignored, bins 4/6/10/4/1/4/34, native 708/4 ignored)
+
+      - cargo build --locked --release (v0.32.0): PASS; 8/8 codesign --verify --deep
+      --strict PASS; nm/strings HeadlessOracle in bin/cito-ui-darwin-arm64: 0/0
+
+      - Isolated packaged smoke (/tmp/cito-v108-vr-smoke.py): PASS (reopen_ack, unread
+      0->1->0, opt-out persistence, stale authority/binding 400, clean SIGTERM child
+      reap)
+
+
+      Spec link: docs/DESIGN.md#entrypoint-authority-matrix & #channel-and-settings-invalidation.
+
+      UNPROVEN: 10 explicitly ignored tests (subprocess workers, opt-in historical-release
+      upgrade checks, screenshot gen), non-headless physical desktop/WindowServer/VoiceOver/Tab/IME,
+      external OIDC/Telegram/push, formal Developer ID signing/notarization & Homebrew.'
