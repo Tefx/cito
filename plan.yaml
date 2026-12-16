@@ -82610,7 +82610,7 @@ phases:
   - id: v108.repair-gate-3-remaining
     name: Repair Remaining 3 v108.gate Blockers (V108-G3-PARTIAL, V108-G4-INDIVIDUAL,
       V108-G5-CANDIDATES) & Locked 0.32.0 Release Closure
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nContext:\n- Closes the 3 remaining bounded `v108.gate` DELTA\
       \ blockers (`V108-G3-PARTIAL`, `V108-G4-INDIVIDUAL`, and `V108-G5-CANDIDATES`,\
@@ -82732,3 +82732,5 @@ phases:
     depends_on:
     - v108.repair-gate-g1-g6
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-16T03:38:41.539404Z'
