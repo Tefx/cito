@@ -60,6 +60,10 @@ extension Companion {
                 return edits
             }
 
+            func reviewed(_ edits: [String: String]) -> Bool {
+                config.review?.revision.isEmpty == false && edits == changes
+            }
+
             func intent(_ edits: [String: String], tokenURL: String) -> [String: Any] {
                 var fields: [String: Any] = [:]
                 for (key, value) in edits {
@@ -106,7 +110,13 @@ extension Companion {
         var pendingSave: PendingHubSave?
         var generation = 0
         var name = ""
-        var url = ""
+        var url = "" {
+            didSet {
+                guard !oldValue.utf8.elementsEqual(url.utf8) else { return }
+                proposedName = nil
+                parseRequest = ""
+            }
+        }
         var urlEdited = false
         var urlChanged: Bool { !isEditing || urlEdited }
         // Normalize authored input, not saved bytes that identify a mount.
@@ -126,6 +136,7 @@ extension Companion {
             let draft = effectiveURL
             if let initial = initialHub, initial.url.utf8.elementsEqual(draft.utf8), let endpoint = initial.endpoint { return endpoint }
             if let resolvedDraft, resolvedDraft.url.utf8.elementsEqual(draft.utf8) { return resolvedDraft.endpoint }
+            if let config = join?.config, config.url?.utf8.elementsEqual(draft.utf8) == true { return config.endpoint }
             return knownHubs.first { $0.url.utf8.elementsEqual(draft.utf8) && $0.endpoint != nil }?.endpoint
         }
         enum TokenSource {
@@ -142,10 +153,9 @@ extension Companion {
 
         func tokenSource(knownHubs: [Hub]) -> TokenSource {
             let endpoint = knownEndpoint(knownHubs: knownHubs)
-            if let join, let review = join.config.review,
-               (endpoint != nil && endpoint == join.config.endpoint) || effectiveURL.utf8.elementsEqual((join.config.url ?? "").utf8) {
-                if review.has_invite_token { return .invite }
-                if review.has_saved_token { return .saved }
+            if let join, let review = join.config.review, let endpoint, endpoint == join.config.endpoint {
+                if review.has_invite_token && join.changes["token"] == nil && !review.revision.isEmpty { return .invite }
+                if review.has_saved_token && join.reviewed(join.edits(in: self)) { return .saved }
             }
             if let initial = initialHub, initial.matches(url: effectiveURL, endpoint: endpoint),
                knownHubs.contains(where: { $0.name == initial.name && $0.has_saved_token == true && initial.matches(url: $0.url, endpoint: $0.endpoint) }) {
@@ -666,24 +676,29 @@ extension Companion {
             refreshMountedHubFormFeedback()
         }
         refreshMountedOIDCDisclosure()
-        if editingURL || hubForm.isInviteDraft || hubForm.join != nil { hubForm.parseRequest = "" }
-        if editingURL { hubForm.proposedName = nil }
-        let needsName = key == \.name && hubForm.name.trimmedWhitespace.isEmpty && hubForm.proposedName == nil
-        // Preview requests trim authored text. For an untouched saved URL,
-        // preserve significant trailing path whitespace via its canonical endpoint.
-        let url = hubForm.urlChanged ? hubForm.effectiveURL : (hubForm.initialHub?.endpoint ?? hubForm.effectiveURL)
-        let scheme = url.lowercased()
-        if (editingURL || needsName) && (hubForm.isInviteDraft || url == "local" || url == "local://" ||
-            ["http://", "https://"].contains { scheme.hasPrefix($0) && url.count > $0.count }) {
-            hubForm.parseRequest = UUID().uuidString
-            var action: [String: Any] = ["op":"paste_hub_invite", "invite":url, "parse_only":true, "request_id":hubForm.parseRequest]
-            if hubForm.isEditing { action["original_name"] = hubForm.originalName }
-            emit(action)
+        if hubForm.isInviteDraft || hubForm.join != nil { hubForm.parseRequest = "" }
+        if editingURL || (key == \.name && hubForm.name.trimmedWhitespace.isEmpty && hubForm.proposedName == nil) {
+            requestHubPreview()
         }
         settingsFieldControls["settings_hub_name"]?.setEntryPlaceholder(hubNamePlaceholder)
         if wasReviewing != hubForm.reviewingInvite {
             refreshMountedHubFormFeedback()
             refreshMountedHubInviteFeedback()
+        }
+    }
+
+    func requestHubPreview() {
+        guard hubForm.parseRequest.isEmpty else { return }
+        // Preview requests trim authored text. For an untouched saved URL,
+        // preserve significant trailing path whitespace via its canonical endpoint.
+        let url = hubForm.urlChanged ? hubForm.effectiveURL : (hubForm.initialHub?.endpoint ?? hubForm.effectiveURL)
+        let scheme = url.lowercased()
+        if hubForm.isInviteDraft || url == "local" || url == "local://" ||
+            ["http://", "https://"].contains(where: { scheme.hasPrefix($0) && url.count > $0.count }) {
+            hubForm.parseRequest = UUID().uuidString
+            var action: [String: Any] = ["op":"paste_hub_invite", "invite":url, "parse_only":true, "request_id":hubForm.parseRequest]
+            if hubForm.isEditing { action["original_name"] = hubForm.originalName }
+            emit(action)
         }
     }
 

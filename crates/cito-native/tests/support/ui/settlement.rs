@@ -1021,6 +1021,7 @@ fn closed_hub_save_failure_routes_to_hubs_without_claiming_the_next_draft() {
     let (f, p) = ui_fixture();
     open_settings(&f, p, &settings(), "hubs");
     control(&f, p, "open_add_hub");
+    input(&f, p, "settings_hub_name", "studio");
     input(&f, p, "settings_hub_url", "https://old.example.com");
     control(&f, p, "submit_add_hub");
     let request = latest(&f, p, "setup_save_hub");

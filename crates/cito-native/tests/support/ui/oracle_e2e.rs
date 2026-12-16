@@ -2996,7 +2996,8 @@ fn add_hub_errors_wrap_below_fields_and_above_actions() {
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:hubs");
     control(&f, p, "open_add_hub");
-    f.send(p, json!({"op":"test_settings_input","id":"settings_hub_url","value":"https://hub.example.com"}));
+    super::settlement::input(&f, p, "settings_hub_name", "studio");
+    super::settlement::input(&f, p, "settings_hub_url", "https://hub.example.com");
     control(&f, p, "submit_add_hub");
     let submitted = latest(&f, p, "setup_save_hub");
     let clean =
@@ -4881,7 +4882,9 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
         }
         l.input("settings_hub_name", name);
         l.input("settings_hub_url", url);
-        if !name.is_empty() {
+        if name.is_empty() {
+            l.until(|s| s.settings("hub_default_name")["text"] == format!("Default: {canonical}"));
+        } else {
             l.control("settings_hub_auth:none");
             l.control("settings_hub_trust:trusted");
         }
@@ -4894,14 +4897,12 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
             .results
             .iter()
             .rev()
-            .find(|(action, _, _)| {
-                action["op"] == "setup_save_hub"
-                    && (action["name"] == canonical || (name.is_empty() && action["name"] == ""))
-            })
+            .find(|(action, _, _)| action["op"] == "setup_save_hub" && action["name"] == canonical)
             .unwrap();
         assert_eq!(*status, 200);
         assert!(action["request_id"].is_string());
         let (auth, trust) = if name.is_empty() {
+            assert_eq!(action["expected_name"], canonical);
             (None, None)
         } else {
             (Some("none"), Some("trusted"))

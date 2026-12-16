@@ -1290,7 +1290,7 @@ extension Companion {
                     }
                     let edits = join.edits(in: self.hubForm)
                     var intent = join.intent(edits, tokenURL: tokenURL)
-                    if edits != join.changes || review.revision.isEmpty {
+                    if !join.reviewed(edits) || (!nameExplicit && name.isEmpty) {
                         // A different selector may resolve to another account or a fresh profile.
                         // Display a new admission; never submit it on the user's behalf.
                         self.hubForm.parseRequest = UUID().uuidString
@@ -1305,6 +1305,11 @@ extension Companion {
                     intent["revision"] = review.revision
                     action["reviewed_invite"] = intent
                 } else {
+                    if !nameExplicit && (name.isEmpty || !self.hubForm.parseRequest.isEmpty) {
+                        self.requestHubPreview()
+                        self.refreshMountedHubFormFeedback()
+                        return
+                    }
                     action["name"] = name
                     if self.hubForm.urlChanged { action["url"] = url }
                     if let initial = self.hubForm.initialHub, !self.editingBuiltinHub { action["expected_url"] = initial.url }
@@ -1338,6 +1343,7 @@ extension Companion {
                         }
                     }
                 }
+                if !nameExplicit { action["expected_name"] = name }
                 let profile = HubFormProfile(name: name, url: url, endpoint: endpoint, auth: self.hubForm.authMode,
                     user: self.hubForm.user, issuer: self.hubForm.issuer, clientId: self.hubForm.clientId,
                     redirectPort: self.hubForm.redirectPort, trust: submittedTrust)

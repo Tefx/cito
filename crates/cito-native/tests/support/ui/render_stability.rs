@@ -511,7 +511,8 @@ fn settings_errors_cap_banner_previews_but_keep_the_full_form_error_during_editi
         control(&f, p, "dismiss_settings_error");
 
         control(&f, p, "open_add_hub");
-        f.send(p, json!({"op":"test_settings_input","id":"settings_hub_url","value":"https://hub.example.com"}));
+        input(&f, p, "settings_hub_name", "studio");
+        input(&f, p, "settings_hub_url", "https://hub.example.com");
         control(&f, p, "submit_add_hub");
         let request = latest(&f, p, "setup_save_hub");
         f.send(p, json!({"op":"test_focus_field","id":"settings_hub_url"}));

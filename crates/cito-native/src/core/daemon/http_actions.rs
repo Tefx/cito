@@ -144,9 +144,6 @@ fn preview_hub_invite(
     } else {
         // Live URL typing and rename hints are not submitted joins.
         match canonical_hub_endpoint(text) {
-            Ok(endpoint) if endpoint == "local://" => {
-                json!({"url":endpoint,"endpoint":endpoint,"trust":"trusted","auth_mode":"none"})
-            }
             Ok(endpoint) => {
                 let editing = action["original_name"].as_str().filter(|s| !s.is_empty());
                 let name = available_hub_name(
@@ -155,8 +152,12 @@ fn preview_hub_invite(
                     &json!(text),
                     editing.map_or(HubNameUse::Automatic, HubNameUse::Rename),
                 );
-                let trust = resolve_hub_trust(raw["hubs"].get(&name), &endpoint, None)?;
-                json!({"url":text,"endpoint":endpoint,"resolved_name":name,"trust":trust.as_str(),"auth_mode":"auto"})
+                if endpoint == "local://" {
+                    json!({"url":endpoint,"endpoint":endpoint,"resolved_name":name,"trust":"trusted","auth_mode":"none"})
+                } else {
+                    let trust = resolve_hub_trust(raw["hubs"].get(&name), &endpoint, None)?;
+                    json!({"url":text,"endpoint":endpoint,"resolved_name":name,"trust":trust.as_str(),"auth_mode":"auto"})
+                }
             }
             Err(_) => json!({"url":text,"endpoint":""}),
         }
@@ -847,6 +848,64 @@ fn run_login(
     Ok(receipt)
 }
 
+// Resolve against the same snapshot that the locked write must still match.
+struct HubSaveTarget {
+    name: String,
+    original: Option<String>,
+    reset_name: bool,
+}
+
+impl HubSaveTarget {
+    fn resolve(
+        action: &Value,
+        before: &Value,
+        invited: Option<String>,
+        replay: Option<&str>,
+    ) -> Result<Self, String> {
+        let original = edited_hub(action);
+        if action["edit"] == true && original.is_none() {
+            return Err("INVALID_INPUT: Unknown hub to edit".into());
+        }
+        let reset_requested = action["reset_name"] == true && original.is_some();
+        let reset_name = reset_requested
+            && original.as_ref().is_some_and(|old| {
+                old != "local"
+                    && (replay.is_some() || configured_hub_url(&before["hubs"][old]) != "local://")
+            });
+        let requested = string(action, "name").trim();
+        let cfg = &action["config"];
+        let name = if let Some(invited) = invited {
+            invited
+        } else if !reset_requested
+            && (original.is_some() || action["name_explicit"] == true)
+            && !requested.is_empty()
+        {
+            resolve_explicit_hub_name(requested).ok_or("INVALID_INPUT: Invalid hub name")?
+        } else if let Some(replay) = replay {
+            replay.to_owned()
+        } else if let Some(old) = original.as_ref().filter(|_| !reset_name) {
+            old.clone()
+        } else {
+            available_hub_name(
+                cfg["discovered_name"].as_str().map(str::to_owned),
+                before["hubs"].as_object(),
+                &cfg["url"],
+                original
+                    .as_deref()
+                    .map_or(HubNameUse::Automatic, HubNameUse::Rename),
+            )
+        };
+        if name == "local" && cfg["url"] != "local://" {
+            return Err("INVALID_INPUT: The local hub must use local://".into());
+        }
+        Ok(Self {
+            name,
+            original,
+            reset_name,
+        })
+    }
+}
+
 fn save_hub_base(
     service: &DaemonService,
     before: &Value,
@@ -1163,7 +1222,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             admit_hub_config, canonicalize_hub_aliases, discover_validated_hub, merge_hub_config,
             probe_hub_health,
         };
-        let mut resolved = None;
+        let mut invited = None;
         let mut replay = None;
         let review = action.get("reviewed_invite");
         let state_dir = s.config.state_dir.clone();
@@ -1288,7 +1347,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                     hub_enabled(&invite.draft),
                 )
             });
-            resolved = Some(invite.resolved_name(&before, health.as_ref().and_then(|h| h.name())));
+            invited = Some(invite.resolved_name(&before, health.as_ref().and_then(|h| h.name())));
             submitted = invite.patch;
             discover_validated_hub(invite.draft, submitted["authMode"].is_string(), health)
                 .map(|(config, warning, health)| (config, trust_choice, warning, health))
@@ -1296,12 +1355,29 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
         let s = (*guard).borrow_mut();
         s.check_action(ui)?;
-        let result = discovered.and_then(|(config, trust_choice, warning, health)| {
+        let prepared = discovered.and_then(|(config, trust_choice, warning, health)| {
             submitted["config"] = config;
+            let target = HubSaveTarget::resolve(&submitted, &before, invited, replay.as_deref())?;
+            Ok((target, trust_choice, warning, health))
+        });
+        let resolved = prepared
+            .as_ref()
+            .ok()
+            .map(|(target, ..)| target.name.clone());
+        if let (Some(name), Some(expected)) = (&resolved, action.get("expected_name")) {
+            if op == "setup_save_hub" && action["name_explicit"] != true && expected != name {
+                let result = Ok(json!({"ok":false,"committed":false,
+                    "error":"The default Hub name changed. Review it before saving.",
+                    "config":{"resolved_name":name}}));
+                s.emit_settings_receipt(action, &result, None);
+                return result;
+            }
+        }
+        let result = prepared.and_then(|(target, trust_choice, warning, health)| {
             s.reload_slots()?;
             let maintenance = s.save_hub(
                 &submitted,
-                &mut resolved,
+                &target,
                 replay.as_deref(),
                 &before,
                 trust_choice.as_ref(),
@@ -1807,36 +1883,16 @@ impl DaemonService {
     fn save_hub(
         &mut self,
         action: &Value,
-        resolved_hub: &mut Option<String>,
+        target: &HubSaveTarget,
         replay_destination: Option<&str>,
         before: &Value,
         trust_choice: Option<&Value>,
         review: Option<&Value>,
     ) -> Result<Result<(), String>, String> {
-        let editing = action["edit"] == true;
-        let original = edited_hub(action).unwrap_or_default();
-        let reset_requested = editing && action["reset_name"] == true;
-        let reset_name = reset_requested
-            && original != "local"
-            && (replay_destination.is_some()
-                || configured_hub_url(&before["hubs"][&original]) != "local://");
-        let requested_name = if !reset_requested
-            && resolved_hub.is_none()
-            && (editing || action["name_explicit"] == true)
-        {
-            string(action, "name").trim()
-        } else {
-            ""
-        };
-        let explicit_name = (!requested_name.is_empty())
-            .then(|| {
-                resolve_explicit_hub_name(requested_name).ok_or("INVALID_INPUT: Invalid hub name")
-            })
-            .transpose()?;
+        let editing = target.original.is_some();
+        let original = target.original.clone().unwrap_or_default();
+        let reset_name = target.reset_name;
         let mut cfg = action["config"].clone();
-        if editing && original.is_empty() {
-            return Err("INVALID_INPUT: Unknown hub to edit".into());
-        }
         let source_profile = before["hubs"][&original].clone();
         let before_profile = self.normalized_hub_profile(before, &original)?;
         let before_effective = before_profile
@@ -1865,37 +1921,9 @@ impl DaemonService {
                 .as_object()
                 .ok_or("INVALID_INPUT: Hubs must be an object")?;
             let source_exists = hubs.get(&original).is_some_and(Value::is_object);
-            let name = if editing && !source_exists {
-                explicit_name
-                    .or_else(|| replay_destination.map(str::to_owned))
-                    .ok_or("INVALID_INPUT: Unknown hub to edit")?
-            } else if let Some(invited) = resolved_hub.take() {
-                invited
-            } else if editing
-                && !reset_name
-                && (requested_name.is_empty() || requested_name == original)
-            {
-                original.clone()
-            } else if let Some(name) = explicit_name {
-                name
-            } else {
-                available_hub_name(
-                    cfg["discovered_name"].as_str().map(str::to_owned),
-                    Some(hubs),
-                    &cfg["url"],
-                    if reset_name {
-                        HubNameUse::Rename(&original)
-                    } else {
-                        HubNameUse::Automatic
-                    },
-                )
-            };
-            *resolved_hub = Some(name.clone());
+            let name = target.name.clone();
             if !crate::plugins::validate_hub_name(&name) {
                 return Err("INVALID_INPUT: Invalid hub name".into());
-            }
-            if (requested_name == "local" || name == "local") && cfg["url"] != "local://" {
-                return Err("INVALID_INPUT: The local hub must use local://".into());
             }
             if editing && original == "local" && name != "local" {
                 return Err("INVALID_INPUT: Cannot rename the local hub".into());
@@ -1926,6 +1954,7 @@ impl DaemonService {
                     "discovered_name",
                     "request_id",
                     "expected_url",
+                    "expected_name",
                     "trust_url",
                     "token_url",
                 ] {
@@ -2093,7 +2122,8 @@ impl DaemonService {
         if editing && original != "local" && !source_profile.is_object() {
             return Ok(Ok(())); // The committed rename was verified above; no runtime work to repeat.
         }
-        if let Some(name) = resolved_hub.as_ref() {
+        {
+            let name = &target.name;
             let after_profile = after.as_ref().and_then(|(_, _, profile)| profile.as_ref());
             let policy_only = name == &original
                 && before_profile
@@ -2479,6 +2509,8 @@ impl DaemonService {
                 }
                 if let Some(name) = saved_hub {
                     frame["hub"] = json!(name);
+                } else if let Some(name) = value["config"]["resolved_name"].as_str() {
+                    frame["config"] = json!({"resolved_name":name});
                 }
             }
             Err(error) => frame["error"] = json!(error),

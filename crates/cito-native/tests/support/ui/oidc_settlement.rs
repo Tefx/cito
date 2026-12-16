@@ -68,6 +68,7 @@ fn payload_free_save_errors_have_only_the_form_as_their_owner() {
         initial.settings("add_hub_form")["height"],
         COLLAPSED_OIDC_FORM_HEIGHT
     );
+    input(&f, p, "settings_hub_name", "studio");
     input(&f, p, "settings_hub_url", "https://hub.example.com");
     control(&f, p, "submit_add_hub");
     f.send(p, json!({"op":"test_settings_scroll","offset":10000}));
@@ -344,6 +345,7 @@ fn delayed_hub_save_failure_preserves_the_active_draft_editor() {
         control(&f, p, "open_add_hub");
         control(&f, p, "settings_hub_auth:oidc");
         let field = "settings_hub_url";
+        input(&f, p, "settings_hub_name", "studio");
         input(&f, p, field, "https://hub.example.com");
         control(&f, p, "submit_add_hub");
         let request = latest(&f, p, "setup_save_hub");
@@ -542,6 +544,7 @@ fn delayed_save_failures_keep_the_refocused_unchanged_editor() {
         if tab == "hubs" {
             control(&f, p, "open_add_hub");
             control(&f, p, "settings_hub_auth:oidc");
+            input(&f, p, "settings_hub_name", "studio");
         }
         input(&f, p, field, value);
         focus(&f, p, field);
@@ -832,6 +835,7 @@ fn v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases() {
     assert_eq!(inspect(&f, p)["pending_hub_save"], "");
     control(&f, p, "open_add_hub");
     control(&f, p, "settings_hub_auth:oidc");
+    input(&f, p, "settings_hub_name", "studio");
     input(&f, p, "settings_hub_url", "https://hub.example.com");
     control(&f, p, "submit_add_hub");
     let discovered = latest(&f, p, "setup_save_hub");

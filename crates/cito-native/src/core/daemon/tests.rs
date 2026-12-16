@@ -1795,7 +1795,10 @@ fn hub_drafts_project_daemon_endpoints_without_committing() -> Result<(), String
             " HTTPS://EXAMPLE.COM:443/team/ ",
             json!({"url":"HTTPS://EXAMPLE.COM:443/team/","endpoint":"https://example.com/team","resolved_name":"example"}),
         ),
-        (" local ", json!({"url":"local://","endpoint":"local://"})),
+        (
+            " local ",
+            json!({"url":"local://","endpoint":"local://","resolved_name":"remote"}),
+        ),
         ("https://", json!({"url":"https://","endpoint":""})),
     ] {
         service.action(
@@ -2042,9 +2045,21 @@ fn hub_edit_reset_name_restores_the_advertised_name() -> Result<(), String> {
         json!({"default_hub":"work","hub_order":["Acme-Cloud","local","work"],"hubs":{"local":{"url":"local://"},"work":{"url":url}}}),
     );
     let mut service = TestService::open(&config, &test_plugins(vec![]))?;
-    let action = json!({
+    let before = fs::read(&config.config_path).map_err(|e| e.to_string())?;
+    let preview = service.action(
+        &json!({"op":"paste_hub_invite","invite":url,"parse_only":true,"original_name":"work"}),
+    )?;
+    let mut action = json!({
         "op":"setup_save_hub","edit":true,"original_name":"work","reset_name":true,
+        "expected_name":preview["config"]["resolved_name"],
     });
+    assert_eq!(action["expected_name"], "remote");
+    let review = service.action(&action)?;
+    assert_eq!(review["committed"], false);
+    assert_eq!(review["ok"], false);
+    assert_eq!(review["config"], json!({"resolved_name":"Acme-Cloud"}));
+    assert_eq!(fs::read(&config.config_path).unwrap(), before);
+    action["expected_name"] = review["config"]["resolved_name"].clone();
     let receipt = service.action(&action)?;
     assert_eq!(receipt["committed"], true);
     let bytes = fs::read(&config.config_path).map_err(|e| e.to_string())?;
@@ -2059,6 +2074,7 @@ fn hub_edit_reset_name_restores_the_advertised_name() -> Result<(), String> {
     assert!(raw["hubs"].get("work").is_none());
     assert_eq!(raw["hubs"]["Acme-Cloud"]["url"], url);
     assert!(raw["hubs"]["Acme-Cloud"].get("reset_name").is_none());
+    assert!(raw["hubs"]["Acme-Cloud"].get("expected_name").is_none());
 
     // A simultaneous endpoint change is not a collision with the edited profile.
     let replacement = engine.start_server("127.0.0.1", 0, auth)?;
@@ -2073,6 +2089,17 @@ fn hub_edit_reset_name_restores_the_advertised_name() -> Result<(), String> {
     let raw = service.raw_config()?;
     assert_eq!(raw["hubs"]["Acme-Cloud"]["url"], next_url);
     assert!(raw["hubs"].get("Acme-Cloud-2").is_none());
+    // Add checks the final available name, including the collision suffix.
+    let mut add = json!({"op":"setup_save_hub","url":url,"expected_name":"Acme-Cloud"});
+    let review = service.action(&add)?;
+    assert_eq!(review["committed"], false);
+    assert_eq!(review["config"]["resolved_name"], "Acme-Cloud-2");
+    assert_eq!(service.raw_config()?, raw);
+    add["expected_name"] = review["config"]["resolved_name"].clone();
+    assert_eq!(service.action(&add)?["committed"], true);
+    let raw = service.raw_config()?;
+    assert_eq!(raw["hubs"]["Acme-Cloud-2"]["url"], url);
+    assert!(raw["hubs"]["Acme-Cloud-2"].get("expected_name").is_none());
     // An explicit rename to an occupied name still fails, without marking its owner as failed.
     assert!(service
         .action(&json!({

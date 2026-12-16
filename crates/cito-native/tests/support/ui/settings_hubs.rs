@@ -1012,19 +1012,15 @@ fn edit_hub_focus_and_blank_name_match_the_url_derived_save() {
     assert_eq!(editing.settings("settings_hub_name")["text"], "work");
     input(&f, p, "settings_hub_url", url);
     let preview = latest(&f, p, "paste_hub_invite");
-    let preview_id = preview["request_id"].clone();
-    assert_eq!(f.action_ok(preview)["ok"], true);
-    wait(|| {
-        ui_frames(&f)
-            .iter()
-            .any(|frame| frame["op"] == "hub_invite" && frame["request_id"] == preview_id)
-    });
-    let invite_frame = ui_frames(&f)
-        .into_iter()
-        .find(|frame| frame["op"] == "hub_invite" && frame["request_id"] == preview_id)
-        .unwrap();
-    send_ui_fixture(&f, p, invite_frame);
     input(&f, p, "settings_hub_name", "");
+    control(&f, p, "submit_add_hub");
+    assert_eq!(inspect(&f, p)["pending_hub_save"], "");
+    assert_eq!(f.frames_for(p, "setup_save_hub").count(), 0);
+    send_ui_fixture(&f, p, hub_form_reply(&f, preview, 200));
+    assert_eq!(
+        inspect_mounted(&f, p).settings("hub_default_name")["text"],
+        "Default: studio-2"
+    );
     assert_eq!(
         inspect(&f, p).settings("settings_hub_name")["placeholder"],
         "Default: studio-2"
@@ -1033,6 +1029,7 @@ fn edit_hub_focus_and_blank_name_match_the_url_derived_save() {
     let save = latest(&f, p, "setup_save_hub");
     assert_eq!(save["original_name"], "work");
     assert_eq!(save["name"], "studio-2");
+    assert_eq!(save["expected_name"], "studio-2");
     assert_eq!(save["reset_name"], true);
     assert!(save.get("name_explicit").is_none());
     input(&f, p, "settings_hub_user", "bob");
@@ -1312,6 +1309,7 @@ fn host_hub_failed_projection_and_trailing_error_have_one_error_surface() {
     assert_eq!(s.settings("host_hub_port")["text"], "4292");
 
     control(&f, p, "open_add_hub");
+    input(&f, p, "settings_hub_name", "studio");
     input(&f, p, "settings_hub_url", "https://work.example.com");
     control(&f, p, "submit_add_hub");
     let join = latest(&f, p, "setup_save_hub");
@@ -2142,9 +2140,35 @@ fn clipboard_and_url_invites_confirm_only_the_reviewed_profile_over_real_pipes()
     assert_eq!(saved["hubs"]["personal"]["trust"], "trusted");
     assert_eq!(saved["hubs"]["personal"]["enabled"], false);
 
-    // A new endpoint cannot inherit the saved name, handle, shared token or trust.
+    // A URL-only review selects one saved profile, not every name at this URL.
     paste(&mut ui, &private);
-    ui.until(|s| s.settings("settings_hub_name")["text"] == "personal");
+    let reviewed = ui.until(|s| s.settings("settings_hub_name")["text"] == "personal");
+    let help = |s: &Value| s.settings("hub_token_instructions")["text"].clone();
+    assert!(help(&reviewed)
+        .as_str()
+        .unwrap()
+        .starts_with("Leave blank to keep the saved token"));
+    ui.input("settings_hub_name", "unused");
+    let changed = ui.inspect();
+    assert!(help(&changed)
+        .as_str()
+        .unwrap()
+        .starts_with("Enter a token"));
+    assert_eq!(
+        changed.settings("settings_hub_token")["placeholder"],
+        "Paste token from host Mac"
+    );
+    assert!(!changed.to_string().contains(token));
+    ui.input("settings_hub_name", "personal");
+    assert_eq!(help(&ui.inspect()), help(&reviewed));
+    ui.input("settings_hub_user", "bob");
+    assert!(help(&ui.inspect())
+        .as_str()
+        .unwrap()
+        .starts_with("Enter a token"));
+    ui.input("settings_hub_user", "alice");
+    assert_eq!(help(&ui.inspect()), help(&reviewed));
+    // A new endpoint cannot inherit the saved name, handle, shared token or trust.
     ui.control("settings_hub_trust:trusted");
     ui.input("settings_hub_url", &format!("{root}/another"));
     ui.control("submit_add_hub");
@@ -2196,6 +2220,22 @@ fn clipboard_and_url_invites_confirm_only_the_reviewed_profile_over_real_pipes()
         ui.control("cancel_add_hub");
         assert_eq!(read_json(&f.config), saved);
     }
+    let invite = json!({"url":private,"auth_mode":"token","token":"invite-token"});
+    paste(&mut ui, &invite.to_string());
+    ui.until(|s| s.settings("settings_hub_name")["text"] == "personal");
+    ui.input("settings_hub_name", "unused");
+    let same = ui.inspect();
+    assert!(help(&same)
+        .as_str()
+        .unwrap()
+        .starts_with("Leave blank to use the invite token"));
+    assert!(!same["settings_items"].to_string().contains("invite-token"));
+    ui.input("settings_hub_url", &format!("{root}/another"));
+    assert!(help(&ui.inspect())
+        .as_str()
+        .unwrap()
+        .starts_with("Enter a token"));
+    ui.control("cancel_add_hub");
     // Token material on an undetermined invite is a discovery hint, not
     // a selected access mode in the review form.
     let automatic =
@@ -2347,6 +2387,103 @@ fn hub_form_reply(f: &Fixture, action: Value, status: u16) -> Value {
         reply.is_some()
     });
     reply.unwrap()
+}
+
+#[test]
+fn automatic_add_and_reset_reveal_discovery_before_confirmation() {
+    let _lock = serial();
+    let host = Fixture::new(json!({}));
+    let hub_port = port();
+    let advertised = "application-release-team-hub";
+    host.spawn(
+        NATIVE,
+        &[
+            "hub",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &hub_port.to_string(),
+            "--data-dir",
+            host.state.to_str().unwrap(),
+            "--auth",
+            "none",
+            "--name",
+            advertised,
+        ],
+        &[],
+    );
+    wait(|| std::net::TcpStream::connect(("127.0.0.1", hub_port)).is_ok());
+    let url = format!("http://127.0.0.1:{hub_port}");
+    for reset in [false, true] {
+        let mut config = json!({"hubs":{"local":{"url":"local://"}}});
+        if reset {
+            config["hubs"]["work"] = json!({"url":url});
+        }
+        let f = Fixture::new(config);
+        f.recording_daemon();
+        let p = start(&f);
+        send_ui_fixture(&f, p, f.snapshot());
+        control(&f, p, "open_settings");
+        control(&f, p, "settings_tab:hubs");
+        f.send(
+            p,
+            json!({"op":"test_resize_panel","surface":"settings","width":480,"height":360}),
+        );
+        if reset {
+            control(&f, p, "hub_options:work");
+            control(&f, p, "edit_hub:work");
+            input(&f, p, "settings_hub_name", "");
+        } else {
+            control(&f, p, "open_add_hub");
+            input(&f, p, "settings_hub_url", &url);
+        }
+        let before = fs::read(&f.config).unwrap();
+        let preview = latest(&f, p, "paste_hub_invite");
+        assert_eq!(preview["parse_only"], true);
+        control(&f, p, "submit_add_hub");
+        assert_eq!(inspect_mounted(&f, p)["pending_hub_save"], "");
+        assert_eq!(f.frames_for(p, "setup_save_hub").count(), 0);
+        f.send(p, hub_form_reply(&f, preview, 200));
+        let check_name = |name: &str| {
+            let s = inspect_mounted(&f, p);
+            let notice = s.settings("hub_default_name");
+            assert_eq!(notice["text"], format!("Default: {name}"));
+            assert_eq!(notice["hidden"], false);
+            let viewport = s.settings("settings_hubs_tab");
+            let bottom = viewport["content_y"].as_f64().unwrap();
+            let y =
+                s.settings("add_hub_form")["y"].as_f64().unwrap() + notice["y"].as_f64().unwrap();
+            assert!(
+                y >= bottom
+                    && y + notice["height"].as_f64().unwrap()
+                        <= bottom + viewport["content_height"].as_f64().unwrap()
+            );
+            assert_eq!(s.settings("settings_hub_name")["text"], "");
+            assert_eq!(s["pending_hub_save"], "");
+            assert_eq!(fs::read(&f.config).unwrap(), before);
+        };
+        check_name("remote");
+        f.send(p, json!({"op":"test_settings_scroll","offset":0}));
+        control(&f, p, "submit_add_hub");
+        let save = latest(&f, p, "setup_save_hub");
+        assert_eq!(save["expected_name"], "remote");
+        let review = hub_form_reply(&f, save, 200);
+        assert_eq!(review["committed"], false);
+        assert_eq!(review["config"], json!({"resolved_name":advertised}));
+        f.send(p, review);
+        check_name(advertised);
+        assert_eq!(f.frames_for(p, "setup_save_hub").count(), 1);
+        control(&f, p, "submit_add_hub");
+        let save = latest(&f, p, "setup_save_hub");
+        assert_eq!(save["expected_name"], advertised);
+        assert!(save.get("name_explicit").is_none());
+        assert_eq!(save["reset_name"] == true, reset);
+        f.send(p, hub_form_reply(&f, save, 200));
+        assert!(inspect_mounted(&f, p).settings("add_hub_form").is_null());
+        let hubs = &read_json(&f.config)["hubs"];
+        assert_eq!(hubs[advertised]["url"], url);
+        assert!(hubs.get("work").is_none());
+    }
 }
 
 #[test]
@@ -2624,7 +2761,6 @@ fn clipboard_replacement_token_stays_at_its_reviewed_endpoint_over_real_pipes() 
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
-        ui.control("submit_add_hub");
         let respond = |line: &str, body: Value| {
             let mut connection = None;
             wait(|| {
@@ -2652,18 +2788,26 @@ fn clipboard_replacement_token_stays_at_its_reviewed_endpoint_over_real_pipes() 
         } else {
             "none"
         };
-        assert_eq!(
-            respond(
-                "GET /health HTTP/1.1",
-                json!({"ok":true,"auth_mode":mode,"name":name})
-            ),
-            None
-        );
-        if let Some(token) = replacement {
+        let before = read_json(&f.config);
+        for confirm in [false, true] {
+            ui.control("submit_add_hub");
             assert_eq!(
-                respond("POST /v1/rpc HTTP/1.1", json!({"ok":true,"result":{}})),
-                Some(format!("Bearer {token}"))
+                respond(
+                    "GET /health HTTP/1.1",
+                    json!({"ok":true,"auth_mode":mode,"name":name})
+                ),
+                None
             );
+            if let Some(token) = replacement {
+                assert_eq!(
+                    respond("POST /v1/rpc HTTP/1.1", json!({"ok":true,"result":{}})),
+                    Some(format!("Bearer {token}"))
+                );
+            }
+            if !confirm {
+                ui.until(|s| s.settings("hub_default_name")["text"] == format!("Default: {name}"));
+                assert_eq!(read_json(&f.config), before);
+            }
         }
         ui.until(|s| s.settings("add_hub_form").is_null());
         let saved = read_json(&f.config);
@@ -3629,7 +3773,7 @@ fn new_automatic_hub_name_stays_in_create_mode_after_previous_draft_commits() {
 fn receipt_without_inventory_keeps_an_automatic_name_under_daemon_ownership() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
-    f.daemon(&[]);
+    f.recording_daemon();
     let p = start(&f);
     open_settings(&f, p, &settings(), "hubs");
     control(&f, p, "open_add_hub");
@@ -3643,18 +3787,36 @@ fn receipt_without_inventory_keeps_an_automatic_name_under_daemon_ownership() {
         inspect(&f, p).settings("settings_hub_name")["placeholder"],
         "From Hub URL"
     );
-    // No preview has arrived. Never substitute a guess in the save request.
+    let preview = || hub_form_reply(&f, latest(&f, p, "paste_hub_invite"), 200);
+    control(&f, p, "submit_add_hub");
+    assert_eq!(inspect_mounted(&f, p)["pending_hub_save"], "");
+    assert_eq!(f.frames_for(p, "setup_save_hub").count(), 0);
+    f.send(p, preview());
+    assert_eq!(
+        inspect_mounted(&f, p).settings("hub_default_name")["text"],
+        "Default: remote"
+    );
     let first = submit();
-    assert_eq!(first["name"], "");
+    assert_eq!(first["name"], "remote");
+    assert_eq!(first["expected_name"], first["name"]);
     assert!(first.get("name_explicit").is_none());
     assert_eq!(f.action(first.clone()).0, 200);
     input(&f, p, "settings_hub_url", "http://127.0.0.1:2");
     f.send(p, json!({"op":"settings","source_op":"setup_save_hub","request_id":first["request_id"],"ok":true,"committed":true}));
     let form = inspect(&f, p);
     assert_eq!(form.settings("settings_hub_name")["text"], "");
+    control(&f, p, "submit_add_hub");
+    assert_eq!(inspect_mounted(&f, p)["pending_hub_save"], "");
+    assert_eq!(f.frames_for(p, "setup_save_hub").count(), 1);
+    f.send(p, preview());
+    assert_eq!(
+        inspect_mounted(&f, p).settings("hub_default_name")["text"],
+        "Default: remote-2"
+    );
     let second = submit();
     assert!(second.get("edit").is_none());
-    assert_eq!(second["name"], "");
+    assert_eq!(second["name"], "remote-2");
+    assert_eq!(second["expected_name"], second["name"]);
     assert!(second.get("name_explicit").is_none());
     assert_eq!(f.action(second.clone()).0, 200);
     let saved: Value = read_json(&f.config);
@@ -3672,14 +3834,15 @@ fn hub_save_preserves_newer_drafts_and_rejects_a_late_error_on_retry() {
     control(&f, p, "settings_hub_auth:token");
     input(&f, p, "settings_hub_url", "https://studio.example.com");
     let preview = latest(&f, p, "paste_hub_invite");
-    f.send(p, json!({"op":"hub_invite","request_id":preview["request_id"],"config":{"url":"https://studio.example.com","resolved_name":"studio"}}));
+    f.send(p, json!({"op":"hub_invite","request_id":preview["request_id"],"config":{"url":"https://studio.example.com","resolved_name":"advertised_team"}}));
     input(&f, p, "settings_hub_token", "submitted-token");
     let submit = || {
         control(&f, p, "submit_add_hub");
         latest(&f, p, "setup_save_hub")
     };
     let first = submit();
-    assert_eq!(first["name"], "studio");
+    assert_eq!(first["name"], "advertised_team");
+    assert_eq!(first["expected_name"], first["name"]);
     assert!(first.get("name_explicit").is_none());
     input(&f, p, "settings_hub_token", "new-token");
     cfg["hubs"].as_array_mut().unwrap().push(json!({"name":"studio","url":first["url"],"user":"bob","auth_mode":"token","enabled":true,"is_default":false,"status":"disconnected","error":"Other profile failed"}));
@@ -5231,6 +5394,7 @@ fn host_field_escape_and_checkbox_return_leave_the_hub_draft_alone() {
     cfg["host_name"] = json!({"effective":"Studio","configured":"Studio","os_default":"Studio"});
     open_settings(&f, p, &cfg, "hubs");
     control(&f, p, "open_add_hub");
+    input(&f, p, "settings_hub_name", "studio");
     input(&f, p, "settings_hub_url", "https://draft.example.com");
     control(&f, p, "host_hub_options");
     for (id, draft, committed) in [

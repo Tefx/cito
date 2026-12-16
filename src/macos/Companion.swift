@@ -1353,7 +1353,13 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                     let name = hubForm.name.trimmedWhitespace
                     let sameTarget = hubForm.effectiveURL.utf8.elementsEqual(save.profile.url.utf8) &&
                         (name.isEmpty ? !save.nameExplicit : normalizeHubName(name) == save.profile.name)
-                    if sameTarget {
+                    if !save.nameExplicit, let proposed = frame?.config?.resolved_name, receipt.committed == false {
+                        hubForm.pendingSave = nil
+                        if sameTarget && hubForm.generation == save.generation {
+                            hubForm.proposedName = proposed
+                            hubForm.error = .init(message ?? "Review the updated Hub name.", owner: pending?.bannerOwner, advisory: true)
+                        }
+                    } else if sameTarget {
                         hubForm.failSave(message ?? "Hub save failed.", owner: pending?.bannerOwner)
                     } else {
                         hubForm.pendingSave = nil
@@ -1634,6 +1640,12 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                     rebuildSettingsPanel(preservingEditor: !closedForm && !revealLegacyHubError,
                         revealAddHub: revealHubError, revealChannel: revealPairingChannel, revealPairing: revealPairingChannel != nil,
                         syncFields: false, tabs: tabs)
+                    // A compact form can show the submit row while the default is above the viewport.
+                    if activeSettingsTab == .hubs, hubForm.name.trimmedWhitespace.isEmpty,
+                       let name = hubForm.proposedName, name != previousSettings.hubForm.proposedName,
+                       let root = settingsRoot, let notice: NSTextField = findView(in: root, id: "hub_default_name") {
+                        notice.scrollToVisible(notice.bounds)
+                    }
                 }
             }
         }
@@ -1675,17 +1687,15 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                     hubForm.error = .init("Review the updated Hub before joining.")
                 }
                 hubForm.url=cfg.url ?? ""; hubForm.urlEdited = true; hubForm.name=cfg.name ?? ""
-                hubForm.proposedName = cfg.resolved_name
                 hubForm.authMode = (cfg.authMode ?? cfg.auth_mode).flatMap(HubFormAuthMode.init(rawValue:)) ?? (hubForm.isEditing ? .none : .auto)
                 hubForm.user=cfg.user ?? ""
                 hubForm.issuer=cfg.issuer ?? cfg.oidcIssuer ?? ""
                 hubForm.clientId=cfg.clientId ?? cfg.client_id ?? cfg.oidcClientId ?? ""
                 hubForm.redirectPort=(cfg.redirect_port ?? cfg.redirectPort ?? cfg.oidcRedirectPort)?.text ?? ""
                 if hubForm.hasOIDCDraft { hubForm.oidcManualExpanded = true }
-            } else {
-                hubForm.proposedName = cfg.resolved_name
-                settingsFieldControls["settings_hub_name"]?.setEntryPlaceholder(hubNamePlaceholder)
             }
+            hubForm.proposedName = cfg.resolved_name
+            settingsFieldControls["settings_hub_name"]?.setEntryPlaceholder(hubNamePlaceholder)
             let endpoint = cfg.endpoint.flatMap { $0.isEmpty ? nil : $0 }
             hubForm.resolvedDraft = cfg.endpoint.map { _ in .init(url: hubForm.effectiveURL, endpoint: endpoint) }
             let urlEditing = settingsFieldControls["settings_hub_url"]?.currentEditor() != nil
