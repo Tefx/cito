@@ -83419,4 +83419,90 @@ phases:
     - src/macos/HeadlessOracle.swift
     depends_on:
     - v109.repair-f04-s05-closure
+    - v109.repair-f10-oracle
     agent: gate-reviewer
+  - id: v109.repair-f10-oracle
+    name: Repair F10 Compact Settings Viewport Oracle & Remove assert_channels_snapshot
+      Shim
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nContext:\n- `v109.gate` (`03398646`) at `0808d9bf` passed\
+      \ 16/17 requirements (closing both `F04` and `S05`) and reported one single\
+      \ finding: `V109-F10-COMPACT-ORACLE-SHIM` (`F10`, acceptance-oracle integrity).\n\
+      - `src/macos/HeadlessOracle.swift:1481-1517` emits `default viewport needs scrolling`\
+      \ into `clipped_views` even at the authorized compact Settings viewport (`480x360`,\
+      \ 230 pt content height), and `crates/cito-native/tests/support/ui/settings_channels.rs:11-29`\
+      \ deletes that diagnostic string inside `assert_channels_snapshot` before calling\
+      \ `assert_snapshot_clean`.\n\nDeliver:\n1. [F10 — Stock-Resting-Viewport Oracle\
+      \ Rule in `HeadlessOracle.swift`]:\n   - Define a shared default Settings window\
+      \ size constant (`520x460`) in `src/macos/SettingsSurface.swift` (used by `ensureSettingsPanel()`\
+      \ and `SettingsRootView` in `src/macos/SettingsSurface.swift:348,355` as well\
+      \ as `src/macos/HeadlessOracle.swift`).\n   - Encode the stock-resting-viewport\
+      \ rule (`>= 520x460` / `SettingsSurface` default size) directly in `src/macos/HeadlessOracle.swift:1481-1517`\
+      \ so `480x360` compact scroll viewports (230 pt content height) do not emit\
+      \ `default viewport needs scrolling`, while `>= 520x460` resting fit, genuine\
+      \ horizontal/bounds clipping, and hit-test checks remain strictly enforced across\
+      \ Settings scroll tabs.\n2. [F10 — Remove `assert_channels_snapshot` Shim in\
+      \ `settings_channels.rs`]:\n   - Delete `assert_channels_snapshot` from `crates/cito-native/tests/support/ui/settings_channels.rs:11-29`\
+      \ completely.\n   - Replace all callers (`lines 2711, 2976, 3718, 3746`) directly\
+      \ with `assert_snapshot_clean` while keeping the `520x460` no-scroll control,\
+      \ compact (`480x360`) both-endpoint visibility/hit checks in both `overlay`\
+      \ and `legacy` scroller styles, and existing genuine clipping negative checks.\n\
+      3. [Isolated Worktree Verification & Consolidation]:\n   - Run targeted tests\
+      \ first (`ui::settings_channels` & `ui::settlement`, including `HeadlessOracle`\
+      \ clipping tests), then run the full consolidation sequence:\n     * `cargo\
+      \ fmt --check`\n     * `cargo clippy --workspace --all-targets -- -D warnings`\n\
+      \     * All 3 `swiftc -warnings-as-errors` typechecks (`-DCITO_HEADLESS_ORACLE`,\
+      \ full `src/macos/*.swift`, and shipping without `HeadlessOracle.swift`)\n \
+      \    * Python 3.12.15 `packaging/test_release.py`\n     * Full `cargo test --workspace\
+      \ --locked -- --test-threads=2`\n     * Locked `cargo build --locked --release`\
+      \ at unchanged version `0.32.0`\n     * `8/8` strict `codesign --verify --deep\
+      \ --strict`\n     * `0/0` `HeadlessOracle` symbols in shipping `bin/cito-ui-darwin-arm64`\n\
+      \     * Isolated packaged `daemon <-> AppKit` smoke\n   - Clean up all transient\
+      \ scratch and commit cleanly on the worktree branch.\n\nBoundary:\n- Branch\
+      \ `ux/experience-rebuild` only (`main` untouched); `crates/cito-native/Cargo.toml`\
+      \ version remains `0.32.0`; `v1..v108` and `v109.repair-f04-s05-closure` DONE\
+      \ history strictly preserved untouched; zero deployment, release, tags, Pages,\
+      \ Homebrew, `/Applications`, `~/Applications/Cito Candidates`, or `~/.cito`\
+      \ changes; English-only with vendor-neutral examples (`personal`, `work`, `alice`,\
+      \ `bob`, `acme/service`, `https://id.example.com`); zero human notifications.\n\
+      - scope.allowed_paths: `src/macos/HeadlessOracle.swift`, `src/macos/SettingsSurface.swift`,\
+      \ `crates/cito-native/tests/support/ui/**`, `bin/*`, `plugins/*/bin/*`\n- scope.blocked_paths:\
+      \ `plan.yaml`, `.vectl/**`, `crates/cito-native/Cargo.toml`, `crates/cito-native/src/**`,\
+      \ `docs/**`, `site/**`, `packaging/**`, `~/.cito/**`, `/Applications/**`, `~/Applications/Cito\
+      \ Candidates/**`\n\nAdmit:\n- `src/macos/HeadlessOracle.swift` enforces the\
+      \ stock-resting-viewport rule (`>= 520x460`) using the shared size constant\
+      \ from `src/macos/SettingsSurface.swift` so compact `480x360` viewports do not\
+      \ emit `default viewport needs scrolling` while `>= 520x460` resting fit, horizontal/bounds\
+      \ clipping, and hit-test checks remain strict; `assert_channels_snapshot` is\
+      \ completely deleted from `crates/cito-native/tests/support/ui/settings_channels.rs`\
+      \ with all callers (`lines 2711, 2976, 3718, 3746`) using `assert_snapshot_clean`\
+      \ directly while preserving the `520x460` no-scroll control, compact both-endpoint\
+      \ visibility/hit checks (overlay & legacy), and genuine clipping negative checks;\
+      \ all targeted and consolidation checks (`cargo fmt --check`, `cargo clippy\
+      \ --workspace --all-targets -- -D warnings`, 3x `swiftc -warnings-as-errors`,\
+      \ Python 3.12.15 `packaging/test_release.py`, full `cargo test --workspace --locked\
+      \ -- --test-threads=2`, locked `cargo build --locked --release` at `0.32.0`,\
+      \ `8/8` strict `codesign`, `0/0` `HeadlessOracle` in `bin/cito-ui-darwin-arm64`,\
+      \ and isolated `daemon <-> AppKit` smoke) PASS with clean commit and clean `git\
+      \ status`.\n\nRecovery:\n- Fix via downward projection (`Pi_down`) and DSE closure\
+      \ without introducing diagnostic-stripping shims, weakened assertions, magic-number\
+      \ duplication, or blocked-path / version `0.32.0` edits."
+    verification: cargo test --workspace --locked -- ui::settings_channels ui::settlement
+      -- --test-threads=2 && cargo fmt --check && cargo clippy --workspace --all-targets
+      -- -D warnings && swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      -DCITO_HEADLESS_ORACLE src/macos/*.swift && swiftc -typecheck -warnings-as-errors
+      -target arm64-apple-macos13.0 src/macos/*.swift && swiftc -typecheck -warnings-as-errors
+      -target arm64-apple-macos13.0 $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && python3.12 -m unittest packaging/test_release.py && cargo test --workspace
+      --locked -- --test-threads=2 && cargo build --locked --release
+    refs:
+    - src/macos/HeadlessOracle.swift
+    - src/macos/SettingsSurface.swift
+    - crates/cito-native/tests/support/ui/settings_channels.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/ui/mod.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    depends_on:
+    - v109.repair-f04-s05-closure
+    agent: senior-engineer
