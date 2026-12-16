@@ -83339,7 +83339,7 @@ phases:
       checks.'
   - id: v109.gate
     name: Independent FULL Acceptance Gate (v109, no_repo_change)
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Fresh\
       \ independent `PHASE_GATE / FULL` (`gate.report.v2`) on the repaired candidate\
@@ -83421,6 +83421,8 @@ phases:
     - v109.repair-f04-s05-closure
     - v109.repair-f10-oracle
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-16T11:07:08.723314Z'
   - id: v109.repair-f10-oracle
     name: Repair F10 Compact Settings Viewport Oracle & Remove assert_channels_snapshot
       Shim
