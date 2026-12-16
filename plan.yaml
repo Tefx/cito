@@ -82045,6 +82045,7 @@ phases:
     - v108.verify-runtime
     - v108.verify-visual
     - v108.repair-gate-g1-g6
+    - v108.repair-gate-3-remaining
     agent: gate-reviewer
   - id: v108.repair-verify-findings
     name: Repair Independent Verification Findings (VV-01..04, VR-01..04), Captures
@@ -82606,3 +82607,128 @@ phases:
       live WindowServer compositing/cross-app activation, external OIDC/Telegram/push,
       2 opt-in historical-release upgrade tests, formal Developer ID notarization
       & Homebrew, freshly regenerated Retina pixels (layout unchanged).'
+  - id: v108.repair-gate-3-remaining
+    name: Repair Remaining 3 v108.gate Blockers (V108-G3-PARTIAL, V108-G4-INDIVIDUAL,
+      V108-G5-CANDIDATES) & Locked 0.32.0 Release Closure
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nContext:\n- Closes the 3 remaining bounded `v108.gate` DELTA\
+      \ blockers (`V108-G3-PARTIAL`, `V108-G4-INDIVIDUAL`, and `V108-G5-CANDIDATES`,\
+      \ down from `6 -> 3`) recorded on `git:298137a405a346516edf638cfa20a1cb70408266`,\
+      \ together with their coupled Rust<->Swift Producer-Consumer seams and 1-hop\
+      \ horizontal sibling orbits via downward projection (`Pi_down` — zero UI shadow\
+      \ layout/diff engine, zero flag soup, zero weakened assertions), followed by\
+      \ locked `0.32.0` binary restaging and full workspace/smoke verification.\n\n\
+      Deliver:\n1. [`V108-G3-PARTIAL` / `F07`] Partial Policy/Local Outcome Separation\
+      \ in `unlisten_all` (`crates/cito-native/src/core/daemon/http_actions.rs`, `crates/cito-native/src/core/daemon/mcp.rs`,\
+      \ `crates/cito-native/src/core/daemon/mod.rs`, `crates/cito-native/src/core/cli.rs`,\
+      \ `crates/cito-native/src/core/setup.rs`, `src/macos/Companion.swift`, `crates/cito-native/tests/support/ui/menu.rs`):\n\
+      \   - In `http_actions.rs` (`unlisten_all`, `3701-3780`) and coupled callers/producers\
+      \ (`mcp.rs`, `mod.rs`, `cli.rs`, `setup.rs`, `Companion.swift`): when `unlisten_all`\
+      \ commits local retirements (`removed`, `outcomes`, `user_stopped = 1`) and\
+      \ `auto_listen_profile` / `set_auto_listen_locked` policy publication fails\
+      \ (e.g., read-only profile directory) or `detaches.retire` fails, never discard\
+      \ committed `outcomes` or skip `detaches.settle(...)` behind a bare HTTP 400\
+      \ `DETACH_PENDING` error.\n   - Report committed local retirements (`removed`,\
+      \ `outcomes`) separately from uncommitted Auto-Listen policy errors (`policy_errors`\
+      \ / honest non-success policy indicator) and drain/settle exact remote cleanup\
+      \ targets (`detach_status` / `outcomes` / `warnings`) across all Rust/MCP/CLI/Swift\
+      \ consumers.\n   - Add a discriminating regression test in `crates/cito-native/tests/support/ui/menu.rs`\
+      \ (and unit/integration seam as appropriate) exercising read-only profile directory\
+      \ / Auto-Listen publication failure after local retirement alongside the two-target\
+      \ remote cleanup test.\n2. [`V108-G4-INDIVIDUAL` / `F08`] Unrelated Incoming\
+      \ Message Must Not Cancel Individual `Remove and Mark Read` Confirmation (`src/macos/DirectorySurface.swift`,\
+      \ `src/macos/Models.swift`, `src/macos/WorkspaceState.swift` if needed, `crates/cito-native/tests/support/ui/directory.rs`):\n\
+      \   - In `src/macos/DirectorySurface.swift` (`deleteActivity`, `1874-1895` `ConfirmationSheet.Binding`):\
+      \ replace the page-wide `activitySnapshot == snapshot` gate with exact selected\
+      \ message identity, `isUnreadHuman == true`, `directoryVisible`, `activeDirectoryMode\
+      \ == .activity`, `activityResultsUsable`, `directoryVisitGeneration`, `workspaceNavigation.scopeRevision`,\
+      \ and Hub `sharesChannelAuthority`, while keeping the original captured `snapshot`\
+      \ on the `clear_activity_history` action payload.\n   - Add discriminating regressions\
+      \ in `crates/cito-native/tests/support/ui/directory.rs` covering (a) a second\
+      \ unread message arriving while `Remove and Mark Read` is open (sheet stays\
+      \ open and submits cleanly), and (b) negative cases where the target message\
+      \ itself changes/is marked read or the Hub account is replaced (sheet cancels\
+      \ visibly with no mutation).\n3. [`V108-G5-CANDIDATES` / `S04`] Selected-Hub\
+      \ Candidate Projection for Menu Invalidation & Listen Revalidation (`src/macos/MenuSurface.swift`,\
+      \ `crates/cito-native/tests/support/ui/render_stability.rs`):\n   - In `src/macos/MenuSurface.swift`\
+      \ (`MenuInputs` `553-610` and `listenRun` `1503-1510`): project candidate eligibility,\
+      \ displayed identity/title, and action inputs onto the selected Hub (`MenuInputs.MenuCandidate`,\
+      \ excluding `listening_hubs` and other-Hub metadata) and share that projection\
+      \ across `MenuInputs.candidates` and `listenRun` revalidation so enrolling a\
+      \ candidate on `work` never remounts controls or invalidates Listen on the open\
+      \ `local` Menu, while selected-Hub eligibility/title/endpoint changes still\
+      \ update.\n   - Extend the real two-Hub Menu regression in `crates/cito-native/tests/support/ui/render_stability.rs`\
+      \ to cover cross-Hub candidate membership plus a selected-Hub positive control.\n\
+      4. [Full Gate Verification & Locked `0.32.0` Restaging]:\n   - Run targeted\
+      \ tests for `G3`, `G4`, and `G5`, then full `cargo fmt --check`, `cargo clippy\
+      \ --workspace --all-targets -- -D warnings`, all 3 Swift `-warnings-as-errors`\
+      \ typechecks, Python 3.12 `packaging/test_release.py`, `cargo test --workspace\
+      \ --locked -- --test-threads=2`, `cargo build --locked --release` (version `0.32.0`\
+      \ unchanged, `8/8` strict `codesign --verify --deep --strict`, `0/0` `HeadlessOracle`\
+      \ symbols via `nm`/`strings` in `bin/cito-ui-darwin-arm64`), and isolated `daemon\
+      \ <-> AppKit` smoke.\n   - Update `docs/DESIGN.md` / `docs/EXPERIENCE.md` only\
+      \ if any documented wire/contract detail changed (English-only, vendor-neutral\
+      \ examples).\n\nBoundary:\n- Branch `ux/experience-rebuild` only (`main` untouched);\
+      \ `crates/cito-native/Cargo.toml` version stays `0.32.0`; zero edits to `~/.cito`,\
+      \ `/Applications`, `~/Applications/Cito Candidates`, Homebrew, tags, or external\
+      \ accounts; zero real device/account mutations or external sends; English-only\
+      \ with vendor-neutral examples (`personal`, `work`, `alice`, `bob`, `acme/service`,\
+      \ `https://id.example.com`); zero human notifications from workers/orchestrator.\n\
+      - scope.allowed_paths: `crates/cito-native/src/core/**`, `crates/cito-native/tests/**`,\
+      \ `src/macos/*.swift`, `bin/*`, `plugins/*/bin/*`, `docs/**`\n- scope.blocked_paths:\
+      \ `plan.yaml`, `.vectl/**`, `crates/cito-native/Cargo.toml`, `~/.cito/**`, `/Applications/**`,\
+      \ `~/Applications/Cito Candidates/**`\n\nAdmit:\n- All 3 remaining gate findings\
+      \ (`V108-G3-PARTIAL`, `V108-G4-INDIVIDUAL`, `V108-G5-CANDIDATES`) are closed\
+      \ across their coupled Rust<->Swift seams and sibling orbits via downward projection\
+      \ (`Pi_down`), with discriminating positive and negative regressions and zero\
+      \ weakened assertions; `cargo fmt --check`, `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`, all 3 Swift `-warnings-as-errors` typechecks, Python 3.12\
+      \ `packaging/test_release.py`, `cargo test --workspace --locked -- --test-threads=2`,\
+      \ `cargo build --locked --release` at unchanged `0.32.0` (`8/8` strict `codesign`,\
+      \ `0/0` `HeadlessOracle` via `nm`/`strings`), and isolated `daemon <-> AppKit`\
+      \ smoke all PASS on the final commit with clean `git status`.\n\nRecovery:\n\
+      - Fix root causes across coupled Rust<->Swift seams via downward projection\
+      \ without reintroducing legacy shims/fallbacks, weakening assertions, touching\
+      \ `blocked_paths`, or altering version `0.32.0`."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      -DCITO_HEADLESS_ORACLE src/macos/*.swift && swiftc -typecheck -warnings-as-errors
+      -target arm64-apple-macos13.0 src/macos/*.swift && swiftc -typecheck -warnings-as-errors
+      -target arm64-apple-macos13.0 $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && python3.12 -m unittest packaging/test_release.py && cargo test --workspace
+      --locked -- --test-threads=2 && cargo build --locked --release
+    evidence_template: 'HEAD SHA (branch ux/experience-rebuild, Cargo.toml 0.32.0):
+      <sha>.
+
+      - V108-G3-PARTIAL (F07): <path:line witnesses + read-only profile dir & two-target
+      remote cleanup regression receipts>
+
+      - V108-G4-INDIVIDUAL (F08): <path:line witnesses + incoming-message positive
+      & target-change/account-replacement negative regression receipts>
+
+      - V108-G5-CANDIDATES (S04): <path:line witnesses + two-Hub cross-Hub candidate
+      stability & selected-Hub positive control receipts>
+
+      Verification: cargo fmt --check, cargo clippy --workspace --all-targets -- -D
+      warnings, 3x swiftc -warnings-as-errors, Python 3.12 packaging/test_release.py,
+      cargo test --workspace --locked -- --test-threads=2 (pass/fail/ignored), cargo
+      build --locked --release (0.32.0, 8/8 codesign, 0/0 HeadlessOracle via nm/strings),
+      isolated daemon<->AppKit smoke, git status clean. Explicit UNPROVEN list.'
+    refs:
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/setup.rs
+    - src/macos/Companion.swift
+    - crates/cito-native/tests/support/ui/menu.rs
+    - src/macos/DirectorySurface.swift
+    - src/macos/Models.swift
+    - src/macos/WorkspaceState.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    - src/macos/MenuSurface.swift
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    depends_on:
+    - v108.repair-gate-g1-g6
+    agent: senior-engineer
