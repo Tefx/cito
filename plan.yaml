@@ -82610,7 +82610,7 @@ phases:
   - id: v108.repair-gate-3-remaining
     name: Repair Remaining 3 v108.gate Blockers (V108-G3-PARTIAL, V108-G4-INDIVIDUAL,
       V108-G5-CANDIDATES) & Locked 0.32.0 Release Closure
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nContext:\n- Closes the 3 remaining bounded `v108.gate` DELTA\
       \ blockers (`V108-G3-PARTIAL`, `V108-G4-INDIVIDUAL`, and `V108-G5-CANDIDATES`,\
@@ -82734,3 +82734,36 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-16T03:38:41.539404Z'
+    done_at: '2026-12-16T04:21:14.087950+00:00'
+    evidence: 'HEAD SHA (branch ux/experience-rebuild, Cargo.toml 0.32.0): e400437089b09f552efaf48b271db52338c361ef.
+
+      - V108-G3-PARTIAL (F07): crates/cito-native/src/core/daemon/http_actions.rs:2463,3728-3794,
+      daemon/mod.rs:2740,2768, daemon/mcp.rs:282-318, cli.rs:1168, setup.rs:1103,
+      Companion.swift:1238,1714, docs/DESIGN.md:89 — unlisten_all separates committed
+      local retirements (removed, outcomes) from local_errors, uncommitted policy_errors,
+      and exact pending remote cleanup (detaches.settle always runs once any retirement
+      starts). Regression: menu.rs:965 stop_all_drains_exact_targets_even_when_auto_listen_publication_fails
+      & :960 stop_all_preserves_local_retirement_and_reports_only_pending_remote_targets.
+
+      - V108-G4-INDIVIDUAL (F08): src/macos/DirectorySurface.swift:1871-1901 — deleteActivity
+      binds ConfirmationSheet.Binding to selected.activityIdentity, listener_id, isUnreadHuman,
+      visit, scopeRevision, and sharesChannelAuthority while keeping original snapshot
+      on clear_activity_history. Regression: directory.rs:6583 individual_remove_keeps_its_ceiling_across_arrivals_but_cancels_when_read
+      + :7042,7173 + :4028.
+
+      - V108-G5-CANDIDATES (S04): src/macos/MenuSurface.swift:578,629,1525 — MenuInputs.MenuCandidate
+      projects selected-Hub candidate fields only and drives both MenuInputs.candidates
+      and listenRun revalidation. Regression: render_stability.rs:316 another_hubs_shared_ack_and_candidate_enrollment_keep_menu_and_listen_mounted
+      & :1452.
+
+      Verification on e4004370: cargo fmt --check PASS (also verified on integration
+      HEAD); cargo clippy --workspace --all-targets -- -D warnings PASS; 3/3 swiftc
+      -warnings-as-errors typechecks PASS (also verified on integration HEAD); Python
+      3.12.15 packaging/test_release.py 64/64 PASS; cargo test --workspace --locked
+      -- --test-threads=2 1,500 passed, 0 failed, 10 ignored; cargo build --locked
+      --release 0.32.0 PASS, 8/8 strict codesign PASS, 0/0 HeadlessOracle via nm/strings
+      in bin/cito-ui-darwin-arm64; isolated packaged daemon<->AppKit smoke PASS (0->1->0,
+      opt-out, stale binding/authority 400, clean reap). Explicit UNPROVEN: 10 ignored
+      tests (subprocess workers, optional historical upgrade checks, screenshot gen),
+      non-headless physical desktop/WindowServer/VoiceOver/Tab/IME, external OIDC/Telegram/push,
+      formal Developer ID notarization & Homebrew.'
