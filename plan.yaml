@@ -83143,7 +83143,7 @@ phases:
   name: 'V109 Architect PIVOT_PI_DOWN Closure: F04 Shared-Inbox Causal Precedence
     & S05 Canonical Directory Membership Dependencies + Independent FULL Gate [REQUIRES_SKILL:
     dse-closure] [REQUIRES_SKILL: contract-and-simplicity]'
-  status: in_progress
+  status: done
   gate: All 17 requirements (F01..F10, S01..S07) — including F04 surface-independent
     shared-Inbox causal precedence & clean refresh error decoupling and S05 canonical
     daemon-derived Directory membership dependencies (with authorized internal contract
@@ -83339,7 +83339,7 @@ phases:
       checks.'
   - id: v109.gate
     name: Independent FULL Acceptance Gate (v109, no_repo_change)
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Fresh\
       \ independent `PHASE_GATE / FULL` (`gate.report.v2`) on the repaired candidate\
@@ -83423,6 +83423,62 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-16T11:07:08.723314Z'
+    done_at: '2026-12-16T11:13:22.546865+00:00'
+    evidence: 'Validated gate.report.v2 (immutable): /tmp/cito-v109-gate.full-7036871c.report.json
+
+      Binding: /tmp/cito-v109-gate.full-7036871c.binding.json (target_ref=git:7036871c0fa7c46fd567a9603a33b66b3209ffc7,
+      review_kind=PHASE_GATE, review_mode=FULL, phase_ids=[v109], scope=70 cumulative
+      non-plan paths 96d78f6a..7036871c)
+
+      Validator receipt: exit 0, valid=true, binding_checked=true, evidence_disposition=POSITIVE_GATE_EVIDENCE,
+      status=PASS, findings=0, exclusions=0.
+
+
+      17/17 Requirements PROVEN (no exemptions):
+
+      - F01..F03, F05..F10, S01..S04, S06..S07: PROVEN (F10 closed via SettingsSurface.swift
+      settingsDefaultSize 520x460 + HeadlessOracle.swift:1508-1514 + deletion of assert_channels_snapshot
+      in settings_channels.rs; live 480x360 overlay/legacy endpoint probe + 520x460
+      stock fit + forced-overflow & genuine-clipping negatives + 5 fresh targeted
+      tests pass).
+
+      - F04: PROVEN (transport.rs:1532-1575 InboxObservations, channels.rs provenance
+      isolation, projection.rs unified reconciliation & ui_revision; live delayed-SSE
+      Pause->Resume + failed-refresh + recovery + CAS-3 restore & Menu/Settings/lightweight
+      continuity verified on 0808d9bf, unchanged through 7036871c).
+
+      - S05: PROVEN (mcp_protocol.rs:509-543 directory_route, DirectoryMembership,
+      WorkspaceState.swift .unchanged/.data/.membership + stale-action fence, authorized
+      docs/DESIGN.md:337 & directory.rs alignment; live hub:WORK/Work, hub:work host:@alice,
+      explicit picker + query, unknown/conflict recovery, and zero-refetch archive
+      isolation verified on 0808d9bf, unchanged through 7036871c).
+
+
+      Matching-SHA & Independent Receipts:
+
+      - Exact-code worker (2eef98ec, diff vs 7036871c non-plan = 0): 1,509 passed,
+      0 failed, 10 ignored locked workspace suite (/tmp/cito-v109-f10-workspace.log
+      or 23473c56 receipt), Clippy -D warnings, 3/3 swiftc -warnings-as-errors, Python
+      3.12.15 packaging 64/64, cargo build --locked --release @ 0.32.0.
+
+      - Independent gate on 7036871c: 5 fresh targeted tests, cargo fmt --check, 8/8
+      strict codesign, 0/0 HeadlessOracle in bin/cito-ui-darwin-arm64 (nm/strings),
+      real isolated packaged 0.32.0 daemon <-> AppKit smoke.
+
+      - Retained unchanged surface evidence: 268 Retina captures (target/v108-captures,
+      /tmp/cito-v108-captures) and 41 site tests + 110/110 baseline fragment parity.
+
+      - Prior immutable per-SHA reports preserved (/tmp/cito-v108-gate.full-1be6bb82.report.json,
+      /tmp/cito-v108-gate.full-df4dbad3.report.json, /tmp/cito-v109-gate.full-0808d9bf.report.json,
+      /tmp/cito-v108-gate.report.json).
+
+
+      UNPROVEN: Privileged VoiceOver/AX announcements, physical Tab/trackpad/mouse/hardware
+      IME, live WindowServer material/sheet compositing & cross-app activation, on-screen
+      Dark Aqua checkbox contrast, open native Unpair tracking popup, external OIDC/Telegram/push,
+      formal Developer ID signing/notarization/stapling/Homebrew/deployment, opt-in
+      historical upgrade binaries (v0.24.0 / v0.32.0 Hub), and 10 ignored workspace
+      cases as standalone runs. Clean git status.'
   - id: v109.repair-f10-oracle
     name: Repair F10 Compact Settings Viewport Oracle & Remove assert_channels_snapshot
       Shim
