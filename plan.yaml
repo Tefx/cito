@@ -81914,7 +81914,7 @@ phases:
   - id: v108.verify-visual
     name: Independent Visual, Typography/Hierarchy & Retina Capture Audit (S07, F10,
       no_repo_change)
-    status: claimed
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent read-only multimodal visual, typography/spacing (`S07`),\
       \ contrast, hierarchy, and `docs/EXPERIENCE.md` / `docs/DESIGN.md` conformance\
@@ -81973,6 +81973,18 @@ phases:
     agent: uiux-auditor
     claimed_by: uiux-auditor
     claimed_at: '2026-12-16T01:25:22.858310Z'
+    done_at: '2026-12-16T01:36:02.315045+00:00'
+    evidence: 'Independent visual audit (uiux-auditor a2bfa3e9) COMPLETED on git:bec7eebc00bbf38575b3ba79a26549f95d9b6f4e
+      (code commit 6ddf431c3a2a73edff173d224116bda373acb313). Validated report /tmp/cito-v108-verify-visual.report.json
+      (exit 0, valid:true, binding_checked:true, evidence_disposition:INCONCLUSIVE
+      solely due to runtime-only transitions of F05/F08/F10 delegated to and PROVEN
+      by v108.verify-runtime). F09 PROVEN (VV-01/VV-02 closed), S07 PROVEN (offscreen
+      destructive label contrast 4.6713:1 Dark #D53943 / 6.3095:1 Light #BD1924, 20pt
+      level-2 question / 16pt body / 17pt primary), zero remaining visual blockers
+      across all 268 Retina PNGs (SHA-256 + dimension parity with /tmp/cito-v108-captures/)
+      and 6 tracked site/assets/screenshots/*-dark.png exports. D01-05 advisory-only;
+      preserved UNPROVEN exclusions for unreachable OS/hardware/runtime items. Clean
+      git status.'
   - id: v108.gate
     name: Independent FULL Acceptance Gate (v108, no_repo_change)
     status: pending
