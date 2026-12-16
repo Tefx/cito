@@ -82934,7 +82934,7 @@ phases:
   - id: v108.repair-gate-1-remaining
     name: Repair Final v108.gate Blocker (F07 Policy-Blocked Zero-Change Retry) &
       Locked 0.32.0 Release Closure
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nContext:\n- Closes the final remaining `v108.gate` DELTA blocker\
       \ (`F07` policy-blocked zero-change retry, reduced from `2 -> 1`) on `git:6487285018eedbadc5d0ccbc82fcde2260124e4b`,\
@@ -83003,3 +83003,52 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-16T05:34:53.213528Z'
+    done_at: '2026-12-16T06:38:04.090831+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 65f576eeb9abb48ef4810d0441260ad75a64c9f8 (branch ux/experience-rebuild,
+      Cargo.toml 0.32.0 unchanged; clean git status)
+
+
+      Closure (F07 policy-blocked zero-change retry):
+
+      - crates/cito-native/src/core/daemon/http_actions.rs:3760-3765 — tightened inactive-row
+      UPDATE predicate with AND (user_stopped!=1 OR retirement_reason IS NOT NULL)
+      so SQLite rows > 0 counts only inactive rows whose stop fields actually change
+      (SQLite probe confirmed 1 matched before vs 0 after).
+
+      - crates/cito-native/tests/support/ui/menu.rs:918-961, 969, 987-1060, 1062-1269
+      — verified clean idempotent no-op (HTTP 200 ok:true/committed:true/removed:0),
+      zero-commit rejection, partial commit + exact detach drain, HTTP 500/committed:false/nonzero
+      CLI/aborted uninstall on zero-change policy-blocked retry, both genuine inactive-field
+      flips (user_stopped=0->1 and retirement_reason!=NULL->NULL), and recovery after
+      restoring 0o700.
+
+
+      Verification on 65f576ee:
+
+      - Targeted ui::menu: 43 passed, 0 failed, 669 filtered
+
+      - cargo fmt --check: PASS (also verified on integration HEAD)
+
+      - cargo clippy --workspace --all-targets -- -D warnings: PASS
+
+      - 3/3 swiftc -warnings-as-errors typechecks: PASS
+
+      - Python 3.12.15 unittest packaging/test_release.py: 64/64 PASS (19.787s)
+
+      - Locked workspace tests (clean complete rerun): 1,502 passed, 0 failed, 10
+      ignored (lib 731/6 ignored, bins 63, native 708/4 ignored)
+
+      - cargo build --locked --release (0.32.0): PASS; 8/8 codesign --verify --deep
+      --strict PASS; nm/strings HeadlessOracle in bin/cito-ui-darwin-arm64: 0/0
+
+      - Isolated packaged daemon<->AppKit smoke: PASS (unread 0->1->0, opt-out persistence,
+      stale authority/binding 400, clean SIGTERM child reap)
+
+
+      Spec link: docs/DESIGN.md#entrypoint-authority-matrix.
+
+      UNPROVEN: 10 ignored tests as standalone executions (historical upgrade fixtures,
+      screenshot gen), non-headless physical desktop/WindowServer/VoiceOver/Tab/IME,
+      external OIDC/Telegram/push, formal Developer ID signing/notarization & Homebrew.'
