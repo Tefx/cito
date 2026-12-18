@@ -83619,8 +83619,9 @@ phases:
     Polarity, Resilient Markdown, Eager Reader Loading & Symmetric Activity Actions
     (C1..C6) [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]'
   status: in_progress
-  gate: All C1..C6 contract obligations pass on the candidate HEAD with zero [REPAIR_REGRESSION]
-    on protected docs/EXPERIENCE.md contracts (MAC-05 reading does not mark read [daemon/tests.rs:8624-8631];
+  gate: All C1..C6 contract obligations and the 5 Pre-Consolidation Discovery Ledger
+    remediations pass on the candidate HEAD with zero [REPAIR_REGRESSION] on protected
+    docs/EXPERIENCE.md contracts (MAC-05 reading does not mark read [daemon/tests.rs:8624-8631];
     MAC-05/AG-05 Mark All Read? confirmation prompt with fixed non-destructive polarity;
     retained incoming history on disabled Hubs visible & individually acknowledgeable
     [daemon/tests.rs:7536-7600]; cross-version shims ProtectedActivityBulk.supported,
@@ -83631,10 +83632,11 @@ phases:
     Python packaging/test_release.py, full cargo test --workspace --locked, locked
     cargo build --locked --release at unchanged version 0.32.0, strict codesign verification,
     0/0 HeadlessOracle symbols in shipping bin/cito-ui-darwin-arm64, isolated packaged
-    daemon<->AppKit smoke, and fresh Retina screenshot parity check for site/assets/screenshots/activity-dark.png
-    (and generate_site_screenshots manifest assertions) all pass; v1..v109 DONE history
-    is strictly untouched and all branch/version/deployment/language/notification
-    boundaries hold.
+    daemon<->AppKit smoke, fresh unread Retina site/assets/screenshots/activity-dark.png
+    (1472x880), recomposed site/assets/og-card.png (1200x630 RGBA PNG via AppKit/CoreGraphics,
+    verified by distribution.rs:994 & sips), and site/docs/guide.html / site/docs/architecture.html
+    parity all pass; v1..v109 and the 3 DONE v110 steps are strictly untouched and
+    all branch/version/deployment/language/notification boundaries hold.
   context: 'Base commit: eec5c6f44cc1dd935912a0a5995a153d0e3d0266 on branch ux/experience-rebuild
     (v1..v109 DONE history strictly immutable; zero backward dependency injection).
     Scope: close C1..C6 across Rust core/daemon (crates/cito-native/src/core/) and
@@ -84112,50 +84114,64 @@ phases:
       UI tests passed (screenshot generation excluded; Wave 3 owns full workspace
       + Retina parity).'
   - id: v110.consolidate-captures-and-release
-    name: 'Consolidation: Fresh Retina Screenshot Parity (activity-dark.png), Full
-      Workspace/Packaging/Codesign/0-HeadlessOracle Barrier & Isolated Smoke'
+    name: 'Consolidation: Unread activity-dark.png & og-card.png Captures, Site Guide/Architecture
+      Parity, Full Workspace/Packaging/Codesign/0-HeadlessOracle Barrier & Isolated
+      Smoke'
     status: pending
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
-      \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Fresh\
-      \ Retina Screenshot Parity (`activity-dark.png` & manifest assertions):\n  -\
-      \ Because `C3` promotes `Mark Read` to the top-level reader bar (matching `docs/IMAGEGEN_PROMPTS.md:34`:\
-      \ \"The reader shows the full question with Reply and Mark Read\") and moves\
-      \ `Details…` into `Message Actions…`, regenerate `site/assets/screenshots/activity-dark.png`\
-      \ (and verify unchanged parity on the other 5 site captures via `CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=/usr/bin/env\
-      \ CITO_UPDATE_SCREENSHOTS=1 cargo test --offline --locked -p cito-native --test\
-      \ native -- ui::oracle_e2e::generate_site_screenshots --ignored --test-threads=1`).\n\
-      \  - Visually inspect the refreshed `site/assets/screenshots/activity-dark.png`\
-      \ (1472x880, 2x Retina) for typography, contrast, non-clipping, top-level `Reply`\
-      \ + `Mark Read` + `Copy` + `Message Actions…` reader bar geometry, and clean\
-      \ English vendor-neutral content; verify deterministic parity and all `distribution.rs`\
-      \ / `site-clipboard.mjs` asset dimension checks.\n- Docs Sync (only if any wording\
-      \ in `docs/DESIGN.md` / `docs/EXPERIENCE.md` needs alignment with `C1`..`C6`,\
-      \ strictly English-only with vendor-neutral examples).\n- Full Consolidation\
-      \ Verification Barrier on exact candidate HEAD at unchanged version `0.32.0`:\n\
-      \  1. `cargo fmt --check`\n  2. `cargo clippy --workspace --all-targets -- -D\
-      \ warnings`\n  3. Swift `-warnings-as-errors` typechecks (both `-DCITO_HEADLESS_ORACLE`\
-      \ and shipping without `HeadlessOracle.swift`)\n  4. `python3 -m unittest packaging/test_release.py`\n\
-      \  5. Full locked workspace regression: `cargo test --workspace --locked` (0\
-      \ failures, 0 weakened assertions)\n  6. Locked release build at unchanged `0.32.0`:\
-      \ `cargo build --locked --release` staging signed `bin/` and `plugins/*/bin/`\n\
-      \  7. Strict codesign verification (`codesign --verify --deep --strict`) on\
-      \ all staged binaries\n  8. `0/0 HeadlessOracle` symbol verification (`nm` /\
-      \ `strings`) in shipping `bin/cito-ui-darwin-arm64`\n  9. Real isolated packaged\
-      \ `daemon <-> AppKit` smoke under a temporary `CITO_STATE_DIR` exercising C1..C6\
-      \ live paths (zero writes to `~/.cito`, `/Applications`, `~/Applications/Cito\
+      \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Website\
+      \ Capture, Social Preview & Guide Parity (`activity-dark.png`, `og-card.png`,\
+      \ `site/docs/guide.html`, `site/docs/architecture.html`, `oracle_e2e.rs`):\n\
+      \  - Update `crates/cito-native/tests/support/ui/oracle_e2e.rs` (`generate_site_screenshots`,\
+      \ `:7507-7634`) to assert `Mark Read` enablement without clicking it so the\
+      \ regenerated `site/assets/screenshots/activity-dark.png` (1472x880, 2x Retina)\
+      \ stays in the unread state (`docs/IMAGEGEN_PROMPTS.md:34`: \"The reader shows\
+      \ the full question with Reply and Mark Read\"); regenerate `site/assets/screenshots/activity-dark.png`\
+      \ via `CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=/usr/bin/env CITO_UPDATE_SCREENSHOTS=1\
+      \ cargo test --offline --locked -p cito-native --test native -- ui::oracle_e2e::generate_site_screenshots\
+      \ --ignored --test-threads=1` and verify unchanged parity on the other 5 site\
+      \ captures.\n  - Visually inspect the refreshed `site/assets/screenshots/activity-dark.png`\
+      \ (1472x880, 2x Retina) for typography, contrast, non-clipping, unread state\
+      \ with top-level `Reply` + `Mark Read` + `Copy` + `Message Actions…` reader\
+      \ bar geometry, and clean English vendor-neutral content.\n  - Recompose `site/assets/og-card.png`\
+      \ (1200x630 RGBA PNG) via AppKit/CoreGraphics from current `site/assets/screenshots/menu-dark.png`\
+      \ + `site/assets/screenshots/activity-dark.png` per `docs/IMAGEGEN_PROMPTS.md:43`,\
+      \ verified by `distribution.rs:994`, `site-clipboard.mjs`, and `sips`.\n  -\
+      \ Align `site/docs/guide.html` (`:232-249`) and `site/docs/architecture.html`\
+      \ (`:156` if needed) with `MAC-05` / `C3` (Return opens reader, Shift-Return\
+      \ opens reply, `List Actions…` -> `Mark All Read` / `Clear History`, top-level\
+      \ `Mark Read`, `Message Actions…` -> `Details…`), strictly English-only with\
+      \ vendor-neutral examples, passing all `distribution.rs` and `site-clipboard.mjs`\
+      \ checks.\n- Docs Sync (only if any wording in `docs/DESIGN.md` / `docs/EXPERIENCE.md`\
+      \ needs alignment with `C1`..`C6`, strictly English-only with vendor-neutral\
+      \ examples).\n- Full Consolidation Verification Barrier on exact candidate HEAD\
+      \ at unchanged version `0.32.0`:\n  1. `cargo fmt --check`\n  2. `cargo clippy\
+      \ --workspace --all-targets -- -D warnings`\n  3. Swift `-warnings-as-errors`\
+      \ typechecks (both `-DCITO_HEADLESS_ORACLE` and shipping without `HeadlessOracle.swift`)\n\
+      \  4. `python3 -m unittest packaging/test_release.py`\n  5. Full locked workspace\
+      \ regression: `cargo test --workspace --locked` (0 failures, 0 weakened assertions)\n\
+      \  6. Locked release build at unchanged `0.32.0`: `cargo build --locked --release`\
+      \ staging signed `bin/` and `plugins/*/bin/`\n  7. Strict codesign verification\
+      \ (`codesign --verify --deep --strict`) on all staged binaries\n  8. `0/0 HeadlessOracle`\
+      \ symbol verification (`nm` / `strings`) in shipping `bin/cito-ui-darwin-arm64`\n\
+      \  9. Real isolated packaged `daemon <-> AppKit` smoke under a temporary `CITO_STATE_DIR`\
+      \ exercising C1..C6 live paths (zero writes to `~/.cito`, `/Applications`, `~/Applications/Cito\
       \ Candidates`, Homebrew, or external channels; clean process teardown).\n\n\
-      Boundary:\n- scope.allowed_paths: `site/assets/screenshots/**`, `docs/DESIGN.md`,\
-      \ `docs/EXPERIENCE.md`, `bin/**`, `plugins/*/bin/**`, `crates/cito-native/tests/support/ui/**`\
-      \ (only minimal capture/determinism fixes if discovered), `src/macos/**` (only\
-      \ minimal polish/capture-determinism fixes if discovered)\n- scope.blocked_paths:\
+      Boundary:\n- scope.allowed_paths: `site/assets/screenshots/**`, `site/assets/og-card.png`,\
+      \ `site/docs/guide.html`, `site/docs/architecture.html`, `docs/DESIGN.md`, `docs/EXPERIENCE.md`,\
+      \ `bin/**`, `plugins/*/bin/**`, `crates/cito-native/tests/support/ui/**` (for\
+      \ `oracle_e2e.rs` capture update and minimal determinism fixes), `src/macos/**`\
+      \ (only minimal polish/capture-determinism fixes if discovered)\n- scope.blocked_paths:\
       \ `plan.yaml`, `crates/cito-native/Cargo.toml`, `packaging/homebrew/**`, `~/.cito/**`,\
       \ `/Applications/**`, `~/Applications/Cito Candidates/**`\n\nAdmit:\n- All full\
       \ consolidation checks pass with zero warnings at unchanged version `0.32.0`\
-      \ on branch `ux/experience-rebuild`; `activity-dark.png` Retina screenshot parity\
-      \ is verified; isolated packaged `daemon <-> AppKit` smoke passes cleanly; `git\
-      \ status --porcelain` is clean on commit.\n\nRecovery:\n- Repair any capture,\
-      \ build, or cross-surface regression directly without weakening assertions,\
-      \ bumping `0.32.0`, or touching prohibited paths/branches."
+      \ on branch `ux/experience-rebuild`; unread `activity-dark.png` Retina screenshot\
+      \ parity, recomposed 1200x630 `og-card.png` (`distribution.rs:994` & `sips`),\
+      \ and `site/docs/guide.html` / `site/docs/architecture.html` parity are verified;\
+      \ isolated packaged `daemon <-> AppKit` smoke passes cleanly; `git status --porcelain`\
+      \ is clean on commit.\n\nRecovery:\n- Repair any capture, site parity, build,\
+      \ or cross-surface regression directly without weakening assertions, bumping\
+      \ `0.32.0`, or touching prohibited paths/branches."
     verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
       warnings && swiftc -typecheck -warnings-as-errors -DCITO_HEADLESS_ORACLE src/macos/*.swift
       && swiftc -typecheck -warnings-as-errors $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
@@ -84195,6 +84211,9 @@ phases:
       - UNPROVEN exclusions: <explicit unreachable OS/hardware/external list>'
     refs:
     - site/assets/screenshots/activity-dark.png
+    - site/assets/og-card.png
+    - site/docs/guide.html
+    - site/docs/architecture.html
     - crates/cito-native/tests/support/ui/oracle_e2e.rs
     - crates/cito-native/tests/support/distribution.rs
     - packaging/test_release.py
@@ -84202,7 +84221,7 @@ phases:
     - docs/EXPERIENCE.md
     - docs/IMAGEGEN_PROMPTS.md
     depends_on:
-    - v110.swift-inbox-reader-and-markdown
+    - v110.swift-reader-focus-and-authority
     agent: software-engineer
   - id: v110.gate
     name: Independent FULL Acceptance Gate (v110, no_repo_change)
@@ -84212,38 +84231,59 @@ phases:
       \ independent `PHASE_GATE / FULL` (`gate.report.v2`, **no exemptions**, **immutable\
       \ per-SHA report path** bound to the exact candidate HEAD SHA) reviewing the\
       \ complete `eec5c6f44cc1dd935912a0a5995a153d0e3d0266..HEAD` diff and all `v110`\
-      \ evidence:\n  1. Complete verification of **all 6** contract obligations (`C1`–`C6`):\n\
-      \     - `C1`: Scoped `MarkRead` eligibility (retained read/unread rows on disabled/unestablished\
-      \ Hubs in `All Hubs` never poison `mark_read_snapshot` when `>= 1` active established\
-      \ unread Human row exists; `mark_read_snapshot = null` when eligible unread\
-      \ == 0 preserving `daemon/tests.rs:7571`; skipped disabled/signed-out unread\
-      \ count disclosed in confirmation; `ClearHistory` all-row authority protection\
-      \ + explicit disabled-Hub guidance/tooltip on `Clear History` / `List Actions…`;\
-      \ `scoped_activity_counts` canonical endpoint + principal unification; `InboxSurface.swift:activityAuthorities`\
-      \ aligned with daemon `established`);\n     - `C2`: Non-destructive `Mark All\
+      \ evidence:\n  1. Complete verification of **all 6** contract obligations (`C1`–`C6`)\
+      \ plus all 5 Pre-Consolidation Discovery Ledger remediations:\n     - `C1` +\
+      \ OIDC placeholder authority parity: Scoped `MarkRead` eligibility (retained\
+      \ read/unread rows on disabled/unestablished Hubs in `All Hubs` never poison\
+      \ `mark_read_snapshot` when `>= 1` active established unread Human row exists;\
+      \ `mark_read_snapshot = null` when eligible unread == 0 preserving `daemon/tests.rs:7571`;\
+      \ skipped disabled/signed-out unread count disclosed in confirmation; `ClearHistory`\
+      \ all-row authority protection + explicit disabled-Hub guidance/tooltip on `Clear\
+      \ History` / `List Actions…`; `scoped_activity_counts` canonical endpoint +\
+      \ principal unification; daemon `projection.rs` explicitly projects `established`\
+      \ from `DaemonService::established(slot)`, Swift `Hub.hasEstablishedAuthority`\
+      \ consumes it with clean fallback, and `capabilities.rs` tests a real `\"none#alice\"\
+      ` OIDC placeholder / daemon frame);\n     - `C2`: Non-destructive `Mark All\
       \ Read?` (`.informational`, confirm as button 0 / `\\r` / default / initial\
       \ focus, Cancel as button 1 / `\\u{1b}` / `.alertFirstButtonReturn` confirms,\
       \ Escape cancels) vs all 7 `destructive == true` callers + `Clear History?`\
       \ (`.warning`, Cancel as button 0 / `\\r` / `\\u{1b}` / initial focus, destructive\
-      \ confirm as button 1 with `hasDestructiveAction = true`);\n     - `C3`: Top-level\
-      \ reader `Mark Read` button alongside `Reply` and `Copy` when `item.isUnreadHuman`,\
-      \ `Details…` and `Remove…` in `Message Actions…`, symmetric right-click `menu(for\
-      \ event:)` on `DirectoryActivityCellView` and `.activity` handling in `showDirectorySelectionMenu`\
-      \ (`Shift+F10`) with live-validated authorized actions;\n     - `C4`: Bounded\
-      \ `512`-byte preview preserved on 80-row DTO; eager single `requestActivityBody`\
-      \ whenever `!reader.isHidden` (initial split open, Up/Down split selection,\
-      \ compact-to-split resize, window reopen) without stealing focus/clipboard;\
-      \ zero prefetch in compact list-only mode (`reader.isHidden`); safe Markdown\
-      \ rendering on preview text while `message_truncated` awaits settlement + manual\
-      \ `Load Full Message` retry;\n     - `C5`: Brittle whole-message `markdownSourcePosition`\
-      \ missing-line veto and `default: return literal()` whole-document fallback\
-      \ deleted; supported blocks/runs rendered while `.table`, `.inlineHTML`, `.blockHTML`,\
-      \ reference definitions, images, and unclosed fences degrade locally to plain\
-      \ literal text; zero HTML/remote-image rendering; verbatim raw `source` preserved\
-      \ for `Copy` / `Details…`;\n     - `C6`: `send_with_caller` `sent_sequence`\
-      \ recovery runs transactional local parent read settlement (`mark_signal_acknowledged`\
-      \ + `reconcile_wake_retry` + Human `local_outbound_activity` parity) so a reply\
-      \ to a Hub-pruned parent never leaves the local parent row permanently unread.\n\
+      \ confirm as button 1 with `hasDestructiveAction = true`);\n     - `C3` + Reader\
+      \ Focus & `AXHelp`/Reachability: Top-level reader `Mark Read` button alongside\
+      \ `Reply` and `Copy` when `item.isUnreadHuman`, `Details…` and `Remove…` in\
+      \ `Message Actions…`, symmetric right-click `menu(for event:)` on `DirectoryActivityCellView`\
+      \ and `.activity` handling in `showDirectorySelectionMenu` (`Shift+F10`) with\
+      \ live-validated authorized actions; settling `Mark Read` / `Load Full Message`\
+      \ hands off focus cleanly ONLY when the removed button held `window?.firstResponder`;\
+      \ `NSMenu.addCommand` sets `setAccessibilityHelp(help)` alongside `toolTip`;\
+      \ disabled-Hub `Clear History` recovery guidance remains keyboard/AX-reachable\
+      \ when both bulk actions are disabled while preserving `activity_list_actions[\"\
+      enabled\"] == false` in `settlement.rs`;\n     - `C4`: Bounded `512`-byte preview\
+      \ preserved on 80-row DTO; eager single `requestActivityBody` whenever `!reader.isHidden`\
+      \ (initial split open, Up/Down split selection, compact-to-split resize, window\
+      \ reopen) without stealing focus/clipboard; zero prefetch in compact list-only\
+      \ mode (`reader.isHidden`); safe Markdown rendering on preview text while `message_truncated`\
+      \ awaits settlement + manual `Load Full Message` retry;\n     - `C5` + Multi-line\
+      \ inline spans: Brittle whole-message `markdownSourcePosition` missing-line\
+      \ veto and `default: return literal()` whole-document fallback deleted; supported\
+      \ blocks/runs rendered while `.table`, `.inlineHTML`, `.blockHTML`, reference\
+      \ definitions, images, and unclosed fences degrade locally to plain literal\
+      \ text; multi-line inline code spans and multi-line inline HTML / HTML comments\
+      \ render with zero duplicated or dropped characters and accurate subsequent\
+      \ block alignment; zero HTML/remote-image rendering; verbatim raw `source` preserved\
+      \ for `Copy` / `Details…`;\n     - `C6` + Recovery dedup / admission / upgrade\
+      \ / serde codec: `send_with_caller` `sent_sequence` recovery runs transactional\
+      \ local parent read settlement (`mark_signal_acknowledged` + `reconcile_wake_retry`\
+      \ + Human `local_outbound_activity` parity); `local_signals` check prevents\
+      \ duplicate `(hub, signal_id)` `local_outbound_activity` rows when a local Agent\
+      \ stopped before recovery; `Publish` validates existing-reservation compatibility\
+      \ and uses one receipt-first `sent_sequence` path before target rejection; legacy\
+      \ `wake_accepted` reservations with `human_context IS NULL` still reconcile\
+      \ positively matched unread local parents without republishing/re-enqueuing\
+      \ Hub ACK/fabricating outbound history; `HumanSendContext` uses `serde::{Serialize,\
+      \ Deserialize}` preserving exact JSON shape and distinct SQL `NULL`. (Explicit\
+      \ exclusion: `hub.rs` `max_age < 30m` custom stream retention vs 30m idempotency\
+      \ window is pre-existing inherited Hub behavior outside `v110` `C1..C6` scope.)\n\
       \  2. Protected `docs/EXPERIENCE.md` contracts & zero `[REPAIR_REGRESSION]`\
       \ audit:\n     - `MAC-05` (`docs/EXPERIENCE.md:64`): reading a message does\
       \ not mark it read (`crates/cito-native/src/core/daemon/tests.rs:8624-8631`\
@@ -84252,15 +84292,17 @@ phases:
       \ incoming history on disabled Hubs visible & individually acknowledgeable (`crates/cito-native/src/core/daemon/tests.rs:7536-7600`\
       \ intact), cross-version shims (`ProtectedActivityBulk.supported`, `PendingComposerSend.ReplyAck`,\
       \ legacy `ack_signals(ack_all:true)` / `clear_activity_history(bulk:true)`)\
-      \ preserved.\n  3. Matching-SHA verification & live smoke receipts:\n     -\
-      \ `cargo test --workspace --locked`, `cargo build --locked --release`, Swift\
-      \ `-warnings-as-errors` (oracle + shipping), `cargo fmt --check`, `cargo clippy\
-      \ --workspace --all-targets -- -D warnings`, Python `packaging/test_release.py`,\
-      \ strict `codesign --verify --deep --strict`, `0/0 HeadlessOracle` in shipping\
-      \ `bin/cito-ui-darwin-arm64`, isolated packaged `daemon <-> AppKit` smoke, and\
-      \ fresh Retina screenshot parity for `site/assets/screenshots/activity-dark.png`\
-      \ (and `generate_site_screenshots` manifest assertions).\n  4. Strict boundaries\
-      \ & prohibitions audit:\n     - `v1..v109` `DONE` steps and phases strictly\
+      \ preserved.\n  3. Matching-SHA verification, Website Capture/Guide Parity &\
+      \ live smoke receipts:\n     - `cargo test --workspace --locked`, `cargo build\
+      \ --locked --release`, Swift `-warnings-as-errors` (oracle + shipping), `cargo\
+      \ fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, Python\
+      \ `packaging/test_release.py`, strict `codesign --verify --deep --strict`, `0/0\
+      \ HeadlessOracle` in shipping `bin/cito-ui-darwin-arm64`, isolated packaged\
+      \ `daemon <-> AppKit` smoke, fresh Retina unread `site/assets/screenshots/activity-dark.png`\
+      \ (1472x880), recomposed `site/assets/og-card.png` (1200x630 RGBA PNG via AppKit/CoreGraphics,\
+      \ verified by `distribution.rs:994` & `sips`), and `site/docs/guide.html` /\
+      \ `site/docs/architecture.html` parity with `MAC-05` / `C3`.\n  4. Strict boundaries\
+      \ & prohibitions audit:\n     - `v1..v109` and the 3 `DONE` `v110` steps strictly\
       \ immutable;\n     - `crates/cito-native/Cargo.toml` unchanged at `0.32.0`;\n\
       \     - Branch `ux/experience-rebuild` only (`main` untouched);\n     - Zero\
       \ deployment/release/tag/Pages/Homebrew/`/Applications`/`~/Applications/Cito\
@@ -84273,15 +84315,17 @@ phases:
       \ `~/.cito/**`, `/Applications/**`, `~/Applications/Cito Candidates/**`\n\n\
       Admit:\n- Emit validated `gate.report.v2` (`PHASE_GATE / FULL`, `no exemptions`,\
       \ immutable per-SHA report path) with PASS/FAIL verdict bound to exact candidate\
-      \ HEAD SHA, complete `C1..C6` + protected-contract witness table, full verification/codesign/0-HeadlessOracle/smoke/screenshot\
+      \ HEAD SHA, complete `C1..C6` + Pre-Consolidation Discovery Ledger + protected-contract\
+      \ witness table, full verification/codesign/0-HeadlessOracle/smoke/screenshot/og-card/site-doc\
       \ receipts, prohibition audit, and clean `git status --porcelain`.\n\nRecovery:\n\
       - On FAIL, list every blocking counterexample with exact `path:line` and smallest\
       \ replaceable cut-set; do not modify repository files."
     verification: Read-only fresh independent PHASE_GATE / FULL (gate.report.v2, no
-      exemptions, immutable per-SHA report path) covering C1..C6, protected docs/EXPERIENCE.md
-      contracts, full workspace/packaging/codesign/0-HeadlessOracle/isolated smoke
-      receipts, fresh Retina activity-dark.png screenshot parity, and all strict boundaries;
-      git status --porcelain must remain clean.
+      exemptions, immutable per-SHA report path) covering C1..C6, all 5 Pre-Consolidation
+      Discovery Ledger items, protected docs/EXPERIENCE.md contracts, full workspace/packaging/codesign/0-HeadlessOracle/isolated
+      smoke receipts, fresh unread Retina activity-dark.png + recomposed og-card.png
+      + site guide/architecture parity, and all strict boundaries; git status --porcelain
+      must remain clean.
     evidence_template: '## Gate Report
 
       - Validated `gate.report.v2` (immutable per-SHA path): </tmp/cito-v110-gate.full-<sha8>.report.json>
@@ -84351,6 +84395,212 @@ phases:
     - crates/cito-native/tests/support/ui/settlement.rs
     - crates/cito-native/tests/support/ui/capabilities.rs
     - site/assets/screenshots/activity-dark.png
+    - site/assets/og-card.png
+    - site/docs/guide.html
+    - site/docs/architecture.html
     depends_on:
     - v110.consolidate-captures-and-release
     agent: gate-reviewer
+  - id: v110.daemon-authority-and-settlement
+    name: 'Rust Daemon Pre-Consolidation Remediation: OIDC Established DTO Projection
+      (C1), C6 Recovery Dedup/Admission/Upgrade & HumanSendContext Serde Codec'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [C1-OIDC · Bucket 1 MUST_FIX] `crates/cito-native/src/core/daemon/projection.rs`
+      (`project_hub`, around `:474`): project `DaemonService::established(slot)` explicitly
+      onto the Hub DTO (`established: bool`) so an enabled OIDC Hub initialized with
+      placeholder `principal_id: "none#alice"` (`oidc != true`) emits `"established":
+      false` while authenticated OIDC and enabled non-OIDC Hubs emit `"established":
+      true` (and disabled/unestablished Hubs emit `"established": false`), matching
+      `DaemonService::established` (`crates/cito-native/src/core/daemon/mod.rs:1125`).
+
+      - [C6-A · Bucket 1 MUST_FIX] `crates/cito-native/src/core/daemon/mcp.rs` (`send_with_caller`
+      / settlement helper, `:2139-2176`, `:2687-2785`, `:2829-2935`): prevent duplicate
+      `(hub, signal_id)` rows in `local_outbound_activity` when a Human send commits
+      to an active local Agent (storing `local_signals`) and that Agent stops (`status
+      != ''ACTIVE''`) before recovery; also check `local_signals` for `(hub, signal_id)`
+      with matching canonical endpoint and principal so at most one visible activity
+      record exists per `(hub, signal_id)`.
+
+      - [C6-B · Bucket 1 MUST_FIX] `crates/cito-native/src/core/daemon/mcp.rs` (`Publish`
+      reservation path): validate existing-reservation request compatibility (`request_hash`
+      / target alias parity) and run one unified receipt-first `sent_sequence` recovery
+      lookup for every existing reservation strictly before target admission rejection,
+      so conflicting aliases are rejected before settling and concurrent target retirement
+      cannot skip receipt recovery.
+
+      - [C6-C · Bucket 1 MUST_FIX] `crates/cito-native/src/core/daemon/mcp.rs` (legacy
+      daemon upgrade edge): when an existing `wake_accepted` reservation created by
+      an older daemon has `human_context IS NULL` and `in_reply_to` positively matches
+      a still-unread local parent (current joined signal, canonical endpoint/principal
+      match, canonical sender route), reconcile local parent read settlement (`mark_signal_acknowledged`
+      + `reconcile_wake_retry`) while returning the receipt without republishing,
+      re-enqueuing Hub ACK, or fabricating outbound history.
+
+      - [C6-D · Bucket 2 Pi_down] `crates/cito-native/src/core/daemon/mcp.rs` (`HumanSendContext`):
+      replace manual JSON encode/decode with `serde::{Serialize, Deserialize}`, preserving
+      the exact serialized JSON shape while keeping SQL `NULL` distinct.
+
+      - Tests (`crates/cito-native/src/core/daemon/tests.rs`): add discriminating
+      tests covering `[C1-OIDC]`, `[C6-A]`, `[C6-B]`, and `[C6-C]`; preserve all protected
+      `docs/EXPERIENCE.md` contracts (`daemon/tests.rs:7536-7600`, `8624-8631`). Note:
+      `hub.rs` `max_age < 30m` custom stream retention vs 30m idempotency window is
+      explicitly out of `v110` scope.
+
+
+      Implementation Notes (Non-Binding):
+
+      - `DaemonService::established` is defined in `crates/cito-native/src/core/daemon/mod.rs:1125`
+      and callable directly inside `projection.rs`; project `"established": Self::established(slot)`
+      on the live branch and `false` on the non-live branch.
+
+      - Keep `HumanSendContext` field names and optionality byte-for-byte wire/SQL
+      compatible with existing non-NULL rows when switching to `serde`.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `crates/cito-native/src/core/daemon/projection.rs`, `crates/cito-native/src/core/daemon/mcp.rs`,
+      `crates/cito-native/src/core/daemon/mod.rs`, `crates/cito-native/src/core/daemon/tests.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `bin/**`,
+      `plugins/**`, `packaging/homebrew/**`, `~/.cito/**`, `/Applications/**`, `~/Applications/Cito
+      Candidates/**`
+
+
+      Admit:
+
+      - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+      and `cargo test --offline --locked --lib -- core::daemon` pass with zero warnings
+      and zero weakened assertions; `crates/cito-native/Cargo.toml` stays `0.32.0`.
+
+
+      Recovery:
+
+      - Keep all edits within the allowed Rust daemon paths; never bump `0.32.0`,
+      alter SQLite `PRAGMA user_version`, or weaken existing tests.'
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && cargo test --offline --locked --lib -- core::daemon
+    refs:
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    depends_on:
+    - v110.swift-inbox-reader-and-markdown
+    agent: software-engineer
+  - id: v110.swift-reader-focus-and-authority
+    name: 'Swift Pre-Consolidation Remediation: OIDC Authority DTO Consumption (C1),
+      Multi-Line Markdown Spans (C5), Reader Focus Handoff & AXHelp / Disabled-Guidance
+      Reachability'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [C1-OIDC · Bucket 1 MUST_FIX] `src/macos/Models.swift` (`Hub`, `:735`), `src/macos/InboxSurface.swift`
+      (`activityAuthorities`, `:48`), `crates/cito-native/tests/support/ui/capabilities.rs`
+      (`:28`): decode the daemon''s projected `established: Bool?` field on `Hub`
+      and consume it in `Hub.hasEstablishedAuthority` (with clean backward-compatible
+      fallback when omitted by older fixtures/daemons) so an enabled signed-out OIDC
+      Hub initialized with `"none#alice"` is excluded from `activityAuthorities` and
+      `All Hubs` confirmation details; exercise the confirmation in `capabilities.rs`
+      with a real `"none#alice"` OIDC placeholder / daemon projection frame rather
+      than `principal_id: null`.
+
+      - [C5-ML · Bucket 1 MUST_FIX] `src/macos/MessageReaderView.swift` (`:145-166`,
+      `:260-355`), `crates/cito-native/tests/support/ui/directory.rs`: fix multi-line
+      inline code spans (`` `code\nline 2` ``) and multi-line inline HTML / HTML comments
+      (`<span\nclass=''x''>world</span>`, `<!-- line 1\nline 2 -->`) where Foundation''s
+      `AttributedString(markdown:options:)` keeps `startLine == endLine` on the opening
+      line; advance line tracking across all spanned physical lines (or fall back
+      cleanly to literal spanned lines) with zero duplicated or dropped characters
+      and accurate subsequent block alignment, preserving verbatim raw `source` for
+      `Copy` / `Details…`. Add discriminating tests in `directory.rs`.
+
+      - [UX-FOCUS · Bucket 1 MUST_FIX] `src/macos/MessageReaderView.swift` (`:432-434`),
+      `crates/cito-native/tests/support/ui/{directory.rs, oracle_e2e.rs}`: when settling
+      `Mark Read` or `Load Full Message` removes that button, hand off keyboard focus
+      cleanly to an available reader/list control ONLY when the removed button actually
+      held `window?.firstResponder` (never stealing focus when focus is elsewhere);
+      add discriminating focus-handoff and non-stealing UI tests.
+
+      - [UX-AXHELP · Bucket 1 MUST_FIX] `src/macos/UIPrimitives.swift` (`addCommand`,
+      `:11-22`), `src/macos/InboxSurface.swift` (`updateActivityBulkMenu`, `:66-87`),
+      `src/macos/DirectorySurface.swift` / `src/macos/HeadlessOracle.swift` (as needed),
+      `crates/cito-native/tests/support/ui/{directory.rs, settlement.rs, oracle_e2e.rs}`:
+      call `item.setAccessibilityHelp(help)` alongside `item.toolTip = help` in `NSMenu.addCommand`,
+      AND keep disabled-Hub `Clear History` recovery guidance keyboard- and AX-reachable
+      in `All Hubs` even when both `Mark All Read` and `Clear History` are disabled,
+      while strictly preserving `activity_list_actions["enabled"] == false` expected
+      by `settlement.rs:82,153,163` and `directory.rs`. Add discriminating UI tests
+      verifying `AXHelp` and keyboard/AX reachability without regressing `settlement.rs`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - `HeadlessOracle.swift:1810` currently serializes `NSMenuItem` `tooltip` without
+      `accessibilityHelp()`; exposing `accessibility_help` on menu items (if helpful
+      for deterministic tests) allows direct `AXHelp` verification in `directory.rs`
+      / `settlement.rs` while keeping shipping builds free of `HeadlessOracle.swift`.
+
+      - Keep all UI text English-only and vendor-neutral.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/Models.swift`, `src/macos/InboxSurface.swift`,
+      `src/macos/MessageReaderView.swift`, `src/macos/UIPrimitives.swift`, `src/macos/DirectorySurface.swift`,
+      `src/macos/HeadlessOracle.swift`, `crates/cito-native/tests/support/ui/capabilities.rs`,
+      `crates/cito-native/tests/support/ui/directory.rs`, `crates/cito-native/tests/support/ui/settlement.rs`,
+      `crates/cito-native/tests/support/ui/oracle_e2e.rs`
+
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `bin/**`,
+      `plugins/**`, `packaging/homebrew/**`, `~/.cito/**`, `/Applications/**`, `~/Applications/Cito
+      Candidates/**`
+
+
+      Admit:
+
+      - Both Swift `-warnings-as-errors` typechecks (with `-DCITO_HEADLESS_ORACLE`
+      and shipping without `HeadlessOracle.swift`) and targeted UI suites (`ui::capabilities`,
+      `ui::directory`, `ui::settlement`) pass with zero warnings and zero weakened
+      assertions.
+
+
+      Recovery:
+
+      - Keep all edits strictly within the allowed Swift and UI test paths; never
+      weaken `settlement.rs` assertions (`activity_list_actions["enabled"] == false`),
+      introduce HTML/image rendering in `MessageReaderView.swift`, or bump `0.32.0`.'
+    verification: swiftc -typecheck -warnings-as-errors -DCITO_HEADLESS_ORACLE src/macos/*.swift
+      && swiftc -typecheck -warnings-as-errors $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && cargo test --offline --locked -p cito-native --test native -- ui::capabilities
+      ui::directory ui::settlement
+    refs:
+    - src/macos/Models.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/MessageReaderView.swift
+    - src/macos/UIPrimitives.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/ui/capabilities.rs
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    depends_on:
+    - v110.daemon-authority-and-settlement
+    agent: frontend-engineer
