@@ -85598,7 +85598,7 @@ phases:
   - id: v110.repair-c5-literal-tail-and-setext
     name: Close C5 Literal-Paragraph Tail Ownership & Quoted/Multi-Run Setext Underline
       Closure + Release Closure
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Monotonic\
       \ Tier-1 closure (`11/12 PROVEN`, `C5` only remaining) executing the exact Architect\
@@ -85728,3 +85728,32 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-18T13:47:41.380737Z'
+    done_at: '2026-12-18T14:31:05.717856+00:00'
+    evidence: 'Integrated rebased commit 3d0e641c082e838d1aae647b2b57a6d95d447564
+      (from worker commit 7621b09c5547165cdc7b8d0596e886d9b76724cc) onto ux/experience-rebuild
+      (allowed paths only, clean worktree removed and pruned, empty 6d554914..HEAD
+      core/site/packaging diff, empty 134e3cf4..HEAD C4/sibling Swift diff, cargo
+      fmt --check PASS, CodeGraph synced).
+
+
+      Verified by senior-engineer ae0eba0a + direct diff inspection:
+
+      - Closed V110-C5-POSITIONLESS-RULE-STEALS-LITERAL-PARAGRAPH-TAIL & quoted/multi-run
+      Setext/multiline-link siblings in src/macos/MessageReaderView.swift:148-299,
+      475-495: separated literalBlocks vs unboundedLiteralBlocks, marked positionless
+      non-break/non-thematicBreak content runs in both sets (preserving standalone
+      single-line images), kept tab-shifted inlineHTML advancing positions/lineCorrection
+      for subsequent runs of the same block, unified literalBlockEndLine reduction
+      via max(position.upperBound), and guarded Setext underline advancement on final
+      header run + first-run ATX # check + active .blockQuote > stripping.
+
+      - Extended crates/cito-native/tests/support/ui/directory.rs:8272-8570 with all
+      8 requested literal-tail, quoted/nested/multi-run Setext, and multiline-link
+      cases plus sibling image/invalidation controls, asserting exact body, styling,
+      inertness, Copy, and Details.
+
+      - Full matching-code receipts at unchanged version 0.32.0 (/tmp/cito-v110-c5v3-{point,fmt,swift,clippy,release,signatures,smoke,targeted,native,boundaries}.log):
+      88/88 targeted UI (60 directory + 28 render_stability), 717 passed / 0 failed
+      / 4 ignored on serial --test native with Python 3.11 in PATH, Clippy -D warnings,
+      2/2 Swift -warnings-as-errors, locked 0.32.0 release build, 8/8 strict codesign,
+      0/0 HeadlessOracle, cito v0.32.0, and isolated packaged daemon <-> AppKit smoke.'
