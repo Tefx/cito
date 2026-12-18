@@ -84117,7 +84117,7 @@ phases:
     name: 'Consolidation: Unread activity-dark.png & og-card.png Captures, Site Guide/Architecture
       Parity, Full Workspace/Packaging/Codesign/0-HeadlessOracle Barrier & Isolated
       Smoke'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Website\
       \ Capture, Social Preview & Guide Parity (`activity-dark.png`, `og-card.png`,\
@@ -84223,6 +84223,8 @@ phases:
     depends_on:
     - v110.swift-reader-focus-and-authority
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-18T04:56:39.592906Z'
   - id: v110.gate
     name: Independent FULL Acceptance Gate (v110, no_repo_change)
     status: pending
