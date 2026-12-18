@@ -85434,7 +85434,7 @@ phases:
   - id: v110.repair-c5-empty-item-binding
     name: Close C5 Empty-Item List Padding Rebinding via Stateless PIVOT_PI_DOWN Container-Token
       Matcher + Release Closure
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Monotonic\
       \ Tier-1 closure (`11/12 PROVEN`, `C5` only remaining) executing the exact `PIVOT_PI_DOWN`\
@@ -85549,3 +85549,36 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-18T12:24:07.116435Z'
+    done_at: '2026-12-18T13:31:20.652428+00:00'
+    evidence: 'Integrated rebased commit f4d5743c4488b84e2e9e32c9a08f883c39f8c671
+      (from worker commit 0754bde652e78ec73f52f36efdb7befa0df0fc42) onto ux/experience-rebuild
+      (allowed paths only, clean worktree removed and pruned, empty 6d554914..HEAD
+      core/site/packaging diff, empty 134e3cf4..HEAD C4/sibling Swift diff, cargo
+      fmt --check PASS, CodeGraph synced).
+
+
+      Verified by senior-engineer fc2420c5 + direct diff inspection:
+
+      - True PIVOT_PI_DOWN closure of V110-C5-EMPTY-ITEM-PADDING-REBINDS-NEXT-ITEM:
+      deleted listPadding, activePadding, containerContent, and lines[lastLine..<start]
+      pre-scan from src/macos/MessageReaderView.swift:315-396, tracking only openedListItems
+      = Set<Int>() and walking container tokens statelessly per line (including source-ordinal-independent
+      ASCII ordered markers and linear-time local mustOpenNested flag after explicit
+      list opening). Preserved literalBlockEndLine and unboundedLiteralPending; reader
+      and ActivityExcerpt share this single projection.
+
+      - Extended crates/cito-native/tests/support/ui/directory.rs:8319-8475 with all
+      6 G4 counterexamples plus indented code, immediate continuations, repeated/skipped
+      ordered markers (1. first\n1. ***, 1) first\n7) _ _ _), and 36-deep nesting.
+
+      - Full matching-code receipts at unchanged version 0.32.0: direct Foundation
+      probes (/tmp/cito-v110-c5v2-foundation.log), isolated reader regression (/tmp/cito-v110-c5v2-reader.log),
+      fmt & diff check (/tmp/cito-v110-c5v2-fmt.log), 2/2 Swift -warnings-as-errors
+      typechecks (/tmp/cito-v110-c5v2-swift.log), Clippy -D warnings (/tmp/cito-v110-c5v2-clippy.log),
+      locked 0.32.0 release build (/tmp/cito-v110-c5v2-release.log), 8/8 strict codesign
+      + 0/0 HeadlessOracle + cito v0.32.0 (/tmp/cito-v110-c5v2-signatures.log), isolated
+      packaged 0.32.0 daemon <-> AppKit smoke (/tmp/cito-v110-c5v2-smoke.log), 88/88
+      targeted UI (60 directory + 28 render_stability, /tmp/cito-v110-c5v2-targeted.log),
+      and 717 passed / 0 failed / 4 ignored on full serial --test native (/tmp/cito-v110-c5v2-native.log;
+      initial system-Python-3.9 distribution tomllib failure preserved in /tmp/cito-v110-c5v2-native-python.log
+      & passed cleanly with /opt/homebrew/opt/python@3.11/libexec/bin).'
