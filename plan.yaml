@@ -86306,7 +86306,7 @@ phases:
       \ daemon query_directory, unread 0->1->0, zero read ACK)."
   - id: v110.repair-c5-multiline-title-follower
     name: Close C5 Multiline-Title Follower Tail-Bound Validation + Release Closure
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nContext:\n- Monotonic Tier-1 closure (`167/167` named/cumulative\
       \ cases green, `11/12 PROVEN`, `C5` only remaining) closing the sole G9 finding\
@@ -86449,3 +86449,5 @@ phases:
     depends_on:
     - v110.repair-c5-elided-link-and-unicode-dest
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-18T18:39:59.271571Z'
