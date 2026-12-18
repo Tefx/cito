@@ -147,9 +147,9 @@ final class MessageReaderView: NSView {
         var physicalLine = 0
         var logicalLine = 0
         var columnCorrection = 0
-        var inlineSpanLines = IndexSet()
+        var literalBlocks = Set<PresentationIntent?>()
         var literalRuns: [Int: String] = [:]
-        var positions: [ClosedRange<Int>?] = []
+        var positions = [ClosedRange<Int>?](repeating: nil, count: runs.count)
         for (index, run) in runs.enumerated() {
             if positionedIntent != run.presentationIntent {
                 positionedIntent = run.presentationIntent
@@ -161,12 +161,15 @@ final class MessageReaderView: NSView {
                 if inline.contains(.lineBreak), lines.indices.contains(physicalLine - 1),
                    lines[physicalLine - 1].last == "\\" { lineCorrection += 1 }
                 if inline.contains(.lineBreak) || inline.contains(.softBreak) { physicalLine += 1 }
-                positions.append(nil)
                 continue
             }
+            // A failed correction invalidates the other runs of this block,
+            // not the independent source positions of the next block.
+            guard !literalBlocks.contains(positionedIntent) else { continue }
+            defer { if positions[index] == nil { literalBlocks.insert(positionedIntent) } }
             let start = position.startLine + lineCorrection
             var end = position.endLine + lineCorrection
-            guard start > 0, start <= end, end <= lines.count else { positions.append(nil); continue }
+            guard start > 0, start <= end, end <= lines.count else { continue }
             if logicalLine != position.startLine { columnCorrection = 0 }
             logicalLine = position.endLine
             if start == end, inline.contains(.inlineHTML) {
@@ -178,9 +181,7 @@ final class MessageReaderView: NSView {
                     let column = position.startColumn - 1 + columnCorrection
                     guard column >= 0, let lower = opening.index(opening.startIndex, offsetBy: column, limitedBy: opening.endIndex),
                           lower < opening.endIndex, opening[lower] == UInt8(ascii: "<"),
-                          end <= lines.count, let closing = lines[end - 1].range(of: tail, options: .literal) else {
-                        return literal()
-                    }
+                          end <= lines.count, let closing = lines[end - 1].range(of: tail, options: .literal) else { continue }
                     literalRuns[index] = String(source[lower..<closing.upperBound])
                     columnCorrection = lines[end - 1].utf8.distance(from: lines[end - 1].utf8.startIndex, to: closing.upperBound) - position.endColumn
                 }
@@ -203,7 +204,7 @@ final class MessageReaderView: NSView {
                 if direct == nil, columnCorrection == 0 {
                     columnCorrection = opening.prefix(while: { $0 == 32 || $0 == 9 }).count
                 }
-                guard let (contentStart, ticks) = direct ?? delimiter(at: columnCorrection) else { return literal() }
+                guard let (contentStart, ticks) = direct ?? delimiter(at: columnCorrection) else { continue }
                 var closingColumn: Int?
                 while end <= lines.count {
                     let bytes = lines[end - 1].utf8
@@ -219,16 +220,13 @@ final class MessageReaderView: NSView {
                     if closingColumn != nil { break }
                     end += 1
                 }
-                guard let closingColumn else { return literal() }
+                guard let closingColumn else { continue }
                 if end > start { columnCorrection = closingColumn - position.endColumn }
-                else if closingColumn != position.endColumn + columnCorrection { return literal() }
+                else if closingColumn != position.endColumn + columnCorrection { continue }
             }
-            if end > start, position.startLine == position.endLine {
-                lineCorrection += end - start
-                inlineSpanLines.insert(integersIn: start...end)
-            }
+            if position.startLine == position.endLine { lineCorrection += end - start }
             physicalLine = end
-            positions.append(start...end)
+            positions[index] = start...end
         }
         // Positionless runs cannot claim lines owned by a later block.
         var nextLine = lines.count + 1
@@ -243,7 +241,7 @@ final class MessageReaderView: NSView {
         var precedingLine: Int?
         for (index, (position, followingLine)) in zip(positions, followingLines).enumerated() {
             if let position { precedingLine = position.upperBound }
-            guard runs[index].imageURL != nil else { continue }
+            guard runs[index].imageURL != nil, !literalBlocks.contains(runs[index].presentationIntent) else { continue }
             let before = index > 0 ? runs[index - 1] : nil
             let after = index + 1 < runs.count ? runs[index + 1] : nil
             let leftLine = index > 0 ? positions[index - 1]?.upperBound : nil
@@ -275,7 +273,13 @@ final class MessageReaderView: NSView {
         }
         // If a literal image shares a folded span whose columns are no
         // longer reliable, do not mix raw and rendered text on those lines.
-        if !imageLines.intersection(inlineSpanLines).isEmpty { return literal() }
+        if !imageLines.isEmpty {
+            for (run, position) in zip(runs, positions) {
+                if let position, position.lowerBound < position.upperBound, imageLines.intersects(integersIn: position) {
+                    literalBlocks.insert(run.presentationIntent)
+                }
+            }
+        }
         func appendLiteral(_ value: String) {
             result.append(NSAttributedString(string: value, attributes: [.font: base, .foregroundColor: NSColor.labelColor]))
         }
@@ -297,6 +301,8 @@ final class MessageReaderView: NSView {
             if line > lastLine, lastLine > 0 { result.append(lineBreak) }
         }
         for (index, (run, followingLine)) in zip(runs, followingLines).enumerated() {
+            // Leave the entire block unclaimed for advance(to:) to emit once.
+            guard !literalBlocks.contains(run.presentationIntent) else { continue }
             let literalRun = literalRuns[index]
             let position = positions[index]
             let inline = run.inlinePresentationIntent ?? []

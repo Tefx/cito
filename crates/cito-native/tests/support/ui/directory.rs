@@ -54,7 +54,7 @@ fn quick_picker_reactivates_the_live_return_app_only_after_copy_succeeds() {
     }
 }
 
-fn directory_command(f: &Fixture, ui: usize, id: &str, title: &str) {
+pub(super) fn directory_command(f: &Fixture, ui: usize, id: &str, title: &str) {
     f.send(
         ui,
         json!({"op":"test_directory_menu_command","id":id,"title":title}),
@@ -8314,6 +8314,44 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             .as_str()
             .unwrap()
             .ends_with(source));
+        control(&f, p, "details_done");
+    }
+    for literal in [
+        "A `one\ntwo` ![diagram](https://id.example.com/image)",
+        "A <span\nclass='x'>text</span> ![diagram](https://id.example.com/image)",
+        "Intro\n\t<!-- line 1\nline 2 -->",
+        "Intro\n\t<!-- line 1\nline 2 --> ![diagram](https://id.example.com/image)",
+    ] {
+        let source = format!("# Heading\n\n{literal}\n\n**Next** `code`");
+        let body = show(&source);
+        let (_, text) = body["text"].as_str().unwrap().split_once("\n\n").unwrap();
+        assert_eq!(text, format!("Heading\n\n{literal}\n\nNext code"));
+        let runs = body["runs"].as_array().unwrap();
+        assert!(runs
+            .iter()
+            .all(|r| r["attachment"] == false && r["link"] == ""));
+        for (part, size, bold, monospace) in [
+            ("Heading", 21, true, false),
+            ("Next", 16, true, false),
+            ("code", 15, false, true),
+        ] {
+            let run = runs.iter().find(|r| r["text"] == part).unwrap();
+            assert_eq!(run["size"], size);
+            assert_eq!(run["bold"], bold);
+            assert_eq!(run["monospace"], monospace);
+        }
+        control(&f, p, "reader_copy:personal:one");
+        let snapshot = inspect(&f, p);
+        assert_eq!(snapshot["clipboard"], source);
+        assert_eq!(
+            snapshot.directory("act_msg:personal:one")["text"],
+            "Heading"
+        );
+        message_command(&f, p, "personal:one", "Details…");
+        assert!(inspect(&f, p).directory("details_text")["text"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("\nOriginal message:\n{source}")));
         control(&f, p, "details_done");
     }
     let mixed = "**Title** <placeholder> *emphasis* ~~deleted~~\n\n---\n\n| A | B |\n| --- | --- |\n| **literal** | value |\n\n[1]: https://id.example.com\n\n<div>\n**raw HTML**\n</div>\n\n![diagram](https://id.example.com/image)\n\n**Before** ![diagram](https://id.example.com/image) **After**\n\n## Next\n\n[Docs][1]\n\n~~~swift\n**unfinished**";

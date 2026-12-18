@@ -1464,7 +1464,6 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
         layoutComposer()
         layoutWorkspaceChrome()
-        loadVisibleActivityBody()
         refreshMessageReader()
     }
 
@@ -1759,6 +1758,9 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         if activeDirectoryMode == .activity { renderActivityRows() }
         else { renderDirectoryRows(resetViewport: resetDirectoryViewport) }
         rebuildDirectoryFacetBar()
+        // A new projection can replace the selection. Repainting controls for
+        // a pending bulk removal alone must not start a read of its target.
+        loadVisibleActivityBody()
     }
 
     #if CITO_HEADLESS_ORACLE
@@ -1801,9 +1803,9 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func closeDirectoryPanel() {
+        directoryVisible = false
         dismissDirectorySheet()
         MenuControl.clearHoverWhere { $0.window === self.directoryPanel }
-        directoryVisible = false
         directorySessionMode = .standard
         previousFrontmostApp = nil
         directoryDirty = true
@@ -2433,6 +2435,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
         updateDirectorySelectionActions()
         updateDirectoryFacetStyles()
+        loadVisibleActivityBody()
     }
 
     func replyToActivity(_ item: ActivityItem) {

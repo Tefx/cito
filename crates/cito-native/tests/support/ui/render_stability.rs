@@ -1160,6 +1160,164 @@ fn activity_follows_reader_visibility_without_prefetching_the_compact_list() {
 }
 
 #[test]
+fn activity_resumes_visible_reads_when_directory_confirmations_settle() {
+    use super::directory::directory_command;
+
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let caller = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    f.tool("cito_listen", json!({"about":"Review"}), caller.clone());
+    for n in 1..=3 {
+        let message = format!("Review {n}: {} End {n}", "details ".repeat(80));
+        f.tool(
+            "cito_send",
+            json!({"to":"@self","message":message}),
+            caller.clone(),
+        );
+        wait(|| f.snapshot()["unread_count"] == n);
+    }
+    let ui = start(&f);
+    f.send(ui, f.snapshot());
+    f.send(
+        ui,
+        json!({"op":"test_open_panel","mode":"activity","width":719}),
+    );
+    f.send(ui, json!({"op":"test_clipboard","text":"Unchanged"}));
+    control(&f, ui, "act_filter:unread");
+    let page = f.action_ok(latest(&f, ui, "query_directory"));
+    let ids: Vec<_> = page["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            assert_eq!(item["message_truncated"], true);
+            item["signal_id"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(ids.len(), 3);
+    f.send(ui, page);
+    let resize = |width| {
+        f.send(
+            ui,
+            json!({"op":"test_resize_panel","width":width,"height":440}),
+        )
+    };
+    let escape = || f.send(ui, json!({"op":"test_directory_key","key":"escape"}));
+    let reads = || f.frames_for(ui, "read_activity_message").count();
+    let open = |id: &str, command| {
+        directory_command(&f, ui, id, command);
+        let sheet = inspect_mounted(&f, ui).directory("confirmation_sheet");
+        assert!(sheet["instance"].is_string(), "{command}");
+        sheet["instance"].clone()
+    };
+    let check_read = |index: usize, focus: &str| {
+        let pending = inspect_mounted(&f, ui);
+        assert!(pending.directory("confirmation_sheet").is_null());
+        assert_eq!(pending.directory("message_reader")["hidden"], false);
+        assert_eq!(pending["directory_selected_id"], ids[index]);
+        assert_eq!(reads(), index + 1);
+        let request = f
+            .frames_for(ui, "read_activity_message")
+            .next_back()
+            .unwrap();
+        assert_eq!(request["signal_id"], ids[index]);
+        let body = f.action_ok(request);
+        f.send(ui, body.clone());
+        let full = inspect_mounted(&f, ui);
+        assert!(full.directory("reader_text")["text"]
+            .as_str()
+            .unwrap()
+            .ends_with(body["message"].as_str().unwrap()));
+        for state in [pending, full] {
+            assert_eq!(state.directory(focus)["focused"], true, "{focus}");
+            assert_eq!(state["clipboard"], "Unchanged");
+        }
+        assert_eq!(reads(), index + 1);
+        assert_eq!(f.snapshot()["unread_count"], 3 - index);
+        for op in [
+            "ack_signals",
+            "mark_activity_read",
+            "clear_activity_history",
+            "copy_activity_message",
+        ] {
+            assert_eq!(f.frames_for(ui, op).count(), 0, "{op}");
+        }
+    };
+
+    // An exact removal stays valid across a resize, but not a change of target.
+    let row = format!("activity_row:local:{}", ids[0]);
+    open(&row, "Remove…");
+    escape();
+    assert_eq!(
+        inspect_mounted(&f, ui).directory("message_reader")["hidden"],
+        true
+    );
+    assert_eq!(reads(), 0);
+    open(&row, "Remove…");
+    resize(736);
+    assert_eq!(
+        inspect_mounted(&f, ui).directory("message_reader")["hidden"],
+        false
+    );
+    assert_eq!(reads(), 0);
+    escape();
+    check_read(0, "directory_table");
+
+    // Another client acknowledges only the selected message.
+    let replace = |index: usize| {
+        f.action_ok(json!({"op":"ack_signals","hub":"local","signal_id":ids[index]}));
+        let queries = f.frames_for(ui, "query_directory").count();
+        f.send(ui, f.snapshot());
+        wait(|| f.frames_for(ui, "query_directory").count() > queries);
+        f.send(ui, f.action_ok(latest(&f, ui, "query_directory")));
+        let replaced = inspect_mounted(&f, ui);
+        assert_eq!(replaced["directory_selected_id"], ids[index + 1]);
+        replaced
+    };
+    let sheet = open("activity_list_actions", "Mark All Read");
+    assert_eq!(
+        replace(0).directory("confirmation_sheet")["instance"],
+        sheet
+    );
+    assert_eq!(reads(), 1);
+    escape();
+    check_read(1, "activity_list_actions");
+
+    open(&format!("activity_row:local:{}", ids[1]), "Remove…");
+    assert_eq!(
+        replace(1).directory("directory_warning_label")["text"],
+        "The message changed. Review it and try again."
+    );
+    check_read(2, "directory_table");
+
+    // Neither submission nor its pending-control repaint may fetch the target.
+    resize(719);
+    for (invoker, command, op) in [
+        (
+            format!("activity_row:local:{}", ids[2]),
+            "Remove…",
+            "clear_activity_history",
+        ),
+        (
+            "activity_list_actions".into(),
+            "Clear History",
+            "clear_activity_history_protected",
+        ),
+    ] {
+        control(&f, ui, "close_directory");
+        f.send(ui, json!({"op":"test_open_panel","mode":"activity"}));
+        f.send(ui, f.action_ok(latest(&f, ui, "open_directory")));
+        open(&invoker, command);
+        resize(736);
+        control(&f, ui, "confirmation_accept");
+        assert_eq!(latest(&f, ui, op)["op"], op);
+        assert_eq!(reads(), 3);
+        resize(719);
+    }
+}
+
+#[test]
 fn timed_out_send_settles_from_the_daemons_reference_without_replacing_a_new_edit() {
     use super::lazy_rendering::render_state;
 

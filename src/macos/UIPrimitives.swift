@@ -261,6 +261,11 @@ extension Companion {
         }
         sheet.finish(outcome == .confirmed)
         if outcome == .stale { sheet.binding?.showStaleNotice() }
+        // A projection may have selected another preview while the sheet
+        // blocked reads. Settle stale notices before issuing a new request.
+        if outcome != .confirmed, let parent = sheet.parent, parent === directoryPanel {
+            loadVisibleActivityBody()
+        }
     }
 }
 

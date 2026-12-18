@@ -83,9 +83,9 @@ extension Companion {
             "Your editable text will be removed. This will not cancel the message already submitted."
         let alert = makeConfirmationAlert(title: "Discard this draft?", detail: detail, confirm: "Discard Draft", destructive: true)
         presentConfirmationSheet(alert, over: panel) { [weak self] confirmed in
-            guard let self, confirmed,
-                  self.composerState.draft?.intent.key == draft.intent.key else { return }
-            self.closeComposer()
+            guard let self, confirmed else { return }
+            if composerState.draft?.intent.key == draft.intent.key { closeComposer() }
+            loadVisibleActivityBody()
         }
     }
 }

@@ -125,7 +125,9 @@ extension Companion {
         })
         presentConfirmationSheet(alert, over: window, from: invoker, binding: binding) { [weak self] confirmed in
             self?.refreshMessageReader()
-            if confirmed { self?.submitActivityBulk(intent, snapshot: snapshot, scope: scope) }
+            guard confirmed else { return }
+            if intent == .markRead { self?.loadVisibleActivityBody() }
+            self?.submitActivityBulk(intent, snapshot: snapshot, scope: scope)
         }
     }
 
