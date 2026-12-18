@@ -85950,7 +85950,7 @@ phases:
   - id: v110.repair-c5-gap-and-link-label
     name: Close C5 Reference-Tail, Inline-Code Link-Label & Positionless Image-Gap
       Closure + Release Closure
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Monotonic\
       \ Tier-1 closure (`11/12 PROVEN`, `C5` only remaining) executing the exact Architect\
@@ -86090,3 +86090,29 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-18T16:05:02.463166Z'
+    done_at: '2026-12-18T16:49:00.921490+00:00'
+    evidence: "Integrated rebased commit 5ae799fb0e8aa705ef65c88a0b28741c07328e9b\
+      \ (from worker commit 54c0c7e4afaedc8c1eee7986703640de20c404ef) onto ux/experience-rebuild\
+      \ (allowed paths only, clean worktree removed and pruned, empty 6d554914..HEAD\
+      \ core/site/packaging diff, empty 134e3cf4..HEAD C4/sibling Swift diff, cargo\
+      \ fmt --check PASS, CodeGraph synced).\n\nVerified by senior-engineer 429283f7\
+      \ + direct diff inspection:\n- Closed all 3 G7 findings in src/macos/MessageReaderView.swift:158-395:\n\
+      \  - Replaced closesTail with afterClosedTail(_:) -> Substring?, separating\
+      \ [ref] labels (\\ escapes + balanced [] only, zero <>/'/\" quoting) from inline\
+      \ (dest \"title\") parsing.\n  - Replaced boundedLabel byte arithmetic with\
+      \ a linear lines[end - 1] token scan sharing closingTicks(in:count:) (handling\
+      \ \\ escapes, same-line balanced backticks, afterMultilineCode, openBrackets\
+      \ || start < end, <...> autolinks on link runs, and afterClosedTail tail jumping,\
+      \ rejecting lines with any unclosed tail).\n  - Updated checkedImageGap to inspect\
+      \ every \"![\" occurrence (requiring \"]\"\" immediately and afterClosedTail\
+      \ when followed by \"(\" or \"[\"), blocking closure borrowing across mixed\
+      \ gap images.\n- Added 25 new G7 + discriminating control cases in crates/cito-native/tests/support/ui/directory.rs:8275-8535\
+      \ (both orders of mixed image gaps, two bounded images, code/mixed/bracket/unmatched/multiline\
+      \ link labels, reference labels with </\"/', equal-width closed+unclosed links,\
+      \ inertness, active links, clean excerpts, Copy, and Details).\n- Full matching-code\
+      \ receipts at unchanged version 0.32.0 (/tmp/cito-v110-c5v5-{fmt,swift,clippy,release,signatures,smoke,targeted,native,boundaries}.log):\
+      \ 88/88 targeted UI (60 directory + 28 render_stability), 717 passed / 0 failed\
+      \ / 4 ignored on serial --test native with Python 3.11 in PATH, Clippy -D warnings,\
+      \ 2/2 Swift -warnings-as-errors, locked 0.32.0 release build, 8/8 strict codesign,\
+      \ 0/0 HeadlessOracle, cito v0.32.0, and isolated packaged daemon <-> AppKit\
+      \ smoke (unread 0 -> 1 -> 0)."
