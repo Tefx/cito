@@ -148,7 +148,11 @@ final class MessageReaderView: NSView {
         var logicalLine = 0
         var columnCorrection = 0
         var literalBlocks = Set<PresentationIntent?>()
-        var literalBlockEndLine: [PresentationIntent?: Int] = [:]
+        var unboundedLiteralBlocks = Set<PresentationIntent?>()
+        func markUnbounded() {
+            literalBlocks.insert(positionedIntent)
+            unboundedLiteralBlocks.insert(positionedIntent)
+        }
         var literalRuns: [Int: String] = [:]
         var positions = [ClosedRange<Int>?](repeating: nil, count: runs.count)
         for (index, run) in runs.enumerated() {
@@ -161,13 +165,18 @@ final class MessageReaderView: NSView {
             guard let position = run.markdownSourcePosition else {
                 if inline.contains(.lineBreak), lines.indices.contains(physicalLine - 1),
                    lines[physicalLine - 1].last == "\\" { lineCorrection += 1 }
-                if inline.contains(.lineBreak) || inline.contains(.softBreak) { physicalLine += 1 }
+                if inline.contains(.lineBreak) || inline.contains(.softBreak) {
+                    physicalLine += 1
+                } else if positionedIntent?.components.first?.kind != .thematicBreak,
+                          run.imageURL == nil || literalBlocks.contains(positionedIntent) {
+                    markUnbounded()
+                }
                 continue
             }
-            // A failed correction invalidates the other runs of this block,
-            // not the independent source positions of the next block.
-            guard !literalBlocks.contains(positionedIntent) else { continue }
-            defer { if positions[index] == nil { literalBlocks.insert(positionedIntent) } }
+            // A literal block can still have a proven physical extent. Keep
+            // positioning its remaining runs unless a boundary was lost.
+            guard !unboundedLiteralBlocks.contains(positionedIntent) else { continue }
+            defer { if positions[index] == nil { markUnbounded() } }
             let start = position.startLine + lineCorrection
             var end = position.endLine + lineCorrection
             guard start > 0, start <= end, end <= lines.count else { continue }
@@ -182,12 +191,12 @@ final class MessageReaderView: NSView {
                     // A tab can invalidate the byte column without losing the physical tail.
                     let opening = lines[start - 1].utf8
                     let column = position.startColumn - 1 + columnCorrection
-                    guard column >= 0, let lower = opening.index(opening.startIndex, offsetBy: column, limitedBy: opening.endIndex),
-                          lower < opening.endIndex, opening[lower] == UInt8(ascii: "<") else {
-                        literalBlockEndLine[positionedIntent] = end
-                        continue
+                    if column >= 0, let lower = opening.index(opening.startIndex, offsetBy: column, limitedBy: opening.endIndex),
+                       lower < opening.endIndex, opening[lower] == UInt8(ascii: "<") {
+                        literalRuns[index] = String(source[lower..<closing.upperBound])
+                    } else {
+                        literalBlocks.insert(positionedIntent)
                     }
-                    literalRuns[index] = String(source[lower..<closing.upperBound])
                     columnCorrection = lines[end - 1].utf8.distance(from: lines[end - 1].utf8.startIndex, to: closing.upperBound) - position.endColumn
                 }
             } else if start == end, inline.contains(.code) {
@@ -280,14 +289,18 @@ final class MessageReaderView: NSView {
         // longer reliable, do not mix raw and rendered text on those lines.
         if !imageLines.isEmpty {
             for (run, position) in zip(runs, positions) {
-                guard let position else { continue }
-                let intent = run.presentationIntent
-                if let end = literalBlockEndLine[intent] {
-                    literalBlockEndLine[intent] = max(end, position.upperBound)
-                } else if position.lowerBound < position.upperBound, imageLines.intersects(integersIn: position),
-                          literalBlocks.insert(intent).inserted {
-                    literalBlockEndLine[intent] = position.upperBound
+                if let position, position.lowerBound < position.upperBound, imageLines.intersects(integersIn: position) {
+                    literalBlocks.insert(run.presentationIntent)
                 }
+            }
+        }
+        // Only a fully bounded block may release later lines to a positionless rule.
+        var literalBlockEndLine: [PresentationIntent?: Int] = [:]
+        if !literalBlocks.isEmpty {
+            for (run, position) in zip(runs, positions) {
+                let intent = run.presentationIntent
+                guard let position, literalBlocks.contains(intent), !unboundedLiteralBlocks.contains(intent) else { continue }
+                literalBlockEndLine[intent] = max(literalBlockEndLine[intent] ?? 0, position.upperBound)
             }
         }
         func appendLiteral(_ value: String) {
@@ -462,10 +475,22 @@ final class MessageReaderView: NSView {
                 case .codeBlock:
                     // Indented code spans trailing blank lines that aren't in its text.
                     while lastLine > position.lowerBound && lines[lastLine - 1].allSatisfy(\.isWhitespace) { lastLine -= 1 }
-                case .header(let level) where lastLine < lines.count &&
-                    !lines[position.lowerBound - 1].prefix(max(0, (run.markdownSourcePosition?.startColumn ?? 1) - 1)).contains("#"):
-                    let underline = lines[lastLine].trimmingCharacters(in: .whitespaces)
-                    if !underline.isEmpty && underline.allSatisfy({ $0 == (level == 1 ? "=" : "-") }) { lastLine += 1 }
+                case .header(let level) where level <= 2 && lastLine == position.upperBound && lastLine < lines.count &&
+                    (index + 1 == runs.count || runs[index + 1].presentationIntent != intent):
+                    // The opening run distinguishes ATX from Setext; only the
+                    // final run can own the following underline, exactly once.
+                    var first = index
+                    while first > 0 && runs[first - 1].presentationIntent == intent { first -= 1 }
+                    guard let opening = positions[first], let column = runs[first].markdownSourcePosition?.startColumn,
+                          !lines[opening.lowerBound - 1].utf8.prefix(max(0, column - 1)).contains(UInt8(ascii: "#")) else { break }
+                    var underline = lines[lastLine]
+                    for component in intent.components.dropFirst().reversed() where component.kind == .blockQuote {
+                        underline = underline.drop { $0 == " " || $0 == "\t" }
+                        guard underline.first == ">" else { underline = ""; break }
+                        underline = underline.dropFirst()
+                    }
+                    let trimmed = underline.trimmingCharacters(in: .whitespaces)
+                    if !trimmed.isEmpty && trimmed.allSatisfy({ $0 == (level == 1 ? "=" : "-") }) { lastLine += 1 }
                 default: break
                 }
             }

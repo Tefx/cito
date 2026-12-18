@@ -8272,6 +8272,25 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             message.lines().next().unwrap().trim()
         );
     }
+    let check_inert = |source: &str, rendered: &str| {
+        let body = show(source);
+        let (_, text) = body["text"].as_str().unwrap().split_once("\n\n").unwrap();
+        assert_eq!(text, rendered, "{source:?}");
+        assert!(body["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|run| run["attachment"] == false && run["link"] == ""));
+        control(&f, p, "reader_copy:personal:one");
+        assert_eq!(inspect(&f, p)["clipboard"], source);
+        message_command(&f, p, "personal:one", "Details…");
+        assert!(inspect(&f, p).directory("details_text")["text"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("\nOriginal message:\n{source}")));
+        control(&f, p, "details_done");
+        body
+    };
     for (source, rendered) in [
         ("A `code\nline 2` B\n\nNext", "A code line 2 B\n\nNext"),
         (
@@ -8299,22 +8318,87 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             "A `one\ntwo` ![diagram](https://id.example.com/image)",
         ),
     ] {
-        let body = show(source);
-        let (_, text) = body["text"].as_str().unwrap().split_once("\n\n").unwrap();
-        assert_eq!(text, rendered, "{source:?}");
-        assert!(body["runs"]
-            .as_array()
-            .unwrap()
+        check_inert(source, rendered);
+    }
+    for (source, rendered, title, size) in [
+        (
+            "> Chapter\n> ---\n>\n> ***",
+            "▎ Chapter\n\n⸻",
+            "Chapter",
+            20,
+        ),
+        (
+            "> Chapter\n> ---\n>\n> Next",
+            "▎ Chapter\n\n▎ Next",
+            "Chapter",
+            20,
+        ),
+        (
+            "> > Chapter\n> > ===\n>\n> ---",
+            "▎ Chapter\n\n⸻",
+            "Chapter",
+            21,
+        ),
+        (
+            "- > Chapter\n  > ---\n\n  ***",
+            "▎ • Chapter\n\n⸻",
+            "Chapter",
+            20,
+        ),
+        (
+            "**Bold** Chapter\n---\n---\n\nNext",
+            "Bold Chapter\n⸻\n\nNext",
+            "Bold Chapter",
+            20,
+        ),
+        (
+            "Issue #1 *Note*\n---\n\n***",
+            "Issue #1 Note\n\n⸻",
+            "Issue #1 Note",
+            20,
+        ),
+        ("## A *note*\n---", "A note\n⸻", "A note", 20),
+    ] {
+        let body = check_inert(source, rendered);
+        let runs = body["runs"].as_array().unwrap();
+        let heading: String = runs
             .iter()
-            .all(|run| run["attachment"] == false && run["link"] == ""));
-        control(&f, p, "reader_copy:personal:one");
-        assert_eq!(inspect(&f, p)["clipboard"], source);
-        message_command(&f, p, "personal:one", "Details…");
-        assert!(inspect(&f, p).directory("details_text")["text"]
-            .as_str()
-            .unwrap()
-            .ends_with(source));
-        control(&f, p, "details_done");
+            .filter(|r| r["size"] == size && r["bold"] == true)
+            .map(|r| r["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(heading, title, "{source:?}");
+        if rendered.ends_with("Next") {
+            let next = runs.last().unwrap();
+            assert!(next["text"].as_str().unwrap().ends_with("Next"), "{runs:?}");
+            assert_eq!(next["size"], 16);
+            assert_eq!(next["bold"], false);
+        }
+        assert_eq!(
+            inspect(&f, p).directory("act_msg:personal:one")["text"],
+            title
+        );
+    }
+    // Without a proven paragraph extent, keep the entire gap literal rather
+    // than guessing which marker belongs to the positionless rule.
+    for literal in [
+        "[\n    ***\n](https://id.example.com/x)",
+        "Intro\n\t<!-- line 1\nline 2 -->\n![](https://id.example.com/x)",
+    ] {
+        let body = check_inert(
+            &format!("# H\n\n{literal}\n\n***\n\n**Next**"),
+            &format!("H\n\n{literal}\n\n***\n\nNext"),
+        );
+        for (part, size) in [("H", 21), ("Next", 16)] {
+            assert!(body["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["text"] == part && r["size"] == size && r["bold"] == true));
+        }
+        assert_eq!(
+            inspect(&f, p).directory("act_msg:personal:one")["text"],
+            "H"
+        );
     }
     let deep_rule = format!("{}***", "- ".repeat(36));
     for (literal, expected, rule) in [
@@ -8340,6 +8424,25 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             true,
         ),
         ("Intro\n\t<!-- line 1\n    ***\nline 2 -->", None, true),
+        ("Intro\n\t<!-- line 1\nline 2 -->\n    ***", None, true),
+        ("Intro\n\t<!-- line 1\nline 2 -->\n    ---", None, true),
+        ("Intro\n\t<!-- line 1\nline 2 -->\n    ___", None, true),
+        (
+            "Intro\n\t<!-- line 1\nline 2 -->\n\t***\ntrailing text",
+            None,
+            true,
+        ),
+        (
+            "Intro\n\t<!-- line 1\nline 2 --> `code`\n    ***",
+            None,
+            true,
+        ),
+        (
+            "A `one\ntwo` ![diagram](https://id.example.com/image)\n    ***",
+            None,
+            true,
+        ),
+        ("![](https://id.example.com/x)", None, true),
         (">\t***", Some("⸻"), true),
         (">  \t***", Some("⸻"), true),
         (">>\t***", Some("⸻"), true),
@@ -8427,23 +8530,26 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             ("**Next** `code`", "Next code")
         };
         let source = format!("# Heading\n\n{literal}\n\n{suffix}");
-        let body = show(&source);
-        let (_, text) = body["text"].as_str().unwrap().split_once("\n\n").unwrap();
-        let expected = expected.unwrap_or(literal);
-        assert_eq!(
-            text,
-            format!("Heading\n\n{expected}\n\n{rendered}"),
-            "{source:?}"
-        );
+        let text = expected.unwrap_or(literal);
+        let body = check_inert(&source, &format!("Heading\n\n{text}\n\n{rendered}"));
         let runs = body["runs"].as_array().unwrap();
-        if expected.ends_with("***") {
+        if expected.is_some_and(|text| text.ends_with("***")) {
             assert!(runs
                 .iter()
                 .any(|r| r["monospace"] == true && r["text"].as_str().unwrap().trim() == "***"));
         }
-        assert!(runs
-            .iter()
-            .all(|r| r["attachment"] == false && r["link"] == ""));
+        if expected.is_none() {
+            for line in literal.lines().filter(|line| !line.trim().is_empty()) {
+                assert!(
+                    runs.iter()
+                        .any(|r| r["text"].as_str().unwrap().contains(line)
+                            && r["monospace"] == false
+                            && r["bold"] == false
+                            && r["size"] == 16),
+                    "{line:?}: {runs:?}"
+                );
+            }
+        }
         for (part, size, bold, monospace) in [
             ("Heading", 21, true, false),
             ("Next", 16, true, false),
@@ -8457,19 +8563,10 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             assert_eq!(run["bold"], bold);
             assert_eq!(run["monospace"], monospace);
         }
-        control(&f, p, "reader_copy:personal:one");
-        let snapshot = inspect(&f, p);
-        assert_eq!(snapshot["clipboard"], source);
         assert_eq!(
-            snapshot.directory("act_msg:personal:one")["text"],
+            inspect(&f, p).directory("act_msg:personal:one")["text"],
             "Heading"
         );
-        message_command(&f, p, "personal:one", "Details…");
-        assert!(inspect(&f, p).directory("details_text")["text"]
-            .as_str()
-            .unwrap()
-            .ends_with(&format!("\nOriginal message:\n{source}")));
-        control(&f, p, "details_done");
     }
     let mixed = "**Title** <placeholder> *emphasis* ~~deleted~~\n\n---\n\n| A | B |\n| --- | --- |\n| **literal** | value |\n\n[1]: https://id.example.com\n\n<div>\n**raw HTML**\n</div>\n\n![diagram](https://id.example.com/image)\n\n**Before** ![diagram](https://id.example.com/image) **After**\n\n## Next\n\n[Docs][1]\n\n~~~swift\n**unfinished**";
     let body = show(mixed);
