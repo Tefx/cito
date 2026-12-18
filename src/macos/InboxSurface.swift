@@ -9,6 +9,8 @@ final class WorkspaceView: NSView {
     var onResize: (() -> Void)?
     var onWindowUpdate: (() -> Void)?
     var reading = false
+    // One automatic attempt per selection presentation; failures leave a manual retry.
+    var attemptedActivityBody: ActivityIdentity?
     var compact: Bool { bounds.width < 720 }
     var listWidth: CGFloat { min(480, max(308, (bounds.width * 0.43).rounded())) }
 
@@ -44,13 +46,13 @@ extension Companion {
     }
 
     private var activityAuthorities: [Hub] {
-        hubs.filter { $0.enabled && (directoryHub.isEmpty || $0.name == directoryHub) }.sorted { $0.name < $1.name }
+        hubs.filter { $0.hasEstablishedAuthority && (directoryHub.isEmpty || $0.name == directoryHub) }.sorted { $0.name < $1.name }
     }
 
     func activityBulkCount(_ intent: ActivityBulkIntent) -> Int {
         guard pendingBulkActivityRequest == nil, activeDirectoryMode == .activity, activityResultsUsable,
               intent.token(in: activityProjection.protectedBulk) != nil else { return 0 }
-        return intent == .markRead ? activityUnreadCount : activityTotal ?? 0
+        return intent == .markRead ? activityProjection.protectedBulk?.mark_read_count ?? activityUnreadCount : activityTotal ?? 0
     }
 
     func updateActivityBulkMenu(_ control: MenuControl) {
@@ -59,23 +61,30 @@ extension Companion {
         let scope = workspaceNavigation.scope
         let revision = workspaceNavigation.scopeRevision
         let visit = directoryVisitGeneration
+        let bulk = activityProjection.protectedBulk
         let unread = activityUnreadCount
+        let skipped = scope.directoryHub.isEmpty ? bulk?.skipped_unread_count ?? 0 : 0
+        let clearHelp = bulk?.supported == true && scope.directoryHub.isEmpty && bulk?.clearHistoryToken == nil && (activityTotal ?? 0) > 0 ?
+            "Clear History is unavailable across all Hubs while inactive Hubs have retained messages. Select an active Hub or remove retained messages individually." : nil
         for intent: ActivityBulkIntent in [.markRead, .clearHistory] {
             let count = activityBulkCount(intent)
-            let snapshot = intent.token(in: activityProjection.protectedBulk)
-            menu.addCommand(intent.title, enabled: count > 0 && snapshot != nil) { [weak self, weak control] in
+            let snapshot = intent.token(in: bulk)
+            menu.addCommand(intent.title, enabled: count > 0 && snapshot != nil, help: intent == .clearHistory ? clearHelp : nil) { [weak self, weak control] in
                 guard let self, let snapshot, self.activeDirectoryMode == .activity,
                       self.directoryVisible, self.directoryVisitGeneration == visit, self.workspaceNavigation.scopeRevision == revision,
                       self.activityResultsUsable, !self.showingCompactReader, self.pendingBulkActivityRequest == nil,
                       self.activityProjection.protectedBulk?.supported == true, self.hasActivityAuthorities(authorities) else { return }
-                self.confirmActivityBulk(intent, snapshot: snapshot, count: count, unread: unread, authorities: authorities,
+                self.confirmActivityBulk(intent, snapshot: snapshot, count: count, unread: unread,
+                                         skipped: skipped, authorities: authorities,
                                          scope: scope, revision: revision, visit: visit, invoker: control)
             }
         }
         control.menu = menu
         control.isEnabled = menu.items.contains(where: \.isEnabled)
-        control.toolTip = activityProjection.protectedBulk?.supported == true ? "List Actions" :
-            "List actions require a newer Cito daemon. Individual message actions remain available."
+        let help = clearHelp ?? (bulk?.supported == true ? nil :
+            "List actions require a newer Cito daemon. Individual message actions remain available.")
+        control.toolTip = help ?? "List Actions"
+        control.setAccessibilityHelp(help)
     }
 
     private func hasActivityAuthorities(_ authorities: [Hub]) -> Bool {
@@ -85,7 +94,7 @@ extension Companion {
     }
 
     private func confirmActivityBulk(_ intent: ActivityBulkIntent, snapshot: String, count: Int, unread: Int,
-                                     authorities: [Hub], scope: WorkspaceNavigation.Scope, revision: Int, visit: Int,
+                                     skipped: Int, authorities: [Hub], scope: WorkspaceNavigation.Scope, revision: Int, visit: Int,
                                      invoker: NSView?) {
         guard let window = directoryPanel, confirmationSheet == nil else { return }
         let filter = scope.activeActivityFilter == .me ? "For Me" : scope.activeActivityFilter == .unread ? "Unread" : "All Activity"
@@ -94,9 +103,10 @@ extension Companion {
             return "\(hub.name) (\(user))"
         }
         let search = scope.directoryQuery.isEmpty ? "None" : scope.directoryQuery
-        let consequence = intent == .markRead ? "Mark \(unread) unread inbox messages read across devices. No history will be removed." :
+        let consequence = intent == .markRead ? "Mark \(count) unread inbox messages read across devices. No history will be removed." :
             "Remove \(count) local history records and mark \(unread) unread inbox messages read across devices. Agent work is not removed."
-        let description = "Hub and account: \(accounts.isEmpty ? "Unavailable" : accounts.joined(separator: ", "))\nFilter: \(filter) · Search: \(search)\n\(consequence)"
+        let retained = intent == .markRead && skipped > 0 ? "\nSkipped: \(skipped) unread on disabled or signed-out Hubs will stay unread." : ""
+        let description = "Hub and account: \(accounts.isEmpty ? "Unavailable" : accounts.joined(separator: ", "))\nFilter: \(filter) · Search: \(search)\n\(consequence)\(retained)"
         let alert = makeConfirmationAlert(title: "\(intent.title)?", detail: description,
             confirm: intent.title, destructive: intent == .clearHistory)
         let binding = ConfirmationSheet.Binding(isCurrent: { [weak self] in
@@ -159,13 +169,27 @@ extension Companion {
               let item = selectedActivity else { return }
         directoryTableView?.scrollRowToVisible(row)
         workspaceView?.reading = true
-        if activityResultsUsable, item.message_truncated == true, activityBody?.identity != item.activityIdentity { requestActivityBody(item) }
-        refreshMessageReader()
         layoutWorkspaceChrome()
+        refreshMessageReader()
         if composerRepliesToSelection { directoryPanel?.makeFirstResponder(composerInputField) }
         else if editing && item.replyTarget != nil && !hasUnsavedComposerText { replyToActivity(item) }
         else if workspaceView?.compact == true { directoryPanel?.makeFirstResponder(workspaceView?.reader.back) }
         updateDirectoryShortcuts()
+    }
+
+    func activityActionOwner(for identity: ActivityIdentity) -> MessageReaderView.ActionOwner {
+        .init(visit: directoryVisitGeneration, scopeRevision: workspaceNavigation.scopeRevision,
+              hub: hubs.first { $0.name == identity.hub && $0.enabled })
+    }
+
+    func canCopyActivity(_ item: ActivityItem) -> Bool {
+        pendingMessageCopy == nil && (item.message_truncated != true || activitySnapshot != nil)
+    }
+
+    func loadVisibleActivityBody() {
+        guard let workspace = workspaceView, !workspace.reader.isHidden, let item = selectedActivity,
+              workspace.attemptedActivityBody != item.activityIdentity else { return }
+        requestActivityBody(item)
     }
 
     func refreshMessageReader() {
@@ -176,17 +200,13 @@ extension Companion {
         }
         let item = presentedActivity(selected)
         let identity = item.activityIdentity
-        let visit = directoryVisitGeneration
-        let revision = workspaceNavigation.scopeRevision
-        let authority = hubs.first { $0.name == identity.hub && $0.enabled }
+        let owner = activityActionOwner(for: identity)
         func command(_ name: String, _ id: String, enabled: Bool = true, style: MenuControl.Style = .neutral,
                      run: @escaping (Companion, ActivityItem, MenuControl) -> Void) -> MessageReaderView.Action {
             .init(title: name, id: "\(id):\(identity.controlID)", enabled: enabled && activityResultsUsable, style: style) { [weak self] control in
                 guard let self, self.directoryVisible, self.activityResultsUsable, !self.activityClearConfirm,
-                      self.directoryVisitGeneration == visit, self.workspaceNavigation.scopeRevision == revision,
-                      let current = self.selectedActivity, current.activityIdentity == identity else { return }
-                let live = self.hubs.first { $0.name == identity.hub && $0.enabled }
-                guard authority.map({ $0.sharesChannelAuthority(with: live) }) ?? (live == nil) else { return }
+                      let current = self.selectedActivity, current.activityIdentity == identity,
+                      owner == self.activityActionOwner(for: identity) else { return }
                 run(self, self.presentedActivity(current), control)
             }
         }
@@ -194,19 +214,18 @@ extension Companion {
         if item.isIncomingHuman && !composerRepliesToSelection {
             commands.append(command("Reply", "reader_reply", enabled: item.replyTarget != nil, style: .prominent) { app, item, _ in app.replyToActivity(item) })
         }
-        let canCopy = pendingMessageCopy == nil && (item.message_truncated != true || activitySnapshot != nil)
-        commands.append(command("Copy", "reader_copy", enabled: canCopy) { app, item, _ in app.copyActivity(item) })
-        commands.append(command("Details", "activity_details") { app, item, _ in app.showActivityDetails(item) })
+        commands.append(command("Copy", "reader_copy", enabled: canCopyActivity(item)) { app, item, _ in app.copyActivity(item) })
+        if item.isUnreadHuman {
+            commands.append(command("Mark Read", "mark_read_activity", enabled: canMarkActivityRead) { app, item, _ in app.markActivityRead(item) })
+        }
         var messageActions = command("Message Actions…", "reader_actions") { _, _, control in
             if let menu = control.menu { control.popUpActionMenu(menu) }
         }
         let menu = NSMenu(title: "Message Actions")
         let menuID = messageActions.id
-        if item.isUnreadHuman {
-            let mark = command("Mark Read", "mark_read_activity", enabled: canMarkActivityRead) { app, item, _ in app.markActivityRead(item) }
-            menu.addCommand(mark.title, enabled: mark.enabled) { [weak reader] in
-                if let control = reader?.commandControl(menuID) { mark.run(control) }
-            }
+        let details = command("Details…", "activity_details") { app, item, _ in app.showActivityDetails(item) }
+        menu.addCommand(details.title, enabled: details.enabled) { [weak reader] in
+            if let control = reader?.commandControl(menuID) { details.run(control) }
         }
         let remove = command("Remove…", "reader_remove", enabled: canDeleteActivity) { app, item, control in
             app.deleteActivity(item, from: control)
@@ -223,12 +242,11 @@ extension Companion {
         if item.message_truncated == true {
             commands.append(command("Load Full Message", "expand_activity", enabled: !waiting && activitySnapshot != nil) { app, item, _ in app.requestActivityBody(item) })
         }
-        reader.show(item, waiting: waiting, commands: commands,
-                    owner: .init(visit: visit, scopeRevision: revision, hub: authority))
+        reader.show(item, waiting: waiting, commands: commands, owner: owner)
         reader.copyButton(for: identity)?.showFeedback(key: item.copyFeedbackKey)
     }
 
-    private func showActivityDetails(_ item: ActivityItem) {
+    func showActivityDetails(_ item: ActivityItem) {
         let address = item.target_display_address.flatMap { $0.trimmedWhitespace.isEmpty ? nil : $0 }
         let scopedID = item.target_scoped_id.flatMap { $0.trimmedWhitespace.isEmpty ? nil : $0 }
         let details = ["Hub: \(item.hub)", "Signal ID: \(item.signal_id)", "From: \(item.from_scoped_id ?? item.readerSender)",

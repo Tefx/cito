@@ -22,6 +22,55 @@ pub(super) fn update_fixture(
 }
 
 #[test]
+fn inbox_bulk_uses_established_hubs_and_preserves_legacy_counts() {
+    let _lock = serial();
+    let (f, ui) = ui_fixture();
+    let mut snapshot = state();
+    snapshot["hubs"][0]["principal_id"] = json!("alice-id");
+    snapshot["hubs"][1]["auth_mode"] = json!("oidc");
+    snapshot["hubs"][1]["principal_id"] = Value::Null;
+    snapshot["hubs"][1]["status"] = json!("auth_required");
+    send_ui_fixture(&f, ui, snapshot);
+    control(&f, ui, "open_activity");
+    let mut page = json!({"op":"directory","peers":[],"activity":[],"activity_total":3,"activity_unread_count":3,
+        "activity_bulk":{"version":1,"mark_read_snapshot":"eligible","mark_read_count":1,"skipped_unread_count":2}});
+    send_fixture(&f, ui, page.clone());
+    let list = inspect(&f, ui).directory("activity_list_actions");
+    assert_eq!(list["options"][0]["enabled"], true);
+    assert_eq!(list["options"][1]["enabled"], false);
+    for help in [&list["tooltip"], &list["options"][1]["tooltip"]] {
+        assert!(help
+            .as_str()
+            .unwrap()
+            .contains("Select an active Hub or remove retained messages individually"));
+    }
+    let confirm = || {
+        f.send(ui, json!({"op":"test_directory_menu_command","id":"activity_list_actions","title":"Mark All Read"}));
+        let sheet = inspect(&f, ui).directory("confirmation_sheet");
+        assert_eq!(sheet["message_text"], "Mark All Read?");
+        assert_eq!(sheet["alert_style"], "informational");
+        let detail = sheet["informative_text"].as_str().unwrap().to_owned();
+        control(&f, ui, "confirmation_cancel");
+        detail
+    };
+    let detail = confirm();
+    assert!(detail.contains("personal ("), "{detail}");
+    assert!(!detail.contains("work ("), "{detail}");
+    assert!(
+        detail.contains("Mark 1 unread") && detail.contains("Skipped: 2 unread"),
+        "{detail}"
+    );
+    page["activity_bulk"] = json!({"version":1,"mark_read_snapshot":"legacy"});
+    send_fixture(&f, ui, page);
+    let legacy = confirm();
+    assert!(
+        legacy.contains("Mark 3 unread") && !legacy.contains("Skipped:"),
+        "{legacy}"
+    );
+    assert_eq!(f.frames_for(ui, "mark_activity_read").count(), 0);
+}
+
+#[test]
 fn global_shortcut_projects_committed_choices_and_runtime_conflict_separately() {
     let _lock = serial();
     let (f, ui) = ui_fixture();

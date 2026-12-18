@@ -1006,14 +1006,13 @@ fn activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply() {
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_activity");
-    let item = json!({"hub":"personal","signal_id":"review","listener_id":"inbox","from_user":"bob","from_host_name":"laptop","from_scoped_id":"personal:sender","can_reply":true,"target_harness":"human","target_title":"Inbox","in_reply_to":"parent","reply_preview":"3. **Please** `review`\n4. Later","message":"**Partial","message_truncated":true,"created_at":"2030-01-01T00:00:00Z","unread":true});
+    let item = json!({"hub":"personal","signal_id":"review","listener_id":"inbox","from_user":"bob","from_host_name":"laptop","from_scoped_id":"personal:sender","can_reply":true,"target_harness":"human","target_title":"Inbox","in_reply_to":"parent","reply_preview":"3. **Please** `review`\n4. Later","message":"**Partial** `preview`","message_truncated":true,"created_at":"2030-01-01T00:00:00Z","unread":true});
     send_fixture(
         &f,
         p,
         json!({"op":"directory","peers":[],"activity":[item],"activity_total":1,"activity_filter":"me","activity_query":"","activity_snapshot":"1:fixture"}),
     );
-    assert_eq!(f.frames_for(p, "read_activity_message").count(), 0);
-    control(&f, p, "activity_row:personal:review");
+    assert_eq!(inspect(&f, p).directory("message_reader")["hidden"], false);
     let awaiting = latest(&f, p, "read_activity_message");
     assert_eq!(
         inspect(&f, p).directory("expand_activity:personal:review")["enabled"],
@@ -1023,7 +1022,12 @@ fn activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply() {
     let pending = inspect(&f, p).directory("reader_text");
     let text = pending["text"].as_str().unwrap();
     assert!(text.contains("In reply to: Please review\n"));
-    assert!(text.ends_with("**Partial\n\nLoading the full message…"));
+    assert!(text.ends_with("Partial preview\n\nLoading the full message…"));
+    assert!(pending["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|run| run["text"] == "Partial" && run["bold"] == true));
     f.send(p, json!({"op":"error","source_op":"read_activity_message","request_id":awaiting["request_id"],"error":"Message unavailable"}));
     let failed = inspect(&f, p);
     assert!(failed.directory("reader_text")["text"]
@@ -1035,6 +1039,7 @@ fn activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply() {
         failed.directory("expand_activity:personal:review")["enabled"],
         true
     );
+    assert_eq!(f.frames_for(p, "read_activity_message").count(), 1);
     control(&f, p, "expand_activity:personal:review");
     let body = latest(&f, p, "read_activity_message");
     assert_ne!(body["request_id"], awaiting["request_id"]);
@@ -1074,6 +1079,84 @@ fn activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply() {
         sent.directory("reader_reply:personal:review")["enabled"],
         true
     );
+}
+
+#[test]
+fn activity_follows_reader_visibility_without_prefetching_the_compact_list() {
+    let _lock = serial();
+    let (f, p) = ui_fixture();
+    send_ui_fixture(&f, p, state());
+    let open = |width| {
+        f.send(
+            p,
+            json!({"op":"test_open_panel","mode":"activity","width":width}),
+        )
+    };
+    let items = ["one", "two"].map(|id| json!({"hub":"personal","signal_id":id,"listener_id":"inbox","from_user":"bob","from_host_name":"desktop","target_harness":"human","target_title":"Inbox","message":"**Preview**","message_truncated":true,"created_at":"2030-01-01T00:00:00Z","unread":true}));
+    let page = || {
+        send_fixture(
+            &f,
+            p,
+            json!({"op":"directory","peers":[],"activity":items,"activity_snapshot":"1:fixture"}),
+        )
+    };
+    let key = |key| f.send(p, json!({"op":"test_directory_key","key":key}));
+    let requests = || {
+        f.frames_for(p, "read_activity_message")
+            .map(|request| request["signal_id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    open(719);
+    page();
+    f.send(p, json!({"op":"test_clipboard","text":"Unchanged"}));
+    key("down");
+    let compact = inspect(&f, p);
+    assert_eq!(compact["directory_selected_id"], "two");
+    assert_eq!(compact.directory("message_reader")["hidden"], true);
+    assert!(requests().is_empty());
+
+    f.send(
+        p,
+        json!({"op":"test_resize_panel","width":720,"height":440}),
+    );
+    let split = inspect(&f, p);
+    assert_eq!(split.directory("message_reader")["hidden"], false);
+    assert_eq!(requests(), ["two"]);
+    page(); // A passive repaint does not duplicate an in-flight read.
+    key("up");
+    key("down");
+    inspect(&f, p);
+    assert_eq!(requests(), ["two", "one", "two"]);
+
+    f.send(
+        p,
+        json!({"op":"test_resize_panel","width":719,"height":440}),
+    );
+    key("up");
+    assert_eq!(inspect(&f, p).directory("message_reader")["hidden"], true);
+    assert_eq!(requests(), ["two", "one", "two"]);
+    control(&f, p, "activity_row:personal:one");
+    assert_eq!(inspect(&f, p).directory("message_reader")["hidden"], false);
+    assert_eq!(requests(), ["two", "one", "two", "one"]);
+
+    f.send(
+        p,
+        json!({"op":"test_resize_panel","width":736,"height":440}),
+    );
+    control(&f, p, "close_directory");
+    assert_eq!(inspect(&f, p)["directory_open"], false);
+    open(736);
+    page();
+    let reopened = inspect(&f, p);
+    assert_eq!(reopened["directory_selected_id"], "one");
+    assert_eq!(requests(), ["two", "one", "two", "one", "one"]);
+    assert_eq!(reopened["clipboard"], "Unchanged");
+    assert_eq!(
+        reopened.directory("mark_read_activity:personal:one")["enabled"],
+        true
+    );
+    assert_eq!(f.frames_for(p, "ack_signals").count(), 0);
 }
 
 #[test]

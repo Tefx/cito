@@ -197,6 +197,14 @@ class DirectoryPeerCellView: DirectoryResultCellView {
     private let icon = NSImageView(frame: NSRect(x: 6, y: 6, width: 16, height: 16))
     var inspectionId = ""
     var activityItem: ActivityItem? { nil }
+    var currentMenu: (() -> NSMenu?)?
+
+    override func menu(for event: NSEvent) -> NSMenu? { menu }
+
+    override var menu: NSMenu? {
+        get { if let currentMenu { return currentMenu() }; return super.menu }
+        set { super.menu = newValue }
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -239,15 +247,6 @@ class DirectoryPeerCellView: DirectoryResultCellView {
 final class DirectoryNetworkPeerCellView: DirectoryPeerCellView {
     static let reuseID = NSUserInterfaceItemIdentifier("DirectoryPeerCell")
 
-    private var sessionMenu: (() -> NSMenu?)?
-
-    override func menu(for event: NSEvent) -> NSMenu? { menu }
-
-    override var menu: NSMenu? {
-        get { sessionMenu == nil ? super.menu : sessionMenu?() }
-        set { super.menu = newValue }
-    }
-
     func configure(with peer: RemotePeer, harnesses: [String: HarnessMeta], showHub: Bool,
                    sessionMenu: @escaping () -> NSMenu?) {
         let id = peer.scoped_id
@@ -268,7 +267,7 @@ final class DirectoryNetworkPeerCellView: DirectoryPeerCellView {
                   detailID: "dir_meta:\(id)", harness: peer.harness, visual: visual)
         title.toolTip = [title.stringValue, meta, peer.directoryCopyAddress].filter { !$0.isEmpty }.joined(separator: " · ")
         title.setAccessibilityHelp(title.toolTip)
-        self.sessionMenu = sessionMenu
+        currentMenu = sessionMenu
     }
 }
 

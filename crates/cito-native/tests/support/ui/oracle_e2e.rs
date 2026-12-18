@@ -1908,10 +1908,17 @@ fn daemon_inbox_bulk_confirmation_preserves_history_and_rejects_a_stale_clear() 
             ui,
             json!({"op":"test_directory_menu_command","id":"activity_list_actions","title":title}),
         );
-        inspect_mounted(&f, ui).directory("confirmation_sheet")["informative_text"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+        let sheet = inspect_mounted(&f, ui).directory("confirmation_sheet");
+        assert_eq!(sheet["message_text"], format!("{title}?"));
+        assert_eq!(
+            sheet["alert_style"],
+            if title == "Mark All Read" {
+                "informational"
+            } else {
+                "warning"
+            }
+        );
+        sheet["informative_text"].as_str().unwrap().to_owned()
     };
     let ready = |s: &Value| s.directory("activity_list_actions")["enabled"] == true;
     relay.until(ready);
@@ -1970,6 +1977,60 @@ fn daemon_inbox_bulk_confirmation_preserves_history_and_rejects_a_stale_clear() 
         .unwrap();
     assert_ne!(fresh["activity_snapshot"], stale_token);
     assert_eq!(applied["committed"], true);
+}
+
+#[test]
+fn daemon_inbox_bulk_leaves_disabled_hub_rows_unread_and_visible() {
+    let _lock = serial();
+    let work = Fixture::new(json!({}));
+    let (_, port) = work.hub();
+    let f = Fixture::new(json!({"default_hub":"local","hubs":{
+        "local":{"url":"local://"}, "work":{"url":format!("http://127.0.0.1:{port}"),"authMode":"none"}
+    }}));
+    let caller = f.provider("delivered_unconfirmed");
+    let mut relay = RelayLoop::new(&f);
+    for hub in ["local", "work"] {
+        f.tool(
+            "cito_listen",
+            json!({"hub":hub,"about":"Review"}),
+            caller.clone(),
+        );
+        let sent = f.tool(
+            "cito_send",
+            json!({"to":format!("{hub}:@self"),"message":format!("Review on {hub}")}),
+            caller.clone(),
+        );
+        assert_eq!(sent["ok"], true, "{sent}");
+    }
+    let rows =
+        || f.rows("SELECT hub,acknowledged_at_ms,activity_hidden FROM local_signals ORDER BY hub");
+    wait(|| rows().len() == 2);
+    f.action_ok(json!({"op":"setup_toggle_hub","hub":"work","enabled":false}));
+    relay.until(|s| s.menu("header").is_object());
+    relay.control("open_activity");
+    relay.control("act_filter:all");
+    let summary =
+        relay.until(|s| s.directory("directory_summary")["text"] == "2 messages · 2 unread");
+    let list = summary.directory("activity_list_actions");
+    assert_eq!(list["options"][0]["enabled"], true);
+    assert_eq!(list["options"][1]["enabled"], false);
+    let ui = relay.ui;
+    f.send(ui, json!({"op":"test_directory_menu_command","id":"activity_list_actions","title":"Mark All Read"}));
+    let sheet = inspect(&f, ui).directory("confirmation_sheet");
+    assert_eq!(sheet["alert_style"], "informational");
+    let detail = sheet["informative_text"].as_str().unwrap();
+    assert!(
+        detail.contains("Mark 1 unread") && detail.contains("Skipped: 1 unread"),
+        "{detail}"
+    );
+    control(&f, ui, "confirmation_accept");
+    relay.until(|s| s.directory("directory_summary")["text"] == "2 messages · 1 unread");
+    let settled = rows();
+    assert_eq!(settled[0]["hub"], "local");
+    assert!(settled[0]["acknowledged_at_ms"].is_number());
+    assert_eq!(settled[1]["hub"], "work");
+    assert!(settled[1]["acknowledged_at_ms"].is_null());
+    assert!(settled.iter().all(|row| row["activity_hidden"] == 0));
 }
 
 #[test]
@@ -2055,7 +2116,6 @@ fn daemon_inbox_reader_reaches_the_full_message_in_both_scroller_styles() {
     assert_eq!(item["unread"], true);
     let button = |action: &str| format!("{action}:local:{parent}");
     f.send(ui, page.clone());
-    control(&f, ui, &button("activity_row"));
     let pending = inspect(&f, ui);
     assert_eq!(
         pending.directory(&button("expand_activity"))["enabled"],
@@ -2067,6 +2127,11 @@ fn daemon_inbox_reader_reaches_the_full_message_in_both_scroller_styles() {
         .unwrap()
         .ends_with("Loading the full message…"));
     assert!(!preview["text"].as_str().unwrap().contains(tail));
+    assert!(preview["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|run| run["text"] == "Review" && run["bold"] == true));
     let body = f.action_ok(latest(&f, ui, "read_activity_message"));
     assert_eq!(body["message"], raw);
     f.send(ui, body);
@@ -2128,7 +2193,7 @@ fn daemon_inbox_reader_reaches_the_full_message_in_both_scroller_styles() {
             for id in [
                 "composer_send".into(),
                 button("reader_copy"),
-                button("activity_details"),
+                button("mark_read_activity"),
                 button("reader_actions"),
             ] {
                 let control = bottom.directory(&id);
@@ -2142,7 +2207,7 @@ fn daemon_inbox_reader_reaches_the_full_message_in_both_scroller_styles() {
             let options = actions["options"]
                 .as_array()
                 .expect("native Message Actions menu");
-            for title in ["Mark Read", "Remove…"] {
+            for title in ["Details…", "Remove…"] {
                 assert!(
                     options
                         .iter()
@@ -2150,9 +2215,7 @@ fn daemon_inbox_reader_reaches_the_full_message_in_both_scroller_styles() {
                     "{style} {width}: {title}: {options:?}"
                 );
             }
-            assert!(!options
-                .iter()
-                .any(|option| option["title"] == "Clear History"));
+            assert_eq!(options.len(), 2);
         }
     }
     control(&f, ui, &button("reader_copy"));
@@ -2179,7 +2242,7 @@ fn daemon_inbox_reader_reaches_the_full_message_in_both_scroller_styles() {
         latest_copy.directory(&button("reader_copy"))["text"],
         "Copy"
     );
-    control(&f, ui, &button("activity_details"));
+    f.send(ui, json!({"op":"test_directory_menu_command","id":button("reader_actions"),"title":"Details…"}));
     assert!(inspect(&f, ui).directory("details_text")["text"]
         .as_str()
         .unwrap()
@@ -7559,7 +7622,7 @@ fn generate_site_screenshots() {
             false,
             "{row}"
         );
-        control(&f, p, &format!("activity_details:{row}"));
+        f.send(p, json!({"op":"test_directory_menu_command","id":format!("reader_actions:{row}"),"title":"Details…"}));
         let details = inspect(&f, p).directory("details_text");
         assert_eq!(details["selectable"], true);
         assert!(details["text"]

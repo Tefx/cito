@@ -732,6 +732,7 @@ extension Hub {
     }
 
     var authenticatedPrincipal: String? { principal_id.flatMap { $0.isEmpty ? nil : $0 } }
+    var hasEstablishedAuthority: Bool { enabled && (auth_mode != "oidc" || authenticatedPrincipal != nil) }
     var channelEditorPrincipal: String { authenticatedPrincipal ?? user ?? "local" }
 
     func sharesChannelAuthority(with other: Hub?) -> Bool {
@@ -1010,6 +1011,8 @@ struct ProtectedActivityBulk: Decodable, Equatable {
     let version: Int
     @OptionalProjection var mark_read_snapshot: String?
     @OptionalProjection var clear_history_snapshot: String?
+    @OptionalProjection var mark_read_count: Int?
+    @OptionalProjection var skipped_unread_count: Int?
 
     var supported: Bool { version == 1 }
     var markReadToken: String? { supported ? mark_read_snapshot.flatMap { $0.isEmpty ? nil : $0 } : nil }

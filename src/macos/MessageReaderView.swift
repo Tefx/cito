@@ -137,25 +137,141 @@ final class MessageReaderView: NSView {
                   return components?.count != 1 || components?.first?.kind != .paragraph || run.link != nil ||
                       run.imageURL != nil || !(run.inlinePresentationIntent ?? []).subtracting(.softBreak).isEmpty
               }) else { return literal() }
-        let lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let lines = source.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }
         let result = NSMutableAttributedString(string: "")
+        let runs = Array(parsed.runs)
+        // Foundation counts escaped hard breaks as part of the same source
+        // line within a paragraph. Align its positions to physical lines.
+        var positionedIntent: PresentationIntent?
+        var lineCorrection = 0
+        var physicalLine = 0
+        let positions = runs.map { run -> ClosedRange<Int>? in
+            if positionedIntent != run.presentationIntent {
+                positionedIntent = run.presentationIntent
+                lineCorrection = 0
+            }
+            guard let position = run.markdownSourcePosition else {
+                let inline = run.inlinePresentationIntent ?? []
+                if inline.contains(.lineBreak), lines.indices.contains(physicalLine - 1),
+                   lines[physicalLine - 1].last == "\\" { lineCorrection += 1 }
+                if inline.contains(.lineBreak) || inline.contains(.softBreak) { physicalLine += 1 }
+                return nil
+            }
+            let start = position.startLine + lineCorrection
+            let end = position.endLine + lineCorrection
+            guard start > 0, start <= end, end <= lines.count else { return nil }
+            physicalLine = end
+            return start...end
+        }
+        // Positionless runs cannot claim lines owned by a later block.
+        var nextLine = lines.count + 1
+        let followingLines = positions.reversed().map { position in
+            defer { if let position { nextLine = position.lowerBound } }
+            return nextLine
+        }.reversed()
+        // Image positions only cover alt text. Where neighboring runs bound
+        // the syntax on this line, take the literal image between them. Keep
+        // whole source lines when the parser doesn't give us those boundaries.
+        var inlineImages: [Int: String] = [:]
+        var imageLines = IndexSet()
+        var precedingLine: Int?
+        for (index, (position, followingLine)) in zip(positions, followingLines).enumerated() {
+            if let position { precedingLine = position.upperBound }
+            guard runs[index].imageURL != nil else { continue }
+            let before = index > 0 ? runs[index - 1] : nil
+            let after = index + 1 < runs.count ? runs[index + 1] : nil
+            let leftLine = index > 0 ? positions[index - 1]?.upperBound : nil
+            let rightLine = index + 1 < runs.count ? positions[index + 1]?.lowerBound : nil
+            if let line = position?.lowerBound, position?.upperBound == line,
+               runs[index].markdownSourcePosition?.startLine == line,
+               leftLine == line || rightLine == line, before?.imageURL == nil, after?.imageURL == nil {
+                let bytes = lines[line - 1].utf8
+                // Foundation columns are one-based UTF-8 byte columns, and
+                // endColumn is inclusive. Only slice between proven neighbors.
+                let lower = leftLine == line ? before?.markdownSourcePosition?.endColumn ?? 0 : 0
+                let upper = rightLine == line ? (after?.markdownSourcePosition?.startColumn ?? 1) - 1 : bytes.count
+                if lower >= 0, lower < upper, upper <= bytes.count {
+                    let gap = String(decoding: bytes.dropFirst(lower).prefix(upper - lower), as: UTF8.self)
+                    if let start = gap.range(of: "!["), let end = gap.lastIndex(where: { $0 == ")" || $0 == "]" }),
+                       start.upperBound <= end, gap[gap.index(after: end)...].allSatisfy({ "*_~#".contains($0) || $0.isWhitespace }) {
+                        inlineImages[index] = String(gap[start.lowerBound...end])
+                        continue
+                    }
+                }
+            }
+            if let position { imageLines.insert(integersIn: position) }
+            else {
+                for line in [precedingLine, followingLine].compactMap({ $0 })
+                    where lines.indices.contains(line - 1) && lines[line - 1].contains("![") {
+                    imageLines.insert(line)
+                }
+            }
+        }
+        func appendLiteral(_ value: String) {
+            result.append(NSAttributedString(string: value, attributes: [.font: base, .foregroundColor: NSColor.labelColor]))
+        }
+        let lineBreak = NSAttributedString(string: "\n", attributes: [.font: base])
         var previous: PresentationIntent?
         var lastLine = 0
-        for run in parsed.runs {
-            guard let intent = run.presentationIntent, let block = intent.components.first else { return literal() }
-            let inline = run.inlinePresentationIntent ?? []
-            guard run.imageURL == nil, !inline.contains(.inlineHTML), !inline.contains(.blockHTML) else { return literal() }
-            var value = String(String.UnicodeScalarView(parsed[run.range].unicodeScalars))
-            if inline.contains(.softBreak) { value = String(repeating: "\n", count: value.count) }
-            let position = run.markdownSourcePosition
-            let quoted = intent.components.contains { $0.kind == .blockQuote }
-            if let position {
-                guard position.startLine > 0, position.startLine <= position.endLine, position.endLine <= lines.count else { return literal() }
-                // Unrepresented lines (e.g. a reference definition) must not disappear.
-                if position.startLine > lastLine + 1, lines[lastLine..<(position.startLine - 1)].contains(where: { line in
-                    !line.allSatisfy { $0.isWhitespace || (quoted && $0 == ">") }
-                }) { return literal() }
+        // Emit unclaimed source, including parser-elided reference definitions.
+        // Keep physical line breaks, but not empty block quote markers.
+        func advance(to line: Int, quoted: Bool = false) {
+            while lastLine < min(line, lines.count + 1) - 1 {
+                if lastLine > 0 { result.append(lineBreak) }
+                let raw = lines[lastLine]
+                if !quoted || !raw.allSatisfy({ $0.isWhitespace || $0 == ">" }) { appendLiteral(String(raw)) }
+                lastLine += 1
             }
+        }
+        func beginLine(_ line: Int, quoted: Bool) {
+            advance(to: line, quoted: quoted)
+            if line > lastLine, lastLine > 0 { result.append(lineBreak) }
+        }
+        for (index, (run, followingLine)) in zip(runs, followingLines).enumerated() {
+            let image = inlineImages[index]
+            let position = positions[index]
+            let inline = run.inlinePresentationIntent ?? []
+            let intent = run.presentationIntent
+            let quoted = intent?.components.contains { $0.kind == .blockQuote } == true
+            // Positioned runs own line boundaries. A positionless break must
+            // not claim the next source line (which might contain only an image).
+            if position == nil, inline.contains(.lineBreak) || inline.contains(.softBreak) { continue }
+            var value = image ?? String(String.UnicodeScalarView(parsed[run.range].unicodeScalars))
+
+            if intent?.components.first?.kind == .thematicBreak {
+                // Foundation supplies the rule glyph but no source position.
+                let end = min(lines.count, followingLine - 1)
+                if lastLine < end, let index = lines[lastLine..<end].firstIndex(where: { raw in
+                    let marker = raw.filter { !$0.isWhitespace && (!quoted || $0 != ">") }
+                    return marker.count >= 3 && marker.first.map { first in
+                        "-*_".contains(first) && marker.allSatisfy { $0 == first }
+                    } == true
+                }) {
+                    beginLine(index + 1, quoted: quoted)
+                    appendLiteral(value)
+                    lastLine = index + 1
+                }
+                previous = nil
+                continue
+            }
+            if let position {
+                let start = position.lowerBound
+                let end = position.upperBound
+                let blockHTML = inline.contains(.blockHTML)
+                // The HTML source position may stop before the closing tag.
+                let literalEnd = blockHTML ? min(lines.count, start + value.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count - (value.last?.isNewline == true ? 2 : 1)) : end
+                if blockHTML || intent?.components.first.map({ block in
+                    switch block.kind {
+                    case .header, .paragraph, .codeBlock: return false
+                    default: return true
+                    }
+                }) != false || imageLines.intersects(integersIn: start...end) {
+                    advance(to: literalEnd + 1)
+                    previous = nil
+                    continue
+                }
+            }
+            guard run.imageURL == nil || image != nil, let intent, let block = intent.components.first else { continue }
             var size = CitoMetrics.readerText
             var bold = inline.contains(.stronglyEmphasized)
             var code = inline.contains(.code)
@@ -166,30 +282,31 @@ final class MessageReaderView: NSView {
             case .codeBlock:
                 code = true
                 // CommonMark accepts EOF as a closing fence. Keep incomplete input literal.
-                guard let position, position.startColumn > 0 else { return literal() }
-                let openingLine = lines[position.startLine - 1]
-                let leading = openingLine.prefix(position.startColumn - 1)
+                guard let position, let column = run.markdownSourcePosition?.startColumn, column > 0 else { continue }
+                let openingLine = lines[position.lowerBound - 1]
+                let leading = openingLine.prefix(column - 1)
                 let indented = intent.components.count == 1 && leading.allSatisfy(\.isWhitespace) &&
                     (leading.count >= 4 || leading.contains("\t"))
                 let start = openingLine.dropFirst(leading.count)
                 if !indented, let marker = start.first, marker == "`" || marker == "~" {
                     let fence = start.prefix(while: { $0 == marker })
                     if fence.count >= 3 {
-                        let end = lines[position.endLine - 1].drop(while: { $0.isWhitespace || (quoted && $0 == ">") })
+                        let end = lines[position.upperBound - 1].drop(while: { $0.isWhitespace || (quoted && $0 == ">") })
                         let closing = end.prefix(while: { $0 == marker })
-                        guard position.endLine > position.startLine, closing.count >= fence.count,
-                              end.dropFirst(closing.count).allSatisfy(\.isWhitespace) else { return literal() }
+                        guard position.upperBound > position.lowerBound, closing.count >= fence.count,
+                              end.dropFirst(closing.count).allSatisfy(\.isWhitespace) else {
+                            // Leave the unfinished block to the source-line gap.
+                            previous = nil
+                            continue
+                        }
                     }
                 }
                 if value.last == "\n" { value.removeLast() }
             case .paragraph: break
-            default: return literal()
+            default: continue
             }
+            if let position { beginLine(position.lowerBound, quoted: quoted) }
             if previous != intent {
-                let gap = (position?.startLine ?? lastLine + 1) - lastLine
-                if previous != nil {
-                    result.append(NSAttributedString(string: String(repeating: "\n", count: max(1, gap)), attributes: [.font: base]))
-                }
                 var prefix = quoted ? "▎ " : ""
                 for (item, list) in zip(intent.components, intent.components.dropFirst()) {
                     guard case let .listItem(ordinal) = item.kind else { continue }
@@ -202,21 +319,24 @@ final class MessageReaderView: NSView {
                 previous = intent
             }
             if let position {
-                lastLine = max(lastLine, position.endLine)
+                lastLine = max(lastLine, position.upperBound)
                 switch block.kind {
                 case .codeBlock:
                     // Indented code spans trailing blank lines that aren't in its text.
-                    while lastLine > position.startLine && lines[lastLine - 1].allSatisfy(\.isWhitespace) { lastLine -= 1 }
-                case .header(let level) where lastLine < lines.count:
+                    while lastLine > position.lowerBound && lines[lastLine - 1].allSatisfy(\.isWhitespace) { lastLine -= 1 }
+                case .header(let level) where lastLine < lines.count &&
+                    !lines[position.lowerBound - 1].prefix(max(0, (run.markdownSourcePosition?.startColumn ?? 1) - 1)).contains("#"):
                     let underline = lines[lastLine].trimmingCharacters(in: .whitespaces)
                     if !underline.isEmpty && underline.allSatisfy({ $0 == (level == 1 ? "=" : "-") }) { lastLine += 1 }
                 default: break
                 }
-            } else if inline.contains(.lineBreak) || inline.contains(.softBreak) {
-                lastLine += value.count
             }
             if excerpt {
                 result.append(NSAttributedString(string: value))
+                continue
+            }
+            if image != nil || inline.contains(.inlineHTML) {
+                appendLiteral(value)
                 continue
             }
             let weight: NSFont.Weight = bold ? .bold : .regular
@@ -231,8 +351,8 @@ final class MessageReaderView: NSView {
                url.host?.isEmpty == false { attributes[.link] = url }
             result.append(NSAttributedString(string: value, attributes: attributes))
         }
-        guard result.length > 0, lines.dropFirst(lastLine).allSatisfy({ $0.allSatisfy(\.isWhitespace) }) else { return literal() }
-        return result
+        advance(to: lines.count + 1)
+        return result.length > 0 ? result : literal()
     }
 
     func show(_ item: ActivityItem?, waiting: Bool, commands: [Action], owner: ActionOwner? = nil) {
@@ -242,7 +362,7 @@ final class MessageReaderView: NSView {
         identity = item?.activityIdentity
         if changed { transferNotice = nil }
         toolTip = item?.activityHeldReason.map { "Held: \($0)" }
-        if changed || item?.message_truncated == true { renderedBody = nil }
+        if changed { renderedBody = nil }
         #if CITO_HEADLESS_ORACLE
         userTextRanges.removeAll(keepingCapacity: true)
         #endif
@@ -290,14 +410,12 @@ final class MessageReaderView: NSView {
             content.append(NSAttributedString(string: "\n", attributes: [
                 .font: NSFont.systemFont(ofSize: CitoMetrics.supportingText), .paragraphStyle: bodySpacing
             ]))
+            if renderedBody?.source.utf8.elementsEqual(item.message.utf8) != true {
+                renderedBody = (item.message, Self.messageBody(item.message))
+            }
+            if let renderedBody { userText { content.append(renderedBody.text) } }
             if item.message_truncated == true {
-                userText { line(item.message, size: CitoMetrics.readerText) }
                 line(waiting ? "\n\nLoading the full message…" : "\n\nThis is a preview. Choose Load Full Message to retrieve the original.", size: 12, color: CitoPalette.secondaryText)
-            } else {
-                if renderedBody?.source.utf8.elementsEqual(item.message.utf8) != true {
-                    renderedBody = (item.message, Self.messageBody(item.message))
-                }
-                if let renderedBody { userText { content.append(renderedBody.text) } }
             }
         } else {
             line("Select a message", size: CitoMetrics.primaryText, weight: .semibold)

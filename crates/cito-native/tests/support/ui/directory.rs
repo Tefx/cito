@@ -79,10 +79,13 @@ pub(super) fn assert_message_actions(reader: &Value, identity: &str, unread_huma
         .iter()
         .map(|item| item["title"].as_str().unwrap())
         .collect();
+    assert_eq!(titles, ["Details…", "Remove…"], "{identity}");
+    let mark = reader.directory(&format!("mark_read_activity:{identity}"));
     if unread_human {
-        assert_eq!(titles, ["Mark Read", "Remove…"], "{identity}");
+        assert_eq!(mark["hidden"], false, "{identity}");
+        assert_eq!(mark["text"], "Mark Read", "{identity}");
     } else {
-        assert_eq!(titles, ["Remove…"], "{identity}");
+        assert!(mark.is_null(), "{identity}: {mark}");
     }
 }
 
@@ -3490,7 +3493,7 @@ fn real_daemon_activity_hides_opaque_human_routes_on_both_sides_of_a_send() {
             let text = node["text"].as_str().unwrap();
             assert!(text.contains(&expected) && !text.contains(&route), "{text}");
         }
-        control(f, ui, &format!("activity_details:{key}"));
+        message_command(f, ui, &key, "Details…");
         let details = inspect(f, ui).directory("details_text");
         assert!(details["text"]
             .as_str()
@@ -3829,7 +3832,7 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
         }
         control(&f, p, &format!("reader_copy:{key}"));
         assert_eq!(inspect(&f, p)["clipboard"], message);
-        control(&f, p, &format!("activity_details:{key}"));
+        message_command(&f, p, &key, "Details…");
         let details = inspect(&f, p).directory("details_text");
         assert_eq!(details["selectable"], true);
         let routes = match (address.trim(), scoped.trim()) {
@@ -3959,7 +3962,7 @@ fn activity_projection_is_atomic_and_only_unread_human_replies_acknowledge() {
         p,
         json!({"op":"directory","peers":[],"activity":[item("manual", "human", true)],"activity_filter":"all"}),
     );
-    message_command(&f, p, "personal:manual", "Mark Read");
+    control(&f, p, "mark_read_activity:personal:manual");
     inspect(&f, p);
     assert_eq!(f.frames_for(p, "ack_signals").count(), 2);
     assert_eq!(latest(&f, p, "ack_signals")["signal_id"], "manual");
@@ -3997,7 +4000,7 @@ fn retained_activity_details_recover_disabled_and_missing_hubs_only_for_the_curr
     let recover = "details_hub_settings";
     let details = |hub: &str| {
         control(&f, p, &format!("activity_row:{hub}:retained"));
-        control(&f, p, &format!("activity_details:{hub}:retained"));
+        message_command(&f, p, &format!("{hub}:retained"), "Details…");
         assert_eq!(inspect(&f, p).directory(recover)["enabled"], true);
     };
     for appearance in ["light", "dark"] {
@@ -4006,7 +4009,7 @@ fn retained_activity_details_recover_disabled_and_missing_hubs_only_for_the_curr
             control(&f, p, &format!("activity_row:work:{id}"));
             let s = inspect(&f, p);
             assert_eq!(
-                s.directory(&format!("activity_details:work:{id}"))["enabled"],
+                s.directory(&format!("reader_actions:work:{id}"))["options"][0]["enabled"],
                 true
             );
             assert!(s.directory(&format!("reader_reply:work:{id}")).is_null());
@@ -4032,7 +4035,7 @@ fn retained_activity_details_recover_disabled_and_missing_hubs_only_for_the_curr
                     Some(appearance),
                 );
             }
-            control(&f, p, &format!("activity_details:{hub}:retained"));
+            message_command(&f, p, &format!("{hub}:retained"), "Details…");
             let sheet = inspect(&f, p);
             assert!(sheet.directory("details_text")["text"]
                 .as_str()
@@ -4072,13 +4075,13 @@ fn retained_activity_details_recover_disabled_and_missing_hubs_only_for_the_curr
             control(&f, p, "close_settings");
         }
         control(&f, p, "activity_row:personal:held");
-        control(&f, p, "activity_details:personal:held");
+        message_command(&f, p, "personal:held", "Details…");
         assert_eq!(inspect(&f, p).directory(recover)["enabled"], true);
         control(&f, p, "details_done");
         assert_eq!(inspect(&f, p)["settings_open"], false);
     }
     // The live principal can change before the next Settings frame arrives.
-    control(&f, p, "activity_details:personal:held");
+    message_command(&f, p, "personal:held", "Details…");
     let mut changed_live = state();
     changed_live["hubs"].as_array_mut().unwrap().pop();
     changed_live["hubs"][0]["principal_id"] = json!("new-account");
@@ -4121,6 +4124,81 @@ fn appkit_activity_copy_cancels_a_press_when_a_correlated_refresh_reuses_the_row
 }
 
 #[test]
+fn activity_context_menu_routes_the_clicked_row_and_fences_stale_projection() {
+    let _lock = serial();
+    let (f, ui) = ui_fixture();
+    let mut snapshot = state();
+    snapshot["hubs"][0]["url"] = json!("https://id.example.com");
+    snapshot["hubs"][0]["principal_id"] = json!("alice-id");
+    send_ui_fixture(&f, ui, snapshot.clone());
+    control(&f, ui, "open_activity");
+    let items = ["one", "two"].map(|id| json!({"hub":"personal","signal_id":id,"listener_id":"inbox","from_user":"alice","from_host_name":"desktop","from_scoped_id":"personal:alice","can_reply":id == "one","target_harness":"human","target_title":"Inbox","message":format!("Message {id}"),"created_at":"2030-01-01T00:00:00Z","unread":id == "one"}));
+    let page =
+        json!({"op":"directory","peers":[],"activity":items,"activity_snapshot":"1:fixture"});
+    send_fixture(&f, ui, page.clone());
+    let original = inspect(&f, ui);
+    let row = |id: &str| format!("activity_row:personal:{id}");
+    assert_eq!(original["directory_selected_id"], "one");
+    assert_message_actions(&original, "personal:one", true);
+    for (id, titles) in [
+        (
+            "one",
+            &["Reply", "Mark Read", "Copy", "Details…", "Remove…"][..],
+        ),
+        ("two", &["Copy", "Details…", "Remove…"][..]),
+    ] {
+        let activity = original.directory(&row(id));
+        let commands = activity["options"].as_array().unwrap();
+        assert!(commands.iter().all(|item| item["enabled"] == true));
+        assert_eq!(
+            commands
+                .iter()
+                .map(|item| item["title"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            titles
+        );
+    }
+    let keyboard_menu = || {
+        f.send(ui, json!({"op":"test_focus_field","id":"directory_table"}));
+        f.send(ui, json!({"op":"test_key_event","surface":"directory","character":"\u{f70d}","modifiers":["shift"],"key_code":109}));
+        inspect(&f, ui);
+    };
+    keyboard_menu();
+    let shown = "directory-selection-menu personal:one Reply, Mark Read, Copy, Details…, Remove…";
+    assert!(f.output(ui, true).contains(shown));
+    directory_command(&f, ui, &row("two"), "Copy");
+    let copied = inspect(&f, ui);
+    assert_eq!(copied["directory_selected_id"], "two");
+    assert_eq!(copied["clipboard"], "Message two");
+    directory_command(&f, ui, &row("one"), "Mark Read");
+    assert_eq!(latest(&f, ui, "ack_signals")["signal_id"], "one");
+
+    f.send(
+        ui,
+        json!({"op":"test_directory_query","query":"Different scope"}),
+    );
+    keyboard_menu();
+    directory_command(&f, ui, &row("one"), "Mark Read");
+    let stale = inspect(&f, ui);
+    assert_eq!(f.output(ui, true).matches(shown).count(), 1);
+    assert_eq!(f.frames_for(ui, "ack_signals").count(), 1);
+    assert!(stale.directory(&row("one"))["options"].is_null());
+
+    f.send(ui, json!({"op":"test_directory_query","query":""}));
+    send_fixture(&f, ui, page);
+    keyboard_menu();
+    assert_eq!(f.output(ui, true).matches(shown).count(), 2);
+    snapshot["hubs"][0]["principal_id"] = json!("bob-id");
+    send_ui_fixture(&f, ui, snapshot);
+    keyboard_menu();
+    directory_command(&f, ui, &row("one"), "Mark Read");
+    let revoked = inspect(&f, ui);
+    assert_eq!(f.output(ui, true).matches(shown).count(), 2);
+    assert_eq!(f.frames_for(ui, "ack_signals").count(), 1);
+    assert!(revoked.directory(&row("one"))["options"].is_null());
+}
+
+#[test]
 fn appkit_activity_remove_cannot_retarget_a_native_menu_across_a_correlated_refresh() {
     let _lock = serial();
     tracked_reader_refresh("reader_actions", Some("Remove…"));
@@ -4152,7 +4230,7 @@ fn tracked_reader_refresh(command: &str, title: Option<&str>) {
     );
     assert_message_actions(&original, "personal:a", false);
     assert_eq!(
-        original.directory("reader_actions:personal:a")["options"][0]["enabled"],
+        original.directory("reader_actions:personal:a")["options"][1]["enabled"],
         true
     );
     let request = latest(&f, p, "query_directory");
@@ -6108,13 +6186,12 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
     assert_eq!(sent["ok"], true, "{sent}");
     wait(|| !f.rows("SELECT signal_id FROM local_signals").is_empty());
     l.control("open_activity");
-    let s = l.until(|s| {
-        nodes(&s["directory_items"]).iter().any(|n| {
-            n["id"]
-                .as_str()
-                .is_some_and(|id| id.starts_with("reader_copy:"))
-        })
-    });
+    // Drive each real action separately so the eager body receipt cannot
+    // settle ahead of the independent pre-settlement copy being tested.
+    let ui = l.ui;
+    let project = |op| f.send(ui, f.action_ok(latest(&f, ui, op)));
+    project("open_directory");
+    let s = inspect(&f, l.ui);
     let control_id = nodes(&s["directory_items"])
         .into_iter()
         .find_map(|n| {
@@ -6140,10 +6217,36 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
         })
     };
     let resting_geometry = geometry(&s);
+    let begin_copy = || {
+        let before = f.frames_for(ui, "copy_activity_message").count();
+        control(&f, ui, &control_id);
+        inspect(&f, ui);
+        assert_eq!(
+            f.frames_for(ui, "copy_activity_message").count(),
+            before + 1
+        );
+        latest(&f, ui, "copy_activity_message")
+    };
+    let copy_receipt = |request: Value| {
+        f.action_ok(request.clone());
+        let receipt = || {
+            ui_frames(&f).into_iter().find(|frame| {
+                frame["op"] == "activity_message" && frame["request_id"] == request["request_id"]
+            })
+        };
+        wait(|| receipt().is_some());
+        let frame = receipt().unwrap();
+        assert_eq!(
+            frame,
+            json!({"op":"activity_message","request_id":request["request_id"],"message":message.trim()})
+        );
+        frame
+    };
     f.send(l.ui, json!({"op":"test_clipboard","text":"old clipboard"}));
-    l.control(&control_id);
+    let first = begin_copy();
     assert_eq!(inspect(&f, l.ui)["clipboard"], "old clipboard");
-    let copied = l.until(|s| s["clipboard"] == message.trim());
+    f.send(l.ui, copy_receipt(first));
+    let copied = inspect(&f, l.ui);
     assert_eq!(copied["clipboard"], message.trim());
     let feedback = copied.directory(&control_id);
     assert_eq!(feedback["text"], "✓ Copied");
@@ -6152,18 +6255,7 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
         resting_geometry,
         "Copy feedback does not move the reader action or the list"
     );
-    l.control(&control_id);
-    wait(|| f.frames_for(l.ui, "copy_activity_message").count() == 2);
-    let second = f
-        .frames_for(l.ui, "copy_activity_message")
-        .next_back()
-        .unwrap();
-    wait(|| {
-        l.pump();
-        l.frames.iter().any(|frame| {
-            frame["op"] == "activity_message" && frame["request_id"] == second["request_id"]
-        })
-    });
+    f.send(l.ui, copy_receipt(begin_copy()));
     f.send(
         l.ui,
         json!({"op":"test_expire_copy_feedback","id":control_id}),
@@ -6173,20 +6265,7 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
     assert_eq!(button["text"], "Copy");
     assert_eq!(button["accessibility_label"], "Copy message");
     assert_eq!(geometry(&restored), resting_geometry);
-    let frames: Vec<_> = l
-        .frames
-        .iter()
-        .filter(|f| f["op"] == "activity_message")
-        .collect();
-    let requests: Vec<_> = f.frames_for(l.ui, "copy_activity_message").collect();
-    assert_eq!(frames.len(), requests.len());
-    for (frame, request) in frames.into_iter().zip(requests) {
-        assert_eq!(
-            frame,
-            &json!({"op":"activity_message","request_id":request["request_id"],"message":message.trim()})
-        );
-    }
-    l.control(&control_id);
+    let in_flight = copy_receipt(begin_copy());
     let address = nodes(&restored["items"])
         .into_iter()
         .find(|n| n["id"].as_str().is_some_and(|id| id.starts_with("more:")))
@@ -6196,22 +6275,16 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
     assert_eq!(copy["title"], "Copy Address");
     assert!(expected.is_string());
     pick(&f, l.ui, address["id"].as_str().unwrap(), "copy");
-    l.pump();
+    f.send(l.ui, in_flight);
     assert_eq!(
         inspect(&f, l.ui)["clipboard"],
         expected,
         "A newer clipboard action supersedes an in-flight copy receipt"
     );
     assert_eq!(inspect(&f, l.ui)["composer_open"], false);
-    let copy_count = f.frames_for(l.ui, "copy_activity_message").count();
-    l.control(&control_id);
-    wait(|| f.frames_for(l.ui, "copy_activity_message").count() == copy_count + 1);
-    let request = f
-        .frames_for(l.ui, "copy_activity_message")
-        .next_back()
-        .unwrap();
+    let in_flight = copy_receipt(begin_copy());
     l.control("dir_mode:directory");
-    f.send(l.ui,json!({"op":"activity_message","request_id":request["request_id"],"message":message.trim()}));
+    f.send(l.ui, in_flight);
     let switched = inspect(&f, l.ui);
     assert_eq!(
         switched["clipboard"], expected,
@@ -6227,21 +6300,20 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
             })
             .collect::<Vec<_>>()
     };
-    let directory = l.until(|s| !addresses(s).is_empty());
+    project("query_directory");
+    let directory = inspect(&f, l.ui);
     let addresses = addresses(&directory);
+    assert!(!addresses.is_empty());
     assert!(
         addresses.iter().all(|n| n["text"] != "✓ Copied"),
         "An Activity completion must not decorate reused Directory cells"
     );
     pick(&f, l.ui, address["id"].as_str().unwrap(), "copy");
     l.control("dir_mode:activity");
-    l.until(|s| !s.directory(&control_id).is_null());
+    project("query_directory");
     for invalid_receipt in [false, true] {
-        l.control(&control_id);
-        let request = f
-            .frames_for(l.ui, "copy_activity_message")
-            .next_back()
-            .unwrap();
+        let request = begin_copy();
+        let delayed = copy_receipt(request.clone());
         send_companion(
             &f,
             l.ui,
@@ -6262,7 +6334,7 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
             .contains("Message unavailable"));
         assert_eq!(failed.directory("directory_warning_label")["hidden"], true);
         assert_eq!(status["hidden"], false);
-        l.pump();
+        f.send(l.ui, delayed);
         assert_eq!(inspect(&f, l.ui)["clipboard"], expected);
         let query = f
             .frames(l.ui)
@@ -6276,8 +6348,9 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
             .as_str()
             .unwrap()
             .contains("Message unavailable"));
-        l.control(&control_id);
-        let success = l.until(|s| s["clipboard"] == message.trim());
+        f.send(l.ui, copy_receipt(begin_copy()));
+        let success = inspect(&f, l.ui);
+        assert_eq!(success["clipboard"], message.trim());
         assert!(
             !success.directory("reader_text")["text"]
                 .as_str()
@@ -6291,19 +6364,17 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
     }
     let expand = format!("expand_activity:{identity}");
     let label = format!("act_msg:{identity}");
-    l.control(&expand);
-    let full = l.until(|s| s.directory(&expand).is_null());
+    let read = latest(&f, l.ui, "read_activity_message");
+    let body = f.action_ok(read.clone());
+    assert_eq!(body["request_id"], read["request_id"]);
+    f.send(l.ui, body);
+    let full = inspect(&f, l.ui);
+    assert!(full.directory(&expand).is_null());
     assert_ne!(full.directory(&label)["text"], message.trim());
     assert_eq!(
         full["clipboard"], expected,
         "Loading the reader does not write to the clipboard"
     );
-    let read = latest(&f, l.ui, "read_activity_message");
-    assert!(l
-        .frames
-        .iter()
-        .any(|frame| frame["op"] == "activity_message_body"
-            && frame["request_id"] == read["request_id"]));
     let count = f.frames_for(l.ui, "copy_activity_message").count();
     l.control(&control_id);
     assert_eq!(inspect(&f, l.ui)["clipboard"], message.trim());
@@ -6311,12 +6382,15 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
     pick(&f, l.ui, address["id"].as_str().unwrap(), "copy");
     l.control("dir_mode:directory");
     l.control("dir_mode:activity");
-    l.until(|s| s.directory(&expand)["enabled"] == true);
+    project("query_directory");
+    assert_eq!(inspect(&f, l.ui).directory(&expand)["enabled"], false);
 
     // Add a hosted invite and reload control to exercise clipboard arbitration.
+    let live = f.snapshot();
     let mut state = super::state();
+    state["hubs"] = live["hubs"].clone();
     state["listeners"] = json!([]);
-    state["settings"] = f.snapshot()["settings"].clone();
+    state["settings"] = live["settings"].clone();
     state["settings"]["host_hub"]["enabled"] = json!(true);
     state["settings"]["host_hub"]["running"] = json!(true);
     state["settings"]["host_hub"]["token"] = json!("fixture-token");
@@ -6338,13 +6412,9 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
         ),
         ("reload:fixture:reload", "/sync"),
     ] {
-        l.control(&control_id);
-        let request = f
-            .frames_for(l.ui, "copy_activity_message")
-            .next_back()
-            .unwrap();
+        let in_flight = copy_receipt(begin_copy());
         l.control(id);
-        f.send(l.ui, json!({"op":"activity_message","request_id":request["request_id"],"message":"late full message"}));
+        f.send(l.ui, in_flight);
         let copied = inspect(&f, l.ui);
         assert_eq!(copied["clipboard"], expected, "{id}");
         if id == "copy_hub_invite" {
@@ -6352,7 +6422,6 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
         }
     }
     // Real production actions must emit non-coalesced success receipts, not just passive snapshots.
-    l.pump();
     for op in ["ack_signals", "clear_activity_history"] {
         let request = format!("round4-{op}");
         let action = if op == "clear_activity_history" {
@@ -6369,8 +6438,7 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
         let (status, result) = f.action(action);
         assert_eq!(status, 200, "{result}");
         wait(|| {
-            l.pump();
-            l.frames.iter().any(|frame| {
+            ui_frames(&f).into_iter().any(|frame| {
                 frame["op"] == "state"
                     && frame["ok"] == true
                     && frame["request_id"] == request
@@ -6428,11 +6496,19 @@ fn activity_body_actions_bind_the_projecting_authority_even_when_the_id_is_reuse
     cycle.until(|s| s.menu("header").is_object());
     cycle.control("open_activity");
     cycle.control("act_filter:all");
-    cycle.until(|s| s.directory(&expand)["enabled"] == true);
+    // Stop before relaying the eager read. Hold both native actions until
+    // the second Hub has the same ID.
+    wait(|| {
+        cycle.pump_through(|frame| {
+            frame["op"] == "directory"
+                && frame["activity"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| item["signal_id"] == id))
+        })
+    });
+    assert_eq!(inspect(&f, ui).directory(&expand)["enabled"], false);
     f.send(ui, json!({"op":"test_clipboard","text":"Unchanged"}));
-    // Hold both native actions at the relay until the second Hub has the same ID.
     cycle.control(&copy);
-    cycle.control(&expand);
     let delayed = ["copy_activity_message", "read_activity_message"].map(|op| latest(&f, ui, op));
     bind(b);
     let inbox = || {
@@ -6486,7 +6562,6 @@ fn activity_body_actions_bind_the_projecting_authority_even_when_the_id_is_reuse
                 .as_str()
                 .is_some_and(|preview| preview.contains(prefix))
         });
-        cycle.control(&expand);
         cycle.until(|s| s.directory(&expand).is_null());
         let requests = f.frames_for(ui, "copy_activity_message").count();
         cycle.control(&copy);
@@ -6536,7 +6611,12 @@ fn matching_activity_search_repaints_the_pending_body_before_and_after_refresh()
         assert_eq!(s.directory(&expand)["enabled"], enabled);
         let reader = s.directory("reader_text");
         let text = reader["text"].as_str().unwrap();
-        assert!(text.contains(item["message"].as_str().unwrap()));
+        assert!(text.contains("Review the changes.\n\n• check Review the changes."));
+        assert!(reader["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|run| run["text"] == "Review the changes." && run["bold"] == true));
         assert!(text.contains(if enabled {
             "This is a preview"
         } else {
@@ -6549,8 +6629,6 @@ fn matching_activity_search_repaints_the_pending_body_before_and_after_refresh()
         assert_eq!(s.directory("directory_warning_label")["hidden"], true);
     };
     f.send(ui, page.clone());
-    check(true);
-    control(&f, ui, &expand);
     check(false);
     let read_op = "read_activity_message";
     let delayed = f.action_ok(latest(&f, ui, read_op));
@@ -6563,13 +6641,10 @@ fn matching_activity_search_repaints_the_pending_body_before_and_after_refresh()
     assert_eq!(refresh["activity_query"], "Review");
     assert_eq!(&refresh["activity"], items);
     f.send(ui, refresh);
-    check(true);
+    check(false);
     let old_id = delayed["request_id"].clone();
     f.send(ui, delayed);
-    check(true);
-    assert_eq!(f.frames_for(ui, read_op).count(), 1);
-
-    control(&f, ui, &expand);
+    check(false);
     let fresh = latest(&f, ui, read_op);
     assert_ne!(fresh["request_id"], old_id);
     assert_eq!(f.frames_for(ui, read_op).count(), 2);
@@ -6752,7 +6827,7 @@ fn activity_keeps_byte_distinct_signal_ids_through_refresh_and_delayed_actions()
     };
     f.send(ui, json!({"op":"test_clipboard","text":"Unchanged"}));
     let stale = delayed(first);
-    message_command(&f, ui, &format!("work:{}", first.1), "Mark Read");
+    press("mark_read_activity", first.1);
     f.action_ok(capture("ack_signals", first.0));
     let current = delayed(second);
     assert_eq!(inspect(&f, ui)["directory_selected_index"], 1);
@@ -6794,7 +6869,7 @@ fn activity_keeps_byte_distinct_signal_ids_through_refresh_and_delayed_actions()
     press("reader_reply", first.1);
     assert_eq!(inspect(&f, ui)["composer_open"], false);
     assert_eq!(f.frames_for(ui, "clear_activity_history").count(), 0);
-    message_command(&f, ui, &format!("work:{}", second.1), "Mark Read");
+    press("mark_read_activity", second.1);
     f.action_ok(capture("ack_signals", second.0));
     press("reader_reply", second.1);
     f.send(ui, json!({"op":"test_composer_input","value":"Approved"}));
@@ -7085,7 +7160,6 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
     cycle.control(&format!("activity_row:work:{shared}"));
     f.send(ui, json!({"op":"test_clipboard","text":"Unchanged"}));
     cycle.control(&format!("reader_copy:work:{shared}"));
-    cycle.control(&format!("expand_activity:work:{shared}"));
     let delayed = [
         ("copy_activity_message", "activity_message"),
         ("read_activity_message", "activity_message_body"),
@@ -7117,10 +7191,12 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
     }
     let personal_selection = inspect(&f, ui);
     assert_eq!(personal_selection["clipboard"], "Unchanged");
+    let personal_expand = format!("expand_activity:personal:{shared}");
     assert_eq!(
-        personal_selection.directory(&format!("expand_activity:personal:{shared}"))["enabled"],
-        true
+        personal_selection.directory(&personal_expand)["enabled"],
+        false
     );
+    cycle.until(|s| s.directory(&personal_expand).is_null());
     cycle.control(&format!("reader_copy:personal:{shared}"));
     cycle.until(|s| s["clipboard"] == personal_body.trim());
     f.send(
@@ -8095,7 +8171,7 @@ fn inbox_markdown_reader_keeps_raw_copy_and_a_single_reply_editor_across_resizes
         copied.directory("reader_body_scroll")["content_y"],
         selected.directory("reader_body_scroll")["content_y"]
     );
-    control(&f, p, "activity_details:personal:update");
+    message_command(&f, p, "personal:update", "Details…");
     assert!(inspect(&f, p).directory("details_text")["text"]
         .as_str()
         .unwrap()
@@ -8156,13 +8232,9 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
         "```swift\nline\nnot closed ```",
         "```swift\nline\n```not-a-close",
         "```swift\nlet x = **unfinished**",
-        "**Title**\n\n~~~code",
         "[reference]: https://id.example.com\n\nKeep this",
         "x\0y",
         "a_b #dead <plain> 👩‍💻",
-        "**Title** <b>literal</b>",
-        "**Title** ![diagram](https://id.example.com/image)",
-        "**Title**\n\n<div>literal</div>",
     ] {
         let literal = show(message);
         assert!(
@@ -8177,8 +8249,42 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             message.lines().next().unwrap().trim()
         );
     }
+    let mixed = "**Title** <placeholder> *emphasis* ~~deleted~~\n\n---\n\n| A | B |\n| --- | --- |\n| **literal** | value |\n\n[1]: https://id.example.com\n\n<div>\n**raw HTML**\n</div>\n\n![diagram](https://id.example.com/image)\n\n**Before** ![diagram](https://id.example.com/image) **After**\n\n## Next\n\n[Docs][1]\n\n~~~swift\n**unfinished**";
+    let body = show(mixed);
+    let rendered = "Title <placeholder> emphasis deleted\n\n⸻\n\n| A | B |\n| --- | --- |\n| **literal** | value |\n\n[1]: https://id.example.com\n\n<div>\n**raw HTML**\n</div>\n\n![diagram](https://id.example.com/image)\n\nBefore ![diagram](https://id.example.com/image) After\n\nNext\n\nDocs\n\n~~~swift\n**unfinished**";
+    assert!(body["text"].as_str().unwrap().ends_with(rendered), "{body}");
+    let runs = body["runs"].as_array().unwrap();
+    assert!(runs.iter().all(|r| r["attachment"] == false));
+    for bold in ["Title", "Before", "After", "Next"] {
+        assert!(
+            runs.iter().any(|r| r["text"] == bold && r["bold"] == true),
+            "{bold}: {runs:?}"
+        );
+    }
+    assert!(runs
+        .iter()
+        .any(|r| r["text"] == "Docs" && r["link"] == "https://id.example.com"));
+    assert_eq!(runs.iter().filter(|r| r["link"] != "").count(), 1);
+    control(&f, p, "reader_copy:personal:one");
+    assert_eq!(inspect(&f, p)["clipboard"], mixed);
+    message_command(&f, p, "personal:one", "Details…");
+    assert!(inspect(&f, p).directory("details_text")["text"]
+        .as_str()
+        .unwrap()
+        .ends_with(mixed));
+    control(&f, p, "details_done");
+
     for (source, excerpt) in [
         ("3. **First**\n4. Next", "First"),
+        ("- **First** <placeholder>\n- Next", "First <placeholder>"),
+        (
+            "[1]: https://id.example.com\n\n**Next**",
+            "[1]: https://id.example.com",
+        ),
+        (
+            "| A | B |\n| --- | --- |\n| C | D |\n\n**Next**",
+            "| A | B |",
+        ),
         ("> quoted `word`", "quoted word"),
         ("```swift\nfirst()\nsecond()\n```", "first()"),
         ("    **code**\n    next", "**code**"),

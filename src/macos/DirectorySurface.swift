@@ -402,12 +402,15 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         root.emptyState.isHidden = !showsWorkspaceEmptyState
         if !root.emptyState.isHidden { layoutDirectoryEmptyState(root.emptyState, in: root.bounds, bottom: listBottom, top: top) }
         scroll.frame = NSRect(x: 0, y: listBottom, width: listWidth, height: max(0, top - listBottom))
+        let readerWasHidden = root.reader.isHidden
         root.reader.isHidden = !(reading || split)
         root.reader.back.isHidden = !reading
         root.reader.frame = NSRect(x: readerX, y: composerTop, width: width - readerX, height: max(0, top - composerTop))
         root.reader.layoutReader()
         root.readerDivider.isHidden = !split
         root.readerDivider.frame = NSRect(x: listWidth, y: listBottom, width: 1, height: max(0, top - listBottom))
+        if root.reader.isHidden { root.attemptedActivityBody = nil }
+        else if readerWasHidden { loadVisibleActivityBody() }
     }
 
     func updateDirectoryWarnings(reconcileEmptyState: Bool = true) {
@@ -593,6 +596,21 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     private func showDirectorySelectionMenu() -> Bool {
+        if activeDirectoryMode == .activity {
+            guard let item = selectedActivity, let table = directoryTableView, !table.isHiddenOrHasHiddenAncestor,
+                  let menu = activityMenu(for: item.activityIdentity) else { return false }
+            #if CITO_HEADLESS_ORACLE
+            if headless {
+                // The offscreen window can't track a popup. Report the actual
+                // menu reached through AppKit's key dispatch instead.
+                diagnostic("directory-selection-menu \(item.activityIdentity.controlID) \(menu.items.map(\.title).joined(separator: ", "))")
+                return true
+            }
+            #endif
+            let row = table.rect(ofRow: directorySelectedIndex)
+            menu.popUp(positioning: nil, at: NSPoint(x: row.minX, y: row.maxY), in: table)
+            return true
+        }
         guard directoryResultsUsable, case .peer(let peer) = selectedDirectoryResult,
               let more = workspaceView?.selectionActions.subviews.first(where: { $0.identifier?.rawValue == "more_dir:\(peer.scoped_id)" }) as? MenuControl,
               let menu = more.menu else { return false }
@@ -1428,6 +1446,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
         layoutComposer()
         layoutWorkspaceChrome()
+        loadVisibleActivityBody()
         refreshMessageReader()
     }
 
@@ -1700,7 +1719,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             selectedRow: selectedDirectoryTableRow, revealSelection: mountedDirectoryMode == activeDirectoryMode && selectionChanged, offset: viewport.offset,
             anchorIndex: anchor.flatMap { previous in items.firstIndex { $0.activityIdentity == previous.activityIdentity } }, deltaY: viewport.deltaY) { cell, item in
             guard let cell = cell as? DirectoryActivityCellView else { return false }
-            cell.configure(with: item, harnesses: harnessMap)
+            configureActivityCell(cell, item: item)
             return true
         }
         directoryDirty = false
@@ -2062,6 +2081,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         guard directoryVisible, item.message_truncated == true, activityBody?.identity != item.activityIdentity,
               selectedActivity?.activityIdentity == item.activityIdentity, activityResultsUsable,
               !activityClearConfirm, let snapshot = activitySnapshot else { return }
+        workspaceView?.attemptedActivityBody = item.activityIdentity
         workspaceView?.reader.setTransferNotice(nil, for: item.activityIdentity)
         let request = UUID().uuidString
         activityBody = .pending(identity: item.activityIdentity, request: request)
@@ -2140,7 +2160,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             let item = activityFilteredItems[row]
             let cell = tableView.makeView(withIdentifier: DirectoryActivityCellView.reuseID, owner: self) as? DirectoryActivityCellView
                 ?? DirectoryActivityCellView(frame: NSRect(x: 0, y: 0, width: width, height: 52))
-            cell.configure(with: item, harnesses: harnessMap)
+            configureActivityCell(cell, item: item)
             return cell
         }
         guard case .peer(let peer) = result else { return nil }
@@ -2148,6 +2168,42 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             ?? DirectoryNetworkPeerCellView(frame: NSRect(x: 0, y: 0, width: width, height: 52))
         configureDirectoryPeer(cell, peer: peer)
         return cell
+    }
+
+    private func configureActivityCell(_ cell: DirectoryActivityCellView, item: ActivityItem) {
+        cell.configure(with: item, harnesses: harnessMap)
+        let identity = item.activityIdentity
+        cell.currentMenu = { [weak self] in self?.activityMenu(for: identity) }
+    }
+
+    private func activityMenu(for identity: ActivityIdentity) -> NSMenu? {
+        guard directoryVisible, activeDirectoryMode == .activity, activityResultsUsable, !activityClearConfirm,
+              let row = activityFilteredItems.first(where: { $0.activityIdentity == identity }) else { return nil }
+        let owner = activityActionOwner(for: identity)
+        let menu = NSMenu(title: "Message Actions")
+        func add(_ title: String, when available: @escaping (Companion, ActivityItem) -> Bool = { _, _ in true },
+                 run: @escaping (Companion, ActivityItem, NSView?) -> Void) {
+            menu.addCommand(title, enabled: available(self, presentedActivity(row))) { [weak self] in
+                guard let self, directoryVisible, activeDirectoryMode == .activity, activityResultsUsable,
+                      !activityClearConfirm, owner == activityActionOwner(for: identity),
+                      let index = activityFilteredItems.firstIndex(where: { $0.activityIdentity == identity }),
+                      available(self, presentedActivity(activityFilteredItems[index])), let table = directoryTableView else { return }
+                // Right-click can target a row other than the current reader selection.
+                table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+                guard let current = selectedActivity, current.activityIdentity == identity else { return }
+                run(self, presentedActivity(current), table)
+            }
+        }
+        if row.replyTarget != nil {
+            add("Reply", when: { _, item in item.replyTarget != nil }) { app, item, _ in app.replyToActivity(item) }
+        }
+        if row.isUnreadHuman && canMarkActivityRead {
+            add("Mark Read", when: { app, item in app.canMarkActivityRead && item.isUnreadHuman }) { app, item, _ in app.markActivityRead(item) }
+        }
+        add("Copy", when: { $0.canCopyActivity($1) }) { app, item, _ in app.copyActivity(item) }
+        add("Details…") { app, item, _ in app.showActivityDetails(item) }
+        add("Remove…", when: { app, _ in app.canDeleteActivity }) { app, item, invoker in app.deleteActivity(item, from: invoker) }
+        return menu
     }
 
     private func configureDirectoryPeer(_ cell: DirectoryNetworkPeerCellView, peer: RemotePeer) {
@@ -2341,6 +2397,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     private func resetActivityTransfer() {
         if let copy = pendingMessageCopy, copy.requestId == latestDirectoryActionRequestId { directoryActionOwner = nil }
         pendingMessageCopy = nil
+        workspaceView?.attemptedActivityBody = nil
         activityBody = nil
     }
 
