@@ -7687,6 +7687,12 @@ fn generate_site_screenshots() {
             .contains(&format!("\nTo: {address}\n")));
         control(&f, p, "details_done");
     }
+    // Verify the selected message can be marked read without changing the capture's unread state.
+    let selected = inspect_as(&f, p, Some("dark"));
+    assert_eq!(
+        selected.directory("mark_read_activity:work:example-0")["enabled"],
+        true
+    );
     capture("directory", "activity", true);
     if std::env::var_os("CITO_TEST_SNAPSHOT_DIR").is_some() {
         control(&f, p, "reader_reply:work:example-0");
