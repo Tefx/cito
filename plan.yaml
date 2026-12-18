@@ -84675,7 +84675,7 @@ phases:
   - id: v110.repair-c4-c5-swift-closure
     name: Repair C4 Confirmation-Exit Reader Fetch & C5 Local Markdown Block Fallback
       + Release Staging Closure
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- `v110.gate`\
       \ (`PHASE_GATE / FULL` on `git:6d55491445f4b0232cfcb1780af144230fdc93e2`, `/tmp/cito-v110-gate.full-6d554914.report.json`)\
@@ -84829,3 +84829,5 @@ phases:
     depends_on:
     - v110.consolidate-captures-and-release
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-18T06:28:20.749551Z'
