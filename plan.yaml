@@ -83928,7 +83928,7 @@ phases:
     name: 'Swift Workspace Inbox/Reader & Markdown Closure: Resilient Markdown (C5),
       Authority/Bulk UX (C1), Top-Level Mark Read & Context Menu (C3), Eager Reader
       Loading (C4) & UI Test Suite'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nExecute in two ordered\
       \ sub-phases (Phase A $\\Pi_{\\downarrow}$ Simplification first, then Phase\
@@ -84076,6 +84076,8 @@ phases:
     - v110.core-activity-and-reply-settlement
     - v110.swift-confirmation-and-oracle
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-18T03:26:08.957197Z'
   - id: v110.consolidate-captures-and-release
     name: 'Consolidation: Fresh Retina Screenshot Parity (activity-dark.png), Full
       Workspace/Packaging/Codesign/0-HeadlessOracle Barrier & Isolated Smoke'
