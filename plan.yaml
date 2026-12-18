@@ -84404,7 +84404,7 @@ phases:
   - id: v110.daemon-authority-and-settlement
     name: 'Rust Daemon Pre-Consolidation Remediation: OIDC Established DTO Projection
       (C1), C6 Recovery Dedup/Admission/Upgrade & HumanSendContext Serde Codec'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -84497,6 +84497,8 @@ phases:
     depends_on:
     - v110.swift-inbox-reader-and-markdown
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-18T04:16:52.574218Z'
   - id: v110.swift-reader-focus-and-authority
     name: 'Swift Pre-Consolidation Remediation: OIDC Authority DTO Consumption (C1),
       Multi-Line Markdown Spans (C5), Reader Focus Handoff & AXHelp / Disabled-Guidance
