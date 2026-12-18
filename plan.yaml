@@ -85119,7 +85119,7 @@ phases:
   - id: v110.repair-c4-c5-closure-final
     name: 'Final C4+C5 DSE Closure: Navigation/Timeout Settlement Epoch + CommonMark
       Tab-Stop Container Rule Guard & Release Closure'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Architect\
       \ Ruling (`local:sig_4ada8974a5e9444b9a3fc13fa371946c`) over prior immutable\
@@ -85277,3 +85277,38 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-18T08:32:35.072057Z'
+    done_at: '2026-12-18T09:15:18.672337+00:00'
+    evidence: 'Integrated commit 925a861f53fa217f5d4ed3c207364909589bff6e onto ux/experience-rebuild
+      (allowed paths only, clean worktree removed and pruned, empty 6d554914..HEAD
+      diff across crates/cito-native/src/core site packaging, cargo fmt --check PASS,
+      CodeGraph synced).
+
+
+      Verified by senior-engineer aa6e9099 + direct diff inspection:
+
+      - C4: Navigation/visit resets call resetActivitySelection() only, keeping pendingActivityDeletions
+      & pendingBulkActivityRequest intact across filter switches, Hub switches, and
+      close/reopen; bulkClear covers Hub + ActivityFilter overlap using isIncomingHuman
+      / isUnreadHuman; 3-way .committed / .rejected / .timedOut reducer transitions
+      timeouts to .awaitingRefresh(minQuerySeq) cleared only by an authoritative post-timeout
+      query covering the target Hub or late commit/error settlement; only pending
+      protected bulk operations lock competing bulk actions. Extended render_stability.rs
+      with filter switch (For Me -> Unread), close/reopen, overlapping bulk lock,
+      late commit past timeout, expiry-without-commit survivor refresh, and definitive
+      rejection.
+
+      - C5: Replaced raw tab rejection in .thematicBreak with CommonMark §2.2/§5.1/§5.2
+      virtual 4-column tab-stop container tracking across .blockQuote and .listItem;
+      extended directory.rs with quoted tab variants (>\t***, >  \t***, >>\t***, >   \t***,
+      >     ***, >\t\t***) and list-nested rules (- ***, 1.  item\n\n    ***) alongside
+      G2 literal-block witnesses.
+
+      - Full verification on final tree at unchanged version 0.32.0: cargo fmt --check
+      PASS, git diff --check PASS, frozen core/site/packaging diff empty, Clippy -D
+      warnings (/tmp/cito-v110-final-clippy.log) PASS, both Swift -warnings-as-errors
+      typechecks PASS, full serial --test native (/tmp/cito-v110-final-native.log:
+      717 passed, 0 failed, 4 ignored; 60 directory, 28 render_stability, 47 settlement,
+      67 oracle_e2e, 14 capabilities, 10 distribution), cargo build --locked --release
+      (/tmp/cito-v110-final-release.log) PASS, 8/8 strict deep codesign PASS, cito
+      v0.32.0, 0/0 HeadlessOracle (nm/strings), isolated packaged 0.32.0 daemon <->
+      AppKit smoke (/tmp/cito-v110-final-smoke.log) PASS.'
