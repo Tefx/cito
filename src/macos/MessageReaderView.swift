@@ -312,79 +312,57 @@ final class MessageReaderView: NSView {
             advance(to: line, quoted: quoted)
             if line > lastLine, lastLine > 0 { result.append(lineBreak) }
         }
-        // Foundation gives rules container identities but no source position.
-        // Measure list padding on the item's first line, not at the first styled
-        // character (which can be inside emphasis, a link, or another container).
-        var listPadding: [Int: Int] = [:]
-        func activePadding(_ intent: PresentationIntent) -> [Int: Int] {
-            intent.components.reduce(into: [:]) { $0[$1.identity] = listPadding[$1.identity] }
+        // Foundation positions code blocks but gives rules only container identities.
+        // Elided lines cannot establish which list item owns a later rule.
+        var openedListItems = Set<Int>()
+        func recordListItems(_ intent: PresentationIntent?) {
+            guard let intent else { return }
+            for component in intent.components {
+                if case .listItem = component.kind { openedListItems.insert(component.identity) }
+            }
         }
-        func containerContent(_ raw: Substring, in intent: PresentationIntent, padding: inout [Int: Int]) -> Substring? {
-            var content = raw
-            var column = 0
-            var base = 0
-            func skipIndent() {
-                while let c = content.first, c == " " || c == "\t" {
-                    column += c == " " ? 1 : 4 - column % 4
-                    content.removeFirst()
+        func matchesRule(_ line: Substring, _ containers: ArraySlice<PresentationIntent.IntentType>,
+                         mustOpenNested: Bool = false) -> Bool {
+            let content = line.drop { $0 == " " || $0 == "\t" }
+            guard let first = content.first else { return false }
+            guard let container = containers.first else {
+                guard "-*_".contains(first) else { return false }
+                var count = 0
+                for c in content where c != " " && c != "\t" {
+                    guard c == first else { return false }
+                    count += 1
                 }
+                return count >= 3
             }
-            skipIndent()
-            for index in intent.components.indices.dropFirst().reversed() {
-                let component = intent.components[index]
-                switch component.kind {
-                case .blockQuote:
-                    guard column - base < 4, content.first == ">" else { return nil }
-                    content.removeFirst()
-                    column += 1
-                    // The quote consumes only one virtual space, even within a tab.
-                    base = column
-                    skipIndent()
-                    if column > base { base += 1 }
-                case .listItem:
-                    if let width = padding[component.identity], column >= base + width {
-                        base += width
-                        continue
-                    }
-                    // Only a provisional opening can be replaced by a sibling.
-                    guard listPadding[component.identity] == nil, column - base < 4 else { return nil }
-                    let list = intent.components[index + 1].kind
+            let rest = containers.dropFirst()
+            switch container.kind {
+            case .blockQuote:
+                return first == ">" && matchesRule(content.dropFirst(), rest, mustOpenNested: mustOpenNested)
+            case .unorderedList, .orderedList:
+                guard let item = rest.first, case .listItem = item.kind else { return false }
+                let nested = rest.dropFirst()
+                // A continuation may follow an elided opening. Once a marker is
+                // consumed, all deeper items must also open on this line.
+                if !mustOpenNested && matchesRule(content, nested) { return true }
+                guard !openedListItems.contains(item.identity) else { return false }
+                var marker = content
+                if container.kind == .orderedList {
+                    // Foundation renumbers repeated or skipped source ordinals.
                     let digits = content.prefix { $0.isASCII && $0.isNumber }
-                    content = content[digits.endIndex...]
-                    guard let marker = content.first,
-                          digits.isEmpty ? list == .unorderedList && "-+*".contains(marker)
-                                         : list == .orderedList && ".)".contains(marker) else { return nil }
-                    content.removeFirst()
-                    column += digits.count + 1
-                    let afterMarker = column
-                    skipIndent()
-                    guard column > afterMarker || content.isEmpty else { return nil }
-                    let indent = !content.isEmpty && (1...4).contains(column - afterMarker) ? column : afterMarker + 1
-                    if padding.updateValue(indent - base, forKey: component.identity) != nil {
-                        // Nested openings belonged to the previous elided sibling.
-                        for inner in intent.components[..<index] { padding[inner.identity] = nil }
-                    }
-                    base = indent
-                default: continue
-                }
+                    marker = content[digits.endIndex...]
+                    guard !digits.isEmpty, let separator = marker.first, ".)".contains(separator) else { return false }
+                } else if !"-+*".contains(first) { return false }
+                let tail = marker.dropFirst()
+                guard tail.first == " " || tail.first == "\t" else { return false }
+                return matchesRule(tail, nested, mustOpenNested: true)
+            default: return false
             }
-            return column - base < 4 ? content : nil
         }
         for (index, (run, followingLine)) in zip(runs, followingLines).enumerated() {
             let intent = run.presentationIntent
-            if let intent, let start = positions[index]?.lowerBound, lastLine < start, intent.components.contains(where: {
-                if case .listItem = $0.kind { return listPadding[$0.identity] == nil }
-                return false
-            }) {
-                // A reference-only opening may precede the first positioned child.
-                var scanPadding = activePadding(intent)
-                for raw in lines[lastLine..<start] {
-                    _ = containerContent(raw, in: intent, padding: &scanPadding)
-                }
-                listPadding = scanPadding
-            }
             if literalBlocks.contains(intent) {
                 if index == 0 || runs[index - 1].presentationIntent != intent {
+                    recordListItems(intent)
                     if let end = literalBlockEndLine[intent] { advance(to: end + 1) }
                     else { unboundedLiteralPending = true }
                     previous = nil
@@ -402,27 +380,19 @@ final class MessageReaderView: NSView {
 
             if let intent, intent.components.first?.kind == .thematicBreak {
                 let end = min(lines.count, followingLine - 1)
-                // Carry valid openings across elided lines, but commit only at a proven rule.
-                var scanPadding = activePadding(intent)
-                if !unboundedLiteralPending, lastLine < end, let index = lines[lastLine..<end].firstIndex(where: { raw in
-                    guard let content = containerContent(raw, in: intent, padding: &scanPadding), let marker = content.first,
-                          "-*_".contains(marker) else { return false }
-                    var count = 0
-                    for c in content where c != " " && c != "\t" {
-                        guard c == marker else { return false }
-                        count += 1
-                    }
-                    return count >= 3
-                }) {
-                    listPadding = scanPadding
+                let containers = Array(intent.components.dropFirst().reversed())[...]
+                if !unboundedLiteralPending, lastLine < end,
+                   let index = lines[lastLine..<end].firstIndex(where: { matchesRule($0, containers) }) {
                     beginLine(index + 1, quoted: quoted)
                     appendLiteral(value)
                     lastLine = index + 1
+                    recordListItems(intent)
                 }
                 previous = nil
                 continue
             }
             if let position {
+                recordListItems(intent)
                 let start = position.lowerBound
                 let end = position.upperBound
                 let blockHTML = inline.contains(.blockHTML)

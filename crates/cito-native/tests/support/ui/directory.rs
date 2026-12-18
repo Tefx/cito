@@ -8316,6 +8316,7 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             .ends_with(source));
         control(&f, p, "details_done");
     }
+    let deep_rule = format!("{}***", "- ".repeat(36));
     for (literal, expected, rule) in [
         (
             "A `one\ntwo` ![diagram](https://id.example.com/image)",
@@ -8352,6 +8353,32 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
         ("- >\t***", Some("⸻"), true),
         ("-\titem\n\n\t***", Some("• item\n\n⸻"), true),
         ("-\n- ***", Some("-\n⸻"), true),
+        ("-\n  ***", Some("-\n⸻"), true),
+        ("-\n\n     ***", Some("-\n\n ***"), true),
+        ("-\n\n  - ---", Some("-\n\n⸻"), true),
+        (
+            "-\n\n  - item\n\n       ***",
+            Some("-\n\n• item\n\n⸻"),
+            true,
+        ),
+        (
+            "1.\n\n   2. item\n\n         ***",
+            Some("1.\n\n2. item\n\n⸻"),
+            true,
+        ),
+        ("-\n\n  - ***", Some("-\n\n⸻"), true),
+        ("-\n\n  - ***\n\n     ***", Some("-\n\n⸻\n\n⸻"), true),
+        ("1.\n\n   2. ***", Some("1.\n\n⸻"), true),
+        ("> -\n>\n>   - ***", Some("> -\n\n⸻"), true),
+        ("1. **Next**\n2. ***", Some("1. Next\n⸻"), true),
+        ("1. first\n1. ***", Some("1. first\n⸻"), true),
+        ("1) first\n7) _ _ _", Some("1. first\n⸻"), true),
+        (deep_rule.as_str(), Some("⸻"), true),
+        (
+            "- [ref]: https://id.example.com\n  - * * *",
+            Some("- [ref]: https://id.example.com\n⸻"),
+            true,
+        ),
         ("-\t\n  ***", Some("-\t\n⸻"), true),
         (
             "1) [ref]: https://id.example.com\n2) ***\n\n      ___",
@@ -8409,7 +8436,7 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             "{source:?}"
         );
         let runs = body["runs"].as_array().unwrap();
-        if expected.starts_with('▎') {
+        if expected.ends_with("***") {
             assert!(runs
                 .iter()
                 .any(|r| r["monospace"] == true && r["text"].as_str().unwrap().trim() == "***"));
