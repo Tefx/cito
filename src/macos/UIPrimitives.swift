@@ -123,10 +123,17 @@ final class ConfirmationSheet {
     }
 }
 
+private enum ConfirmationButton: String {
+    case cancel = "confirmation_cancel"
+    case accept = "confirmation_accept"
+
+    var identifier: NSUserInterfaceItemIdentifier { NSUserInterfaceItemIdentifier(rawValue) }
+}
+
 extension Companion {
     func makeConfirmationAlert(title: String, detail: String, confirm: String, destructive: Bool) -> NSAlert {
         let alert = NSAlert()
-        alert.alertStyle = .warning
+        alert.alertStyle = destructive ? .warning : .informational
         alert.messageText = title
         let detailFont = NSFont.systemFont(ofSize: CitoMetrics.rowText)
         if measureWrappedHeight(detail, width: 370, font: detailFont) > 200 {
@@ -143,19 +150,19 @@ extension Companion {
         } else {
             alert.informativeText = detail
         }
-        let cancel = alert.addButton(withTitle: "Cancel")
-        cancel.identifier = NSUserInterfaceItemIdentifier("confirmation_cancel")
-        cancel.keyEquivalent = "\r"
-        let commit = alert.addButton(withTitle: confirm)
-        commit.identifier = NSUserInterfaceItemIdentifier("confirmation_accept")
-        commit.keyEquivalent = ""
-        if destructive {
-            let cell = DestructiveConfirmationCell(textCell: confirm)
-            cell.bezelStyle = commit.bezelStyle
-            cell.target = commit.target
-            cell.action = commit.action
-            commit.cell = cell
-            commit.hasDestructiveAction = true
+        let order: [ConfirmationButton] = destructive ? [.cancel, .accept] : [.accept, .cancel]
+        for (index, role) in order.enumerated() {
+            let button = alert.addButton(withTitle: role == .cancel ? "Cancel" : confirm)
+            if destructive && role == .accept {
+                let cell = DestructiveConfirmationCell(textCell: confirm)
+                cell.bezelStyle = button.bezelStyle
+                cell.target = button.target
+                cell.action = button.action
+                button.cell = cell
+                button.hasDestructiveAction = true
+            }
+            button.identifier = role.identifier
+            button.keyEquivalent = index == 0 ? "\r" : role == .cancel ? "\u{1b}" : ""
         }
         return alert
     }
@@ -171,7 +178,7 @@ extension Companion {
         let sheet = ConfirmationSheet(alert: alert, parent: parent, invoker: invoker, binding: binding, finish: finish)
         guard parent.makeFirstResponder(nil) else { return }
         confirmationSheet = sheet
-        let cancel = alert.buttons[0]
+        let primary = alert.buttons[0]
         if headless {
             alert.window.appearance = testAppearance
             alert.layout()
@@ -182,29 +189,30 @@ extension Companion {
                 button.action = #selector(pressOffscreenConfirmationButton(_:))
             }
         } else {
+            let acceptResponse: NSApplication.ModalResponse = primary.identifier == ConfirmationButton.accept.identifier
+                ? .alertFirstButtonReturn : .alertSecondButtonReturn
             alert.beginSheetModal(for: parent) { [weak self, weak sheet] response in
-                if let sheet { self?.completeConfirmationSheet(sheet, accepted: response == .alertSecondButtonReturn) }
+                if let sheet { self?.completeConfirmationSheet(sheet, accepted: response == acceptResponse) }
             }
         }
         alert.window.contentView?.identifier = NSUserInterfaceItemIdentifier("confirmation_sheet")
-        alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
+        alert.window.defaultButtonCell = primary.cell as? NSButtonCell
         alert.window.recalculateKeyViewLoop()
-        alert.window.initialFirstResponder = cancel
-        alert.window.makeFirstResponder(cancel)
+        alert.window.initialFirstResponder = primary
+        alert.window.makeFirstResponder(primary)
     }
 
     func handleConfirmationKey(_ event: NSEvent, in window: NSWindow?) -> Bool {
         guard let sheet = confirmationSheet, let window, window === sheet.alert.window else { return false }
         let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
-        if event.keyCode == 53, flags.isEmpty {
-            // AppKit gives the default button a Return equivalent. Route Escape
-            // to that same native Cancel button without removing its default.
-            sheet.alert.buttons[0].performClick(nil)
+        if event.keyCode == 53, flags.isEmpty,
+           let cancel = sheet.alert.buttons.first(where: { $0.identifier == ConfirmationButton.cancel.identifier }) {
+            cancel.performClick(nil)
             return true
         }
         if event.keyCode == 48, flags.isEmpty || flags == [.shift] {
             var controls: [NSView] = sheet.alert.buttons
-            if let button = sheet.alert.suppressionButton { controls.append(button) }
+            if sheet.alert.showsSuppressionButton, let button = sheet.alert.suppressionButton { controls.append(button) }
             if let detail = (sheet.alert.accessoryView as? NSScrollView)?.documentView { controls.append(detail) }
             let current = controls.firstIndex { $0 === window.firstResponder } ?? 0
             let step = flags.isEmpty ? 1 : -1
@@ -216,7 +224,7 @@ extension Companion {
 
     @objc private func pressOffscreenConfirmationButton(_ sender: NSButton) {
         guard let sheet = confirmationSheet, sheet.alert.buttons.contains(where: { $0 === sender }) else { return }
-        completeConfirmationSheet(sheet, accepted: sender === sheet.alert.buttons[1])
+        completeConfirmationSheet(sheet, accepted: sender.identifier == ConfirmationButton.accept.identifier)
     }
 
     func cancelConfirmationSheet(for parent: NSWindow?) {

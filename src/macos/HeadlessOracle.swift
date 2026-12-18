@@ -766,7 +766,7 @@ extension Companion {
                let root = directoryPanel?.contentView {
                 let menu = findView(in: root, id: id, as: MenuControl.self)?.menu ?? directoryTableView.flatMap { table in
                     (0..<table.numberOfRows).lazy.compactMap { table.view(atColumn: 0, row: $0, makeIfNecessary: false) }
-                        .compactMap { $0 as? DirectoryNetworkPeerCellView }.first { $0.inspectionId == id }?.menu
+                        .compactMap { $0 as? DirectoryPeerCellView }.first { $0.inspectionId == id }?.menu
                 }
                 if let item = menu?.items.first(where: { $0.title == title }), let action = item.action, item.isEnabled {
                     NSApp.sendAction(action, to: item.target, from: item)
@@ -1805,7 +1805,7 @@ extension Companion {
             if let bar = view as? SegmentBar {
                 result["selected_id"] = bar.selected?.identifier?.rawValue
             }
-            if let menu = view.menu, view is InventoryPicker || view is MenuControl {
+            if view is InventoryPicker || view is MenuControl || view is DirectoryPeerCellView, let menu = view.menu {
                 result["options"] = menu.items.map { item -> [String: Any] in
                     ["id": item.identifier?.rawValue ?? item.title, "title": item.title, "tooltip": item.toolTip ?? "",
                      "enabled": item.isEnabled, "state": item.state.rawValue]
@@ -2023,6 +2023,13 @@ extension Companion {
             sheet["attached"] = alert.window.sheetParent != nil
             sheet["message_text"] = alert.messageText
             sheet["informative_text"] = ((alert.accessoryView as? NSScrollView)?.documentView as? NSTextView)?.string ?? alert.informativeText
+            switch alert.alertStyle {
+            case .informational: sheet["alert_style"] = "informational"
+            case .warning: sheet["alert_style"] = "warning"
+            case .critical: sheet["alert_style"] = "critical"
+            @unknown default: sheet["alert_style"] = "unknown"
+            }
+            sheet["buttons"] = alert.buttons.map { $0.identifier?.rawValue ?? "" }
             sheet["default_id"] = alert.buttons.first { $0.cell === alert.window.defaultButtonCell }?.identifier?.rawValue
             if confirmation.parent === settingsPanel { settingsItems.append(sheet) }
             else { directoryItems.append(sheet) }

@@ -57,6 +57,126 @@ pub(super) fn rejected_hub_action(f: &Fixture, action: &Value) -> Value {
 }
 
 #[test]
+fn inbox_confirmation_polarity_preserves_history_until_explicit_removal() {
+    let _lock = serial();
+    for (command, title, operation, destructive) in [
+        (
+            "Mark All Read",
+            "Mark All Read?",
+            "mark_activity_read",
+            false,
+        ),
+        (
+            "Clear History",
+            "Clear History?",
+            "clear_activity_history_protected",
+            true,
+        ),
+        (
+            "Remove…",
+            "Remove unread message?",
+            "clear_activity_history",
+            true,
+        ),
+    ] {
+        let f = Fixture::new(json!({}));
+        let caller = f.provider("delivered_unconfirmed");
+        let mut relay = RelayLoop::new(&f);
+        f.tool(
+            "cito_listen",
+            json!({"title":"Review","about":"Review"}),
+            caller.clone(),
+        );
+        f.tool(
+            "cito_send",
+            json!({"to":"@self","message":"Review needed"}),
+            caller,
+        );
+        relay.until(|s| s.menu("open_activity")["accessibility_label"] == "Inbox, 1 unread");
+        relay.control("open_activity");
+        let ready = relay.until(|s| s.directory("activity_list_actions")["enabled"] == true);
+        let selected = ready["directory_selected_id"].as_str().unwrap();
+        let selected_message = operation == "clear_activity_history";
+        let id = if selected_message {
+            format!("reader_actions:local:{selected}")
+        } else {
+            "activity_list_actions".to_owned()
+        };
+        assert_eq!(ready.directory(&id)["enabled"], true);
+        let visible_rows = || f.rows("SELECT signal_id FROM local_signals WHERE activity_hidden=0");
+        let history = visible_rows();
+        assert_eq!(history.len(), 1);
+
+        let ui = relay.ui;
+        let key = |key| f.send(ui, json!({"op":"test_directory_key","key":key}));
+        let accept = "confirmation_accept";
+        let cancel = "confirmation_cancel";
+        let (style, primary, secondary) = if destructive {
+            ("warning", cancel, accept)
+        } else {
+            ("informational", accept, cancel)
+        };
+        let open = || {
+            f.send(
+                ui,
+                json!({"op":"test_directory_menu_command","id":id,"title":command}),
+            );
+            let s = inspect_mounted(&f, ui);
+            let sheet = s.directory("confirmation_sheet");
+            assert_eq!(sheet["message_text"], title);
+            assert_eq!(sheet["alert_style"], style);
+            assert_eq!(sheet["buttons"], json!([primary, secondary]));
+            assert_eq!(sheet["default_id"], primary);
+            assert_eq!(s.directory(primary)["focused"], true);
+            assert_eq!(s.directory(secondary)["focused"], false);
+        };
+        let assert_cancelled = || {
+            assert!(inspect_mounted(&f, ui)
+                .directory("confirmation_sheet")
+                .is_null());
+            assert_eq!(f.frames_for(ui, operation).count(), 0, "{title}");
+            assert_eq!(visible_rows(), history);
+        };
+
+        open();
+        for (backward, focused) in [(false, secondary), (true, primary), (true, secondary)] {
+            f.send(
+                ui,
+                json!({"op":"test_tab","surface":"directory","backward":backward}),
+            );
+            assert_eq!(
+                inspect_mounted(&f, ui).directory(focused)["focused"],
+                true,
+                "{title}: Tab (backward: {backward}) should focus {focused}"
+            );
+        }
+        key("escape");
+        assert_cancelled();
+
+        open();
+        key("return");
+        if destructive {
+            assert_cancelled();
+            open();
+            control(&f, ui, accept);
+        }
+        assert!(inspect_mounted(&f, ui)
+            .directory("confirmation_sheet")
+            .is_null());
+        assert_eq!(f.frames_for(ui, operation).count(), 1, "{title}");
+        if selected_message {
+            assert_eq!(latest(&f, ui, operation)["signal_id"], selected);
+        }
+        relay.until(|s| s.menu("open_activity")["accessibility_label"] == "Inbox, 0 unread");
+        assert_eq!(
+            visible_rows(),
+            if destructive { vec![] } else { history },
+            "{title}"
+        );
+    }
+}
+
+#[test]
 fn inbox_receipt_enables_resume_after_the_paused_projection_arrives_first() {
     let _lock = serial();
     let f = Fixture::new(json!({}));
