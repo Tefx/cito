@@ -83810,7 +83810,7 @@ phases:
       and v7 migration test).'
   - id: v110.swift-confirmation-and-oracle
     name: Swift Confirmation Polarity & Passive Oracle Support (C2)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [C2\
       \ · Bucket 1 MUST_FIX — Non-Destructive vs. Destructive Confirmation Default\
@@ -83898,6 +83898,32 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-18T03:06:29.310845Z'
+    done_at: '2026-12-18T03:26:01.279628+00:00'
+    evidence: 'Integrated commit 8ca1fc44c1008bab1f8b5467dbbbcf99cebb6278 (from b0baf197)
+      onto ux/experience-rebuild (3 allowed paths only: src/macos/UIPrimitives.swift,
+      src/macos/HeadlessOracle.swift, crates/cito-native/tests/support/ui/settlement.rs;
+      clean worktree removed and pruned, CodeGraph synced 11 files / 1,080 nodes).
+
+
+      Verified by worker 7356eb83 + direct diff inspection:
+
+      - C2 (Swift): UIPrimitives.swift uses .informational style and places confirm
+      button 0 (defaultButtonCell, initialFirstResponder, Return keyEquivalent, .alertFirstButtonReturn)
+      + Cancel button 1 (\u{1b} Escape) when destructive == false (Mark All Read?);
+      preserves .warning style, Cancel button 0, destructive button 1 (hasDestructiveAction
+      = true, DestructiveConfirmationCell), and .alertSecondButtonReturn across all
+      7 destructive callers + Clear History?; handleConfirmationKey routes Escape
+      strictly by confirmation_cancel identifier; pressOffscreenConfirmationButton
+      routes by confirmation_accept identifier.
+
+      - Passive HeadlessOracle.swift support: passively emits alert_style and buttons
+      order on confirmation_sheet, and widens test_directory_menu_command + cell.menu
+      option inspection to DirectoryPeerCellView (covering DirectoryActivityCellView
+      for Wave 2).
+
+      - Checks: swiftc -typecheck -warnings-as-errors (both with and without -DCITO_HEADLESS_ORACLE)
+      PASS, 188 passed / 0 failed across ui::settlement, ui::settings_hubs, ui::settings_channels,
+      ui::render_stability (including new inbox_confirmation_polarity_preserves_history_until_explicit_removal).'
   - id: v110.swift-inbox-reader-and-markdown
     name: 'Swift Workspace Inbox/Reader & Markdown Closure: Resilient Markdown (C5),
       Authority/Bulk UX (C1), Top-Level Mark Read & Context Menu (C3), Eager Reader
