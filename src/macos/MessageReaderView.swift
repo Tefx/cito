@@ -316,7 +316,10 @@ final class MessageReaderView: NSView {
         // Measure list padding on the item's first line, not at the first styled
         // character (which can be inside emphasis, a link, or another container).
         var listPadding: [Int: Int] = [:]
-        func containerContent(_ raw: Substring, in intent: PresentationIntent) -> Substring? {
+        func activePadding(_ intent: PresentationIntent) -> [Int: Int] {
+            intent.components.reduce(into: [:]) { $0[$1.identity] = listPadding[$1.identity] }
+        }
+        func containerContent(_ raw: Substring, in intent: PresentationIntent, padding: inout [Int: Int]) -> Substring? {
             var content = raw
             var column = 0
             var base = 0
@@ -327,7 +330,8 @@ final class MessageReaderView: NSView {
                 }
             }
             skipIndent()
-            for component in intent.components.dropFirst().reversed() {
+            for index in intent.components.indices.dropFirst().reversed() {
+                let component = intent.components[index]
                 switch component.kind {
                 case .blockQuote:
                     guard column - base < 4, content.first == ">" else { return nil }
@@ -338,23 +342,29 @@ final class MessageReaderView: NSView {
                     skipIndent()
                     if column > base { base += 1 }
                 case .listItem:
-                    if let padding = listPadding[component.identity] {
-                        base += padding
-                        guard column >= base else { return nil }
+                    if let width = padding[component.identity], column >= base + width {
+                        base += width
                         continue
                     }
-                    guard column - base < 4 else { return nil }
+                    // Only a provisional opening can be replaced by a sibling.
+                    guard listPadding[component.identity] == nil, column - base < 4 else { return nil }
+                    let list = intent.components[index + 1].kind
                     let digits = content.prefix { $0.isASCII && $0.isNumber }
                     content = content[digits.endIndex...]
-                    guard let marker = content.first, (digits.isEmpty ? "-+*" : ".)").contains(marker) else { return nil }
+                    guard let marker = content.first,
+                          digits.isEmpty ? list == .unorderedList && "-+*".contains(marker)
+                                         : list == .orderedList && ".)".contains(marker) else { return nil }
                     content.removeFirst()
                     column += digits.count + 1
                     let afterMarker = column
                     skipIndent()
                     guard column > afterMarker || content.isEmpty else { return nil }
-                    let padding = (1...4).contains(column - afterMarker) ? column : afterMarker + 1
-                    listPadding[component.identity] = padding - base
-                    base = padding
+                    let indent = !content.isEmpty && (1...4).contains(column - afterMarker) ? column : afterMarker + 1
+                    if padding.updateValue(indent - base, forKey: component.identity) != nil {
+                        // Nested openings belonged to the previous elided sibling.
+                        for inner in intent.components[..<index] { padding[inner.identity] = nil }
+                    }
+                    base = indent
                 default: continue
                 }
             }
@@ -362,11 +372,16 @@ final class MessageReaderView: NSView {
         }
         for (index, (run, followingLine)) in zip(runs, followingLines).enumerated() {
             let intent = run.presentationIntent
-            if let intent, let start = positions[index]?.lowerBound, intent.components.contains(where: {
+            if let intent, let start = positions[index]?.lowerBound, lastLine < start, intent.components.contains(where: {
                 if case .listItem = $0.kind { return listPadding[$0.identity] == nil }
                 return false
             }) {
-                _ = containerContent(lines[start - 1], in: intent)
+                // A reference-only opening may precede the first positioned child.
+                var scanPadding = activePadding(intent)
+                for raw in lines[lastLine..<start] {
+                    _ = containerContent(raw, in: intent, padding: &scanPadding)
+                }
+                listPadding = scanPadding
             }
             if literalBlocks.contains(intent) {
                 if index == 0 || runs[index - 1].presentationIntent != intent {
@@ -387,8 +402,10 @@ final class MessageReaderView: NSView {
 
             if let intent, intent.components.first?.kind == .thematicBreak {
                 let end = min(lines.count, followingLine - 1)
+                // Carry valid openings across elided lines, but commit only at a proven rule.
+                var scanPadding = activePadding(intent)
                 if !unboundedLiteralPending, lastLine < end, let index = lines[lastLine..<end].firstIndex(where: { raw in
-                    guard let content = containerContent(raw, in: intent), let marker = content.first,
+                    guard let content = containerContent(raw, in: intent, padding: &scanPadding), let marker = content.first,
                           "-*_".contains(marker) else { return false }
                     var count = 0
                     for c in content where c != " " && c != "\t" {
@@ -397,6 +414,7 @@ final class MessageReaderView: NSView {
                     }
                     return count >= 3
                 }) {
+                    listPadding = scanPadding
                     beginLine(index + 1, quoted: quoted)
                     appendLiteral(value)
                     lastLine = index + 1

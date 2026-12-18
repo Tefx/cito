@@ -8351,6 +8351,48 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
         ("1.  item\n\n    ***", Some("1. item\n\n⸻"), true),
         ("- >\t***", Some("⸻"), true),
         ("-\titem\n\n\t***", Some("• item\n\n⸻"), true),
+        ("-\n- ***", Some("-\n⸻"), true),
+        ("-\t\n  ***", Some("-\t\n⸻"), true),
+        (
+            "1) [ref]: https://id.example.com\n2) ***\n\n      ___",
+            Some("1) [ref]: https://id.example.com\n⸻\n\n⸻"),
+            true,
+        ),
+        (
+            "- - [ref]: https://id.example.com\n- [other]: https://id.example.com\n    - ***",
+            Some("- - [ref]: https://id.example.com\n- [other]: https://id.example.com\n⸻"),
+            true,
+        ),
+        (
+            "- [ref]: https://id.example.com\n- ***",
+            Some("- [ref]: https://id.example.com\n⸻"),
+            true,
+        ),
+        (
+            "> - [ref]: https://id.example.com\n> - ***",
+            Some("> - [ref]: https://id.example.com\n⸻"),
+            true,
+        ),
+        (
+            "- [ref]: https://id.example.com\n1. ***",
+            Some("- [ref]: https://id.example.com\n⸻"),
+            true,
+        ),
+        (
+            "- [ref]: https://id.example.com\n\n  paragraph\n\n     ***",
+            Some("- [ref]: https://id.example.com\n\n• paragraph\n\n⸻"),
+            true,
+        ),
+        (
+            "- [ref]: https://id.example.com\n\n     ***",
+            Some("- [ref]: https://id.example.com\n\n⸻"),
+            true,
+        ),
+        (
+            "- [ref]: https://id.example.com\n-   [other]: https://id.example.com\n\n       ***",
+            Some("- [ref]: https://id.example.com\n-   [other]: https://id.example.com\n\n⸻"),
+            true,
+        ),
     ] {
         let (suffix, rendered) = if rule {
             ("***\n\n**Next**", "⸻\n\nNext")
