@@ -84535,7 +84535,7 @@ phases:
     name: 'Swift Pre-Consolidation Remediation: OIDC Authority DTO Consumption (C1),
       Multi-Line Markdown Spans (C5), Reader Focus Handoff & AXHelp / Disabled-Guidance
       Reachability'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -84640,3 +84640,38 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-18T04:32:54.622092Z'
+    done_at: '2026-12-18T04:56:09.896311+00:00'
+    evidence: 'Integrated commit 91f60fa7f929206c8e4547840687fa912b9d74db onto ux/experience-rebuild
+      (10 allowed Swift/UI test paths only: Models.swift, InboxSurface.swift, MessageReaderView.swift,
+      UIPrimitives.swift, DirectorySurface.swift, HeadlessOracle.swift, and tests/support/ui/{capabilities,directory,settlement,oracle_e2e}.rs;
+      clean worktree removed and pruned, CodeGraph synced).
+
+
+      Verified by worker 2720620a + direct diff inspection:
+
+      - [C1-OIDC]: Models.swift decodes optional daemon-projected established: Bool?
+      on Hub and consumes it in hasEstablishedAuthority (with backward-compatible
+      fallback); capabilities.rs exercises real "none#alice" unauthenticated OIDC
+      placeholder excluding signed-out OIDC Hubs from All Hubs confirmation details.
+
+      - [C5-ML]: MessageReaderView.swift advances source-line tracking across physical
+      lines spanned by multi-line inline code spans and multi-line inline HTML / HTML
+      comments without duplicating continuation lines or misaligning subsequent blocks,
+      keeping HTML/images inert and Copy/Details verbatim.
+
+      - [UX-FOCUS]: MessageReaderView.swift hands off keyboard focus cleanly to an
+      available reader/list control ONLY when a settled/removed or disabled button
+      held window?.firstResponder, never stealing focus from search/table/composer.
+
+      - [UX-AXHELP]: UIPrimitives.swift addCommand sets item.setAccessibilityHelp(help)
+      alongside toolTip (passively serialized in HeadlessOracle.swift), and InboxSurface/DirectorySurface
+      keep disabled-Hub Clear History recovery guidance keyboard- and AX-reachable
+      in All Hubs while preserving activity_list_actions["enabled"] == false expected
+      by settlement.rs.
+
+      - Clippy hygiene: cleaned pre-existing needless_borrow in crates/cito-native/tests/support/ui/directory.rs:3496.
+
+      - Checks: Both Swift -warnings-as-errors typechecks PASS, cargo fmt --check
+      PASS, cargo clippy --workspace --all-targets -- -D warnings PASS, 121/121 ui::capabilities
+      + ui::directory + ui::settlement tests PASS, and 2 targeted oracle_e2e daemon-to-AppKit
+      tests PASS.'
