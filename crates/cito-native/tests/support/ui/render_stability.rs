@@ -1322,12 +1322,24 @@ fn activity_waits_for_delete_settlement_across_delayed_directory_pages() {
     use super::directory::directory_command;
 
     let _lock = serial();
-    for (command, unread, reject) in [
-        ("Remove…", true, false),
-        ("Remove…", false, false),
-        ("Clear History", true, false),
-        ("Remove…", true, true),
-        ("Clear History", true, true),
+    #[derive(Clone, Copy, PartialEq)]
+    enum Outcome {
+        Commit,
+        Reject,
+        LateCommit,
+        NoReceipt,
+    }
+    use Outcome::*;
+    for (command, unread, outcome) in [
+        ("Remove…", true, Commit),
+        ("Remove…", false, Commit),
+        ("Clear History", true, Commit),
+        ("Remove…", true, Reject),
+        ("Clear History", true, Reject),
+        ("Remove…", true, LateCommit),
+        ("Clear History", true, LateCommit),
+        ("Remove…", true, NoReceipt),
+        ("Clear History", true, NoReceipt),
     ] {
         let f = Fixture::new(json!({}));
         let caller = f.provider("delivered_unconfirmed");
@@ -1346,7 +1358,12 @@ fn activity_waits_for_delete_settlement_across_delayed_directory_pages() {
         if !unread {
             f.action_ok(json!({"op":"ack_signals","ack_all":true}));
         }
-        let ui = start(&f);
+        let expires = matches!(outcome, LateCommit | NoReceipt);
+        let ui = if expires {
+            f.spawn(test_ui_binary(), &[], &[("CITO_UI_RECEIPT_TIMEOUT", "1.5")])
+        } else {
+            start(&f)
+        };
         f.send(ui, f.snapshot());
         f.send(
             ui,
@@ -1354,6 +1371,7 @@ fn activity_waits_for_delete_settlement_across_delayed_directory_pages() {
         );
         f.send(ui, json!({"op":"test_clipboard","text":"Unchanged"}));
         let page = f.action_ok(latest(&f, ui, "open_directory"));
+        assert_eq!(page["activity_filter"], "me");
         let original = page["activity"][0]["signal_id"]
             .as_str()
             .unwrap()
@@ -1414,7 +1432,7 @@ fn activity_waits_for_delete_settlement_across_delayed_directory_pages() {
         assert_eq!(pending.directory("message_reader")["hidden"], false);
         assert!(pending.directory("confirmation_sheet").is_null());
         assert_eq!(reads(), 0, "{command}, unread={unread}");
-        if bulk && !reject {
+        if bulk && outcome == Commit {
             // A different row in the same scope is also deferred until the refresh.
             control(
                 &f,
@@ -1424,19 +1442,85 @@ fn activity_waits_for_delete_settlement_across_delayed_directory_pages() {
             assert_eq!(inspect_mounted(&f, ui)["directory_selected_id"], arrival);
             assert_eq!(reads(), 0);
         }
-        if reject {
+        let check_fenced = || {
+            let state = inspect_mounted(&f, ui);
+            assert_eq!(state["directory_selected_id"], original);
+            assert_eq!(state.directory("message_reader")["hidden"], false);
+            assert_eq!(reads(), 0, "{command}");
+            let actions = state.directory("activity_list_actions");
+            assert_eq!(actions["enabled"], !bulk);
+            assert_eq!(actions["options"][0]["enabled"], !bulk);
+            assert_eq!(actions["options"][1]["enabled"], !bulk);
+            if bulk {
+                directory_command(&f, ui, "activity_list_actions", "Mark All Read");
+                assert!(inspect_mounted(&f, ui)
+                    .directory("confirmation_sheet")
+                    .is_null());
+            }
+        };
+        let stale = expires.then(|| {
+            control(&f, ui, "act_filter:unread");
+            let overlap = f.action_ok(latest(&f, ui, "query_directory"));
+            assert_eq!(overlap["activity_filter"], "unread");
+            assert!(overlap["activity_bulk"]["mark_read_snapshot"].is_string());
+            f.send(ui, overlap);
+            check_fenced();
+            control(&f, ui, "close_directory");
+            f.send(
+                ui,
+                json!({"op":"test_open_panel","mode":"activity","width":736}),
+            );
+            f.send(ui, f.action_ok(latest(&f, ui, "open_directory")));
+            check_fenced();
+            // Issue another same-selector query before expiry but withhold the page.
+            control(&f, ui, "act_filter:unread");
+            f.action_ok(latest(&f, ui, "query_directory"))
+        });
+        let queries = || f.frames_for(ui, "query_directory").count();
+        let before = queries();
+        if outcome == Reject {
             f.db("state.sqlite").execute("CREATE TRIGGER keep_history BEFORE UPDATE OF activity_hidden ON local_signals BEGIN SELECT RAISE(ABORT, 'Keep history'); END", &[]).unwrap();
         }
-        let (status, result) = f.action(delete.clone());
-        assert_eq!(status, if reject { 400 } else { 200 }, "{result}");
-        let receipt = || {
-            ui_frames(&f).into_iter().find(|frame| {
-                frame["request_id"] == delete["request_id"] && frame["source_op"] == op
-            })
-        };
-        wait(|| receipt().is_some());
-        f.send(ui, receipt().unwrap());
-        if reject {
+        let receipt = (outcome != NoReceipt).then(|| {
+            let (status, result) = f.action(delete.clone());
+            assert_eq!(
+                status,
+                if outcome == Reject { 400 } else { 200 },
+                "{result}"
+            );
+            let receipt = || {
+                ui_frames(&f).into_iter().find(|frame| {
+                    frame["request_id"] == delete["request_id"] && frame["source_op"] == op
+                })
+            };
+            wait(|| receipt().is_some());
+            receipt().unwrap()
+        });
+        if let Some(stale) = stale {
+            wait(|| queries() > before);
+            let fresh = f.action_ok(latest(&f, ui, "query_directory"));
+            assert_ne!(stale["request_id"], fresh["request_id"]);
+            f.send(ui, stale);
+            check_fenced();
+            // Settle late receipts on both sides of the authoritative page.
+            if outcome == NoReceipt || bulk {
+                f.send(ui, fresh);
+                let state = inspect_mounted(&f, ui);
+                assert_eq!(state.directory("activity_list_actions")["enabled"], true);
+                assert_eq!(reads(), 1);
+            }
+        }
+        if let Some(receipt) = receipt {
+            f.send(ui, receipt);
+        }
+        let survived = matches!(outcome, Reject | NoReceipt);
+        if outcome == Reject {
+            assert_eq!(
+                inspect_mounted(&f, ui).directory("directory_warning_label")["hidden"],
+                false
+            );
+        }
+        if survived {
             // Suppression was not an attempt; no repaint or manual retry is needed.
             assert_eq!(
                 latest(&f, ui, "read_activity_message")["signal_id"],
@@ -1444,6 +1528,7 @@ fn activity_waits_for_delete_settlement_across_delayed_directory_pages() {
             );
         } else {
             let updated = f.action_ok(latest(&f, ui, "query_directory"));
+            assert!(queries() > before);
             assert_eq!(updated["activity_total"], 1);
             assert_eq!(updated["activity"][0]["signal_id"], arrival);
             f.send(ui, updated);
@@ -1461,7 +1546,8 @@ fn activity_waits_for_delete_settlement_across_delayed_directory_pages() {
             .ends_with("details"));
         assert_eq!(reads(), 1);
         assert_eq!(f.frames_for(ui, "ack_signals").count(), 0);
-        assert_eq!(f.snapshot()["unread_count"], if reject { 2 } else { 1 });
+        assert_eq!(f.frames_for(ui, "mark_activity_read").count(), 0);
+        assert_eq!(f.snapshot()["unread_count"], if survived { 2 } else { 1 });
     }
 }
 

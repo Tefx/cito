@@ -8316,25 +8316,41 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             .ends_with(source));
         control(&f, p, "details_done");
     }
-    for (literal, rule) in [
+    for (literal, expected, rule) in [
         (
             "A `one\ntwo` ![diagram](https://id.example.com/image)",
+            None,
             false,
         ),
         (
             "A <span\nclass='x'>text</span> ![diagram](https://id.example.com/image)",
+            None,
             false,
         ),
-        ("Intro\n\t<!-- line 1\nline 2 -->", false),
+        ("Intro\n\t<!-- line 1\nline 2 -->", None, false),
         (
             "Intro\n\t<!-- line 1\nline 2 --> ![diagram](https://id.example.com/image)",
+            None,
             false,
         ),
         (
             "A `one\n    ***\ntwo` ![diagram](https://id.example.com/image)",
+            None,
             true,
         ),
-        ("Intro\n\t<!-- line 1\n    ***\nline 2 -->", true),
+        ("Intro\n\t<!-- line 1\n    ***\nline 2 -->", None, true),
+        (">\t***", Some("⸻"), true),
+        (">  \t***", Some("⸻"), true),
+        (">>\t***", Some("⸻"), true),
+        (">   \t***", Some("▎   ***"), true),
+        (">     ***", Some("▎ ***"), true),
+        (">\t\t***", Some("▎   ***"), true),
+        ("- ***", Some("⸻"), true),
+        ("* ---", Some("⸻"), true),
+        ("1. ***", Some("⸻"), true),
+        ("1.  item\n\n    ***", Some("1. item\n\n⸻"), true),
+        ("- >\t***", Some("⸻"), true),
+        ("-\titem\n\n\t***", Some("• item\n\n⸻"), true),
     ] {
         let (suffix, rendered) = if rule {
             ("***\n\n**Next**", "⸻\n\nNext")
@@ -8344,8 +8360,18 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
         let source = format!("# Heading\n\n{literal}\n\n{suffix}");
         let body = show(&source);
         let (_, text) = body["text"].as_str().unwrap().split_once("\n\n").unwrap();
-        assert_eq!(text, format!("Heading\n\n{literal}\n\n{rendered}"));
+        let expected = expected.unwrap_or(literal);
+        assert_eq!(
+            text,
+            format!("Heading\n\n{expected}\n\n{rendered}"),
+            "{source:?}"
+        );
         let runs = body["runs"].as_array().unwrap();
+        if expected.starts_with('▎') {
+            assert!(runs
+                .iter()
+                .any(|r| r["monospace"] == true && r["text"].as_str().unwrap().trim() == "***"));
+        }
         assert!(runs
             .iter()
             .all(|r| r["attachment"] == false && r["link"] == ""));
@@ -8413,6 +8439,8 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             "| A | B |",
         ),
         ("> quoted `word`", "quoted word"),
+        (">\t***", "⸻"),
+        ("1. ***", "⸻"),
         ("```swift\nfirst()\nsecond()\n```", "first()"),
         ("    **code**\n    next", "**code**"),
         ("    ```\n    literal", "```"),

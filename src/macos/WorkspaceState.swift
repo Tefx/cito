@@ -63,6 +63,9 @@ struct DirectoryQueryAttempt {
         case idle, waiting(request: String, retries: Int), failed(retries: Int), current(request: String)
     }
     private var phase = Phase.idle
+    // Only the current request can project. Its sequence survives visit changes.
+    private(set) var querySeq: UInt64 = 0
+    var nextQuerySeq: UInt64 { querySeq + 1 }
     private var revision: Int?
     private var visit: Int?
 
@@ -73,6 +76,7 @@ struct DirectoryQueryAttempt {
         case .failed(let count), .waiting(_, let count): retries = count
         default: retries = 0
         }
+        querySeq = nextQuerySeq
         revision = navigation.scopeRevision
         visit = navigation.visit
         phase = .waiting(request: request, retries: sameScope ? retries : 0)
@@ -112,16 +116,16 @@ struct ActivityProjection {
     var activitySnapshot: String?
     var protectedBulk: ProtectedActivityBulk?
 
-    func applying(_ frame: Frame, in navigation: WorkspaceNavigation) -> (Self, Bool) {
+    func applying(_ frame: Frame, in navigation: WorkspaceNavigation) -> (projection: Self, changed: Bool)? {
         let scope = navigation.scope
         let hub = frame.activity_hub ?? ""
         let query = frame.activity_query ?? ""
-        guard let items = frame.activity, hub == scope.directoryHub else { return (self, false) }
+        guard let items = frame.activity, hub == scope.directoryHub else { return nil }
         // Legacy frames without these coordinates can only supply all-Hubs history.
         if frame.activity_hub != nil {
             guard frame.activity_filter == scope.activeActivityFilter.rawValue,
                   query.utf8.elementsEqual((scope.activeDirectoryMode == .activity ? scope.directoryQuery : "").utf8) else {
-                return (self, false)
+                return nil
             }
         }
         let next = Self(scopeRevision: navigation.scopeRevision, visit: navigation.visit, activityAllItems: items, activityTotal: frame.activity_total,
@@ -511,8 +515,20 @@ extension Companion {
     }
 
     func updateActivity(_ frame: Frame) -> Bool {
-        let (next, changed) = activityProjection.applying(frame, in: workspaceNavigation)
+        guard let (next, changed) = activityProjection.applying(frame, in: workspaceNavigation) else { return false }
         activityProjection = next
-        return changed
+        guard activeDirectoryMode == .activity, activityResultsUsable else { return changed }
+        // Even a byte-identical page can confirm that a timed-out target survived.
+        var resumed = false
+        for (request, deletion) in pendingActivityDeletions {
+            guard case .awaitingRefresh(let minimum) = deletion.phase, directoryQueryAttempt.querySeq >= minimum,
+                  serverActivityHub.isEmpty || serverActivityHub == deletion.target.hub else { continue }
+            pendingActivityDeletions.removeValue(forKey: request)
+            if request == pendingBulkActivityRequest { pendingBulkActivityRequest = nil }
+            if request == latestDirectoryActionRequestId { directoryActionOwner = nil }
+            if request == directoryActionNotice?.owner?.requestID { directoryActionNotice = nil }
+            resumed = true
+        }
+        return changed || resumed
     }
 }

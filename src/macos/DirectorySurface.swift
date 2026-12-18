@@ -189,7 +189,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         exitActivityReader()
         listenAndCompose = nil
         removeAddressFallback()
-        resetActivityTransfer()
+        resetActivitySelection()
         directoryActionOwner = nil
         directoryQueryOwner = nil
         directoryQuerySynchronized = false
@@ -215,32 +215,42 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         updateDirectoryWarnings()
     }
 
-    func settleDirectoryAction(request: String, operation: String?, failed: Bool, message: String?) -> Bool {
+    enum DirectoryActionOutcome { case committed, rejected, timedOut }
+
+    func settleDirectoryAction(request: String, operation: String?, outcome: DirectoryActionOutcome, message: String?) -> Bool {
         // A later copy or read may own the banner without settling an earlier delete.
         let owner = request == latestDirectoryActionRequestId ? directoryActionOwner : nil
         let bulk = request == pendingBulkActivityRequest
-        let deletion = pendingActivityDeletions.firstIndex { $0.requestId == request }
-        guard let expected = owner?.op ?? deletion.map({ pendingActivityDeletions[$0].operation }) ?? (bulk ? ActivityBulkIntent.markRead.operation : nil),
+        let deletion = pendingActivityDeletions[request]
+        guard let expected = owner?.op ?? deletion?.target.operation ?? (bulk ? ActivityBulkIntent.markRead.operation : nil),
               operation == nil || operation == expected else { return false }
-        if owner != nil { directoryActionOwner = nil }
-        if let deletion {
-            pendingActivityDeletions.remove(at: deletion)
-            // Retire the pre-commit snapshot before any repaint can fetch a removed row.
-            if !failed { activitySnapshot = nil }
+        if deletion != nil {
+            switch outcome {
+            case .timedOut:
+                pendingActivityDeletions[request]?.phase = .awaitingRefresh(minQuerySeq: directoryQueryAttempt.nextQuerySeq)
+            case .committed, .rejected:
+                // Retire the pre-commit snapshot before any repaint can fetch a removed row.
+                if outcome == .committed { activitySnapshot = nil }
+                pendingActivityDeletions.removeValue(forKey: request)
+            }
         }
-        if bulk { pendingBulkActivityRequest = nil }
+        if bulk, outcome != .timedOut { pendingBulkActivityRequest = nil }
         if let owner {
+            if outcome != .timedOut { directoryActionOwner = nil }
             if owner.op == "read_activity_message" || owner.op == "copy_activity_message" {
                 if let item = selectedActivity { workspaceView?.reader.setTransferNotice(message, for: item.activityIdentity) }
                 refreshMessageReader()
             } else {
-                directoryActionNotice = message.map { .init($0, owner: owner, advisory: !failed) }
+                directoryActionNotice = message.map { .init($0, owner: owner, advisory: outcome == .committed) }
                 updateDirectoryWarnings()
             }
         }
-        if bulk || deletion != nil {
-            if directoryVisible, activeDirectoryMode == .activity, bulk || !failed { queryDirectory() }
+        if deletion != nil, outcome == .rejected {
             loadVisibleActivityBody()
+        } else if deletion != nil || bulk {
+            if deletion != nil, outcome == .committed { updateDirectoryFacetStyles() }
+            if directoryVisible, activeDirectoryMode == .activity { queryDirectory() }
+            else { directoryDirty = true }
         }
         return true
     }
@@ -1936,10 +1946,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         guard directoryVisible, canDeleteActivity, let current = selectedActivity,
               current.activityIdentity == item.activityIdentity, let snapshot = activitySnapshot else { return }
         func submit(_ app: Companion) {
-            let request = UUID().uuidString
-            app.emit(["op":"clear_activity_history", "request_id":request, "hub":current.hub,
-                      "signal_id":current.signal_id, "activity_snapshot":snapshot], from: .directory,
-                     deletion: .exact(requestId: request, identity: current.activityIdentity))
+            app.emit(["op":"clear_activity_history", "hub":current.hub, "signal_id":current.signal_id,
+                      "activity_snapshot":snapshot], from: .directory, deletion: .exact(current.activityIdentity))
         }
         guard current.isUnreadHuman else { submit(self); return }
         guard let window = directoryPanel else { return }
@@ -2437,13 +2445,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
     }
 
-    private func resetActivityTransfer() {
-        if pendingActivityDeletions.contains(where: { $0.requestId == pendingBulkActivityRequest }) { pendingBulkActivityRequest = nil }
-        pendingActivityDeletions.removeAll()
-        resetActivitySelection()
-    }
-
-    // Moving between rows does not settle a submitted operation on this page.
+    // Selection and visit changes never settle submitted daemon mutations.
     private func resetActivitySelection() {
         if let copy = pendingMessageCopy, copy.requestId == latestDirectoryActionRequestId { directoryActionOwner = nil }
         pendingMessageCopy = nil

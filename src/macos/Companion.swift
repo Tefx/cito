@@ -86,8 +86,12 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     }
     var directoryActionOwner: DiagnosticOwner?
     var latestDirectoryActionRequestId: String? { directoryActionOwner?.requestID }
-    var pendingBulkActivityRequest: String? { didSet { updateDirectoryFacetStyles() } }
-    var pendingActivityDeletions: [PendingActivityDeletion] = []
+    var pendingBulkActivityRequest: String? {
+        didSet {
+            if let control = directoryFacetControls["activity_list_actions"] { updateActivityBulkMenu(control) }
+        }
+    }
+    var pendingActivityDeletions: [String: PendingActivityDeletion] = [:]
     let directoryActionOps = ["clear_activity_history", "ack_signals", "copy_activity_message", "read_activity_message",
                               "mark_activity_read", "clear_activity_history_protected"]
     var directoryWarningLabel: NSTextField?
@@ -674,7 +678,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     private func awaitsReceipt(_ request: String) -> Bool {
         if case .pending(let owner, _) = hostNameEditor.settlement, owner.requestID == request { return true }
         if case .pending(_, let pendingRequest) = activityBody, pendingRequest == request { return true }
-        if pendingActivityDeletions.contains(where: { $0.requestId == request }) { return true }
+        if pendingActivityDeletions[request] != nil { return true }
         return directoryQueryAttempt.isPending(request) || pendingControls[request] != nil || pendingComposer?.requestId == request ||
             latestDirectoryActionRequestId == request || pendingBulkActivityRequest == request || pendingMessageCopy?.requestId == request ||
             hubForm.pendingSave?.requestId == request || hostPort.submission?.requestId == request ||
@@ -689,8 +693,12 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             self.receiptTimers.removeValue(forKey: request)
             guard self.awaitsReceipt(request) else { return }
             if operation == "send_signal", self.advanceComposer(.timeout(request: request, deadline: deadline)) { return }
-            var frame = ReceiptEnvelope(op: "error", request_id: request, source_op: operation,
-                error: "No confirmation was received. Refresh before retrying.")
+            let message = "No confirmation was received. Refresh before retrying."
+            if self.pendingActivityDeletions[request] != nil {
+                _ = self.settleDirectoryAction(request: request, operation: operation, outcome: .timedOut, message: message)
+                return
+            }
+            var frame = ReceiptEnvelope(op: "error", request_id: request, source_op: operation, error: message)
             if operation == "open_settings" { frame.hub = self.settingsChannels.subscribedHub }
             self.receive(frame) { nil }
         }
@@ -1307,7 +1315,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                 }
             }
             if failed || succeeded || ["state", "directory"].contains(receipt.op),
-               settleDirectoryAction(request: request, operation: receipt.operation, failed: failed, message: message) { return true }
+               settleDirectoryAction(request: request, operation: receipt.operation, outcome: failed ? .rejected : .committed, message: message) { return true }
             if request == hubForm.parseRequest, operation == "paste_hub_invite" || receipt.operation == nil,
                failed || frame == nil {
                 hubForm.parseRequest = ""
@@ -1848,7 +1856,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             }
             // Uncorrelated state cannot authorize actions in a new A → B → A visit.
             let activityNeedsRefresh = activeDirectoryMode == .activity && directoryQuerySynchronized &&
-                activityProjection.applying(frame, in: workspaceNavigation).1
+                activityProjection.applying(frame, in: workspaceNavigation)?.changed == true
             let activityChanged = activityPresenceChanged || nextUnread != unreadCount
             unreadCount = nextUnread
             let nextHarnesses = frame.harnesses ?? harnesses
@@ -1974,7 +1982,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     }
 
     func emit(_ action: [String: Any], userInitiated: Bool = true, appCheck: Bool = false, from origin: ActionSurface? = nil,
-              deletion: PendingActivityDeletion? = nil) {
+              deletion: ActivityDeletionTarget? = nil) {
         guard quitState == .running else { return }
         let operation = action["op"] as? String ?? ""
         if operation == "quit" { NSApp.terminate(nil); return }
@@ -2090,7 +2098,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             }
         }
         if directoryActionOps.contains(operation), let request = outgoing["request_id"] as? String {
-            if let deletion { pendingActivityDeletions.append(deletion) }
+            if let deletion { pendingActivityDeletions[request] = .init(target: deletion) }
             if operation == ActivityBulkIntent.markRead.operation || operation == ActivityBulkIntent.clearHistory.operation {
                 pendingBulkActivityRequest = request
             }

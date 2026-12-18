@@ -312,8 +312,62 @@ final class MessageReaderView: NSView {
             advance(to: line, quoted: quoted)
             if line > lastLine, lastLine > 0 { result.append(lineBreak) }
         }
+        // Foundation gives rules container identities but no source position.
+        // Measure list padding on the item's first line, not at the first styled
+        // character (which can be inside emphasis, a link, or another container).
+        var listPadding: [Int: Int] = [:]
+        func containerContent(_ raw: Substring, in intent: PresentationIntent) -> Substring? {
+            var content = raw
+            var column = 0
+            var base = 0
+            func skipIndent() {
+                while let c = content.first, c == " " || c == "\t" {
+                    column += c == " " ? 1 : 4 - column % 4
+                    content.removeFirst()
+                }
+            }
+            skipIndent()
+            for component in intent.components.dropFirst().reversed() {
+                switch component.kind {
+                case .blockQuote:
+                    guard column - base < 4, content.first == ">" else { return nil }
+                    content.removeFirst()
+                    column += 1
+                    // The quote consumes only one virtual space, even within a tab.
+                    base = column
+                    skipIndent()
+                    if column > base { base += 1 }
+                case .listItem:
+                    if let padding = listPadding[component.identity] {
+                        base += padding
+                        guard column >= base else { return nil }
+                        continue
+                    }
+                    guard column - base < 4 else { return nil }
+                    let digits = content.prefix { $0.isASCII && $0.isNumber }
+                    content = content[digits.endIndex...]
+                    guard let marker = content.first, (digits.isEmpty ? "-+*" : ".)").contains(marker) else { return nil }
+                    content.removeFirst()
+                    column += digits.count + 1
+                    let afterMarker = column
+                    skipIndent()
+                    guard column > afterMarker || content.isEmpty else { return nil }
+                    let padding = (1...4).contains(column - afterMarker) ? column : afterMarker + 1
+                    listPadding[component.identity] = padding - base
+                    base = padding
+                default: continue
+                }
+            }
+            return column - base < 4 ? content : nil
+        }
         for (index, (run, followingLine)) in zip(runs, followingLines).enumerated() {
             let intent = run.presentationIntent
+            if let intent, let start = positions[index]?.lowerBound, intent.components.contains(where: {
+                if case .listItem = $0.kind { return listPadding[$0.identity] == nil }
+                return false
+            }) {
+                _ = containerContent(lines[start - 1], in: intent)
+            }
             if literalBlocks.contains(intent) {
                 if index == 0 || runs[index - 1].presentationIntent != intent {
                     if let end = literalBlockEndLine[intent] { advance(to: end + 1) }
@@ -331,25 +385,17 @@ final class MessageReaderView: NSView {
             if position == nil, inline.contains(.lineBreak) || inline.contains(.softBreak) { continue }
             var value = literalRun ?? String(String.UnicodeScalarView(parsed[run.range].unicodeScalars))
 
-            if intent?.components.first?.kind == .thematicBreak {
-                // Foundation supplies the rule glyph but no source position.
+            if let intent, intent.components.first?.kind == .thematicBreak {
                 let end = min(lines.count, followingLine - 1)
                 if !unboundedLiteralPending, lastLine < end, let index = lines[lastLine..<end].firstIndex(where: { raw in
-                    var content = raw
-                    if quoted {
-                        for component in intent?.components ?? [] where component.kind == .blockQuote {
-                            content = content.drop(while: { $0 == " " })
-                            guard content.first == ">" else { return false }
-                            content = content.dropFirst()
-                            if content.first == " " { content = content.dropFirst() }
-                        }
+                    guard let content = containerContent(raw, in: intent), let marker = content.first,
+                          "-*_".contains(marker) else { return false }
+                    var count = 0
+                    for c in content where c != " " && c != "\t" {
+                        guard c == marker else { return false }
+                        count += 1
                     }
-                    let indent = content.prefix(while: { $0 == " " || $0 == "\t" })
-                    guard indent.count < 4, !indent.contains("\t") else { return false }
-                    let marker = content.filter { !$0.isWhitespace }
-                    return marker.count >= 3 && marker.first.map { first in
-                        "-*_".contains(first) && marker.allSatisfy { $0 == first }
-                    } == true
+                    return count >= 3
                 }) {
                     beginLine(index + 1, quoted: quoted)
                     appendLiteral(value)
