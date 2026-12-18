@@ -84404,7 +84404,7 @@ phases:
   - id: v110.daemon-authority-and-settlement
     name: 'Rust Daemon Pre-Consolidation Remediation: OIDC Established DTO Projection
       (C1), C6 Recovery Dedup/Admission/Upgrade & HumanSendContext Serde Codec'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -84499,6 +84499,38 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-18T04:16:52.574218Z'
+    done_at: '2026-12-18T04:32:38.963178+00:00'
+    evidence: 'Integrated commit 414c22751ffdbb651b8e40c50f06ce3bf87f7fc3 onto ux/experience-rebuild
+      (3 allowed paths only: daemon/projection.rs, daemon/mcp.rs, daemon/tests.rs;
+      clean worktree removed and pruned, CodeGraph synced).
+
+
+      Verified by worker 8c411a74 + direct diff inspection:
+
+      - [C1-OIDC]: projection.rs project_hub emits "established": Self::established(slot)
+      on live slots and "established": false otherwise.
+
+      - [C6-A]: mcp.rs settle checks both local_listeners WHERE status=''ACTIVE''
+      and local_signals WHERE hub=? AND signal_id=? with matching canonical endpoint
+      and principal, preventing duplicate Activity rows when a local Agent stops before
+      recovery.
+
+      - [C6-B]: Split resolve_send_target vs admit_send; existing reservations inside
+      the write transaction win ahead of preparation failures, and verified_alias
+      / request compatibility runs before sent_sequence recovery/settlement.
+
+      - [C6-C]: Legacy wake_accepted reservations with human_context IS NULL reconcile
+      positively matched unread local parents (settle_local_reply_parent) without
+      republishing, re-enqueuing Hub ACKs, or fabricating outbound history.
+
+      - [C6-D]: HumanSendContext uses #[derive(Serialize, Deserialize)] #[serde(crate
+      = "ureq::serde")] with zero Cargo.toml/Cargo.lock changes and preserved JSON/SQL
+      NULL semantics.
+
+      - Checks: cargo fmt --check PASS, library clippy PASS (pre-existing needless_borrow
+      noted in tests/support/ui/directory.rs:3496 outside allowed scope, queued for
+      next step), all 179 core::daemon tests + 4 new discriminating integration tests
+      PASS.'
   - id: v110.swift-reader-focus-and-authority
     name: 'Swift Pre-Consolidation Remediation: OIDC Authority DTO Consumption (C1),
       Multi-Line Markdown Spans (C5), Reader Focus Handoff & AXHelp / Disabled-Guidance
