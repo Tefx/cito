@@ -83618,7 +83618,7 @@ phases:
   name: 'V110 Inbox Scoped Bulk Authority, Pruned-Parent Reply Settlement, Confirmation
     Polarity, Resilient Markdown, Eager Reader Loading & Symmetric Activity Actions
     (C1..C6) [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]'
-  status: pending
+  status: in_progress
   gate: All C1..C6 contract obligations pass on the candidate HEAD with zero [REPAIR_REGRESSION]
     on protected docs/EXPERIENCE.md contracts (MAC-05 reading does not mark read [daemon/tests.rs:8624-8631];
     MAC-05/AG-05 Mark All Read? confirmation prompt with fixed non-destructive polarity;
@@ -83665,7 +83665,7 @@ phases:
   - id: v110.core-activity-and-reply-settlement
     name: 'Rust Core & Daemon: Scoped MarkRead Eligibility, Canonical Count Normalization
       & Pruned-Parent Reply Settlement (C1 Rust, C6)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [C1\
       \ · Bucket 1 MUST_FIX — Rust Core & Daemon]:\n  1. `crates/cito-native/src/core/state/activity.rs`\
@@ -83772,9 +83772,11 @@ phases:
     - crates/cito-native/src/core/state_tests.rs
     - crates/cito-native/src/core/daemon/tests.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-18T03:06:29.310408Z'
   - id: v110.swift-confirmation-and-oracle
     name: Swift Confirmation Polarity & Passive Oracle Support (C2)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [C2\
       \ · Bucket 1 MUST_FIX — Non-Destructive vs. Destructive Confirmation Default\
@@ -83860,6 +83862,8 @@ phases:
     - src/macos/InboxSurface.swift
     - crates/cito-native/tests/support/ui/settlement.rs
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-18T03:06:29.310845Z'
   - id: v110.swift-inbox-reader-and-markdown
     name: 'Swift Workspace Inbox/Reader & Markdown Closure: Resilient Markdown (C5),
       Authority/Bulk UX (C1), Top-Level Mark Read & Context Menu (C3), Eager Reader
