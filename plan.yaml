@@ -84535,7 +84535,7 @@ phases:
     name: 'Swift Pre-Consolidation Remediation: OIDC Authority DTO Consumption (C1),
       Multi-Line Markdown Spans (C5), Reader Focus Handoff & AXHelp / Disabled-Guidance
       Reachability'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -84638,3 +84638,5 @@ phases:
     depends_on:
     - v110.daemon-authority-and-settlement
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-18T04:32:54.622092Z'
