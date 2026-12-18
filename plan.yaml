@@ -86141,7 +86141,7 @@ phases:
   - id: v110.repair-c5-elided-link-and-unicode-dest
     name: Close C5 Run-Scoped Link Tail, Unicode Destination & Elided Empty-Link Rule
       Closure + Release Closure
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nContext:\n- Monotonic Tier-1 closure (`11/12 PROVEN`, `C5`\
       \ only remaining) executing the verbatim Architect ruling (`local:sig_36b6199fa19f4ac38ea932bb5b7e5911`)\
@@ -86288,3 +86288,5 @@ phases:
     depends_on:
     - v110.repair-c5-gap-and-link-label
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-18T17:39:25.352786Z'
