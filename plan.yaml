@@ -83928,7 +83928,7 @@ phases:
     name: 'Swift Workspace Inbox/Reader & Markdown Closure: Resilient Markdown (C5),
       Authority/Bulk UX (C1), Top-Level Mark Read & Context Menu (C3), Eager Reader
       Loading (C4) & UI Test Suite'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nExecute in two ordered\
       \ sub-phases (Phase A $\\Pi_{\\downarrow}$ Simplification first, then Phase\
@@ -84078,6 +84078,39 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-18T03:26:08.957197Z'
+    done_at: '2026-12-18T04:05:56.708931+00:00'
+    evidence: 'Integrated commit 2f50eaa0cbe869ae3cb47cd51fff6cd2882e1050 onto ux/experience-rebuild
+      (9 allowed paths only: Models.swift, MessageReaderView.swift, InboxSurface.swift,
+      DirectorySurface.swift, DirectoryCell.swift, and UI tests directory.rs, render_stability.rs,
+      oracle_e2e.rs, capabilities.rs; clean worktree removed and pruned, CodeGraph
+      synced).
+
+
+      Verified by worker 98371dee + direct diff inspection:
+
+      - Phase A (C5 · Bucket 2 SIMPLIFY_SURFACE): Deleted brittle whole-message markdownSourcePosition
+      gap veto, default literal() fallback, and trailing-line veto in MessageReaderView.swift;
+      renders supported blocks/runs (header, paragraph, codeBlock, lists, blockQuote,
+      thematicBreak, emphasis/strong/strikethrough/code, http(s) links) while locally
+      degrading .table, .inlineHTML, .blockHTML, reference definitions, inline/block
+      images, and unclosed code fences to inert literal text; verbatim source preserved
+      for Copy/Details; zero HTML/image rendering.
+
+      - Phase B (C1 Swift, C3, C4): Added Hub.hasEstablishedAuthority & ProtectedActivityBulk
+      optional counts (mark_read_count, skipped_unread_count), aligned activityAuthorities,
+      disclosed skipped disabled/signed-out Hub unread counts in Mark All Read?, added
+      Clear History / List Actions accessible guidance tooltip; exposed top-level
+      reader Mark Read alongside Reply/Copy when isUnreadHuman and Details…/Remove…
+      in Message Actions…; unified live-fenced activityMenu for DirectoryActivityCellView
+      right-click and Shift+F10; added eager single requestActivityBody per visible
+      reader presentation (!reader.isHidden) across split open/navigation/resize/reopen
+      without focus/clipboard theft, zero compact list-only prefetch, safe Markdown
+      preview rendering with Load Full Message retry, preserving MAC-05.
+
+      - Checks: Both Swift -warnings-as-errors typechecks PASS, cargo fmt --check
+      PASS, git diff --check PASS, 214 native UI tests passed + 7 targeted post-refinement
+      UI tests passed (screenshot generation excluded; Wave 3 owns full workspace
+      + Retina parity).'
   - id: v110.consolidate-captures-and-release
     name: 'Consolidation: Fresh Retina Screenshot Parity (activity-dark.png), Full
       Workspace/Packaging/Codesign/0-HeadlessOracle Barrier & Isolated Smoke'
