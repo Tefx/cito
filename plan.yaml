@@ -85779,7 +85779,7 @@ phases:
   - id: v110.repair-c5-image-and-literal-setext
     name: Close C5 Positionless Image, Multiline Destination & Unified Setext Underline
       Ownership + Release Closure
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Monotonic\
       \ Tier-1 closure (`11/12 PROVEN`, `C5` only remaining) executing the exact Architect\
@@ -85917,3 +85917,30 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-18T14:50:27.106699Z'
+    done_at: '2026-12-18T15:35:43.245090+00:00'
+    evidence: "Integrated rebased commit f62bed737244419d6ccc4635a034eec58514ee88\
+      \ (from worker commit 11ac15719c4c37ac2d3c61327cdb21e6eb419dfc) onto ux/experience-rebuild\
+      \ (allowed paths only, clean worktree removed and pruned, empty 6d554914..HEAD\
+      \ core/site/packaging diff, empty 134e3cf4..HEAD C4/sibling Swift diff, cargo\
+      \ fmt --check PASS, CodeGraph synced).\n\nVerified by senior-engineer 2cdb9317\
+      \ + direct diff inspection:\n- Closed V110-C5-RULE-CLAIMS-UNOWNED-IMAGE-OR-SETEXT-LINE\
+      \ plus proactive multiline (dest \"title\"), tab-Setext, table-image, multi-empty-image\
+      \ gap, and tab-expanded equal-width link siblings in src/macos/MessageReaderView.swift:153-590:\n\
+      \  - Pass 1 narrowed positionless imageURL exemption strictly to !literalBlocks.contains(positionedIntent)\
+      \ && paragraph && \"\\u{FFFC}\".\n  - Added closesTail(_:) + checkedImageGap\
+      \ single-line ![] closure check across positionless empty-alt image gaps and\
+      \ boundedLabel(at:) EOL closure check on final runs of positioned link/image\
+      \ spans (including tab-expanded equal-width ambiguity guard).\n  - Extracted\
+      \ shared listTail(_:ordered:) + hasSetextUnderline(_:openingLine:afterEndLine:)\
+      \ using blockOpeningLine[intent], container-stripping ATX # check, and .blockQuote\
+      \ > stripping across all 3 header paths (literalBlockEndLine, imageLines literal\
+      \ branch, and normal styled .header).\n- Extended crates/cito-native/tests/support/ui/directory.rs:8358-8510\
+      \ with all 13 G6 + proactive witnesses plus multi-empty-image, reference-tail,\
+      \ and tab-expanded link controls, asserting exact body, typography, inertness,\
+      \ Copy, and Details.\n- Full matching-code receipts at unchanged version 0.32.0\
+      \ (/tmp/cito-v110-c5v4-{fmt,swift,clippy,release,signatures,smoke,targeted,native,boundaries}.log):\
+      \ 88/88 targeted UI (60 directory + 28 render_stability), 717 passed / 0 failed\
+      \ / 4 ignored on serial --test native with Python 3.11 in PATH, Clippy -D warnings,\
+      \ 2/2 Swift -warnings-as-errors, locked 0.32.0 release build, 8/8 strict codesign,\
+      \ 0/0 HeadlessOracle, cito v0.32.0, and isolated packaged daemon <-> AppKit\
+      \ smoke (unread 0 -> 1 -> 0)."
