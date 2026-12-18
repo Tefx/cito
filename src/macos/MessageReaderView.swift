@@ -352,13 +352,20 @@ final class MessageReaderView: NSView {
                 let index = line.utf8.index(line.startIndex, offsetBy: offset, limitedBy: line.endIndex) ?? line.endIndex
                 return max(lineFloor.index, index)
             }
-            let myAfterIndex = runUpperBoundOnEnd ?? sourceIndex(at: position.endColumn + 1)
+            var myAfterIndex = runUpperBoundOnEnd ?? sourceIndex(at: position.endColumn + 1)
+            // A follower can share the logical line even across a multiline title.
+            // Prove the label's physical tail before considering any following run.
+            if hasLabel {
+                let endsLabel = index + 1 == runs.count || runs[index + 1].presentationIntent != positionedIntent ||
+                    runs[index + 1].link != run.link || runs[index + 1].imageURL != run.imageURL
+                if endsLabel {
+                    guard let after = afterLabel(line[myAfterIndex...], allowAutolink: start == end && run.imageURL == nil) else { continue }
+                    myAfterIndex = after.startIndex
+                }
+            }
             if !hasSameLineFollower(after: index, on: position.endLine) {
                 var rest = line[myAfterIndex...]
-                if hasLabel {
-                    guard let after = afterLabel(rest, allowAutolink: start == end && run.imageURL == nil) else { continue }
-                    rest = after
-                } else if start == end, !inline.contains(.inlineHTML), !inline.contains(.blockHTML), runUpperBoundOnEnd == nil {
+                if !hasLabel, start == end, !inline.contains(.inlineHTML), !inline.contains(.blockHTML), runUpperBoundOnEnd == nil {
                     // Plain runs own literal brackets too. Advance over the raw
                     // spelling of escaped punctuation and decoded entities.
                     rest = line[sourceIndex(at: position.startColumn)...]

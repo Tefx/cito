@@ -8561,6 +8561,45 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             heading
         );
     };
+    let other = "https://id.example.com/y";
+    for label in ["[Docs]", "![alt]", "[*Docs* **label**]"] {
+        for follower in ["after", "**after**", "<span>after</span>"] {
+            check_gap(
+                "Heading",
+                &format!("{label}({url} \"a\n    ---\nb\") {follower}"),
+                "***",
+            );
+        }
+    }
+    check_gap(
+        "Heading",
+        &format!("{docs} [Other]({other} \"a\n    ---\nb\") after"),
+        "***",
+    );
+    check_tail(
+        &format!("# Heading\n\n[Docs]({url} \"a\") after\n\n***\n\n**Next**"),
+        "Heading\n\nDocs after\n\n⸻\n\nNext",
+        "Docs",
+        url,
+    );
+    check_tail(
+        &format!("{docs}[Other]({url}) after\n\n***"),
+        "DocsOther after\n\n⸻",
+        "DocsOther",
+        url,
+    );
+    let pair = check_body(
+        &format!("{docs} [Other]({other})\n\n***"),
+        "Docs Other\n\n⸻",
+    );
+    let links: Vec<_> = pair["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["link"] != "")
+        .map(|r| (r["text"].as_str().unwrap(), r["link"].as_str().unwrap()))
+        .collect();
+    assert_eq!(links, [("Docs", url), ("Other", other)]);
     check_gap("H", "[\n    ***\n](https://id.example.com/x)", "***");
     check_gap(
         "H",
