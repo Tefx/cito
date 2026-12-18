@@ -1318,6 +1318,154 @@ fn activity_resumes_visible_reads_when_directory_confirmations_settle() {
 }
 
 #[test]
+fn activity_waits_for_delete_settlement_across_delayed_directory_pages() {
+    use super::directory::directory_command;
+
+    let _lock = serial();
+    for (command, unread, reject) in [
+        ("Remove…", true, false),
+        ("Remove…", false, false),
+        ("Clear History", true, false),
+        ("Remove…", true, true),
+        ("Clear History", true, true),
+    ] {
+        let f = Fixture::new(json!({}));
+        let caller = f.provider("delivered_unconfirmed");
+        f.recording_daemon();
+        f.tool("cito_listen", json!({"about":"Review"}), caller.clone());
+        let publish = |label: &str, count: usize| {
+            let message = format!("{label}: {}", "details ".repeat(80));
+            f.tool(
+                "cito_send",
+                json!({"to":"@self","message":message}),
+                caller.clone(),
+            );
+            wait(|| f.snapshot()["unread_count"] == count);
+        };
+        publish("Original", 1);
+        if !unread {
+            f.action_ok(json!({"op":"ack_signals","ack_all":true}));
+        }
+        let ui = start(&f);
+        f.send(ui, f.snapshot());
+        f.send(
+            ui,
+            json!({"op":"test_open_panel","mode":"activity","width":719}),
+        );
+        f.send(ui, json!({"op":"test_clipboard","text":"Unchanged"}));
+        let page = f.action_ok(latest(&f, ui, "open_directory"));
+        let original = page["activity"][0]["signal_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(page["activity"][0]["unread"], unread);
+        assert_eq!(page["activity"][0]["message_truncated"], true);
+        f.send(ui, page);
+        let bulk = command == "Clear History";
+        let (invoker, op) = if bulk {
+            (
+                "activity_list_actions".to_owned(),
+                "clear_activity_history_protected",
+            )
+        } else {
+            (
+                format!("activity_row:local:{original}"),
+                "clear_activity_history",
+            )
+        };
+        let submit = || directory_command(&f, ui, &invoker, command);
+        if unread {
+            submit();
+            assert!(inspect_mounted(&f, ui)
+                .directory("confirmation_sheet")
+                .is_object());
+        }
+        // Keep this genuine query result in transit until after the delete is emitted.
+        publish("Arrival", usize::from(unread) + 1);
+        f.send(ui, f.snapshot());
+        let delayed = f.action_ok(latest(&f, ui, "query_directory"));
+        let arrival = delayed["activity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["signal_id"] != original)
+            .unwrap()["signal_id"]
+            .clone();
+        let resize = || {
+            f.send(
+                ui,
+                json!({"op":"test_resize_panel","width":736,"height":440}),
+            )
+        };
+        if unread {
+            resize();
+            control(&f, ui, "confirmation_accept");
+        } else {
+            submit();
+            resize();
+        }
+        let delete = latest(&f, ui, op);
+        assert!(delete["request_id"].is_string());
+        let reads = || f.frames_for(ui, "read_activity_message").count();
+        assert_eq!(reads(), 0);
+        f.send(ui, delayed);
+        let pending = inspect_mounted(&f, ui);
+        assert_eq!(pending["directory_selected_id"], original);
+        assert_eq!(pending.directory("message_reader")["hidden"], false);
+        assert!(pending.directory("confirmation_sheet").is_null());
+        assert_eq!(reads(), 0, "{command}, unread={unread}");
+        if bulk && !reject {
+            // A different row in the same scope is also deferred until the refresh.
+            control(
+                &f,
+                ui,
+                &format!("activity_row:local:{}", arrival.as_str().unwrap()),
+            );
+            assert_eq!(inspect_mounted(&f, ui)["directory_selected_id"], arrival);
+            assert_eq!(reads(), 0);
+        }
+        if reject {
+            f.db("state.sqlite").execute("CREATE TRIGGER keep_history BEFORE UPDATE OF activity_hidden ON local_signals BEGIN SELECT RAISE(ABORT, 'Keep history'); END", &[]).unwrap();
+        }
+        let (status, result) = f.action(delete.clone());
+        assert_eq!(status, if reject { 400 } else { 200 }, "{result}");
+        let receipt = || {
+            ui_frames(&f).into_iter().find(|frame| {
+                frame["request_id"] == delete["request_id"] && frame["source_op"] == op
+            })
+        };
+        wait(|| receipt().is_some());
+        f.send(ui, receipt().unwrap());
+        if reject {
+            // Suppression was not an attempt; no repaint or manual retry is needed.
+            assert_eq!(
+                latest(&f, ui, "read_activity_message")["signal_id"],
+                original
+            );
+        } else {
+            let updated = f.action_ok(latest(&f, ui, "query_directory"));
+            assert_eq!(updated["activity_total"], 1);
+            assert_eq!(updated["activity"][0]["signal_id"], arrival);
+            f.send(ui, updated);
+            assert_eq!(
+                latest(&f, ui, "read_activity_message")["signal_id"],
+                arrival
+            );
+        }
+        f.send(ui, f.action_ok(latest(&f, ui, "read_activity_message")));
+        let full = inspect_mounted(&f, ui);
+        assert_eq!(full["clipboard"], "Unchanged");
+        assert!(full.directory("reader_text")["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("details"));
+        assert_eq!(reads(), 1);
+        assert_eq!(f.frames_for(ui, "ack_signals").count(), 0);
+        assert_eq!(f.snapshot()["unread_count"], if reject { 2 } else { 1 });
+    }
+}
+
+#[test]
 fn timed_out_send_settles_from_the_daemons_reference_without_replacing_a_new_edit() {
     use super::lazy_rendering::render_state;
 

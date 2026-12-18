@@ -148,6 +148,7 @@ final class MessageReaderView: NSView {
         var logicalLine = 0
         var columnCorrection = 0
         var literalBlocks = Set<PresentationIntent?>()
+        var literalBlockEndLine: [PresentationIntent?: Int] = [:]
         var literalRuns: [Int: String] = [:]
         var positions = [ClosedRange<Int>?](repeating: nil, count: runs.count)
         for (index, run) in runs.enumerated() {
@@ -176,12 +177,16 @@ final class MessageReaderView: NSView {
                 let raw = String(String.UnicodeScalarView(parsed[run.range].unicodeScalars))
                 let parts = raw.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
                 if parts.count > 1, let tail = parts.last {
-                    end += parts.count - 1
+                    end = start + parts.count - 1
+                    guard end <= lines.count, let closing = lines[end - 1].range(of: tail, options: .literal) else { continue }
+                    // A tab can invalidate the byte column without losing the physical tail.
                     let opening = lines[start - 1].utf8
                     let column = position.startColumn - 1 + columnCorrection
                     guard column >= 0, let lower = opening.index(opening.startIndex, offsetBy: column, limitedBy: opening.endIndex),
-                          lower < opening.endIndex, opening[lower] == UInt8(ascii: "<"),
-                          end <= lines.count, let closing = lines[end - 1].range(of: tail, options: .literal) else { continue }
+                          lower < opening.endIndex, opening[lower] == UInt8(ascii: "<") else {
+                        literalBlockEndLine[positionedIntent] = end
+                        continue
+                    }
                     literalRuns[index] = String(source[lower..<closing.upperBound])
                     columnCorrection = lines[end - 1].utf8.distance(from: lines[end - 1].utf8.startIndex, to: closing.upperBound) - position.endColumn
                 }
@@ -275,8 +280,13 @@ final class MessageReaderView: NSView {
         // longer reliable, do not mix raw and rendered text on those lines.
         if !imageLines.isEmpty {
             for (run, position) in zip(runs, positions) {
-                if let position, position.lowerBound < position.upperBound, imageLines.intersects(integersIn: position) {
-                    literalBlocks.insert(run.presentationIntent)
+                guard let position else { continue }
+                let intent = run.presentationIntent
+                if let end = literalBlockEndLine[intent] {
+                    literalBlockEndLine[intent] = max(end, position.upperBound)
+                } else if position.lowerBound < position.upperBound, imageLines.intersects(integersIn: position),
+                          literalBlocks.insert(intent).inserted {
+                    literalBlockEndLine[intent] = position.upperBound
                 }
             }
         }
@@ -286,13 +296,15 @@ final class MessageReaderView: NSView {
         let lineBreak = NSAttributedString(string: "\n", attributes: [.font: base])
         var previous: PresentationIntent?
         var lastLine = 0
+        var unboundedLiteralPending = false
         // Emit unclaimed source, including parser-elided reference definitions.
         // Keep physical line breaks, but not empty block quote markers.
         func advance(to line: Int, quoted: Bool = false) {
+            defer { unboundedLiteralPending = false }
             while lastLine < min(line, lines.count + 1) - 1 {
                 if lastLine > 0 { result.append(lineBreak) }
                 let raw = lines[lastLine]
-                if !quoted || !raw.allSatisfy({ $0.isWhitespace || $0 == ">" }) { appendLiteral(String(raw)) }
+                if unboundedLiteralPending || !quoted || !raw.allSatisfy({ $0.isWhitespace || $0 == ">" }) { appendLiteral(String(raw)) }
                 lastLine += 1
             }
         }
@@ -301,12 +313,18 @@ final class MessageReaderView: NSView {
             if line > lastLine, lastLine > 0 { result.append(lineBreak) }
         }
         for (index, (run, followingLine)) in zip(runs, followingLines).enumerated() {
-            // Leave the entire block unclaimed for advance(to:) to emit once.
-            guard !literalBlocks.contains(run.presentationIntent) else { continue }
+            let intent = run.presentationIntent
+            if literalBlocks.contains(intent) {
+                if index == 0 || runs[index - 1].presentationIntent != intent {
+                    if let end = literalBlockEndLine[intent] { advance(to: end + 1) }
+                    else { unboundedLiteralPending = true }
+                    previous = nil
+                }
+                continue
+            }
             let literalRun = literalRuns[index]
             let position = positions[index]
             let inline = run.inlinePresentationIntent ?? []
-            let intent = run.presentationIntent
             let quoted = intent?.components.contains { $0.kind == .blockQuote } == true
             // Positioned runs own line boundaries. A positionless break must
             // not claim the next source line (which might contain only an image).
@@ -316,8 +334,19 @@ final class MessageReaderView: NSView {
             if intent?.components.first?.kind == .thematicBreak {
                 // Foundation supplies the rule glyph but no source position.
                 let end = min(lines.count, followingLine - 1)
-                if lastLine < end, let index = lines[lastLine..<end].firstIndex(where: { raw in
-                    let marker = raw.filter { !$0.isWhitespace && (!quoted || $0 != ">") }
+                if !unboundedLiteralPending, lastLine < end, let index = lines[lastLine..<end].firstIndex(where: { raw in
+                    var content = raw
+                    if quoted {
+                        for component in intent?.components ?? [] where component.kind == .blockQuote {
+                            content = content.drop(while: { $0 == " " })
+                            guard content.first == ">" else { return false }
+                            content = content.dropFirst()
+                            if content.first == " " { content = content.dropFirst() }
+                        }
+                    }
+                    let indent = content.prefix(while: { $0 == " " || $0 == "\t" })
+                    guard indent.count < 4, !indent.contains("\t") else { return false }
+                    let marker = content.filter { !$0.isWhitespace }
                     return marker.count >= 3 && marker.first.map { first in
                         "-*_".contains(first) && marker.allSatisfy { $0 == first }
                     } == true
@@ -370,7 +399,7 @@ final class MessageReaderView: NSView {
                         let closing = end.prefix(while: { $0 == marker })
                         guard position.upperBound > position.lowerBound, closing.count >= fence.count,
                               end.dropFirst(closing.count).allSatisfy(\.isWhitespace) else {
-                            // Leave the unfinished block to the source-line gap.
+                            advance(to: position.upperBound + 1)
                             previous = nil
                             continue
                         }

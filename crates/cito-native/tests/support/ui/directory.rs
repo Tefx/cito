@@ -8316,16 +8316,35 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             .ends_with(source));
         control(&f, p, "details_done");
     }
-    for literal in [
-        "A `one\ntwo` ![diagram](https://id.example.com/image)",
-        "A <span\nclass='x'>text</span> ![diagram](https://id.example.com/image)",
-        "Intro\n\t<!-- line 1\nline 2 -->",
-        "Intro\n\t<!-- line 1\nline 2 --> ![diagram](https://id.example.com/image)",
+    for (literal, rule) in [
+        (
+            "A `one\ntwo` ![diagram](https://id.example.com/image)",
+            false,
+        ),
+        (
+            "A <span\nclass='x'>text</span> ![diagram](https://id.example.com/image)",
+            false,
+        ),
+        ("Intro\n\t<!-- line 1\nline 2 -->", false),
+        (
+            "Intro\n\t<!-- line 1\nline 2 --> ![diagram](https://id.example.com/image)",
+            false,
+        ),
+        (
+            "A `one\n    ***\ntwo` ![diagram](https://id.example.com/image)",
+            true,
+        ),
+        ("Intro\n\t<!-- line 1\n    ***\nline 2 -->", true),
     ] {
-        let source = format!("# Heading\n\n{literal}\n\n**Next** `code`");
+        let (suffix, rendered) = if rule {
+            ("***\n\n**Next**", "⸻\n\nNext")
+        } else {
+            ("**Next** `code`", "Next code")
+        };
+        let source = format!("# Heading\n\n{literal}\n\n{suffix}");
         let body = show(&source);
         let (_, text) = body["text"].as_str().unwrap().split_once("\n\n").unwrap();
-        assert_eq!(text, format!("Heading\n\n{literal}\n\nNext code"));
+        assert_eq!(text, format!("Heading\n\n{literal}\n\n{rendered}"));
         let runs = body["runs"].as_array().unwrap();
         assert!(runs
             .iter()
@@ -8335,6 +8354,9 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             ("Next", 16, true, false),
             ("code", 15, false, true),
         ] {
+            if rule && part == "code" {
+                continue;
+            }
             let run = runs.iter().find(|r| r["text"] == part).unwrap();
             assert_eq!(run["size"], size);
             assert_eq!(run["bold"], bold);

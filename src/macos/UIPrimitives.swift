@@ -174,6 +174,7 @@ extension Companion {
         if let binding, !binding.isCurrent() {
             finish(false)
             binding.showStaleNotice()
+            if parent === directoryPanel { loadVisibleActivityBody() }
             return
         }
         let sheet = ConfirmationSheet(alert: alert, parent: parent, invoker: invoker, binding: binding, finish: finish)

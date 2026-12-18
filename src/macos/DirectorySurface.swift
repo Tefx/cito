@@ -210,20 +210,39 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         updateDirectoryWarnings()
     }
 
-    func settleDirectoryAction(_ message: String?, advisory: Bool = false) {
-        let owner = directoryActionOwner
-        directoryActionOwner = nil
-        if owner?.op == "read_activity_message" || owner?.op == "copy_activity_message" {
-            if let item = selectedActivity { workspaceView?.reader.setTransferNotice(message, for: item.activityIdentity) }
-            refreshMessageReader()
-            return
-        }
-        directoryActionNotice = message.flatMap { $0.isEmpty ? nil : .init($0, owner: owner, advisory: advisory) }
+    func showDirectoryActionError(_ message: String) {
+        directoryActionNotice = .init(message)
         updateDirectoryWarnings()
-        if directoryVisible, activeDirectoryMode == .activity,
-           let operation = owner?.op, [ActivityBulkIntent.markRead.operation, ActivityBulkIntent.clearHistory.operation].contains(operation) {
-            queryDirectory()
+    }
+
+    func settleDirectoryAction(request: String, operation: String?, failed: Bool, message: String?) -> Bool {
+        // A later copy or read may own the banner without settling an earlier delete.
+        let owner = request == latestDirectoryActionRequestId ? directoryActionOwner : nil
+        let bulk = request == pendingBulkActivityRequest
+        let deletion = pendingActivityDeletions.firstIndex { $0.requestId == request }
+        guard let expected = owner?.op ?? deletion.map({ pendingActivityDeletions[$0].operation }) ?? (bulk ? ActivityBulkIntent.markRead.operation : nil),
+              operation == nil || operation == expected else { return false }
+        if owner != nil { directoryActionOwner = nil }
+        if let deletion {
+            pendingActivityDeletions.remove(at: deletion)
+            // Retire the pre-commit snapshot before any repaint can fetch a removed row.
+            if !failed { activitySnapshot = nil }
         }
+        if bulk { pendingBulkActivityRequest = nil }
+        if let owner {
+            if owner.op == "read_activity_message" || owner.op == "copy_activity_message" {
+                if let item = selectedActivity { workspaceView?.reader.setTransferNotice(message, for: item.activityIdentity) }
+                refreshMessageReader()
+            } else {
+                directoryActionNotice = message.map { .init($0, owner: owner, advisory: !failed) }
+                updateDirectoryWarnings()
+            }
+        }
+        if bulk || deletion != nil {
+            if directoryVisible, activeDirectoryMode == .activity, bulk || !failed { queryDirectory() }
+            loadVisibleActivityBody()
+        }
+        return true
     }
 
     private var currentDirectoryQueryNotice: Diagnostic? {
@@ -1729,7 +1748,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         } else { false }
         activityFilteredItems = items
         if selectionChanged || enteringActivity || bodyChanged {
-            resetActivityTransfer()
+            resetActivitySelection()
             if selectionChanged { exitActivityReader() }
         }
         updateTableRows(from: previous, to: activityFilteredItems, id: { $0.activityIdentity },
@@ -1916,9 +1935,13 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     func deleteActivity(_ item: ActivityItem, from invoker: NSView? = nil) {
         guard directoryVisible, canDeleteActivity, let current = selectedActivity,
               current.activityIdentity == item.activityIdentity, let snapshot = activitySnapshot else { return }
-        let action: [String: Any] = ["op":"clear_activity_history", "hub":current.hub,
-            "signal_id":current.signal_id, "activity_snapshot":snapshot]
-        guard current.isUnreadHuman else { emit(action, from: .directory); return }
+        func submit(_ app: Companion) {
+            let request = UUID().uuidString
+            app.emit(["op":"clear_activity_history", "request_id":request, "hub":current.hub,
+                      "signal_id":current.signal_id, "activity_snapshot":snapshot], from: .directory,
+                     deletion: .exact(requestId: request, identity: current.activityIdentity))
+        }
+        guard current.isUnreadHuman else { submit(self); return }
         guard let window = directoryPanel else { return }
         let visit = directoryVisitGeneration
         let revision = workspaceNavigation.scopeRevision
@@ -1935,11 +1958,11 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             let live = hubs.first { $0.name == current.hub && $0.enabled }
             return authority.map { $0.sharesChannelAuthority(with: live) } ?? (live == nil)
         }, showStaleNotice: { [weak self] in
-            self?.settleDirectoryAction("The message changed. Review it and try again.")
+            self?.showDirectoryActionError("The message changed. Review it and try again.")
         })
         presentConfirmationSheet(alert, over: window, from: invoker, binding: binding) { [weak self] confirmed in
             self?.refreshMessageReader()
-            if confirmed { self?.emit(action, from: .directory) }
+            if confirmed, let self { submit(self) }
         }
     }
 
@@ -2415,6 +2438,13 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     private func resetActivityTransfer() {
+        if pendingActivityDeletions.contains(where: { $0.requestId == pendingBulkActivityRequest }) { pendingBulkActivityRequest = nil }
+        pendingActivityDeletions.removeAll()
+        resetActivitySelection()
+    }
+
+    // Moving between rows does not settle a submitted operation on this page.
+    private func resetActivitySelection() {
         if let copy = pendingMessageCopy, copy.requestId == latestDirectoryActionRequestId { directoryActionOwner = nil }
         pendingMessageCopy = nil
         workspaceView?.attemptedActivityBody = nil
@@ -2430,7 +2460,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         listenAndCompose = nil
         removeAddressFallback()
         if activeDirectoryMode == .activity {
-            resetActivityTransfer()
+            resetActivitySelection()
             exitActivityReader()
         }
         updateDirectorySelectionActions()

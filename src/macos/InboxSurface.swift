@@ -34,6 +34,31 @@ final class WorkspaceView: NSView {
 extension Companion {
     var workspaceView: WorkspaceView? { directoryPanel?.contentView as? WorkspaceView }
 
+    enum PendingActivityDeletion {
+        case exact(requestId: String, identity: ActivityIdentity)
+        case bulkClear(requestId: String, scope: WorkspaceNavigation.Scope)
+
+        var requestId: String {
+            switch self {
+            case .exact(let id, _), .bulkClear(let id, _): return id
+            }
+        }
+
+        var operation: String {
+            switch self {
+            case .exact: return "clear_activity_history"
+            case .bulkClear: return ActivityBulkIntent.clearHistory.operation
+            }
+        }
+
+        func covers(_ identity: ActivityIdentity, in scope: WorkspaceNavigation.Scope) -> Bool {
+            switch self {
+            case .exact(_, let target): return target == identity
+            case .bulkClear(_, let target): return target == scope
+            }
+        }
+    }
+
     enum ActivityBulkIntent {
         case markRead, clearHistory
 
@@ -121,7 +146,7 @@ extension Companion {
                 directoryVisitGeneration == visit && pendingBulkActivityRequest == nil &&
                 activityProjection.protectedBulk?.supported == true && hasActivityAuthorities(authorities)
         }, showStaleNotice: { [weak self] in
-            self?.settleDirectoryAction("The activity scope changed. Review it and confirm again.")
+            self?.showDirectoryActionError("The activity scope changed. Review it and confirm again.")
         })
         presentConfirmationSheet(alert, over: window, from: invoker, binding: binding) { [weak self] confirmed in
             self?.refreshMessageReader()
@@ -137,9 +162,9 @@ extension Companion {
 
     private func submitActivityBulk(_ intent: ActivityBulkIntent, snapshot: String, scope: WorkspaceNavigation.Scope) {
         let request = UUID().uuidString
-        pendingBulkActivityRequest = request
         emit(["op": intent.operation, "request_id": request, "hub": scope.directoryHub,
-              "filter": scope.activeActivityFilter.rawValue, "query": scope.directoryQuery, "activity_snapshot": snapshot], from: .directory)
+              "filter": scope.activeActivityFilter.rawValue, "query": scope.directoryQuery, "activity_snapshot": snapshot], from: .directory,
+             deletion: intent == .clearHistory ? .bulkClear(requestId: request, scope: scope) : nil)
     }
 
     var selectedActivity: ActivityItem? {
@@ -196,7 +221,8 @@ extension Companion {
 
     func loadVisibleActivityBody() {
         guard let workspace = workspaceView, !workspace.reader.isHidden, let item = selectedActivity,
-              workspace.attemptedActivityBody != item.activityIdentity else { return }
+              workspace.attemptedActivityBody != item.activityIdentity,
+              !pendingActivityDeletions.contains(where: { $0.covers(item.activityIdentity, in: workspaceNavigation.scope) }) else { return }
         requestActivityBody(item)
     }
 

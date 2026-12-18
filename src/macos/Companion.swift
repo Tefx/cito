@@ -5,10 +5,17 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     private enum QuitState { case running, awaitingDaemon, daemonClosedPipe }
     private var quitState = QuitState.running
     private let outputQueue = DispatchQueue(label: "cito.ui.output")
-    private func writeFrame(_ line: Data) {
-        outputQueue.async {
+    private func writeFrame(_ line: Data, directoryRequest: String? = nil) {
+        outputQueue.async { [weak self] in
             do { try FileHandle.standardOutput.write(contentsOf: line) }
-            catch { diagnostic("Could not write UI action: \(error.localizedDescription)") }
+            catch {
+                diagnostic("Could not write UI action: \(error.localizedDescription)")
+                guard let request = directoryRequest else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, awaitsReceipt(request) else { return }
+                    receive(.init(op: "error", request_id: request, error: "Could not send the action to Cito.")) { nil }
+                }
+            }
         }
     }
     let headless = ProcessInfo.processInfo.environment["CITO_UI_HEADLESS"] == "1"
@@ -80,6 +87,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var directoryActionOwner: DiagnosticOwner?
     var latestDirectoryActionRequestId: String? { directoryActionOwner?.requestID }
     var pendingBulkActivityRequest: String? { didSet { updateDirectoryFacetStyles() } }
+    var pendingActivityDeletions: [PendingActivityDeletion] = []
     let directoryActionOps = ["clear_activity_history", "ack_signals", "copy_activity_message", "read_activity_message",
                               "mark_activity_read", "clear_activity_history_protected"]
     var directoryWarningLabel: NSTextField?
@@ -666,6 +674,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     private func awaitsReceipt(_ request: String) -> Bool {
         if case .pending(let owner, _) = hostNameEditor.settlement, owner.requestID == request { return true }
         if case .pending(_, let pendingRequest) = activityBody, pendingRequest == request { return true }
+        if pendingActivityDeletions.contains(where: { $0.requestId == request }) { return true }
         return directoryQueryAttempt.isPending(request) || pendingControls[request] != nil || pendingComposer?.requestId == request ||
             latestDirectoryActionRequestId == request || pendingBulkActivityRequest == request || pendingMessageCopy?.requestId == request ||
             hubForm.pendingSave?.requestId == request || hostPort.submission?.requestId == request ||
@@ -1258,7 +1267,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                     return true
                 }
                 pendingMessageCopy = nil
-                if request == latestDirectoryActionRequestId { settleDirectoryAction(nil) }
+                if request == latestDirectoryActionRequestId { directoryActionOwner = nil }
                 copyReaderText(text, for: item)
                 return true
             }
@@ -1297,20 +1306,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
                     return true
                 }
             }
-            if request == pendingBulkActivityRequest,
-               (operation == ActivityBulkIntent.markRead.operation || operation == ActivityBulkIntent.clearHistory.operation || receipt.operation == nil),
-               failed || succeeded || ["state", "directory"].contains(receipt.op) {
-                pendingBulkActivityRequest = nil
-                if request == latestDirectoryActionRequestId { settleDirectoryAction(message, advisory: !failed) }
-                else if directoryVisible && activeDirectoryMode == .activity { queryDirectory() }
-                return true
-            }
-            if let owner = directoryActionOwner, request == owner.requestID,
-               (operation == owner.op || receipt.operation == nil),
-               failed || succeeded || ["state", "directory"].contains(receipt.op) {
-                settleDirectoryAction(message, advisory: !failed)
-                return true
-            }
+            if failed || succeeded || ["state", "directory"].contains(receipt.op),
+               settleDirectoryAction(request: request, operation: receipt.operation, failed: failed, message: message) { return true }
             if request == hubForm.parseRequest, operation == "paste_hub_invite" || receipt.operation == nil,
                failed || frame == nil {
                 hubForm.parseRequest = ""
@@ -1976,7 +1973,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         return true
     }
 
-    func emit(_ action: [String: Any], userInitiated: Bool = true, appCheck: Bool = false, from origin: ActionSurface? = nil) {
+    func emit(_ action: [String: Any], userInitiated: Bool = true, appCheck: Bool = false, from origin: ActionSurface? = nil,
+              deletion: PendingActivityDeletion? = nil) {
         guard quitState == .running else { return }
         let operation = action["op"] as? String ?? ""
         if operation == "quit" { NSApp.terminate(nil); return }
@@ -1998,7 +1996,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
         }
         guard let data = try? JSONSerialization.data(withJSONObject: outgoing, options: [.sortedKeys]), data.count <= 1_048_576 else {
             let message = "This action is too large to send. Shorten the input and try again."
-            if operation == "setup_save_hub" { hubForm.failSave(message) }
+            if deletion != nil {
+                showDirectoryActionError(message)
+                loadVisibleActivityBody()
+            } else if operation == "setup_save_hub" { hubForm.failSave(message) }
             else if operation == "set_host_hub", hostPort.pending, action["request_id"] as? String == hostPort.submission?.requestId {
                 hostPort.submission = nil; hostPort.error = .init(message)
             }
@@ -2089,6 +2090,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             }
         }
         if directoryActionOps.contains(operation), let request = outgoing["request_id"] as? String {
+            if let deletion { pendingActivityDeletions.append(deletion) }
+            if operation == ActivityBulkIntent.markRead.operation || operation == ActivityBulkIntent.clearHistory.operation {
+                pendingBulkActivityRequest = request
+            }
             directoryActionOwner = bannerOwner(surface: .directory, op: operation, hub: action["hub"] as? String ?? directoryHub,
                                                requestID: request, inlineTarget: .directoryAction)
             clearDirectoryActionError()
@@ -2135,7 +2140,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
            (tracked.contains(operation) && !isParsePreview) || directoryActionOps.contains(operation) || ["send_signal", "set_host_name", "paste_hub_invite"].contains(operation) {
             scheduleReceiptExpiry(request: request, operation: operation)
         }
-        writeFrame(data + Data([10]))
+        writeFrame(data + Data([10]), directoryRequest: directoryActionOps.contains(operation) ? outgoing["request_id"] as? String : nil)
     }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if textView.hasMarkedText() { return false }
