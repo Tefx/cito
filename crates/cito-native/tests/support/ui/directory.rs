@@ -8272,7 +8272,7 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             message.lines().next().unwrap().trim()
         );
     }
-    let check_inert = |source: &str, rendered: &str| {
+    let check_body = |source: &str, rendered: &str| {
         let body = show(source);
         let (_, text) = body["text"].as_str().unwrap().split_once("\n\n").unwrap();
         assert_eq!(text, rendered, "{source:?}");
@@ -8280,7 +8280,7 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             .as_array()
             .unwrap()
             .iter()
-            .all(|run| run["attachment"] == false && run["link"] == ""));
+            .all(|run| run["attachment"] == false));
         control(&f, p, "reader_copy:personal:one");
         assert_eq!(inspect(&f, p)["clipboard"], source);
         message_command(&f, p, "personal:one", "Details…");
@@ -8291,6 +8291,66 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
         control(&f, p, "details_done");
         body
     };
+    let check_inert = |source: &str, rendered: &str| {
+        let body = check_body(source, rendered);
+        assert!(body["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["link"] == ""));
+        body
+    };
+    let url = "https://id.example.com/x";
+    let check_link = |source: &str, label: &str, suffix: &str| {
+        let body = check_body(source, &format!("{label}\n\n⸻{suffix}"));
+        let runs = body["runs"].as_array().unwrap();
+        let linked: String = runs
+            .iter()
+            .filter(|r| r["link"] != "")
+            .map(|r| {
+                assert_eq!(r["link"], url);
+                assert_eq!(r["size"], 16);
+                assert_eq!(r["bold"], false);
+                assert_eq!(r["monospace"], false);
+                r["text"].as_str().unwrap()
+            })
+            .collect();
+        assert_eq!(linked, label, "{source:?}");
+        assert_eq!(
+            inspect(&f, p).directory("act_msg:personal:one")["text"],
+            label
+        );
+    };
+    for (label, rendered) in [
+        ("`code`", "code"),
+        ("*a* `b` plain", "a b plain"),
+        ("plain `code`", "plain code"),
+        ("unmatched `", "unmatched `"),
+        ("`a]b`", "a]b"),
+        ("``a`](`b``", "a`](`b"),
+        ("multi\nline", "multiline"),
+        ("multi\n    ***\nline", "multi***line"),
+    ] {
+        check_link(&format!("[{label}]({url})\n\n***"), rendered, "");
+    }
+    check_link(&format!("[Read]({url} (a < b))\n\n***"), "Read", "");
+    for reference in ["release < draft", "a \"b\" 'c'", "a \"draft", "a 'draft"] {
+        let suffix = format!("\n\n[{reference}]: {url}");
+        check_link(
+            &format!("[Read][{reference}]\n\n***{suffix}"),
+            "Read",
+            &suffix,
+        );
+        let image = format!("![][{reference}]");
+        check_inert(
+            &format!("{image}\n\n***{suffix}"),
+            &format!("{image}\n\n⸻{suffix}"),
+        );
+        assert_eq!(
+            inspect(&f, p).directory("act_msg:personal:one")["text"],
+            image
+        );
+    }
     for (source, rendered) in [
         ("A `code\nline 2` B\n\nNext", "A code line 2 B\n\nNext"),
         (
@@ -8393,17 +8453,10 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             );
         }
     };
-    for (heading, literal) in [
-        ("H", "[\n    ***\n](https://id.example.com/x)"),
-        (
-            "H",
-            "Intro\n\t<!-- line 1\nline 2 -->\n![](https://id.example.com/x)",
-        ),
-        ("Heading", "![\n    ***\n](https://id.example.com/x)"),
-    ] {
+    let check_gap = |heading: &str, literal: &str, rule: &str| {
         let body = check_inert(
-            &format!("# {heading}\n\n{literal}\n\n***\n\n**Next**"),
-            &format!("{heading}\n\n{literal}\n\n***\n\nNext"),
+            &format!("# {heading}\n\n{literal}\n\n{rule}\n\n**Next**"),
+            &format!("{heading}\n\n{literal}\n\n{rule}\n\nNext"),
         );
         check_literal_lines(&body, literal);
         for (part, size) in [(heading, 21), ("Next", 16)] {
@@ -8417,6 +8470,18 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             inspect(&f, p).directory("act_msg:personal:one")["text"],
             heading
         );
+    };
+    check_gap("H", "[\n    ***\n](https://id.example.com/x)", "***");
+    check_gap(
+        "H",
+        "Intro\n\t<!-- line 1\nline 2 -->\n![](https://id.example.com/x)",
+        "***",
+    );
+    check_gap("Heading", "![\n    ***\n](https://id.example.com/x)", "***");
+    for rule in ["***", "---", "___"] {
+        let unresolved = format!("![\n]({url} \"a\n    {rule}\nb\")");
+        check_gap("Heading", &format!("![](x)\n\n{unresolved}"), rule);
+        check_gap("Heading", &format!("{unresolved}\n\n![](x)"), rule);
     }
     // Bounded literal headings own their underline. An unresolved image or
     // multiline tail instead keeps the whole gap (including the rule) raw.
@@ -8437,6 +8502,7 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             "# ![alt](https://id.example.com/x)\n\n***",
             "# ![alt](https://id.example.com/x)\n\n⸻",
         ),
+        ("![](x)\n\n![](y)\n\n***", "![](x)\n\n![](y)\n\n⸻"),
         (
             "![](https://id.example.com/x)\n\n***",
             "![](https://id.example.com/x)\n\n⸻",
@@ -8447,10 +8513,15 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
         ),
     ] {
         check_literal_lines(&check_inert(source, rendered), rendered);
+        assert_eq!(
+            inspect(&f, p).directory("act_msg:personal:one")["text"],
+            rendered.lines().next().unwrap()
+        );
     }
     for source in [
         "![](https://id.example.com/x)\n---\n\n***",
         "[link](https://id.example.com/x \"a\n    ***\nb\")\n\n***",
+        "[`code`](https://id.example.com/1) [`code`](https://id.example.com/2 \"a\n    ***\nb\")\n\n***",
         "![alt](https://id.example.com/x \"a\n    ***\nb\")\n\n***",
         "![](https://id.example.com/x \"a\n    ***\nb\")\n\n***",
         "| ![](https://id.example.com/x) |\n| --- |\n\n***",
@@ -8459,6 +8530,10 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
         "![](x)\n\n![](https://id.example.com/x\\) \"a\n    ***\nb\")\n\n***",
     ] {
         check_literal_lines(&check_inert(source, source), source);
+        assert_eq!(
+            inspect(&f, p).directory("act_msg:personal:one")["text"],
+            source.lines().next().unwrap()
+        );
     }
     let deep_rule = format!("{}***", "- ".repeat(36));
     for (literal, expected, rule) in [

@@ -155,27 +155,56 @@ final class MessageReaderView: NSView {
         }
         // Foundation positions the label, not the destination, title or reference.
         // Only prove closure on this line; leave Markdown interpretation to Foundation.
-        func closesTail(_ tail: Substring) -> Bool {
-            guard let opener = tail.first, opener == "(" || opener == "[" else { return false }
-            let closer: Character = opener == "(" ? ")" : "]"
-            var depth = 1
-            var quote: Character?
-            var characters = tail.dropFirst().makeIterator()
-            var previous = opener
-            while let c = characters.next() {
-                defer { previous = c }
-                if c == "\\" { _ = characters.next() }
-                else if let end = quote { if c == end { quote = nil } }
-                else if c == "<" { quote = ">" }
-                else if (c == "\"" || c == "'"), previous == opener || previous.isWhitespace { quote = c }
-                else if c == opener { depth += 1 }
-                else if c == closer {
-                    depth -= 1
-                    if depth == 0 { return true }
+        func afterClosedTail(_ tail: Substring) -> Substring? {
+            var s = tail.dropFirst()
+            func consume(through end: Character, rejecting nested: Character? = nil) -> Bool {
+                while let c = s.popFirst() {
+                    if c == "\\" { _ = s.popFirst() }
+                    else if c == nested { return false }
+                    else if c == end { return true }
                 }
+                return false
             }
-            return false
+            // Quotes and angle brackets are ordinary characters in a reference name.
+            if tail.first == "[" { return consume(through: "]", rejecting: "[") ? s : nil }
+            guard tail.first == "(" else { return nil }
+            s = s.drop { $0 == " " || $0 == "\t" }
+            if s.first == "<" {
+                s = s.dropFirst()
+                guard consume(through: ">", rejecting: "<") else { return nil }
+            } else {
+                var parens = 0
+                while let c = s.first, !c.isWhitespace {
+                    s = s.dropFirst()
+                    if c == "\\" { _ = s.popFirst() }
+                    else if c == "(" { parens += 1 }
+                    else if c == ")" {
+                        if parens == 0 { return s }
+                        parens -= 1
+                    }
+                }
+                guard parens == 0 else { return nil }
+            }
+            let beforeSpace = s.startIndex
+            s = s.drop { $0 == " " || $0 == "\t" }
+            if s.first == ")" { return s.dropFirst() }
+            guard s.startIndex != beforeSpace, let quote = s.popFirst(), "\"'(".contains(quote),
+                  consume(through: quote == "(" ? ")" : quote, rejecting: quote == "(" ? "(" : nil) else { return nil }
+            s = s.drop { $0 == " " || $0 == "\t" }
+            return s.first == ")" ? s.dropFirst() : nil
         }
+        let tick = UInt8(ascii: "`")
+        func closingTicks(in bytes: Substring.UTF8View, count: Int) -> Range<String.Index>? {
+            var suffix = bytes
+            while let delimiter = suffix.firstIndex(of: tick) {
+                let closing = suffix[delimiter...].prefix { $0 == tick }
+                if closing.count == count { return delimiter..<closing.endIndex }
+                suffix = suffix[closing.endIndex...]
+            }
+            return nil
+        }
+        // Same-line runs share the scan, except only links admit angle autolinks.
+        var checkedLabelLines = (link: 0, image: 0)
         var blockOpeningLine: [PresentationIntent?: Int] = [:]
         var literalRuns: [Int: String] = [:]
         var positions = [ClosedRange<Int>?](repeating: nil, count: runs.count)
@@ -208,6 +237,7 @@ final class MessageReaderView: NSView {
             guard start > 0, start <= end, end <= lines.count else { continue }
             if logicalLine != position.startLine { columnCorrection = 0 }
             logicalLine = position.endLine
+            var afterMultilineCode: String.Index?
             if start == end, inline.contains(.inlineHTML) {
                 let raw = String(String.UnicodeScalarView(parsed[run.range].unicodeScalars))
                 let parts = raw.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
@@ -229,7 +259,6 @@ final class MessageReaderView: NSView {
                 // Code text has already replaced newlines with spaces. Use
                 // the parser's opening column and the matching raw backticks
                 // only to recover its end line, not to reparse its contents.
-                let tick = UInt8(ascii: "`")
                 let opening = lines[start - 1].utf8
                 func delimiter(at correction: Int) -> (String.Index, Int)? {
                     let column = position.startColumn - 1 + correction
@@ -245,52 +274,58 @@ final class MessageReaderView: NSView {
                     columnCorrection = opening.prefix(while: { $0 == 32 || $0 == 9 }).count
                 }
                 guard let (contentStart, ticks) = direct ?? delimiter(at: columnCorrection) else { continue }
-                var closingColumn: Int?
+                var closing: Range<String.Index>?
                 while end <= lines.count {
                     let bytes = lines[end - 1].utf8
-                    var suffix = bytes[(end == start ? contentStart : bytes.startIndex)...]
-                    while let delimiter = suffix.firstIndex(of: tick) {
-                        let closing = suffix[delimiter...].prefix(while: { $0 == tick })
-                        if closing.count == ticks {
-                            closingColumn = bytes.distance(from: bytes.startIndex, to: delimiter)
-                            break
-                        }
-                        suffix = suffix[closing.endIndex...]
-                    }
-                    if closingColumn != nil { break }
+                    closing = closingTicks(in: bytes[(end == start ? contentStart : bytes.startIndex)...], count: ticks)
+                    if closing != nil { break }
                     end += 1
                 }
-                guard let closingColumn else { continue }
-                if end > start { columnCorrection = closingColumn - position.endColumn }
-                else if closingColumn != position.endColumn + columnCorrection { continue }
+                guard let closing else { continue }
+                let bytes = lines[end - 1].utf8
+                let closingColumn = bytes.distance(from: bytes.startIndex, to: closing.lowerBound)
+                if end > start {
+                    columnCorrection = closingColumn - position.endColumn
+                    afterMultilineCode = closing.upperBound
+                } else if closingColumn != position.endColumn + columnCorrection { continue }
             }
             if run.link != nil || run.imageURL != nil,
+               start < end || (run.imageURL == nil ? checkedLabelLines.link : checkedLabelLines.image) != end,
                index + 1 == runs.count || runs[index + 1].presentationIntent != positionedIntent ||
                runs[index + 1].link != run.link || runs[index + 1].imageURL != run.imageURL {
                 let line = lines[end - 1]
-                let bytes = line.utf8
-                let column = position.endColumn + columnCorrection
-                let width = position.endColumn - position.startColumn + 1
-                func boundedLabel(at i: String.Index) -> Bool? {
-                    guard i < bytes.endIndex, bytes[i] == UInt8(ascii: "]") || bytes[i] == UInt8(ascii: ">") else { return nil }
-                    if start == end {
-                        guard width >= 0, let opening = bytes.index(i, offsetBy: -width - 1, limitedBy: bytes.startIndex) else { return nil }
-                        if bytes[i] == UInt8(ascii: ">") {
-                            return run.imageURL == nil && bytes[opening] == UInt8(ascii: "<") ? true : nil
+                // Formatting and tabs can shift either edge of a label. Require all
+                // candidate tails on the physical line to close, regardless of width.
+                var rest = line[(afterMultilineCode ?? line.startIndex)...]
+                var openBrackets = 0
+                var sawClosed = false
+                var sawUnclosed = false
+                while let c = rest.popFirst() {
+                    if c == "\\" { _ = rest.popFirst() }
+                    else if c == "`" {
+                        let more = rest.prefix { $0 == "`" }
+                        rest = rest[more.endIndex...]
+                        if let closing = closingTicks(in: rest.utf8, count: more.count + 1) {
+                            rest = rest[closing.upperBound...]
                         }
-                        guard bytes[opening] == UInt8(ascii: "[") else { return nil }
-                    } else if bytes[i] != UInt8(ascii: "]") { return nil }
-                    let tail = line[bytes.index(after: i)...]
-                    return tail.first != "(" && tail.first != "[" || closesTail(tail)
+                    } else if c == "[" { openBrackets += 1 }
+                    else if c == "<", start == end, run.imageURL == nil,
+                            let stop = rest.firstIndex(where: { $0 == ">" || $0 == "<" || $0.isWhitespace }), rest[stop] == ">" {
+                        sawClosed = true
+                        rest = rest[rest.index(after: stop)...]
+                    } else if c == "]", openBrackets > 0 || start < end {
+                        if openBrackets > 0 { openBrackets -= 1 }
+                        if rest.first == "(" || rest.first == "[" {
+                            guard let after = afterClosedTail(rest) else { sawUnclosed = true; break }
+                            rest = after
+                        }
+                        sawClosed = true
+                    }
                 }
-                // Tabs can expand and continuation indentation can disappear before
-                // Foundation measures columns. Never guess among equal-width labels.
-                let direct = bytes.dropFirst(max(0, column)).startIndex
-                if let bounded = boundedLabel(at: direct) {
-                    if !bounded { continue }
-                } else {
-                    let candidates = bytes.indices.compactMap(boundedLabel)
-                    guard !candidates.isEmpty, candidates.allSatisfy({ $0 }) else { continue }
+                guard sawClosed && !sawUnclosed else { continue }
+                if start == end {
+                    if run.imageURL == nil { checkedLabelLines.link = end }
+                    else { checkedLabelLines.image = end }
                 }
             }
             if position.startLine == position.endLine { lineCorrection += end - start }
@@ -345,9 +380,15 @@ final class MessageReaderView: NSView {
                     for line in gap where lines[line].contains("![") {
                         imageLines.insert(line + 1)
                         var rest = lines[line]
-                        while bounded != false, let label = rest.range(of: "![]") {
-                            rest = rest[label.upperBound...]
-                            bounded = closesTail(rest)
+                        while bounded != false, let bang = rest.range(of: "![") {
+                            let afterBang = rest[bang.upperBound...]
+                            guard afterBang.first == "]" else { bounded = false; break }
+                            let tail = afterBang.dropFirst()
+                            if tail.first == "(" || tail.first == "[" {
+                                guard let after = afterClosedTail(tail) else { bounded = false; break }
+                                rest = after
+                            } else { rest = tail }
+                            bounded = true
                         }
                     }
                     checkedImageGap = (gap, bounded == true)
