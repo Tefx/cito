@@ -85305,7 +85305,7 @@ phases:
   - id: v110.repair-c5-list-elision
     name: Close C5 List Thematic-Break Binding After Parser-Elided Items & Opening
       Blocks + Release Closure
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Monotonic\
       \ Tier-1 closure (`11/12 PROVEN`, `C5` only remaining) of `/tmp/cito-v110-gate.delta-134e3cf4.report.json`\
@@ -85410,3 +85410,31 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-18T09:26:25.043239Z'
+    done_at: '2026-12-18T10:28:29.399102+00:00'
+    evidence: 'Integrated commit 09e94fc09285c1410ba8ea4c998dd0e5b8e3182b onto ux/experience-rebuild
+      (allowed paths only, clean worktree removed and pruned, empty 6d554914..HEAD
+      core/site/packaging diff, empty 134e3cf4..HEAD C4/sibling AppKit diff, cargo
+      fmt --check PASS, CodeGraph synced).
+
+
+      Verified by senior-engineer e51da370 + direct diff inspection:
+
+      - C5 (V110-C5-LIST-RULE-OWNER-AFTER-PARSER-ELISION): src/macos/MessageReaderView.swift
+      validates enclosing list kind (.unorderedList vs .orderedList), passes inout
+      padding without contaminating persistent listPadding on rejected candidate probes,
+      propagates provisional scanPadding across elided siblings (starting a new sibling
+      item when a matching list marker starts at column < base + padding), and scans
+      unconsumed lines before positioned children to capture elided opening markers.
+      Extended directory.rs:8354-8395 with all 6 requested counterexamples plus 4
+      sibling/indentation/continuation variants.
+
+      - Full verification on final tree at unchanged version 0.32.0: 88/88 targeted
+      (60 directory, 28 render_stability, /tmp/cito-v110-c5-targeted.log), 717 passed
+      / 0 failed / 4 ignored on unchanged serial --test native rerun (/tmp/cito-v110-c5-native.log,
+      1293.99s; initial transient OIDC timeout preserved in /tmp/cito-v110-c5-native-oidc-timeout.log
+      & /tmp/cito-v110-c5-oidc.log), cargo fmt --check PASS, git diff --check PASS,
+      both frozen diffs empty, Clippy -D warnings (/tmp/cito-v110-c5-clippy.log) PASS,
+      both Swift -warnings-as-errors typechecks PASS, cargo build --locked --release
+      (/tmp/cito-v110-c5-release.log) PASS, 8/8 strict codesign PASS, cito v0.32.0,
+      0/0 HeadlessOracle (nm/strings), isolated packaged 0.32.0 daemon <-> AppKit
+      smoke (/tmp/cito-v110-c5-smoke.log) PASS.'
