@@ -84117,7 +84117,7 @@ phases:
     name: 'Consolidation: Unread activity-dark.png & og-card.png Captures, Site Guide/Architecture
       Parity, Full Workspace/Packaging/Codesign/0-HeadlessOracle Barrier & Isolated
       Smoke'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Website\
       \ Capture, Social Preview & Guide Parity (`activity-dark.png`, `og-card.png`,\
@@ -84225,6 +84225,34 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-18T04:56:39.592906Z'
+    done_at: '2026-12-18T06:18:17.129634+00:00'
+    evidence: "Integrated commit bf14189a160e3394946cdadb34f7b05d7ec8b133 onto ux/experience-rebuild\
+      \ (13 allowed files only: bin/*, plugins/*/bin/*, site/assets/screenshots/activity-dark.png,\
+      \ site/assets/og-card.png, site/docs/{guide,architecture}.html, crates/cito-native/tests/support/ui/oracle_e2e.rs;\
+      \ clean worktree removed and pruned, cargo fmt --check PASS, CodeGraph synced).\n\
+      \nVerified by worker aba59b59 + visual inspection:\n- Website & capture parity:\
+      \ regenerated unread 1472x880 Retina site/assets/screenshots/activity-dark.png\
+      \ (asserting top-level Mark Read enablement without clearing unread; other 5\
+      \ site captures byte-for-byte unchanged), recomposed 1200x630 RGBA PNG (color\
+      \ type 6) site/assets/og-card.png via AppKit/CoreGraphics from current menu-dark.png\
+      \ + activity-dark.png, visually verified both images, and aligned site/docs/{guide,architecture}.html\
+      \ with MAC-05/C3 shortcuts & menus.\n- Full verification barrier at unchanged\
+      \ version 0.32.0:\n  - cargo fmt --check & git diff --check: PASS\n  - cargo\
+      \ clippy --workspace --all-targets -- -D warnings: PASS\n  - swiftc -typecheck\
+      \ -warnings-as-errors (with -DCITO_HEADLESS_ORACLE and shipping without HeadlessOracle.swift):\
+      \ PASS\n  - python3 packaging/test_release.py: 64/64 PASS; Node site tests:\
+      \ 41/41 PASS; distribution:: 10 passed, 1 ignored PASS\n  - Full locked workspace\
+      \ suite (--test-threads=1, /tmp/cito-v110-consolidate-workspace-green.log):\
+      \ 10 targets, 1,520 passed, 0 failed, 10 ignored (verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_change\
+      \ PASS)\n  - Locked release build @ 0.32.0: PASS; 8/8 Mach-O binaries strict\
+      \ deep codesign PASS; cito v0.32.0; 0/0 HeadlessOracle in bin/cito-ui-darwin-arm64\
+      \ (nm/strings)\n  - Isolated packaged 0.32.0 daemon <-> AppKit smoke: shipping\
+      \ AppKit acknowledged reopen_ui over real daemon IPC; daemon paths verified\
+      \ scoped Mark All Read + Mark Read (unread 2->1->0, history preserved), verbatim\
+      \ read_activity_message without ack, and C6 pruned-parent PENDING_PUBLISH ->\
+      \ two reconcile_only calls returning identical receipt and settling local parent\
+      \ read timestamp (1 reply publish, 0 extra Hub ACKs, 0 queued ACKs); clean teardown,\
+      \ ~/.cito untouched."
   - id: v110.gate
     name: Independent FULL Acceptance Gate (v110, no_repo_change)
     status: pending
