@@ -84902,7 +84902,7 @@ phases:
   - id: v110.repair-c4-c5-pivot
     name: 'Unified C4+C5 PIVOT_PI_DOWN Closure: PendingActivityDeletion State + Explicit
       Literal-Block Ownership & Release Closure'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Architect\
       \ Arbitration Ruling (`local:sig_a51baf76f3db4a569ffbd15d0671a6cc`) over prior\
@@ -85061,3 +85061,38 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-18T07:28:28.084885Z'
+    done_at: '2026-12-18T08:11:05.288133+00:00'
+    evidence: 'Integrated commit f763b430dccff9cb7823637ac8b035a06c805c83 onto ux/experience-rebuild
+      (allowed paths only, clean worktree removed and pruned, empty 6d554914..HEAD
+      diff across crates/cito-native/src/core site packaging, cargo fmt --check PASS,
+      CodeGraph synced).
+
+
+      Verified by senior-engineer 2b3c2774 + direct diff inspection:
+
+      - C4 (PendingActivityDeletion enum): Covers exact read + unread deleteActivity
+      arms and scoped Clear History without 80-row cap or attemptedActivityBody poisoning;
+      clears across receipt/state settlement, settleDirectoryAction, receiptTimers
+      expiry, resetActivityTransfer, closeDirectoryPanel, and emit pre-send failure;
+      resumes loadVisibleActivityBody() on settlement and sheet cancel. Extended render_stability.rs
+      with real-producer delayed directory frames across unread Remove, read Remove,
+      Clear History, and failed-delete retry eligibility. (Direct stdout-pipe failure
+      & timer expiry fault injection not separately triggered; both share correlated
+      settlement.)
+
+      - C5 (MessageReaderView.swift): Tracks proven literalBlockEndLine, immediately
+      claims literalBlock lines via advance(to: endLine + 1) and unfinished fenced
+      codeBlock via advance(to: position.upperBound + 1), sets unboundedLiteralPending
+      fence until next positioned block, and enforces CommonMark §4.1 thematic-break
+      indentation guard (\t / >=4 spaces rejected after > quote stripping). Extended
+      directory.rs with folded code+image and tab-prefixed multiline HTML comment
+      containing indented *** followed by standalone ***.
+
+      - Full verification on final tree at unchanged version 0.32.0: 88/88 targeted
+      ui::render_stability + ui::directory (/tmp/cito-v110-pivot-targeted.log), 717
+      passed / 0 failed / 4 ignored serial --test native (/tmp/cito-v110-pivot-native.log:
+      404 UI + 10 distribution + daemon/MCP), cargo fmt --check, git diff --check,
+      Clippy -D warnings (/tmp/cito-v110-pivot-clippy.log), both Swift -warnings-as-errors
+      typechecks, cargo build --locked --release (/tmp/cito-v110-pivot-release.log),
+      8/8 strict deep codesign, cito v0.32.0, 0/0 HeadlessOracle (nm/strings), isolated
+      packaged 0.32.0 daemon <-> AppKit smoke (/tmp/cito-v110-pivot-smoke.log) PASS.'
