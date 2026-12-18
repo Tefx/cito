@@ -84279,7 +84279,7 @@ phases:
       \ ~/.cito untouched."
   - id: v110.gate
     name: Independent DELTA Acceptance Gate (v110, no_repo_change)
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Fresh\
       \ independent `PHASE_GATE / DELTA` (`gate.report.v2`, **no exemptions**, **immutable\
@@ -84472,8 +84472,6 @@ phases:
     depends_on:
     - v110.repair-c5-image-and-literal-setext
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-18T15:35:55.475920Z'
   - id: v110.daemon-authority-and-settlement
     name: 'Rust Daemon Pre-Consolidation Remediation: OIDC Established DTO Projection
       (C1), C6 Recovery Dedup/Admission/Upgrade & HumanSendContext Serde Codec'
