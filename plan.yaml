@@ -83665,7 +83665,7 @@ phases:
   - id: v110.core-activity-and-reply-settlement
     name: 'Rust Core & Daemon: Scoped MarkRead Eligibility, Canonical Count Normalization
       & Pruned-Parent Reply Settlement (C1 Rust, C6)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [C1\
       \ · Bucket 1 MUST_FIX — Rust Core & Daemon]:\n  1. `crates/cito-native/src/core/state/activity.rs`\
@@ -83774,6 +83774,40 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-18T03:06:29.310408Z'
+    done_at: '2026-12-18T03:21:30.020615+00:00'
+    evidence: 'Integrated commit 504b9d6316e7a832251c2b15a7cb2b88fb29a90a onto ux/experience-rebuild
+      (7 allowed Rust core/daemon paths only: state/activity.rs, state.rs, daemon/projection.rs,
+      daemon/mod.rs, daemon/mcp.rs, state_tests.rs, daemon/tests.rs; clean worktree
+      removed and pruned).
+
+
+      Verified by worker ece793dd + direct diff inspection:
+
+      - C1 (Rust): ProtectedMembership seals and applies ActivityBulk::MarkRead strictly
+      to current-authority unread Human rows without poisoning mark_read_snapshot
+      when disabled/unestablished Hub rows exist in All Hubs, preserves ClearHistory
+      all-row authority protection and exact legacy zero-eligible activity_bulk shape
+      (daemon/tests.rs:7571), projects optional mark_read_count & skipped_unread_count
+      when eligible_unread > 0, unifies scoped_activity_counts with joined_signal_is_current
+      (same_canonical_hub_endpoint + principal_ids_equal), and enforces non-empty
+      principal_id on DaemonService::established.
+
+      - C6: Persisted HumanSendContext in local_sent_idempotency (additive user_version
+      7 migration with legacy reservation fallback) and unified post-publish local
+      settle() closure across fresh send_reply_from_human and sent_sequence recovery
+      so pruned parents are locally marked read, wake retries reconciled, and local_outbound_activity
+      recorded without duplicate publish/Hub ACK.
+
+      - Protected contracts intact: MAC-05 reading does not mark read (daemon/tests.rs:8624-8631),
+      disabled-Hub retained incoming history visible/individually acknowledgeable
+      (daemon/tests.rs:7536-7600), and legacy bulk shims preserved.
+
+      - Checks: cargo fmt --check PASS, cargo clippy --workspace --all-targets --
+      -D warnings PASS, 235 passed / 0 failed in cargo test --workspace --lib -- core::state
+      core::daemon -q (including protected_read_ignores_changes_to_skipped_membership,
+      protected_mark_read_projects_only_eligible_unread_across_hubs, activity_authority_requires_an_established_oidc_principal,
+      activity_counts_include_legacy_principal_and_endpoint_aliases, recovered_human_reply_settles_pruned_parent_and_remote_history_once,
+      and v7 migration test).'
   - id: v110.swift-confirmation-and-oracle
     name: Swift Confirmation Polarity & Passive Oracle Support (C2)
     status: claimed
