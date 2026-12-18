@@ -153,6 +153,30 @@ final class MessageReaderView: NSView {
             literalBlocks.insert(positionedIntent)
             unboundedLiteralBlocks.insert(positionedIntent)
         }
+        // Foundation positions the label, not the destination, title or reference.
+        // Only prove closure on this line; leave Markdown interpretation to Foundation.
+        func closesTail(_ tail: Substring) -> Bool {
+            guard let opener = tail.first, opener == "(" || opener == "[" else { return false }
+            let closer: Character = opener == "(" ? ")" : "]"
+            var depth = 1
+            var quote: Character?
+            var characters = tail.dropFirst().makeIterator()
+            var previous = opener
+            while let c = characters.next() {
+                defer { previous = c }
+                if c == "\\" { _ = characters.next() }
+                else if let end = quote { if c == end { quote = nil } }
+                else if c == "<" { quote = ">" }
+                else if (c == "\"" || c == "'"), previous == opener || previous.isWhitespace { quote = c }
+                else if c == opener { depth += 1 }
+                else if c == closer {
+                    depth -= 1
+                    if depth == 0 { return true }
+                }
+            }
+            return false
+        }
+        var blockOpeningLine: [PresentationIntent?: Int] = [:]
         var literalRuns: [Int: String] = [:]
         var positions = [ClosedRange<Int>?](repeating: nil, count: runs.count)
         for (index, run) in runs.enumerated() {
@@ -168,7 +192,9 @@ final class MessageReaderView: NSView {
                 if inline.contains(.lineBreak) || inline.contains(.softBreak) {
                     physicalLine += 1
                 } else if positionedIntent?.components.first?.kind != .thematicBreak,
-                          run.imageURL == nil || literalBlocks.contains(positionedIntent) {
+                          run.imageURL == nil || literalBlocks.contains(positionedIntent) ||
+                          positionedIntent?.components.first?.kind != .paragraph ||
+                          String(String.UnicodeScalarView(parsed[run.range].unicodeScalars)) != "\u{FFFC}" {
                     markUnbounded()
                 }
                 continue
@@ -238,9 +264,39 @@ final class MessageReaderView: NSView {
                 if end > start { columnCorrection = closingColumn - position.endColumn }
                 else if closingColumn != position.endColumn + columnCorrection { continue }
             }
+            if run.link != nil || run.imageURL != nil,
+               index + 1 == runs.count || runs[index + 1].presentationIntent != positionedIntent ||
+               runs[index + 1].link != run.link || runs[index + 1].imageURL != run.imageURL {
+                let line = lines[end - 1]
+                let bytes = line.utf8
+                let column = position.endColumn + columnCorrection
+                let width = position.endColumn - position.startColumn + 1
+                func boundedLabel(at i: String.Index) -> Bool? {
+                    guard i < bytes.endIndex, bytes[i] == UInt8(ascii: "]") || bytes[i] == UInt8(ascii: ">") else { return nil }
+                    if start == end {
+                        guard width >= 0, let opening = bytes.index(i, offsetBy: -width - 1, limitedBy: bytes.startIndex) else { return nil }
+                        if bytes[i] == UInt8(ascii: ">") {
+                            return run.imageURL == nil && bytes[opening] == UInt8(ascii: "<") ? true : nil
+                        }
+                        guard bytes[opening] == UInt8(ascii: "[") else { return nil }
+                    } else if bytes[i] != UInt8(ascii: "]") { return nil }
+                    let tail = line[bytes.index(after: i)...]
+                    return tail.first != "(" && tail.first != "[" || closesTail(tail)
+                }
+                // Tabs can expand and continuation indentation can disappear before
+                // Foundation measures columns. Never guess among equal-width labels.
+                let direct = bytes.dropFirst(max(0, column)).startIndex
+                if let bounded = boundedLabel(at: direct) {
+                    if !bounded { continue }
+                } else {
+                    let candidates = bytes.indices.compactMap(boundedLabel)
+                    guard !candidates.isEmpty, candidates.allSatisfy({ $0 }) else { continue }
+                }
+            }
             if position.startLine == position.endLine { lineCorrection += end - start }
             physicalLine = end
             positions[index] = start...end
+            if blockOpeningLine[positionedIntent] == nil { blockOpeningLine[positionedIntent] = start }
         }
         // Positionless runs cannot claim lines owned by a later block.
         var nextLine = lines.count + 1
@@ -252,6 +308,7 @@ final class MessageReaderView: NSView {
         // the syntax on this line, take the literal image between them. Keep
         // whole source lines when the parser doesn't give us those boundaries.
         var imageLines = IndexSet()
+        var checkedImageGap: (range: Range<Int>, bounded: Bool)?
         var precedingLine: Int?
         for (index, (position, followingLine)) in zip(positions, followingLines).enumerated() {
             if let position { precedingLine = position.upperBound }
@@ -279,9 +336,25 @@ final class MessageReaderView: NSView {
             }
             if let position { imageLines.insert(integersIn: position) }
             else {
-                for line in [precedingLine, followingLine].compactMap({ $0 })
-                    where lines.indices.contains(line - 1) && lines[line - 1].contains("![") {
-                    imageLines.insert(line)
+                // Multiple positionless images can share one gap. Scan it once;
+                // a closed neighbor cannot prove a multiline image's extent.
+                let lower = precedingLine ?? 0
+                let gap = lower..<max(lower, min(lines.count, followingLine - 1))
+                if checkedImageGap?.range != gap {
+                    var bounded: Bool?
+                    for line in gap where lines[line].contains("![") {
+                        imageLines.insert(line + 1)
+                        var rest = lines[line]
+                        while bounded != false, let label = rest.range(of: "![]") {
+                            rest = rest[label.upperBound...]
+                            bounded = closesTail(rest)
+                        }
+                    }
+                    checkedImageGap = (gap, bounded == true)
+                }
+                if checkedImageGap?.bounded != true {
+                    literalBlocks.insert(runs[index].presentationIntent)
+                    unboundedLiteralBlocks.insert(runs[index].presentationIntent)
                 }
             }
         }
@@ -294,6 +367,42 @@ final class MessageReaderView: NSView {
                 }
             }
         }
+        func listTail(_ content: Substring, ordered: Bool) -> Substring? {
+            var marker = content
+            if ordered {
+                // Foundation renumbers repeated or skipped source ordinals.
+                let digits = content.prefix { $0.isASCII && $0.isNumber }
+                marker = content[digits.endIndex...]
+                guard !digits.isEmpty, let separator = marker.first, ".)".contains(separator) else { return nil }
+            } else if let first = content.first, !"-+*".contains(first) { return nil }
+            let tail = marker.dropFirst()
+            return tail.first == " " || tail.first == "\t" ? tail : nil
+        }
+        func hasSetextUnderline(_ intent: PresentationIntent?, openingLine: Int, afterEndLine endLine: Int) -> Bool {
+            guard let intent, case let .header(level) = intent.components.first?.kind, level <= 2,
+                  openingLine > 0, endLine > 0, endLine < lines.count else { return false }
+            var opening = lines[openingLine - 1]
+            var underline = lines[endLine]
+            for component in intent.components.dropFirst().reversed() {
+                opening = opening.drop { $0 == " " || $0 == "\t" }
+                switch component.kind {
+                case .blockQuote:
+                    underline = underline.drop { $0 == " " || $0 == "\t" }
+                    guard opening.first == ">", underline.first == ">" else { return false }
+                    opening = opening.dropFirst()
+                    underline = underline.dropFirst()
+                case .unorderedList, .orderedList:
+                    opening = listTail(opening, ordered: component.kind == .orderedList) ?? opening
+                default: break
+                }
+            }
+            opening = opening.drop { $0 == " " || $0 == "\t" }
+            let hashes = opening.prefix { $0 == "#" }
+            let rest = opening[hashes.endIndex...]
+            if (1...6).contains(hashes.count), rest.isEmpty || rest.first == " " || rest.first == "\t" { return false }
+            let trimmed = underline.trimmingCharacters(in: .whitespaces)
+            return !trimmed.isEmpty && trimmed.allSatisfy { $0 == (level == 1 ? "=" : "-") }
+        }
         // Only a fully bounded block may release later lines to a positionless rule.
         var literalBlockEndLine: [PresentationIntent?: Int] = [:]
         if !literalBlocks.isEmpty {
@@ -301,6 +410,10 @@ final class MessageReaderView: NSView {
                 let intent = run.presentationIntent
                 guard let position, literalBlocks.contains(intent), !unboundedLiteralBlocks.contains(intent) else { continue }
                 literalBlockEndLine[intent] = max(literalBlockEndLine[intent] ?? 0, position.upperBound)
+            }
+            for (intent, endLine) in literalBlockEndLine where
+                hasSetextUnderline(intent, openingLine: blockOpeningLine[intent] ?? endLine, afterEndLine: endLine) {
+                literalBlockEndLine[intent] = endLine + 1
             }
         }
         func appendLiteral(_ value: String) {
@@ -357,16 +470,8 @@ final class MessageReaderView: NSView {
                 // A continuation may follow an elided opening. Once a marker is
                 // consumed, all deeper items must also open on this line.
                 if !mustOpenNested && matchesRule(content, nested) { return true }
-                guard !openedListItems.contains(item.identity) else { return false }
-                var marker = content
-                if container.kind == .orderedList {
-                    // Foundation renumbers repeated or skipped source ordinals.
-                    let digits = content.prefix { $0.isASCII && $0.isNumber }
-                    marker = content[digits.endIndex...]
-                    guard !digits.isEmpty, let separator = marker.first, ".)".contains(separator) else { return false }
-                } else if !"-+*".contains(first) { return false }
-                let tail = marker.dropFirst()
-                guard tail.first == " " || tail.first == "\t" else { return false }
+                guard !openedListItems.contains(item.identity),
+                      let tail = listTail(content, ordered: container.kind == .orderedList) else { return false }
                 return matchesRule(tail, nested, mustOpenNested: true)
             default: return false
             }
@@ -382,6 +487,7 @@ final class MessageReaderView: NSView {
                 }
                 continue
             }
+            let endsBlock = index + 1 == runs.count || runs[index + 1].presentationIntent != intent
             let literalRun = literalRuns[index]
             let position = positions[index]
             let inline = run.inlinePresentationIntent ?? []
@@ -417,7 +523,8 @@ final class MessageReaderView: NSView {
                     default: return true
                     }
                 }) != false || imageLines.intersects(integersIn: start...end) {
-                    advance(to: literalEnd + 1)
+                    let underline = endsBlock && hasSetextUnderline(intent, openingLine: blockOpeningLine[intent] ?? start, afterEndLine: literalEnd)
+                    advance(to: literalEnd + (underline ? 2 : 1))
                     previous = nil
                     continue
                 }
@@ -475,22 +582,10 @@ final class MessageReaderView: NSView {
                 case .codeBlock:
                     // Indented code spans trailing blank lines that aren't in its text.
                     while lastLine > position.lowerBound && lines[lastLine - 1].allSatisfy(\.isWhitespace) { lastLine -= 1 }
-                case .header(let level) where level <= 2 && lastLine == position.upperBound && lastLine < lines.count &&
-                    (index + 1 == runs.count || runs[index + 1].presentationIntent != intent):
-                    // The opening run distinguishes ATX from Setext; only the
-                    // final run can own the following underline, exactly once.
-                    var first = index
-                    while first > 0 && runs[first - 1].presentationIntent == intent { first -= 1 }
-                    guard let opening = positions[first], let column = runs[first].markdownSourcePosition?.startColumn,
-                          !lines[opening.lowerBound - 1].utf8.prefix(max(0, column - 1)).contains(UInt8(ascii: "#")) else { break }
-                    var underline = lines[lastLine]
-                    for component in intent.components.dropFirst().reversed() where component.kind == .blockQuote {
-                        underline = underline.drop { $0 == " " || $0 == "\t" }
-                        guard underline.first == ">" else { underline = ""; break }
-                        underline = underline.dropFirst()
+                case .header where endsBlock && lastLine == position.upperBound:
+                    if hasSetextUnderline(intent, openingLine: blockOpeningLine[intent] ?? position.lowerBound, afterEndLine: lastLine) {
+                        lastLine += 1
                     }
-                    let trimmed = underline.trimmingCharacters(in: .whitespaces)
-                    if !trimmed.isEmpty && trimmed.allSatisfy({ $0 == (level == 1 ? "=" : "-") }) { lastLine += 1 }
                 default: break
                 }
             }
