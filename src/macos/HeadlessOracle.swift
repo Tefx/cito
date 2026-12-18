@@ -1808,7 +1808,7 @@ extension Companion {
             if view is InventoryPicker || view is MenuControl || view is DirectoryPeerCellView, let menu = view.menu {
                 result["options"] = menu.items.map { item -> [String: Any] in
                     ["id": item.identifier?.rawValue ?? item.title, "title": item.title, "tooltip": item.toolTip ?? "",
-                     "enabled": item.isEnabled, "state": item.state.rawValue]
+                     "accessibility_help": item.accessibilityHelp() ?? "", "enabled": item.isEnabled, "state": item.state.rawValue]
                 }
             }
             if let picker = view as? InventoryPicker {
@@ -1906,6 +1906,8 @@ extension Companion {
             if let control = view as? NSControl {
                 result["enabled"] = control.isEnabled; result["alpha"] = control.alphaValue
                 result["accessibility_label"] = control.accessibilityLabel() ?? ""
+                result["accessibility_help"] = control.accessibilityHelp() ?? ""
+                result["accessibility_element"] = control.isAccessibilityElement()
                 // NSButton's native cell supplies the role and value in offscreen windows.
                 let cell = (control as? NSButton)?.cell
                 result["accessibility_role"] = (cell?.accessibilityRole() ?? control.accessibilityRole())?.rawValue ?? ""

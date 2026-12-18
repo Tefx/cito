@@ -2024,7 +2024,39 @@ fn daemon_inbox_bulk_leaves_disabled_hub_rows_unread_and_visible() {
         "{detail}"
     );
     control(&f, ui, "confirmation_accept");
-    relay.until(|s| s.directory("directory_summary")["text"] == "2 messages · 1 unread");
+    let unavailable = relay.until(|s| {
+        s.directory("directory_summary")["text"] == "2 messages · 1 unread"
+            && s.directory("activity_list_actions")["enabled"] == false
+    });
+    let list = unavailable.directory("activity_list_actions");
+    assert_eq!(list["options"][0]["enabled"], false);
+    assert_eq!(list["options"][1]["enabled"], false);
+    let help = &list["options"][1]["accessibility_help"];
+    assert!(help
+        .as_str()
+        .unwrap()
+        .contains("Select an active Hub or remove retained messages individually"));
+    let guidance = "activity_history_help";
+    let control_view = unavailable.directory(guidance);
+    assert_eq!(control_view["accessibility_element"], true);
+    assert_eq!(control_view["accessibility_role"], "AXButton");
+    assert_eq!(control_view["accessibility_help"], *help);
+    assert_eq!(control_view["hidden"], false);
+    assert_eq!(control_view["can_become_key_view"], true);
+    f.send(ui, json!({"op":"test_focus_field","id":"directory_table"}));
+    assert!(
+        (0..16).any(|_| {
+            f.send(ui, json!({"op":"test_tab","surface":"directory"}));
+            inspect_mounted(&f, ui).directory(guidance)["focused"] == true
+        }),
+        "History Help must be in the native key-view loop"
+    );
+    f.send(
+        ui,
+        json!({"op":"test_directory_key","key":"space","via":"responder"}),
+    );
+    assert_eq!(inspect(&f, ui).directory("details_text")["text"], *help);
+    control(&f, ui, "details_done");
     let settled = rows();
     assert_eq!(settled[0]["hub"], "local");
     assert!(settled[0]["acknowledged_at_ms"].is_number());
@@ -2132,10 +2164,34 @@ fn daemon_inbox_reader_reaches_the_full_message_in_both_scroller_styles() {
         .unwrap()
         .iter()
         .any(|run| run["text"] == "Review" && run["bold"] == true));
-    let body = f.action_ok(latest(&f, ui, "read_activity_message"));
+    let mut rejected = latest(&f, ui, "read_activity_message");
+    rejected["activity_snapshot"] = json!("stale");
+    assert_eq!(f.action(rejected.clone()).0, 400);
+    let failure = || {
+        ui_frames(&f)
+            .into_iter()
+            .find(|frame| frame["op"] == "error" && frame["request_id"] == rejected["request_id"])
+    };
+    wait(|| failure().is_some());
+    f.send(ui, failure().unwrap());
+    let expand = button("expand_activity");
+    assert_eq!(inspect(&f, ui).directory(&expand)["enabled"], true);
+    f.send(ui, json!({"op":"test_focus_field","id":expand}));
+    assert_eq!(inspect(&f, ui).directory(&expand)["focused"], true);
+    f.send(
+        ui,
+        json!({"op":"test_directory_key","key":"space","via":"responder"}),
+    );
+    let retry = latest(&f, ui, "read_activity_message");
+    assert_ne!(retry["request_id"], rejected["request_id"]);
+    let retrying = inspect(&f, ui);
+    assert_eq!(retrying.directory(&expand)["enabled"], false);
+    assert_eq!(retrying.directory(&button("reader_copy"))["focused"], true);
+    let body = f.action_ok(retry);
     assert_eq!(body["message"], raw);
     f.send(ui, body);
     let full = inspect(&f, ui);
+    assert_eq!(full.directory(&button("reader_copy"))["focused"], true);
     let reader = full.directory("reader_text");
     assert_eq!(reader["instance"], preview["instance"]);
     assert!(reader["text"]

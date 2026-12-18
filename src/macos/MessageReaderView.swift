@@ -140,28 +140,95 @@ final class MessageReaderView: NSView {
         let lines = source.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }
         let result = NSMutableAttributedString(string: "")
         let runs = Array(parsed.runs)
-        // Foundation counts escaped hard breaks as part of the same source
-        // line within a paragraph. Align its positions to physical lines.
+        // Foundation folds escaped hard breaks and some inline spans into
+        // logical source lines. Corrections are local to the enclosing block.
         var positionedIntent: PresentationIntent?
         var lineCorrection = 0
         var physicalLine = 0
-        let positions = runs.map { run -> ClosedRange<Int>? in
+        var logicalLine = 0
+        var columnCorrection = 0
+        var inlineSpanLines = IndexSet()
+        var literalRuns: [Int: String] = [:]
+        var positions: [ClosedRange<Int>?] = []
+        for (index, run) in runs.enumerated() {
             if positionedIntent != run.presentationIntent {
                 positionedIntent = run.presentationIntent
                 lineCorrection = 0
+                logicalLine = 0
             }
+            let inline = run.inlinePresentationIntent ?? []
             guard let position = run.markdownSourcePosition else {
-                let inline = run.inlinePresentationIntent ?? []
                 if inline.contains(.lineBreak), lines.indices.contains(physicalLine - 1),
                    lines[physicalLine - 1].last == "\\" { lineCorrection += 1 }
                 if inline.contains(.lineBreak) || inline.contains(.softBreak) { physicalLine += 1 }
-                return nil
+                positions.append(nil)
+                continue
             }
             let start = position.startLine + lineCorrection
-            let end = position.endLine + lineCorrection
-            guard start > 0, start <= end, end <= lines.count else { return nil }
+            var end = position.endLine + lineCorrection
+            guard start > 0, start <= end, end <= lines.count else { positions.append(nil); continue }
+            if logicalLine != position.startLine { columnCorrection = 0 }
+            logicalLine = position.endLine
+            if start == end, inline.contains(.inlineHTML) {
+                let raw = String(String.UnicodeScalarView(parsed[run.range].unicodeScalars))
+                let parts = raw.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+                if parts.count > 1, let tail = parts.last {
+                    end += parts.count - 1
+                    let opening = lines[start - 1].utf8
+                    let column = position.startColumn - 1 + columnCorrection
+                    guard column >= 0, let lower = opening.index(opening.startIndex, offsetBy: column, limitedBy: opening.endIndex),
+                          lower < opening.endIndex, opening[lower] == UInt8(ascii: "<"),
+                          end <= lines.count, let closing = lines[end - 1].range(of: tail, options: .literal) else {
+                        return literal()
+                    }
+                    literalRuns[index] = String(source[lower..<closing.upperBound])
+                    columnCorrection = lines[end - 1].utf8.distance(from: lines[end - 1].utf8.startIndex, to: closing.upperBound) - position.endColumn
+                }
+            } else if start == end, inline.contains(.code) {
+                // Code text has already replaced newlines with spaces. Use
+                // the parser's opening column and the matching raw backticks
+                // only to recover its end line, not to reparse its contents.
+                let tick = UInt8(ascii: "`")
+                let opening = lines[start - 1].utf8
+                func delimiter(at correction: Int) -> (String.Index, Int)? {
+                    let column = position.startColumn - 1 + correction
+                    guard column > 0, let index = opening.index(opening.startIndex, offsetBy: column, limitedBy: opening.endIndex),
+                          index == opening.endIndex || opening[index] != tick else { return nil }
+                    let count = opening[..<index].reversed().prefix(while: { $0 == tick }).count
+                    return count > 0 ? (index, count) : nil
+                }
+                // Paragraph continuation lines may have had indentation
+                // removed before Foundation measured inline columns.
+                let direct = delimiter(at: columnCorrection)
+                if direct == nil, columnCorrection == 0 {
+                    columnCorrection = opening.prefix(while: { $0 == 32 || $0 == 9 }).count
+                }
+                guard let (contentStart, ticks) = direct ?? delimiter(at: columnCorrection) else { return literal() }
+                var closingColumn: Int?
+                while end <= lines.count {
+                    let bytes = lines[end - 1].utf8
+                    var suffix = bytes[(end == start ? contentStart : bytes.startIndex)...]
+                    while let delimiter = suffix.firstIndex(of: tick) {
+                        let closing = suffix[delimiter...].prefix(while: { $0 == tick })
+                        if closing.count == ticks {
+                            closingColumn = bytes.distance(from: bytes.startIndex, to: delimiter)
+                            break
+                        }
+                        suffix = suffix[closing.endIndex...]
+                    }
+                    if closingColumn != nil { break }
+                    end += 1
+                }
+                guard let closingColumn else { return literal() }
+                if end > start { columnCorrection = closingColumn - position.endColumn }
+                else if closingColumn != position.endColumn + columnCorrection { return literal() }
+            }
+            if end > start, position.startLine == position.endLine {
+                lineCorrection += end - start
+                inlineSpanLines.insert(integersIn: start...end)
+            }
             physicalLine = end
-            return start...end
+            positions.append(start...end)
         }
         // Positionless runs cannot claim lines owned by a later block.
         var nextLine = lines.count + 1
@@ -172,7 +239,6 @@ final class MessageReaderView: NSView {
         // Image positions only cover alt text. Where neighboring runs bound
         // the syntax on this line, take the literal image between them. Keep
         // whole source lines when the parser doesn't give us those boundaries.
-        var inlineImages: [Int: String] = [:]
         var imageLines = IndexSet()
         var precedingLine: Int?
         for (index, (position, followingLine)) in zip(positions, followingLines).enumerated() {
@@ -194,7 +260,7 @@ final class MessageReaderView: NSView {
                     let gap = String(decoding: bytes.dropFirst(lower).prefix(upper - lower), as: UTF8.self)
                     if let start = gap.range(of: "!["), let end = gap.lastIndex(where: { $0 == ")" || $0 == "]" }),
                        start.upperBound <= end, gap[gap.index(after: end)...].allSatisfy({ "*_~#".contains($0) || $0.isWhitespace }) {
-                        inlineImages[index] = String(gap[start.lowerBound...end])
+                        literalRuns[index] = String(gap[start.lowerBound...end])
                         continue
                     }
                 }
@@ -207,6 +273,9 @@ final class MessageReaderView: NSView {
                 }
             }
         }
+        // If a literal image shares a folded span whose columns are no
+        // longer reliable, do not mix raw and rendered text on those lines.
+        if !imageLines.intersection(inlineSpanLines).isEmpty { return literal() }
         func appendLiteral(_ value: String) {
             result.append(NSAttributedString(string: value, attributes: [.font: base, .foregroundColor: NSColor.labelColor]))
         }
@@ -228,7 +297,7 @@ final class MessageReaderView: NSView {
             if line > lastLine, lastLine > 0 { result.append(lineBreak) }
         }
         for (index, (run, followingLine)) in zip(runs, followingLines).enumerated() {
-            let image = inlineImages[index]
+            let literalRun = literalRuns[index]
             let position = positions[index]
             let inline = run.inlinePresentationIntent ?? []
             let intent = run.presentationIntent
@@ -236,7 +305,7 @@ final class MessageReaderView: NSView {
             // Positioned runs own line boundaries. A positionless break must
             // not claim the next source line (which might contain only an image).
             if position == nil, inline.contains(.lineBreak) || inline.contains(.softBreak) { continue }
-            var value = image ?? String(String.UnicodeScalarView(parsed[run.range].unicodeScalars))
+            var value = literalRun ?? String(String.UnicodeScalarView(parsed[run.range].unicodeScalars))
 
             if intent?.components.first?.kind == .thematicBreak {
                 // Foundation supplies the rule glyph but no source position.
@@ -271,7 +340,7 @@ final class MessageReaderView: NSView {
                     continue
                 }
             }
-            guard run.imageURL == nil || image != nil, let intent, let block = intent.components.first else { continue }
+            guard run.imageURL == nil || literalRun != nil, let intent, let block = intent.components.first else { continue }
             var size = CitoMetrics.readerText
             var bold = inline.contains(.stronglyEmphasized)
             var code = inline.contains(.code)
@@ -335,7 +404,7 @@ final class MessageReaderView: NSView {
                 result.append(NSAttributedString(string: value))
                 continue
             }
-            if image != nil || inline.contains(.inlineHTML) {
+            if literalRun != nil || inline.contains(.inlineHTML) {
                 appendLiteral(value)
                 continue
             }
@@ -355,7 +424,7 @@ final class MessageReaderView: NSView {
         return result.length > 0 ? result : literal()
     }
 
-    func show(_ item: ActivityItem?, waiting: Bool, commands: [Action], owner: ActionOwner? = nil) {
+    func show(_ item: ActivityItem?, waiting: Bool, commands: [Action], owner: ActionOwner? = nil, list: NSView?) {
         let changed = identity != item?.activityIdentity
         let ownerChanged = actionOwner != owner
         actionOwner = owner
@@ -429,9 +498,16 @@ final class MessageReaderView: NSView {
             scroll.contentView.scroll(to: changed ? .zero : offset)
             scroll.reflectScrolledClipView(scroll.contentView)
         }
-        if actionIDs != commands.map(\.id) {
-            actionIDs = commands.map(\.id)
-            actions.subviews.filter { view in !actionIDs.contains(view.identifier?.rawValue ?? "") }.forEach { $0.removeFromSuperview() }
+        let nextIDs = commands.map(\.id)
+        let removed = actions.subviews.filter { !nextIDs.contains($0.identifier?.rawValue ?? "") }
+        let focusedAction = (window?.firstResponder as? MenuControl).flatMap { button in
+            button.superview === actions ? button : nil
+        }
+        let disabling = focusedAction.flatMap { button in
+            commands.contains { $0.id == button.identifier?.rawValue && !$0.enabled } ? button : nil
+        }
+        if actionIDs != nextIDs {
+            actionIDs = nextIDs
             for command in commands where !actions.subviews.contains(where: { $0.identifier?.rawValue == command.id }) {
                 let control = MenuControl(command.title, frame: NSRect(x: 0, y: 0, width: 0, height: 24), paddingX: 6)
                 control.identifier = NSUserInterfaceItemIdentifier(command.id)
@@ -449,7 +525,7 @@ final class MessageReaderView: NSView {
             if control.label.stringValue != command.title && control.label.stringValue != "✓ Copied" {
                 control.clearFeedback(title: command.title, accessibilityLabel: command.title)
             }
-            control.isEnabled = command.enabled
+            if control !== disabling { control.isEnabled = command.enabled }
             control.menu = command.menu
             // Rebind on authority/visit changes so a press cannot cross them.
             // Same-owner refreshes keep the press; the command reads the live selection.
@@ -457,6 +533,17 @@ final class MessageReaderView: NSView {
                 control.pressed = { [weak control, run = command.run] in if let control { run(control) } }
             }
         }
+        if let window, let focusedAction, window.firstResponder === focusedAction,
+           disabling != nil || removed.contains(focusedAction) {
+            // AppKit can drop the responder on disable as well as removal.
+            // Only hand off focus owned by the retiring action.
+            let copy = identity.flatMap { copyButton(for: $0) }
+            let candidates: [NSView] = [copy].compactMap { $0 } + actionIDs.compactMap(commandControl) +
+                [back, list, text].compactMap { $0 }
+            _ = candidates.contains { $0 !== focusedAction && window.focusIfAvailable($0) }
+        }
+        disabling?.isEnabled = false
+        removed.forEach { $0.removeFromSuperview() }
         layoutReader()
     }
 }

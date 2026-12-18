@@ -95,6 +95,10 @@ fn inbox_confirmation_polarity_preserves_history_until_explicit_removal() {
         relay.until(|s| s.menu("open_activity")["accessibility_label"] == "Inbox, 1 unread");
         relay.control("open_activity");
         let ready = relay.until(|s| s.directory("activity_list_actions")["enabled"] == true);
+        let list = ready.directory("activity_list_actions");
+        assert_eq!(list["options"][1]["enabled"], true);
+        assert_eq!(list["options"][1]["accessibility_help"], "");
+        assert_eq!(ready.directory("activity_history_help")["hidden"], true);
         let selected = ready["directory_selected_id"].as_str().unwrap();
         let selected_message = operation == "clear_activity_history";
         let id = if selected_message {

@@ -1031,6 +1031,14 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         summary.identifier = NSUserInterfaceItemIdentifier("directory_summary")
         footerBar.addSubview(summary)
         directorySummaryLabel = summary
+        let historyHelp = MenuControl("History Help…", frame: NSRect(x: 0, y: 0, width: 0, height: 22), paddingX: 6)
+        historyHelp.identifier = NSUserInterfaceItemIdentifier("activity_history_help")
+        historyHelp.isHidden = true
+        historyHelp.pressed = { [weak self] in
+            guard let self, let help = activityClearHistoryHelp else { return }
+            showWorkspaceText(title: "Clear History", text: help)
+        }
+        footerBar.addSubview(historyHelp)
         updateDirectoryShortcuts()
         root.addSubview(footerBar)
 
@@ -1116,9 +1124,19 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     private func layoutDirectoryFooter() {
         guard let shortcuts = directoryShortcutsLabel, let summary = directorySummaryLabel,
-              let footer = shortcuts.superview else { return }
+              let footer = shortcuts.superview,
+              let historyHelp = footer.subviews.first(where: { $0.identifier?.rawValue == "activity_history_help" }) as? MenuControl else { return }
+        let help = showingCompactReader ? nil : activityClearHistoryHelp
+        let window = historyHelp.window
+        let losingFocus = help == nil && window?.firstResponder === historyHelp
+        if let help, historyHelp.toolTip != help { historyHelp.setHelp(help) }
+        historyHelp.isHidden = help == nil
         shortcuts.frame.size.width = min(272, ceil(shortcuts.requiredSingleLineWidth) + 4)
-        layoutBar(in: footer, insetLeft: 16, insetRight: 16, y: 6, height: 16, leading: [shortcuts], flexible: summary)
+        layoutBar(in: footer, insetLeft: 16, insetRight: 16, y: 6, height: 16,
+                  leading: [shortcuts], flexible: summary, trailing: [historyHelp])
+        if losingFocus, window?.focusIfAvailable(directoryFacetControls["activity_list_actions"]) != true {
+            window?.focusIfAvailable(directorySearchField)
+        }
     }
 
     private func directoryFacetPill(_ title: String, id: String, action: @escaping () -> Void) -> MenuControl {

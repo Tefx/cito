@@ -55,6 +55,13 @@ extension Companion {
         return intent == .markRead ? activityProjection.protectedBulk?.mark_read_count ?? activityUnreadCount : activityTotal ?? 0
     }
 
+    var activityClearHistoryHelp: String? {
+        let bulk = activityProjection.protectedBulk
+        guard activeDirectoryMode == .activity, directoryHub.isEmpty, activityResultsUsable,
+              bulk?.supported == true, bulk?.clearHistoryToken == nil, (activityTotal ?? 0) > 0 else { return nil }
+        return "Clear History is unavailable across all Hubs while inactive Hubs have retained messages. Select an active Hub or remove retained messages individually."
+    }
+
     func updateActivityBulkMenu(_ control: MenuControl) {
         let menu = NSMenu(title: "List Actions")
         let authorities = activityAuthorities
@@ -64,8 +71,7 @@ extension Companion {
         let bulk = activityProjection.protectedBulk
         let unread = activityUnreadCount
         let skipped = scope.directoryHub.isEmpty ? bulk?.skipped_unread_count ?? 0 : 0
-        let clearHelp = bulk?.supported == true && scope.directoryHub.isEmpty && bulk?.clearHistoryToken == nil && (activityTotal ?? 0) > 0 ?
-            "Clear History is unavailable across all Hubs while inactive Hubs have retained messages. Select an active Hub or remove retained messages individually." : nil
+        let clearHelp = activityClearHistoryHelp
         for intent: ActivityBulkIntent in [.markRead, .clearHistory] {
             let count = activityBulkCount(intent)
             let snapshot = intent.token(in: bulk)
@@ -195,7 +201,7 @@ extension Companion {
     func refreshMessageReader() {
         guard directoryVisible || renderingForInspection, let reader = workspaceView?.reader else { return }
         guard let selected = selectedActivity, matchesActivityProjection else {
-            reader.show(nil, waiting: false, commands: [])
+            reader.show(nil, waiting: false, commands: [], list: directoryTableView)
             return
         }
         let item = presentedActivity(selected)
@@ -242,7 +248,7 @@ extension Companion {
         if item.message_truncated == true {
             commands.append(command("Load Full Message", "expand_activity", enabled: !waiting && activitySnapshot != nil) { app, item, _ in app.requestActivityBody(item) })
         }
-        reader.show(item, waiting: waiting, commands: commands, owner: owner)
+        reader.show(item, waiting: waiting, commands: commands, owner: owner, list: directoryTableView)
         reader.copyButton(for: identity)?.showFeedback(key: item.copyFeedbackKey)
     }
 

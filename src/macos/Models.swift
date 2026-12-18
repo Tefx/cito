@@ -295,6 +295,7 @@ struct Hub: Decodable, Equatable {
     var client_id: String? = nil
     var redirect_port: Int? = nil
     @OptionalProjection var principal_id: String?
+    @OptionalProjection var established: Bool?
     @OptionalProjection var sub: String?
     @OptionalProjection var can_configure_hub: Bool?
     var authority_epoch: UInt64? = nil
@@ -330,7 +331,7 @@ struct Hub: Decodable, Equatable {
              human_listener_id, human_can_set_scope, human_control_revision, human_availability,
              available_count, needs_reload_count, fleet_active_count, fleet_offline_count,
              human_scope, human_state_status, attachments, is_builtin,
-             supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id, sub, can_configure_hub, authority_epoch, action_authority, this_mac_human, trust, endpoint, capabilities, mcp_enabled, mcp_url
+             supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id, established, sub, can_configure_hub, authority_epoch, action_authority, this_mac_human, trust, endpoint, capabilities, mcp_enabled, mcp_url
         case wireEnabled = "enabled", wireDefault = "is_default", wireURL = "url"
     }
 }
@@ -732,7 +733,7 @@ extension Hub {
     }
 
     var authenticatedPrincipal: String? { principal_id.flatMap { $0.isEmpty ? nil : $0 } }
-    var hasEstablishedAuthority: Bool { enabled && (auth_mode != "oidc" || authenticatedPrincipal != nil) }
+    var hasEstablishedAuthority: Bool { established ?? (enabled && (auth_mode != "oidc" || authenticatedPrincipal != nil)) }
     var channelEditorPrincipal: String { authenticatedPrincipal ?? user ?? "local" }
 
     func sharesChannelAuthority(with other: Hub?) -> Bool {

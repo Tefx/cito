@@ -18,6 +18,7 @@ extension NSMenu {
         item.isEnabled = enabled
         item.state = state
         item.toolTip = help
+        item.setAccessibilityHelp(help)
         item.selected = perform
         addItem(item)
         return item

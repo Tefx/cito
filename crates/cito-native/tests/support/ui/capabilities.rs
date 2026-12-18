@@ -24,21 +24,44 @@ pub(super) fn update_fixture(
 #[test]
 fn inbox_bulk_uses_established_hubs_and_preserves_legacy_counts() {
     let _lock = serial();
-    let (f, ui) = ui_fixture();
-    let mut snapshot = state();
-    snapshot["hubs"][0]["principal_id"] = json!("alice-id");
-    snapshot["hubs"][1]["auth_mode"] = json!("oidc");
-    snapshot["hubs"][1]["principal_id"] = Value::Null;
-    snapshot["hubs"][1]["status"] = json!("auth_required");
-    send_ui_fixture(&f, ui, snapshot);
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    let issuer = format!("http://127.0.0.1:{port}");
+    let f = Fixture::new(json!({"default_hub":"local","hubs":{
+        "local":{"url":"local://"},
+        "work":{"url":issuer,"authMode":"oidc","issuer":issuer,"clientId":"client"}
+    }}));
+    f.recording_daemon();
+    let snapshot = f.snapshot();
+    let hub = |name| {
+        snapshot["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|hub| hub["name"] == name)
+            .unwrap()
+    };
+    assert_eq!(hub("local")["established"], true);
+    let signed_out = hub("work");
+    assert_eq!(signed_out["auth_mode"], "oidc");
+    assert_eq!(signed_out["enabled"], true);
+    assert_eq!(signed_out["principal_id"], "none#alice");
+    assert_eq!(signed_out["established"], false);
+    let ui = start(&f);
+    f.send(ui, snapshot);
     control(&f, ui, "open_activity");
+    // Compare current and legacy count fields against the same real Hub projection.
     let mut page = json!({"op":"directory","peers":[],"activity":[],"activity_total":3,"activity_unread_count":3,
         "activity_bulk":{"version":1,"mark_read_snapshot":"eligible","mark_read_count":1,"skipped_unread_count":2}});
     send_fixture(&f, ui, page.clone());
     let list = inspect(&f, ui).directory("activity_list_actions");
     assert_eq!(list["options"][0]["enabled"], true);
     assert_eq!(list["options"][1]["enabled"], false);
-    for help in [&list["tooltip"], &list["options"][1]["tooltip"]] {
+    for help in [
+        &list["tooltip"],
+        &list["options"][1]["tooltip"],
+        &list["options"][1]["accessibility_help"],
+    ] {
         assert!(help
             .as_str()
             .unwrap()
@@ -54,7 +77,7 @@ fn inbox_bulk_uses_established_hubs_and_preserves_legacy_counts() {
         detail
     };
     let detail = confirm();
-    assert!(detail.contains("personal ("), "{detail}");
+    assert!(detail.contains("local ("), "{detail}");
     assert!(!detail.contains("work ("), "{detail}");
     assert!(
         detail.contains("Mark 1 unread") && detail.contains("Skipped: 2 unread"),

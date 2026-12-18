@@ -3493,7 +3493,7 @@ fn real_daemon_activity_hides_opaque_human_routes_on_both_sides_of_a_send() {
             let text = node["text"].as_str().unwrap();
             assert!(text.contains(&expected) && !text.contains(&route), "{text}");
         }
-        message_command(f, ui, &key, "Details…");
+        message_command(f, ui, key, "Details…");
         let details = inspect(f, ui).directory("details_text");
         assert!(details["text"]
             .as_str()
@@ -6648,9 +6648,14 @@ fn matching_activity_search_repaints_the_pending_body_before_and_after_refresh()
     let fresh = latest(&f, ui, read_op);
     assert_ne!(fresh["request_id"], old_id);
     assert_eq!(f.frames_for(ui, read_op).count(), 2);
+    f.send(ui, json!({"op":"test_focus_field","id":"directory_search"}));
+    let search = inspect(&f, ui)["field_editors"][0].clone();
+    assert_eq!(search["id"], "directory_search");
     f.send(ui, f.action_ok(fresh));
     let full = inspect(&f, ui);
     assert!(full.directory(&expand).is_null());
+    assert_eq!(full["field_editors"][0]["id"], "directory_search");
+    assert_eq!(full["field_editors"][0]["instance"], search["instance"]);
     assert!(full.directory("reader_text")["text"]
         .as_str()
         .unwrap()
@@ -6669,6 +6674,24 @@ fn matching_activity_search_repaints_the_pending_body_before_and_after_refresh()
         f.frames(ui).len(),
         before,
         "The settled full body is available locally"
+    );
+
+    let mark = format!("mark_read_activity:{identity}");
+    f.send(ui, json!({"op":"test_focus_field","id":mark}));
+    assert_eq!(inspect(&f, ui).directory(&mark)["focused"], true);
+    f.send(
+        ui,
+        json!({"op":"test_directory_key","key":"space","via":"responder"}),
+    );
+    f.action_ok(latest(&f, ui, "ack_signals"));
+    let settled = f.action_ok(latest(&f, ui, "query_directory"));
+    assert_eq!(settled["activity"][0]["unread"], false);
+    f.send(ui, settled);
+    let read = inspect(&f, ui);
+    assert!(read.directory(&mark).is_null());
+    assert_eq!(
+        read.directory(&format!("reader_copy:{identity}"))["focused"],
+        true
     );
 }
 
@@ -8248,6 +8271,50 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             snapshot.directory("act_msg:personal:one")["text"],
             message.lines().next().unwrap().trim()
         );
+    }
+    for (source, rendered) in [
+        ("A `code\nline 2` B\n\nNext", "A code line 2 B\n\nNext"),
+        (
+            "Hello <span\nclass='x'>world</span>\n\nNext",
+            "Hello <span\nclass='x'>world</span>\n\nNext",
+        ),
+        (
+            "Hello <!-- line 1\nline 2 --> world",
+            "Hello <!-- line 1\nline 2 --> world",
+        ),
+        (
+            "A ``x\n`\ny`` `<img>`\r\nB\n\n## Next",
+            "A x ` y <img>\nB\n\nNext",
+        ),
+        (
+            "A <span\n class='x'>`one\ntwo`</span>\n\n**Next**",
+            "A <span\n class='x'>one two</span>\n\nNext",
+        ),
+        (
+            "Intro\n  A `one\n two` B\n\n## Next",
+            "Intro\nA one two B\n\nNext",
+        ),
+        (
+            "A `one\ntwo` ![diagram](https://id.example.com/image)",
+            "A `one\ntwo` ![diagram](https://id.example.com/image)",
+        ),
+    ] {
+        let body = show(source);
+        let (_, text) = body["text"].as_str().unwrap().split_once("\n\n").unwrap();
+        assert_eq!(text, rendered, "{source:?}");
+        assert!(body["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|run| run["attachment"] == false && run["link"] == ""));
+        control(&f, p, "reader_copy:personal:one");
+        assert_eq!(inspect(&f, p)["clipboard"], source);
+        message_command(&f, p, "personal:one", "Details…");
+        assert!(inspect(&f, p).directory("details_text")["text"]
+            .as_str()
+            .unwrap()
+            .ends_with(source));
+        control(&f, p, "details_done");
     }
     let mixed = "**Title** <placeholder> *emphasis* ~~deleted~~\n\n---\n\n| A | B |\n| --- | --- |\n| **literal** | value |\n\n[1]: https://id.example.com\n\n<div>\n**raw HTML**\n</div>\n\n![diagram](https://id.example.com/image)\n\n**Before** ![diagram](https://id.example.com/image) **After**\n\n## Next\n\n[Docs][1]\n\n~~~swift\n**unfinished**";
     let body = show(mixed);
