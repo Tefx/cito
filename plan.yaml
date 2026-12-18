@@ -85305,7 +85305,7 @@ phases:
   - id: v110.repair-c5-list-elision
     name: Close C5 List Thematic-Break Binding After Parser-Elided Items & Opening
       Blocks + Release Closure
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Monotonic\
       \ Tier-1 closure (`11/12 PROVEN`, `C5` only remaining) of `/tmp/cito-v110-gate.delta-134e3cf4.report.json`\
@@ -85408,3 +85408,5 @@ phases:
     depends_on:
     - v110.repair-c4-c5-closure-final
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-18T09:26:25.043239Z'
