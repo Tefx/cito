@@ -20,6 +20,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
+use ureq::serde::{Deserialize, Serialize};
 
 use crate::core::mcp_protocol::{
     about_snippet, directory_hub_constraint, directory_tokens, enabled_hub, json_integer_u64,
@@ -2136,12 +2137,14 @@ fn store_sent_receipt(
 // Capture the Human side of the reservation before publication. A recovered
 // receipt has no sender binding or target display metadata, and the directory
 // need not still contain the target when a receipt is recovered.
+#[derive(Serialize, Deserialize)]
+#[serde(crate = "ureq::serde")]
 struct HumanSendContext {
     from_id: String,
-    target_user: String,
+    host_name: String,
     target_harness: String,
     target_title: String,
-    host_name: String,
+    target_user: String,
 }
 
 impl HumanSendContext {
@@ -2154,39 +2157,39 @@ impl HumanSendContext {
             host_name,
         }
     }
+}
 
-    fn encode(&self) -> String {
-        json!({"from_id":self.from_id,"target_user":self.target_user,"target_harness":self.target_harness,"target_title":self.target_title,"host_name":self.host_name}).to_string()
+fn settle_local_reply_parent(
+    db: &crate::core::database::Connection,
+    slot: &crate::core::transport::HubClient,
+    node: &str,
+    parent: &str,
+    canonical_sender: &str,
+    read_at: u64,
+) -> Result<(), String> {
+    let hub = &slot.name;
+    let row = db.query("SELECT s.hub,s.listener_id,s.signal_id,s.seq,s.hub_url,s.principal_id,s.from_listener_id,l.hub_url AS target_hub_url,l.principal_id AS target_principal_id,l.status AS target_status FROM local_signals s JOIN local_listeners l ON s.hub=l.hub AND s.listener_id=l.listener_id WHERE s.hub=? AND s.listener_id=? AND s.signal_id=? AND s.acknowledged_at_ms IS NULL", &[json!(hub),json!(node),json!(parent)])?.pop();
+    if let Some(row) = row.filter(|row| {
+        super::super::state::joined_signal_is_current(row)
+            && slot.matches_endpoint(string(row, "hub_url"))
+            && crate::core::auth::principal_matches(string(row, "principal_id"), &slot.identity)
+            && super::projection::sender_route(hub, row["from_listener_id"].as_str()).as_deref()
+                == Some(canonical_sender)
+    }) {
+        super::super::state::mark_signal_acknowledged(db, &row, &json!(read_at))?;
+        super::super::state::reconcile_wake_retry(db, hub, node)?;
     }
-
-    fn decode(serialized: &str) -> Result<Self, String> {
-        let value: Value = serde_json::from_str(serialized).map_err(|e| e.to_string())?;
-        let field = |key| {
-            value[key]
-                .as_str()
-                .map(str::to_owned)
-                .ok_or("Invalid Human send context")
-        };
-        Ok(Self {
-            from_id: field("from_id")?,
-            target_user: field("target_user")?,
-            target_harness: field("target_harness")?,
-            target_title: field("target_title")?,
-            host_name: field("host_name")?,
-        })
-    }
+    Ok(())
 }
 
 impl HubAccess {
-    fn prepare_send(
+    fn resolve_send_target(
         &self,
         hub: &str,
         to: &str,
-        reply_hub: Option<&str>,
-        sender: Option<SendCaller<'_>>,
         fallback: Option<&str>,
-        reservation: Option<&Value>,
-    ) -> Result<(Value, Option<String>), String> {
+        reserved_target: Option<&str>,
+    ) -> Result<Value, String> {
         let slot = self.slot(hub)?;
         let mut directory = slot.directory()?;
         if fallback.is_some() {
@@ -2200,15 +2203,12 @@ impl HubAccess {
         } else {
             Some(crate::core::identity::canonical_node_id(to)?)
         };
-        if reply_hub.is_some_and(|name| name != hub) {
-            return Err("INVALID_INPUT: Reply belongs to another Hub".into());
-        }
         let handle = to.strip_prefix('@');
         let own_handle = handle.is_some_and(|handle| {
             handle == "self" || handle.eq_ignore_ascii_case(string(&slot.identity, "owner_user"))
         });
         if fallback.is_none()
-            && reservation.is_none()
+            && reserved_target.is_none()
             && own_handle
             && !directory.iter().any(|row| {
                 row["harness"] == "human"
@@ -2233,7 +2233,6 @@ impl HubAccess {
                 directory = slot.directory()?;
             }
         }
-        let committed = reservation.filter(|old| old["status"] != "PENDING_PUBLISH");
         let exact_handle = handle.is_some_and(|handle| {
             directory.iter().any(|r| {
                 r["harness"] == "human" && string(r, "owner_user").eq_ignore_ascii_case(handle)
@@ -2267,9 +2266,8 @@ impl HubAccess {
             let mut found: Vec<_> = directory
                 .into_iter()
                 .filter(|row| {
-                    // Older receipts lack the submitted alias. Verify it against
-                    // the stored target even if its retained record is no longer live.
-                    (committed.is_some_and(|old| row["listener_id"] == old["to_listener_id"])
+                    // Alias parity is independent of the reserved target's lease.
+                    (reserved_target == row["listener_id"].as_str()
                         || matches!(
                             crate::core::lease::evaluate_node_lease(row, slot.server_now()),
                             "ACTIVE" | "DISCONNECTED_RETAINED"
@@ -2351,35 +2349,34 @@ impl HubAccess {
             matches.sort_by_key(|row| row["listener_id"] != preferred);
         }
         let target = matches.into_iter().next();
-        if reservation.is_some_and(|old| {
-            target
-                .as_ref()
-                .is_none_or(|row| row["listener_id"] != old["to_listener_id"])
-        }) {
+        if reserved_target
+            .is_some_and(|id| target.as_ref().is_none_or(|row| row["listener_id"] != id))
+        {
             return Err("IDEMPOTENCY_KEY_CONFLICT: Different target".into());
         }
-        let target = target.ok_or("LISTENER_NOT_FOUND: Target listener does not exist")?;
-        if committed.is_none() {
-            match crate::core::lease::evaluate_node_lease(&target, slot.server_now()) {
-                "UNLISTENED" => {
-                    return Err("LISTENER_NOT_FOUND: Target listener was revoked".into())
-                }
-                "EXPIRED" => return Err("LISTENER_EXPIRED: Target listener expired".into()),
-                _ => {}
-            }
+        target.ok_or_else(|| "LISTENER_NOT_FOUND: Target listener does not exist".into())
+    }
+
+    fn admit_send(
+        &self,
+        hub: &str,
+        target: &Value,
+        sender: Option<SendCaller<'_>>,
+    ) -> Result<Option<String>, String> {
+        let slot = self.slot(hub)?;
+        match crate::core::lease::evaluate_node_lease(target, slot.server_now()) {
+            "UNLISTENED" => return Err("LISTENER_NOT_FOUND: Target listener was revoked".into()),
+            "EXPIRED" => return Err("LISTENER_EXPIRED: Target listener expired".into()),
+            _ => {}
         }
         let own_principal = crate::core::auth::principal_ids_equal(
-            string(&target, "principal_id"),
+            string(target, "principal_id"),
             string(&slot.identity, "principal_id"),
         );
         if !own_principal && target["scope"] != "workspace" {
             return Err("FORBIDDEN_TARGET_SCOPE: Target is private".into());
         }
-        if committed.is_some() {
-            // Returning a receipt does not require a new sender enrollment or target lease.
-            return Ok((target, None));
-        }
-        let canonical = string(&target, "listener_id");
+        let canonical = string(target, "listener_id");
         let caller = sender.map(|sender| sender.identity);
         if let Some(caller) = caller.filter(|c| {
             !string(c, "harness").is_empty()
@@ -2438,7 +2435,7 @@ impl HubAccess {
         {
             return Err("SELF_SEND_FORBIDDEN: Cannot send to your own session".into());
         }
-        Ok((target, from_id))
+        Ok(from_id)
     }
 
     /// The UI action boundary supplies Human authority directly, never through MCP metadata.
@@ -2670,21 +2667,25 @@ impl HubAccess {
         };
         let fallback_dedup =
             |route: &str, physical: String| hash(&json!([route, physical]).to_string());
-        let prepare = |hub: &str, error: Option<&str>, reservation: Option<&Value>| {
-            self.prepare_send(hub, to, reply_hub, sender, error, reservation)
+        let prepare = |hub: &str, error: Option<&str>| {
+            let target = self.resolve_send_target(hub, to, error, None)?;
+            let from_id = self.admit_send(hub, &target, sender)?;
+            Ok::<_, String>((target, from_id))
         };
         let local = if fallback_key.is_some() {
             self.state.db.read(|db| local_reservation(db, now_ms()))?
         } else {
             None
         };
-        let direct = if local.is_none()
-            && requested_key.is_some()
-            && self.slot(hub).is_ok_and(|slot| slot.auth_valid())
-        {
-            self.state
-                .db
-                .read(|db| reserved(db, hub, id.as_deref(), now_ms()))?
+        let direct_reservation = |db: &crate::core::database::Connection, now| {
+            if requested_key.is_some() && self.slot(hub).is_ok_and(|slot| slot.auth_valid()) {
+                reserved(db, hub, id.as_deref(), now)
+            } else {
+                Ok(None)
+            }
+        };
+        let direct = if local.is_none() && requested_key.is_some() {
+            self.state.db.read(|db| direct_reservation(db, now_ms()))?
         } else {
             None
         };
@@ -2706,50 +2707,60 @@ impl HubAccess {
         } else if let Some(row) = local.or(direct) {
             (row, None)
         } else {
-            let (hub, prepared, fallback_error) = match prepare(hub, None, None) {
-                Ok(prepared) => (hub, prepared, None),
-                Err(error)
-                    if local_slot.is_some()
-                        && legacy_code(&error) == Some(ErrorCode::HubUnavailable) =>
-                {
-                    self.state
-                        .db
-                        .read(|db| guard_fallback(db, &error, now_ms()))?;
-                    ("local", prepare("local", Some(&error), None)?, Some(error))
-                }
-                Err(error) => return Err(error),
-            };
-            let slot = self.slot(hub)?;
-            let origin = fallback_key.as_ref().filter(|_| fallback_error.is_some());
-            let physical = dedup_id(slot, string(&prepared.0, "listener_id"));
-            let dedup = match origin {
-                Some(route) => fallback_dedup(route, physical),
-                None => physical,
-            };
-            // Host-name updates take the host-name lock before the database lock.
-            let human_context = human.zip(prepared.1.as_ref()).map(|(_, from_id)| {
-                HumanSendContext::capture(from_id.clone(), &prepared.0, self.host_name.current())
-                    .encode()
-            });
+            let preparation = (|| {
+                let (route, prepared, fallback_error) = match prepare(hub, None) {
+                    Ok(prepared) => (hub, prepared, None),
+                    Err(error)
+                        if local_slot.is_some()
+                            && legacy_code(&error) == Some(ErrorCode::HubUnavailable) =>
+                    {
+                        self.state
+                            .db
+                            .read(|db| guard_fallback(db, &error, now_ms()))?;
+                        ("local", prepare("local", Some(&error))?, Some(error))
+                    }
+                    Err(error) => return Err(error),
+                };
+                // Host-name updates take the host-name lock before the database lock.
+                let context = human
+                    .zip(prepared.1.as_ref())
+                    .map(|(_, from_id)| {
+                        serde_json::to_string(&HumanSendContext::capture(
+                            from_id.clone(),
+                            &prepared.0,
+                            self.host_name.current(),
+                        ))
+                    })
+                    .transpose()
+                    .map_err(|e| e.to_string())?;
+                Ok((route, prepared, fallback_error, context))
+            })();
             self.state.db.transaction(|c| {
                 let now = now_ms();
-                if slot.closed.load(Ordering::Acquire) {
-                    return Err(STALE_HUB.into());
-                }
-                c.execute("DELETE FROM local_sent_idempotency WHERE expires_at_ms<=?", &[json!(now)])?;
-                // Another call may have reserved on the other hub during preparation.
-                if let Some(error) = &fallback_error {
-                    guard_fallback(c, error, now)?;
-                }
+                // Preparation can race publication or retirement. An existing
+                // reservation owns the outcome, even if preparation failed.
                 if let Some(old) = local_reservation(c, now)? {
                     return Ok((old, None));
                 }
-                let canonical = string(&prepared.0, "listener_id");
-                if origin.is_none() {
-                    if let Some(old) = reserved(c, hub, Some(canonical), now)? {
-                        return Ok((old, Some(prepared)));
-                    }
+                if let Some(old) = direct_reservation(c, now)? {
+                    return Ok((old, None));
                 }
+                let (hub, prepared, fallback_error, human_context) = preparation?;
+                let slot = self.slot(hub)?;
+                if slot.closed.load(Ordering::Acquire) {
+                    return Err(STALE_HUB.into());
+                }
+                if let Some(error) = &fallback_error {
+                    guard_fallback(c, error, now)?;
+                }
+                c.execute("DELETE FROM local_sent_idempotency WHERE expires_at_ms<=?", &[json!(now)])?;
+                let canonical = string(&prepared.0, "listener_id");
+                let origin = fallback_key.as_ref().filter(|_| fallback_error.is_some());
+                let physical = dedup_id(slot, canonical);
+                let dedup = match origin {
+                    Some(route) => fallback_dedup(route, physical),
+                    None => physical,
+                };
                 let id = format!("sig_{}", random_uuid_v4().replace('-', ""));
                 let expires = now + 1_800_000;
                 let route_key = origin.cloned().or_else(|| (hub == "local").then(|| format!("direct:{dedup}")));
@@ -2768,19 +2779,25 @@ impl HubAccess {
                     dedup_id(slot, string(&reservation, "to_listener_id")),
                 ) == reservation["dedup_id"]
         });
+        let reserved_hub = string(&reservation, "hub");
+        let reserved_target = string(&reservation, "to_listener_id");
         let same_target = reservation["fallback_to"] == to
             || reservation["fallback_public_id"] == to
-            || id.as_deref() == reservation["to_listener_id"].as_str();
+            || id.as_deref() == Some(reserved_target);
         let authority_unavailable =
             prepared.is_none() && from_fallback && fallback_authority.is_none();
-        if authority_unavailable {
-            // A different alias cannot be verified against a retired fallback authority.
-            if !same_target {
+        let verified_alias = if prepared.is_none() && !same_target {
+            // Validate a new spelling before any settlement, but do not require
+            // the reserved recipient to still admit new publications.
+            if authority_unavailable || id.is_some() {
                 return Err("IDEMPOTENCY_KEY_CONFLICT: Different target".into());
             }
-            if reservation["status"] == "PENDING_PUBLISH" {
-                return Err("HUB_UNAVAILABLE: Local fallback publication is still pending".into());
-            }
+            Some(self.resolve_send_target(reserved_hub, to, None, Some(reserved_target))?)
+        } else {
+            None
+        };
+        if authority_unavailable && reservation["status"] == "PENDING_PUBLISH" {
+            return Err("HUB_UNAVAILABLE: Local fallback publication is still pending".into());
         }
         let human_context = |slot: &crate::core::transport::HubClient,
                              row: &Value,
@@ -2788,7 +2805,9 @@ impl HubAccess {
          -> Result<Option<HumanSendContext>, String> {
             let Some(caller) = human else { return Ok(None) };
             if let Some(context) = row["human_context"].as_str() {
-                return HumanSendContext::decode(context).map(Some);
+                return serde_json::from_str(context)
+                    .map(Some)
+                    .map_err(|e| e.to_string());
             }
             // Reservations created by older daemons have no captured context.
             // Use current local identity and available metadata without requiring
@@ -2826,29 +2845,25 @@ impl HubAccess {
             self.state.db.transaction(|c| {
                 store_sent_receipt(c, slot, reservation, signal_id, seq)?;
                 let Some(context) = context else { return Ok(()) };
-                let local = c.query("SELECT hub_url,principal_id FROM local_listeners WHERE hub=? AND listener_id=? AND status='ACTIVE'", &[json!(hub),json!(canonical)])?;
+                // A stopped listener can still own the already persisted incoming echo.
+                let local = c.query("SELECT hub_url,principal_id FROM local_listeners WHERE hub=?1 AND listener_id=?2 AND status='ACTIVE' UNION ALL SELECT hub_url,principal_id FROM local_signals WHERE hub=?1 AND signal_id=?3", &[json!(hub),json!(canonical),json!(signal_id)])?;
                 if !local.iter().any(|row| slot.matches_endpoint(string(row,"hub_url")) && crate::core::auth::principal_matches(string(row,"principal_id"), &slot.identity)) {
                     let public_id = reservation["fallback_public_id"].as_str().unwrap_or(canonical);
                     c.execute("INSERT INTO local_outbound_activity(hub,hub_url,principal_id,signal_id,listener_id,target_public_id,target_user,target_harness,target_title,from_user,from_host_name,message,in_reply_to,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(hub,signal_id) DO NOTHING", &[json!(hub),json!(slot.endpoint()),slot.identity["principal_id"].clone(),json!(signal_id),json!(canonical),json!(public_id),json!(context.target_user),json!(context.target_harness),json!(context.target_title),slot.identity["owner_user"].clone(),json!(context.host_name),json!(message),reply_to.clone(),json!(iso(now_ms()))])?;
                 }
                 if let (Some(parent), Some(at)) = (reply_to.as_str(), read_at) {
-                    let node = &context.from_id;
-                    let found = c.query("SELECT s.hub,s.listener_id,s.signal_id,s.seq,s.hub_url,s.principal_id,s.from_listener_id,l.hub_url AS target_hub_url,l.principal_id AS target_principal_id,l.status AS target_status FROM local_signals s JOIN local_listeners l ON s.hub=l.hub AND s.listener_id=l.listener_id WHERE s.hub=? AND s.listener_id=? AND s.signal_id=?", &[json!(hub),json!(node),json!(parent)])?.pop();
-                    if let Some(row) = found.filter(|row| {
-                        super::super::state::joined_signal_is_current(row)
-                            && slot.matches_endpoint(string(row, "hub_url"))
-                            && crate::core::auth::principal_matches(string(row, "principal_id"), &slot.identity)
-                            && super::projection::sender_route(hub, row["from_listener_id"].as_str()).as_deref() == Some(canonical)
-                    }) {
-                        super::super::state::mark_signal_acknowledged(c, &row, &json!(at))?;
-                        super::super::state::reconcile_wake_retry(c, hub, node)?;
-                    }
+                    settle_local_reply_parent(c, slot, &context.from_id, parent, canonical, at)?;
                 }
                 Ok(())
             })
         };
         const HISTORY_WARNING: &str = "Message sent; local sent history could not be refreshed";
         let mut maintenance_warning = None;
+        // A pre-context committed reservation can prove the reply but cannot
+        // reconstruct the original outbound Activity record.
+        let legacy_parent = human.zip(reply_to.as_str()).filter(|_| {
+            reservation["status"] == "wake_accepted" && reservation["human_context"].is_null()
+        });
         if prepared.is_none() && reservation["status"] == "PENDING_PUBLISH" {
             let slot = self.slot(string(&reservation, "hub"))?;
             let signal_id = string(&reservation, "signal_id");
@@ -2907,32 +2922,78 @@ impl HubAccess {
             {
                 return Err(UNKNOWN.into());
             }
+        }
+        if !pending {
             let (signal_id, seq) = publication_receipt(&reservation, None)?;
-            return Ok(receipt(
-                string(&reservation, "fallback_public_id"),
-                &signal_id,
-                seq,
-                maintenance_warning,
-            ));
-        }
-        if !pending && same_target {
-            if let Some(public_id) = reservation["fallback_public_id"].as_str().filter(|_| {
-                authority_unavailable || self.slot(hub).is_ok_and(|slot| slot.auth_valid())
-            }) {
-                return Ok(receipt(
-                    public_id,
-                    string(&reservation, "signal_id"),
-                    reservation["seq"].as_u64().unwrap_or(0),
-                    maintenance_warning,
-                ));
+            let slot = if authority_unavailable {
+                if !reservation["fallback_public_id"].is_string() {
+                    return Err("HUB_UNAVAILABLE: Original local receipt cannot be verified".into());
+                }
+                None
+            } else {
+                let slot = self.slot(hub)?;
+                if !slot.auth_valid() {
+                    return Err("UNAUTHORIZED: Hub requires authentication".into());
+                }
+                Some(slot)
+            };
+            let canonical = string(&reservation, "to_listener_id");
+            let retained_target = if reservation["fallback_public_id"].is_null()
+                && verified_alias.is_none()
+                && !authority_unavailable
+            {
+                // Older reservations did not store the public address. Prefer
+                // its retained spelling, but never reject a proven receipt over it.
+                self.resolve_send_target(hub, to, None, Some(canonical))
+                    .ok()
+            } else {
+                None
+            };
+            let public_id = reservation["fallback_public_id"]
+                .as_str()
+                .or_else(|| {
+                    verified_alias
+                        .as_ref()
+                        .or(retained_target.as_ref())
+                        .and_then(|row| row["public_id"].as_str())
+                })
+                .unwrap_or(canonical);
+            if let Some(((caller, parent), slot)) = legacy_parent.zip(slot) {
+                let settled = crate::core::registration::local_node_id(
+                    &self.state,
+                    slot,
+                    "human",
+                    string(caller, "session_id"),
+                )
+                .and_then(|node| {
+                    self.state.db.transaction(|c| {
+                        if slot.closed.load(Ordering::Acquire) {
+                            return Err(STALE_HUB.into());
+                        }
+                        settle_local_reply_parent(c, slot, &node, parent, canonical, now_ms())
+                    })
+                });
+                if settled.is_err() {
+                    maintenance_warning = Some(HISTORY_WARNING);
+                }
             }
-        }
-        if authority_unavailable {
-            return Err("HUB_UNAVAILABLE: Original local receipt cannot be verified".into());
+            return Ok(receipt(public_id, &signal_id, seq, maintenance_warning));
         }
         let (target, from_id) = match prepared {
             Some(prepared) => prepared,
-            None => prepare(hub, None, Some(&reservation))?,
+            None => {
+                let target = match verified_alias {
+                    Some(target) => target,
+                    None => self.resolve_send_target(
+                        hub,
+                        to,
+                        None,
+                        Some(string(&reservation, "to_listener_id")),
+                    )?,
+                };
+                let from_id = self.admit_send(hub, &target, sender)?;
+                (target, from_id)
+            }
         };
         let slot = self.slot(hub)?;
         let canonical = string(&target, "listener_id");
@@ -2944,54 +3005,51 @@ impl HubAccess {
             session,
         ]
         .join("|");
-        let mut signal_id = string(&reservation, "signal_id").to_owned();
-        let mut seq = reservation["seq"].as_u64().unwrap_or(0);
-        if pending {
-            let context = human_context(slot, &reservation, Some((&target, from_id.as_deref())))?;
-            let published = if let Some(context) = &context {
-                // The Hub owns reply publication and source acknowledgment in one
-                // transaction. Human sends without a source use the same publication path.
-                slot.rpc("send_reply_from_human", &json!({"to":canonical,"message":message,"in_reply_to":reply_to,"in_reply_to_is_raw":true,"reply_signal_id":signal_id,"msg_id":dedup,"host_id":self.host_id,"host_name":context.host_name,"pruned_parent_receipt":true}))?
-            } else {
-                let host_name = self.host_name.current();
-                let local_sender = match from_id.as_deref() {
-                    Some(id) => self.state.listener(hub, id)?,
-                    None => None,
-                };
-                let authoritative_title = if let Some(caller) = caller {
-                    self.state
-                        .custom_title(string(caller, "harness"), string(caller, "session_id"))?
-                        .or_else(|| {
-                            local_sender
-                                .as_ref()
-                                .and_then(|s| s["title"].as_str())
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_owned)
-                        })
-                        .unwrap_or_else(|| string(caller, "title").to_owned())
-                } else {
-                    String::new()
-                };
-                let signal = json!({"signal_id":signal_id,"to":canonical,"target_generation":target["binding_generation"],"sender_endpoint_key":endpoint,"from":{"principal_id":slot.identity["principal_id"],"user":slot.identity["owner_user"],"host_id":self.host_id,"host_name":host_name,"harness":caller.as_ref().map(|c|c["harness"].clone()),"listener_id":from_id.as_deref().map(|id| local_sender.as_ref().and_then(|s|s["public_id"].as_str()).filter(|s|!s.is_empty()).map(str::to_string).unwrap_or_else(|| crate::core::identity::public_listener_id(string(&slot.identity,"owner_user"),id))),"title":authoritative_title,"about":local_sender.as_ref().map(|s|s["about"].clone())},"message":message,"in_reply_to":reply_to});
-                slot.rpc("js_publish",&json!({"subject":format!("cito.signal.{canonical}"),"data_b64":STANDARD.encode(serde_json::to_vec(&signal).map_err(|e|e.to_string())?),"opts":{"msgID":dedup}}))?
+        let signal_id = string(&reservation, "signal_id");
+        let context = human_context(slot, &reservation, Some((&target, from_id.as_deref())))?;
+        let published = if let Some(context) = &context {
+            // The Hub owns reply publication and source acknowledgment in one
+            // transaction. Human sends without a source use the same publication path.
+            slot.rpc("send_reply_from_human", &json!({"to":canonical,"message":message,"in_reply_to":reply_to,"in_reply_to_is_raw":true,"reply_signal_id":signal_id,"msg_id":dedup,"host_id":self.host_id,"host_name":context.host_name,"pruned_parent_receipt":true}))?
+        } else {
+            let host_name = self.host_name.current();
+            let local_sender = match from_id.as_deref() {
+                Some(id) => self.state.listener(hub, id)?,
+                None => None,
             };
-            (signal_id, seq) = publication_receipt(
-                &published,
-                context.is_none().then_some(&reservation["signal_id"]),
-            )?;
-            // Publication is committed. Local maintenance must not invite duplicate retries.
-            if settle(
-                slot,
-                &reservation,
-                &signal_id,
-                seq,
-                context.as_ref(),
-                human_reply_read_time(&published).and_then(|at| u64::try_from(at).ok()),
-            )
-            .is_err()
-            {
-                maintenance_warning = Some(HISTORY_WARNING);
-            }
+            let authoritative_title = if let Some(caller) = caller {
+                self.state
+                    .custom_title(string(caller, "harness"), string(caller, "session_id"))?
+                    .or_else(|| {
+                        local_sender
+                            .as_ref()
+                            .and_then(|s| s["title"].as_str())
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    })
+                    .unwrap_or_else(|| string(caller, "title").to_owned())
+            } else {
+                String::new()
+            };
+            let signal = json!({"signal_id":signal_id,"to":canonical,"target_generation":target["binding_generation"],"sender_endpoint_key":endpoint,"from":{"principal_id":slot.identity["principal_id"],"user":slot.identity["owner_user"],"host_id":self.host_id,"host_name":host_name,"harness":caller.as_ref().map(|c|c["harness"].clone()),"listener_id":from_id.as_deref().map(|id| local_sender.as_ref().and_then(|s|s["public_id"].as_str()).filter(|s|!s.is_empty()).map(str::to_string).unwrap_or_else(|| crate::core::identity::public_listener_id(string(&slot.identity,"owner_user"),id))),"title":authoritative_title,"about":local_sender.as_ref().map(|s|s["about"].clone())},"message":message,"in_reply_to":reply_to});
+            slot.rpc("js_publish",&json!({"subject":format!("cito.signal.{canonical}"),"data_b64":STANDARD.encode(serde_json::to_vec(&signal).map_err(|e|e.to_string())?),"opts":{"msgID":dedup}}))?
+        };
+        let (signal_id, seq) = publication_receipt(
+            &published,
+            context.is_none().then_some(&reservation["signal_id"]),
+        )?;
+        // Publication is committed. Local maintenance must not invite duplicate retries.
+        if settle(
+            slot,
+            &reservation,
+            &signal_id,
+            seq,
+            context.as_ref(),
+            human_reply_read_time(&published).and_then(|at| u64::try_from(at).ok()),
+        )
+        .is_err()
+        {
+            maintenance_warning = Some(HISTORY_WARNING);
         }
         Ok(receipt(
             reservation["fallback_public_id"]

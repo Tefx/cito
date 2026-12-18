@@ -468,6 +468,7 @@ impl DaemonService {
             hub["mcp_url"] = json!(mcp.and_then(|health| health.url.as_deref()));
         }
         let projection = if let Some((slot, sample)) = live {
+            hub["established"] = json!(Self::established(slot));
             hub["action_authority"] = self.hub_authority(slot);
             hub["this_mac_human"] = self.this_mac_human(slot);
             hub["user"] = slot.identity["owner_user"].clone();
@@ -502,6 +503,7 @@ impl DaemonService {
             }
             human
         } else {
+            hub["established"] = json!(false);
             hub["user"] = json!(self.config.effective_user(name).ok());
             hub["attachments"] = json!([]);
             if !enabled {

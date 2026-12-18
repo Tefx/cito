@@ -8603,7 +8603,13 @@ fn composer_reconciliation_requires_the_original_request_and_live_authority() ->
         "message":"Approved","idempotency_key":"review","request_id":"initial",
         "expected_authority":{"epoch":hub["authority_epoch"],"endpoint":hub["endpoint"],
             "principal_id":hub["principal_id"],"auth_mode":hub["auth_mode"]}});
+    service.state.db.execute("CREATE TRIGGER lose_composer_receipt BEFORE UPDATE ON local_sent_idempotency BEGIN SELECT RAISE(ABORT,'lost local receipt'); END", &[])?;
     let original = service.action(&send)?;
+    assert!(original["maintenance_warning"].is_string());
+    service
+        .state
+        .db
+        .execute("DROP TRIGGER lose_composer_receipt", &[])?;
     send["request_id"] = json!("lookup");
     send["reconcile_only"] = json!(true);
     assert_eq!(service.action(&send)?["signal_id"], original["signal_id"]);
@@ -8841,7 +8847,139 @@ fn human_activity_tracks_remote_targets_without_duplicate_local_echoes() -> Resu
 }
 
 #[test]
+fn racing_human_retry_recovers_the_receipt_without_echoing_a_stopped_agent() -> Result<(), String> {
+    use crate::core::http_boundary::{accept_test_client, read_head};
+
+    let (_dir, mut service) = TestService::local()?;
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let config = json!({"url":format!("http://{}", listener.local_addr().unwrap())});
+    // Both callers use the same real Hub and reservation authority. The HTTP
+    // leg lets the test hold a directory observation across the other send.
+    service.replace_slot(HubClient::new(
+        "work".into(),
+        config.clone(),
+        "alice",
+        Some(service.local.clone()),
+    ));
+    let slot = service.slot("work")?;
+    let receive = json!({"harness":"fixture","session_id":"review","title":"Reviewer"});
+    let human = json!({"harness":"human","session_id":"default","title":"Human"});
+    registration::register_automatic_human_with_host_name(
+        &service.state,
+        slot,
+        &service.host_id,
+        &service.host_name,
+        &json!({"about":"Human receiver"}),
+        &human,
+    )?;
+    let target = service.listen("work", &json!({"about":"Review"}), &receive)?;
+    let canonical = string(&target, "canonical_listener_id");
+    let args = json!({"hub":"work","to":target["listener_id"],"message":"Ready to review","idempotency_key":"review"});
+    let db = &service.state.db;
+    db.execute("CREATE TRIGGER lose_receipt BEFORE UPDATE ON local_sent_idempotency BEGIN SELECT RAISE(ABORT,'lost local receipt'); END", &[])?;
+    let mut racing = service.access.clone();
+    racing.slots.insert(
+        "work".into(),
+        HubClient::new("work".into(), config, "alice", None),
+    );
+    let next_rpc = || -> Result<(TcpStream, Value), String> {
+        let stream = accept_test_client(&listener)?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .map_err(|e| e.to_string())?;
+        let mut reader = BufReader::new(&stream);
+        let head = read_head(&mut reader, 16384).map_err(|(_, e)| e)?;
+        let mut body = vec![0; head.length];
+        reader.read_exact(&mut body).map_err(|e| e.to_string())?;
+        let request = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+        Ok((stream, request))
+    };
+    let (first, recovered) = thread::scope(|threads| -> Result<_, String> {
+        let retry = threads
+            .spawn(|| racing.send_from("work", &args, Some(human.clone()), SendMode::Publish));
+        let (mut stream, request) = next_rpc()?;
+        assert_eq!(request["op"], "kv_snapshot");
+        let directory = slot.rpc("kv_snapshot", &request["params"])?;
+        let first = service.send_from("work", &args, Some(human.clone()), SendMode::Publish)?;
+        assert!(first["maintenance_warning"].is_string());
+        assert_eq!(
+            db.query("SELECT status FROM local_sent_idempotency", &[])?,
+            [json!({"status":"PENDING_PUBLISH"})]
+        );
+        db.execute("DROP TRIGGER lose_receipt", &[])?;
+        let row = service
+            .state
+            .listener("work", canonical)?
+            .ok_or("Missing local Agent")?;
+        poll_listener(
+            &service.state,
+            slot,
+            &row,
+            None,
+            &service.config.state_dir,
+            |_| {},
+        )?;
+        let raw_id = string(&first, "signal_id").strip_prefix("work:").unwrap();
+        assert_eq!(
+            db.query("SELECT signal_id FROM local_signals WHERE hub='work'", &[])?,
+            [json!({"signal_id":raw_id})]
+        );
+        assert!(service.retire_id("work", canonical, "user")?);
+        // Retained receiver evidence can still carry an older URL spelling.
+        db.execute(
+            "UPDATE local_signals SET hub_url=? WHERE hub='work' AND signal_id=?",
+            &[json!(format!("{}/", slot.endpoint())), json!(raw_id)],
+        )?;
+        assert_eq!(
+            service.state.listener("work", canonical)?.unwrap()["status"],
+            "UNLISTENED"
+        );
+        respond(&mut stream, 200, &json!({"ok":true,"result":directory}));
+        let (mut stream, request) = next_rpc()?;
+        let op = string(&request, "op");
+        let result = slot.rpc(op, &request["params"]);
+        let response = match result {
+            Ok(value) => json!({"ok":true,"result":value}),
+            Err(error) => json!({"ok":false,"error":{"message":error}}),
+        };
+        respond(&mut stream, 200, &response);
+        assert_eq!(
+            op, "sent_receipt",
+            "Do not attempt a new publication to the retired Agent"
+        );
+        Ok((first, retry.join().unwrap()?))
+    })?;
+    assert_eq!(recovered["seq"], first["seq"]);
+    assert_eq!(recovered["signal_id"], first["signal_id"]);
+    assert!(recovered["maintenance_warning"].is_null());
+    assert!(db
+        .query("SELECT 1 FROM local_outbound_activity", &[])?
+        .is_empty());
+    assert_eq!(
+        service
+            .state
+            .query_activity("all", "work", "Ready to review")?
+            .total,
+        1
+    );
+    assert_eq!(
+        db.query("SELECT seq,status FROM local_sent_idempotency", &[])?,
+        [json!({"seq":first["seq"],"status":"wake_accepted"})]
+    );
+    Ok(())
+}
+
+#[test]
 fn recovered_human_reply_settles_pruned_parent_and_remote_history_once() -> Result<(), String> {
+    check_pruned_parent_settlement(false)
+}
+
+#[test]
+fn legacy_committed_reply_settles_only_the_matching_local_parent() -> Result<(), String> {
+    check_pruned_parent_settlement(true)
+}
+
+fn check_pruned_parent_settlement(legacy: bool) -> Result<(), String> {
     let (_dir, sender) = TestService::local()?;
     let (_peer_dir, mut peer) = TestService::local()?;
     peer.replace_slot(HubClient::new(
@@ -8897,15 +9035,15 @@ fn recovered_human_reply_settles_pruned_parent_and_remote_history_once() -> Resu
     // real pending reservation and no local history/read commit.
     db.execute("CREATE TRIGGER fail_outbound BEFORE INSERT ON local_outbound_activity BEGIN SELECT RAISE(ABORT,'lost local commit'); END", &[])?;
     let args = json!({"hub":"local","to":target["listener_id"],"message":"Approved","in_reply_to":parent_id,"idempotency_key":"review"});
-    let send = |mode| {
+    let send = |args: &Value, mode| {
         sender.send_from(
             "local",
-            &args,
+            args,
             Some(json!({"harness":"human","session_id":"default"})),
             mode,
         )
     };
-    let first = send(SendMode::Publish)?;
+    let first = send(&args, SendMode::Publish)?;
     assert!(first["maintenance_warning"].is_string());
     assert!(read_at()?.is_null());
     assert!(history()?.is_empty());
@@ -8915,8 +9053,61 @@ fn recovered_human_reply_settles_pruned_parent_and_remote_history_once() -> Resu
         [json!({"status":"PENDING_PUBLISH"})]
     );
     db.execute("DROP TRIGGER fail_outbound", &[])?;
-    assert!(peer.retire_id("local", string(&target, "canonical_listener_id"), "user")?);
-    let recovered = send(SendMode::ReconcileOnly)?;
+    let canonical = string(&target, "canonical_listener_id");
+    assert!(peer.retire_id("local", canonical, "user")?);
+    let mut compatible_alias = args.clone();
+    compatible_alias["to"] = json!(format!(
+        "alice/fixture#{}",
+        canonical.trim_start_matches("c_")
+    ));
+    if legacy {
+        // Reconstruct the older daemon's persisted post-commit state from the
+        // real publication receipt, before local read settlement existed.
+        db.execute("UPDATE local_sent_idempotency SET status='wake_accepted',seq=?,human_context=NULL WHERE signal_id=?", &[first["seq"].clone(),first["signal_id"].clone()])?;
+        let set_sender = |route: &Value| {
+            db.execute(
+                "UPDATE local_signals SET from_listener_id=? WHERE hub='local' AND signal_id=?",
+                &[route.clone(), parent_id.clone()],
+            )
+        };
+        let original_sender = db.query(
+            "SELECT from_listener_id FROM local_signals WHERE hub='local' AND signal_id=?",
+            std::slice::from_ref(parent_id),
+        )?[0]["from_listener_id"]
+            .clone();
+        assert_eq!(set_sender(&human["listener_id"])?, 1);
+        assert_eq!(
+            send(&args, SendMode::Publish)?["signal_id"],
+            first["signal_id"]
+        );
+        assert!(
+            read_at()?.is_null(),
+            "A different sender cannot settle the parent"
+        );
+        assert_eq!(retries()?.len(), 1);
+        assert_eq!(set_sender(&original_sender)?, 1);
+    } else {
+        for (field, value) in [
+            ("to", json!("@self")),
+            ("message", json!("Different payload")),
+        ] {
+            let mut changed = args.clone();
+            changed[field] = value;
+            let error = send(&changed, SendMode::Publish).unwrap_err();
+            assert!(error.starts_with("IDEMPOTENCY_KEY_CONFLICT:"), "{error}");
+        }
+        assert!(read_at()?.is_null());
+        assert!(history()?.is_empty());
+        assert_eq!(
+            db.query("SELECT status FROM local_sent_idempotency", &[])?,
+            [json!({"status":"PENDING_PUBLISH"})]
+        );
+    }
+    let recovered = if legacy {
+        send(&args, SendMode::ReconcileOnly)?
+    } else {
+        send(&compatible_alias, SendMode::Publish)?
+    };
     assert_eq!(recovered["seq"], first["seq"]);
     assert_eq!(recovered["signal_id"], first["signal_id"]);
     assert!(recovered["maintenance_warning"].is_null());
@@ -8924,15 +9115,22 @@ fn recovered_human_reply_settles_pruned_parent_and_remote_history_once() -> Resu
     assert!(timestamp.as_u64().is_some_and(|at| at > 0));
     assert!(retries()?.is_empty());
     let rows = history()?;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["signal_id"], recovered["signal_id"]);
-    assert_eq!(rows[0]["target_public_id"], target["listener_id"]);
-    assert_eq!(rows[0]["target_harness"], "fixture");
-    assert_eq!(rows[0]["target_title"], "Reviewer");
-    assert_eq!(rows[0]["in_reply_to"], *parent_id);
-    assert_eq!(rows[0]["message"], "Approved");
+    if legacy {
+        assert!(
+            rows.is_empty(),
+            "Legacy receipts must not fabricate history"
+        );
+    } else {
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["signal_id"], recovered["signal_id"]);
+        assert_eq!(rows[0]["target_public_id"], target["listener_id"]);
+        assert_eq!(rows[0]["target_harness"], "fixture");
+        assert_eq!(rows[0]["target_title"], "Reviewer");
+        assert_eq!(rows[0]["in_reply_to"], *parent_id);
+        assert_eq!(rows[0]["message"], "Approved");
+    }
     assert_eq!(
-        send(SendMode::Publish)?["signal_id"],
+        send(&args, SendMode::Publish)?["signal_id"],
         recovered["signal_id"]
     );
     assert_eq!(history()?, rows);
@@ -9064,6 +9262,18 @@ fn oidc_activity_requires_an_established_subject_and_scopes_reply_previews() -> 
         (Some(&alice), 2),
     ] {
         profile(&mut service, false)?;
+        let settings_hub = |service: &DaemonService, name: &str| {
+            service.settings()["hubs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|hub| hub["name"] == name)
+                .unwrap()
+                .clone()
+        };
+        let work = settings_hub(&service, "work");
+        assert_eq!(work["enabled"], false);
+        assert_eq!(work["established"], false);
         if let Some(owner) = account {
             let record = json!({"id_token":"fixture-token","issuer":issuer,"client_id":"client","token_sha256":super::super::identity::hash("fixture-token"),"expires_at":1,"verified_user":"alice","verified_principal_id":owner});
             crate::support::atomic_write_with_mode(
@@ -9075,6 +9285,14 @@ fn oidc_activity_requires_an_established_subject_and_scopes_reply_previews() -> 
             fs::remove_file(&cache).map_err(|e| e.to_string())?;
         }
         profile(&mut service, true)?;
+        let work = settings_hub(&service, "work");
+        assert_eq!(work["enabled"], true);
+        assert_eq!(
+            work["principal_id"],
+            account.map_or("none#alice", String::as_str)
+        );
+        assert_eq!(work["established"], account.is_some());
+        assert_eq!(settings_hub(&service, "local")["established"], true);
         let frame =
             service.action(&json!({"op":"query_directory","hub":"work","mode":"activity"}))?;
         assert_eq!(frame["activity_total"], expected);
