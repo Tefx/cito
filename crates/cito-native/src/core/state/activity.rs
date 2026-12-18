@@ -7,6 +7,8 @@ pub(in crate::core) struct ActivityPage {
     pub rows: Vec<Value>,
     pub total: u64,
     pub unread: u64,
+    pub eligible_unread: u64,
+    pub skipped_unread: u64,
     pub snapshot: String,
     pub mark_read_snapshot: Option<String>,
     pub clear_history_snapshot: Option<String>,
@@ -142,7 +144,8 @@ fn add_activity_member(digest: &mut Sha256, row: &Value) {
 // changes Clear's effects without changing which history records it removes.
 struct ProtectedMembership {
     history: Option<Sha256>,
-    unread: Option<Sha256>,
+    unread: Sha256,
+    eligible_unread: u64,
 }
 
 impl ProtectedMembership {
@@ -151,17 +154,16 @@ impl ProtectedMembership {
         digest.update(generation);
         Self {
             history: Some(digest.clone()),
-            unread: Some(digest),
+            unread: digest,
+            eligible_unread: 0,
         }
     }
 
-    fn add(&mut self, scope: &ActivityScope, row: &Value, unread: bool) {
+    // Returns whether the row belongs to the protected Mark Read subset.
+    fn add(&mut self, scope: &ActivityScope, row: &Value, unread: bool) -> bool {
         if !scope.row_authority_is_current(row) {
             self.history = None;
-            if unread {
-                self.unread = None;
-            }
-            return;
+            return false;
         }
         let key = json!([
             row["outbound"],
@@ -178,18 +180,19 @@ impl ProtectedMembership {
             history.update(&key);
         }
         if unread {
-            if let Some(digest) = &mut self.unread {
-                digest.update(key);
-            }
+            self.unread.update(key);
+            self.eligible_unread += 1;
         }
+        unread
     }
 
     fn seal(&self, operation: ActivityBulk) -> Option<String> {
-        let unread = self.unread.clone()?.finalize();
+        let unread = self.unread.clone().finalize();
         // Distinct formats prevent a legacy history snapshot or a confirmation
         // for the other operation from being used as a protected token.
         Some(match operation {
-            ActivityBulk::MarkRead => format!("read-{unread:x}"),
+            ActivityBulk::MarkRead if self.eligible_unread > 0 => format!("read-{unread:x}"),
+            ActivityBulk::MarkRead => return None,
             ActivityBulk::ClearHistory => {
                 format!("clear-{:x}-{unread:x}", self.history.clone()?.finalize())
             }
@@ -240,9 +243,7 @@ impl LocalState {
                 }
                 Ok(())
             })?;
-            let mark_read_snapshot = (unread > 0)
-                .then(|| protected.seal(ActivityBulk::MarkRead))
-                .flatten()
+            let mark_read_snapshot = protected.seal(ActivityBulk::MarkRead)
                 .map(|seal| format!("{snapshot}:{seal}"));
             let clear_history_snapshot = (total > 0)
                 .then(|| protected.seal(ActivityBulk::ClearHistory))
@@ -252,6 +253,8 @@ impl LocalState {
                 rows,
                 total,
                 unread,
+                eligible_unread: protected.eligible_unread,
+                skipped_unread: unread - protected.eligible_unread,
                 snapshot: format!("{snapshot}:{:x}", membership.finalize()),
                 mark_read_snapshot,
                 clear_history_snapshot,
@@ -408,8 +411,10 @@ impl LocalState {
             };
             visit_activity(&scope, c, (selected_filter, hub, &query), ceiling, "", |row| {
                 let unread = is_human_unread(&row);
-                membership.add(&scope, &row, unread);
-                changes.add(&row, unread);
+                let eligible = membership.add(&scope, &row, unread);
+                if operation == ActivityBulk::ClearHistory || eligible {
+                    changes.add(&row, unread);
+                }
                 Ok(())
             })?;
             // Nonempty membership is consumed by the commit itself: read removes

@@ -1156,11 +1156,18 @@ impl DaemonService {
         frame["activity_query"] = json!(self.activity_query);
         frame["activity_snapshot"] = json!(page.snapshot);
         // Legacy activity_snapshot is not evidence of the protected bulk contract.
-        frame["activity_bulk"] = json!({
+        let mut bulk = json!({
             "version": 1,
             "mark_read_snapshot": page.mark_read_snapshot,
             "clear_history_snapshot": page.clear_history_snapshot,
         });
+        if page.eligible_unread > 0 {
+            bulk["mark_read_count"] = json!(page.eligible_unread);
+            if page.skipped_unread > 0 {
+                bulk["skipped_unread_count"] = json!(page.skipped_unread);
+            }
+        }
+        frame["activity_bulk"] = bulk;
         frame["unread_count"] = json!(unread);
         Ok(())
     }

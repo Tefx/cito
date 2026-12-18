@@ -182,10 +182,24 @@ impl LocalState {
                 )?
                 .is_empty())
         };
-        if current != 7 || !db.read(schema_complete)? {
+        let has_human_context = |c: &Connection| -> Result<bool, String> {
+            Ok(c.query("PRAGMA table_info(local_sent_idempotency)", &[])?
+                .iter()
+                .any(|r| r["name"] == "human_context"))
+        };
+        let ensure_human_context = |c: &Connection| -> Result<(), String> {
+            if !has_human_context(c)? {
+                c.execute(
+                    "ALTER TABLE local_sent_idempotency ADD COLUMN human_context TEXT",
+                    &[],
+                )?;
+            }
+            Ok(())
+        };
+        if current != 7 || !db.read(|c| Ok(schema_complete(c)? && has_human_context(c)?))? {
             db.transaction(|c| {
             let version=c.query("PRAGMA user_version",&[])?.first().and_then(|v|v["user_version"].as_i64()).unwrap_or(0);
-            if version == 7 && schema_complete(c)? { return Ok(()); }
+            if version == 7 && schema_complete(c)? { return ensure_human_context(c); }
             if version>7 { return Err(format!("Unsupported state schema version {version}")); }
             if version < 4 {
                 c.execute("DROP TABLE IF EXISTS local_pairwise_wakes; DROP TABLE IF EXISTS local_signals; DROP TABLE IF EXISTS local_listeners; DROP TABLE IF EXISTS local_sent_idempotency; DROP TABLE IF EXISTS pending_hub_acks; DROP TABLE IF EXISTS pending_hub_detaches; DROP TABLE IF EXISTS wake_retries; DROP TABLE IF EXISTS daemon_owner;", &[])?;
@@ -300,7 +314,7 @@ impl LocalState {
             c.execute("INSERT OR IGNORE INTO local_instance VALUES(1,?)", &[json!(crate::plugins::random_uuid_v4())])?;
             // Opening another handle must never steal a live dispatch lease. Frozen
             // rows recover after lease expiry, or the daemon's explicit startup hook.
-            Ok(())
+            ensure_human_context(c)
         })?;
         }
         let instance_id = db
@@ -885,16 +899,16 @@ impl LocalState {
         self.db.read(|db| {
             let scope = self.activity_scope()?;
             let rows = db.query(
-                "SELECT NULL AS hub,NULL AS hub_url,s.principal_id,l.principal_id AS target,
+                &format!("SELECT NULL AS hub,{ACTIVITY_ORIGIN},
                     sum(?1='' OR s.hub=?1) AS total,sum(l.harness='human' AND s.acknowledged_at_ms IS NULL) AS unread
                  FROM local_signals s JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id
-                 WHERE s.activity_hidden=0 AND l.status!='FENCED_INACTIVE' AND l.hub_url!='' AND s.hub_url=l.hub_url
-                 GROUP BY s.principal_id,l.principal_id
-                 UNION ALL SELECT hub,hub_url,principal_id,NULL,count(*),0 FROM local_outbound_activity
-                 WHERE ?1='' OR hub=?1 GROUP BY hub,hub_url,principal_id", &[json!(hub)])?;
+                 WHERE s.activity_hidden=0 AND l.status!='FENCED_INACTIVE'
+                 GROUP BY s.hub_url,s.principal_id,l.hub_url,l.principal_id,l.status
+                 UNION ALL SELECT hub,hub_url,principal_id,NULL,NULL,NULL,count(*),0 FROM local_outbound_activity
+                 WHERE ?1='' OR hub=?1 GROUP BY hub,hub_url,principal_id"), &[json!(hub)])?;
             Ok(rows.iter().filter(|row| {
                 if row["hub"].is_null() {
-                    principal_ids_equal(string(row, "principal_id"), string(row, "target"))
+                    joined_signal_is_current(row)
                 } else {
                     scope.row_authority_is_current(row)
                 }

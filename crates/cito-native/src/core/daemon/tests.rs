@@ -7611,6 +7611,80 @@ fn activity_pair() -> Result<(TestDirectory, TestService), String> {
 }
 
 #[test]
+fn protected_mark_read_projects_only_eligible_unread_across_hubs() -> Result<(), String> {
+    let (_dir, mut service) = activity_pair()?;
+    service.action(&json!({"op":"setup_save_hub","name":"work","name_explicit":true,"url":"https://work.example.com","enabled":false}))?;
+    service.state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,hub_url,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status)
+        SELECT 'work',listener_id,principal_id,'https://work.example.com',owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status FROM local_listeners WHERE hub='local' AND listener_id='node';
+        INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id,acknowledged_at_ms)
+        SELECT 'work',signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,'https://work.example.com',principal_id,CASE WHEN signal_id='matching' THEN 100 END FROM local_signals WHERE hub='local' AND listener_id='node'", &[])?;
+    let query = json!({"op":"query_directory","mode":"activity","hub":"","filter":"all"});
+    let all = service.action(&query)?;
+    let bulk = &all["activity_bulk"];
+    assert_eq!(all["activity_total"], 4);
+    assert_eq!(all["activity_unread_count"], 3);
+    assert_eq!(bulk["mark_read_count"], 2);
+    assert_eq!(bulk["skipped_unread_count"], 1);
+    assert!(bulk["clear_history_snapshot"].is_null());
+    assert!(service.action(&json!({"op":"clear_activity_history_protected","hub":"","filter":"all","query":"","activity_snapshot":bulk["mark_read_snapshot"]})).is_err());
+    service.action(&json!({"op":"mark_activity_read","hub":"","filter":"all","query":"","activity_snapshot":bulk["mark_read_snapshot"]}))?;
+    let settled = service.action(&query)?;
+    assert_eq!(settled["activity_total"], 4);
+    assert_eq!(settled["activity_unread_count"], 1);
+    assert_eq!(settled["unread_count"], 1);
+    assert_eq!(
+        settled["activity_bulk"],
+        json!({"version":1,"mark_read_snapshot":null,"clear_history_snapshot":null})
+    );
+    assert_eq!(
+        service.state.db.query(
+            "SELECT hub,signal_id FROM local_signals WHERE acknowledged_at_ms IS NULL",
+            &[]
+        )?,
+        [json!({"hub":"work","signal_id":"unmatched"})]
+    );
+    Ok(())
+}
+
+#[test]
+fn activity_authority_requires_an_established_oidc_principal() -> Result<(), String> {
+    let (_dir, mut service) = activity_pair()?;
+    let endpoint = "https://work.example.com";
+    service.state.db.execute(
+        "UPDATE local_listeners SET hub='work',hub_url=? WHERE listener_id='node';",
+        &[json!(endpoint)],
+    )?;
+    service.state.db.execute(
+        "UPDATE local_signals SET hub='work',hub_url=? WHERE listener_id='node';",
+        &[json!(endpoint)],
+    )?;
+    for (oidc, principal, count) in [
+        (false, "none#alice", 0),
+        (true, "", 0),
+        (true, "none#alice", 2),
+    ] {
+        let mut slot = HubClient::new(
+            "work".into(),
+            json!({"url":endpoint,"authMode":"oidc"}),
+            "alice",
+            None,
+        );
+        slot.identity["oidc"] = json!(oidc);
+        slot.identity["principal_id"] = json!(principal);
+        assert_eq!(DaemonService::established(&slot), count > 0);
+        service.replace_slot(slot);
+        let page = service.state.query_activity("all", "", "")?;
+        assert_eq!(
+            (page.total, page.unread, page.eligible_unread),
+            (2, 2, count)
+        );
+        assert_eq!(page.mark_read_snapshot.is_some(), count > 0);
+        assert_eq!(page.clear_history_snapshot.is_some(), count > 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn directory_literal_all_plugin_does_not_collide_with_legacy_unfiltered_harness(
 ) -> Result<(), String> {
     let (dir, mut service) = TestService::local()?;
@@ -7920,14 +7994,19 @@ fn passive_agent_activity_is_visible_without_human_unread_or_bulk_ack() -> Resul
 }
 
 #[test]
-fn activity_counts_include_legacy_principal_aliases() -> Result<(), String> {
-    let (_dir, service) = activity_pair()?;
-    let state = &service.state;
-    state.db.execute("UPDATE local_listeners SET principal_id='oidc:https://id.example.com|alice' WHERE listener_id='node'",&[])?;
-    state.db.execute("UPDATE local_signals SET principal_id='https://id.example.com#alice' WHERE listener_id='node'",&[])?;
-    let page = state.query_activity("all", "", "")?;
-    assert_eq!(state.activity_counts()?, (page.total, page.unread));
-    assert_eq!((page.total, page.unread), (2, 2));
+fn activity_counts_include_legacy_principal_and_endpoint_aliases() -> Result<(), String> {
+    let (_dir, mut service) = activity_pair()?;
+    service.state.db.execute("UPDATE local_listeners SET principal_id='oidc:https://id.example.com|alice',hub_url='https://work.example.com' WHERE listener_id='node';
+        UPDATE local_signals SET principal_id='https://id.example.com#alice',hub_url='https://work.example.com:443/' WHERE listener_id='node'",&[])?;
+    let filtered = service.action(
+        &json!({"op":"query_directory","mode":"activity","hub":"local","query":"review"}),
+    )?;
+    assert_eq!(filtered["activity_total"], 1);
+    assert_eq!(filtered["activity_unread_count"], 1);
+    assert_eq!(filtered["unread_count"], 2);
+    let passive = service.snapshot()?;
+    assert_eq!(passive["unread_count"], 2);
+    assert_eq!(passive["activity_has_any"], true);
     Ok(())
 }
 
@@ -8758,6 +8837,114 @@ fn human_activity_tracks_remote_targets_without_duplicate_local_echoes() -> Resu
         .state
         .activity_message("local", &row["signal_id"], None)
         .is_err());
+    Ok(())
+}
+
+#[test]
+fn recovered_human_reply_settles_pruned_parent_and_remote_history_once() -> Result<(), String> {
+    let (_dir, sender) = TestService::local()?;
+    let (_peer_dir, mut peer) = TestService::local()?;
+    peer.replace_slot(HubClient::new(
+        "local".into(),
+        json!({"url":"local://"}),
+        "alice",
+        Some(sender.local.clone()),
+    ));
+    let agent = json!({"harness":"fixture","session_id":"review","title":"Reviewer"});
+    let target = peer.listen("local", &json!({"about":"Review"}), &agent)?;
+    let slot = sender.slot("local")?;
+    let human = registration::local_node(&sender.state, slot, "human", "default")?
+        .ok_or("Missing Human receiver")?;
+    let parent = peer.send_from(
+        "local",
+        &json!({"to":"@self","message":"Please review"}),
+        Some(agent),
+        SendMode::Publish,
+    )?;
+    poll_listener(
+        &sender.state,
+        slot,
+        &human,
+        None,
+        &sender.config.state_dir,
+        |_| {},
+    )?;
+    let parent_id = &parent["signal_id"];
+    let hub = crate::core::database::Database::open(&sender.config.state_dir.join("hub.sqlite"))?;
+    assert_eq!(
+        hub.execute(
+            "DELETE FROM hub_signals WHERE seq=? AND acked_at_ms IS NULL",
+            &[parent["seq"].clone()]
+        )?,
+        1
+    );
+    let db = &sender.state.db;
+    // A retry can linger from an older receiver state. Settlement must reconcile it.
+    db.execute(
+        "INSERT INTO wake_retries(hub,listener_id,retry_at_ms) VALUES('local',?,1)",
+        &[human["listener_id"].clone()],
+    )?;
+    let read_at = || -> Result<Value, String> {
+        Ok(db.query(
+            "SELECT acknowledged_at_ms FROM local_signals WHERE hub='local' AND signal_id=?",
+            std::slice::from_ref(parent_id),
+        )?[0]["acknowledged_at_ms"]
+            .clone())
+    };
+    let history = || db.query("SELECT * FROM local_outbound_activity", &[]);
+    let retries = || db.query("SELECT listener_id FROM wake_retries", &[]);
+    // Fail local maintenance after the Hub has committed the reply, leaving a
+    // real pending reservation and no local history/read commit.
+    db.execute("CREATE TRIGGER fail_outbound BEFORE INSERT ON local_outbound_activity BEGIN SELECT RAISE(ABORT,'lost local commit'); END", &[])?;
+    let args = json!({"hub":"local","to":target["listener_id"],"message":"Approved","in_reply_to":parent_id,"idempotency_key":"review"});
+    let send = |mode| {
+        sender.send_from(
+            "local",
+            &args,
+            Some(json!({"harness":"human","session_id":"default"})),
+            mode,
+        )
+    };
+    let first = send(SendMode::Publish)?;
+    assert!(first["maintenance_warning"].is_string());
+    assert!(read_at()?.is_null());
+    assert!(history()?.is_empty());
+    assert_eq!(retries()?, [json!({"listener_id":human["listener_id"]})]);
+    assert_eq!(
+        db.query("SELECT status FROM local_sent_idempotency", &[])?,
+        [json!({"status":"PENDING_PUBLISH"})]
+    );
+    db.execute("DROP TRIGGER fail_outbound", &[])?;
+    assert!(peer.retire_id("local", string(&target, "canonical_listener_id"), "user")?);
+    let recovered = send(SendMode::ReconcileOnly)?;
+    assert_eq!(recovered["seq"], first["seq"]);
+    assert_eq!(recovered["signal_id"], first["signal_id"]);
+    assert!(recovered["maintenance_warning"].is_null());
+    let timestamp = read_at()?;
+    assert!(timestamp.as_u64().is_some_and(|at| at > 0));
+    assert!(retries()?.is_empty());
+    let rows = history()?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["signal_id"], recovered["signal_id"]);
+    assert_eq!(rows[0]["target_public_id"], target["listener_id"]);
+    assert_eq!(rows[0]["target_harness"], "fixture");
+    assert_eq!(rows[0]["target_title"], "Reviewer");
+    assert_eq!(rows[0]["in_reply_to"], *parent_id);
+    assert_eq!(rows[0]["message"], "Approved");
+    assert_eq!(
+        send(SendMode::Publish)?["signal_id"],
+        recovered["signal_id"]
+    );
+    assert_eq!(history()?, rows);
+    assert_eq!(read_at()?, timestamp);
+    assert!(db.query("SELECT 1 FROM pending_hub_acks", &[])?.is_empty());
+    assert_eq!(
+        hub.query("SELECT seq FROM hub_signals", &[])?,
+        [json!({"seq":recovered["seq"]})]
+    );
+    assert!(hub
+        .query("SELECT 1 FROM hub_audit_log WHERE action='ack'", &[])?
+        .is_empty());
     Ok(())
 }
 

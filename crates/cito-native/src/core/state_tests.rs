@@ -149,7 +149,12 @@ fn signal_reads_and_acknowledgments_isolate_origin_and_accept_principal_aliases(
     ] {
         f.seed(id, 1)?;
     }
-    f.state.db.execute("UPDATE local_signals SET principal_id='oidc:https://id.example.com|alice'; UPDATE local_signals SET principal_id='https://id.example.com#alice' WHERE signal_id='legacy-principal'; UPDATE local_signals SET principal_id='none#other' WHERE signal_id='other-principal'; UPDATE local_signals SET hub_url='https://other.example.com' WHERE signal_id='other-url'; UPDATE local_signals SET hub_url=NULL,principal_id=NULL WHERE signal_id='unbound'",&[])?;
+    f.state.db.execute("UPDATE local_listeners SET hub_url='https://work.example.com';
+        UPDATE local_signals SET principal_id='oidc:https://id.example.com|alice',hub_url='https://work.example.com/';
+        UPDATE local_signals SET principal_id='https://id.example.com#alice',hub_url='https://work.example.com:443/' WHERE signal_id='legacy-principal';
+        UPDATE local_signals SET principal_id='none#other' WHERE signal_id='other-principal';
+        UPDATE local_signals SET hub_url='https://other.example.com' WHERE signal_id='other-url';
+        UPDATE local_signals SET hub_url=NULL,principal_id=NULL WHERE signal_id='unbound'",&[])?;
     let ActivityPage {
         rows,
         total,
@@ -157,7 +162,7 @@ fn signal_reads_and_acknowledgments_isolate_origin_and_accept_principal_aliases(
         ..
     } = f.state.query_activity("all", "", "")?;
     assert_eq!((rows.len(), total, unread), (2, 2, 0));
-    assert_eq!(f.state.activity_counts()?, (2, 0));
+    assert_eq!(f.state.scoped_activity_counts("local")?, (2, 0));
     assert_eq!(f.state.unread_count("local", "c_1", false)?, 2);
     f.state.schedule_wake_retry_for(&f.listener()?, 5000)?;
     f.state.restore_passive("local", &f.listener()?)?;
@@ -577,6 +582,56 @@ fn protected_bulk_compares_unread_membership_and_current_authority() -> Result<(
 }
 
 #[test]
+fn protected_read_ignores_changes_to_skipped_membership() -> Result<(), String> {
+    let f = Fixture::with_harness("human")?;
+    for (id, seq) in [("active", 1), ("retained", 2), ("retained-read", 3)] {
+        f.seed(id, seq)?;
+    }
+    f.state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,hub_url) SELECT 'work',listener_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,'https://work.example.com' FROM local_listeners WHERE hub='local';
+        UPDATE local_signals SET hub='work',hub_url='https://work.example.com' WHERE signal_id!='active';
+        UPDATE local_signals SET acknowledged_at_ms=100 WHERE signal_id='retained-read'", &[])?;
+    f.state.sync_activity_authorities(HashMap::from([(
+        "local".into(),
+        ("local://".into(), "none#alice".into()),
+    )]))?;
+    let page = f.state.query_activity("all", "", "")?;
+    assert_eq!(
+        (
+            page.total,
+            page.unread,
+            page.eligible_unread,
+            page.skipped_unread
+        ),
+        (3, 2, 1, 1)
+    );
+    assert!(page.clear_history_snapshot.is_none());
+    let token = page.mark_read_snapshot.ok_or("Missing read snapshot")?;
+    f.state.acknowledge_activity(
+        &json!({"hub":"work","signal_id":"retained"}),
+        "all",
+        "host",
+        false,
+    )?;
+    let refreshed = f.state.query_activity("all", "", "")?;
+    assert_eq!(refreshed.skipped_unread, 0);
+    assert_eq!(refreshed.mark_read_snapshot.as_ref(), Some(&token));
+    assert!(
+        refreshed.clear_history_snapshot.is_none(),
+        "Even read history must be protected"
+    );
+    f.state.apply_protected_activity(
+        &json!({"hub":"","filter":"all","query":"","activity_snapshot":token}),
+        "host",
+        ActivityBulk::MarkRead,
+    )?;
+    let settled = f.state.query_activity("all", "", "")?;
+    assert_eq!((settled.total, settled.unread), (3, 0));
+    assert!(settled.mark_read_snapshot.is_none());
+    assert!(settled.clear_history_snapshot.is_none());
+    Ok(())
+}
+
+#[test]
 fn protected_bulk_clear_distinguishes_hubs_with_the_same_opaque_id() -> Result<(), String> {
     let f = Fixture::with_harness("human")?;
     f.seed("thread:shared", 1)?;
@@ -818,7 +873,17 @@ fn existing_v7_gains_missing_history_tables_without_rewriting_existing_state() -
         .query("SELECT * FROM local_outbound_activity", &[])?
         .is_empty());
     f.state.db.execute("DROP TABLE directory_mru", &[])?;
+    assert!(LocalState::open(&f.dir)?.directory_mru()?.is_empty());
+    f.state.db.execute("ALTER TABLE local_sent_idempotency DROP COLUMN human_context;
+        INSERT INTO local_sent_idempotency(hub,dedup_id,request_hash,signal_id,to_listener_id,status,expires_at_iso,expires_at_ms) VALUES('local','key','hash','reply','c_1','PENDING_PUBLISH','now',1)", &[])?;
     let state = LocalState::open(&f.dir)?;
+    assert_eq!(
+        state.db.query(
+            "SELECT signal_id,status,human_context FROM local_sent_idempotency",
+            &[]
+        )?,
+        [json!({"signal_id":"reply","status":"PENDING_PUBLISH","human_context":null})]
+    );
     assert_eq!(state.instance_id, f.state.instance_id);
     assert_eq!((f.listener()?, f.rows()?), before);
     assert_eq!(

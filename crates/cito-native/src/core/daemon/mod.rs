@@ -1123,7 +1123,8 @@ impl DaemonService {
     }
 
     fn established(slot: &HubClient) -> bool {
-        slot.config["authMode"] != "oidc" || slot.identity["oidc"] == true
+        slot.config["authMode"] != "oidc"
+            || (slot.identity["oidc"] == true && !string(&slot.identity, "principal_id").is_empty())
     }
 
     fn sync_activity_authorities(&self) -> Result<(), String> {
