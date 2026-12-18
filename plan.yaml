@@ -84675,7 +84675,7 @@ phases:
   - id: v110.repair-c4-c5-swift-closure
     name: Repair C4 Confirmation-Exit Reader Fetch & C5 Local Markdown Block Fallback
       + Release Staging Closure
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- `v110.gate`\
       \ (`PHASE_GATE / FULL` on `git:6d55491445f4b0232cfcb1780af144230fdc93e2`, `/tmp/cito-v110-gate.full-6d554914.report.json`)\
@@ -84831,3 +84831,32 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-18T06:28:20.749551Z'
+    done_at: '2026-12-18T07:09:42.094859+00:00'
+    evidence: 'Integrated commit 824eb47fca3f52c09e8306bbb88703b79234cc43 onto ux/experience-rebuild
+      (allowed paths only, clean worktree removed and pruned, cargo fmt --check PASS,
+      CodeGraph synced).
+
+
+      Verified by worker d3c04814 + direct diff inspection:
+
+      - V110-C4-RESUME-ON-SHEET-EXIT (C4): Re-evaluates loadVisibleActivityBody()
+      after directoryPanel confirmation closure across bulk, exact-remove, and composer-discard
+      siblings (cancel/Escape, stale revalidation, and non-deleting completion) without
+      compact prefetch, manual-retry loss, confirmed-delete eager fetch, or focus/clipboard/ACK
+      changes; covered by extended ui::render_stability::activity_resumes_visible_reads_when_directory_confirmations_settle.
+
+      - V110-C5-LOCAL-MARKDOWN-FALLBACK (C5): Restricts literal fallback strictly
+      to the affected Foundation presentation block/line span (never flattening unrelated
+      preceding/following blocks), verified with native font/attribute assertions
+      across folded multiline inline-code + image, folded .inlineHTML + image, and
+      tab-prefixed multiline HTML comment with inert HTML/images, clean excerpts,
+      and verbatim Copy/Details.
+
+      - Full verification on final tree at unchanged version 0.32.0: 2/2 focused regressions
+      PASS, 87/87 ui::render_stability + ui::directory PASS, cargo fmt --check PASS,
+      git diff --check PASS, cargo clippy --workspace --all-targets -- -D warnings
+      PASS, both Swift -warnings-as-errors typechecks PASS, full serial native barrier
+      (/tmp/cito-v110-repair-native.log) 716 passed / 0 failed / 4 ignored (1258.21s),
+      cargo build --locked --release PASS (8 staged binaries), 8/8 strict deep codesign
+      PASS, cito v0.32.0, 0/0 HeadlessOracle (nm/strings), isolated packaged 0.32.0
+      daemon <-> AppKit smoke (/tmp/cito-v110-repair-smoke.log) PASS.'
