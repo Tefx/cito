@@ -83620,7 +83620,7 @@ phases:
     (C1..C6) [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]'
   status: in_progress
   gate: 'All C1..C6 contract obligations, the 5 Pre-Consolidation Discovery Ledger
-    remediations, and cumulative C4+C5 PIVOT_PI_DOWN closure (G1 U G2) pass on candidate
+    remediations, and cumulative C4+C5 DSE closure (G1 U G2 U G3) pass on candidate
     HEAD with zero [REPAIR_REGRESSION] on protected docs/EXPERIENCE.md contracts (MAC-05
     reading does not mark read [daemon/tests.rs:8624-8631]; MAC-05/AG-05 Mark All
     Read? confirmation prompt with fixed non-destructive polarity; retained incoming
@@ -83630,25 +83630,27 @@ phases:
     Provided `git diff 6d554914..HEAD -- crates/cito-native/src/core site packaging`
     remains empty (verified via explicit `git diff` receipt), phase v110 closes under
     `PHASE_GATE / DELTA` mode (`gate.report.v2`, 0 exemptions, immutable per-SHA report
-    path) anchored to `/tmp/cito-v110-gate.full-6d554914.report.json` (`git:6d55491445f4b0232cfcb1780af144230fdc93e2`)
-    and `/tmp/cito-v110-gate.delta-381e8645.report.json` (`git:381e864541f6a2ac62a9ad432e4cb023a8300a4c`):
+    path) anchored to `/tmp/cito-v110-gate.full-6d554914.report.json` (`git:6d55491445f4b0232cfcb1780af144230fdc93e2`),
+    `/tmp/cito-v110-gate.delta-381e8645.report.json` (`git:381e864541f6a2ac62a9ad432e4cb023a8300a4c`),
+    and `/tmp/cito-v110-gate.delta-21163cba.report.json` (`git:21163cbac6351c7607cde68536e343ea2802ee22`):
     reuse unchanged `6d554914` Rust core/daemon, Python `packaging/test_release.py`,
     and site/capture (`activity-dark.png`, `og-card.png`, `site/docs/guide.html`,
     `site/docs/architecture.html`) proofs (verified via explicit `git diff` receipt);
-    require exact-HEAD `cargo fmt --check`, `cargo clippy --workspace --all-targets
-    -- -D warnings`, both Swift `-warnings-as-errors` typechecks (with and without
-    `-DCITO_HEADLESS_ORACLE`), full UI + distribution regression cone (`directory`,
-    `oracle_e2e`, `render_stability`, `settlement`, `capabilities`, `distribution`
-    — or full `cargo test --offline --locked -p cito-native --test native -- --test-threads=1`),
-    `cargo build --locked --release` at unchanged version `0.32.0`, `8/8` strict `codesign
-    --verify --deep --strict`, `0/0 HeadlessOracle` symbols in shipping `bin/cito-ui-darwin-arm64`,
-    isolated packaged `0.32.0` `daemon <-> AppKit` smoke, and independent `gate-reviewer`
-    `PHASE_GATE / DELTA` `PASS` (`gate.report.v2`, 0 exemptions). Fall back to `PHASE_GATE
-    / FULL` + `cargo test --workspace --locked` only if any core Rust (`crates/cito-native/src/core`),
-    `site`, or `packaging` file changes. `v1..v109` and ALL 7 `DONE` `v110` steps
-    are strictly untouched and all branch (`ux/experience-rebuild` only; `main` untouched),
-    version (`0.32.0`), deployment/release/tags/Pages/Homebrew/Applications/`~/.cito`,
-    English-only/vendor-neutral, and zero-human-notification boundaries hold.'
+    require exact-HEAD `cargo fmt --check`, `git diff --check`, `cargo clippy --workspace
+    --all-targets -- -D warnings`, both Swift `-warnings-as-errors` typechecks (with
+    and without `-DCITO_HEADLESS_ORACLE`), full UI + distribution regression cone
+    (`directory`, `oracle_e2e`, `render_stability`, `settlement`, `capabilities`,
+    `distribution` — or full `cargo test --offline --locked -p cito-native --test
+    native -- --test-threads=1`), `cargo build --locked --release` at unchanged version
+    `0.32.0`, `8/8` strict `codesign --verify --deep --strict`, `0/0 HeadlessOracle`
+    symbols in shipping `bin/cito-ui-darwin-arm64`, isolated packaged `0.32.0` `daemon
+    <-> AppKit` smoke, and independent `gate-reviewer` `PHASE_GATE / DELTA` `PASS`
+    (`gate.report.v2`, 0 exemptions). Fall back to `PHASE_GATE / FULL` + `cargo test
+    --workspace --locked` only if any core Rust (`crates/cito-native/src/core`), `site`,
+    or `packaging` file changes. `v1..v109` and ALL 8 `DONE` `v110` steps are strictly
+    untouched and all branch (`ux/experience-rebuild` only; `main` untouched), version
+    (`0.32.0`), deployment/release/tags/Pages/Homebrew/Applications/`~/.cito`, English-only/vendor-neutral,
+    and zero-human-notification boundaries hold.'
   context: 'Base commit: eec5c6f44cc1dd935912a0a5995a153d0e3d0266 on branch ux/experience-rebuild
     (v1..v109 DONE history strictly immutable; zero backward dependency injection).
     Scope: close C1..C6 across Rust core/daemon (crates/cito-native/src/core/) and
@@ -84272,77 +84274,93 @@ phases:
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Fresh\
       \ independent `PHASE_GATE / DELTA` (`gate.report.v2`, **no exemptions**, **immutable\
       \ per-SHA report path** `/tmp/cito-v110-gate.delta-<sha8>.report.json` bound\
-      \ to exact candidate HEAD SHA) anchored to BOTH prior immutable reports:\n \
-      \ - `/tmp/cito-v110-gate.full-6d554914.report.json` (`git:6d55491445f4b0232cfcb1780af144230fdc93e2`\
+      \ to exact candidate HEAD SHA) anchored to ALL THREE prior immutable reports:\n\
+      \  - `/tmp/cito-v110-gate.full-6d554914.report.json` (`git:6d55491445f4b0232cfcb1780af144230fdc93e2`\
       \ — `10/12` unchanged requirements proven: `C1`, `C2`, `C3`, `C6`, `P01..P04`,\
       \ `W01..W02`)\n  - `/tmp/cito-v110-gate.delta-381e8645.report.json` (`git:381e864541f6a2ac62a9ad432e4cb023a8300a4c`\
       \ — G2 counterexamples `V110-C4-PENDING-DELETE-PROJECTION` and `V110-C5-POSITIONLESS-RULE-STEALS-LITERAL-LINE`)\n\
-      - Verify the following 5 mandatory gates:\n  1. **Unchanged-Surface Precondition\
-      \ (`DELTA` Eligibility)**:\n     - Verify `git diff 6d554914..HEAD -- crates/cito-native/src/core\
-      \ site packaging` is strictly empty (explicit `git diff` receipt). If any file\
-      \ in `crates/cito-native/src/core`, `site`, or `packaging` was modified, fail/escalate\
-      \ out of `DELTA` mode to `PHASE_GATE / FULL` + `cargo test --workspace --locked`.\n\
-      \     - Reuse unchanged `6d554914` Rust core/daemon, Python `packaging/test_release.py`,\
-      \ and site/capture (`activity-dark.png`, `og-card.png`, `site/docs/guide.html`,\
-      \ `site/docs/architecture.html`) proofs strictly under that verified empty-diff\
-      \ receipt.\n  2. **Cumulative `(G1 U G2)` Closure of C4 (`V110-C4-PENDING-DELETE-PROJECTION`\
-      \ + `V110-C4-RESUME-ON-SHEET-EXIT`)**:\n     - Verify single typed `PendingActivityDeletion`\
-      \ enum (`.exact(requestId:identity:)` | `.bulkClear(requestId:scope:)`) covers\
-      \ BOTH `deleteActivity` arms (direct read delete + unread sheet delete) with\
-      \ explicit `request_id` recorded at submission and bulk `Clear History` without\
-      \ capping `.bulkClear` to 80-row `confirmedIdentities` and without setting `attemptedActivityBody`\
-      \ (keeping failed rows retry-eligible).\n     - Verify `PendingActivityDeletion`\
-      \ clears across ALL terminal transitions (`Companion.swift` receipt/state settlement,\
-      \ `settleDirectoryAction`, `receiptTimers` expiry, `resetActivityTransfer`,\
-      \ `closeDirectoryPanel`, `emit` pre-send failure), and calls `loadVisibleActivityBody()`\
-      \ once on settlement (alongside `settleDirectoryAction`'s post-bulk `queryDirectory()`)\
-      \ and on sheet cancellation (`!confirmed` in both `confirmActivityBulk` and\
-      \ `deleteActivity` + `UIPrimitives.swift`).\n     - Verify compact list-only\
-      \ (`reader.isHidden`) stays at zero prefetch, manual retry (`Load Full Message`)\
-      \ after actual failure works, G1 confirmation-exit resume holds, and zero focus/clipboard/ACK\
-      \ side effects occur (`MAC-05`: reading never marks read).\n     - Verify extended\
-      \ `crates/cito-native/tests/support/ui/render_stability.rs` real-producer delayed\
-      \ directory frame regressions pass for BOTH `Remove…` (unread + read) and `Clear\
-      \ History` (0 reads on pending-delete target, 1 automatic read on surviving\
-      \ post-settlement arrival).\n  3. **Cumulative `(G1 U G2)` Closure of C5 (`V110-C5-POSITIONLESS-RULE-STEALS-LITERAL-LINE`\
-      \ + `V110-C5-LOCAL-MARKDOWN-FALLBACK`)**:\n     - Verify single/two-pass Foundation\
-      \ intent projection (zero second Markdown parser) in `src/macos/MessageReaderView.swift`\
-      \ tracks proven `literalBlockEndLine[PresentationIntent?]` in Pass 1 (folded\
-      \ code+image and multiline `inlineHTML`, verifying `end = start + parts.count\
-      \ - 1` against `lines[end - 1]` containing `tail` while accounting for tabs\
-      \ vs UTF-8 byte offsets), advances immediately (`advance(to: endLine + 1); previous\
-      \ = nil`, plus `advance(to: position.upperBound + 1)` on unfinished fenced `codeBlock`)\
-      \ before any `.thematicBreak` scans, sets `unboundedLiteralPending = true` when\
-      \ no `endLine` is proven until re-anchored by `beginLine(position.lowerBound)`\
-      \ (forbidding positionless `.thematicBreak` scans while pending), and guards\
-      \ `.thematicBreak` per CommonMark §4.1 (rejecting `\\t` or `>= 4` leading spaces\
-      \ after active blockquote `>` prefixes when `quoted`).\n     - Verify local\
-      \ per-block fallback (never whole-document flattening), exact physical line\
-      \ preservation (every line once), adjacent styling, inert HTML/images (`attachment\
-      \ == false`), and byte-exact `Copy` / `Details…`.\n     - Verify extended `crates/cito-native/tests/support/ui/directory.rs`\
-      \ covers BOTH G2 witnesses (folded code+image containing `    ***` + real standalone\
-      \ `***` + `**Next**`, and tab-prefixed multiline HTML comment containing ` \
-      \   ***` + real standalone `***` + `**Next**`) plus G1 witnesses.\n  4. **Zero\
-      \ `[REPAIR_REGRESSION]` Across All `12/12` Requirements & Matching-SHA Verification\
-      \ of Rebuilt `0.32.0` Shipping Artifacts**:\n     - Confirm zero `[REPAIR_REGRESSION]`\
-      \ across all `12/12` requirements (`C1..C6`, `P01-MAC05-READ-NO-ACK`, `P02-MARK-ALL-READ-PROMPT`,\
+      \  - `/tmp/cito-v110-gate.delta-21163cba.report.json` (`git:21163cbac6351c7607cde68536e343ea2802ee22`\
+      \ — G3 counterexamples `V110-C4-DELETE-FENCE-LOST-BEFORE-KNOWN-OUTCOME` and\
+      \ `V110-C5-VALID-QUOTED-RULE-RENDERED-RAW`)\n- Verify the following 5 mandatory\
+      \ gates:\n  1. **Unchanged-Surface Precondition (`DELTA` Eligibility)**:\n \
+      \    - Verify `git diff 6d554914..HEAD -- crates/cito-native/src/core site packaging`\
+      \ is strictly empty (explicit `git diff` receipt). If any file in `crates/cito-native/src/core`,\
+      \ `site`, or `packaging` was modified, fail/escalate out of `DELTA` mode to\
+      \ `PHASE_GATE / FULL` + `cargo test --workspace --locked`.\n     - Reuse unchanged\
+      \ `6d554914` Rust core/daemon, Python `packaging/test_release.py`, and site/capture\
+      \ (`activity-dark.png`, `og-card.png`, `site/docs/guide.html`, `site/docs/architecture.html`)\
+      \ proofs strictly under that verified empty-diff receipt.\n  2. **Cumulative\
+      \ `(G1 U G2 U G3)` Closure of C4 (`V110-C4-DELETE-FENCE-LOST-BEFORE-KNOWN-OUTCOME`\
+      \ + `V110-C4-PENDING-DELETE-PROJECTION` + `V110-C4-RESUME-ON-SHEET-EXIT`)**:\n\
+      \     - Verify `resetDirectoryActionContext()` (invoked by `selectWorkspace`,\
+      \ `endDirectoryVisit()`, `closeDirectoryPanel()`) calls `resetActivitySelection()`\
+      \ ONLY and never clears `pendingActivityDeletions` or `pendingBulkActivityRequest`\
+      \ while mutations remain unsettled; competing protected bulk actions remain\
+      \ disabled across all scopes/visits while `pendingBulkActivityRequest != nil`.\n\
+      \     - Verify `PendingActivityDeletion.bulkClear` checks exact Hub (`targetScope.directoryHub.isEmpty\
+      \ || targetScope.directoryHub == item.hub`) AND filter overlap (`.all`: all\
+      \ rows; `.me`: `item.isIncomingHuman`; `.unread`: `item.isUnreadHuman`), covering\
+      \ both `deleteActivity` arms (direct read + unread sheet) and bulk `Clear History`\
+      \ without 80-row cap or `attemptedActivityBody` poisoning.\n     - Verify 3-way\
+      \ settlement reducer (`.committed` vs `.rejected` vs `.timedOut`) with monotonic\
+      \ `minQuerySeq` refresh epoch: `scheduleReceiptExpiry` timeout is NOT routed\
+      \ through blind `failed: true`; `.rejected` clears fence/bulk lock, surfaces\
+      \ error, and restores 1 eligible read immediately; `.committed` retires `activitySnapshot\
+      \ = nil`, clears fence/bulk lock, triggers `queryDirectory()` (when visible\
+      \ in `.activity`, for both `exact` and `bulk`, else `directoryDirty = true`),\
+      \ and lets refresh load any survivor once (0 reads on removed rows); `.timedOut`\
+      \ transitions to `.awaitingRefresh(minQuerySeq)` without reading yet, keeps\
+      \ bulk locked if `bulkClear`, triggers `queryDirectory()` (or `directoryDirty\
+      \ = true`), clears `.awaitingRefresh` BEFORE `loadVisibleActivityBody()` only\
+      \ on an authoritative correlated Activity projection with `querySeq >= minQuerySeq`\
+      \ covering the target Hub or on late commit/error receipt (late commit after\
+      \ refresh handled idempotently without double-error).\n     - Verify compact\
+      \ list-only (`reader.isHidden`) stays at zero prefetch, manual retry (`Load\
+      \ Full Message`) after actual failure works, G1 confirmation-exit resume holds,\
+      \ and zero focus/clipboard/ACK side effects occur (`MAC-05`: reading never marks\
+      \ read).\n     - Verify extended `crates/cito-native/tests/support/ui/render_stability.rs`\
+      \ real-producer regressions pass across filter change (`For Me -> Unread` overlapping\
+      \ row + competing bulk locked), close/reopen with exact `Remove…` in flight,\
+      \ late commit receipt past timeout (0 reads on removed row + 1 on survivor after\
+      \ refresh), definitive rejection, and expiry-without-commit once refresh confirms\
+      \ survivor.\n  3. **Cumulative `(G1 U G2 U G3)` Closure of C5 (`V110-C5-VALID-QUOTED-RULE-RENDERED-RAW`\
+      \ + list-container sibling + `V110-C5-POSITIONLESS-RULE-STEALS-LITERAL-LINE`\
+      \ + `V110-C5-LOCAL-MARKDOWN-FALLBACK`)**:\n     - Verify `src/macos/MessageReaderView.swift`\
+      \ (shared by reader & `ActivityExcerpt`, zero second Markdown parser) replaces\
+      \ raw `!indent.contains(\"\\t\")` in `.thematicBreak` matching with CommonMark\
+      \ §2.2 / §5.1 / §5.2 virtual 4-column tab-stop tracking (`tabWidth = 4 - (col\
+      \ % 4)`) walking enclosing containers outermost-to-innermost (`intent?.components.dropFirst().reversed()`),\
+      \ handling `.blockQuote` (`< 4` virtual spaces, `>`, optional 1 virtual space\
+      \ preserving `pendingSpaces = w - 1` on `\\t`) and `.listItem(let ordinal)`\
+      \ (same-line markers and continuation lines), then requiring remaining virtual\
+      \ `indent < 4` and `>= 3` identical `-`/`*`/`_` separated only by spaces/tabs.\n\
+      \     - Verify G1+G2 invariants remain intact (`literalBlockEndLine`, `unboundedLiteralPending`,\
+      \ unfinished fenced `codeBlock` advance, local per-block fallback, exact physical\
+      \ line preservation, adjacent styling, inert HTML/images with `attachment ==\
+      \ false`, and byte-exact `Copy` / `Details…`).\n     - Verify extended `crates/cito-native/tests/support/ui/directory.rs`\
+      \ passes for `>\\t***`, `>  \\t***`, `>>\\t***`, `>   \\t***`, `>     ***`,\
+      \ `>\\t\\t***`, list-nested `- ***` / `1.  item\\n\\n    ***`, plus both G2\
+      \ literal-block witnesses and G1 witnesses.\n  4. **Zero `[REPAIR_REGRESSION]`\
+      \ Across All `12/12` Requirements & Matching-SHA Verification of Rebuilt `0.32.0`\
+      \ Shipping Artifacts**:\n     - Confirm zero `[REPAIR_REGRESSION]` across all\
+      \ `12/12` requirements (`C1..C6`, `P01-MAC05-READ-NO-ACK`, `P02-MARK-ALL-READ-PROMPT`,\
       \ `P03-DISABLED-HUB-HISTORY`, `P04-CROSS-VERSION-SHIMS`, `W01-CAPTURE-AND-SITE-PARITY`,\
       \ `W02-CONSOLIDATION-AND-BOUNDARIES`) and protected `docs/EXPERIENCE.md` contracts.\n\
       \     - Verify matching-SHA receipts on candidate HEAD: `cargo fmt --check`,\
-      \ `cargo clippy --workspace --all-targets -- -D warnings`, both Swift `-warnings-as-errors`\
-      \ typechecks (`-DCITO_HEADLESS_ORACLE` and shipping), full UI + distribution\
-      \ regression cone (`directory`, `oracle_e2e`, `render_stability`, `settlement`,\
-      \ `capabilities`, `distribution` — or full `cargo test --offline --locked -p\
-      \ cito-native --test native -- --test-threads=1`), `cargo build --locked --release`\
-      \ @ `0.32.0`, `8/8` strict `codesign --verify --deep --strict`, `0/0 HeadlessOracle`\
-      \ (`nm`/`strings`) in shipping `bin/cito-ui-darwin-arm64`, `bin/cito-native-darwin-arm64\
-      \ --version` == `cito v0.32.0`, and isolated packaged `0.32.0` `daemon <-> AppKit`\
-      \ smoke.\n  5. **Strict Boundaries & Prohibitions Audit**:\n     - `v1..v109`\
-      \ and ALL 7 `DONE` `v110` steps strictly immutable;\n     - `crates/cito-native/Cargo.toml`\
+      \ `git diff --check`, `cargo clippy --workspace --all-targets -- -D warnings`,\
+      \ both Swift `-warnings-as-errors` typechecks (`-DCITO_HEADLESS_ORACLE` and\
+      \ shipping), full `--test native -- --test-threads=1` (or full UI + distribution\
+      \ regression cone: `directory`, `oracle_e2e`, `render_stability`, `settlement`,\
+      \ `capabilities`, `distribution`), `cargo build --locked --release` @ `0.32.0`,\
+      \ `8/8` strict `codesign --verify --deep --strict`, `0/0 HeadlessOracle` (`nm`/`strings`)\
+      \ in shipping `bin/cito-ui-darwin-arm64`, `bin/cito-native-darwin-arm64 --version`\
+      \ == `cito v0.32.0`, and isolated packaged `0.32.0` `daemon <-> AppKit` smoke.\n\
+      \  5. **Strict Boundaries & Prohibitions Audit**:\n     - `v1..v109` and ALL\
+      \ 8 `DONE` `v110` steps strictly immutable;\n     - `crates/cito-native/Cargo.toml`\
       \ unchanged at `0.32.0`;\n     - Branch `ux/experience-rebuild` only (`main`\
-      \ untouched);\n     - Prior immutable gate reports `/tmp/cito-v110-gate.full-6d554914.report.json`\
-      \ and `/tmp/cito-v110-gate.delta-381e8645.report.json` preserved untouched;\n\
-      \     - Zero deployment/release/tag/Pages/Homebrew/`/Applications`/`~/Applications/Cito\
+      \ untouched);\n     - All three prior immutable gate reports (`/tmp/cito-v110-gate.full-6d554914.report.json`,\
+      \ `/tmp/cito-v110-gate.delta-381e8645.report.json`, `/tmp/cito-v110-gate.delta-21163cba.report.json`)\
+      \ preserved untouched;\n     - Zero deployment/release/tag/Pages/Homebrew/`/Applications`/`~/Applications/Cito\
       \ Candidates`/`~/.cito` mutations;\n     - English-only UI/code/docs with vendor-neutral\
       \ examples (`personal`, `work`, `alice`, `bob`, `acme/service`, `https://id.example.com`);\n\
       \     - Zero human notifications; explicit `UNPROVEN` exclusions only for genuinely\
@@ -84353,23 +84371,24 @@ phases:
       Admit:\n- Emit validated `gate.report.v2` (`PHASE_GATE / DELTA`, `0 exemptions`,\
       \ immutable per-SHA report path `/tmp/cito-v110-gate.delta-<sha8>.report.json`)\
       \ with PASS/FAIL verdict bound to exact candidate HEAD SHA, proving `12/12`\
-      \ requirements (`C4` and `C5` freshly proven against `G1 U G2` on candidate\
-      \ HEAD; `10/12` unchanged requirements anchored to `/tmp/cito-v110-gate.full-6d554914.report.json`\
-      \ + `/tmp/cito-v110-gate.delta-381e8645.report.json` under empty `git diff 6d554914..HEAD\
-      \ -- crates/cito-native/src/core site packaging` with zero `[REPAIR_REGRESSION]`),\
-      \ matching-SHA fmt/clippy/Swift/UI+distribution-cone/release/codesign/0-HeadlessOracle/isolated-smoke\
+      \ requirements (`C4` and `C5` freshly proven against `G1 U G2 U G3` on candidate\
+      \ HEAD; `10/12` unchanged requirements anchored to `/tmp/cito-v110-gate.full-6d554914.report.json`,\
+      \ `/tmp/cito-v110-gate.delta-381e8645.report.json`, and `/tmp/cito-v110-gate.delta-21163cba.report.json`\
+      \ under empty `git diff 6d554914..HEAD -- crates/cito-native/src/core site packaging`\
+      \ with zero `[REPAIR_REGRESSION]`), matching-SHA fmt/clippy/Swift/UI+distribution-cone/release/codesign/0-HeadlessOracle/isolated-smoke\
       \ receipts, strict boundary audit, and clean `git status --porcelain`.\n\nRecovery:\n\
       - On FAIL, list every blocking counterexample with exact `path:line` and smallest\
       \ replaceable cut-set; do not modify repository files."
     verification: Read-only fresh independent PHASE_GATE / DELTA (gate.report.v2,
-      0 exemptions, immutable per-SHA report path) anchored to BOTH /tmp/cito-v110-gate.full-6d554914.report.json
-      (git:6d55491445f4b0232cfcb1780af144230fdc93e2) and /tmp/cito-v110-gate.delta-381e8645.report.json
-      (git:381e864541f6a2ac62a9ad432e4cb023a8300a4c), verifying empty `git diff 6d554914..HEAD
+      0 exemptions, immutable per-SHA report path) anchored to ALL THREE prior immutable
+      reports (/tmp/cito-v110-gate.full-6d554914.report.json, /tmp/cito-v110-gate.delta-381e8645.report.json,
+      /tmp/cito-v110-gate.delta-21163cba.report.json), verifying empty `git diff 6d554914..HEAD
       -- crates/cito-native/src/core site packaging` (or failing/escalating if touched),
-      cumulative (G1 U G2) C4 & C5 closure, zero [REPAIR_REGRESSION] across all 12/12
-      requirements and protected docs/EXPERIENCE.md contracts, matching-SHA Swift/UI+distribution
-      cone/release/codesign/0-HeadlessOracle/isolated-smoke receipts at 0.32.0, and
-      all strict boundaries; git status --porcelain must remain clean.
+      cumulative (G1 U G2 U G3) C4 & C5 closure, zero [REPAIR_REGRESSION] across all
+      12/12 requirements and protected docs/EXPERIENCE.md contracts, matching-SHA
+      Swift/UI+distribution cone/release/codesign/0-HeadlessOracle/isolated-smoke
+      receipts at 0.32.0, and all strict boundaries; git status --porcelain must remain
+      clean.
     evidence_template: '## Gate Report
 
       - Validated `gate.report.v2` (immutable per-SHA path): </tmp/cito-v110-gate.delta-<sha8>.report.json>
@@ -84418,6 +84437,7 @@ phases:
     - src/macos/UIPrimitives.swift
     - src/macos/HeadlessOracle.swift
     - src/macos/Models.swift
+    - src/macos/WorkspaceState.swift
     - src/macos/MessageReaderView.swift
     - src/macos/InboxSurface.swift
     - src/macos/DirectorySurface.swift
@@ -84435,7 +84455,7 @@ phases:
     - site/docs/guide.html
     - site/docs/architecture.html
     depends_on:
-    - v110.repair-c4-c5-pivot
+    - v110.repair-c4-c5-closure-final
     agent: gate-reviewer
   - id: v110.daemon-authority-and-settlement
     name: 'Rust Daemon Pre-Consolidation Remediation: OIDC Established DTO Projection
@@ -85096,3 +85116,162 @@ phases:
       typechecks, cargo build --locked --release (/tmp/cito-v110-pivot-release.log),
       8/8 strict deep codesign, cito v0.32.0, 0/0 HeadlessOracle (nm/strings), isolated
       packaged 0.32.0 daemon <-> AppKit smoke (/tmp/cito-v110-pivot-smoke.log) PASS.'
+  - id: v110.repair-c4-c5-closure-final
+    name: 'Final C4+C5 DSE Closure: Navigation/Timeout Settlement Epoch + CommonMark
+      Tab-Stop Container Rule Guard & Release Closure'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Architect\
+      \ Ruling (`local:sig_4ada8974a5e9444b9a3fc13fa371946c`) over prior immutable\
+      \ gate reports:\n  - `/tmp/cito-v110-gate.full-6d554914.report.json` (`git:6d55491445f4b0232cfcb1780af144230fdc93e2`)\n\
+      \  - `/tmp/cito-v110-gate.delta-381e8645.report.json` (`git:381e864541f6a2ac62a9ad432e4cb023a8300a4c`)\n\
+      \  - `/tmp/cito-v110-gate.delta-21163cba.report.json` (`git:21163cbac6351c7607cde68536e343ea2802ee22`)\n\
+      - Close cumulative counterexamples `(G1 U G2 U G3)` across C4 (`V110-C4-DELETE-FENCE-LOST-BEFORE-KNOWN-OUTCOME`)\
+      \ and C5 (`V110-C5-VALID-QUOTED-RULE-RENDERED-RAW` + list-container sibling)\
+      \ via downward-projected typed state and CommonMark tab-stop container tracking,\
+      \ without introducing a second Markdown parser or touching Rust core/site/packaging.\n\
+      \nDeliver:\n1. **C4 (`V110-C4-DELETE-FENCE-LOST-BEFORE-KNOWN-OUTCOME`) — Navigation/Visit\
+      \ Decoupling, Exact Hub+Filter Overlap & 3-Way Settlement Epoch (`minQuerySeq`)**:\n\
+      \   - **Decouple in-flight mutations from navigation/visit resets**: `resetDirectoryActionContext()`\
+      \ (invoked by `selectWorkspace`, `endDirectoryVisit()`, and `closeDirectoryPanel()`)\
+      \ MUST call `resetActivitySelection()` ONLY — never clearing `pendingActivityDeletions`\
+      \ or `pendingBulkActivityRequest` while daemon mutations remain unsettled. Keep\
+      \ competing protected bulk actions disabled across all scopes and visits while\
+      \ `pendingBulkActivityRequest != nil`.\n   - **Exact Hub + Filter overlap on\
+      \ `PendingActivityDeletion.bulkClear`**: cover an `ActivityItem` whenever `(targetScope.directoryHub.isEmpty\
+      \ || targetScope.directoryHub == item.hub)` AND filter membership overlaps (exact\
+      \ properties on `ActivityItem` in `src/macos/Models.swift` / `src/macos/DirectoryCell.swift`:\
+      \ `.all` covers all rows; `.me` / For Me covers incoming Human rows `item.isIncomingHuman`\
+      \ (`outbound != true && target_harness == \"human\"`); `.unread` covers `item.isUnreadHuman`\
+      \ (`unread && isIncomingHuman`)).\n   - **3-way settlement reducer (`.committed`\
+      \ vs `.rejected` vs `.timedOut`) with monotonic refresh-query epoch (`minQuerySeq`)**:\n\
+      \     - Do NOT route `scheduleReceiptExpiry` timeout (`src/macos/Companion.swift:684-699`)\
+      \ through the same blind `failed: true` branch as definitive daemon `op: \"\
+      error\"` / `writeFrame` `EPIPE`.\n     - `.rejected` (definitive daemon error\
+      \ receipt or `writeFrame` failure): remove the deletion fence immediately, clear\
+      \ matching `pendingBulkActivityRequest`, show the error notice, and call `loadVisibleActivityBody()`\
+      \ immediately (1 eligible read restored).\n     - `.committed` (definitive commit\
+      \ receipt / correlated `state` or `directory` receipt): retire `activitySnapshot\
+      \ = nil`, remove the deletion fence, clear matching `pendingBulkActivityRequest`,\
+      \ issue `queryDirectory()` if `directoryVisible && activeDirectoryMode == .activity`\
+      \ (for BOTH `exact` and `bulk`, or mark `directoryDirty = true` when closed/in\
+      \ `.directory` mode), and let the refreshed projection load any survivor once\
+      \ (0 reads on removed rows).\n     - `.timedOut` (receipt deadline expired —\
+      \ outcome unknown): transition the entry to `.awaitingRefresh(minQuerySeq)`\
+      \ (monotonic `UInt64` sequence assigned to the next outgoing Activity `open_directory`/`query_directory`,\
+      \ so any already-in-flight pre-timeout `directory` response with `seq < minQuerySeq`\
+      \ CANNOT clear the fence), do NOT call `loadVisibleActivityBody()` yet, keep\
+      \ competing bulk locked if `bulkClear`, and immediately call `queryDirectory()`\
+      \ when `directoryVisible && activeDirectoryMode == .activity` (for BOTH `exact`\
+      \ and `bulk`; otherwise mark `directoryDirty = true` so reopen/mode-switch issues\
+      \ a query `>= minQuerySeq`). Clear `.awaitingRefresh` (and its `pendingBulkActivityRequest`)\
+      \ BEFORE `loadVisibleActivityBody()` in `renderActivityRows` / `Companion.swift`\
+      \ `frame.op == \"directory\"` projection handling only when an authoritative\
+      \ correlated Activity projection with `querySeq >= minQuerySeq` covering the\
+      \ target Hub (`projectedHub.isEmpty` for `All Hubs` bulk clear, or `projectedHub.isEmpty\
+      \ || projectedHub == targetHub` for single-Hub) lands — OR when the late commit/error\
+      \ receipt itself arrives (handling late commit after refresh idempotently by\
+      \ retiring stale `activitySnapshot` without double-error).\n   - **Preserve\
+      \ G1+G2 invariants**: compact list-only (`reader.isHidden`) zero-prefetch, manual\
+      \ retry (`Load Full Message`) after actual failure (never setting `attemptedActivityBody`\
+      \ while fenced), confirmation-exit resume (Escape/Cancel/stale revalidation\
+      \ across bulk, single-row `Remove…`, and sibling `directoryPanel` confirmations),\
+      \ both `deleteActivity` arms (direct read + unread sheet), no 80-row cap on\
+      \ `.bulkClear`, and zero focus/clipboard/ACK side effects (`MAC-05`: reading\
+      \ never marks read).\n   - **Test closure (`crates/cito-native/tests/support/ui/render_stability.rs`)**:\
+      \ verify real-producer pages across filter change (`For Me -> Unread` with overlapping\
+      \ row + competing bulk action locked), close/reopen with exact `Remove…` in\
+      \ flight, late commit receipt past timeout (0 reads on removed row + 1 on survivor\
+      \ after refresh), definitive rejection, and expiry-without-commit once refresh\
+      \ confirms survivor.\n\n2. **C5 (`V110-C5-VALID-QUOTED-RULE-RENDERED-RAW` +\
+      \ list-container sibling) — CommonMark §2.2 / §5.1 / §5.2 Virtual 4-Column Tab-Stop\
+      \ Container Rule Guard**:\n   - In `src/macos/MessageReaderView.swift` (`.thematicBreak`\
+      \ matcher, shared by reader & `ActivityExcerpt`, keeping single/two-pass Foundation\
+      \ intent projection with zero second Markdown parser), replace raw `!indent.contains(\"\
+      \\t\")` with CommonMark §2.2 / §5.1 / §5.2 virtual 4-column tab-stop tracking\
+      \ (`tabWidth = 4 - (col % 4)`) walking enclosing containers outermost-to-innermost\
+      \ (`intent?.components.dropFirst().reversed()`):\n     - `.blockQuote`: consume\
+      \ `< 4` virtual spaces, require `>`, advance `col += 1`, and consume at most\
+      \ 1 optional virtual space after `>` (preserving `pendingSpaces = w - 1` when\
+      \ followed by `\\t`, so `>\\t***` leaves `2 < 4` content spaces and `>  \\t***`\
+      \ leaves `2 < 4`, while `>   \\t***`, `>     ***`, and `>\\t\\t***` reach `>=\
+      \ 4` and return `false`).\n     - `.listItem(let ordinal)`: account for list-enclosed\
+      \ rules (`- ***`, `* ---`, `1. ***`, and continuation lines like `1.  item\\\
+      n\\n    ***` using list item virtual start column from earlier positioned runs\
+      \ in that `listItem` component, or same-line marker consumption).\n     - After\
+      \ all enclosing containers, require remaining virtual `indent < 4` followed\
+      \ by `>= 3` identical `-`, `*`, or `_` characters separated only by spaces/tabs.\n\
+      \   - **Preserve G1+G2 invariants**: `literalBlockEndLine`, `unboundedLiteralPending`,\
+      \ unfinished fenced `codeBlock` advance, local per-block fallback (never whole-document\
+      \ flattening), exact physical line preservation (every line once, no duplication/loss),\
+      \ inert HTML/images (`attachment == false`), and byte-exact `Copy` / `Details…`.\n\
+      \   - **Test closure (`crates/cito-native/tests/support/ui/directory.rs`)**:\
+      \ extend with `>\\t***`, `>  \\t***`, `>>\\t***`, `>   \\t***`, `>     ***`,\
+      \ `>\\t\\t***`, and list-nested `- ***` / `1.  item\\n\\n    ***`, alongside\
+      \ both G2 literal-block witnesses, asserting exact styling, inert HTML/images,\
+      \ and byte-exact `Copy` / `Details…`.\n\n3. **Verification & Release Closure\
+      \ (Unchanged Version `0.32.0`)**:\n   - Execute on exact candidate HEAD:\n \
+      \    1. `cargo fmt --check` and `git diff --check`\n     2. `test -z \"$(git\
+      \ diff 6d554914..HEAD -- crates/cito-native/src/core site packaging)\"`\n  \
+      \   3. `cargo clippy --workspace --all-targets -- -D warnings`\n     4. Both\
+      \ Swift `-warnings-as-errors` typechecks (`-DCITO_HEADLESS_ORACLE` and shipping\
+      \ without `HeadlessOracle.swift`)\n     5. Full `cargo test --offline --locked\
+      \ -p cito-native --test native -- --test-threads=1` (or targeted UI + distribution\
+      \ regression cone: `directory`, `oracle_e2e`, `render_stability`, `settlement`,\
+      \ `capabilities`, `distribution`)\n     6. `cargo build --locked --release`\
+      \ at unchanged `0.32.0` restaging `bin/**` + `plugins/*/bin/**`\n     7. `8/8`\
+      \ strict `codesign --verify --deep --strict` across `bin/**` and `plugins/*/bin/**`\n\
+      \     8. `0/0 HeadlessOracle` (`nm` / `strings`) on shipping `bin/cito-ui-darwin-arm64`\n\
+      \     9. `bin/cito-native-darwin-arm64 --version` == `cito v0.32.0`\n     10.\
+      \ Isolated packaged `0.32.0` `daemon <-> AppKit` smoke under a temporary `CITO_STATE_DIR`\
+      \ (zero writes to `~/.cito`, `/Applications`, or `~/Applications/Cito Candidates`).\n\
+      \nBoundary:\n- scope.allowed_paths: `src/macos/Companion.swift`, `src/macos/DirectorySurface.swift`,\
+      \ `src/macos/InboxSurface.swift`, `src/macos/MessageReaderView.swift`, `src/macos/UIPrimitives.swift`,\
+      \ `src/macos/WorkspaceState.swift`, `src/macos/Models.swift`, `crates/cito-native/tests/support/ui/render_stability.rs`,\
+      \ `crates/cito-native/tests/support/ui/directory.rs`, `bin/**`, `plugins/*/bin/**`\n\
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/Cargo.toml`, `crates/cito-native/Cargo.lock`,\
+      \ `crates/cito-native/src/**`, `docs/**`, `site/**`, `packaging/**`, `~/.cito/**`,\
+      \ `/Applications/**`, `~/Applications/Cito Candidates/**`\n- Branch `ux/experience-rebuild`\
+      \ only (`main` untouched); version `0.32.0` unchanged; `v1..v109` and ALL 8\
+      \ `DONE` `v110` steps strictly immutable; zero deployment/release/tags/Pages/Homebrew/Applications/`~/.cito`\
+      \ mutations; English-only UI/code/docs with vendor-neutral examples (`personal`,\
+      \ `work`, `alice`, `bob`, `acme/service`, `https://id.example.com`); zero human\
+      \ notifications.\n\nAdmit:\n- Cumulative `(G1 U G2 U G3)` C4 (navigation/visit-decoupled\
+      \ `pendingActivityDeletions` & `pendingBulkActivityRequest`, exact Hub+filter\
+      \ overlap using `isIncomingHuman`/`isUnreadHuman`, 3-way `.committed`/`.rejected`/`.timedOut`\
+      \ reducer with monotonic `minQuerySeq` refresh epoch + real-producer `render_stability.rs`\
+      \ regressions) and C5 (CommonMark §2.2/§5.1/§5.2 virtual 4-column tab-stop container\
+      \ `.thematicBreak` matcher covering `.blockQuote` and `.listItem` + `directory.rs`\
+      \ regressions) pass with zero `[REPAIR_REGRESSION]` on protected `docs/EXPERIENCE.md`\
+      \ contracts; `git diff 6d554914..HEAD -- crates/cito-native/src/core site packaging`\
+      \ is empty; exact-HEAD `cargo fmt --check`, `git diff --check`, `cargo clippy\
+      \ --workspace --all-targets -- -D warnings`, both Swift `-warnings-as-errors`\
+      \ typechecks, full `--test native -- --test-threads=1` (or UI+distribution cone),\
+      \ `cargo build --locked --release` @ `0.32.0`, `8/8` strict `codesign`, `0/0\
+      \ HeadlessOracle` (`nm`/`strings`), `cito v0.32.0`, and isolated packaged `0.32.0`\
+      \ `daemon <-> AppKit` smoke all PASS; clean commit and clean `git status --porcelain`.\n\
+      \nRecovery:\n- Repair via minimal downward-projected Swift changes (`Pi_down`)\
+      \ and DSE sibling closure without weakening assertions, adding a second Markdown\
+      \ parser, bumping `0.32.0`, or touching blocked paths/branches."
+    verification: cargo fmt --check && git diff --check && test -z "$(git diff 6d554914..HEAD
+      -- crates/cito-native/src/core site packaging)" && cargo clippy --workspace
+      --all-targets -- -D warnings && swiftc -typecheck -warnings-as-errors -target
+      arm64-apple-macos13.0 -DCITO_HEADLESS_ORACLE src/macos/*.swift && swiftc -typecheck
+      -warnings-as-errors -target arm64-apple-macos13.0 $(ls src/macos/*.swift | grep
+      -v HeadlessOracle.swift) && cargo test --offline --locked -p cito-native --test
+      native -- --test-threads=1 && cargo build --locked --release
+    refs:
+    - src/macos/Companion.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/DirectoryCell.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/MessageReaderView.swift
+    - src/macos/UIPrimitives.swift
+    - src/macos/WorkspaceState.swift
+    - src/macos/Models.swift
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    - crates/cito-native/tests/support/ui/directory.rs
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v110.repair-c4-c5-pivot
+    agent: senior-engineer
