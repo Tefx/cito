@@ -85950,7 +85950,7 @@ phases:
   - id: v110.repair-c5-gap-and-link-label
     name: Close C5 Reference-Tail, Inline-Code Link-Label & Positionless Image-Gap
       Closure + Release Closure
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Monotonic\
       \ Tier-1 closure (`11/12 PROVEN`, `C5` only remaining) executing the exact Architect\
@@ -86088,3 +86088,5 @@ phases:
     depends_on:
     - v110.repair-c5-image-and-literal-setext
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-18T16:05:02.463166Z'
