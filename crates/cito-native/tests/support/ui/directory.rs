@@ -8211,7 +8211,7 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
         send_fixture(
             &f,
             p,
-            json!({"op":"directory","peers":[],"activity":[{"hub":"personal","signal_id":"one","listener_id":"inbox","from_user":"alice","from_host_name":"desktop","from_scoped_id":"personal:sender","can_reply":true,"target_harness":"human","target_title":"Inbox","message":message,"created_at":"2030-01-01T00:00:00Z","unread":false}]}),
+            json!({"op":"directory","peers":[],"activity":[{"hub":"personal","signal_id":"one","listener_id":"inbox","from_user":"alice","from_host_name":"desktop","from_scoped_id":"personal:sender","can_reply":true,"target_harness":"human","target_title":"Inbox","message":message,"created_at":"2030-01-01T00:00:00Z","unread":true}],"activity_unread_count":1}),
         );
         inspect(&f, p).directory("reader_text")
     };
@@ -8301,14 +8301,14 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
         body
     };
     let url = "https://id.example.com/x";
-    let check_link = |source: &str, label: &str, suffix: &str| {
-        let body = check_body(source, &format!("{label}\n\n⸻{suffix}"));
+    let check_tail = |source: &str, rendered: &str, label: &str, target: &str| {
+        let body = check_body(source, rendered);
         let runs = body["runs"].as_array().unwrap();
         let linked: String = runs
             .iter()
             .filter(|r| r["link"] != "")
             .map(|r| {
-                assert_eq!(r["link"], url);
+                assert_eq!(r["link"], target, "{source:?}");
                 assert_eq!(r["size"], 16);
                 assert_eq!(r["bold"], false);
                 assert_eq!(r["monospace"], false);
@@ -8318,9 +8318,99 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
         assert_eq!(linked, label, "{source:?}");
         assert_eq!(
             inspect(&f, p).directory("act_msg:personal:one")["text"],
-            label
+            rendered.lines().next().unwrap().trim(),
+            "{source:?}"
         );
+        body
     };
+    let check_link = |source: &str, label: &str, suffix: &str| {
+        check_tail(source, &format!("{label}\n\n⸻{suffix}"), label, url);
+    };
+    let docs = format!("[Docs]({url})");
+    let image = format!("![alt]({url})");
+    for (token, text, label) in [(&docs, "Docs", "Docs"), (&image, image.as_str(), "")] {
+        for foreign in ["<span title=\"[draft](\">body</span>", "then [draft]("] {
+            for (raw, visible) in [
+                (format!("{token} {foreign}"), format!("{text} {foreign}")),
+                (format!("{foreign} {token}"), format!("{foreign} {text}")),
+            ] {
+                check_tail(
+                    &format!("{raw}\n\n***"),
+                    &format!("{visible}\n\n⸻"),
+                    label,
+                    url,
+                );
+            }
+        }
+        check_tail(
+            &format!("{token} <!-- [draft]( -->\n\n***"),
+            &format!("{text} <!-- [draft]( -->\n\n⸻"),
+            label,
+            url,
+        );
+    }
+    for (source, rendered, code) in [
+        (
+            format!("{docs} `[draft](\n`"),
+            "Docs [draft]( ",
+            "[draft]( ",
+        ),
+        (
+            format!("`[draft](\n[inner](` {docs}"),
+            "[draft]( [inner]( Docs",
+            "[draft]( [inner](",
+        ),
+        (
+            format!("``[draft](\n`` {docs}"),
+            "[draft](  Docs",
+            "[draft]( ",
+        ),
+        (format!("``ab\ncd`` `xyz` {docs}"), "ab cd xyz Docs", "xyz"),
+    ] {
+        let body = check_tail(
+            &format!("{source}\n\n***"),
+            &format!("{rendered}\n\n⸻"),
+            "Docs",
+            url,
+        );
+        assert!(body["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["text"] == code && r["monospace"] == true && r["link"] == ""));
+    }
+    let unicode = format!("{url}/a\u{00a0}b");
+    let encoded = format!("{url}/a%C2%A0b");
+    for (raw, label) in [
+        (format!("[Docs]({unicode})"), "Docs"),
+        (format!("[Docs](<{unicode}>)"), "Docs"),
+        (format!("<{unicode}>"), unicode.as_str()),
+    ] {
+        check_tail(
+            &format!("{raw}\n\n***"),
+            &format!("{label}\n\n⸻"),
+            label,
+            &encoded,
+        );
+    }
+    for raw in [
+        format!("![alt]({unicode})"),
+        format!("![]({unicode})"),
+        format!("[]({url})"),
+        format!("\\![]({url})"),
+        format!("See []({url})"),
+        format!("{docs}[]({url})"),
+    ] {
+        check_tail(&format!("{raw}\n\n***"), &format!("{raw}\n\n⸻"), "", "");
+    }
+    for raw in [
+        format!("[Docs]({unicode} \"a\n    ---\nb\")"),
+        format!("See []({url} \"a\n    ---\nb\")"),
+        format!("{docs}[]({url} \"a\n    ---\nb\")"),
+    ] {
+        let source = format!("{raw}\n\n***");
+        check_tail(&source, &source, "", "");
+    }
     for (label, rendered) in [
         ("`code`", "code"),
         ("*a* `b` plain", "a b plain"),
@@ -8478,6 +8568,40 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
         "***",
     );
     check_gap("Heading", "![\n    ***\n](https://id.example.com/x)", "***");
+    check_gap(
+        "Heading",
+        &format!("\\![\n]({url} \"a\n    ---\nb\")"),
+        "***",
+    );
+    for marker in ["---", "***", "___"] {
+        for (literal, separator) in [
+            (format!("[\n]({url} \"a\n    {marker}\nb\")"), "\n\n"),
+            (format!("[ref]: {url} \"a\n    {marker}\nb\""), "\n\n"),
+            (
+                format!("- [\n  ]({url} \"a\n      {marker}\n  b\")"),
+                "\n\n  ",
+            ),
+            (
+                format!("> [\n> ]({url} \"a\n>     {marker}\n> b\")"),
+                "\n>\n> ",
+            ),
+        ] {
+            let body = check_tail(
+                &format!("# Heading\n\n{literal}{separator}***\n\n**Next**"),
+                &format!("Heading\n\n{literal}\n\n⸻\n\nNext"),
+                "",
+                "",
+            );
+            check_literal_lines(&body, &literal);
+            for (part, size) in [("Heading", 21), ("Next", 16)] {
+                assert!(body["runs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["text"] == part && r["size"] == size && r["bold"] == true));
+            }
+        }
+    }
     for rule in ["***", "---", "___"] {
         let unresolved = format!("![\n]({url} \"a\n    {rule}\nb\")");
         check_gap("Heading", &format!("![](x)\n\n{unresolved}"), rule);
@@ -8754,6 +8878,7 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
             excerpt
         );
     }
+    assert_eq!(f.frames_for(p, "ack_signals").count(), 0);
 }
 
 #[test]

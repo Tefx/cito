@@ -174,7 +174,7 @@ final class MessageReaderView: NSView {
                 guard consume(through: ">", rejecting: "<") else { return nil }
             } else {
                 var parens = 0
-                while let c = s.first, !c.isWhitespace {
+                while let c = s.first, c != " " && c != "\t" {
                     s = s.dropFirst()
                     if c == "\\" { _ = s.popFirst() }
                     else if c == "(" { parens += 1 }
@@ -203,8 +203,48 @@ final class MessageReaderView: NSView {
             }
             return nil
         }
-        // Same-line runs share the scan, except only links admit angle autolinks.
-        var checkedLabelLines = (link: 0, image: 0)
+        func hasSameLineFollower(after index: Int, on line: Int) -> Bool {
+            for next in runs.dropFirst(index + 1) {
+                guard next.presentationIntent == positionedIntent,
+                      (next.inlinePresentationIntent ?? []).intersection([.lineBreak, .softBreak]).isEmpty else { break }
+                if let position = next.markdownSourcePosition { return position.startLine == line }
+            }
+            return false
+        }
+        func afterLabel(_ suffix: Substring, allowAutolink: Bool) -> Substring? {
+            var rest = suffix
+            while let c = rest.popFirst() {
+                if c == "\\" { _ = rest.popFirst() }
+                else if c == "`" {
+                    let more = rest.prefix { $0 == "`" }
+                    rest = rest[more.endIndex...]
+                    if let closing = closingTicks(in: rest.utf8, count: more.count + 1) {
+                        rest = rest[closing.upperBound...]
+                    }
+                } else if c == ">", allowAutolink { return rest }
+                else if c == "]" {
+                    return rest.first == "(" || rest.first == "[" ? afterClosedTail(rest) : rest
+                }
+            }
+            return nil
+        }
+        // Empty labels vanish from Foundation's runs. Only inspect source not
+        // owned by a positioned run; positionless images have their own pass.
+        func checkElidedTrailingLinks(_ suffix: Substring) -> Bool {
+            var rest = suffix
+            while let c = rest.popFirst() {
+                if c == "\\" { _ = rest.popFirst() }
+                else if c == "!", rest.first == "[" { rest = rest.dropFirst() }
+                else if c == "[" {
+                    guard rest.popFirst() == "]", let after = afterClosedTail(rest) else { return false }
+                    literalBlocks.insert(positionedIntent)
+                    rest = after
+                }
+            }
+            return true
+        }
+        var lineOriginAnchor = (line: 0, byteOffset: 0, column: 1)
+        var lineFloor = (line: 0, index: source.startIndex)
         var blockOpeningLine: [PresentationIntent?: Int] = [:]
         var literalRuns: [Int: String] = [:]
         var positions = [ClosedRange<Int>?](repeating: nil, count: runs.count)
@@ -237,7 +277,7 @@ final class MessageReaderView: NSView {
             guard start > 0, start <= end, end <= lines.count else { continue }
             if logicalLine != position.startLine { columnCorrection = 0 }
             logicalLine = position.endLine
-            var afterMultilineCode: String.Index?
+            var runUpperBoundOnEnd: String.Index?
             if start == end, inline.contains(.inlineHTML) {
                 let raw = String(String.UnicodeScalarView(parsed[run.range].unicodeScalars))
                 let parts = raw.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
@@ -253,7 +293,11 @@ final class MessageReaderView: NSView {
                     } else {
                         literalBlocks.insert(positionedIntent)
                     }
-                    columnCorrection = lines[end - 1].utf8.distance(from: lines[end - 1].utf8.startIndex, to: closing.upperBound) - position.endColumn
+                    runUpperBoundOnEnd = closing.upperBound
+                    let bytes = lines[end - 1].utf8
+                    let afterHTML = bytes.distance(from: bytes.startIndex, to: closing.upperBound)
+                    columnCorrection = afterHTML - position.endColumn
+                    lineOriginAnchor = (end, afterHTML, position.endColumn + 1)
                 }
             } else if start == end, inline.contains(.code) {
                 // Code text has already replaced newlines with spaces. Use
@@ -283,51 +327,52 @@ final class MessageReaderView: NSView {
                 }
                 guard let closing else { continue }
                 let bytes = lines[end - 1].utf8
-                let closingColumn = bytes.distance(from: bytes.startIndex, to: closing.lowerBound)
+                runUpperBoundOnEnd = closing.upperBound
+                let afterTicksByte = bytes.distance(from: bytes.startIndex, to: closing.upperBound)
                 if end > start {
-                    columnCorrection = closingColumn - position.endColumn
-                    afterMultilineCode = closing.upperBound
-                } else if closingColumn != position.endColumn + columnCorrection { continue }
+                    // Foundation counts every closing tick before the next run.
+                    columnCorrection = afterTicksByte - ticks - position.endColumn
+                    lineOriginAnchor = (end, afterTicksByte, position.endColumn + ticks + 1)
+                } else if afterTicksByte - ticks != position.endColumn + columnCorrection { continue }
             }
-            if run.link != nil || run.imageURL != nil,
-               start < end || (run.imageURL == nil ? checkedLabelLines.link : checkedLabelLines.image) != end,
-               index + 1 == runs.count || runs[index + 1].presentationIntent != positionedIntent ||
-               runs[index + 1].link != run.link || runs[index + 1].imageURL != run.imageURL {
-                let line = lines[end - 1]
-                // Formatting and tabs can shift either edge of a label. Require all
-                // candidate tails on the physical line to close, regardless of width.
-                var rest = line[(afterMultilineCode ?? line.startIndex)...]
-                var openBrackets = 0
-                var sawClosed = false
-                var sawUnclosed = false
-                while let c = rest.popFirst() {
-                    if c == "\\" { _ = rest.popFirst() }
-                    else if c == "`" {
-                        let more = rest.prefix { $0 == "`" }
-                        rest = rest[more.endIndex...]
-                        if let closing = closingTicks(in: rest.utf8, count: more.count + 1) {
-                            rest = rest[closing.upperBound...]
-                        }
-                    } else if c == "[" { openBrackets += 1 }
-                    else if c == "<", start == end, run.imageURL == nil,
-                            let stop = rest.firstIndex(where: { $0 == ">" || $0 == "<" || $0.isWhitespace }), rest[stop] == ">" {
-                        sawClosed = true
-                        rest = rest[rest.index(after: stop)...]
-                    } else if c == "]", openBrackets > 0 || start < end {
-                        if openBrackets > 0 { openBrackets -= 1 }
-                        if rest.first == "(" || rest.first == "[" {
-                            guard let after = afterClosedTail(rest) else { sawUnclosed = true; break }
-                            rest = after
-                        }
-                        sawClosed = true
+            let line = lines[end - 1]
+            let hasLabel = run.link != nil || run.imageURL != nil
+            if lineOriginAnchor.line != end {
+                // Continuation indentation may have been stripped before inline
+                // columns were measured. Rebase once at the first run on the line.
+                let prefix = line.utf8.prefix { $0 == 32 || $0 == 9 || $0 == 62 }.count
+                let column = start == end ? position.startColumn : 1
+                let offset = start == end && hasLabel && prefix > 0 && line.dropFirst(prefix).first == "["
+                    ? prefix + 1 : max(prefix, column - 1)
+                lineOriginAnchor = (end, offset, column)
+            }
+            if lineFloor.line != end { lineFloor = (end, line.startIndex) }
+            func sourceIndex(at column: Int) -> String.Index {
+                let offset = lineOriginAnchor.byteOffset + max(0, column - lineOriginAnchor.column)
+                let index = line.utf8.index(line.startIndex, offsetBy: offset, limitedBy: line.endIndex) ?? line.endIndex
+                return max(lineFloor.index, index)
+            }
+            let myAfterIndex = runUpperBoundOnEnd ?? sourceIndex(at: position.endColumn + 1)
+            if !hasSameLineFollower(after: index, on: position.endLine) {
+                var rest = line[myAfterIndex...]
+                if hasLabel {
+                    guard let after = afterLabel(rest, allowAutolink: start == end && run.imageURL == nil) else { continue }
+                    rest = after
+                } else if start == end, !inline.contains(.inlineHTML), !inline.contains(.blockHTML), runUpperBoundOnEnd == nil {
+                    // Plain runs own literal brackets too. Advance over the raw
+                    // spelling of escaped punctuation and decoded entities.
+                    rest = line[sourceIndex(at: position.startColumn)...]
+                    for _ in String(String.UnicodeScalarView(parsed[run.range].unicodeScalars)) {
+                        guard let c = rest.popFirst() else { break }
+                        if c == "\\", let next = rest.first, next.isASCII && (next.isPunctuation || next.isSymbol) {
+                            _ = rest.popFirst()
+                        } else if c == "&", let stop = rest.firstIndex(where: { !$0.isLetter && !$0.isNumber && $0 != "#" }),
+                                  rest[stop] == ";" { rest = rest[rest.index(after: stop)...] }
                     }
                 }
-                guard sawClosed && !sawUnclosed else { continue }
-                if start == end {
-                    if run.imageURL == nil { checkedLabelLines.link = end }
-                    else { checkedLabelLines.image = end }
-                }
+                guard checkElidedTrailingLinks(rest) else { continue }
             }
+            lineFloor.index = myAfterIndex
             if position.startLine == position.endLine { lineCorrection += end - start }
             physicalLine = end
             positions[index] = start...end
@@ -488,34 +533,55 @@ final class MessageReaderView: NSView {
                 if case .listItem = component.kind { openedListItems.insert(component.identity) }
             }
         }
-        func matchesRule(_ line: Substring, _ containers: ArraySlice<PresentationIntent.IntentType>,
-                         mustOpenNested: Bool = false) -> Bool {
+        func ruleStart(_ line: Substring, _ containers: ArraySlice<PresentationIntent.IntentType>,
+                       mustOpenNested: Bool = false) -> String.Index? {
             let content = line.drop { $0 == " " || $0 == "\t" }
-            guard let first = content.first else { return false }
+            guard let first = content.first else { return nil }
             guard let container = containers.first else {
-                guard "-*_".contains(first) else { return false }
+                guard "-*_".contains(first) else { return nil }
                 var count = 0
                 for c in content where c != " " && c != "\t" {
-                    guard c == first else { return false }
+                    guard c == first else { return nil }
                     count += 1
                 }
-                return count >= 3
+                return count >= 3 ? content.startIndex : nil
             }
             let rest = containers.dropFirst()
             switch container.kind {
             case .blockQuote:
-                return first == ">" && matchesRule(content.dropFirst(), rest, mustOpenNested: mustOpenNested)
+                guard first == ">" else { return nil }
+                return ruleStart(content.dropFirst(), rest, mustOpenNested: mustOpenNested)
             case .unorderedList, .orderedList:
-                guard let item = rest.first, case .listItem = item.kind else { return false }
+                guard let item = rest.first, case .listItem = item.kind else { return nil }
                 let nested = rest.dropFirst()
                 // A continuation may follow an elided opening. Once a marker is
                 // consumed, all deeper items must also open on this line.
-                if !mustOpenNested && matchesRule(content, nested) { return true }
+                if !mustOpenNested, let start = ruleStart(content, nested) { return start }
                 guard !openedListItems.contains(item.identity),
-                      let tail = listTail(content, ordered: container.kind == .orderedList) else { return false }
-                return matchesRule(tail, nested, mustOpenNested: true)
-            default: return false
+                      let tail = listTail(content, ordered: container.kind == .orderedList) else { return nil }
+                return ruleStart(tail, nested, mustOpenNested: true)
+            default: return nil
             }
+        }
+        func ruleCount(_ text: AttributedString) -> Int {
+            text.runs.count { $0.presentationIntent?.components.first?.kind == .thematicBreak }
+        }
+        let totalRules = ruleCount(parsed)
+        func provenRule(before end: Int, containers: ArraySlice<PresentationIntent.IntentType>) -> Int? {
+            guard !unboundedLiteralPending, lastLine < end else { return nil }
+            let candidates = (lastLine..<end).compactMap { index in
+                ruleStart(lines[index], containers).map { (index, $0) }
+            }
+            guard let first = candidates.first else { return nil }
+            if candidates.count == 1, !lines[lastLine..<first.0].contains(where: { $0.contains("[") }) { return first.0 }
+            // A marker inside an elided title is not a rule. Ask Foundation
+            // with only the candidate marker removed, preserving its containers.
+            for (index, start) in candidates {
+                var probe = source
+                probe.replaceSubrange(start..<lines[index].endIndex, with: "<!--c-->")
+                if let check = try? AttributedString(markdown: probe, options: options), ruleCount(check) < totalRules { return index }
+            }
+            return nil
         }
         for (index, (run, followingLine)) in zip(runs, followingLines).enumerated() {
             let intent = run.presentationIntent
@@ -541,8 +607,7 @@ final class MessageReaderView: NSView {
             if let intent, intent.components.first?.kind == .thematicBreak {
                 let end = min(lines.count, followingLine - 1)
                 let containers = Array(intent.components.dropFirst().reversed())[...]
-                if !unboundedLiteralPending, lastLine < end,
-                   let index = lines[lastLine..<end].firstIndex(where: { matchesRule($0, containers) }) {
+                if let index = provenRule(before: end, containers: containers) {
                     beginLine(index + 1, quoted: quoted)
                     appendLiteral(value)
                     lastLine = index + 1
