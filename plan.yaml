@@ -88205,8 +88205,8 @@ phases:
       - `plan.yaml` v112.fix-2 ([F4a], [F4b], [F5], [F6]); Architect INTERNAL_CONTRACT_REPAIR
       `local:sig_71a2a8a5f78d4cb296e14ad85c19b1ab`.'
   - id: v112.fix-3
-    name: 'Fix v112.gate Parallel PTY Race [F7]: macOS ptsclose() EIO Drain in Narrow-PTY
-      CLI Test Helpers'
+    name: 'Fix v112.gate Parallel Test Races [F7][F8]: macOS PTY Drain, Child-Reader
+      Join & Channel-Test Receipt Sync'
     status: pending
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [F7] crates/cito-native/tests/support/daemon/mcp_and_inbox.rs (`cli_output`,\
@@ -88220,46 +88220,62 @@ phases:
       \ race while preserving the configured `TIOCSWINSZ` (`30x40` / `30x{40,80,120}`),\
       \ separate `stderr` pipe, and exit code.\n  - At crates/cito-native/tests/support/daemon/mcp_and_inbox.rs:4873,\
       \ include `context` and `out` in the `split_once(\"HUBS\\n\")` panic diagnostic\
-      \ without weakening any assertion.\n\nImplementation Notes (Non-Binding):\n\
-      - Grounded in `v112.gate` (`DELTA` on `ed48e62c`, `/tmp/cito-v112-gate.delta-ed48e62c.report.json`),\
-      \ which passed G1/G4, both `cargo test --locked --test native` runs (731/731),\
-      \ and incremental rebuild (`4.04s`), recording one failure on `nextest` (`cli_status_keeps_verified_oidc_identity_in_json_only`\
-      \ panicking at `mcp_and_inbox.rs:4873` despite `ok == true` and `err.is_empty()`),\
-      \ independently reproduced at 17/2,400 under 8-worker concurrency and 0/2,400\
-      \ after keeping `slave` open while draining `master`.\n- Lifting the single\
-      \ witness in `mcp_and_inbox.rs:4928-4958` to its symmetric stdout-capturing\
-      \ PTY sibling in `config_and_hubs.rs:577-604` (both in `crates/cito-native/tests/support/daemon/`)\
-      \ closes the identical `os.close(slave)` + `EIO` discard hazard across the entire\
-      \ test suite (other `openpty` sites in `support/mod.rs:177` and `support/plugins/mod.rs:250,366`\
-      \ only attach `slave` to `stdin` and do not read `master`). Deduplicating the\
-      \ Python PTY runner into one shared helper in `support/daemon/mod.rs` is preferred\
-      \ over keeping two inline copies.\n\nBoundary:\n- Owner: software-engineer on\
-      \ branch ux/experience-rebuild only (main untouched; version 0.32.0 unchanged;\
+      \ without weakening any assertion.\n- [F8] Child-Reader Drain & Channel-Test\
+      \ Receipt Synchronization:\n  - Call `f.stop(child)` after `wait(|| f.exited(child))`\
+      \ and before reading `f.output(child, ...)` across `crates/cito-native/tests/support/plugins/claude.rs:1886`,\
+      \ `crates/cito-native/tests/support/plugins/mod.rs:2697,2772`, `crates/cito-native/tests/support/distribution.rs:712`,\
+      \ and `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs:83` so background\
+      \ stdout/stderr reader threads are deterministically joined before asserting\
+      \ child output.\n  - In `crates/cito-native/tests/support/ui/settings_channels.rs:1255-1267`\
+      \ (`real_daemon_channel_test_owns_only_its_matching_inventory_warning`), ensure\
+      \ the `wait` + `cycle.pump_through` loop observes both the `state` frame (`channel_inventory_test_request_id\
+      \ == request[\"request_id\"]`) AND the matching `channel_test_result` + `settings`\
+      \ (`request_id == request[\"request_id\"]`) frames in `cycle.frames` before\
+      \ indexing `receipts[0]`/`receipts[1]`.\n\nImplementation Notes (Non-Binding):\n\
+      - [F7] Grounded in `v112.gate` (`DELTA` on `ed48e62c`) and fixed in `.vectl/worktrees/v112-fix-3`\
+      \ (`74133c06`: `nextest` passed 731/731 in 332.72s <= 340s; 10/10 stress checks\
+      \ passed 30/30). Deduplicating the Python PTY runner into one shared helper\
+      \ in `support/daemon/mod.rs` is preferred over keeping two inline copies.\n\
+      - [F8] Grounded in the two full `cargo test --locked --test native` runs (`382.00s`\
+      \ & `378.64s`) after `74133c06`: (1) `wait(|| f.exited(child))` observes process\
+      \ exit (`kqueue`) before the background `BufReader` stderr/stdout reader thread\
+      \ finishes draining unless `f.stop(child)` joins it prior to `f.output(child,\
+      \ ...)` (witnessed in `claude_sidecar_socket_dedup_session_fencing_and_eof_cleanup`\
+      \ at `plugins/claude.rs:1886-1889` and lifted across symmetric siblings `plugins/mod.rs:2697-2698,2772-2774`,\
+      \ `distribution.rs:712-713`, and `daemon/mcp_and_inbox.rs:83-84`); (2) in `settings_channels.rs:1255-1267`,\
+      \ pumping only until the `state` frame allows `receipts` to be empty (`len is\
+      \ 0`) before `channel_test_result` and `settings` frames matching `request[\"\
+      request_id\"]` are recorded in `cycle.frames`.\n\nBoundary:\n- Owner: software-engineer\
+      \ on branch ux/experience-rebuild only (main untouched; version 0.32.0 unchanged;\
       \ v1..v111, v112.velocity-cure, v112.fix-1, and v112.fix-2 DONE strictly preserved;\
       \ zero deploys, tags, live-state mutations, or human notifications).\n- scope.allowed_paths:\
       \ [\"crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\", \"crates/cito-native/tests/support/daemon/config_and_hubs.rs\"\
-      , \"crates/cito-native/tests/support/daemon/mod.rs\"]\n- scope.blocked_paths:\
+      , \"crates/cito-native/tests/support/daemon/mod.rs\", \"crates/cito-native/tests/support/plugins/claude.rs\"\
+      , \"crates/cito-native/tests/support/plugins/mod.rs\", \"crates/cito-native/tests/support/distribution.rs\"\
+      , \"crates/cito-native/tests/support/ui/settings_channels.rs\"]\n- scope.blocked_paths:\
       \ [\"plan.yaml\", \"crates/cito-native/src/**\", \"src/macos/**\", \"bin/**\"\
       , \"plugins/*/bin/**\", \"Cargo.lock\"]\n- Rollback class: git revert of worktree\
-      \ commit.\n\nAdmit:\n- [F7] closed across both `mcp_and_inbox.rs` and its symmetric\
-      \ sibling `config_and_hubs.rs` with zero weakened assertions, zero new global\
-      \ locks, and zero changes outside `scope.allowed_paths`.\n- Targeted tests (`cli_status_keeps_verified_oidc_identity_in_json_only`,\
-      \ `cli_status_preserves_available_session_paths_in_pipe_and_narrow_pty`, `cli_terminal_routes_and_redirected_protocol_output`)\
-      \ pass first along with a repeated stress check confirming 0 failures.\n- On\
-      \ final committed code: `cargo clippy --workspace --all-targets -- -D warnings`\
+      \ commit.\n\nAdmit:\n- [F7] and [F8] closed across all seven allowed files with\
+      \ zero weakened assertions, zero new global locks, and zero changes outside\
+      \ `scope.allowed_paths`.\n- Targeted cone (`cli_status_keeps_verified_oidc_identity_in_json_only`,\
+      \ `cli_status_preserves_available_session_paths_in_pipe_and_narrow_pty`, `cli_terminal_routes_and_redirected_protocol_output`,\
+      \ `real_daemon_channel_test_owns_only_its_matching_inventory_warning`, `claude_sidecar_socket_dedup_session_fencing_and_eof_cleanup`)\
+      \ passes first along with a repeated stress check confirming 0 failures.\n-\
+      \ On final committed code: `cargo clippy --workspace --all-targets -- -D warnings`\
       \ (0 warnings); two consecutive clean `cargo test --locked --test native` runs\
       \ (`RUST_TEST_THREADS` default `6`, no `--test-threads=1`, 0 failures, `<= 410s`\
       \ each); one clean `cargo nextest run --locked --test native` (default concurrency,\
       \ 0 failures, `<= 340s`); and clean `git status --porcelain`.\n\nRecovery:\n\
-      - If repeated stress or parallel runs surface any residual PTY drain hazard\
-      \ within `scope.allowed_paths`, fix it cleanly without weakening assertions\
-      \ or adding global locks and rerun verification on final committed code; stop\
-      \ and escalate if any production file (`crates/cito-native/src/**` or `src/macos/**`)\
-      \ would be required."
+      - If repeated stress or parallel runs surface any residual PTY drain, child-reader\
+      \ join, or frame-synchronization hazard within `scope.allowed_paths`, fix it\
+      \ cleanly without weakening assertions or adding global locks and rerun verification\
+      \ on final committed code; stop and escalate if any production file (`crates/cito-native/src/**`\
+      \ or `src/macos/**`) would be required."
     verification: '1) Targeted tests first: `cargo test --locked --test native --
       cli_status_keeps_verified_oidc_identity_in_json_only cli_status_preserves_available_session_paths_in_pipe_and_narrow_pty
-      cli_terminal_routes_and_redirected_protocol_output` (plus repeated stress check
-      confirming 0 failures).
+      cli_terminal_routes_and_redirected_protocol_output real_daemon_channel_test_owns_only_its_matching_inventory_warning
+      claude_sidecar_socket_dedup_session_fencing_and_eof_cleanup` (plus repeated
+      stress check confirming 0 failures).
 
       2) On final committed code: `cargo clippy --workspace --all-targets -- -D warnings`
       (0 warnings); two consecutive clean `cargo test --locked --test native` runs
@@ -88270,6 +88286,10 @@ phases:
     - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
     - crates/cito-native/tests/support/daemon/config_and_hubs.rs
     - crates/cito-native/tests/support/daemon/mod.rs
+    - crates/cito-native/tests/support/plugins/claude.rs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/tests/support/ui/settings_channels.rs
     depends_on:
     - v112.fix-2
     agent: software-engineer
