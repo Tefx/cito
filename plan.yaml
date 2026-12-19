@@ -87043,7 +87043,7 @@ phases:
   - id: v111.repair-c5-image-ownership
     name: Repair C5 Image Ownership (Bounded Image Groups & Break-Scoped Gap Boundaries)
       (v111)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Upstream\
       \ Architect Arbitration `local:sig_26322018366a41b590ce6b3d16ad7308`, closing\
@@ -87174,3 +87174,5 @@ phases:
     depends_on:
     - v111.repair-c5-fence-and-empty-alt
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-19T06:58:53.669222Z'
