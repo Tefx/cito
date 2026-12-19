@@ -87381,7 +87381,7 @@ phases:
       145 nodes).'
   - id: v111.repair-c5-full-doc-references
     name: Repair C5 Full-Document Reference Proof (Pi_down) (v111)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Implements\
       \ Architect Arbitration `local:sig_5f567dc2c22f4705a05880975bfba046` closing\
@@ -87519,3 +87519,5 @@ phases:
     depends_on:
     - v111.repair-c5-link-image-slice
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-19T08:22:45.948999Z'
