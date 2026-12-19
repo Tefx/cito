@@ -1252,11 +1252,22 @@ server.serve_forever()
     };
     cycle.control(test_id);
     let request = latest(&f, cycle.ui, "channel_test");
+    let expected = ["state", "channel_test_result", "settings"];
+    let matches_request = |frame: &Value, op: &str| {
+        let request_id = if op == "state" {
+            &frame["settings"]["channel_inventory_test_request_id"]
+        } else {
+            &frame["request_id"]
+        };
+        frame["op"] == op && request_id == &request["request_id"]
+    };
+    // The projection and receipts can arrive separately. Stop at the last
+    // matching frame without relaying later, independent inventory updates.
     wait(|| {
-        cycle.pump_through(|frame| {
-            frame["op"] == "state"
-                && frame["settings"]["channel_inventory_test_request_id"] == request["request_id"]
-        })
+        cycle.pump_through(|frame| expected.iter().any(|op| matches_request(frame, op)));
+        expected
+            .iter()
+            .all(|op| cycle.frames.iter().any(|frame| matches_request(frame, op)))
     });
     let matched = inspect(&f, cycle.ui);
     let receipts: Vec<_> = cycle

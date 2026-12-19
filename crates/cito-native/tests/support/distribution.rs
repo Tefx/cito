@@ -710,6 +710,7 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
     assert!(!f.exited(helper), "{}", f.output(helper, true));
     f.eof(helper);
     wait(|| f.exited(helper));
+    f.stop(helper);
     for output in [f.output(helper, false), f.output(helper, true)] {
         assert!(!output.contains("invalid frame envelope"), "{output}");
         assert!(!output.contains("cito-ui: menu "), "{output}");

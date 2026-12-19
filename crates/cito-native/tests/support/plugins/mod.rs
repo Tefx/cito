@@ -2695,6 +2695,7 @@ fn offline_disconnect_refuses_foreign_endpoint_and_concurrent_config_replacement
     cito_native::support::atomic_write(&f.config, replacement).unwrap();
     drop(writer);
     wait(|| f.exited(child));
+    f.stop(child);
     assert!(f.output(child, true).contains("Configuration changed"));
     assert_eq!(fs::read(&f.config).unwrap(), replacement);
     assert_eq!(
@@ -2770,6 +2771,7 @@ fn purge_waits_for_config_and_staging_writers_and_preserves_lock_inodes() {
         fs::write(f.state.join(marker), "{}").unwrap();
         drop(guard);
         wait(|| f.exited(child));
+        f.stop(child);
         assert!(
             f.output(child, true).is_empty(),
             "{}",

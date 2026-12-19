@@ -81,6 +81,7 @@ print(json.dumps(result))
     );
     f.eof(cli);
     wait(|| f.exited(cli));
+    f.stop(cli);
     assert!(f.output(cli, true).is_empty(), "{}", f.output(cli, true));
     check(json!({"CODEX_THREAD_ID":"cli-thread"}));
 

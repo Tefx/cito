@@ -1059,6 +1059,7 @@ fn claude_rejection_preserves_a_hook_committed_during_bridge_io() {
         let canonical = fs::read(&binding).unwrap();
         release_tx.send(()).unwrap();
         wait(|| f.exited(client));
+        f.stop(client);
         server.join().unwrap();
         let reply = &f.frames(client)[0];
         if op == "probe" {
@@ -1884,6 +1885,7 @@ fn claude_sidecar_socket_dedup_session_fencing_and_eof_cleanup() {
     let invalid = f.spawn(CLAUDE, &[], &[]);
     f.send(invalid,json!({"op":"stdio_sidecar","state_dir":f.state,"endpoint_pid":endpoint,"explicit_session_id":"bad/id","cwd":"/repo"}));
     wait(|| f.exited(invalid));
+    f.stop(invalid);
     assert!(f
         .output(invalid, true)
         .contains("Invalid session identifier"));
