@@ -87570,7 +87570,7 @@ phases:
 - id: v112
   name: 'V112 Systemic Build & Test Velocity Cure (S1..S4): Scoped Test Parallelism,
     -Onone Debug Swift, Python >=3.11 Resolution & Verification-Gradient Governance'
-  status: in_progress
+  status: done
   gate: 'All S1..S4 contracts implemented on ux/experience-rebuild with version 0.32.0
     unchanged and v1..v111 preserved: 0 failures across all tests/native.rs integration
     tests, workspace unit tests, and packaging/test_release.py; 8/8 strict codesign
@@ -87797,7 +87797,7 @@ phases:
     name: 'Phase Gate (FULL): Verify S1..S4 Velocity Cure, Zero-Flake Parallel Stability
       (nextest <=360s / cargo test <=410s), Warm sccache Hits + Incremental Rebuild
       (<=30s) & 0.32.0 Preservation'
-    status: claimed
+    status: done
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -88019,6 +88019,33 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-19T19:33:53.178915Z'
+    done_at: '2026-12-19T20:10:00.016672+00:00'
+    evidence: "Verdict: PASS (POSITIVE_GATE_EVIDENCE)\nReport: /tmp/cito-v112-gate.delta-92eb53c5.report.json\n\
+      Binding: /tmp/cito-v112-gate.delta-v4.binding.json (target_ref git:92eb53c5732b2a36e6642524f6cabe346d0926a2,\
+      \ product commit c67ba13b4096bd2b49723003996afb06100e1bde)\nValidator: review_report_validator.py\
+      \ --kind gate --binding ... -> exit 0, valid=true, binding_checked=true, evidence_disposition=POSITIVE_GATE_EVIDENCE,\
+      \ 4/4 PROVEN (G1..G4), 0 findings.\n\nReceipts:\n- G1 Diff & Contract Audit:\
+      \ 7a5a68d2..92eb53c5 touches only AGENTS.md, codex.rs, settlement.rs, and plan.yaml;\
+      \ F9 reader-joins added at codex.rs:685 and settlement.rs:583; AGENTS.md:72\
+      \ documents nextest preference; zero blanket serial()/PROCESS_TEST/.config/nextest.toml/EBADF\
+      \ retry hacks; shipping Rust/Swift/Cargo.lock/binaries untouched at 0.32.0.\n\
+      - G2 Zero Regressions & 0.32.0 Preservation: fresh clippy --workspace --all-targets\
+      \ -- -D warnings -> 0 warnings (104.27s); fresh nextest 731/731; fresh cargo\
+      \ test 731/731; retained unchanged-input receipts: workspace unit/bin 805 passed\
+      \ / 6 ignored (ed48e62c), packaging/test_release.py 64/64, Swift debug/release\
+      \ checks 11.10s/9.25s, 8/8 strict codesign, 0/0 HeadlessOracle, isolated 0.32.0\
+      \ packaged smoke (e54bac29).\n- G3 Quantitative Timings (vs 1,337s native /\
+      \ ~340s compile baseline):\n  * cargo nextest run --locked --test native: 337.00s\
+      \ wall (335.873s internal, <=360s, 731 passed, 0 failed, 5 skipped)\n  * cargo\
+      \ test --locked --test native (default 6 threads, ulimit -Sn 4096): 378.69s\
+      \ wall (378.42s internal, <=410s, 731 passed, 0 failed, 5 ignored, 0 EBADF)\n\
+      \  * Retained warm sccache /tmp worktree (e54bac29): Rust hits 6->291 (+285),\
+      \ misses 279->279 (+0), compile wall 110.78s / 110.10s / 99.83s\n  * Retained\
+      \ preserved-target incremental cargo test --locked --test native --no-run (7a5a68d2):\
+      \ 16.26s wall (<=30s)\n- G4 Boundary Proof: branch ux/experience-rebuild only,\
+      \ main untouched at da9d385612c1db838bd81e563066ac8b7aada39e, version 0.32.0,\
+      \ v1..v111 intact (v110.gate skipped), detached worktree removed/pruned, clean\
+      \ git status."
   - id: v112.fix-1
     name: 'Fix v112.gate Findings: RelayLoop Per-Frame Inspect, OIDC Menu Race & MCP
       Slot Saturation'
