@@ -87948,7 +87948,7 @@ phases:
   - id: v112.fix-1
     name: 'Fix v112.gate Findings: RelayLoop Per-Frame Inspect, OIDC Menu Race & MCP
       Slot Saturation'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -88034,3 +88034,5 @@ phases:
     depends_on:
     - v112.velocity-cure
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-19T15:11:21.622706Z'
