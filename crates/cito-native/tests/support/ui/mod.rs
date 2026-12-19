@@ -81,13 +81,19 @@ impl<'a> RelayLoop<'a> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(24);
         loop {
             let (f, ui) = (self.f, self.ui);
-            let mut snapshot = None;
+            let mut observed = None;
             self.relay_through(|_| {
-                snapshot = Some(inspect(f, ui));
-                false
+                let s = inspect(f, ui);
+                let matched = predicate(&s);
+                observed = Some((s, matched));
+                matched
             });
-            let s = snapshot.unwrap_or_else(|| inspect(f, ui));
-            if predicate(&s) {
+            let (s, matched) = observed.unwrap_or_else(|| {
+                let s = inspect(f, ui);
+                let matched = predicate(&s);
+                (s, matched)
+            });
+            if matched {
                 return s;
             }
             assert!(

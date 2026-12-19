@@ -5096,8 +5096,9 @@ fn r3_r5_real_daemon_hub_and_composer_errors_and_retina_states() {
         "host_hub_trust:untrusted"
     );
     let committed_port = persisted()["host_hub"]["port"].clone();
-    let draft_port = port().to_string();
-    l.input("host_hub_port", &draft_port);
+    let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let draft_port = reserved.local_addr().unwrap().port();
+    l.input("host_hub_port", &draft_port.to_string());
     let diagnostic_before_trust =
         inspect(&f, l.ui).settings("settings_error_label")["text"].clone();
     l.control("host_hub_trust:trusted");
@@ -5110,7 +5111,10 @@ fn r3_r5_real_daemon_hub_and_composer_errors_and_retina_states() {
         settled.settings("settings_error_label")["text"],
         diagnostic_before_trust
     );
-    assert_eq!(settled.settings("host_hub_port")["text"], draft_port);
+    assert_eq!(
+        settled.settings("host_hub_port")["text"],
+        draft_port.to_string()
+    );
     assert_eq!(persisted()["host_hub"]["trust"], "trusted");
     assert_eq!(persisted()["host_hub"]["port"], committed_port);
     let (action, status, _) = l
@@ -5136,8 +5140,31 @@ fn r3_r5_real_daemon_hub_and_composer_errors_and_retina_states() {
         })
         .expect("Missing correlated host trust receipt");
     assert_eq!(receipt["settings"]["host_hub"]["trust"], "trusted");
+    let (results_before_apply, frames_before_apply) = (l.results.len(), l.frames.len());
+    // Keep this port reserved through the trust round-trip, then let the daemon bind it.
+    drop(reserved);
     l.control("apply_host_hub_port");
     let healthy = l.until(|s| s.settings("apply_host_hub_port")["text"] == "✓ Saved");
+    let (action, status, _) = l.results[results_before_apply..]
+        .iter()
+        .find(|(action, _, _)| action["op"] == "set_host_hub")
+        .expect("Missing Apply port action");
+    assert_eq!(*status, 200);
+    assert_eq!(action["port"], draft_port);
+    assert!(action["request_id"].is_string());
+    let receipt = l.frames[frames_before_apply..]
+        .iter()
+        .find(|frame| {
+            frame["op"] == "settings"
+                && frame["source_op"] == action["op"]
+                && frame["request_id"] == action["request_id"]
+        })
+        .expect("Missing correlated Apply port receipt");
+    assert_eq!(receipt["ok"], true);
+    assert_eq!(receipt["committed"], true);
+    assert_eq!(receipt["settings"]["host_hub"]["port"], draft_port);
+    assert_eq!(receipt["settings"]["host_hub"]["running"], true);
+    assert_eq!(persisted()["host_hub"]["port"], draft_port);
     let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let busy = occupied.local_addr().unwrap().port().to_string();
     l.input("host_hub_port", &busy);

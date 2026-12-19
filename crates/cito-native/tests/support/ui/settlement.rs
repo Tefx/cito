@@ -2088,7 +2088,18 @@ fn verify_composer_reconciliation(cases: [ComposerReconciliationCase; 4]) {
         let mut pipe = composer_pipe(&f);
         let listen = || f.tool("cito_listen", json!({"about":"Review"}), caller.clone());
         listen();
-        let ui = f.spawn(test_ui_binary(), &[], &[("CITO_UI_RECEIPT_TIMEOUT", "0.5")]);
+        // Keep the real first-receipt timeout, with enough headroom for the
+        // in-flight duplicate inputs on reconciliation retries under parallel load.
+        let timeout = if matches!(case, Expired | Pruned | Pending | Recovered | Late) {
+            "2.0"
+        } else {
+            "0.5"
+        };
+        let ui = f.spawn(
+            test_ui_binary(),
+            &[],
+            &[("CITO_UI_RECEIPT_TIMEOUT", timeout)],
+        );
         let mut live = f.snapshot();
         assert_eq!(live["composer_reconcile_only"], true);
         if matches!(case, Legacy | LegacySuccess) {
@@ -2274,10 +2285,20 @@ fn verify_composer_reconciliation(cases: [ComposerReconciliationCase; 4]) {
                 assert_eq!(retry["idempotency_key"], first["idempotency_key"]);
                 assert_eq!(retry["expected_authority"], first["expected_authority"]);
                 assert_eq!(retry["reconcile_only"], true);
+                let assert_pending = || {
+                    let send = inspect(&f, ui).directory("composer_send");
+                    assert_eq!(send["text"], "Sending…", "{case:?}: {retry}");
+                    assert_eq!(send["enabled"], false, "{case:?}: {retry}");
+                };
+                assert_pending();
                 control(&f, ui, "composer_send");
                 enter();
-                inspect(&f, ui);
-                assert_eq!(f.frames_for(ui, "send_signal").count(), requests);
+                assert_pending();
+                assert_eq!(
+                    f.frames_for(ui, "send_signal").count(),
+                    requests,
+                    "{case:?}"
+                );
                 if case == Pruned {
                     state
                         .execute("DELETE FROM local_sent_idempotency", &[])
