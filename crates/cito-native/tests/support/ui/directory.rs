@@ -9068,6 +9068,7 @@ fn real_daemon_inbox_preserves_decoded_text_and_empty_images_before_rules() {
     ];
     for unbounded in [
         format!("![]({url} \"a\n    ***\nb\") **after**\n\n***"),
+        format!("[Docs]({url} \"a\n![fake](x)\nb\")![](y \"a\n    ***\nb\") **after**\n\n***"),
         "**Before** ![\n](x \"a\n    ***\nb\") **After**\n\n***".into(),
         "![\n](y) **After**\n\n***".into(),
         "**Before**\n![\n](y)![](z) **After**\n\n***".into(),
@@ -9087,6 +9088,16 @@ fn real_daemon_inbox_preserves_decoded_text_and_empty_images_before_rules() {
             cases.push((
                 format!("{prefix}{pair} {suffix}{rule}"),
                 format!("{visible}{pair} {rendered}\n\n⸻"),
+            ));
+        }
+        for (left, right) in [
+            ("![](x)![](y)", ""),
+            ("![alt](x)![](y)", ""),
+            ("![](x)", "![](y)"),
+        ] {
+            cases.push((
+                format!("{prefix}{left}[Docs]({url}){right} **after**{rule}"),
+                format!("{visible}{left}Docs{right} after\n\n⸻"),
             ));
         }
         let middle = format!("\n{continuation}![](x)\n");
@@ -9121,6 +9132,49 @@ fn real_daemon_inbox_preserves_decoded_text_and_empty_images_before_rules() {
         cases.push((
             format!("{images} **after**\n\n***"),
             format!("{images} after\n\n⸻"),
+        ));
+    }
+    for images in [
+        "![](y)",
+        "![](x)![](y)",
+        "![alt](x)![](y)",
+        "![alt](x)![](x)",
+        "![alt](y)",
+        "![](y \"![nested](y)\")",
+    ] {
+        cases.push((
+            format!("[Docs]({url} \"reference ![fake](x)\"){images} **after**\n\n***"),
+            format!("Docs{images} after\n\n⸻"),
+        ));
+    }
+    for (inline, visible) in [
+        (
+            format!("[Docs]({url} \"![fake](x)\")![](x)"),
+            "Docs![](x)".into(),
+        ),
+        (
+            format!("[**Docs**]({url} \"![fake](x)\")![](y)"),
+            "Docs![](y)".into(),
+        ),
+        (format!("![](x)[**Docs**]({url})"), "![](x)Docs".into()),
+        (format!("**[Docs]({url})**![](y)"), "Docs![](y)".into()),
+        (format!("<{url}>![](y)"), format!("{url}![](y)")),
+        (format!("![](x)<{url}>"), format!("![](x){url}")),
+        ("`code`![](x)`code2`".into(), "code![](x)code2".into()),
+    ] {
+        cases.push((
+            format!("{inline} **after**\n\n***"),
+            format!("{visible} after\n\n⸻"),
+        ));
+    }
+    for (inline, visible) in [
+        ("[Docs][r]![](y)", "Docs![](y)"),
+        ("![](x)[Docs][r]", "![](x)Docs"),
+        ("[Docs][r]![][r]![](y)", "Docs![][r]![](y)"),
+    ] {
+        cases.push((
+            format!("{inline} **after**\n\n***\n\n[r]: {url}"),
+            format!("{visible} after\n\n⸻\n\n[r]: {url}"),
         ));
     }
     cases.extend([
@@ -9191,10 +9245,27 @@ fn real_daemon_inbox_preserves_decoded_text_and_empty_images_before_rules() {
         let runs = reader["runs"].as_array().unwrap();
         assert!(runs.iter().all(|run| run["attachment"] == false));
         let links: Vec<_> = runs.iter().filter(|r| r["link"] != "").collect();
-        assert_eq!(links.len(), usize::from(expected.contains("Docs")));
-        if let Some(link) = links.first() {
-            assert_eq!(link["text"], "Docs");
-            assert_eq!(link["link"], url);
+        let label = if source.contains(&format!("<{url}>")) {
+            Some(url)
+        } else if expected.contains("Docs") && expected != source {
+            Some("Docs")
+        } else {
+            None
+        };
+        assert_eq!(links.len(), usize::from(label.is_some()), "{source:?}");
+        if let Some(label) = label {
+            assert_eq!(links[0]["text"], label);
+            assert_eq!(links[0]["link"], url);
+            // Foundation keeps emphasis around a link, but flattens its label.
+            assert_eq!(links[0]["bold"], source.contains("**[Docs]"), "{source:?}");
+        }
+        for code in ["code", "code2"] {
+            assert_eq!(
+                runs.iter()
+                    .any(|r| r["text"] == code && r["monospace"] == true),
+                source.contains(&format!("`{code}`")),
+                "{source:?}"
+            );
         }
         for word in ["Before", "After", "after", "tail"] {
             assert_eq!(

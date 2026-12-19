@@ -319,20 +319,81 @@ final class MessageReaderView: NSView {
             return value
         }()
         lazy var images = normalized.runs.filter { $0.imageURL != nil }
+        func sameImage(_ check: AttributedString, _ probe: AttributedString.Runs.Run,
+                       _ original: AttributedString.Runs.Run) -> Bool {
+            probe.imageURL == original.imageURL &&
+                check[probe.range].unicodeScalars.elementsEqual(normalized[original.range].unicodeScalars)
+        }
         var provenImageFences: [Int: Int] = [:]
         func preservesImages(after line: Int, depth: Int) -> Bool {
             if line == 0 || line == lines.count || provenImageFences[line] == depth { return true }
             guard let check = fenceProbe(afterLine: line, quoteDepth: depth) else { return false }
             let matches = check.runs.lazy.filter { $0.imageURL != nil }.elementsEqual(images) { probe, original in
-                probe.imageURL == original.imageURL &&
-                    check[probe.range].unicodeScalars.elementsEqual(normalized[original.range].unicodeScalars)
+                sameImage(check, probe, original)
             }
             if matches { provenImageFences[line] = depth }
             return matches
         }
-        // Image positions only cover alt text. Where neighboring runs bound
-        // the syntax on this line, take the literal image between them. Keep
-        // whole source lines when the parser doesn't give us those boundaries.
+        lazy var hasLinks = runs.contains { $0.link != nil }
+        // Keep only definitions that Foundation elides, not unrelated text
+        // containing the same punctuation. Reference images can share a group
+        // with inline images, and the adjacent link may itself be a reference.
+        lazy var definitions = lines.filter {
+            $0.contains("]:") && (try? AttributedString(markdown: String($0), options: fastOptions))?.runs.isEmpty == true
+        }.map { "\n\n" + $0 }.joined()
+        // Retain positions here: stripping them can merge adjacent images with
+        // the same destination, changing the number of runs in the group.
+        typealias LineContent = (images: Int, links: [(URL, [Unicode.Scalar])])
+        var originalLine: (start: String.Index, content: LineContent)?
+        func lineContent(_ line: Substring) -> LineContent? {
+            guard let text = try? AttributedString(markdown: String(line) + definitions, options: options) else { return nil }
+            var count = 0
+            var links: [(URL, [Unicode.Scalar])] = []
+            for run in text.runs {
+                if run.imageURL != nil { count += 1 }
+                else if let link = run.link { links.append((link, Array(text[run.range].unicodeScalars))) }
+            }
+            return (count, links)
+        }
+        // Positions cover labels, not complete links. Prove the image spelling
+        // in isolation and its ownership in context, without parsing link syntax.
+        func imageSlice(_ group: ClosedRange<Int>, line: Substring, gap: Substring,
+                        correction: Int, after: AttributedString.Runs.Run?) -> String? {
+            guard let end = gap.lastIndex(where: { $0 == ")" || $0 == "]" }),
+                  gap[gap.index(after: end)...].allSatisfy({
+                      $0.isWhitespace || "*_~#".contains($0) ||
+                          (after?.link != nil && "[<".contains($0)) ||
+                          ((after?.inlinePresentationIntent ?? []).contains(.code) && $0 == "`")
+                  }) else { return nil }
+            let first = runs[group.lowerBound]
+            let alt = first.markdownSourcePosition.map { $0.startColumn - 1 + correction } ?? line.utf8.count
+            let expected = normalized[first.range.lowerBound..<runs[group.upperBound].range.upperBound].runs
+            // Each image run needs at least one opener, even when several
+            // identical empty images were coalesced into a single run.
+            for start in gap[..<end].ranges(of: "![").reversed().dropFirst(group.count - 1) {
+                guard line.utf8.distance(from: line.startIndex, to: start.upperBound) <= alt else { continue }
+                let candidate = gap[start.lowerBound...end]
+                guard let check = try? AttributedString(markdown: String(candidate) + definitions, options: fastOptions),
+                      check.runs.elementsEqual(expected, by: { sameImage(check, $0, $1) }) else { continue }
+                // A complete gap without links cannot borrow link syntax.
+                // Avoid reparsing a long row for each space-separated image.
+                if candidate.startIndex == gap.startIndex, candidate.endIndex == gap.endIndex, !hasLinks {
+                    return String(candidate)
+                }
+                if originalLine?.start != line.startIndex {
+                    guard let content = lineContent(line) else { return nil }
+                    originalLine = (line.startIndex, content)
+                }
+                var replaced = line
+                replaced.replaceSubrange(candidate.startIndex..<candidate.endIndex, with: " ")
+                guard let original = originalLine?.content, let remaining = lineContent(replaced),
+                      original.images == remaining.images + group.count,
+                      original.links.elementsEqual(remaining.links, by: ==) else { continue }
+                return String(candidate)
+            }
+            return nil
+        }
+        // Keep whole source lines when the parser doesn't give us boundaries.
         var imageLines = IndexSet()
         var checkedImageGap: (range: Range<Int>, depth: Int, bounded: Bool)?
         var preceding: Boundary?
@@ -369,20 +430,20 @@ final class MessageReaderView: NSView {
                 let correction = hardBreakColumns[line] ?? 0
                 let lower = leftLine == line ? (before?.markdownSourcePosition?.endColumn ?? 0) + correction : 0
                 let upper = rightLine == line ? (after?.markdownSourcePosition?.startColumn ?? 1) - 1 + correction : bytes.count
-                if lower >= 0, lower < upper, upper <= bytes.count {
-                    let gap = String(decoding: bytes.dropFirst(lower).prefix(upper - lower), as: UTF8.self)
-                    if let start = gap.range(of: "!["), !hasEmptyAlt || gap.contains("![]"),
-                       let end = gap.lastIndex(where: { $0 == ")" || $0 == "]" }), start.upperBound <= end,
-                       gap[gap.index(after: end)...].allSatisfy({ "*_~#".contains($0) || $0.isWhitespace }),
-                       !hasEmptyAlt || (preservesImages(after: line, depth: depth) &&
-                           (leftLine == line || preservesImages(after: line - 1, depth: depth))) {
-                        literalRuns[idx] = String(gap[start.lowerBound...end])
-                        for k in group {
-                            positions[k] = line...line
-                            if k > idx { literalRuns[k] = "" }
-                        }
-                        continue
+                let raw = lines[line - 1]
+                if lower >= 0, lower < upper, upper <= bytes.count,
+                   let start = String.Index(bytes.index(bytes.startIndex, offsetBy: lower), within: raw),
+                   let end = String.Index(bytes.index(bytes.startIndex, offsetBy: upper), within: raw),
+                   !hasEmptyAlt || (preservesImages(after: line, depth: depth) &&
+                       (leftLine == line || preservesImages(after: line - 1, depth: depth))),
+                   let slice = imageSlice(group, line: raw, gap: raw[start..<end], correction: correction,
+                                          after: rightLine == line ? after : nil) {
+                    literalRuns[idx] = slice
+                    for k in group {
+                        positions[k] = line...line
+                        if k > idx { literalRuns[k] = "" }
                     }
+                    continue
                 }
             }
             for case let position? in positions[group] { imageLines.insert(integersIn: position) }
