@@ -87943,7 +87943,7 @@ phases:
     - Cargo.toml
     - src/macos/HeadlessOracle.swift
     depends_on:
-    - v112.fix-1
+    - v112.fix-2
     agent: gate-reviewer
   - id: v112.fix-1
     name: 'Fix v112.gate Findings: RelayLoop Per-Frame Inspect, OIDC Menu Race & MCP
@@ -88068,3 +88068,99 @@ phases:
       - Final default-concurrency `cargo nextest run --locked --test native`: 731/731
       passed (0 failed, 5 skipped) in 304.92s (<= 325s) (two earlier unchanged attempts
       on 7805fcd8 hit transient oracle_e2e.rs:5140 and settlement.rs:2280).'
+  - id: v112.fix-2
+    name: 'Fix v112.gate Parallel Flakes: RelayLoop Early Stop, Oracle Port TOCTOU
+      & Composer Receipt Timeout'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [F4a] crates/cito-native/tests/support/ui/mod.rs:RelayLoop::until (:79-100)
+      — stop `relay_through` immediately once `predicate(&s)` becomes true while retaining
+      per-frame `inspect(f, ui)` cleanliness observation on every daemon frame consumed
+      up to the match, so transient UI feedback (such as `"✓ Saved"`) is never overwritten
+      by trailing queued frames before the predicate observes it; keep the incremental
+      append-only `frame_offset` reader and zero new global locks.
+
+      - [F4b] crates/cito-native/tests/support/ui/oracle_e2e.rs:r3_r5_real_daemon_hub_and_composer_errors_and_retina_states
+      (:5095-5141) — eliminate the unreserved `draft_port = port()` TOCTOU window
+      (hold a `TcpListener` reservation until immediately before `apply_host_hub_port`)
+      and deterministically verify correlated `apply_host_hub_port` `"✓ Saved"` /
+      `set_host_hub` port settlement while preserving success, occupied-port failure,
+      and per-frame cleanliness assertions.
+
+      - [F5] crates/cito-native/tests/support/ui/settlement.rs:composer_reconciliation_never_publishes_across_queue_expiry
+      (:2060-2121, :2249-2291) — eliminate the `0.5s` wall-clock `CITO_UI_RECEIPT_TIMEOUT`
+      race under 10-thread parallel `nextest` load where `retry = submit()` could
+      expire before `control("composer_send"); enter();`, re-enabling `composer_send`
+      and producing `3` `send_signal` frames instead of `2` at `settlement.rs:2280`
+      (`Pruned` case), ensuring `composer_send` remains pending/disabled across `control`+`enter`
+      without extending test tail or weakening duplicate-control, reconcile-only,
+      non-publication, or expiry assertions.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Counterexample ledger source: `v112.gate` (`DELTA` on `2890419a`, `/tmp/cito-v112-gate.delta-2890419a.report.json`).
+
+      - For [F5], increasing `CITO_UI_RECEIPT_TIMEOUT` headroom (e.g. `"2.0"`) plus
+      asserting `composer_send` stays pending/disabled across `control`+`enter` eliminates
+      the parallel CPU-starvation race without weakening expiry coverage.
+
+      - Keep repairs strictly minimal and isolated to the three authorized test-support
+      files; zero weakened assertions and zero new global locks.
+
+
+      Boundary:
+
+      - Owner: software-engineer on branch ux/experience-rebuild only (main untouched;
+      version 0.32.0 unchanged; v1..v111, v112.velocity-cure DONE, and v112.fix-1
+      DONE strictly preserved; zero deploys, tags, live-state mutations, or human
+      notifications).
+
+      - scope.allowed_paths: ["crates/cito-native/tests/support/ui/mod.rs", "crates/cito-native/tests/support/ui/oracle_e2e.rs",
+      "crates/cito-native/tests/support/ui/settlement.rs"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/src/**", "src/macos/**",
+      "bin/**", "plugins/*/bin/**", "Cargo.lock"]
+
+      - Rollback class: git revert of worktree commit.
+
+
+      Admit:
+
+      - Both parallel-flake findings ([F4a]/[F4b] and [F5]) closed cleanly with zero
+      weakened assertions, zero new global locks, and zero changes outside `scope.allowed_paths`.
+
+      - Targeted test cone passes first; then on the final committed code: `cargo
+      clippy --workspace --all-targets -- -D warnings` (0 warnings), two consecutive
+      clean `cargo test --locked --test native` runs (no `--test-threads=1`, 0 failures,
+      `<= 360s` each), and one clean `cargo nextest run --locked --test native` run
+      (default concurrency, 0 failures, `<= 325s`), with clean `git status --porcelain`.
+
+
+      Recovery:
+
+      - If parallel runs reveal another timing/TOCTOU hazard inside these three test-support
+      files, close it cleanly via deterministic fencing or resource reservation without
+      weakening assertions or adding global locks and rerun on the final committed
+      code; stop and escalate if any production file (`crates/cito-native/src/**`
+      or `src/macos/**`) would be required.'
+    verification: "1) Targeted test cone first: `cargo test --locked --test native\
+      \ -- r3_r5_real_daemon_hub_and_composer_errors_and_retina_states composer_reconciliation_never_publishes_across_queue_expiry`.\n\
+      2) On the final committed code, run:\n   - `cargo clippy --workspace --all-targets\
+      \ -- -D warnings` (0 warnings);\n   - Two consecutive clean runs of `cargo test\
+      \ --locked --test native` (no `--test-threads=1`, 0 failures, `<= 360s` each);\n\
+      \   - One clean run of `cargo nextest run --locked --test native` (default concurrency,\
+      \ 0 failures, `<= 325s`) and clean `git status --porcelain`."
+    refs:
+    - crates/cito-native/tests/support/ui/mod.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    depends_on:
+    - v112.fix-1
+    agent: software-engineer
