@@ -87943,5 +87943,94 @@ phases:
     - Cargo.toml
     - src/macos/HeadlessOracle.swift
     depends_on:
-    - v112.velocity-cure
+    - v112.fix-1
     agent: gate-reviewer
+  - id: v112.fix-1
+    name: 'Fix v112.gate Findings: RelayLoop Per-Frame Inspect, OIDC Menu Race & MCP
+      Slot Saturation'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [F1] crates/cito-native/tests/support/ui/mod.rs:RelayLoop::until (:21-88)
+      — retain per-frame `inspect(f, ui)` cleanliness observation for every intermediate
+      daemon frame consumed in a multi-frame batch (closing the `weakened_regression_coverage`
+      gap where transient violations on intermediate frames could be skipped) while
+      keeping the incremental append-only `frame_offset` reader and zero new global
+      locks.
+
+      - [F2] crates/cito-native/tests/support/ui/menu.rs:verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_change
+      (:710-741, :867-923) — close the `parallel_fixture_failure` at `menu.rs:906`
+      (`work` stayed `auth_required` with `none#alice` and no replacement-issuer browser
+      attempt under 8-thread parallel load) by deterministically fencing on the replacement
+      OIDC authority/button state without weakening OIDC principal, session fencing,
+      or mounted UI assertions.
+
+      - [F3] crates/cito-native/tests/support/daemon/mcp_and_inbox.rs:health_bypasses_saturated_mcp_worker_slots
+      (:3800-3824) — close the `parallel_fixture_failure` at `mcp_and_inbox.rs:3812`
+      (`503` saturation timeout under 10-thread `cargo nextest` load) by causally
+      establishing that the real daemon owns all 64 blocked MCP worker slots before
+      asserting `503` and `/health` `200`, preserving both assertions and default
+      concurrency (no `.config/nextest.toml` oversubscription hack).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Counterexample ledger source: `v112.gate` (`FULL` on `e54bac29`, `/tmp/cito-v112-gate.full-e54bac29.report.json`).
+
+      - Keep repairs strictly minimal and isolated to the three authorized test-support
+      files; preserve zero weakened assertions and zero new global locks.
+
+
+      Boundary:
+
+      - Owner: software-engineer on branch ux/experience-rebuild only (main untouched;
+      version 0.32.0 unchanged; v1..v111 and v112.velocity-cure DONE strictly preserved;
+      zero deploys, tags, live-state mutations, or human notifications).
+
+      - scope.allowed_paths: ["crates/cito-native/tests/support/ui/mod.rs", "crates/cito-native/tests/support/ui/menu.rs",
+      "crates/cito-native/tests/support/daemon/mcp_and_inbox.rs"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/src/**", "src/macos/**",
+      "bin/**", "plugins/*/bin/**", "Cargo.lock"]
+
+      - Rollback class: git revert of worktree commit.
+
+
+      Admit:
+
+      - All three gate findings ([F1]..[F3]) closed with zero weakened assertions,
+      zero new global locks, and zero changes outside `scope.allowed_paths`.
+
+      - Targeted test cone passes first, followed by two consecutive clean `cargo
+      test --locked --test native` runs (no `--test-threads=1`, 0 failures, `<= 360s`
+      each), one clean `cargo nextest run --locked --test native` run (default concurrency,
+      0 failures, `<= 325s`), and `cargo clippy --workspace --all-targets -- -D warnings`
+      (0 warnings), with clean `git status --porcelain`.
+
+
+      Recovery:
+
+      - If parallel stress exposes another causal synchronization gap inside these
+      three test-support files, close it cleanly without weakening assertions or adding
+      global locks and rerun until clean; stop and escalate if any production file
+      (`crates/cito-native/src/**` or `src/macos/**`) would be required.'
+    verification: "1) Targeted test cone first: `cargo test --locked --test native\
+      \ -- verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_change\
+      \ health_bypasses_saturated_mcp_worker_slots` (plus UI relay smoke test).\n\
+      2) Full stability & lint checks:\n   - Two consecutive clean runs of `cargo\
+      \ test --locked --test native` (no `--test-threads=1`, 0 failures, `<= 360s`\
+      \ each);\n   - One clean run of `cargo nextest run --locked --test native` (default\
+      \ concurrency, 0 failures, `<= 325s`);\n   - `cargo clippy --workspace --all-targets\
+      \ -- -D warnings` (0 warnings) and clean `git status --porcelain`."
+    refs:
+    - crates/cito-native/tests/support/ui/mod.rs
+    - crates/cito-native/tests/support/ui/menu.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    depends_on:
+    - v112.velocity-cure
+    agent: software-engineer
