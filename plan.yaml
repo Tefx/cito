@@ -86883,7 +86883,7 @@ phases:
   - id: v111.repair-c5-fence-and-empty-alt
     name: Repair C5 Decoded Fence Collision & Same-Line Positionless Empty-Alt Image
       (v111)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Closes\
       \ both blocking C5 findings from `/tmp/cito-v111-gate.delta-8b59dd1e.report.json`\
@@ -86996,3 +86996,38 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-19T06:18:51.525001Z'
+    done_at: '2026-12-19T06:39:02.864807+00:00'
+    evidence: 'Integrated commit ee32feb6469370d4314036d51a54097f9062e0e6 onto ux/experience-rebuild
+      (allowed paths only, temporary worktree & branch removed reclaiming ~1.89 GiB,
+      empty 6d554914..HEAD core/site/packaging diff, empty 134e3cf4..HEAD C4/sibling
+      Swift diff, cargo fmt --check PASS, CodeGraph synced).
+
+
+      Verified by senior-engineer fb371d07 + direct diff inspection:
+
+      - Closed V111-C5-DECODED-FENCE-COLLISION in src/macos/MessageReaderView.swift:287-289,602:
+      fenceToken generation excludes both raw source UTF-8 bytes and Foundation-decoded
+      parsed.unicodeScalars (including run boundaries), and provenRule reuses the
+      collision-free fenceToken.
+
+      - Closed V111-C5-POSITIONLESS-EMPTY-ALT-SAME-LINE-EXCLUDED in src/macos/MessageReaderView.swift:300-386:
+      introduced Boundary + preservesImages(after:depth:) + lastEmptyImageLine; same-block
+      neighbors nominate shared line candidate for empty-alt images, extract inert
+      literalRuns[index] and assign positions[index] = line...line when bounded by
+      Foundation fenceProbe, handle multiple empty-alt images sharing a line via bounded
+      imageLines, and include same-block lines in checkedImageGap without empty 0..<0
+      gaps while leaving unbounded multiline images literal.
+
+      - Added 13 producer-backed daemon -> AppKit regression cases (real_daemon_inbox_preserves_decoded_text_and_empty_images_before_rules)
+      in crates/cito-native/tests/support/ui/directory.rs:9050-9155 covering entities/escapes,
+      same-line empty-alt images across root/heading/quote/list/split lines, multi-image
+      pairs, unbounded multiline image negative control, attachment == false, byte-exact
+      Copy/Details, and 0 ack_signals.
+
+      - Full matching-code receipts at unchanged version 0.32.0 (/tmp/cito-v111-r1-*.log):
+      empty frozen diffs, both Swift -warnings-as-errors typechecks, cargo fmt --check,
+      git diff --check, workspace Clippy -D warnings, 61/61 ui::directory, 4/4 ui::render_stability::activity_,
+      cargo build --locked --release @ 0.32.0, 8/8 strict codesign, 0/0 HeadlessOracle
+      in shipping bin/cito-ui-darwin-arm64, cito v0.32.0, and isolated packaged daemon
+      <-> AppKit smoke (reopen ACK, unread 0->1->0, exact-source debug oracle, clean
+      teardown).'
