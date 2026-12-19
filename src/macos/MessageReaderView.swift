@@ -210,7 +210,7 @@ final class MessageReaderView: NSView {
                 } else if positionedIntent?.components.first?.kind != .thematicBreak,
                           run.imageURL == nil || literalBlocks.contains(positionedIntent) ||
                           positionedIntent?.components.first?.kind != .paragraph ||
-                          String(String.UnicodeScalarView(parsed[run.range].unicodeScalars)) != "\u{FFFC}" {
+                          !parsed[run.range].unicodeScalars.allSatisfy({ $0 == "\u{FFFC}" }) {
                     markUnbounded(positionedIntent)
                 }
                 continue
@@ -298,54 +298,71 @@ final class MessageReaderView: NSView {
             return try? AttributedString(markdown: probe, options: fastOptions)
         }
         // Positionless runs cannot claim lines owned by a later block.
-        typealias Boundary = (line: Int, intent: PresentationIntent?)
+        typealias Boundary = (line: Int, index: Int, intent: PresentationIntent?)
         var nextPositioned: Boundary?
-        let following = positions.indices.reversed().map { index in
-            defer {
-                if let p = positions[index] { nextPositioned = (p.lowerBound, runs[index].presentationIntent) }
+        var following = [Boundary?](repeating: nil, count: runs.count)
+        for index in positions.indices.reversed() {
+            following[index] = nextPositioned
+            if let p = positions[index] { nextPositioned = (p.lowerBound, index, runs[index].presentationIntent) }
+        }
+        func hasBreak(between first: Int, and second: Int) -> Bool {
+            runs[(first + 1)..<second].contains {
+                !($0.inlinePresentationIntent ?? []).intersection([.softBreak, .lineBreak]).isEmpty
             }
-            return nextPositioned
-        }.reversed()
+        }
+        // Dropping positions coalesces adjacent runs just as fastOptions does.
+        // Equal destinations can share a run, so losing a placeholder need not
+        // change the run count.
+        lazy var normalized: AttributedString = {
+            var value = parsed
+            value.markdownSourcePosition = nil
+            return value
+        }()
+        lazy var images = normalized.runs.filter { $0.imageURL != nil }
+        var provenImageFences: [Int: Int] = [:]
+        func preservesImages(after line: Int, depth: Int) -> Bool {
+            if line == 0 || line == lines.count || provenImageFences[line] == depth { return true }
+            guard let check = fenceProbe(afterLine: line, quoteDepth: depth) else { return false }
+            let matches = check.runs.lazy.filter { $0.imageURL != nil }.elementsEqual(images) { probe, original in
+                probe.imageURL == original.imageURL &&
+                    check[probe.range].unicodeScalars.elementsEqual(normalized[original.range].unicodeScalars)
+            }
+            if matches { provenImageFences[line] = depth }
+            return matches
+        }
         // Image positions only cover alt text. Where neighboring runs bound
         // the syntax on this line, take the literal image between them. Keep
         // whole source lines when the parser doesn't give us those boundaries.
-        lazy var imageCount = parsed.runs.count { $0.imageURL != nil }
-        func preservesImages(after line: Int, depth: Int) -> Bool {
-            if line == lines.count { return true }
-            guard let check = fenceProbe(afterLine: line, quoteDepth: depth) else { return false }
-            return check.runs.count { $0.imageURL != nil } == imageCount
-        }
         var imageLines = IndexSet()
         var checkedImageGap: (range: Range<Int>, depth: Int, bounded: Bool)?
         var preceding: Boundary?
-        var lastEmptyImageLine: Int?
-        for (index, next) in following.enumerated() {
-            let position = positions[index]
-            let intent = runs[index].presentationIntent
-            if let position { preceding = (position.upperBound, intent) }
-            guard runs[index].imageURL != nil, !literalBlocks.contains(intent) else { continue }
-            let depth = quoteDepth(intent)
-            let before = index > 0 ? runs[index - 1] : nil
-            let after = index + 1 < runs.count ? runs[index + 1] : nil
-            let leftLine = before.flatMap { $0.presentationIntent == intent ? positions[index - 1]?.upperBound : nil }
-            let rightLine = after.flatMap { $0.presentationIntent == intent ? positions[index + 1]?.lowerBound : nil }
-            let candidate: Int?
-            if let position {
-                let line = position.lowerBound
-                let aligned = runs[index].markdownSourcePosition?.startLine == line || hardBreakColumns[line] != nil
-                candidate = aligned && position.upperBound == line ? line : nil
-            } else {
-                // Empty alt text has no coordinates. Only agreeing neighbors
-                // in this block can nominate a shared line for the fence probe.
-                candidate = leftLine == nil || rightLine == nil || leftLine == rightLine ? leftLine ?? rightLine : nil
-            }
-            if let line = candidate, leftLine == line || rightLine == line,
-               before?.imageURL == nil, after?.imageURL == nil {
-                // Several empty images may share a line even with positioned spaces between them.
-                if position == nil, lastEmptyImageLine == line {
-                    imageLines.insert(line)
-                    continue
+        var idx = 0
+        while idx < runs.count {
+            let intent = runs[idx].presentationIntent
+            var endIdx = idx
+            defer {
+                for k in idx...endIdx {
+                    if let position = positions[k] { preceding = (position.upperBound, k, intent) }
                 }
+                idx = endIdx + 1
+            }
+            guard runs[idx].imageURL != nil, !literalBlocks.contains(intent) else { continue }
+            // Adjacent images share one source slice. A positioned space, like
+            // any other non-image run, bounds two independent slices.
+            while endIdx + 1 < runs.count, runs[endIdx + 1].imageURL != nil,
+                  runs[endIdx + 1].presentationIntent == intent { endIdx += 1 }
+            let group = idx...endIdx
+            let hasEmptyAlt = group.contains { positions[$0] == nil }
+            let depth = quoteDepth(intent)
+            let before = idx > 0 ? runs[idx - 1] : nil
+            let after = endIdx + 1 < runs.count ? runs[endIdx + 1] : nil
+            let leftLine = before.flatMap { $0.presentationIntent == intent ? positions[idx - 1]?.upperBound : nil }
+            let rightLine = after.flatMap { $0.presentationIntent == intent ? positions[endIdx + 1]?.lowerBound : nil }
+            if let line = leftLine ?? rightLine, rightLine == nil || rightLine == line,
+               group.allSatisfy({ k in
+                   guard let position = positions[k] else { return true }
+                   return position == line...line && (runs[k].markdownSourcePosition?.startLine == line || hardBreakColumns[line] != nil)
+               }) {
                 let bytes = lines[line - 1].utf8
                 // Foundation columns are one-based UTF-8 byte columns, and
                 // endColumn is inclusive. Only slice between proven neighbors.
@@ -354,25 +371,29 @@ final class MessageReaderView: NSView {
                 let upper = rightLine == line ? (after?.markdownSourcePosition?.startColumn ?? 1) - 1 + correction : bytes.count
                 if lower >= 0, lower < upper, upper <= bytes.count {
                     let gap = String(decoding: bytes.dropFirst(lower).prefix(upper - lower), as: UTF8.self)
-                    if let start = gap.range(of: position == nil ? "![]" : "!["),
+                    if let start = gap.range(of: "!["), !hasEmptyAlt || gap.contains("![]"),
                        let end = gap.lastIndex(where: { $0 == ")" || $0 == "]" }), start.upperBound <= end,
                        gap[gap.index(after: end)...].allSatisfy({ "*_~#".contains($0) || $0.isWhitespace }),
-                       position != nil || preservesImages(after: line, depth: depth) {
-                        if position == nil {
-                            positions[index] = line...line
-                            lastEmptyImageLine = line
+                       !hasEmptyAlt || (preservesImages(after: line, depth: depth) &&
+                           (leftLine == line || preservesImages(after: line - 1, depth: depth))) {
+                        literalRuns[idx] = String(gap[start.lowerBound...end])
+                        for k in group {
+                            positions[k] = line...line
+                            if k > idx { literalRuns[k] = "" }
                         }
-                        literalRuns[index] = String(gap[start.lowerBound...end])
                         continue
                     }
                 }
             }
-            if let position { imageLines.insert(integersIn: position) }
-            else {
-                // Multiple positionless images can share one gap. Scan it once;
-                // a closed neighbor cannot prove a multiline image's extent.
-                let lower = preceding.map { $0.line - ($0.intent == intent ? 1 : 0) } ?? 0
-                let upper = next.map { $0.line - ($0.intent == intent ? 0 : 1) } ?? lines.count
+            for case let position? in positions[group] { imageLines.insert(integersIn: position) }
+            if hasEmptyAlt {
+                // A parser break excludes the positioned endpoint. Without a
+                // break, a multiline image can still share either endpoint.
+                let next = following[endIdx]
+                let leftSep = preceding.map { $0.intent != intent || hasBreak(between: $0.index, and: idx) } ?? true
+                let rightSep = next.map { $0.intent != intent || hasBreak(between: endIdx, and: $0.index) } ?? true
+                let lower = preceding.map { $0.line - (leftSep ? 0 : 1) } ?? 0
+                let upper = next.map { $0.line - (rightSep ? 1 : 0) } ?? lines.count
                 let gap = lower..<max(lower, upper)
                 if checkedImageGap?.range != gap || checkedImageGap?.depth != depth {
                     let candidates = gap.filter { lines[$0].contains("![") }
@@ -459,12 +480,7 @@ final class MessageReaderView: NSView {
             }
             return result
         }
-        // Dropping positions coalesces adjacent runs just as fastOptions does.
-        lazy var baseline: [Signature] = {
-            var normalized = parsed
-            normalized.markdownSourcePosition = nil
-            return signatures(of: normalized, throughBlock: .max)
-        }()
+        lazy var baseline = signatures(of: normalized, throughBlock: .max)
         func plainScalars(_ attr: AttributedString) -> Int {
             attr.runs.reduce(0) { count, run in
                 let inline = run.inlinePresentationIntent ?? []

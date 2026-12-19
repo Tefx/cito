@@ -9055,20 +9055,89 @@ fn real_daemon_inbox_preserves_decoded_text_and_empty_images_before_rules() {
     f.tool("cito_listen", json!({"about":"Review"}), sender.clone());
     let url = "https://id.example.com/x";
     let image = format!("![]({url})");
-    let pair = "![](https://id.example.com/1) ![](https://id.example.com/2) **after**";
-    let unbounded = format!("![]({url} \"a\n    ***\nb\") **after**\n\n***");
+    let pair = "![](https://id.example.com/1) ![](https://id.example.com/2)";
     let mut cases = vec![
         (
             format!("Before {image} [Docs]({url})\n\n***"),
             format!("Before {image} Docs\n\n⸻"),
         ),
-        (format!("{pair}\n\n***"), format!("{pair}\n\n⸻")),
         (
             format!("[Docs]({url}) <!--cito-fence--> &lt;!--cito-fence-1--&gt; **tail**\n\n***"),
             "Docs <!--cito-fence--> <!--cito-fence-1--> tail\n\n⸻".into(),
         ),
-        (unbounded.clone(), unbounded),
     ];
+    for unbounded in [
+        format!("![]({url} \"a\n    ***\nb\") **after**\n\n***"),
+        "**Before** ![\n](x \"a\n    ***\nb\") **After**\n\n***".into(),
+        "![\n](y) **After**\n\n***".into(),
+        "**Before**\n![\n](y)![](z) **After**\n\n***".into(),
+        "**Before**\n![\n](y)![](y) **After**\n\n***".into(),
+    ] {
+        cases.push((unbounded.clone(), unbounded));
+    }
+    for (prefix, continuation, visible, rule) in [
+        ("", "", "", "\n\n***"),
+        ("> ", "> ", "▎ ", "\n>\n> ***"),
+        ("- ", "  ", "• ", "\n\n  ***"),
+    ] {
+        for (suffix, rendered) in [
+            ("**after**".into(), "after"),
+            (format!("[Docs]({url})"), "Docs"),
+        ] {
+            cases.push((
+                format!("{prefix}{pair} {suffix}{rule}"),
+                format!("{visible}{pair} {rendered}\n\n⸻"),
+            ));
+        }
+        let middle = format!("\n{continuation}![](x)\n");
+        for (raw, rendered) in [
+            ("`![](fake)`", "![](fake)"),
+            (
+                "<span title='![](fake)'>text</span>",
+                "<span title='![](fake)'>text</span>",
+            ),
+        ] {
+            cases.push((
+                format!("{prefix}**Before** {raw}{middle}{continuation}**After**{rule}"),
+                format!("{visible}Before {rendered}{middle}After\n\n⸻"),
+            ));
+            cases.push((
+                format!("{prefix}**Before**{middle}{continuation}{raw} **After**{rule}"),
+                format!("{visible}Before{middle}{rendered} After\n\n⸻"),
+            ));
+        }
+        cases.push((
+            format!("{prefix}![alt](x)\n{continuation}![](y)\n{continuation}**After**{rule}"),
+            format!("{prefix}![alt](x)\n{continuation}![](y)\n{visible}After\n\n⸻"),
+        ));
+    }
+    for images in [
+        "![](x)![](y)",
+        "![alt](x)![](y)",
+        "![](x)![alt](y)",
+        "![](x)![](x)",
+        "![alt](x)![](x)",
+    ] {
+        cases.push((
+            format!("{images} **after**\n\n***"),
+            format!("{images} after\n\n⸻"),
+        ));
+    }
+    cases.extend([
+        (
+            "**Before** ![](x)![](y) **after**\n\n***".into(),
+            "Before ![](x)![](y) after\n\n⸻".into(),
+        ),
+        (
+            format!("![](x)![](y) [Docs]({url})\n\n***"),
+            "![](x)![](y) Docs\n\n⸻".into(),
+        ),
+        (
+            "**Before** `![](fake)`  \n![](x)  \n`![](fake)` **After**\n\n***".into(),
+            // The standalone image owns its whole literal line, including the hard break.
+            "Before ![](fake)\n![](x)  \n![](fake) After\n\n⸻".into(),
+        ),
+    ]);
     for marker in [
         "&lt;!--cito-fence--&gt;",
         "&#60;!--cito-fence--&#62;",
@@ -9127,13 +9196,20 @@ fn real_daemon_inbox_preserves_decoded_text_and_empty_images_before_rules() {
             assert_eq!(link["text"], "Docs");
             assert_eq!(link["link"], url);
         }
-        for word in ["after", "tail"] {
+        for word in ["Before", "After", "after", "tail"] {
             assert_eq!(
                 runs.iter().any(|r| r["text"] == word && r["bold"] == true),
-                expected.lines().any(|line| line.ends_with(word)),
+                source.contains(&format!("**{word}**")) && expected != source,
                 "{source:?}"
             );
         }
+        assert_eq!(
+            runs.iter()
+                .filter(|r| r["text"] == "![](fake)" && r["monospace"] == true)
+                .count(),
+            source.matches("`![](fake)`").count(),
+            "{source:?}"
+        );
         let first = expected.lines().next().unwrap();
         assert_eq!(
             snapshot.directory(&format!("act_msg:{id}"))["text"],
