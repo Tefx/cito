@@ -88386,7 +88386,7 @@ phases:
       DELTA verification.'
   - id: v112.fix-4
     name: Fix v112.gate [F9] Child-Reader Joins & AGENTS.md Nextest Runner Preference
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -88477,3 +88477,40 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-19T19:27:06.697539Z'
+    done_at: '2026-12-19T19:33:46.633659+00:00'
+    evidence: 'Artifact:
+
+      - Commit: c67ba13b4096bd2b49723003996afb06100e1bde (fast-forwarded onto ux/experience-rebuild;
+      worktree .vectl/worktrees/v112-fix-4 and branch v112-fix-4 removed, RECLAIMED_KB=1485612).
+
+
+      Changes verified via git diff 3d3025ac..c67ba13b:
+
+      - crates/cito-native/tests/support/plugins/codex.rs:685: added f.stop(wake);
+      after wait(|| f.exited(wake)); before reading f.frames(wake).pop().unwrap().
+
+      - crates/cito-native/tests/support/ui/settlement.rs:583: added f.stop(p); after
+      wait(|| f.exited(p)); before reading f.frames_for(p, "observed_reset").
+
+      - AGENTS.md:72: documented cargo nextest run --locked --test native as the preferred
+      parallel full-suite runner (per-test OS-process isolation, zero shared-FD-table
+      contention, ~3.9-4.4x faster than 1,337s serial baseline) alongside cargo test
+      --locked --test native (RUST_TEST_THREADS:-6, ulimit -Sn 4096).
+
+      - Zero changes outside allowed_paths; crates/cito-native/src/**, src/macos/*.swift,
+      and tests/support/mod.rs untouched.
+
+
+      Verification (software-engineer f3486465):
+
+      - cargo test --locked --test native -- codex_inflight_wake_defers_source_checkpoint_until_delivery_settles
+      companion_update_shortcut_and_listen_settlement -> both passed in 3/3 runs.
+
+      - cargo clippy --workspace --all-targets -- -D warnings -> 0 warnings.
+
+      - git diff --check & git status --porcelain -> clean.
+
+
+      Spec link:
+
+      - Architect ruling local:sig_80550ad6b0714358a3324595d7111153.'
