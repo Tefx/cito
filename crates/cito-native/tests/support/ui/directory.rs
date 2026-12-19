@@ -9047,6 +9047,114 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
 }
 
 #[test]
+fn real_daemon_inbox_preserves_decoded_text_and_empty_images_before_rules() {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let sender = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    f.tool("cito_listen", json!({"about":"Review"}), sender.clone());
+    let url = "https://id.example.com/x";
+    let image = format!("![]({url})");
+    let pair = "![](https://id.example.com/1) ![](https://id.example.com/2) **after**";
+    let unbounded = format!("![]({url} \"a\n    ***\nb\") **after**\n\n***");
+    let mut cases = vec![
+        (
+            format!("Before {image} [Docs]({url})\n\n***"),
+            format!("Before {image} Docs\n\n⸻"),
+        ),
+        (format!("{pair}\n\n***"), format!("{pair}\n\n⸻")),
+        (
+            format!("[Docs]({url}) <!--cito-fence--> &lt;!--cito-fence-1--&gt; **tail**\n\n***"),
+            "Docs <!--cito-fence--> <!--cito-fence-1--> tail\n\n⸻".into(),
+        ),
+        (unbounded.clone(), unbounded),
+    ];
+    for marker in [
+        "&lt;!--cito-fence--&gt;",
+        "&#60;!--cito-fence--&#62;",
+        r"<\!--cito-fence-->",
+    ] {
+        cases.push((
+            format!("[Docs]({url}) {marker} **tail**\n\n***"),
+            "Docs <!--cito-fence--> tail\n\n⸻".into(),
+        ));
+    }
+    for (prefix, visible, space, rule) in [
+        ("", "", " ", "\n\n***"),
+        ("# Heading\n\n", "Heading\n\n", " ", "\n\n***"),
+        ("> ", "▎ ", " ", "\n>\n> ***"),
+        ("- ", "• ", " ", "\n\n  ***"),
+        ("Before\n", "Before\n", " ", "\n\n***"),
+        ("Before ", "Before ", "\n", "\n\n***"),
+    ] {
+        cases.push((
+            format!("{prefix}{image}{space}**after**{rule}"),
+            format!("{visible}{image}{space}after\n\n⸻"),
+        ));
+    }
+    for (source, _) in &cases {
+        let sent = f.tool(
+            "cito_send",
+            json!({"to":"@self","message":source}),
+            sender.clone(),
+        );
+        assert_eq!(sent["ok"], true, "{sent}");
+    }
+    wait(|| f.snapshot()["unread_count"] == cases.len());
+    let ui = start(&f);
+    f.send(ui, f.snapshot());
+    f.send(ui, json!({"op":"test_open_panel","mode":"activity"}));
+    let page = f.action_ok(latest(&f, ui, "open_directory"));
+    f.send(ui, page.clone());
+    for (source, expected) in cases {
+        let item = page["activity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["message"] == source && row["unread"] == true)
+            .unwrap_or_else(|| panic!("missing unread message: {source:?}"));
+        let id = format!("local:{}", item["signal_id"].as_str().unwrap());
+        control(&f, ui, &format!("activity_row:{id}"));
+        let snapshot = inspect(&f, ui);
+        let reader = snapshot.directory("reader_text");
+        let (_, body) = reader["text"].as_str().unwrap().split_once("\n\n").unwrap();
+        assert_eq!(body, expected, "{source:?}");
+        let runs = reader["runs"].as_array().unwrap();
+        assert!(runs.iter().all(|run| run["attachment"] == false));
+        let links: Vec<_> = runs.iter().filter(|r| r["link"] != "").collect();
+        assert_eq!(links.len(), usize::from(expected.contains("Docs")));
+        if let Some(link) = links.first() {
+            assert_eq!(link["text"], "Docs");
+            assert_eq!(link["link"], url);
+        }
+        for word in ["after", "tail"] {
+            assert_eq!(
+                runs.iter().any(|r| r["text"] == word && r["bold"] == true),
+                expected.lines().any(|line| line.ends_with(word)),
+                "{source:?}"
+            );
+        }
+        let first = expected.lines().next().unwrap();
+        assert_eq!(
+            snapshot.directory(&format!("act_msg:{id}"))["text"],
+            first
+                .strip_prefix("▎ ")
+                .or_else(|| first.strip_prefix("• "))
+                .unwrap_or(first)
+        );
+        control(&f, ui, &format!("reader_copy:{id}"));
+        assert_eq!(inspect(&f, ui)["clipboard"], source);
+        message_command(&f, ui, &id, "Details…");
+        assert!(inspect(&f, ui).directory("details_text")["text"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("\nOriginal message:\n{source}")));
+        control(&f, ui, "details_done");
+    }
+    assert_eq!(f.frames_for(ui, "ack_signals").count(), 0);
+}
+
+#[test]
 fn inbox_keeps_the_reader_reachable_under_long_metadata_at_compact_and_split_widths() {
     let _lock = serial();
     for (compact, expected_width) in [(true, 480.0), (false, 736.0)] {

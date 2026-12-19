@@ -282,7 +282,9 @@ final class MessageReaderView: NSView {
         fastOptions.appliesSourcePositionAttributes = false
         var fenceToken = "<!--cito-fence-->"
         var suffix = 0
-        while source.contains(fenceToken) {
+        // Signatures see decoded text, including entities and escaped punctuation.
+        // Scalar matching also covers run boundaries inside a grapheme cluster.
+        while source.utf8.contains(fenceToken.utf8) || parsed.unicodeScalars.contains(fenceToken.unicodeScalars) {
             suffix += 1
             fenceToken = "<!--cito-fence-\(suffix)-->"
         }
@@ -296,28 +298,54 @@ final class MessageReaderView: NSView {
             return try? AttributedString(markdown: probe, options: fastOptions)
         }
         // Positionless runs cannot claim lines owned by a later block.
-        var nextLine = lines.count + 1
-        let followingLines = positions.reversed().map { position in
-            defer { if let position { nextLine = position.lowerBound } }
-            return nextLine
+        typealias Boundary = (line: Int, intent: PresentationIntent?)
+        var nextPositioned: Boundary?
+        let following = positions.indices.reversed().map { index in
+            defer {
+                if let p = positions[index] { nextPositioned = (p.lowerBound, runs[index].presentationIntent) }
+            }
+            return nextPositioned
         }.reversed()
         // Image positions only cover alt text. Where neighboring runs bound
         // the syntax on this line, take the literal image between them. Keep
         // whole source lines when the parser doesn't give us those boundaries.
         lazy var imageCount = parsed.runs.count { $0.imageURL != nil }
+        func preservesImages(after line: Int, depth: Int) -> Bool {
+            if line == lines.count { return true }
+            guard let check = fenceProbe(afterLine: line, quoteDepth: depth) else { return false }
+            return check.runs.count { $0.imageURL != nil } == imageCount
+        }
         var imageLines = IndexSet()
         var checkedImageGap: (range: Range<Int>, depth: Int, bounded: Bool)?
-        var precedingLine: Int?
-        for (index, (position, followingLine)) in zip(positions, followingLines).enumerated() {
-            if let position { precedingLine = position.upperBound }
-            guard runs[index].imageURL != nil, !literalBlocks.contains(runs[index].presentationIntent) else { continue }
+        var preceding: Boundary?
+        var lastEmptyImageLine: Int?
+        for (index, next) in following.enumerated() {
+            let position = positions[index]
+            let intent = runs[index].presentationIntent
+            if let position { preceding = (position.upperBound, intent) }
+            guard runs[index].imageURL != nil, !literalBlocks.contains(intent) else { continue }
+            let depth = quoteDepth(intent)
             let before = index > 0 ? runs[index - 1] : nil
             let after = index + 1 < runs.count ? runs[index + 1] : nil
-            let leftLine = index > 0 ? positions[index - 1]?.upperBound : nil
-            let rightLine = index + 1 < runs.count ? positions[index + 1]?.lowerBound : nil
-            if let line = position?.lowerBound, position?.upperBound == line,
-               runs[index].markdownSourcePosition?.startLine == line || hardBreakColumns[line] != nil,
-               leftLine == line || rightLine == line, before?.imageURL == nil, after?.imageURL == nil {
+            let leftLine = before.flatMap { $0.presentationIntent == intent ? positions[index - 1]?.upperBound : nil }
+            let rightLine = after.flatMap { $0.presentationIntent == intent ? positions[index + 1]?.lowerBound : nil }
+            let candidate: Int?
+            if let position {
+                let line = position.lowerBound
+                let aligned = runs[index].markdownSourcePosition?.startLine == line || hardBreakColumns[line] != nil
+                candidate = aligned && position.upperBound == line ? line : nil
+            } else {
+                // Empty alt text has no coordinates. Only agreeing neighbors
+                // in this block can nominate a shared line for the fence probe.
+                candidate = leftLine == nil || rightLine == nil || leftLine == rightLine ? leftLine ?? rightLine : nil
+            }
+            if let line = candidate, leftLine == line || rightLine == line,
+               before?.imageURL == nil, after?.imageURL == nil {
+                // Several empty images may share a line even with positioned spaces between them.
+                if position == nil, lastEmptyImageLine == line {
+                    imageLines.insert(line)
+                    continue
+                }
                 let bytes = lines[line - 1].utf8
                 // Foundation columns are one-based UTF-8 byte columns, and
                 // endColumn is inclusive. Only slice between proven neighbors.
@@ -326,8 +354,14 @@ final class MessageReaderView: NSView {
                 let upper = rightLine == line ? (after?.markdownSourcePosition?.startColumn ?? 1) - 1 + correction : bytes.count
                 if lower >= 0, lower < upper, upper <= bytes.count {
                     let gap = String(decoding: bytes.dropFirst(lower).prefix(upper - lower), as: UTF8.self)
-                    if let start = gap.range(of: "!["), let end = gap.lastIndex(where: { $0 == ")" || $0 == "]" }),
-                       start.upperBound <= end, gap[gap.index(after: end)...].allSatisfy({ "*_~#".contains($0) || $0.isWhitespace }) {
+                    if let start = gap.range(of: position == nil ? "![]" : "!["),
+                       let end = gap.lastIndex(where: { $0 == ")" || $0 == "]" }), start.upperBound <= end,
+                       gap[gap.index(after: end)...].allSatisfy({ "*_~#".contains($0) || $0.isWhitespace }),
+                       position != nil || preservesImages(after: line, depth: depth) {
+                        if position == nil {
+                            positions[index] = line...line
+                            lastEmptyImageLine = line
+                        }
                         literalRuns[index] = String(gap[start.lowerBound...end])
                         continue
                     }
@@ -337,21 +371,18 @@ final class MessageReaderView: NSView {
             else {
                 // Multiple positionless images can share one gap. Scan it once;
                 // a closed neighbor cannot prove a multiline image's extent.
-                let lower = precedingLine ?? 0
-                let gap = lower..<max(lower, min(lines.count, followingLine - 1))
-                let depth = quoteDepth(runs[index].presentationIntent)
+                let lower = preceding.map { $0.line - ($0.intent == intent ? 1 : 0) } ?? 0
+                let upper = next.map { $0.line - ($0.intent == intent ? 0 : 1) } ?? lines.count
+                let gap = lower..<max(lower, upper)
                 if checkedImageGap?.range != gap || checkedImageGap?.depth != depth {
                     let candidates = gap.filter { lines[$0].contains("![") }
                     for line in candidates { imageLines.insert(line + 1) }
                     let bounded = !candidates.isEmpty && candidates.allSatisfy { line in
-                        guard lines[line].contains("![]") else { return false }
-                        if line + 1 == lines.count { return true }
-                        guard let check = fenceProbe(afterLine: line + 1, quoteDepth: depth) else { return false }
-                        return check.runs.count { $0.imageURL != nil } == imageCount
+                        lines[line].contains("![]") && preservesImages(after: line + 1, depth: depth)
                     }
                     checkedImageGap = (gap, depth, bounded)
                 }
-                if checkedImageGap?.bounded != true { markUnbounded(runs[index].presentationIntent) }
+                if checkedImageGap?.bounded != true { markUnbounded(intent) }
             }
         }
         // If a literal image shares a folded span whose columns are no
@@ -568,12 +599,12 @@ final class MessageReaderView: NSView {
             // with only the candidate marker removed, preserving its containers.
             for (index, start) in candidates {
                 var probe = source
-                probe.replaceSubrange(start..<lines[index].endIndex, with: "<!--c-->")
+                probe.replaceSubrange(start..<lines[index].endIndex, with: fenceToken)
                 if let check = try? AttributedString(markdown: probe, options: options), ruleCount(check) < totalRules { return index }
             }
             return nil
         }
-        for (index, (run, followingLine)) in zip(runs, followingLines).enumerated() {
+        for (index, (run, next)) in zip(runs, following).enumerated() {
             let intent = run.presentationIntent
             if literalBlocks.contains(intent) {
                 if index == 0 || runs[index - 1].presentationIntent != intent {
@@ -595,7 +626,7 @@ final class MessageReaderView: NSView {
             var value = literalRun ?? String(String.UnicodeScalarView(parsed[run.range].unicodeScalars))
 
             if let intent, intent.components.first?.kind == .thematicBreak {
-                let end = min(lines.count, followingLine - 1)
+                let end = next.map { $0.line - 1 } ?? lines.count
                 let containers = Array(intent.components.dropFirst().reversed())[...]
                 if let index = provenRule(before: end, containers: containers) {
                     beginLine(index + 1, quoted: quoted)
