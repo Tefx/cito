@@ -86481,7 +86481,7 @@ phases:
 - id: v111
   name: 'V111 C5 Foundation Boundary-Fence Oracle (Pi_down) & Full eec5c6f4..HEAD
     Acceptance Gate [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]'
-  status: in_progress
+  status: done
   gate: 'v111.c5-boundary-fence-pivot, v111.repair-c5-fence-and-empty-alt, v111.repair-c5-image-ownership,
     v111.repair-c5-link-image-slice, and v111.repair-c5-full-doc-references are DONE
     and v111.gate (gate-reviewer, no_repo_change) emits a fresh independent gate.report.v2
@@ -86742,7 +86742,7 @@ phases:
       \ 0->1->0, debug exact-source reader verification, clean teardown)."
   - id: v111.gate
     name: Independent Cumulative eec5c6f4..HEAD Acceptance Gate (v111, no_repo_change)
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Fresh\
       \ independent `gate.report.v2` (**0 exemptions**, immutable per-SHA `/tmp/cito-v111-gate.delta-<sha8>.report.json`\
@@ -86914,6 +86914,23 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-19T08:50:07.875094Z'
+    done_at: '2026-12-19T09:09:08.459541+00:00'
+    evidence: 'Independent PHASE_GATE / DELTA gate-reviewer (c50a39d1) PASS / POSITIVE_GATE_EVIDENCE
+      bound to git:4fbaec95e22b321df70f87f7e6aaf5cc8fd994ed (/tmp/cito-v111-gate.delta-4fbaec95.report.json;
+      validator exit 0, valid=true, binding_checked=true, evidence_disposition=POSITIVE_GATE_EVIDENCE).
+      Verified 12/12 requirements PROVEN (C1..C6, P01..P04, W01..W02), 0 exemptions,
+      0 findings, and full closure of V111-C5-DETACHED-DEFINITIONS-DIVERGE-FROM-DOCUMENT
+      + all prior v111 C5 findings across 185 live daemon-produced AppKit messages
+      (102 exact projections including 6 italic font-trait cases & 250-image scaling,
+      plus 83 paired boundary cases; zero attachments, byte-exact Copy/Details, zero
+      passive ACKs). Independently verified on exact HEAD: both Swift -warnings-as-errors
+      typechecks, fmt, diff-check, Clippy -D warnings, ui::directory 62/62 (351.90s),
+      ui::render_stability::activity_ 4/4 (27.03s), locked release 0.32.0, 8/8 strict
+      codesign, 0/0 HeadlessOracle (nm/strings), cito v0.32.0, and isolated packaged
+      daemon <-> AppKit smoke (unread 0->1->0 only after explicit ACK). Frozen diffs
+      (6d554914..HEAD core/site/packaging, 134e3cf4..HEAD C4/sibling Swift) and 7f06f69f..HEAD
+      non-Plan diff verified empty; all 15 prior immutable gate reports preserved;
+      v1..v110 untouched.'
   - id: v111.repair-c5-fence-and-empty-alt
     name: Repair C5 Decoded Fence Collision & Same-Line Positionless Empty-Alt Image
       (v111)
