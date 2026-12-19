@@ -87570,7 +87570,7 @@ phases:
 - id: v112
   name: 'V112 Systemic Build & Test Velocity Cure (S1..S4): Scoped Test Parallelism,
     -Onone Debug Swift, Python >=3.11 Resolution & Verification-Gradient Governance'
-  status: pending
+  status: in_progress
   gate: 'All S1..S4 contracts implemented on ux/experience-rebuild with version 0.32.0
     unchanged and v1..v111 preserved: 0 failures across all tests/native.rs integration
     tests, workspace unit tests, and packaging/test_release.py; 8/8 strict codesign
@@ -87587,7 +87587,7 @@ phases:
   - id: v112.velocity-cure
     name: 'Implement S1..S4 Velocity Cure: Scoped Test Parallelism, -Onone Debug Swift,
       Python >=3.11 Resolution & AGENTS.md Governance'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -87729,6 +87729,8 @@ phases:
     - packaging/release.py
     - packaging/test_release.py
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-19T09:14:56.593823Z'
   - id: v112.gate
     name: 'Phase Gate (FULL): Verify S1..S4 Velocity Cure, Parallel Stability (<=300s),
       Warm sccache Compile (<=90s) & 0.32.0 Preservation'
