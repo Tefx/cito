@@ -87805,13 +87805,13 @@ phases:
       PROCESS_TEST / blanket serial() is retired with only tightly scoped discovery_serial()
       and desktop_serial() guards at proven sites and all parallel fixture races (plugins/mod.rs:2948,
       settings_hubs.rs:5144 TOCTOU port(), settings_channels::same_id_daemon_receipt,
-      menu.rs:894, clipboard_rejoin, and [F4a]/[F4b]/[F5]/[F6]) closed with zero weakened
-      assertions and zero `EBADF` retry hack in `try_http`; bin/cito-test-runner raises
-      soft FD limit (`ulimit -Sn 4096 2>/dev/null || true`) before launching the test
-      binary and defaults RUST_TEST_THREADS to 6 (with support/distribution.rs asserting
-      `"6"`); crates/cito-native/build.rs compiles with -O for both !release and release
-      (no -Onone) while preserving -warnings-as-errors, -DCITO_HEADLESS_ORACLE (!release
-      only), OUT_DIR/cito-ui isolation, and support/distribution.rs debug_ui_build_reuses_fresh_output_and_release_always_rebuilds
+      menu.rs:894, clipboard_rejoin, and [F4a]/[F4b]/[F5]/[F6]/[F7]) closed with zero
+      weakened assertions and zero `EBADF` retry hack in `try_http`; bin/cito-test-runner
+      raises soft FD limit (`ulimit -Sn 4096 2>/dev/null || true`) before launching
+      the test binary and defaults RUST_TEST_THREADS to 6 (with support/distribution.rs
+      asserting `"6"`); crates/cito-native/build.rs compiles with -O for both !release
+      and release (no -Onone) while preserving -warnings-as-errors, -DCITO_HEADLESS_ORACLE
+      (!release only), OUT_DIR/cito-ui isolation, and support/distribution.rs debug_ui_build_reuses_fresh_output_and_release_always_rebuilds
       mtime/staging invariants; Cargo.toml adds `[profile.dev.package."*"] opt-level
       = 2` while leaving `[profile.release]` and cito-native (opt-level = 0) untouched;
       src/macos/HeadlessOracle.swift (!release-only) precompiles static NSRegularExpression
@@ -87951,7 +87951,7 @@ phases:
     - Cargo.toml
     - src/macos/HeadlessOracle.swift
     depends_on:
-    - v112.fix-2
+    - v112.fix-3
     agent: gate-reviewer
   - id: v112.fix-1
     name: 'Fix v112.gate Findings: RelayLoop Per-Frame Inspect, OIDC Menu Race & MCP
@@ -88204,3 +88204,72 @@ phases:
 
       - `plan.yaml` v112.fix-2 ([F4a], [F4b], [F5], [F6]); Architect INTERNAL_CONTRACT_REPAIR
       `local:sig_71a2a8a5f78d4cb296e14ad85c19b1ab`.'
+  - id: v112.fix-3
+    name: 'Fix v112.gate Parallel PTY Race [F7]: macOS ptsclose() EIO Drain in Narrow-PTY
+      CLI Test Helpers'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [F7] crates/cito-native/tests/support/daemon/mcp_and_inbox.rs (`cli_output`,\
+      \ `:4928-4958`) and exact sibling crates/cito-native/tests/support/daemon/config_and_hubs.rs\
+      \ (`cli_terminal_routes_and_redirected_protocol_output`, `:577-604`, optionally\
+      \ deduplicated into a single shared helper in crates/cito-native/tests/support/daemon/mod.rs):\n\
+      \  - Keep `slave` open in the parent while draining `master` via `select.select`\
+      \ + `os.read` until `child.poll() is not None` and no readable bytes remain\
+      \ on `master` (then close `slave` cleanly in `finally` and flush `sys.stdout.buffer`\
+      \ before `sys.exit(rc)`), eliminating the macOS XNU `ptsclose()` `EIO` early-discard\
+      \ race while preserving the configured `TIOCSWINSZ` (`30x40` / `30x{40,80,120}`),\
+      \ separate `stderr` pipe, and exit code.\n  - At crates/cito-native/tests/support/daemon/mcp_and_inbox.rs:4873,\
+      \ include `context` and `out` in the `split_once(\"HUBS\\n\")` panic diagnostic\
+      \ without weakening any assertion.\n\nImplementation Notes (Non-Binding):\n\
+      - Grounded in `v112.gate` (`DELTA` on `ed48e62c`, `/tmp/cito-v112-gate.delta-ed48e62c.report.json`),\
+      \ which passed G1/G4, both `cargo test --locked --test native` runs (731/731),\
+      \ and incremental rebuild (`4.04s`), recording one failure on `nextest` (`cli_status_keeps_verified_oidc_identity_in_json_only`\
+      \ panicking at `mcp_and_inbox.rs:4873` despite `ok == true` and `err.is_empty()`),\
+      \ independently reproduced at 17/2,400 under 8-worker concurrency and 0/2,400\
+      \ after keeping `slave` open while draining `master`.\n- Lifting the single\
+      \ witness in `mcp_and_inbox.rs:4928-4958` to its symmetric stdout-capturing\
+      \ PTY sibling in `config_and_hubs.rs:577-604` (both in `crates/cito-native/tests/support/daemon/`)\
+      \ closes the identical `os.close(slave)` + `EIO` discard hazard across the entire\
+      \ test suite (other `openpty` sites in `support/mod.rs:177` and `support/plugins/mod.rs:250,366`\
+      \ only attach `slave` to `stdin` and do not read `master`). Deduplicating the\
+      \ Python PTY runner into one shared helper in `support/daemon/mod.rs` is preferred\
+      \ over keeping two inline copies.\n\nBoundary:\n- Owner: software-engineer on\
+      \ branch ux/experience-rebuild only (main untouched; version 0.32.0 unchanged;\
+      \ v1..v111, v112.velocity-cure, v112.fix-1, and v112.fix-2 DONE strictly preserved;\
+      \ zero deploys, tags, live-state mutations, or human notifications).\n- scope.allowed_paths:\
+      \ [\"crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\", \"crates/cito-native/tests/support/daemon/config_and_hubs.rs\"\
+      , \"crates/cito-native/tests/support/daemon/mod.rs\"]\n- scope.blocked_paths:\
+      \ [\"plan.yaml\", \"crates/cito-native/src/**\", \"src/macos/**\", \"bin/**\"\
+      , \"plugins/*/bin/**\", \"Cargo.lock\"]\n- Rollback class: git revert of worktree\
+      \ commit.\n\nAdmit:\n- [F7] closed across both `mcp_and_inbox.rs` and its symmetric\
+      \ sibling `config_and_hubs.rs` with zero weakened assertions, zero new global\
+      \ locks, and zero changes outside `scope.allowed_paths`.\n- Targeted tests (`cli_status_keeps_verified_oidc_identity_in_json_only`,\
+      \ `cli_status_preserves_available_session_paths_in_pipe_and_narrow_pty`, `cli_terminal_routes_and_redirected_protocol_output`)\
+      \ pass first along with a repeated stress check confirming 0 failures.\n- On\
+      \ final committed code: `cargo clippy --workspace --all-targets -- -D warnings`\
+      \ (0 warnings); two consecutive clean `cargo test --locked --test native` runs\
+      \ (`RUST_TEST_THREADS` default `6`, no `--test-threads=1`, 0 failures, `<= 410s`\
+      \ each); one clean `cargo nextest run --locked --test native` (default concurrency,\
+      \ 0 failures, `<= 340s`); and clean `git status --porcelain`.\n\nRecovery:\n\
+      - If repeated stress or parallel runs surface any residual PTY drain hazard\
+      \ within `scope.allowed_paths`, fix it cleanly without weakening assertions\
+      \ or adding global locks and rerun verification on final committed code; stop\
+      \ and escalate if any production file (`crates/cito-native/src/**` or `src/macos/**`)\
+      \ would be required."
+    verification: '1) Targeted tests first: `cargo test --locked --test native --
+      cli_status_keeps_verified_oidc_identity_in_json_only cli_status_preserves_available_session_paths_in_pipe_and_narrow_pty
+      cli_terminal_routes_and_redirected_protocol_output` (plus repeated stress check
+      confirming 0 failures).
+
+      2) On final committed code: `cargo clippy --workspace --all-targets -- -D warnings`
+      (0 warnings); two consecutive clean `cargo test --locked --test native` runs
+      (`RUST_TEST_THREADS` default `6`, no `--test-threads=1`, 0 failures, `<= 410s`
+      each); one clean `cargo nextest run --locked --test native` (default concurrency,
+      0 failures, `<= 340s`); and clean `git status --porcelain`.'
+    refs:
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    - crates/cito-native/tests/support/daemon/mod.rs
+    depends_on:
+    - v112.fix-2
+    agent: software-engineer
