@@ -86883,7 +86883,7 @@ phases:
   - id: v111.repair-c5-fence-and-empty-alt
     name: Repair C5 Decoded Fence Collision & Same-Line Positionless Empty-Alt Image
       (v111)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Closes\
       \ both blocking C5 findings from `/tmp/cito-v111-gate.delta-8b59dd1e.report.json`\
@@ -86994,3 +86994,5 @@ phases:
     depends_on:
     - v111.c5-boundary-fence-pivot
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-19T06:18:51.525001Z'
