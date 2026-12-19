@@ -4,7 +4,6 @@ use super::*;
 
 #[test]
 fn quick_picker_reactivates_the_live_return_app_only_after_copy_succeeds() {
-    let _lock = serial();
     let (f, ui) = ui_fixture();
     let helper = start(&f);
     let return_pid = f.pid(helper);
@@ -91,7 +90,6 @@ pub(super) fn assert_message_actions(reader: &Value, identity: &str, unread_huma
 
 #[test]
 fn real_daemon_empty_search_placeholder_meets_aa_in_both_modes_and_appearances() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let mut cycle = ClosedLoop::new(&f);
     cycle.until(|s| s.menu("header").is_object());
@@ -163,7 +161,6 @@ fn install_directory_provider(f: &Fixture, pid_bound: bool) -> (std::path::PathB
 
 #[test]
 fn local_candidate_sections_and_actions_render_at_both_widths() {
-    let _lock = serial();
     let hub = Fixture::new(json!({}));
     let (_, port) = hub.hub();
     register_search_peer(
@@ -442,7 +439,6 @@ fn local_candidate_sections_and_actions_render_at_both_widths() {
 
 #[test]
 fn real_daemon_pid_bound_candidate_without_an_endpoint_stays_visible() {
-    let _lock = serial();
     let f = Fixture::new(
         json!({"default_hub":"local","hubs":{"local":{"url":"local://","auto_listen":false}}}),
     );
@@ -485,7 +481,6 @@ fn real_daemon_pid_bound_candidate_without_an_endpoint_stays_visible() {
 
 #[test]
 fn local_candidates_recover_their_resolved_hub_without_listening() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["hubs"][1]["url"] = json!("https://cito.example.com");
@@ -684,7 +679,6 @@ fn local_candidates_recover_their_resolved_hub_without_listening() {
 
 #[test]
 fn local_rows_do_not_turn_incomplete_network_coverage_into_a_no_match() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     send_ui_fixture(&f, p, frame.clone());
@@ -747,7 +741,6 @@ fn local_rows_do_not_turn_incomplete_network_coverage_into_a_no_match() {
 
 #[test]
 fn structured_hub_scope_and_failed_refresh_fence_rows_counts_and_rename() {
-    let _lock = serial();
     let work = Fixture::new(json!({}));
     let (_, work_port) = work.hub();
     let personal = Fixture::new(json!({}));
@@ -989,7 +982,6 @@ fn structured_hub_scope_and_failed_refresh_fence_rows_counts_and_rename() {
 
 #[test]
 fn directory_escape_clears_the_focused_search_before_the_draft() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_directory");
@@ -1048,7 +1040,6 @@ fn directory_escape_clears_the_focused_search_before_the_draft() {
 
 #[test]
 fn empty_healthy_directory_guides_setup_but_filtered_empty_results_offer_reset() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state_with_settings(settings()));
     let publish = || send_fixture(&f, p, json!({"op":"directory","peers":[]}));
@@ -1145,7 +1136,6 @@ fn empty_healthy_directory_guides_setup_but_filtered_empty_results_offer_reset()
 
 #[test]
 fn settled_directory_watches_only_daemon_resolved_hubs_and_membership() {
-    let _lock = serial();
     let work = Fixture::new(json!({}));
     let archive = Fixture::new(json!({}));
     let (_, work_port) = work.hub();
@@ -1428,7 +1418,6 @@ fn settled_directory_watches_only_daemon_resolved_hubs_and_membership() {
 
 #[test]
 fn scoped_directory_receipts_update_a_mounted_rename_and_same_count_swap() {
-    let _lock = serial();
     let f = Fixture::new(
         json!({"default_hub":"local","hubs":{"local":{"url":"local://","auto_listen":false}}}),
     );
@@ -1517,7 +1506,6 @@ fn scoped_directory_receipts_update_a_mounted_rename_and_same_count_swap() {
 
 #[test]
 fn local_candidate_quick_select_and_correlated_listen_promote_without_sending() {
-    let _lock = serial();
     let f = Fixture::new(
         json!({"default_hub":"local","hubs":{"local":{"url":"local://","auto_listen":false}}}),
     );
@@ -1625,7 +1613,6 @@ fn local_candidate_quick_select_and_correlated_listen_promote_without_sending() 
 
 #[test]
 fn directory_search_renders_ranked_daemon_snippets_and_pasted_addresses() {
-    let _lock = serial();
     let hub = Fixture::new(json!({}));
     let (_, port) = hub.hub();
     let f = Fixture::new(json!({"default_hub":"work","hubs":{
@@ -1725,7 +1712,6 @@ fn directory_search_renders_ranked_daemon_snippets_and_pasted_addresses() {
 
 #[test]
 fn quick_select_resets_on_correlated_rank_inversion_but_not_same_selector_refresh() {
-    let _lock = serial();
     let hub = Fixture::new(json!({}));
     let (_, port) = hub.hub();
     let f = Fixture::new(json!({"default_hub":"work","hubs":{
@@ -1799,7 +1785,6 @@ fn quick_select_resets_on_correlated_rank_inversion_but_not_same_selector_refres
 
 #[test]
 fn directory_warning_tooltip_keeps_the_hub_name_but_not_raw_auth_diagnostics() {
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     let hub_port = port();
     remote.spawn(
@@ -1859,7 +1844,6 @@ fn directory_warning_tooltip_keeps_the_hub_name_but_not_raw_auth_diagnostics() {
 
 #[test]
 fn directory_role_denial_preserves_healthy_peers_and_names_the_denied_hub() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     for suffix in ["a1b2000000000000", "a1b2ffffffffffff"] {
@@ -2023,7 +2007,6 @@ r.urlopen(p['redirect_uri'][0] + '?' + u.urlencode({'state': p['state'][0], 'cod
 
 #[test]
 fn reply_route_survives_real_hub_membership_changes_and_legacy_spelling() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let f = Fixture::new(json!({}));
@@ -2124,7 +2107,6 @@ fn reply_route_survives_real_hub_membership_changes_and_legacy_spelling() {
 
 #[test]
 fn real_reply_commit_and_authority_switch_settle_in_either_pipe_order() {
-    let _lock = serial();
     for receipt_first in [true, false] {
         let host = Fixture::new(json!({}));
         let (_, hub) = host.hub();
@@ -2278,7 +2260,6 @@ server.serve_forever()
 
 #[test]
 fn receipt_only_authority_rejection_fences_newer_edits_until_live_state() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let f = Fixture::new(json!({"hubs":{"local":{"url":"local://"},
@@ -2346,7 +2327,6 @@ fn receipt_only_authority_rejection_fences_newer_edits_until_live_state() {
 
 #[test]
 fn activity_reply_blocks_cross_recipient_drafts_before_acknowledging() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["activity"] = json!([("one", "alice"), ("two", "bob")].map(|(id, user)| {
@@ -2444,7 +2424,6 @@ fn activity_reply_blocks_cross_recipient_drafts_before_acknowledging() {
 
 #[test]
 fn v41_directory_copy_drafts_and_activity_confirmation_survive_only_valid_transitions() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     send_ui_fixture(&f, p, frame.clone());
@@ -2527,7 +2506,6 @@ fn v41_directory_copy_drafts_and_activity_confirmation_survive_only_valid_transi
 
 #[test]
 fn directory_rename_retains_the_draft_until_cancel_close_or_authorized_commit() {
-    let _lock = serial();
     for (transition, pin_refusal) in [
         ("other Hub", false),
         ("replacement authority", false),
@@ -2773,7 +2751,6 @@ fn directory_rename_retains_the_draft_until_cancel_close_or_authorized_commit() 
 
 #[test]
 fn directory_actions_follow_the_mounted_projection_not_refresh_latency() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     send_ui_fixture(&f, p, frame.clone());
@@ -2852,7 +2829,6 @@ fn directory_actions_follow_the_mounted_projection_not_refresh_latency() {
 
 #[test]
 fn directory_copy_feedback_is_keyed_to_the_latest_successful_route() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_directory");
@@ -2923,7 +2899,6 @@ fn directory_copy_feedback_is_keyed_to_the_latest_successful_route() {
 
 #[test]
 fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state_with_settings(settings());
     frame["hubs"][0]["human_listener_id"] = json!("inbox");
@@ -3089,7 +3064,6 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
 
 #[test]
 fn fitting_reload_hint_has_no_tooltip_and_activity_reset_requeries() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["available"] = json!([{"harness":"fixture","session_id":"reload","title":"Review","cwd":"/tmp","needs_reload":true,"reload_hint":"Restart the session to connect"}]);
@@ -3155,7 +3129,6 @@ fn fitting_reload_hint_has_no_tooltip_and_activity_reset_requeries() {
 
 #[test]
 fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_details() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_companion(&f, p, state());
     control(&f, p, "open_directory");
@@ -3424,7 +3397,6 @@ fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_d
 
 #[test]
 fn real_daemon_activity_hides_opaque_human_routes_on_both_sides_of_a_send() {
-    let _lock = serial();
     let personal = Fixture::new(json!({}));
     let work = Fixture::new(json!({}));
     let (_, personal_port) = personal.hub();
@@ -3631,7 +3603,6 @@ fn real_daemon_activity_hides_opaque_human_routes_on_both_sides_of_a_send() {
 
 #[test]
 fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selection() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     f.send(
@@ -3789,8 +3760,8 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
     for (hub, id, _, _, address, scoped, destination) in cases {
         let key = format!("{hub}:{id}");
         control(&f, p, &format!("activity_row:{key}"));
-        let snapshot = inspect_mounted(&f, p);
-        assert_snapshot_clean(&snapshot);
+        // Selection can recycle offscreen rows; materialize them after the click.
+        let snapshot = inspect(&f, p);
         assert_eq!(snapshot["directory_selected_activity"]["hub"], hub);
         assert_eq!(snapshot["directory_selected_activity"]["signal_id"], id);
         let row = snapshot.directory(&format!("act_title:{key}"));
@@ -3859,7 +3830,6 @@ fn activity_destinations_keep_routes_in_details_and_actions_bound_to_the_selecti
 
 #[test]
 fn activity_projection_is_atomic_and_only_unread_human_replies_acknowledge() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["activity_has_any"] = json!(true);
@@ -3970,7 +3940,6 @@ fn activity_projection_is_atomic_and_only_unread_human_replies_acknowledge() {
 
 #[test]
 fn retained_activity_details_recover_disabled_and_missing_hubs_only_for_the_current_selection() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["hubs"][1]["enabled"] = json!(false);
@@ -4119,13 +4088,11 @@ fn retained_activity_details_recover_disabled_and_missing_hubs_only_for_the_curr
 
 #[test]
 fn appkit_activity_copy_cancels_a_press_when_a_correlated_refresh_reuses_the_row() {
-    let _lock = serial();
     tracked_reader_refresh("reader_copy", None);
 }
 
 #[test]
 fn activity_context_menu_routes_the_clicked_row_and_fences_stale_projection() {
-    let _lock = serial();
     let (f, ui) = ui_fixture();
     let mut snapshot = state();
     snapshot["hubs"][0]["url"] = json!("https://id.example.com");
@@ -4200,7 +4167,6 @@ fn activity_context_menu_routes_the_clicked_row_and_fences_stale_projection() {
 
 #[test]
 fn appkit_activity_remove_cannot_retarget_a_native_menu_across_a_correlated_refresh() {
-    let _lock = serial();
     tracked_reader_refresh("reader_actions", Some("Remove…"));
 }
 
@@ -4289,7 +4255,6 @@ fn tracked_reader_refresh(command: &str, title: Option<&str>) {
 
 #[test]
 fn activity_search_and_table_return_read_and_shift_return_replies_only_to_a_current_result() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_activity");
@@ -4387,7 +4352,6 @@ fn activity_search_and_table_return_read_and_shift_return_replies_only_to_a_curr
 
 #[test]
 fn appkit_activity_reply_filters_navigation_and_read_all() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     let activity = json!([{"hub":"personal","signal_id":"personal:sig_unread","listener_id":"c_human","from_user":"bob","from_host_name":"laptop","from_harness":"fixture","from_title":"Schema work","from_scoped_id":"personal:one","target_harness":"human","target_title":"Me","target_scoped_id":"personal:me","message":"Approve?","held_reason":null,"in_reply_to":null,"created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":true,"can_reply":true},{"hub":"personal","signal_id":"personal:sig_read","listener_id":"c_other","from_user":"alice","from_host_name":"desktop","from_harness":"fixture","from_title":"Other","from_scoped_id":"personal:two","target_harness":"fixture","target_title":"Other","target_scoped_id":"personal:other","message":"Done","held_reason":null,"in_reply_to":null,"created_at":"2030-01-01T00:00:00Z","unread":false,"for_me":false}]);
@@ -4711,7 +4675,6 @@ fn appkit_activity_reply_filters_navigation_and_read_all() {
 }
 #[test]
 fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["listeners"] = json!((0..12)
@@ -5078,7 +5041,6 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
 
 #[test]
 fn directory_recovery_and_peer_actions_follow_the_selected_hub_and_peer_authority() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     send_ui_fixture(&f, p, frame.clone());
@@ -5322,7 +5284,6 @@ fn directory_recovery_and_peer_actions_follow_the_selected_hub_and_peer_authorit
 
 #[test]
 fn unicode_query_bytes_are_preserved_and_stale_receipts_are_rejected_in_both_modes() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let f = Fixture::new(
@@ -5431,7 +5392,6 @@ fn unicode_query_bytes_are_preserved_and_stale_receipts_are_rejected_in_both_mod
 
 #[test]
 fn in_flight_directory_query_keeps_daemon_rows_until_correlated_reply() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_directory");
@@ -5474,7 +5434,6 @@ fn in_flight_directory_query_keeps_daemon_rows_until_correlated_reply() {
 
 #[test]
 fn directory_facets_distinguish_display_names_containing_separators() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     let mut first = frame["harnesses"][0].clone();
@@ -5509,7 +5468,6 @@ fn directory_facets_distinguish_display_names_containing_separators() {
 
 #[test]
 fn directory_stock_facets_fit_and_people_requests_human_rows() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["harnesses"] = stock_directory_harnesses();
@@ -5558,7 +5516,6 @@ fn directory_stock_facets_fit_and_people_requests_human_rows() {
 
 #[test]
 fn directory_copies_projected_all_hubs_address_without_expanding_row_title() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_directory");
@@ -5606,7 +5563,6 @@ fn directory_copies_projected_all_hubs_address_without_expanding_row_title() {
 
 #[test]
 fn directory_type_picker_retains_long_titles_at_minimum_width() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     let title = "Application for ".to_owned() + &"design and development ".repeat(12);
@@ -5627,7 +5583,6 @@ fn directory_type_picker_retains_long_titles_at_minimum_width() {
 
 #[test]
 fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_directory");
@@ -6015,7 +5970,6 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
 }
 #[test]
 fn composer_settles_empty_errors_and_surfaces_late_failures_after_close() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut initial = state();
     initial["composer_reconcile_only"] = json!(true);
@@ -6163,7 +6117,6 @@ fn composer_settles_empty_errors_and_surfaces_late_failures_after_close() {
 
 #[test]
 fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
     let mut l = RelayLoop::new(&f);
@@ -6460,7 +6413,6 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
 
 #[test]
 fn activity_body_actions_bind_the_projecting_authority_even_when_the_id_is_reused() {
-    let _lock = serial();
     let first = Fixture::new(json!({}));
     let second = Fixture::new(json!({}));
     let (_, a) = first.hub();
@@ -6579,7 +6531,6 @@ fn activity_body_actions_bind_the_projecting_authority_even_when_the_id_is_reuse
 
 #[test]
 fn matching_activity_search_repaints_the_pending_body_before_and_after_refresh() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
@@ -6697,7 +6648,6 @@ fn matching_activity_search_repaints_the_pending_body_before_and_after_refresh()
 
 #[test]
 fn show_more_reports_only_the_current_rows_failure_or_timeout() {
-    let _lock = serial();
     let (f, p) = settlement::ui_with_short_receipt_timeout();
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_activity");
@@ -6772,7 +6722,6 @@ fn show_more_reports_only_the_current_rows_failure_or_timeout() {
 
 #[test]
 fn activity_keeps_byte_distinct_signal_ids_through_refresh_and_delayed_actions() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let suffix = "1000000000000000";
@@ -6922,7 +6871,6 @@ fn activity_keeps_byte_distinct_signal_ids_through_refresh_and_delayed_actions()
 
 #[test]
 fn activity_selector_disambiguates_the_same_opaque_id_on_two_hubs() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_activity");
@@ -6962,7 +6910,6 @@ fn activity_selector_disambiguates_the_same_opaque_id_on_two_hubs() {
 
 #[test]
 fn individual_remove_keeps_its_ceiling_across_arrivals_but_cancels_when_read() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
@@ -7049,7 +6996,6 @@ fn individual_remove_keeps_its_ceiling_across_arrivals_but_cancels_when_read() {
 fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
     use base64::{engine::general_purpose::STANDARD, Engine};
 
-    let _lock = serial();
     let work = Fixture::new(json!({}));
     let personal = Fixture::new(json!({}));
     let (_, work_port) = work.hub();
@@ -7424,7 +7370,6 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
 fn activity_bulk_fences_confirmations_after_a_same_name_account_switch() {
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let issuer = renewable_oidc_issuer(&host);
     let port = port();
@@ -7616,7 +7561,6 @@ fn activity_bulk_fences_confirmations_after_a_same_name_account_switch() {
 
 #[test]
 fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut passive = state();
     passive["hub"] = json!("personal");
@@ -7800,7 +7744,6 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
 
 #[test]
 fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     let mut extra_harness = frame["harnesses"][0].clone();
@@ -8022,7 +7965,6 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
 
 #[test]
 fn inbox_markdown_reader_keeps_raw_copy_and_a_single_reply_editor_across_resizes() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     f.send(
@@ -8201,9 +8143,29 @@ fn inbox_markdown_reader_keeps_raw_copy_and_a_single_reply_editor_across_resizes
         .ends_with(&raw));
 }
 
+#[derive(Clone, Copy)]
+enum MarkdownCases {
+    Links,
+    LiteralSpans,
+    BlockBoundaries,
+}
+
 #[test]
-fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() {
-    let _lock = serial();
+fn inbox_markdown_blocks_and_links_are_selectable_and_inert() {
+    check_inbox_markdown_cases(MarkdownCases::Links);
+}
+
+#[test]
+fn inbox_markdown_literal_spans_and_inline_fallbacks_are_selectable_and_inert() {
+    check_inbox_markdown_cases(MarkdownCases::LiteralSpans);
+}
+
+#[test]
+fn inbox_markdown_block_boundaries_and_literal_fallbacks_are_selectable_and_inert() {
+    check_inbox_markdown_cases(MarkdownCases::BlockBoundaries);
+}
+
+fn check_inbox_markdown_cases(cases: MarkdownCases) {
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_activity");
@@ -8215,63 +8177,6 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
         );
         inspect(&f, p).directory("reader_text")
     };
-    let raw = "Ordinary first line\nsoft  \nhard\n\n# Heading\n\n3. first\n4. second\n\n> quoted\n\n```swift\nlet token = `x`\n  **literal**\n```\n\n    indented\n    again\n\n[docs](https://id.example.com) [file](file:///tmp/example) [custom](example:open) [script](javascript:void(0))";
-    let body = show(raw);
-    let actual = body["text"].as_str().unwrap();
-    assert!(actual.ends_with("Ordinary first line\nsoft\nhard\n\nHeading\n\n3. first\n4. second\n\n▎ quoted\n\nlet token = `x`\n  **literal**\n\nindented\nagain\n\ndocs file custom script"),"{actual}");
-    let runs = body["runs"].as_array().unwrap();
-    let style = |part: &str| {
-        runs.iter()
-            .find(|r| r["text"].as_str().unwrap().contains(part))
-            .unwrap()
-    };
-    assert_eq!(style("Ordinary")["size"], 16);
-    assert!(style("Heading")["size"].as_f64().unwrap() > 16.0);
-    let question = show("## Ready for review?\n\nPlease check the notes.");
-    let typography = question["runs"].as_array().unwrap();
-    assert_eq!(typography[0]["size"], 17);
-    for (text, size) in [("Ready for review?", 20), ("Please check the notes.", 16)] {
-        assert!(typography
-            .iter()
-            .any(|run| run["text"] == text && run["size"] == size));
-    }
-    assert_eq!(style("**literal**")["monospace"], true);
-    assert_eq!(style("indented")["monospace"], true);
-    assert_eq!(style("docs")["link"], "https://id.example.com");
-    assert_eq!(runs.iter().filter(|r| r["link"] != "").count(), 1);
-    assert!(runs.iter().all(|r| r["attachment"] == false));
-    let alternate = show(
-        "Heading\n=======\n\nLine one\\\nLine two\n\n- item\n  - nested\n\n> first\n>\n> second",
-    );
-    assert!(
-        alternate["text"].as_str().unwrap().ends_with(
-            "Heading\n\nLine one\nLine two\n\n• item\n  • nested\n\n▎ first\n\n▎ second"
-        ),
-        "{alternate}"
-    );
-    for message in [
-        "**unterminated [text](link",
-        "  plain\n  whitespace\n",
-        "```swift\nline\nnot closed ```",
-        "```swift\nline\n```not-a-close",
-        "```swift\nlet x = **unfinished**",
-        "[reference]: https://id.example.com\n\nKeep this",
-        "x\0y",
-        "a_b #dead <plain> 👩‍💻",
-    ] {
-        let literal = show(message);
-        assert!(
-            literal["text"].as_str().unwrap().ends_with(message),
-            "{literal}"
-        );
-        control(&f, p, "reader_copy:personal:one");
-        let snapshot = inspect(&f, p);
-        assert_eq!(snapshot["clipboard"], message);
-        assert_eq!(
-            snapshot.directory("act_msg:personal:one")["text"],
-            message.lines().next().unwrap().trim()
-        );
-    }
     let check_body = |source: &str, rendered: &str| {
         let body = show(source);
         let (_, text) = body["text"].as_str().unwrap().split_once("\n\n").unwrap();
@@ -8323,725 +8228,792 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
         );
         body
     };
-    let check_link = |source: &str, label: &str, suffix: &str| {
-        check_tail(source, &format!("{label}\n\n⸻{suffix}"), label, url);
-    };
-    let docs = format!("[Docs]({url})");
-    let image = format!("![alt]({url})");
-    let check_followed = |source: &str, rendered: &str, excerpt: &str, label: &str, bold: &str| {
-        let body = check_body(source, rendered);
-        let runs = body["runs"].as_array().unwrap();
-        let links: Vec<_> = runs.iter().filter(|r| r["link"] != "").collect();
-        assert_eq!(links.len(), usize::from(!label.is_empty()), "{source:?}");
-        if let Some(link) = links.first() {
-            assert_eq!(link["link"], url);
-            assert_eq!(link["text"], label);
-            assert_eq!(link["bold"], source.contains("**[Docs]"));
-        }
-        assert!(runs.iter().any(|r| r["text"] == bold && r["bold"] == true));
-        if source.contains("`code`") {
-            assert!(runs
-                .iter()
-                .any(|r| r["text"] == "code" && r["monospace"] == true));
-        }
-        assert_eq!(
-            inspect(&f, p).directory("act_msg:personal:one")["text"],
-            excerpt
-        );
-    };
-    for (prefix, continuation, marker, rule) in [
-        ("", "", "", "\n\n***"),
-        ("> ", "> ", "▎ ", "\n>\n> ***"),
-        ("- ", "  ", "• ", "\n\n  ***"),
-    ] {
-        check_followed(
-            &format!("{prefix}Line\\\n{continuation}{docs} **after**{rule}"),
-            &format!("{marker}Line\nDocs after\n\n⸻"),
-            "Line",
-            "Docs",
-            "after",
-        );
-        check_followed(
-            &format!("{prefix}{url} **now**{rule}"),
-            &format!("{marker}{url} now\n\n⸻"),
-            &format!("{url} now"),
-            url,
-            "now",
-        );
-    }
-    for (token, visible, label) in [
-        (format!("**{docs}**"), "Docs".into(), "Docs"),
-        (format!("`code` {docs}"), "code Docs".into(), "Docs"),
-        (
-            format!("``one\ntwo`` `code` {docs}"),
-            "one two code Docs".into(),
-            "Docs",
-        ),
-        (
-            format!("<span\n a='x'>`code`</span> {docs}"),
-            "<span\n a='x'>code</span> Docs".into(),
-            "Docs",
-        ),
-        (format!("<{url}>"), url.into(), url),
-        (image.clone(), image.clone(), ""),
-        (format!("Before {image}"), format!("Before {image}"), ""),
-    ] {
-        check_followed(
-            &format!("Line\\\n{token} **after**"),
-            &format!("Line\n{visible} after"),
-            "Line",
-            label,
-            "after",
-        );
-    }
-    check_followed(
-        &format!("Line  \n{docs} **after**"),
-        "Line\nDocs after",
-        "Line",
-        "Docs",
-        "after",
-    );
-    for text in [format!("Go to {url}"), format!("({url})")] {
-        check_followed(
-            &format!("{text} **now**\n\n***"),
-            &format!("{text} now\n\n⸻"),
-            &format!("{text} now"),
-            url,
-            "now",
-        );
-    }
-    check_tail(
-        &format!("Line1\\\nLine2\\\n{docs}"),
-        "Line1\nLine2\nDocs",
-        "Docs",
-        url,
-    );
-    check_link(&format!("{url}\n\n***"), url, "");
-    for separator in ["\n", "\n\n"] {
-        let first = "https://id.example.com/1";
-        let second = "https://id.example.com/2";
-        let pair = format!("{first}{separator}{second}");
-        let body = check_body(&format!("{pair}\n\n***"), &format!("{pair}\n\n⸻"));
-        let links: Vec<_> = body["runs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|r| r["link"] != "")
-            .map(|r| {
-                assert_eq!(r["text"], r["link"]);
-                r["link"].as_str().unwrap()
-            })
-            .collect();
-        assert_eq!(links, [first, second]);
-        assert_eq!(
-            inspect(&f, p).directory("act_msg:personal:one")["text"],
-            first
-        );
-    }
-    for source in [
-        format!("Line\\\n[Docs]({url} \"a\n    ---\nb\") **after**\n\n***"),
-        format!("[{url}]({url} \"a\n    ---\nb\") after"),
-        format!("[\n{url}\n]({url})\n\n***"),
-        format!("[\n{url}]({url})\n\n***"),
-        format!("[ref]: {url}\n\n{url}\n\n***"),
-    ] {
-        check_tail(&source, &source, "", "");
-    }
-    check_tail("See []()\n\n***", "See []()\n\n⸻", "", "");
-    check_tail(
-        &format!("{docs} `[]()` <span title=\"[]\">body</span> <!--cito-fence-->\n\n***"),
-        "Docs []() <span title=\"[]\">body</span> <!--cito-fence-->\n\n⸻",
-        "Docs",
-        url,
-    );
-    for (token, text, label) in [(&docs, "Docs", "Docs"), (&image, image.as_str(), "")] {
-        for foreign in ["<span title=\"[draft](\">body</span>", "then [draft]("] {
-            for (raw, visible) in [
-                (format!("{token} {foreign}"), format!("{text} {foreign}")),
-                (format!("{foreign} {token}"), format!("{foreign} {text}")),
+    match cases {
+        MarkdownCases::Links => {
+            let check_link = |source: &str, label: &str, suffix: &str| {
+                check_tail(source, &format!("{label}\n\n⸻{suffix}"), label, url);
+            };
+            let docs = format!("[Docs]({url})");
+            let image = format!("![alt]({url})");
+            let check_followed =
+                |source: &str, rendered: &str, excerpt: &str, label: &str, bold: &str| {
+                    let body = check_body(source, rendered);
+                    let runs = body["runs"].as_array().unwrap();
+                    let links: Vec<_> = runs.iter().filter(|r| r["link"] != "").collect();
+                    assert_eq!(links.len(), usize::from(!label.is_empty()), "{source:?}");
+                    if let Some(link) = links.first() {
+                        assert_eq!(link["link"], url);
+                        assert_eq!(link["text"], label);
+                        assert_eq!(link["bold"], source.contains("**[Docs]"));
+                    }
+                    assert!(runs.iter().any(|r| r["text"] == bold && r["bold"] == true));
+                    if source.contains("`code`") {
+                        assert!(runs
+                            .iter()
+                            .any(|r| r["text"] == "code" && r["monospace"] == true));
+                    }
+                    assert_eq!(
+                        inspect(&f, p).directory("act_msg:personal:one")["text"],
+                        excerpt
+                    );
+                };
+            let raw = "Ordinary first line\nsoft  \nhard\n\n# Heading\n\n3. first\n4. second\n\n> quoted\n\n```swift\nlet token = `x`\n  **literal**\n```\n\n    indented\n    again\n\n[docs](https://id.example.com) [file](file:///tmp/example) [custom](example:open) [script](javascript:void(0))";
+            let body = show(raw);
+            let actual = body["text"].as_str().unwrap();
+            assert!(actual.ends_with("Ordinary first line\nsoft\nhard\n\nHeading\n\n3. first\n4. second\n\n▎ quoted\n\nlet token = `x`\n  **literal**\n\nindented\nagain\n\ndocs file custom script"),"{actual}");
+            let runs = body["runs"].as_array().unwrap();
+            let style = |part: &str| {
+                runs.iter()
+                    .find(|r| r["text"].as_str().unwrap().contains(part))
+                    .unwrap()
+            };
+            assert_eq!(style("Ordinary")["size"], 16);
+            assert!(style("Heading")["size"].as_f64().unwrap() > 16.0);
+            let question = show("## Ready for review?\n\nPlease check the notes.");
+            let typography = question["runs"].as_array().unwrap();
+            assert_eq!(typography[0]["size"], 17);
+            for (text, size) in [("Ready for review?", 20), ("Please check the notes.", 16)] {
+                assert!(typography
+                    .iter()
+                    .any(|run| run["text"] == text && run["size"] == size));
+            }
+            assert_eq!(style("**literal**")["monospace"], true);
+            assert_eq!(style("indented")["monospace"], true);
+            assert_eq!(style("docs")["link"], "https://id.example.com");
+            assert_eq!(runs.iter().filter(|r| r["link"] != "").count(), 1);
+            assert!(runs.iter().all(|r| r["attachment"] == false));
+            let alternate = show(
+                "Heading\n=======\n\nLine one\\\nLine two\n\n- item\n  - nested\n\n> first\n>\n> second",
+            );
+            assert!(
+                alternate["text"].as_str().unwrap().ends_with(
+                    "Heading\n\nLine one\nLine two\n\n• item\n  • nested\n\n▎ first\n\n▎ second"
+                ),
+                "{alternate}"
+            );
+            for message in [
+                "**unterminated [text](link",
+                "  plain\n  whitespace\n",
+                "```swift\nline\nnot closed ```",
+                "```swift\nline\n```not-a-close",
+                "```swift\nlet x = **unfinished**",
+                "[reference]: https://id.example.com\n\nKeep this",
+                "x\0y",
+                "a_b #dead <plain> 👩‍💻",
             ] {
+                let literal = show(message);
+                assert!(
+                    literal["text"].as_str().unwrap().ends_with(message),
+                    "{literal}"
+                );
+                control(&f, p, "reader_copy:personal:one");
+                let snapshot = inspect(&f, p);
+                assert_eq!(snapshot["clipboard"], message);
+                assert_eq!(
+                    snapshot.directory("act_msg:personal:one")["text"],
+                    message.lines().next().unwrap().trim()
+                );
+            }
+            for (prefix, continuation, marker, rule) in [
+                ("", "", "", "\n\n***"),
+                ("> ", "> ", "▎ ", "\n>\n> ***"),
+                ("- ", "  ", "• ", "\n\n  ***"),
+            ] {
+                check_followed(
+                    &format!("{prefix}Line\\\n{continuation}{docs} **after**{rule}"),
+                    &format!("{marker}Line\nDocs after\n\n⸻"),
+                    "Line",
+                    "Docs",
+                    "after",
+                );
+                check_followed(
+                    &format!("{prefix}{url} **now**{rule}"),
+                    &format!("{marker}{url} now\n\n⸻"),
+                    &format!("{url} now"),
+                    url,
+                    "now",
+                );
+            }
+            for (token, visible, label) in [
+                (format!("**{docs}**"), "Docs".into(), "Docs"),
+                (format!("`code` {docs}"), "code Docs".into(), "Docs"),
+                (
+                    format!("``one\ntwo`` `code` {docs}"),
+                    "one two code Docs".into(),
+                    "Docs",
+                ),
+                (
+                    format!("<span\n a='x'>`code`</span> {docs}"),
+                    "<span\n a='x'>code</span> Docs".into(),
+                    "Docs",
+                ),
+                (format!("<{url}>"), url.into(), url),
+                (image.clone(), image.clone(), ""),
+                (format!("Before {image}"), format!("Before {image}"), ""),
+            ] {
+                check_followed(
+                    &format!("Line\\\n{token} **after**"),
+                    &format!("Line\n{visible} after"),
+                    "Line",
+                    label,
+                    "after",
+                );
+            }
+            check_followed(
+                &format!("Line  \n{docs} **after**"),
+                "Line\nDocs after",
+                "Line",
+                "Docs",
+                "after",
+            );
+            for text in [format!("Go to {url}"), format!("({url})")] {
+                check_followed(
+                    &format!("{text} **now**\n\n***"),
+                    &format!("{text} now\n\n⸻"),
+                    &format!("{text} now"),
+                    url,
+                    "now",
+                );
+            }
+            check_tail(
+                &format!("Line1\\\nLine2\\\n{docs}"),
+                "Line1\nLine2\nDocs",
+                "Docs",
+                url,
+            );
+            check_link(&format!("{url}\n\n***"), url, "");
+            for separator in ["\n", "\n\n"] {
+                let first = "https://id.example.com/1";
+                let second = "https://id.example.com/2";
+                let pair = format!("{first}{separator}{second}");
+                let body = check_body(&format!("{pair}\n\n***"), &format!("{pair}\n\n⸻"));
+                let links: Vec<_> = body["runs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|r| r["link"] != "")
+                    .map(|r| {
+                        assert_eq!(r["text"], r["link"]);
+                        r["link"].as_str().unwrap()
+                    })
+                    .collect();
+                assert_eq!(links, [first, second]);
+                assert_eq!(
+                    inspect(&f, p).directory("act_msg:personal:one")["text"],
+                    first
+                );
+            }
+            for source in [
+                format!("Line\\\n[Docs]({url} \"a\n    ---\nb\") **after**\n\n***"),
+                format!("[{url}]({url} \"a\n    ---\nb\") after"),
+                format!("[\n{url}\n]({url})\n\n***"),
+                format!("[\n{url}]({url})\n\n***"),
+                format!("[ref]: {url}\n\n{url}\n\n***"),
+            ] {
+                check_tail(&source, &source, "", "");
+            }
+            check_tail("See []()\n\n***", "See []()\n\n⸻", "", "");
+            check_tail(
+                &format!("{docs} `[]()` <span title=\"[]\">body</span> <!--cito-fence-->\n\n***"),
+                "Docs []() <span title=\"[]\">body</span> <!--cito-fence-->\n\n⸻",
+                "Docs",
+                url,
+            );
+            for (token, text, label) in [(&docs, "Docs", "Docs"), (&image, image.as_str(), "")] {
+                for foreign in ["<span title=\"[draft](\">body</span>", "then [draft]("] {
+                    for (raw, visible) in [
+                        (format!("{token} {foreign}"), format!("{text} {foreign}")),
+                        (format!("{foreign} {token}"), format!("{foreign} {text}")),
+                    ] {
+                        check_tail(
+                            &format!("{raw}\n\n***"),
+                            &format!("{visible}\n\n⸻"),
+                            label,
+                            url,
+                        );
+                    }
+                }
                 check_tail(
-                    &format!("{raw}\n\n***"),
-                    &format!("{visible}\n\n⸻"),
+                    &format!("{token} <!-- [draft]( -->\n\n***"),
+                    &format!("{text} <!-- [draft]( -->\n\n⸻"),
                     label,
                     url,
                 );
             }
-        }
-        check_tail(
-            &format!("{token} <!-- [draft]( -->\n\n***"),
-            &format!("{text} <!-- [draft]( -->\n\n⸻"),
-            label,
-            url,
-        );
-    }
-    for (source, rendered, code) in [
-        (
-            format!("{docs} `[draft](\n`"),
-            "Docs [draft]( ",
-            "[draft]( ",
-        ),
-        (
-            format!("`[draft](\n[inner](` {docs}"),
-            "[draft]( [inner]( Docs",
-            "[draft]( [inner](",
-        ),
-        (
-            format!("``[draft](\n`` {docs}"),
-            "[draft](  Docs",
-            "[draft]( ",
-        ),
-        (format!("``ab\ncd`` `xyz` {docs}"), "ab cd xyz Docs", "xyz"),
-    ] {
-        let body = check_tail(
-            &format!("{source}\n\n***"),
-            &format!("{rendered}\n\n⸻"),
-            "Docs",
-            url,
-        );
-        assert!(body["runs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["text"] == code && r["monospace"] == true && r["link"] == ""));
-    }
-    let unicode = format!("{url}/a\u{00a0}b");
-    let encoded = format!("{url}/a%C2%A0b");
-    for (raw, label) in [
-        (format!("[Docs]({unicode})"), "Docs"),
-        (format!("[Docs](<{unicode}>)"), "Docs"),
-        (format!("<{unicode}>"), unicode.as_str()),
-    ] {
-        check_tail(
-            &format!("{raw}\n\n***"),
-            &format!("{label}\n\n⸻"),
-            label,
-            &encoded,
-        );
-    }
-    for raw in [
-        format!("![alt]({unicode})"),
-        format!("![]({unicode})"),
-        format!("[]({url})"),
-        format!("\\![]({url})"),
-        format!("See []({url})"),
-        format!("{docs}[]({url})"),
-    ] {
-        check_tail(&format!("{raw}\n\n***"), &format!("{raw}\n\n⸻"), "", "");
-    }
-    for raw in [
-        format!("[Docs]({unicode} \"a\n    ---\nb\")"),
-        format!("See []({url} \"a\n    ---\nb\")"),
-        format!("{docs}[]({url} \"a\n    ---\nb\")"),
-    ] {
-        let source = format!("{raw}\n\n***");
-        check_tail(&source, &source, "", "");
-    }
-    for (label, rendered) in [
-        ("`code`", "code"),
-        ("*a* `b` plain", "a b plain"),
-        ("plain `code`", "plain code"),
-        ("unmatched `", "unmatched `"),
-        ("`a]b`", "a]b"),
-        ("``a`](`b``", "a`](`b"),
-        ("multi\nline", "multiline"),
-        ("multi\n    ***\nline", "multi***line"),
-    ] {
-        check_link(&format!("[{label}]({url})\n\n***"), rendered, "");
-    }
-    check_link(&format!("[Read]({url} (a < b))\n\n***"), "Read", "");
-    for reference in ["release < draft", "a \"b\" 'c'", "a \"draft", "a 'draft"] {
-        let suffix = format!("\n\n[{reference}]: {url}");
-        check_link(
-            &format!("[Read][{reference}]\n\n***{suffix}"),
-            "Read",
-            &suffix,
-        );
-        let image = format!("![][{reference}]");
-        check_inert(
-            &format!("{image}\n\n***{suffix}"),
-            &format!("{image}\n\n⸻{suffix}"),
-        );
-        assert_eq!(
-            inspect(&f, p).directory("act_msg:personal:one")["text"],
-            image
-        );
-    }
-    for (source, rendered) in [
-        ("A `code\nline 2` B\n\nNext", "A code line 2 B\n\nNext"),
-        (
-            "Hello <span\nclass='x'>world</span>\n\nNext",
-            "Hello <span\nclass='x'>world</span>\n\nNext",
-        ),
-        (
-            "Hello <!-- line 1\nline 2 --> world",
-            "Hello <!-- line 1\nline 2 --> world",
-        ),
-        (
-            "A ``x\n`\ny`` `<img>`\r\nB\n\n## Next",
-            "A x ` y <img>\nB\n\nNext",
-        ),
-        (
-            "A <span\n class='x'>`one\ntwo`</span>\n\n**Next**",
-            "A <span\n class='x'>one two</span>\n\nNext",
-        ),
-        (
-            "Intro\n  A `one\n two` B\n\n## Next",
-            "Intro\nA one two B\n\nNext",
-        ),
-        (
-            "A `one\ntwo` ![diagram](https://id.example.com/image)",
-            "A `one\ntwo` ![diagram](https://id.example.com/image)",
-        ),
-    ] {
-        check_inert(source, rendered);
-    }
-    for (source, rendered, title, size) in [
-        (
-            "> Chapter\n> ---\n>\n> ***",
-            "▎ Chapter\n\n⸻",
-            "Chapter",
-            20,
-        ),
-        (
-            "> Chapter\n> ---\n>\n> Next",
-            "▎ Chapter\n\n▎ Next",
-            "Chapter",
-            20,
-        ),
-        (
-            "> > Chapter\n> > ===\n>\n> ---",
-            "▎ Chapter\n\n⸻",
-            "Chapter",
-            21,
-        ),
-        (
-            "- > Chapter\n  > ---\n\n  ***",
-            "▎ • Chapter\n\n⸻",
-            "Chapter",
-            20,
-        ),
-        (
-            "**Bold** Chapter\n---\n---\n\nNext",
-            "Bold Chapter\n⸻\n\nNext",
-            "Bold Chapter",
-            20,
-        ),
-        (
-            "Issue #1 *Note*\n---\n\n***",
-            "Issue #1 Note\n\n⸻",
-            "Issue #1 Note",
-            20,
-        ),
-        ("## A *note*\n---", "A note\n⸻", "A note", 20),
-        (">\t*#tag*\n> ---\n>\n> ***", "▎ #tag\n\n⸻", "#tag", 20),
-    ] {
-        let body = check_inert(source, rendered);
-        let runs = body["runs"].as_array().unwrap();
-        let heading: String = runs
-            .iter()
-            .filter(|r| r["size"] == size && r["bold"] == true)
-            .map(|r| r["text"].as_str().unwrap())
-            .collect();
-        assert_eq!(heading, title, "{source:?}");
-        if rendered.ends_with("Next") {
-            let next = runs.last().unwrap();
-            assert!(next["text"].as_str().unwrap().ends_with("Next"), "{runs:?}");
-            assert_eq!(next["size"], 16);
-            assert_eq!(next["bold"], false);
-        }
-        assert_eq!(
-            inspect(&f, p).directory("act_msg:personal:one")["text"],
-            title
-        );
-    }
-    // Without a proven paragraph extent, keep the entire gap literal rather
-    // than guessing which marker belongs to the positionless rule.
-    let check_literal_lines = |body: &Value, text: &str| {
-        let runs = body["runs"].as_array().unwrap();
-        for line in text.lines().filter(|line| !line.is_empty()) {
-            assert!(
-                runs.iter().any(|r| r["text"].as_str().unwrap() == line
-                    && r["size"] == 16
-                    && r["bold"] == false
-                    && r["monospace"] == false),
-                "{text:?}: {runs:?}"
-            );
-        }
-    };
-    let check_gap = |heading: &str, literal: &str, rule: &str| {
-        let body = check_inert(
-            &format!("# {heading}\n\n{literal}\n\n{rule}\n\n**Next**"),
-            &format!("{heading}\n\n{literal}\n\n{rule}\n\nNext"),
-        );
-        check_literal_lines(&body, literal);
-        for (part, size) in [(heading, 21), ("Next", 16)] {
-            assert!(body["runs"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|r| r["text"] == part && r["size"] == size && r["bold"] == true));
-        }
-        assert_eq!(
-            inspect(&f, p).directory("act_msg:personal:one")["text"],
-            heading
-        );
-    };
-    let other = "https://id.example.com/y";
-    for label in ["[Docs]", "![alt]", "[*Docs* **label**]"] {
-        for follower in ["after", "**after**", "<span>after</span>"] {
-            check_gap(
-                "Heading",
-                &format!("{label}({url} \"a\n    ---\nb\") {follower}"),
-                "***",
-            );
-        }
-    }
-    check_gap(
-        "Heading",
-        &format!("{docs} [Other]({other} \"a\n    ---\nb\") after"),
-        "***",
-    );
-    check_tail(
-        &format!("# Heading\n\n[Docs]({url} \"a\") after\n\n***\n\n**Next**"),
-        "Heading\n\nDocs after\n\n⸻\n\nNext",
-        "Docs",
-        url,
-    );
-    check_tail(
-        &format!("{docs}[Other]({url}) after\n\n***"),
-        "DocsOther after\n\n⸻",
-        "DocsOther",
-        url,
-    );
-    let pair = check_body(
-        &format!("{docs} [Other]({other})\n\n***"),
-        "Docs Other\n\n⸻",
-    );
-    let links: Vec<_> = pair["runs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["link"] != "")
-        .map(|r| (r["text"].as_str().unwrap(), r["link"].as_str().unwrap()))
-        .collect();
-    assert_eq!(links, [("Docs", url), ("Other", other)]);
-    check_gap("H", "[\n    ***\n](https://id.example.com/x)", "***");
-    check_gap(
-        "H",
-        "Intro\n\t<!-- line 1\nline 2 -->\n![](https://id.example.com/x)",
-        "***",
-    );
-    check_gap("Heading", "![\n    ***\n](https://id.example.com/x)", "***");
-    check_gap(
-        "Heading",
-        &format!("\\![\n]({url} \"a\n    ---\nb\")"),
-        "***",
-    );
-    for marker in ["---", "***", "___"] {
-        for (literal, separator) in [
-            (format!("[\n]({url} \"a\n    {marker}\nb\")"), "\n\n"),
-            (format!("[ref]: {url} \"a\n    {marker}\nb\""), "\n\n"),
-            (
-                format!("- [\n  ]({url} \"a\n      {marker}\n  b\")"),
-                "\n\n  ",
-            ),
-            (
-                format!("> [\n> ]({url} \"a\n>     {marker}\n> b\")"),
-                "\n>\n> ",
-            ),
-        ] {
-            let body = check_tail(
-                &format!("# Heading\n\n{literal}{separator}***\n\n**Next**"),
-                &format!("Heading\n\n{literal}\n\n⸻\n\nNext"),
-                "",
-                "",
-            );
-            check_literal_lines(&body, &literal);
-            for (part, size) in [("Heading", 21), ("Next", 16)] {
+            for (source, rendered, code) in [
+                (
+                    format!("{docs} `[draft](\n`"),
+                    "Docs [draft]( ",
+                    "[draft]( ",
+                ),
+                (
+                    format!("`[draft](\n[inner](` {docs}"),
+                    "[draft]( [inner]( Docs",
+                    "[draft]( [inner](",
+                ),
+                (
+                    format!("``[draft](\n`` {docs}"),
+                    "[draft](  Docs",
+                    "[draft]( ",
+                ),
+                (format!("``ab\ncd`` `xyz` {docs}"), "ab cd xyz Docs", "xyz"),
+            ] {
+                let body = check_tail(
+                    &format!("{source}\n\n***"),
+                    &format!("{rendered}\n\n⸻"),
+                    "Docs",
+                    url,
+                );
                 assert!(body["runs"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|r| r["text"] == part && r["size"] == size && r["bold"] == true));
+                    .any(|r| r["text"] == code && r["monospace"] == true && r["link"] == ""));
             }
-        }
-    }
-    for rule in ["***", "---", "___"] {
-        let unresolved = format!("![\n]({url} \"a\n    {rule}\nb\")");
-        check_gap("Heading", &format!("![](x)\n\n{unresolved}"), rule);
-        check_gap("Heading", &format!("{unresolved}\n\n![](x)"), rule);
-    }
-    // Bounded literal headings own their underline. An unresolved image or
-    // multiline tail instead keeps the whole gap (including the rule) raw.
-    for (source, rendered) in [
-        (
-            "> ![alt](https://id.example.com/x)\n> ---\n>\n> ***",
-            "> ![alt](https://id.example.com/x)\n> ---\n\n⸻",
-        ),
-        (
-            "- ![alt](https://id.example.com/x)\n  ---\n\n  ***",
-            "- ![alt](https://id.example.com/x)\n  ---\n\n⸻",
-        ),
-        (
-            "Intro `a\nb` ![alt](https://id.example.com/x)\n---\n\n***",
-            "Intro `a\nb` ![alt](https://id.example.com/x)\n---\n\n⸻",
-        ),
-        (
-            "# ![alt](https://id.example.com/x)\n\n***",
-            "# ![alt](https://id.example.com/x)\n\n⸻",
-        ),
-        ("![](x)\n\n![](y)\n\n***", "![](x)\n\n![](y)\n\n⸻"),
-        (
-            "![](https://id.example.com/x)\n\n***",
-            "![](https://id.example.com/x)\n\n⸻",
-        ),
-        (
-            "![](<https://id.example.com/(x> \"a ) b\")\n\n***",
-            "![](<https://id.example.com/(x> \"a ) b\")\n\n⸻",
-        ),
-    ] {
-        check_literal_lines(&check_inert(source, rendered), rendered);
-        assert_eq!(
-            inspect(&f, p).directory("act_msg:personal:one")["text"],
-            rendered.lines().next().unwrap()
-        );
-    }
-    for source in [
-        "![](https://id.example.com/x)\n---\n\n***",
-        "[link](https://id.example.com/x \"a\n    ***\nb\")\n\n***",
-        "[`code`](https://id.example.com/1) [`code`](https://id.example.com/2 \"a\n    ***\nb\")\n\n***",
-        "![alt](https://id.example.com/x \"a\n    ***\nb\")\n\n***",
-        "![](https://id.example.com/x \"a\n    ***\nb\")\n\n***",
-        "| ![](https://id.example.com/x) |\n| --- |\n\n***",
-        "[link][one\n    ***\ntwo]\n\n***\n\n[one *** two]: https://id.example.com/x",
-        "- a\n\t[link](x) [link](https://id.example.com/x 'a )\n      ***\n  b')\n\n  ***",
-        "![](x)\n\n![](https://id.example.com/x\\) \"a\n    ***\nb\")\n\n***",
-    ] {
-        check_literal_lines(&check_inert(source, source), source);
-        assert_eq!(
-            inspect(&f, p).directory("act_msg:personal:one")["text"],
-            source.lines().next().unwrap()
-        );
-    }
-    let deep_rule = format!("{}***", "- ".repeat(36));
-    for (literal, expected, rule) in [
-        (
-            "A `one\ntwo` ![diagram](https://id.example.com/image)",
-            None,
-            false,
-        ),
-        (
-            "A <span\nclass='x'>text</span> ![diagram](https://id.example.com/image)",
-            None,
-            false,
-        ),
-        ("Intro\n\t<!-- line 1\nline 2 -->", None, false),
-        (
-            "Intro\n\t<!-- line 1\nline 2 --> ![diagram](https://id.example.com/image)",
-            None,
-            false,
-        ),
-        (
-            "A `one\n    ***\ntwo` ![diagram](https://id.example.com/image)",
-            None,
-            true,
-        ),
-        ("Intro\n\t<!-- line 1\n    ***\nline 2 -->", None, true),
-        ("Intro\n\t<!-- line 1\nline 2 -->\n    ***", None, true),
-        ("Intro\n\t<!-- line 1\nline 2 -->\n    ---", None, true),
-        ("Intro\n\t<!-- line 1\nline 2 -->\n    ___", None, true),
-        (
-            "Intro\n\t<!-- line 1\nline 2 -->\n\t***\ntrailing text",
-            None,
-            true,
-        ),
-        (
-            "Intro\n\t<!-- line 1\nline 2 --> `code`\n    ***",
-            None,
-            true,
-        ),
-        (
-            "A `one\ntwo` ![diagram](https://id.example.com/image)\n    ***",
-            None,
-            true,
-        ),
-        ("![](https://id.example.com/x)", None, true),
-        ("![alt](https://id.example.com/x)\n---", None, true),
-        (">\t***", Some("⸻"), true),
-        (">  \t***", Some("⸻"), true),
-        (">>\t***", Some("⸻"), true),
-        (">   \t***", Some("▎   ***"), true),
-        (">     ***", Some("▎ ***"), true),
-        (">\t\t***", Some("▎   ***"), true),
-        ("- ***", Some("⸻"), true),
-        ("* ---", Some("⸻"), true),
-        ("1. ***", Some("⸻"), true),
-        ("1.  item\n\n    ***", Some("1. item\n\n⸻"), true),
-        ("- >\t***", Some("⸻"), true),
-        ("-\titem\n\n\t***", Some("• item\n\n⸻"), true),
-        ("-\n- ***", Some("-\n⸻"), true),
-        ("-\n  ***", Some("-\n⸻"), true),
-        ("-\n\n     ***", Some("-\n\n ***"), true),
-        ("-\n\n  - ---", Some("-\n\n⸻"), true),
-        (
-            "-\n\n  - item\n\n       ***",
-            Some("-\n\n• item\n\n⸻"),
-            true,
-        ),
-        (
-            "1.\n\n   2. item\n\n         ***",
-            Some("1.\n\n2. item\n\n⸻"),
-            true,
-        ),
-        ("-\n\n  - ***", Some("-\n\n⸻"), true),
-        ("-\n\n  - ***\n\n     ***", Some("-\n\n⸻\n\n⸻"), true),
-        ("1.\n\n   2. ***", Some("1.\n\n⸻"), true),
-        ("> -\n>\n>   - ***", Some("> -\n\n⸻"), true),
-        ("1. **Next**\n2. ***", Some("1. Next\n⸻"), true),
-        ("1. first\n1. ***", Some("1. first\n⸻"), true),
-        ("1) first\n7) _ _ _", Some("1. first\n⸻"), true),
-        (deep_rule.as_str(), Some("⸻"), true),
-        (
-            "- [ref]: https://id.example.com\n  - * * *",
-            Some("- [ref]: https://id.example.com\n⸻"),
-            true,
-        ),
-        ("-\t\n  ***", Some("-\t\n⸻"), true),
-        (
-            "1) [ref]: https://id.example.com\n2) ***\n\n      ___",
-            Some("1) [ref]: https://id.example.com\n⸻\n\n⸻"),
-            true,
-        ),
-        (
-            "- - [ref]: https://id.example.com\n- [other]: https://id.example.com\n    - ***",
-            Some("- - [ref]: https://id.example.com\n- [other]: https://id.example.com\n⸻"),
-            true,
-        ),
-        (
-            "- [ref]: https://id.example.com\n- ***",
-            Some("- [ref]: https://id.example.com\n⸻"),
-            true,
-        ),
-        (
-            "> - [ref]: https://id.example.com\n> - ***",
-            Some("> - [ref]: https://id.example.com\n⸻"),
-            true,
-        ),
-        (
-            "- [ref]: https://id.example.com\n1. ***",
-            Some("- [ref]: https://id.example.com\n⸻"),
-            true,
-        ),
-        (
-            "- [ref]: https://id.example.com\n\n  paragraph\n\n     ***",
-            Some("- [ref]: https://id.example.com\n\n• paragraph\n\n⸻"),
-            true,
-        ),
-        (
-            "- [ref]: https://id.example.com\n\n     ***",
-            Some("- [ref]: https://id.example.com\n\n⸻"),
-            true,
-        ),
-        (
-            "- [ref]: https://id.example.com\n-   [other]: https://id.example.com\n\n       ***",
-            Some("- [ref]: https://id.example.com\n-   [other]: https://id.example.com\n\n⸻"),
-            true,
-        ),
-    ] {
-        let (suffix, rendered) = if rule {
-            ("***\n\n**Next**", "⸻\n\nNext")
-        } else {
-            ("**Next** `code`", "Next code")
-        };
-        let source = format!("# Heading\n\n{literal}\n\n{suffix}");
-        let text = expected.unwrap_or(literal);
-        let body = check_inert(&source, &format!("Heading\n\n{text}\n\n{rendered}"));
-        let runs = body["runs"].as_array().unwrap();
-        if expected.is_some_and(|text| text.ends_with("***")) {
-            assert!(runs
-                .iter()
-                .any(|r| r["monospace"] == true && r["text"].as_str().unwrap().trim() == "***"));
-        }
-        if expected.is_none() {
-            for line in literal.lines().filter(|line| !line.trim().is_empty()) {
-                assert!(
-                    runs.iter()
-                        .any(|r| r["text"].as_str().unwrap().contains(line)
-                            && r["monospace"] == false
-                            && r["bold"] == false
-                            && r["size"] == 16),
-                    "{line:?}: {runs:?}"
+            let unicode = format!("{url}/a\u{00a0}b");
+            let encoded = format!("{url}/a%C2%A0b");
+            for (raw, label) in [
+                (format!("[Docs]({unicode})"), "Docs"),
+                (format!("[Docs](<{unicode}>)"), "Docs"),
+                (format!("<{unicode}>"), unicode.as_str()),
+            ] {
+                check_tail(
+                    &format!("{raw}\n\n***"),
+                    &format!("{label}\n\n⸻"),
+                    label,
+                    &encoded,
+                );
+            }
+            for raw in [
+                format!("![alt]({unicode})"),
+                format!("![]({unicode})"),
+                format!("[]({url})"),
+                format!("\\![]({url})"),
+                format!("See []({url})"),
+                format!("{docs}[]({url})"),
+            ] {
+                check_tail(&format!("{raw}\n\n***"), &format!("{raw}\n\n⸻"), "", "");
+            }
+            for raw in [
+                format!("[Docs]({unicode} \"a\n    ---\nb\")"),
+                format!("See []({url} \"a\n    ---\nb\")"),
+                format!("{docs}[]({url} \"a\n    ---\nb\")"),
+            ] {
+                let source = format!("{raw}\n\n***");
+                check_tail(&source, &source, "", "");
+            }
+            for (label, rendered) in [
+                ("`code`", "code"),
+                ("*a* `b` plain", "a b plain"),
+                ("plain `code`", "plain code"),
+                ("unmatched `", "unmatched `"),
+                ("`a]b`", "a]b"),
+                ("``a`](`b``", "a`](`b"),
+                ("multi\nline", "multiline"),
+                ("multi\n    ***\nline", "multi***line"),
+            ] {
+                check_link(&format!("[{label}]({url})\n\n***"), rendered, "");
+            }
+            check_link(&format!("[Read]({url} (a < b))\n\n***"), "Read", "");
+            for reference in ["release < draft", "a \"b\" 'c'", "a \"draft", "a 'draft"] {
+                let suffix = format!("\n\n[{reference}]: {url}");
+                check_link(
+                    &format!("[Read][{reference}]\n\n***{suffix}"),
+                    "Read",
+                    &suffix,
+                );
+                let image = format!("![][{reference}]");
+                check_inert(
+                    &format!("{image}\n\n***{suffix}"),
+                    &format!("{image}\n\n⸻{suffix}"),
+                );
+                assert_eq!(
+                    inspect(&f, p).directory("act_msg:personal:one")["text"],
+                    image
                 );
             }
         }
-        for (part, size, bold, monospace) in [
-            ("Heading", 21, true, false),
-            ("Next", 16, true, false),
-            ("code", 15, false, true),
-        ] {
-            if rule && part == "code" {
-                continue;
+        MarkdownCases::LiteralSpans => {
+            let docs = format!("[Docs]({url})");
+            for (source, rendered) in [
+                ("A `code\nline 2` B\n\nNext", "A code line 2 B\n\nNext"),
+                (
+                    "Hello <span\nclass='x'>world</span>\n\nNext",
+                    "Hello <span\nclass='x'>world</span>\n\nNext",
+                ),
+                (
+                    "Hello <!-- line 1\nline 2 --> world",
+                    "Hello <!-- line 1\nline 2 --> world",
+                ),
+                (
+                    "A ``x\n`\ny`` `<img>`\r\nB\n\n## Next",
+                    "A x ` y <img>\nB\n\nNext",
+                ),
+                (
+                    "A <span\n class='x'>`one\ntwo`</span>\n\n**Next**",
+                    "A <span\n class='x'>one two</span>\n\nNext",
+                ),
+                (
+                    "Intro\n  A `one\n two` B\n\n## Next",
+                    "Intro\nA one two B\n\nNext",
+                ),
+                (
+                    "A `one\ntwo` ![diagram](https://id.example.com/image)",
+                    "A `one\ntwo` ![diagram](https://id.example.com/image)",
+                ),
+            ] {
+                check_inert(source, rendered);
             }
-            let run = runs.iter().find(|r| r["text"] == part).unwrap();
-            assert_eq!(run["size"], size);
-            assert_eq!(run["bold"], bold);
-            assert_eq!(run["monospace"], monospace);
+            for (source, rendered, title, size) in [
+                (
+                    "> Chapter\n> ---\n>\n> ***",
+                    "▎ Chapter\n\n⸻",
+                    "Chapter",
+                    20,
+                ),
+                (
+                    "> Chapter\n> ---\n>\n> Next",
+                    "▎ Chapter\n\n▎ Next",
+                    "Chapter",
+                    20,
+                ),
+                (
+                    "> > Chapter\n> > ===\n>\n> ---",
+                    "▎ Chapter\n\n⸻",
+                    "Chapter",
+                    21,
+                ),
+                (
+                    "- > Chapter\n  > ---\n\n  ***",
+                    "▎ • Chapter\n\n⸻",
+                    "Chapter",
+                    20,
+                ),
+                (
+                    "**Bold** Chapter\n---\n---\n\nNext",
+                    "Bold Chapter\n⸻\n\nNext",
+                    "Bold Chapter",
+                    20,
+                ),
+                (
+                    "Issue #1 *Note*\n---\n\n***",
+                    "Issue #1 Note\n\n⸻",
+                    "Issue #1 Note",
+                    20,
+                ),
+                ("## A *note*\n---", "A note\n⸻", "A note", 20),
+                (">\t*#tag*\n> ---\n>\n> ***", "▎ #tag\n\n⸻", "#tag", 20),
+            ] {
+                let body = check_inert(source, rendered);
+                let runs = body["runs"].as_array().unwrap();
+                let heading: String = runs
+                    .iter()
+                    .filter(|r| r["size"] == size && r["bold"] == true)
+                    .map(|r| r["text"].as_str().unwrap())
+                    .collect();
+                assert_eq!(heading, title, "{source:?}");
+                if rendered.ends_with("Next") {
+                    let next = runs.last().unwrap();
+                    assert!(next["text"].as_str().unwrap().ends_with("Next"), "{runs:?}");
+                    assert_eq!(next["size"], 16);
+                    assert_eq!(next["bold"], false);
+                }
+                assert_eq!(
+                    inspect(&f, p).directory("act_msg:personal:one")["text"],
+                    title
+                );
+            }
+            // Without a proven paragraph extent, keep the entire gap literal rather
+            // than guessing which marker belongs to the positionless rule.
+            let check_literal_lines = |body: &Value, text: &str| {
+                let runs = body["runs"].as_array().unwrap();
+                for line in text.lines().filter(|line| !line.is_empty()) {
+                    assert!(
+                        runs.iter().any(|r| r["text"].as_str().unwrap() == line
+                            && r["size"] == 16
+                            && r["bold"] == false
+                            && r["monospace"] == false),
+                        "{text:?}: {runs:?}"
+                    );
+                }
+            };
+            let check_gap = |heading: &str, literal: &str, rule: &str| {
+                let body = check_inert(
+                    &format!("# {heading}\n\n{literal}\n\n{rule}\n\n**Next**"),
+                    &format!("{heading}\n\n{literal}\n\n{rule}\n\nNext"),
+                );
+                check_literal_lines(&body, literal);
+                for (part, size) in [(heading, 21), ("Next", 16)] {
+                    assert!(body["runs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|r| r["text"] == part && r["size"] == size && r["bold"] == true));
+                }
+                assert_eq!(
+                    inspect(&f, p).directory("act_msg:personal:one")["text"],
+                    heading
+                );
+            };
+            let other = "https://id.example.com/y";
+            for label in ["[Docs]", "![alt]", "[*Docs* **label**]"] {
+                for follower in ["after", "**after**", "<span>after</span>"] {
+                    check_gap(
+                        "Heading",
+                        &format!("{label}({url} \"a\n    ---\nb\") {follower}"),
+                        "***",
+                    );
+                }
+            }
+            check_gap(
+                "Heading",
+                &format!("{docs} [Other]({other} \"a\n    ---\nb\") after"),
+                "***",
+            );
+            check_tail(
+                &format!("# Heading\n\n[Docs]({url} \"a\") after\n\n***\n\n**Next**"),
+                "Heading\n\nDocs after\n\n⸻\n\nNext",
+                "Docs",
+                url,
+            );
+            check_tail(
+                &format!("{docs}[Other]({url}) after\n\n***"),
+                "DocsOther after\n\n⸻",
+                "DocsOther",
+                url,
+            );
+            let pair = check_body(
+                &format!("{docs} [Other]({other})\n\n***"),
+                "Docs Other\n\n⸻",
+            );
+            let links: Vec<_> = pair["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["link"] != "")
+                .map(|r| (r["text"].as_str().unwrap(), r["link"].as_str().unwrap()))
+                .collect();
+            assert_eq!(links, [("Docs", url), ("Other", other)]);
+            check_gap("H", "[\n    ***\n](https://id.example.com/x)", "***");
+            check_gap(
+                "H",
+                "Intro\n\t<!-- line 1\nline 2 -->\n![](https://id.example.com/x)",
+                "***",
+            );
+            check_gap("Heading", "![\n    ***\n](https://id.example.com/x)", "***");
+            check_gap(
+                "Heading",
+                &format!("\\![\n]({url} \"a\n    ---\nb\")"),
+                "***",
+            );
+            for marker in ["---", "***", "___"] {
+                for (literal, separator) in [
+                    (format!("[\n]({url} \"a\n    {marker}\nb\")"), "\n\n"),
+                    (format!("[ref]: {url} \"a\n    {marker}\nb\""), "\n\n"),
+                    (
+                        format!("- [\n  ]({url} \"a\n      {marker}\n  b\")"),
+                        "\n\n  ",
+                    ),
+                    (
+                        format!("> [\n> ]({url} \"a\n>     {marker}\n> b\")"),
+                        "\n>\n> ",
+                    ),
+                ] {
+                    let body = check_tail(
+                        &format!("# Heading\n\n{literal}{separator}***\n\n**Next**"),
+                        &format!("Heading\n\n{literal}\n\n⸻\n\nNext"),
+                        "",
+                        "",
+                    );
+                    check_literal_lines(&body, &literal);
+                    for (part, size) in [("Heading", 21), ("Next", 16)] {
+                        assert!(body["runs"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|r| r["text"] == part && r["size"] == size && r["bold"] == true));
+                    }
+                }
+            }
+            for rule in ["***", "---", "___"] {
+                let unresolved = format!("![\n]({url} \"a\n    {rule}\nb\")");
+                check_gap("Heading", &format!("![](x)\n\n{unresolved}"), rule);
+                check_gap("Heading", &format!("{unresolved}\n\n![](x)"), rule);
+            }
+            // Bounded literal headings own their underline. An unresolved image or
+            // multiline tail instead keeps the whole gap (including the rule) raw.
+            for (source, rendered) in [
+                (
+                    "> ![alt](https://id.example.com/x)\n> ---\n>\n> ***",
+                    "> ![alt](https://id.example.com/x)\n> ---\n\n⸻",
+                ),
+                (
+                    "- ![alt](https://id.example.com/x)\n  ---\n\n  ***",
+                    "- ![alt](https://id.example.com/x)\n  ---\n\n⸻",
+                ),
+                (
+                    "Intro `a\nb` ![alt](https://id.example.com/x)\n---\n\n***",
+                    "Intro `a\nb` ![alt](https://id.example.com/x)\n---\n\n⸻",
+                ),
+                (
+                    "# ![alt](https://id.example.com/x)\n\n***",
+                    "# ![alt](https://id.example.com/x)\n\n⸻",
+                ),
+                ("![](x)\n\n![](y)\n\n***", "![](x)\n\n![](y)\n\n⸻"),
+                (
+                    "![](https://id.example.com/x)\n\n***",
+                    "![](https://id.example.com/x)\n\n⸻",
+                ),
+                (
+                    "![](<https://id.example.com/(x> \"a ) b\")\n\n***",
+                    "![](<https://id.example.com/(x> \"a ) b\")\n\n⸻",
+                ),
+            ] {
+                check_literal_lines(&check_inert(source, rendered), rendered);
+                assert_eq!(
+                    inspect(&f, p).directory("act_msg:personal:one")["text"],
+                    rendered.lines().next().unwrap()
+                );
+            }
+            for source in [
+                "![](https://id.example.com/x)\n---\n\n***",
+                "[link](https://id.example.com/x \"a\n    ***\nb\")\n\n***",
+                "[`code`](https://id.example.com/1) [`code`](https://id.example.com/2 \"a\n    ***\nb\")\n\n***",
+                "![alt](https://id.example.com/x \"a\n    ***\nb\")\n\n***",
+                "![](https://id.example.com/x \"a\n    ***\nb\")\n\n***",
+                "| ![](https://id.example.com/x) |\n| --- |\n\n***",
+                "[link][one\n    ***\ntwo]\n\n***\n\n[one *** two]: https://id.example.com/x",
+                "- a\n\t[link](x) [link](https://id.example.com/x 'a )\n      ***\n  b')\n\n  ***",
+                "![](x)\n\n![](https://id.example.com/x\\) \"a\n    ***\nb\")\n\n***",
+            ] {
+                check_literal_lines(&check_inert(source, source), source);
+                assert_eq!(
+                    inspect(&f, p).directory("act_msg:personal:one")["text"],
+                    source.lines().next().unwrap()
+                );
+            }
         }
-        assert_eq!(
-            inspect(&f, p).directory("act_msg:personal:one")["text"],
-            "Heading"
-        );
-    }
-    let mixed = "**Title** <placeholder> *emphasis* ~~deleted~~\n\n---\n\n| A | B |\n| --- | --- |\n| **literal** | value |\n\n[1]: https://id.example.com\n\n<div>\n**raw HTML**\n</div>\n\n![diagram](https://id.example.com/image)\n\n**Before** ![diagram](https://id.example.com/image) **After**\n\n## Next\n\n[Docs][1]\n\n~~~swift\n**unfinished**";
-    let body = show(mixed);
-    let rendered = "Title <placeholder> emphasis deleted\n\n⸻\n\n| A | B |\n| --- | --- |\n| **literal** | value |\n\n[1]: https://id.example.com\n\n<div>\n**raw HTML**\n</div>\n\n![diagram](https://id.example.com/image)\n\nBefore ![diagram](https://id.example.com/image) After\n\nNext\n\nDocs\n\n~~~swift\n**unfinished**";
-    assert!(body["text"].as_str().unwrap().ends_with(rendered), "{body}");
-    let runs = body["runs"].as_array().unwrap();
-    assert!(runs.iter().all(|r| r["attachment"] == false));
-    for bold in ["Title", "Before", "After", "Next"] {
-        assert!(
-            runs.iter().any(|r| r["text"] == bold && r["bold"] == true),
-            "{bold}: {runs:?}"
-        );
-    }
-    assert!(runs
-        .iter()
-        .any(|r| r["text"] == "Docs" && r["link"] == "https://id.example.com"));
-    assert_eq!(runs.iter().filter(|r| r["link"] != "").count(), 1);
-    control(&f, p, "reader_copy:personal:one");
-    assert_eq!(inspect(&f, p)["clipboard"], mixed);
-    message_command(&f, p, "personal:one", "Details…");
-    assert!(inspect(&f, p).directory("details_text")["text"]
-        .as_str()
-        .unwrap()
-        .ends_with(mixed));
-    control(&f, p, "details_done");
+        MarkdownCases::BlockBoundaries => {
+            let deep_rule = format!("{}***", "- ".repeat(36));
+            for (literal, expected, rule) in [
+                (
+                    "A `one\ntwo` ![diagram](https://id.example.com/image)",
+                    None,
+                    false,
+                ),
+                (
+                    "A <span\nclass='x'>text</span> ![diagram](https://id.example.com/image)",
+                    None,
+                    false,
+                ),
+                ("Intro\n\t<!-- line 1\nline 2 -->", None, false),
+                (
+                    "Intro\n\t<!-- line 1\nline 2 --> ![diagram](https://id.example.com/image)",
+                    None,
+                    false,
+                ),
+                (
+                    "A `one\n    ***\ntwo` ![diagram](https://id.example.com/image)",
+                    None,
+                    true,
+                ),
+                ("Intro\n\t<!-- line 1\n    ***\nline 2 -->", None, true),
+                ("Intro\n\t<!-- line 1\nline 2 -->\n    ***", None, true),
+                ("Intro\n\t<!-- line 1\nline 2 -->\n    ---", None, true),
+                ("Intro\n\t<!-- line 1\nline 2 -->\n    ___", None, true),
+                (
+                    "Intro\n\t<!-- line 1\nline 2 -->\n\t***\ntrailing text",
+                    None,
+                    true,
+                ),
+                (
+                    "Intro\n\t<!-- line 1\nline 2 --> `code`\n    ***",
+                    None,
+                    true,
+                ),
+                (
+                    "A `one\ntwo` ![diagram](https://id.example.com/image)\n    ***",
+                    None,
+                    true,
+                ),
+                ("![](https://id.example.com/x)", None, true),
+                ("![alt](https://id.example.com/x)\n---", None, true),
+                (">\t***", Some("⸻"), true),
+                (">  \t***", Some("⸻"), true),
+                (">>\t***", Some("⸻"), true),
+                (">   \t***", Some("▎   ***"), true),
+                (">     ***", Some("▎ ***"), true),
+                (">\t\t***", Some("▎   ***"), true),
+                ("- ***", Some("⸻"), true),
+                ("* ---", Some("⸻"), true),
+                ("1. ***", Some("⸻"), true),
+                ("1.  item\n\n    ***", Some("1. item\n\n⸻"), true),
+                ("- >\t***", Some("⸻"), true),
+                ("-\titem\n\n\t***", Some("• item\n\n⸻"), true),
+                ("-\n- ***", Some("-\n⸻"), true),
+                ("-\n  ***", Some("-\n⸻"), true),
+                ("-\n\n     ***", Some("-\n\n ***"), true),
+                ("-\n\n  - ---", Some("-\n\n⸻"), true),
+                (
+                    "-\n\n  - item\n\n       ***",
+                    Some("-\n\n• item\n\n⸻"),
+                    true,
+                ),
+                (
+                    "1.\n\n   2. item\n\n         ***",
+                    Some("1.\n\n2. item\n\n⸻"),
+                    true,
+                ),
+                ("-\n\n  - ***", Some("-\n\n⸻"), true),
+                ("-\n\n  - ***\n\n     ***", Some("-\n\n⸻\n\n⸻"), true),
+                ("1.\n\n   2. ***", Some("1.\n\n⸻"), true),
+                ("> -\n>\n>   - ***", Some("> -\n\n⸻"), true),
+                ("1. **Next**\n2. ***", Some("1. Next\n⸻"), true),
+                ("1. first\n1. ***", Some("1. first\n⸻"), true),
+                ("1) first\n7) _ _ _", Some("1. first\n⸻"), true),
+                (deep_rule.as_str(), Some("⸻"), true),
+                (
+                    "- [ref]: https://id.example.com\n  - * * *",
+                    Some("- [ref]: https://id.example.com\n⸻"),
+                    true,
+                ),
+                ("-\t\n  ***", Some("-\t\n⸻"), true),
+                (
+                    "1) [ref]: https://id.example.com\n2) ***\n\n      ___",
+                    Some("1) [ref]: https://id.example.com\n⸻\n\n⸻"),
+                    true,
+                ),
+                (
+                    "- - [ref]: https://id.example.com\n- [other]: https://id.example.com\n    - ***",
+                    Some("- - [ref]: https://id.example.com\n- [other]: https://id.example.com\n⸻"),
+                    true,
+                ),
+                (
+                    "- [ref]: https://id.example.com\n- ***",
+                    Some("- [ref]: https://id.example.com\n⸻"),
+                    true,
+                ),
+                (
+                    "> - [ref]: https://id.example.com\n> - ***",
+                    Some("> - [ref]: https://id.example.com\n⸻"),
+                    true,
+                ),
+                (
+                    "- [ref]: https://id.example.com\n1. ***",
+                    Some("- [ref]: https://id.example.com\n⸻"),
+                    true,
+                ),
+                (
+                    "- [ref]: https://id.example.com\n\n  paragraph\n\n     ***",
+                    Some("- [ref]: https://id.example.com\n\n• paragraph\n\n⸻"),
+                    true,
+                ),
+                (
+                    "- [ref]: https://id.example.com\n\n     ***",
+                    Some("- [ref]: https://id.example.com\n\n⸻"),
+                    true,
+                ),
+                (
+                    "- [ref]: https://id.example.com\n-   [other]: https://id.example.com\n\n       ***",
+                    Some("- [ref]: https://id.example.com\n-   [other]: https://id.example.com\n\n⸻"),
+                    true,
+                ),
+            ] {
+                let (suffix, rendered) = if rule {
+                    ("***\n\n**Next**", "⸻\n\nNext")
+                } else {
+                    ("**Next** `code`", "Next code")
+                };
+                let source = format!("# Heading\n\n{literal}\n\n{suffix}");
+                let text = expected.unwrap_or(literal);
+                let body = check_inert(&source, &format!("Heading\n\n{text}\n\n{rendered}"));
+                let runs = body["runs"].as_array().unwrap();
+                if expected.is_some_and(|text| text.ends_with("***")) {
+                    assert!(runs
+                        .iter()
+                        .any(|r| r["monospace"] == true && r["text"].as_str().unwrap().trim() == "***"));
+                }
+                if expected.is_none() {
+                    for line in literal.lines().filter(|line| !line.trim().is_empty()) {
+                        assert!(
+                            runs.iter()
+                                .any(|r| r["text"].as_str().unwrap().contains(line)
+                                    && r["monospace"] == false
+                                    && r["bold"] == false
+                                    && r["size"] == 16),
+                            "{line:?}: {runs:?}"
+                        );
+                    }
+                }
+                for (part, size, bold, monospace) in [
+                    ("Heading", 21, true, false),
+                    ("Next", 16, true, false),
+                    ("code", 15, false, true),
+                ] {
+                    if rule && part == "code" {
+                        continue;
+                    }
+                    let run = runs.iter().find(|r| r["text"] == part).unwrap();
+                    assert_eq!(run["size"], size);
+                    assert_eq!(run["bold"], bold);
+                    assert_eq!(run["monospace"], monospace);
+                }
+                assert_eq!(
+                    inspect(&f, p).directory("act_msg:personal:one")["text"],
+                    "Heading"
+                );
+            }
+            let mixed = "**Title** <placeholder> *emphasis* ~~deleted~~\n\n---\n\n| A | B |\n| --- | --- |\n| **literal** | value |\n\n[1]: https://id.example.com\n\n<div>\n**raw HTML**\n</div>\n\n![diagram](https://id.example.com/image)\n\n**Before** ![diagram](https://id.example.com/image) **After**\n\n## Next\n\n[Docs][1]\n\n~~~swift\n**unfinished**";
+            let body = show(mixed);
+            let rendered = "Title <placeholder> emphasis deleted\n\n⸻\n\n| A | B |\n| --- | --- |\n| **literal** | value |\n\n[1]: https://id.example.com\n\n<div>\n**raw HTML**\n</div>\n\n![diagram](https://id.example.com/image)\n\nBefore ![diagram](https://id.example.com/image) After\n\nNext\n\nDocs\n\n~~~swift\n**unfinished**";
+            assert!(body["text"].as_str().unwrap().ends_with(rendered), "{body}");
+            let runs = body["runs"].as_array().unwrap();
+            assert!(runs.iter().all(|r| r["attachment"] == false));
+            for bold in ["Title", "Before", "After", "Next"] {
+                assert!(
+                    runs.iter().any(|r| r["text"] == bold && r["bold"] == true),
+                    "{bold}: {runs:?}"
+                );
+            }
+            assert!(runs
+                .iter()
+                .any(|r| r["text"] == "Docs" && r["link"] == "https://id.example.com"));
+            assert_eq!(runs.iter().filter(|r| r["link"] != "").count(), 1);
+            control(&f, p, "reader_copy:personal:one");
+            assert_eq!(inspect(&f, p)["clipboard"], mixed);
+            message_command(&f, p, "personal:one", "Details…");
+            assert!(inspect(&f, p).directory("details_text")["text"]
+                .as_str()
+                .unwrap()
+                .ends_with(mixed));
+            control(&f, p, "details_done");
 
-    for (source, excerpt) in [
-        ("3. **First**\n4. Next", "First"),
-        ("- **First** <placeholder>\n- Next", "First <placeholder>"),
-        (
-            "[1]: https://id.example.com\n\n**Next**",
-            "[1]: https://id.example.com",
-        ),
-        (
-            "| A | B |\n| --- | --- |\n| C | D |\n\n**Next**",
-            "| A | B |",
-        ),
-        ("> quoted `word`", "quoted word"),
-        (">\t***", "⸻"),
-        ("1. ***", "⸻"),
-        ("```swift\nfirst()\nsecond()\n```", "first()"),
-        ("    **code**\n    next", "**code**"),
-        ("    ```\n    literal", "```"),
-        ("[Docs](https://id.example.com)", "Docs"),
-    ] {
-        show(source);
-        assert_eq!(
-            inspect(&f, p).directory("act_msg:personal:one")["text"],
-            excerpt
-        );
+            for (source, excerpt) in [
+                ("3. **First**\n4. Next", "First"),
+                ("- **First** <placeholder>\n- Next", "First <placeholder>"),
+                (
+                    "[1]: https://id.example.com\n\n**Next**",
+                    "[1]: https://id.example.com",
+                ),
+                (
+                    "| A | B |\n| --- | --- |\n| C | D |\n\n**Next**",
+                    "| A | B |",
+                ),
+                ("> quoted `word`", "quoted word"),
+                (">\t***", "⸻"),
+                ("1. ***", "⸻"),
+                ("```swift\nfirst()\nsecond()\n```", "first()"),
+                ("    **code**\n    next", "**code**"),
+                ("    ```\n    literal", "```"),
+                ("[Docs](https://id.example.com)", "Docs"),
+            ] {
+                show(source);
+                assert_eq!(
+                    inspect(&f, p).directory("act_msg:personal:one")["text"],
+                    excerpt
+                );
+            }
+        }
     }
     assert_eq!(f.frames_for(p, "ack_signals").count(), 0);
 }
@@ -9117,6 +9089,13 @@ fn real_daemon_inbox_preserves_decoded_text_and_empty_images_before_rules() {
             format!("{prefix}![alt](x)\n{continuation}![](y)\n{visible}After\n\n⸻"),
         ));
     }
+    check_daemon_inbox_images(cases, url);
+}
+
+#[test]
+fn real_daemon_inbox_preserves_empty_images_adjacent_to_inline_markup() {
+    let url = "https://id.example.com/x";
+    let mut cases = Vec::new();
     for images in [
         "![](x)![](y)",
         "![alt](x)![](y)",
@@ -9162,6 +9141,14 @@ fn real_daemon_inbox_preserves_decoded_text_and_empty_images_before_rules() {
             format!("{visible} after\n\n⸻"),
         ));
     }
+    check_daemon_inbox_images(cases, url);
+}
+
+#[test]
+fn real_daemon_inbox_preserves_decoded_markers_and_reference_images() {
+    let url = "https://id.example.com/x";
+    let image = format!("![]({url})");
+    let mut cases = Vec::new();
     for (inline, visible) in [
         ("[Docs][r]![](y)", "Docs![](y)"),
         ("![](x)[Docs][r]", "![](x)Docs"),
@@ -9281,7 +9268,6 @@ fn real_daemon_inbox_resolves_reference_images_in_their_document() {
 }
 
 fn check_daemon_inbox_images(cases: Vec<(String, String)>, url: &str) {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let sender = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
@@ -9386,7 +9372,6 @@ fn check_daemon_inbox_images(cases: Vec<(String, String)>, url: &str) {
 
 #[test]
 fn inbox_keeps_the_reader_reachable_under_long_metadata_at_compact_and_split_widths() {
-    let _lock = serial();
     for (compact, expected_width) in [(true, 480.0), (false, 736.0)] {
         let (f, p) = ui_fixture();
         send_ui_fixture(&f, p, state());

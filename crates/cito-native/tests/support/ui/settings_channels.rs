@@ -10,7 +10,6 @@ pub(super) fn channel_menu(f: &Fixture, p: usize, id: &str, title: &str) {
 
 #[test]
 fn retiring_the_rendered_hub_detaches_its_editor_on_passive_reselection() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let field = "channel_field:channel:account";
     let mut personal = settings();
@@ -72,7 +71,6 @@ fn install_test_channel(directory: &std::path::Path) {
 
 #[test]
 fn hub_commit_rejects_a_second_macs_destination_replacement_after_preflight() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     install_test_channel(&host.state.join("hub"));
     let (_, hub_port) = host.hub();
@@ -145,7 +143,6 @@ fn hub_commit_rejects_a_second_macs_destination_replacement_after_preflight() {
 
 #[test]
 fn same_id_daemon_receipt_does_not_interrupt_the_other_hubs_editor() {
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     install_test_channel(&remote.state.join("hub"));
     let (server, port) = remote.hub();
@@ -165,7 +162,13 @@ fn same_id_daemon_receipt_does_not_interrupt_the_other_hubs_editor() {
     let field = "channel_field:channel:address";
     let test = "test_channel:channel";
     pick(&f, relay.ui, picker, "work");
-    relay.until(|s| s.settings(field).is_object());
+    // Settle the remote Inbox before measuring which frames preserve the editor.
+    relay.until(|s| {
+        let summary = s.settings("inbox_control_summary");
+        s.settings(field).is_object()
+            && summary["foreground"].is_array()
+            && is_green(&summary, "foreground")
+    });
     pick(&f, relay.ui, picker, "local");
     relay.until(|s| s.settings(field).is_object());
     relay.input(field, "local-draft");
@@ -399,7 +402,6 @@ pub(super) fn shared_channel_clients() -> (Fixture, Fixture, Fixture) {
 
 #[test]
 fn shared_channel_settings_keep_member_controls_above_service_at_both_widths() {
-    let _lock = serial();
     let (_host, admin, member) = shared_channel_clients();
     let mut administrator = RelayLoop::new(&admin);
     let mut personal = RelayLoop::new(&member);
@@ -455,7 +457,6 @@ fn shared_channel_settings_keep_member_controls_above_service_at_both_widths() {
 fn connected_unfetched_inventory_becomes_current_empty_without_claiming_the_hub_is_offline() {
     use cito_native::core::{auth::HubAuth, hub::HubEngine};
 
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     let engine = HubEngine::open(&remote.state.join("hub")).unwrap();
     engine.set_plugin_roots(&[]).unwrap();
@@ -569,7 +570,6 @@ fn connected_unfetched_inventory_becomes_current_empty_without_claiming_the_hub_
 
 #[test]
 fn failed_initial_inventory_can_be_retried_and_partial_settings_keep_the_result() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["settings_hub"] = json!("personal");
@@ -692,7 +692,6 @@ fn failed_initial_inventory_can_be_retried_and_partial_settings_keep_the_result(
 
 #[test]
 fn work_banner_is_not_owned_by_the_personal_channel_diagnostic() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     open_settings(&f, p, &cfg, "channels");
@@ -736,7 +735,6 @@ fn work_banner_is_not_owned_by_the_personal_channel_diagnostic() {
 
 #[test]
 fn pinned_hub_picker_keeps_its_window_y_and_isolates_each_hubs_scroll_offset() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["hubs"][0]["human_state_status"] = json!("current");
@@ -906,7 +904,6 @@ fn pinned_hub_picker_keeps_its_window_y_and_isolates_each_hubs_scroll_offset() {
 
 #[test]
 fn inbox_acknowledgement_uses_committed_value_and_serializes_inbox_cas() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let id = "inbox_ack_on_delivery";
     let mut cfg = settings();
@@ -977,7 +974,6 @@ fn inbox_acknowledgement_uses_committed_value_and_serializes_inbox_cas() {
 
 #[test]
 fn real_daemon_failed_channel_test_projects_settings_without_a_duplicate_banner() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let plugin = f.state.join("plugins/channel");
     fs::create_dir_all(&plugin).unwrap();
@@ -1136,7 +1132,6 @@ for line in sys.stdin:
 
 #[test]
 fn real_daemon_channel_test_owns_only_its_matching_inventory_warning() {
-    let _lock = serial();
     for (editor, expand_target) in [("channel", true), ("sibling", true), ("sibling", false)] {
         check_mounted_test_warning(editor, expand_target);
     }
@@ -1408,7 +1403,6 @@ server.serve_forever()
 
 #[test]
 fn multi_frame_channel_receipts_preserve_pairing_and_latest_test_feedback() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let frame = state_with_settings(cfg.clone());
@@ -1517,7 +1511,6 @@ fn multi_frame_channel_receipts_preserve_pairing_and_latest_test_feedback() {
 
 #[test]
 fn committed_channel_test_warnings_stay_advisory_with_or_without_detail() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     open_settings(&f, p, &cfg, "channels");
@@ -1594,7 +1587,6 @@ fn committed_channel_test_warnings_stay_advisory_with_or_without_detail() {
 
 #[test]
 fn same_name_channel_authority_change_discards_edits_pairing_and_test_receipts() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["hubs"][0]["auth_mode"] = json!("oidc");
@@ -1674,7 +1666,6 @@ fn same_name_channel_authority_change_discards_edits_pairing_and_test_receipts()
 
 #[test]
 fn oidc_username_rename_keeps_channel_drafts_pairing_and_test_receipts() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["hubs"][0]["auth_mode"] = json!("oidc");
@@ -1720,7 +1711,6 @@ fn oidc_username_rename_keeps_channel_drafts_pairing_and_test_receipts() {
 
 #[test]
 fn personal_save_that_configures_channel_preserves_a_newer_draft() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     open_settings(&f, p, &cfg, "channels");
@@ -1746,7 +1736,6 @@ fn personal_save_that_configures_channel_preserves_a_newer_draft() {
 
 #[test]
 fn oversized_channel_submission_preserves_drafts_without_pending_or_transport_effects() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let mut second = cfg["channels"][0]["fields"][1].clone();
@@ -1784,7 +1773,6 @@ fn oversized_channel_submission_preserves_drafts_without_pending_or_transport_ef
 
 #[test]
 fn v41_inbox_bar_deduplicates_attachments_and_fits_paused_remote_defaults() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     let mut cfg = settings();
@@ -1956,7 +1944,6 @@ fn v41_inbox_bar_deduplicates_attachments_and_fits_paused_remote_defaults() {
 
 #[test]
 fn service_action_titles_follow_the_inventory_with_neutral_fallbacks() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     open_settings(&f, p, &cfg, "channels");
@@ -2007,7 +1994,6 @@ fn service_action_titles_follow_the_inventory_with_neutral_fallbacks() {
 
 #[test]
 fn long_manifest_actions_fit_gateway_and_pairing_rows() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let long = |prefix: &str| format!("{prefix} {}", "Wide Service Name ".repeat(14).trim());
@@ -2133,7 +2119,6 @@ fn long_manifest_actions_fit_gateway_and_pairing_rows() {
 
 #[test]
 fn channel_hub_picker_reaches_every_hub_and_passes_vertical_wheel_events() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     open_settings(&f, p, &cfg, "channels");
@@ -2183,7 +2168,6 @@ fn channel_hub_picker_reaches_every_hub_and_passes_vertical_wheel_events() {
 
 #[test]
 fn inbox_recovery_keeps_compact_geometry_and_reveals_the_affected_hub() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let mut frame = state();
@@ -2286,7 +2270,6 @@ fn inbox_recovery_keeps_compact_geometry_and_reveals_the_affected_hub() {
 
 #[test]
 fn inbox_recovery_preserves_an_unsaved_add_or_edit_draft_on_another_tab() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let project = |status| {
         let mut frame = state_with_settings(settings());
@@ -2355,7 +2338,6 @@ fn inbox_recovery_preserves_an_unsaved_add_or_edit_draft_on_another_tab() {
 
 #[test]
 fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     let plugin = remote.state.join("hub/plugins/channel");
     fs::create_dir_all(&plugin).unwrap();
@@ -2641,7 +2623,6 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
 fn personal_only_channel_shows_committed_delivery_without_service_controls() {
     use cito_native::core::{auth::HubAuth, hub::HubEngine};
 
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let plugins = host.state.join("plugins");
     let plugin = plugins.join("channel");
@@ -2797,7 +2778,6 @@ fn assert_delivery_picker(s: &Value, selected: &str) {
 }
 
 fn focused_delivery_flip(initial: &str, draft: Option<&str>) {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let channel = &mut cfg["channels"][0];
@@ -2883,7 +2863,6 @@ fn focused_secret_preserves_delivery_draft_across_passive_flips() {
 
 #[test]
 fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let source_authority = json!({"hub":"work","endpoint":"http://127.0.0.1:4291","epoch":1,"principal_id":"alice","auth_mode":"none"});
@@ -3130,7 +3109,6 @@ fn shared_service_mode_and_reuse_emit_scoped_actions_and_follow_projection() {
 
 #[test]
 fn initial_service_save_carries_the_selected_delivery_mode_and_credentials() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let channel = &mut cfg["channels"][0];
@@ -3163,7 +3141,6 @@ fn initial_service_save_carries_the_selected_delivery_mode_and_credentials() {
 
 #[test]
 fn long_reusable_binding_shares_the_visible_action_bar_with_manual_controls() {
-    let _lock = serial();
     let source = "w".repeat(63);
     let account = format!("@{}", "W".repeat(31));
     let service = format!("@{}", "m".repeat(31));
@@ -3263,7 +3240,6 @@ fn long_reusable_binding_shares_the_visible_action_bar_with_manual_controls() {
 
 #[test]
 fn v41_new_test_receipts_override_health_until_the_next_changed_health_frame() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["channels"][0]["warning"] = json!(true);
@@ -3314,7 +3290,6 @@ fn v41_new_test_receipts_override_health_until_the_next_changed_health_frame() {
 
 #[test]
 fn v39_manifest_pairing_first_correlates_copy_and_preserves_feedback_on_refresh() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["channels"][0]["pairing_manual_disclosure"] = json!(true);
@@ -3388,7 +3363,6 @@ fn v39_manifest_pairing_first_correlates_copy_and_preserves_feedback_on_refresh(
 }
 #[test]
 fn inbox_attachments_pause_agents_and_unavailable_details_follow_live_state() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     send_ui_fixture(&f, p, state());
@@ -3471,7 +3445,6 @@ fn inbox_attachments_pause_agents_and_unavailable_details_follow_live_state() {
 
 #[test]
 fn v39_personal_edit_unpair_repair_and_cancel_reset_transient_ui() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["channels"][0]["configured"] = json!(true);
@@ -3575,7 +3548,6 @@ fn v39_personal_edit_unpair_repair_and_cancel_reset_transient_ui() {
 
 #[test]
 fn a_pending_pair_survives_a_refresh_and_a_committed_cancel_rejects_late_codes() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     open_settings(&f, p, &cfg, "channels");
@@ -3603,7 +3575,6 @@ fn a_pending_pair_survives_a_refresh_and_a_committed_cancel_rejects_late_codes()
 
 #[test]
 fn v39_live_channel_health_overrides_stored_test_success_and_recovers() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["channels"][0]["configured"] = json!(true);
@@ -3672,7 +3643,6 @@ fn v39_live_channel_health_overrides_stored_test_success_and_recovers() {
 
 #[test]
 fn resting_telegram_fits_the_two_hub_viewport_after_resize() {
-    let _lock = serial();
     for style in ["overlay", "legacy"] {
         let (f, p) = ui_fixture();
         let mut cfg = settings();
@@ -3755,7 +3725,6 @@ fn resting_telegram_fits_the_two_hub_viewport_after_resize() {
 
 #[test]
 fn delivery_uncertainty_wraps_at_the_default_channel_width() {
-    let _lock = serial();
     let detail = "Delivery outcome unknown; automatic replay stopped to avoid duplicates. Telegram sendMessage request failed";
     let id = "settings_channel_detail:channel";
     for (style, raw_style) in [("overlay", 1), ("legacy", 0)] {
@@ -3868,7 +3837,6 @@ fn delivery_uncertainty_wraps_at_the_default_channel_width() {
 
 #[test]
 fn sibling_channel_diagnostic_retiles_document_without_replacing_the_editor() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let mut sibling = cfg["channels"][0].clone();
@@ -3936,7 +3904,6 @@ fn sibling_channel_diagnostic_retiles_document_without_replacing_the_editor() {
 
 #[test]
 fn overlapping_channel_receipts_acknowledge_only_the_matching_scope_and_draft() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["channels"][0]["fields"][0]["value"] = json!("");
@@ -3988,7 +3955,6 @@ fn overlapping_channel_receipts_acknowledge_only_the_matching_scope_and_draft() 
 
 #[test]
 fn shared_human_inbox_survives_local_detach_and_disables_mutations_while_offline() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["listeners"] = json!([]);
@@ -4051,7 +4017,6 @@ fn shared_human_inbox_survives_local_detach_and_disables_mutations_while_offline
 
 #[test]
 fn inbox_projection_survives_channels_menu_round_trip_before_delayed_sse() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     install_test_channel(&host.state.join("hub"));
     let (_, port_hub) = host.hub();
@@ -4197,7 +4162,6 @@ fn inbox_projection_survives_channels_menu_round_trip_before_delayed_sse() {
 
 #[test]
 fn this_mac_and_destination_pause_are_independent_of_the_shared_inbox() {
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     let (_, port) = remote.hub();
     let f = Fixture::new(
@@ -4321,7 +4285,6 @@ fn this_mac_and_destination_pause_are_independent_of_the_shared_inbox() {
 
 #[test]
 fn reset_overflow_keeps_focus_and_revalidates_the_displayed_binding() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["channels"][0]["configured"] = json!(true);
@@ -4425,7 +4388,6 @@ fn reset_overflow_keeps_focus_and_revalidates_the_displayed_binding() {
 
 #[test]
 fn a_channel_mutation_retires_test_feedback_that_survived_a_passive_refresh() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["channels"][0]["configured"] = json!(true);
@@ -4449,7 +4411,6 @@ fn a_channel_mutation_retires_test_feedback_that_survived_a_passive_refresh() {
 
 #[test]
 fn personal_setup_guide_can_scroll_without_clipping_the_channel_layout() {
-    let _lock = serial();
     let guide = [
         "Create a shared service credential, or reuse the credential from your existing service.",
         "Choose Primary on one Hub to pair your account and receive replies. Choose Alerts Only before saving the same credential on another Hub.",
@@ -4533,7 +4494,6 @@ fn personal_setup_guide_can_scroll_without_clipping_the_channel_layout() {
 
 #[test]
 fn lifecycle_channel_ui_retains_redacted_secret_and_preserves_pairing_on_refresh() {
-    let _lock = serial();
     for (style, raw_style) in [("overlay", 1), ("legacy", 0)] {
         assert_channel_lifecycle(style, raw_style);
     }
@@ -4636,7 +4596,6 @@ fn assert_channel_lifecycle(style: &str, scroller_style: u8) {
 }
 #[test]
 fn channel_cancel_unpair_and_clear_discard_only_their_scope_drafts() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["settings_hub"] = json!("personal");
@@ -4763,7 +4722,6 @@ fn channel_cancel_unpair_and_clear_discard_only_their_scope_drafts() {
 
 #[test]
 fn channel_test_excludes_collapsed_shared_drafts_and_personal_save_sends_boolean_and_cas() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["settings_hub"] = json!("personal");

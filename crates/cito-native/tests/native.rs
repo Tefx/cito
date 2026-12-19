@@ -11,9 +11,8 @@ mod ui;
 #[test]
 fn hub_http_errors_keep_retryability_through_tools_call() {
     use serde_json::{json, Value};
-    use support::{serial, wait, Fixture};
+    use support::{wait, Fixture};
 
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let remote = f.spawn(
         "python3",

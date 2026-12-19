@@ -109,7 +109,6 @@ fn assert_clients_ready(f: &Fixture, callers: [usize; 2]) {
 #[test]
 fn cold_start_client_waits_for_peer_after_its_daemon_loses_the_owner_lock() {
     use std::os::fd::AsRawFd;
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let lock = fs::File::create(f.state.join("daemon.lock")).unwrap();
     lock.try_lock().unwrap();
@@ -151,7 +150,6 @@ fn cold_start_client_waits_for_peer_after_its_daemon_loses_the_owner_lock() {
 
 #[test]
 fn concurrent_stale_handover_keeps_the_peers_current_daemon() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let stale = f.spawn("/bin/sleep", &["20"], &[]);
     let health = json!({"ok":true,"pid":f.pid(stale),"stateDir":f.state,"version":"0.0.0"});
@@ -238,7 +236,7 @@ pub(super) fn parent_hook(f: &Fixture, parent: usize, input: Value) -> Value {
 
 #[test]
 fn stale_ancestor_sockets_do_not_hide_interactive_harnesses_but_live_bridges_do() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     for (id, bin) in [("pi", PI), ("claude", CLAUDE)] {
         let mut f = Fixture::new(json!({}));
         f.env.remove("CITO_PI_ALLOW_HEADLESS_DISCOVERY");
@@ -308,7 +306,7 @@ finally:
 
 #[test]
 fn pi_discovery_excludes_a_child_below_a_different_harness() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let child_app = f.dir.join("pi.mjs");
     fs::write(&child_app, r#"import fs from 'node:fs';import net from 'node:net';
@@ -346,7 +344,7 @@ process.on('SIGTERM',()=>{child.kill();process.exit()});
 
 #[test]
 fn inherited_controlling_terminal_does_not_enroll_headless_descendants() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     for (id, bin) in [("pi", PI), ("claude", CLAUDE), ("codex", CODEX)] {
         let mut f = Fixture::new(json!({}));
         f.env.remove("CITO_PI_ALLOW_HEADLESS_DISCOVERY");
@@ -420,7 +418,6 @@ finally:
 
 #[test]
 fn live_bridge_rejections_survive_identification_and_wake() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     fs::create_dir_all(f.state.join("sockets")).unwrap();
     for (id, bin) in [("pi", PI), ("claude", CLAUDE)] {
@@ -497,7 +494,6 @@ fn session_activity_discovers_slow_cached_bridges_within_its_provider_budget() {
         sync::atomic::{AtomicBool, Ordering},
         time::{Duration, Instant},
     };
-    let _lock = serial();
     for (id, bin) in [("pi", PI), ("claude", CLAUDE)] {
         let f = Fixture::new(json!({}));
         fs::create_dir_all(f.state.join("sockets")).unwrap();
@@ -628,7 +624,6 @@ fn session_activity_discovers_slow_cached_bridges_within_its_provider_budget() {
 
 #[test]
 fn bridge_deadline_bounds_a_trickling_response() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let path = f.dir.join("bridge.sock");
     let listener = UnixListener::bind(&path).unwrap();
@@ -648,7 +643,6 @@ fn bridge_deadline_bounds_a_trickling_response() {
 }
 #[test]
 fn socket_discovery_retains_verified_sessions_across_750ms_timeouts() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     fs::create_dir_all(f.state.join("sockets")).unwrap();
     for (id, bin) in [("pi", PI), ("claude", CLAUDE)] {
@@ -732,7 +726,6 @@ fn socket_discovery_retains_verified_sessions_across_750ms_timeouts() {
 
 #[test]
 fn pi_legacy_endpoint_timeout_recovers_about_without_changing_identity() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let script = f.dir.join("pi.mjs");
     fs::write(&script, "console.log('ready'); process.stdin.resume();").unwrap();
@@ -855,7 +848,6 @@ fn pi_legacy_endpoint_timeout_recovers_about_without_changing_identity() {
 
 #[test]
 fn pi_unversioned_identify_does_not_publish_an_unverified_about() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let script = f.dir.join("pi.mjs");
     fs::write(&script, "console.log('ready'); process.stdin.resume();").unwrap();
@@ -906,7 +898,32 @@ fn pi_unversioned_identify_does_not_publish_an_unverified_about() {
 
 #[test]
 fn u2_live_process_discovery_is_configured_owned_and_collision_safe() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
+    let mut f = Fixture::new(json!({}));
+    // The nested worker needs the same short scratch root, not the outer
+    // fixture directory, to keep its Unix sockets under the platform limit.
+    f.env.insert(
+        "CITO_TEST_SCRATCH_DIR".into(),
+        f.dir.parent().unwrap().display().to_string(),
+    );
+    // This case asserts the entire set of discovered descendants, not only the
+    // PIDs it owns. Give it a launcher tree separate from parallel Pi fixtures.
+    let executable = std::env::current_exe().unwrap();
+    let (ok, out, err) = f.command(
+        executable.to_str().unwrap(),
+        &[
+            "--ignored",
+            "--exact",
+            "plugins::u2_live_process_discovery_worker",
+        ],
+        "",
+    );
+    assert!(ok && out.contains("1 passed"), "{out}\n{err}");
+}
+
+#[test]
+#[ignore = "invoked under a dedicated process-discovery root"]
+fn u2_live_process_discovery_worker() {
     let mut f = Fixture::new(json!({}));
     let script = f.dir.join("pi.mjs");
     fs::write(
@@ -1215,7 +1232,7 @@ fn u2_live_process_discovery_is_configured_owned_and_collision_safe() {
 
 #[test]
 fn cached_fingerprint_does_not_authorize_an_unrelated_process_command() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     for (id, bin) in [("pi", PI), ("codex", CODEX), ("claude", CLAUDE)] {
         let f = Fixture::new(json!({}));
         let path = f.dir.join("unrelated.cjs");
@@ -1258,7 +1275,6 @@ fn cached_fingerprint_does_not_authorize_an_unrelated_process_command() {
 }
 #[test]
 fn agent_badge_clear_converges_for_missing_or_departed_bridges() {
-    let _lock = serial();
     for (id, plugin) in [("pi", PI), ("claude", CLAUDE)] {
         let f = Fixture::new(json!({}));
         let app = f.dir.join(format!("{id}.mjs"));
@@ -1310,7 +1326,6 @@ fn agent_badge_clear_converges_for_missing_or_departed_bridges() {
 
 #[test]
 fn setup_unlinks_symlinked_legacy_entries_without_removing_the_target() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let legacy = f.home.join(".pi/agent/extensions/cito-bridge.ts");
     fs::create_dir_all(legacy.parent().unwrap()).unwrap();
@@ -1342,7 +1357,6 @@ fn setup_unlinks_symlinked_legacy_entries_without_removing_the_target() {
 
 #[test]
 fn pi_package_setup_preserves_unrelated_settings_and_removes_legacy_mcp() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     let pi = f.home.join(".pi/agent");
     f.env.insert("HOME".into(), f.dir.display().to_string());
@@ -1389,7 +1403,6 @@ fn pi_package_setup_preserves_unrelated_settings_and_removes_legacy_mcp() {
 }
 #[test]
 fn setup_uses_selected_plugin_sources_and_rejects_stale_registrations() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let package = f.home.join("custom/pi");
     fs::create_dir_all(&package).unwrap();
@@ -1497,7 +1510,6 @@ fn setup_uses_selected_plugin_sources_and_rejects_stale_registrations() {
 
 #[test]
 fn pi_probe_rejects_reused_pid_behind_stale_socket() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let process = spawn_interactive(
         &f,
@@ -1522,7 +1534,6 @@ fn pi_probe_rejects_reused_pid_behind_stale_socket() {
 }
 #[test]
 fn pi_missing_socket_nudges_its_sentinel_and_pending_wakes_are_retryable() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let script = f.dir.join("pi.mjs");
     fs::write(&script, "console.log('ready'); process.stdin.resume();").unwrap();
@@ -1576,7 +1587,7 @@ fn pi_missing_socket_nudges_its_sentinel_and_pending_wakes_are_retryable() {
 
 #[test]
 fn pi_manual_enrollment_probe_fences_same_command_pid_reuse() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let mut f = Fixture::new(json!({}));
     let script = f.dir.join("pi.mjs");
     fs::write(&script, "console.log('ready'); setInterval(()=>{},1000)").unwrap();
@@ -1665,7 +1676,6 @@ fn pi_manual_enrollment_probe_fences_same_command_pid_reuse() {
 
 #[test]
 fn harness_setup_rejects_blank_paths_before_any_write() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     for (bin, key) in [
         (PI, "CITO_PI_HOME"),
@@ -1698,7 +1708,6 @@ fn harness_setup_rejects_blank_paths_before_any_write() {
 #[test]
 fn setup_remove_dry_run_preserves_live_plugin_runtime() {
     use std::os::unix::net::UnixListener;
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     fs::create_dir_all(f.state.join("sockets")).unwrap();
     fs::create_dir_all(f.state.join("claude/wakes")).unwrap();
@@ -1739,7 +1748,6 @@ fn setup_remove_dry_run_preserves_live_plugin_runtime() {
 }
 #[test]
 fn custom_manifest_controls_caller_capture_and_process_discovery() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let driver = f.dir.join("sample-provider");
     script(
@@ -1811,7 +1819,6 @@ fn desktop_entrypoints_are_harness_boundaries_only_for_the_executable() {
 
 #[test]
 fn mcp_stdio_reports_invalid_frames_and_reaps_its_daemon_while_idle() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let mcp = f.spawn(NATIVE, &["mcp-stdio"], &[]);
     f.send_raw(mcp, b"{\nnull\n");
@@ -1855,7 +1862,6 @@ fn mcp_stdio_reports_invalid_frames_and_reaps_its_daemon_while_idle() {
 
 #[test]
 fn setup_uses_republished_command_and_reports_skipped_inspection_failure() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     f.env.remove("CITO_BUILTIN_PLUGINS_DIR");
     let stale = f.state.join("runtime/plugins/pi");
@@ -1912,7 +1918,6 @@ fn setup_uses_republished_command_and_reports_skipped_inspection_failure() {
 
 #[test]
 fn app_built_through_another_profiles_shim_includes_unstaged_builtins() {
-    let _lock = serial();
     let a = Fixture::new(json!({}));
     install_provider_command(&a, "pi", json!([PI]));
     let (ok, out, err) = a.command(NATIVE, &["setup", "--enable", "pi"], "");
@@ -1934,7 +1939,6 @@ fn app_built_through_another_profiles_shim_includes_unstaged_builtins() {
 
 #[test]
 fn setup_rejects_padded_inline_issuer_and_exits_on_remove_conflicts() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let (ok, _, err) = f.command(
         NATIVE,
@@ -2008,7 +2012,6 @@ fn setup_rejects_padded_inline_issuer_and_exits_on_remove_conflicts() {
 
 #[test]
 fn setup_retires_legacy_hub_default_scope() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let remote = format!("http://127.0.0.1:{port}");
@@ -2063,7 +2066,6 @@ fn setup_retires_legacy_hub_default_scope() {
 
 #[test]
 fn setup_status_exposes_top_level_inspection_failure_in_both_formats() {
-    let _lock = serial();
     let f = Fixture::new(json!({"hubs":[]}));
     for json_output in [false, true] {
         let mut args = vec!["setup", "--status"];
@@ -2088,7 +2090,6 @@ fn setup_status_exposes_top_level_inspection_failure_in_both_formats() {
 
 #[test]
 fn setup_reports_only_committed_config_on_disconnect_apply_and_login_failure() {
-    let _lock = serial();
     let before = br#"{"host_hub":{"enabled":true,"port":4291}}"#;
     let saved = format!(
         "{}\n",
@@ -2156,7 +2157,6 @@ fn setup_reports_only_committed_config_on_disconnect_apply_and_login_failure() {
 
 #[test]
 fn setup_reports_partial_plugin_commits_and_stops_at_first_error() {
-    let _lock = serial();
     for (first_op, second_op) in [
         ("--enable", "--enable"),
         ("--disable", "--disable"),
@@ -2267,7 +2267,6 @@ else:
 
 #[test]
 fn setup_reports_committed_config_after_staging_failure() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     fs::write(f.state.join("runtime"), "not a directory").unwrap();
     let before = fs::read(&f.config).unwrap();
@@ -2287,7 +2286,6 @@ fn setup_reports_committed_config_after_staging_failure() {
 
 #[test]
 fn setup_cli_exposes_removal_receipts_and_post_save_reload_errors() {
-    let _lock = serial();
     let f = Fixture::new(
         json!({"hubs":{"local":{"url":"local://"},"work":{"url":"http://127.0.0.1:1"}}}),
     );
@@ -2426,7 +2424,6 @@ s=socketserver.TCPServer(('127.0.0.1',int(os.environ['CITO_DAEMON_PORT'])),Handl
 
 #[test]
 fn uninstall_preserves_nested_profile_and_backups_including_plugin_runtime() {
-    let _lock = serial();
     for sub in ["runtime/private", "pi/private"] {
         let mut f = Fixture::new(json!({}));
         install_provider_command(&f, "pi", json!([PI]));
@@ -2458,7 +2455,6 @@ fn uninstall_preserves_nested_profile_and_backups_including_plugin_runtime() {
 }
 #[test]
 fn uninstall_keeps_app_and_launch_agent_links_traversed_by_profile() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     let app = f.home.join("Applications/Cito.app");
     let plist = cito_native::setup::launch_agent_plist_path(&f.home);
@@ -2478,7 +2474,6 @@ fn uninstall_keeps_app_and_launch_agent_links_traversed_by_profile() {
 
 #[test]
 fn setup_rejects_config_publication_over_owner_locks() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     for lock in ["daemon.lock", "runtime/staging.lock"] {
         let owner = f.state.join(lock);
@@ -2504,7 +2499,6 @@ fn setup_rejects_config_publication_over_owner_locks() {
 
 #[test]
 fn semantic_profile_damage_allows_removal_without_rewriting_config() {
-    let _lock = serial();
     for config in [
         json!({"hubs":{"work":{"url":"not-a-url"}}}),
         json!({"hubs":{"work":{"url":"https://hub.example.org","authMode":"oidc"}}}),
@@ -2537,7 +2531,6 @@ fn semantic_profile_damage_allows_removal_without_rewriting_config() {
 
 #[test]
 fn disconnect_purge_recovers_a_structurally_valid_invalid_default() {
-    let _lock = serial();
     let f = Fixture::new(
         json!({"default_hub":"missing","hubs":{"local":{"url":"local://"}},"user":"alice"}),
     );
@@ -2552,7 +2545,6 @@ fn disconnect_purge_recovers_a_structurally_valid_invalid_default() {
 }
 #[test]
 fn malformed_config_does_not_prevent_uninstall_or_purge() {
-    let _lock = serial();
     for purge in [false, true] {
         let f = Fixture::new(json!({}));
         fs::write(&f.config, "{invalid").unwrap();
@@ -2578,7 +2570,6 @@ fn malformed_config_does_not_prevent_uninstall_or_purge() {
 #[test]
 fn offline_disconnect_removes_integrations_and_only_purge_resets_damaged_profiles() {
     use std::os::unix::fs::PermissionsExt;
-    let _lock = serial();
     for unreadable in [false, true] {
         for purge in [false, true] {
             let f = Fixture::new(json!({"hubs":{"local":{"url":"local://"}}}));
@@ -2672,7 +2663,6 @@ fn offline_disconnect_removes_integrations_and_only_purge_resets_damaged_profile
 #[test]
 fn offline_disconnect_refuses_foreign_endpoint_and_concurrent_config_replacement() {
     use std::os::fd::AsRawFd;
-    let _lock = serial();
     let foreign = Fixture::new(json!({}));
     let daemon = foreign.daemon(&[]);
     let mut f = Fixture::new(json!({}));
@@ -2715,7 +2705,6 @@ fn offline_disconnect_refuses_foreign_endpoint_and_concurrent_config_replacement
 
 #[test]
 fn malformed_config_does_not_prevent_disconnect_from_running_daemon() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let daemon = f.daemon(&[]);
     assert_eq!(f.plugin(PI, json!({"op":"setup_apply"}))["ok"], true);
@@ -2762,7 +2751,6 @@ fn malformed_config_does_not_prevent_disconnect_from_running_daemon() {
 #[test]
 fn purge_waits_for_config_and_staging_writers_and_preserves_lock_inodes() {
     use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
-    let _lock = serial();
     for (name, marker) in [
         ("config.json.lock", "config.json"),
         ("runtime/staging.lock", "runtime/staged"),
@@ -2797,7 +2785,6 @@ fn purge_waits_for_config_and_staging_writers_and_preserves_lock_inodes() {
 
 #[test]
 fn pi_bridge_real_typescript_host_contract_without_npm() {
-    let _lock = serial();
     let f = Fixture::new(json!({"hubs":{"work":{"url":"http://127.0.0.1:1","authMode":"token"}}}));
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
@@ -2826,7 +2813,6 @@ fn pi_bridge_real_typescript_host_contract_without_npm() {
 }
 #[test]
 fn pi_bridge_rejects_invalid_config_and_ignores_settlement_after_shutdown() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let module = root().join("plugins/pi/cito-bridge.ts");
     let probe = r#"
@@ -2883,7 +2869,6 @@ for (const reject of [false,true]) {
 
 #[test]
 fn explicit_pid_claims_reject_invalid_conflicting_and_unreachable_endpoints() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     for bin in [PI, CODEX, CLAUDE] {
         for meta in [
@@ -2910,7 +2895,6 @@ fn explicit_pid_claims_reject_invalid_conflicting_and_unreachable_endpoints() {
 #[test]
 fn subprocess_readiness_drains_pipes_and_enforces_a_single_deadline() {
     use std::time::{Duration, Instant};
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let child = f
         .command_builder("/bin/sh", &["-c", "printf out; printf err >&2"])
@@ -3013,7 +2997,6 @@ fn subprocess_readiness_drains_pipes_and_enforces_a_single_deadline() {
 
 #[test]
 fn telegram_token_rotation_discards_pending_updates_and_restarts_offset_zero() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let api = root().join("crates/cito-native/tests/support/telegram-api.py");
     let server = f.spawn("python3", &[api.to_str().unwrap()], &[]);
@@ -3058,7 +3041,6 @@ fn telegram_token_rotation_discards_pending_updates_and_restarts_offset_zero() {
 }
 #[test]
 fn telegram_poll_health_reports_conflicts_and_credentials_without_mutating_webhooks() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let api = root().join("crates/cito-native/tests/support/telegram-api.py");
     let server = f.spawn("python3", &[api.to_str().unwrap()], &[]);
@@ -3159,7 +3141,6 @@ fn telegram_poll_health_reports_conflicts_and_credentials_without_mutating_webho
 }
 #[test]
 fn telegram_oversized_poll_retries_one_update_then_advances_cursor() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let server_code = r#"# purpose: exercise bounded Telegram polling against oversized API responses.
 # usage: python3 -c CODE
@@ -3270,7 +3251,6 @@ server.serve_forever()
 
 #[test]
 fn telegram_expired_queue_items_skip_http_and_bound_live_request_time() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let api = root().join("crates/cito-native/tests/support/telegram-api.py");
     let server = f.spawn("python3", &[api.to_str().unwrap()], &[]);
@@ -3314,7 +3294,6 @@ fn telegram_expired_queue_items_skip_http_and_bound_live_request_time() {
 
 #[test]
 fn telegram_control_and_eof_stay_responsive_during_outbound_http() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let api = root().join("crates/cito-native/tests/support/telegram-api.py");
     let server = f.spawn("python3", &[api.to_str().unwrap()], &[]);
@@ -3359,7 +3338,6 @@ fn telegram_control_and_eof_stay_responsive_during_outbound_http() {
 }
 #[test]
 fn telegram_private_updates_send_only_attachment_and_reply_errors() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let server_code = r#"
 import http.server, json, socketserver, sys
@@ -3454,7 +3432,6 @@ server.serve_forever()
 
 #[test]
 fn telegram_persistent_pair_reply_cursor_and_unicode_chunk_contract() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let api = root().join("crates/cito-native/tests/support/telegram-api.py");
     let server = f.spawn("python3", &[api.to_str().unwrap()], &[]);
@@ -3645,7 +3622,7 @@ fn telegram_persistent_pair_reply_cursor_and_unicode_chunk_contract() {
 
 #[test]
 fn cached_pid_identity_requires_same_live_invocation_and_plugin_process_command() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     for (id, bin, entry) in [
         (
             "pi",

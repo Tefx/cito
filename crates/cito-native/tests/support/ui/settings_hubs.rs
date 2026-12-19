@@ -3,7 +3,6 @@ use super::*;
 
 #[test]
 fn remote_mcp_url_follows_saved_health_without_remounting_the_editor() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     open_settings(&f, p, &cfg, "hubs");
@@ -126,7 +125,6 @@ fn remote_mcp_url_follows_saved_health_without_remounting_the_editor() {
 
 #[test]
 fn connected_hub_row_keeps_copy_and_account_actions_outside_options() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let url = "https://hub.example.com/team/mcp";
@@ -239,7 +237,6 @@ fn connected_hub_row_keeps_copy_and_account_actions_outside_options() {
 
 #[test]
 fn hub_form_exposes_the_default_name_token_guidance_and_preflight_without_hover() {
-    let _lock = serial();
     let name = "application-release-team-hub";
     let token = "fixture-saved-token-never-rendered";
     let f = Fixture::new(json!({"hubs":{
@@ -361,7 +358,6 @@ fn hub_form_exposes_the_default_name_token_guidance_and_preflight_without_hover(
 
 #[test]
 fn hub_page_actions_retain_the_other_tab_documents() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["host_hub"]["enabled"] = json!(true);
@@ -419,7 +415,6 @@ fn hub_page_actions_retain_the_other_tab_documents() {
 
 #[test]
 fn host_name_editor_settles_daemon_projection_and_environment_override() {
-    let _lock = serial();
     for override_name in [None, Some("Travel Mac")] {
         let mut f = Fixture::new(json!({"host_name":"Studio"}));
         f.env.remove("CITO_HOST_NAME");
@@ -475,7 +470,6 @@ fn host_name_editor_settles_daemon_projection_and_environment_override() {
 
 #[test]
 fn host_name_override_reflows_when_scroller_style_changes() {
-    let _lock = serial();
     let f = Fixture::new(json!({"hubs":{
         "local":{"url":"local://"},
         "archive":{"url":"https://archive.example.com","enabled":false},
@@ -517,7 +511,6 @@ fn host_name_override_reflows_when_scroller_style_changes() {
 
 #[test]
 fn host_name_errors_fit_the_inline_row_and_align_with_save() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["host_name"] = json!({"effective":"Studio","configured":"Studio","os_default":"Studio"});
@@ -548,7 +541,6 @@ fn host_name_errors_fit_the_inline_row_and_align_with_save() {
 
 #[test]
 fn host_name_receipts_preserve_a_newer_scalar_distinct_draft() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["host_name"] = json!({"effective":"Studio","configured":"Studio","os_default":"Studio"});
@@ -567,7 +559,6 @@ fn host_name_receipts_preserve_a_newer_scalar_distinct_draft() {
 
 #[test]
 fn settings_tabs_accept_full_height_press_and_keyboard_navigation() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     open_settings(&f, p, &settings(), "apps");
     for (next, edge) in [("hubs", "top"), ("apps", "bottom")] {
@@ -605,7 +596,8 @@ fn settings_tabs_accept_full_height_press_and_keyboard_navigation() {
 
 #[test]
 fn normal_mode_onboarding_does_not_activate_and_records_only_committed_setup() {
-    let _lock = serial();
+    let _desktop = desktop_serial();
+    let _desktop_process = desktop_process_lock();
     let f = Fixture::new(json!({}));
     f.provider("delivered_unconfirmed");
     fs::write(f.state.join("plugins/fixture/disconnected"), "").unwrap();
@@ -680,7 +672,6 @@ fn normal_mode_onboarding_does_not_activate_and_records_only_committed_setup() {
 
 #[test]
 fn settings_auto_listen_changes_only_the_selected_hub() {
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     let (_hub, port) = remote.hub();
     let f = Fixture::new(json!({"default_hub":"local", "hubs": {
@@ -718,7 +709,6 @@ fn settings_auto_listen_changes_only_the_selected_hub() {
 
 #[test]
 fn real_daemon_hub_rows_follow_full_and_state_only_readiness_during_port_composition() {
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     let (hub, hub_port) = remote.hub();
     let f = Fixture::new(json!({
@@ -828,7 +818,6 @@ fn real_daemon_hub_rows_follow_full_and_state_only_readiness_during_port_composi
 
 #[test]
 fn real_daemon_hub_save_does_not_borrow_readiness_from_the_previous_principal() {
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     let hub_port = port();
     let url = format!("http://127.0.0.1:{hub_port}");
@@ -983,7 +972,6 @@ fn real_daemon_hub_save_does_not_borrow_readiness_from_the_previous_principal() 
 
 #[test]
 fn edit_hub_focus_and_blank_name_match_the_url_derived_save() {
-    let _lock = serial();
     // Disabled remote profiles exercise URL fallback without network discovery.
     let url = "https://studio.example.com";
     let f = Fixture::new(json!({"hubs":{
@@ -1059,7 +1047,6 @@ fn edit_hub_focus_and_blank_name_match_the_url_derived_save() {
 
 #[test]
 fn hub_order_controls_follow_authoritative_order_and_default_receipts() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let mut relay = cfg["hubs"][1].clone();
@@ -1151,7 +1138,6 @@ fn hub_order_controls_follow_authoritative_order_and_default_receipts() {
 
 #[test]
 fn deferred_sharing_controls_send_partial_updates_while_stop_is_pending() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state_with_settings(settings());
     frame["settings"]["host_hub"]["enabled"] = json!(true);
@@ -1237,7 +1223,6 @@ fn deferred_sharing_controls_send_partial_updates_while_stop_is_pending() {
 
 #[test]
 fn deferred_hub_rows_exclude_duplicate_requests_before_repaint() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state_with_settings(settings());
     frame["settings"]["host_hub"]["enabled"] = json!(true);
@@ -1279,7 +1264,6 @@ fn deferred_hub_rows_exclude_duplicate_requests_before_repaint() {
 
 #[test]
 fn host_hub_failed_projection_and_trailing_error_have_one_error_surface() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["host_hub"]["enabled"] = json!(true);
@@ -1325,7 +1309,6 @@ fn host_hub_failed_projection_and_trailing_error_have_one_error_surface() {
 
 #[test]
 fn real_hub_admission_keeps_rejected_drafts_and_settles_unreachable_saves() {
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     let hub_port = port();
     remote.spawn(
@@ -1420,7 +1403,6 @@ fn real_hub_admission_keeps_rejected_drafts_and_settles_unreachable_saves() {
 
 #[test]
 fn duplicate_endpoint_admission_detail_reaches_settings_and_cli_status() {
-    let _lock = serial();
     let url = format!("http://127.0.0.1:{}", port());
     let f = Fixture::new(json!({"hubs":{
         "personal":{"url":url,"user":"alice"},
@@ -1467,7 +1449,6 @@ fn duplicate_endpoint_admission_detail_reaches_settings_and_cli_status() {
 
 #[test]
 fn editing_host_port_retires_saved_feedback_in_place() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["host_hub"]["enabled"] = json!(true);
@@ -1507,7 +1488,6 @@ fn editing_host_port_retires_saved_feedback_in_place() {
 
 #[test]
 fn hub_row_mutations_disable_duplicate_submission_and_settle_correlated_receipts() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state_with_settings(settings());
     frame["settings"]["hubs"][1]["auth_mode"] = json!("oidc");
@@ -1564,7 +1544,6 @@ fn hub_row_mutations_disable_duplicate_submission_and_settle_correlated_receipts
 
 #[test]
 fn remove_hub_confirms_local_effects_but_cannot_remove_the_last_enabled_hub() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     open_settings(&f, p, &cfg, "hubs");
@@ -1625,7 +1604,6 @@ fn remove_hub_confirms_local_effects_but_cannot_remove_the_last_enabled_hub() {
 
 #[test]
 fn hub_status_distinguishes_disabled_oidc_and_static_token_states() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     for hub in cfg["hubs"].as_array_mut().unwrap() {
@@ -1704,8 +1682,10 @@ fn hub_status_distinguishes_disabled_oidc_and_static_token_states() {
 
 #[test]
 fn mounted_hub_sign_in_settles_without_replacing_the_host_name_editor() {
-    let _lock = serial();
-    let (f, p) = settlement::ui_with_short_receipt_timeout();
+    let f = Fixture::new(json!({}));
+    // Allow the mounted-tree and editor checks to finish before the test's
+    // successful receipt. The second case still exercises the real timer.
+    let p = f.spawn(test_ui_binary(), &[], &[("CITO_UI_RECEIPT_TIMEOUT", "3")]);
     let mut cfg = settings();
     cfg["host_name"] = json!({"effective":"Desk","configured":"Desk","os_default":"Desk"});
     for hub in cfg["hubs"].as_array_mut().unwrap() {
@@ -1787,7 +1767,6 @@ fn mounted_hub_sign_in_settles_without_replacing_the_host_name_editor() {
 
 #[test]
 fn passive_hub_readiness_never_claims_an_operation_banner_by_wording() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     open_settings(&f, p, &cfg, "hubs");
@@ -1881,7 +1860,6 @@ fn passive_hub_readiness_never_claims_an_operation_banner_by_wording() {
 
 #[test]
 fn work_sign_in_banner_is_not_owned_by_the_personal_settings_row() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["hubs"][1]["status"] = json!("auth_required");
@@ -1953,7 +1931,6 @@ fn work_sign_in_banner_is_not_owned_by_the_personal_settings_row() {
 
 #[test]
 fn host_port_timeout_does_not_suppress_an_independent_work_sign_in_timeout() {
-    let _lock = serial();
     let (f, p) = settlement::ui_with_short_receipt_timeout();
     let mut cfg = settings();
     cfg["host_hub"]["enabled"] = json!(true);
@@ -1984,7 +1961,6 @@ fn host_port_timeout_does_not_suppress_an_independent_work_sign_in_timeout() {
 
 #[test]
 fn host_port_and_other_host_targets_keep_independent_timeout_diagnostics() {
-    let _lock = serial();
     let error = "No confirmation was received. Refresh before retrying.";
     let port_action = "apply_host_hub_port";
     for (peer, patch) in [
@@ -2032,7 +2008,6 @@ fn host_port_and_other_host_targets_keep_independent_timeout_diagnostics() {
 
 #[test]
 fn host_toggle_failures_settle_and_redraw_the_settings_banner() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["host_hub"]["enabled"] = json!(true);
@@ -2075,7 +2050,6 @@ fn host_toggle_failures_settle_and_redraw_the_settings_banner() {
 
 #[test]
 fn clipboard_and_url_invites_confirm_only_the_reviewed_profile_over_real_pipes() {
-    let _lock = serial();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let root = format!("http://{}", listener.local_addr().unwrap());
@@ -2277,7 +2251,6 @@ fn clipboard_and_url_invites_confirm_only_the_reviewed_profile_over_real_pipes()
 
 #[test]
 fn clipboard_oidc_review_follows_account_switch_but_not_bearer_refresh() {
-    let _lock = serial();
     for change_mode in [false, true] {
         check_oidc_review_switch(change_mode);
     }
@@ -2391,7 +2364,6 @@ fn hub_form_reply(f: &Fixture, action: Value, status: u16) -> Value {
 
 #[test]
 fn automatic_add_and_reset_reveal_discovery_before_confirmation() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let hub_port = port();
     let advertised = "application-release-team-hub";
@@ -2488,7 +2460,6 @@ fn automatic_add_and_reset_reveal_discovery_before_confirmation() {
 
 #[test]
 fn hub_token_binding_survives_delayed_hints_and_equivalent_edits() {
-    let _lock = serial();
     let secret = "new-shared-token";
     for (form, url, source) in [
         ("add", format!("http://127.0.0.1:{}/team", port()), None),
@@ -2635,7 +2606,6 @@ fn hub_token_binding_survives_delayed_hints_and_equivalent_edits() {
 
 #[test]
 fn hub_token_binding_blocks_a_new_destination_until_reentry() {
-    let _lock = serial();
     let f = Fixture::new(
         json!({"default_hub":"local","hubs":{"local":{"url":"local://"},
         "work":{"url":"https://hub.example.com","authMode":"token","token":"saved","enabled":false}}}),
@@ -2708,7 +2678,6 @@ fn hub_token_binding_blocks_a_new_destination_until_reentry() {
 
 #[test]
 fn clipboard_replacement_token_stays_at_its_reviewed_endpoint_over_real_pipes() {
-    let _lock = serial();
     let original = format!("http://127.0.0.1:{}/work", port());
     let f = Fixture::new(
         json!({"default_hub":"local","hubs":{"local":{"url":"local://"},
@@ -2820,7 +2789,6 @@ fn clipboard_replacement_token_stays_at_its_reviewed_endpoint_over_real_pipes() 
 
 #[test]
 fn clipboard_rejoin_rechecks_edits_and_config_drift_before_confirmation() {
-    let _lock = serial();
     let url = format!("http://127.0.0.1:{}", port());
     let f = Fixture::new(json!({"default_hub":"personal","hubs":{
         "personal":{"url":format!("http://127.0.0.1:{}", port())},
@@ -2884,7 +2852,6 @@ fn clipboard_rejoin_rechecks_edits_and_config_drift_before_confirmation() {
 
 #[test]
 fn clipboard_review_owns_only_its_correlated_parse_errors() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let frame = state_with_settings(settings());
     send_ui_fixture(&f, p, frame);
@@ -2934,7 +2901,6 @@ fn clipboard_review_owns_only_its_correlated_parse_errors() {
 
 #[test]
 fn clipboard_review_does_not_replace_a_pending_hub_save() {
-    let _lock = serial();
     let error = "No confirmation was received. Refresh before retrying.";
     let mut cfg = settings();
     cfg["hubs"].as_array_mut().unwrap().pop();
@@ -2958,7 +2924,6 @@ fn clipboard_review_does_not_replace_a_pending_hub_save() {
 
 #[test]
 fn clipboard_review_does_not_end_marked_text() {
-    let _lock = serial();
     let (f, p) = settlement::ui_with_short_receipt_timeout();
     open_settings(&f, p, &settings(), "hubs");
     control(&f, p, "open_add_hub");
@@ -3006,7 +2971,6 @@ fn clipboard_review_does_not_end_marked_text() {
 
 #[test]
 fn a_late_parse_failure_cannot_consume_the_current_invite() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     open_settings(&f, p, &settings(), "hubs");
     control(&f, p, "open_add_hub");
@@ -3055,7 +3019,6 @@ fn a_late_parse_failure_cannot_consume_the_current_invite() {
 
 #[test]
 fn joined_hub_order_sharing_and_removal_preserve_both_stores() {
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     let (_, remote_port) = remote.hub();
     let share_port = port();
@@ -3352,7 +3315,6 @@ fn joined_hub_order_sharing_and_removal_preserve_both_stores() {
 
 #[test]
 fn only_apply_validates_the_port_draft_and_start_uses_the_committed_port() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["host_hub"]["port"] = json!(0);
@@ -3406,7 +3368,6 @@ fn only_apply_validates_the_port_draft_and_start_uses_the_committed_port() {
 
 #[test]
 fn v49_hub_save_settles_by_request_even_without_a_matching_projected_name() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let frame = state_with_settings(cfg.clone());
@@ -3434,7 +3395,6 @@ fn v49_hub_save_settles_by_request_even_without_a_matching_projected_name() {
 
 #[test]
 fn v39_invite_parse_receipts_stay_in_the_form_and_modal_return_cannot_submit() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let frame = state_with_settings(settings());
     send_ui_fixture(&f, p, frame);
@@ -3506,7 +3466,6 @@ fn v39_invite_parse_receipts_stay_in_the_form_and_modal_return_cannot_submit() {
 
 #[test]
 fn hub_trust_follows_the_committed_endpoint_not_intermediate_url_edits() {
-    let _lock = serial();
     let url = "https://hub.example.com/team";
     let f = Fixture::new(json!({"hubs": {
         "local": {"url":"local://"},
@@ -3614,7 +3573,6 @@ fn hub_trust_follows_the_committed_endpoint_not_intermediate_url_edits() {
 
 #[test]
 fn explicit_hub_name_preserves_underscore_and_rejects_case_folded_collision() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["hubs"][1]["name"] = json!("Work-Internal");
@@ -3662,7 +3620,6 @@ fn explicit_hub_name_preserves_underscore_and_rejects_case_folded_collision() {
 
 #[test]
 fn automatic_hub_name_treats_idna_full_stops_like_ascii_dots() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     f.recording_daemon();
     let p = start(&f);
@@ -3724,7 +3681,6 @@ fn automatic_hub_name_treats_idna_full_stops_like_ascii_dots() {
 
 #[test]
 fn new_automatic_hub_name_stays_in_create_mode_after_previous_draft_commits() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let frame = state_with_settings(cfg.clone());
@@ -3771,7 +3727,6 @@ fn new_automatic_hub_name_stays_in_create_mode_after_previous_draft_commits() {
 
 #[test]
 fn receipt_without_inventory_keeps_an_automatic_name_under_daemon_ownership() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     f.recording_daemon();
     let p = start(&f);
@@ -3826,7 +3781,6 @@ fn receipt_without_inventory_keeps_an_automatic_name_under_daemon_ownership() {
 
 #[test]
 fn hub_save_preserves_newer_drafts_and_rejects_a_late_error_on_retry() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     open_settings(&f, p, &cfg, "hubs");
@@ -3873,7 +3827,6 @@ fn hub_save_preserves_newer_drafts_and_rejects_a_late_error_on_retry() {
 
 #[test]
 fn first_signal_guide_waits_for_setup_and_uses_only_the_builtin_hub() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["apps"] = json!([
@@ -3949,7 +3902,6 @@ fn first_signal_guide_waits_for_setup_and_uses_only_the_builtin_hub() {
 
 #[test]
 fn settings_navigation_after_setup_keeps_channel_selection_current() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     for app in cfg["apps"].as_array_mut().unwrap() {
@@ -3994,7 +3946,6 @@ fn settings_navigation_after_setup_keeps_channel_selection_current() {
 
 #[test]
 fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["apps"][1]["status"] = json!("repair_needed");
@@ -4317,7 +4268,6 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
 }
 #[test]
 fn shrinking_settings_keeps_the_hub_inventory_top_anchored() {
-    let _lock = serial();
     for style in ["overlay", "legacy"] {
         let (f, p) = ui_fixture();
         let mut cfg = settings();
@@ -4357,7 +4307,6 @@ fn shrinking_settings_keeps_the_hub_inventory_top_anchored() {
 
 #[test]
 fn remote_mcp_instructions_fit_and_disclose_independently_of_first_signal() {
-    let _lock = serial();
     let shared_port = port();
     let f = Fixture::new(
         json!({"host_hub":{"enabled":true,"bind":"127.0.0.1","port":shared_port,"auth_mode":"none"}}),
@@ -4464,7 +4413,6 @@ fn remote_mcp_instructions_fit_and_disclose_independently_of_first_signal() {
 
 #[test]
 fn settings_four_agent_apps_fit_above_remote_connectors() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let apps = [
         ("pi", "Pi", "stable", "pi CLI"),
@@ -4622,7 +4570,6 @@ fn settings_four_agent_apps_fit_above_remote_connectors() {
 
 #[test]
 fn updates_primary_actions_fit_the_viewport_without_crossing_homebrew_ownership() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     f.daemon(&[]);
     let base = f.snapshot()["update"].clone();
@@ -4670,7 +4617,6 @@ fn updates_primary_actions_fit_the_viewport_without_crossing_homebrew_ownership(
 
 #[test]
 fn settings_app_inspection_repair_and_reload_hint_follow_current_state() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["apps"] = json!([{
@@ -4775,7 +4721,6 @@ fn settings_app_inspection_repair_and_reload_hint_follow_current_state() {
 
 #[test]
 fn settings_external_agent_apps_without_surfaces_keep_two_rows() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut payload = settings();
     payload["apps"] = json!(["missing", "null", "empty"].map(|id| {
@@ -4814,7 +4759,6 @@ fn settings_external_agent_apps_without_surfaces_keep_two_rows() {
 
 #[test]
 fn appkit_settings_three_tabs_secure_fields_dirty_only_drafts_and_uninstall_overlay() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let initial = state_with_settings(settings());
     send_ui_fixture(&f, p, initial);
@@ -4950,7 +4894,6 @@ fn appkit_settings_three_tabs_secure_fields_dirty_only_drafts_and_uninstall_over
 }
 #[test]
 fn hosted_lan_invite_round_trips_through_desktop_paste_to_authenticated_hub() {
-    let _lock = serial();
     let host = Fixture::new(json!({"host_hub":{"token":"lan-test-token"}}));
     host.daemon(&[]);
     host.action_ok(json!({"op":"set_host_hub","enabled":true,"port":0,"bind":"127.0.0.1"}));
@@ -5249,7 +5192,6 @@ fn hosted_lan_invite_round_trips_through_desktop_paste_to_authenticated_hub() {
 
 #[test]
 fn changing_default_in_open_settings_refreshes_implicit_channel_hub_without_looping() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let cfg = settings();
     open_settings(&f, p, &cfg, "hubs");
@@ -5314,7 +5256,6 @@ fn changing_default_in_open_settings_refreshes_implicit_channel_hub_without_loop
 
 #[test]
 fn same_name_hub_url_save_restores_human_channels_subscription() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     open_settings(&f, p, &cfg, "channels");
@@ -5353,7 +5294,6 @@ fn same_name_hub_url_save_restores_human_channels_subscription() {
 
 #[test]
 fn same_login_oidc_subject_change_refreshes_only_the_current_channel_subscription() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["hubs"][1]["auth_mode"] = json!("oidc");
@@ -5388,7 +5328,6 @@ fn same_login_oidc_subject_change_refreshes_only_the_current_channel_subscriptio
 
 #[test]
 fn host_field_escape_and_checkbox_return_leave_the_hub_draft_alone() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["host_name"] = json!({"effective":"Studio","configured":"Studio","os_default":"Studio"});
@@ -5431,7 +5370,6 @@ fn host_field_escape_and_checkbox_return_leave_the_hub_draft_alone() {
 
 #[test]
 fn return_on_join_from_clipboard_is_scoped_to_focused_control() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     open_settings(&f, p, &settings(), "hubs");
     f.send(

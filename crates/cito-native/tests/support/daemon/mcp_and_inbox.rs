@@ -32,7 +32,6 @@ fn claude_sidecar(f: &Fixture) -> (u32, usize) {
 
 #[test]
 fn caller_env_is_captured_per_transport_and_filtered_before_provider_resolution() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let driver = f.dir.join("caller-env");
     script(
@@ -120,7 +119,7 @@ print(json.dumps(result))
 
 #[test]
 fn stdio_transport_provenance_allows_real_thread_provider_but_fences_bridge_claims() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let source =
         cito_native::database::Database::open(&f.home.join(".codex/state_5.sqlite")).unwrap();
@@ -336,7 +335,6 @@ fn stdio_transport_provenance_allows_real_thread_provider_but_fences_bridge_clai
 
 #[test]
 fn cached_generic_session_fences_allow_all_providers_to_continue() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     for (bin, harness) in [(CODEX, "codex"), (CLAUDE, "claude"), (PI, "pi")] {
         let endpoint = fence_endpoint(&f, harness);
@@ -484,7 +482,7 @@ fn antigravity_metadata_keeps_concurrent_sessions_distinct_and_fences_implicit_s
     use crate::plugins::{
         antigravity_db, antigravity_insert, AntigravityMock, ConnectReply, ANTIGRAVITY,
     };
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let target_meta = f.provider("delivered_unconfirmed");
     assert_eq!(
@@ -505,6 +503,12 @@ fn antigravity_metadata_keeps_concurrent_sessions_distinct_and_fences_implicit_s
     let mock = AntigravityMock::new(&f, move |method, req| match method {
         "JetboxSubscribeToState" => ConnectReply::Frame(0, json!({"userConfig":config})),
         "ListConversations" => ConnectReply::Json(200, json!({"conversations":[]})),
+        // The live endpoint must agree with the killed summary, even if its
+        // reply arrives before the concurrent SQLite lookup settles.
+        "GetConversation" if req["conversationId"] == "closed" => ConnectReply::Json(
+            404,
+            json!({"code":"not_found","message":"Conversation not found"}),
+        ),
         "GetConversation" => ConnectReply::Json(
             200,
             json!({"conversationId":req["conversationId"],"state":{"summary":"Open conversation"}}),
@@ -563,7 +567,7 @@ fn antigravity_metadata_keeps_concurrent_sessions_distinct_and_fences_implicit_s
             port,
             "/mcp",
             Some(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name":name,"arguments":args,"_meta":{"antigravity.google/conversation_id":sid}}})),
+            "params":{"name":name,"arguments":args,"_meta":{"expected_session_id":sid,"antigravity.google/conversation_id":sid}}})),
         );
         assert_eq!(status, 200, "{body}");
         let result = &body["result"];
@@ -650,7 +654,6 @@ fn antigravity_metadata_keeps_concurrent_sessions_distinct_and_fences_implicit_s
 
 #[test]
 fn provider_session_metadata_has_envelope_parity() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     for (bin, harness, keys) in [
         (
@@ -803,7 +806,6 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
 
 #[test]
 fn codex_padded_metadata_and_raw_cached_session_have_consistent_fences() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     for thread_id in [" selected-session ", "   "] {
         f.env.insert("CODEX_THREAD_ID".into(), thread_id.into());
@@ -854,7 +856,6 @@ fn codex_padded_metadata_and_raw_cached_session_have_consistent_fences() {
 
 #[test]
 fn pi_padded_bridge_identity_survives_live_and_cached_resolution() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let app = f.dir.join("pi.mjs");
     fs::write(&app, r#"import fs from 'node:fs';import net from 'node:net';import readline from 'node:readline';
@@ -929,7 +930,6 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
 
 #[test]
 fn cli_rename_targets_known_sessions_from_another_terminal_without_binding_it() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let plugin = install_provider_command(&f, "pi", json!([PI]));
     assert_eq!(
@@ -1016,7 +1016,6 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
 
 #[test]
 fn uncached_generic_session_fences_allow_disk_providers_to_continue() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let source =
         cito_native::database::Database::open(&f.home.join(".codex/state_5.sqlite")).unwrap();
@@ -1077,7 +1076,6 @@ fn uncached_generic_session_fences_allow_disk_providers_to_continue() {
 
 #[test]
 fn daemon_attaches_rejected_caches_and_routes_to_the_next_real_provider() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let source =
         cito_native::database::Database::open(&f.home.join(".codex/state_5.sqlite")).unwrap();
@@ -1172,7 +1170,6 @@ sys.stdout.write(result.stdout);sys.stderr.write(result.stderr);sys.exit(result.
 
 #[test]
 fn nested_harness_stdio_never_claims_an_outer_bridge_but_shells_can() {
-    let _lock = serial();
     for (outer, inner) in [("pi", "claude"), ("claude", "pi")] {
         for shell in [false, true] {
             let f = Fixture::new(json!({}));
@@ -1239,7 +1236,6 @@ server.listen(path,()=>{
 
 #[test]
 fn long_lived_stdio_recovers_after_daemon_restart_and_configured_port_change() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     f.env.remove("CITO_DAEMON_PORT");
     fs::write(&f.config, json!({"daemonPort":f.port}).to_string()).unwrap();
@@ -1288,7 +1284,6 @@ fn long_lived_stdio_recovers_after_daemon_restart_and_configured_port_change() {
 }
 #[test]
 fn pending_business_ack_requires_original_url_and_principal() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered");
     let daemon = f.daemon(&[]);
@@ -1460,7 +1455,6 @@ fn pending_business_ack_requires_original_url_and_principal() {
 }
 #[test]
 fn inbox_ordered_pages_explicit_ack_union_and_no_background_wake() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
@@ -1644,7 +1638,6 @@ fn inbox_ordered_pages_explicit_ack_union_and_no_background_wake() {
 fn hub_ingress_trust_tracks_discovery_inbox_and_wake_checkpoints() {
     use cito_native::core::{config::HubTrust, plugins::now_ms, state::LocalState};
 
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     let (_, remote_port) = remote.hub();
     let url = format!("http://127.0.0.1:{remote_port}");
@@ -1891,7 +1884,6 @@ fn hub_ingress_trust_tracks_discovery_inbox_and_wake_checkpoints() {
 
 #[test]
 fn inbox_batch_and_signal_ack_selectors_do_not_cross_over() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let f = Fixture::new(
@@ -2098,7 +2090,6 @@ fn inbox_batch_and_signal_ack_selectors_do_not_cross_over() {
 
 #[test]
 fn old_case_hub_references_follow_lineage_for_replies_and_acknowledgments() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let f = Fixture::new(
@@ -2194,7 +2185,6 @@ fn old_case_hub_references_follow_lineage_for_replies_and_acknowledgments() {
 
 #[test]
 fn blocked_historical_name_preserves_same_endpoint_rename_and_retry() {
-    let _lock = serial();
     let hosts = [(); 3].map(|_| Fixture::new(json!({})));
     let [a, b, c] = hosts
         .each_ref()
@@ -2274,7 +2264,6 @@ fn blocked_historical_name_preserves_same_endpoint_rename_and_retry() {
 #[test]
 fn repointed_case_history_never_becomes_an_opaque_inbox_reference() {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-    let _lock = serial();
     let old = Fixture::new(json!({}));
     let (_, old_port) = old.hub();
     let old_url = format!("http://127.0.0.1:{old_port}");
@@ -2535,7 +2524,6 @@ fn repointed_case_history_never_becomes_an_opaque_inbox_reference() {
 
 #[test]
 fn inbox_unscoped_ack_rejects_matching_signals_across_hubs_before_mutating() {
-    let _lock = serial();
     let a = Fixture::new(json!({}));
     let b = Fixture::new(json!({}));
     let (_, pa) = a.hub();
@@ -2655,7 +2643,6 @@ fn inbox_unscoped_ack_rejects_matching_signals_across_hubs_before_mutating() {
 
 #[test]
 fn inbox_peek_references_ack_only_their_own_published_signal() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let f = Fixture::new(
@@ -2787,7 +2774,6 @@ fn inbox_peek_references_ack_only_their_own_published_signal() {
 
 #[test]
 fn pending_publish_constraint_failure_recovers_exact_id_and_dedup_sequence() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
@@ -2814,7 +2800,6 @@ fn pending_publish_constraint_failure_recovers_exact_id_and_dedup_sequence() {
 }
 #[test]
 fn shared_hub_private_scope_is_invisible_and_workspace_scope_is_deliverable() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, p) = host.hub();
     let config = json!({"hubs":{"work":{"url":format!("http://127.0.0.1:{p}"),"user":"alice"}},"defaultHub":"work"});
@@ -2859,7 +2844,6 @@ fn shared_hub_private_scope_is_invisible_and_workspace_scope_is_deliverable() {
 }
 #[test]
 fn fleet_reconciles_each_devices_listen_mode_after_hub_reconnect() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (server, port) = host.hub();
     let config = json!({"default_hub":"work","hubs":{"work":{"url":format!("http://127.0.0.1:{port}"),"autoListen":true}}});
@@ -2938,7 +2922,6 @@ fn fleet_reconciles_each_devices_listen_mode_after_hub_reconnect() {
 
 #[test]
 fn same_channel_takeover_fences_old_owner_and_preserves_winner() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, p) = host.hub();
     let config =
@@ -3141,7 +3124,6 @@ fn same_channel_takeover_fences_old_owner_and_preserves_winner() {
 }
 #[test]
 fn http_origin_guard_strict_tool_schemas_and_singleton_port_ownership() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     let daemon = f.daemon(&[]);
     let response = ureq::get(&format!("http://127.0.0.1:{}/health", f.port))
@@ -3165,7 +3147,6 @@ fn http_origin_guard_strict_tool_schemas_and_singleton_port_ownership() {
 }
 #[test]
 fn cli_formats_real_mcp_error_envelopes_without_json_or_internal_codes() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     f.provider("delivered_unconfirmed");
     let _daemon = f.daemon(&[]);
@@ -3193,7 +3174,6 @@ fn cli_formats_real_mcp_error_envelopes_without_json_or_internal_codes() {
 }
 #[test]
 fn cli_inbox_flags_update_human_policy() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     f.daemon(&[]);
     let run = |args: &[&str]| {
@@ -3238,7 +3218,6 @@ fn cli_inbox_flags_update_human_policy() {
 
 #[test]
 fn sqlite_pre_v4_and_additive_v7_upgrades_preserve_outbound_recovery_rows() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let db = f.db("state.sqlite");
     db.execute("CREATE TABLE local_listeners(legacy TEXT);CREATE TABLE local_pairwise_wakes(legacy TEXT);PRAGMA user_version=3",&[]).unwrap();
@@ -3271,7 +3250,6 @@ fn sqlite_pre_v4_and_additive_v7_upgrades_preserve_outbound_recovery_rows() {
 
 #[test]
 fn agent_and_human_sends_share_unicode_control_sanitization() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
@@ -3335,7 +3313,6 @@ fn agent_and_human_sends_share_unicode_control_sanitization() {
 
 #[test]
 fn snapshot_unread_count_precedes_activity_limit_and_utf8_frame_bounding() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let daemon = f.daemon(&[]);
     enroll(&f, human());
@@ -3371,7 +3348,6 @@ fn snapshot_unread_count_precedes_activity_limit_and_utf8_frame_bounding() {
 }
 #[test]
 fn activity_excerpts_preserve_literal_markdown_and_full_lookup_bytes() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
     f.recording_daemon();
@@ -3447,7 +3423,6 @@ fn activity_excerpts_preserve_literal_markdown_and_full_lookup_bytes() {
 
 #[test]
 fn activity_query_distinguishes_nfc_and_nfd_and_echoes_the_requested_bytes() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
@@ -3490,7 +3465,6 @@ fn activity_query_distinguishes_nfc_and_nfd_and_echoes_the_requested_bytes() {
 
 #[test]
 fn mcp_listed_integer_limits_match_find_and_inbox_execution() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
@@ -3551,7 +3525,6 @@ fn mcp_listed_integer_limits_match_find_and_inbox_execution() {
 
 #[test]
 fn mcp_http_initialize_tool_schemas_and_malformed_boundaries() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     f.daemon(&[]);
     let init=f.mcp("initialize",json!({"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}));
@@ -3712,7 +3685,6 @@ fn mcp_http_initialize_tool_schemas_and_malformed_boundaries() {
 
 #[test]
 fn mcp_explicit_session_asserts_native_caller_instead_of_overriding_it() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let mut meta = f.provider("delivered_unconfirmed");
     // Leave the explicit native session hint unset: the real provider must
@@ -3789,7 +3761,6 @@ fn http_early_rejections_deliver_json_with_unread_request_bytes() {
     use std::net::TcpStream;
     use std::time::Duration;
 
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     f.daemon(&[]);
     let address = ("127.0.0.1", f.port);
@@ -3830,7 +3801,6 @@ fn health_bypasses_saturated_mcp_worker_slots() {
     use std::io::Write;
     use std::net::TcpStream;
 
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     f.daemon(&[]);
     let _blocked: Vec<_> = (0..64).map(|_| {
@@ -3853,7 +3823,6 @@ fn health_bypasses_saturated_mcp_worker_slots() {
 
 #[test]
 fn v29_readable_aliases_reject_ambiguous_live_prefixes_even_for_one_principal() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
@@ -3975,7 +3944,6 @@ fn v29_readable_aliases_reject_ambiguous_live_prefixes_even_for_one_principal() 
 
 #[test]
 fn incoming_messages_update_unread_state_and_activity_until_read() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered");
     f.recording_daemon();
@@ -4017,7 +3985,6 @@ fn incoming_messages_update_unread_state_and_activity_until_read() {
 }
 #[test]
 fn activity_filter_clear_and_read_preserve_hidden_unconfirmed_agent_obligations() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
@@ -4068,7 +4035,6 @@ fn activity_filter_clear_and_read_preserve_hidden_unconfirmed_agent_obligations(
 }
 #[test]
 fn removing_one_unread_human_message_marks_only_that_message_read_on_another_device() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let config =
@@ -4136,7 +4102,6 @@ fn removing_one_unread_human_message_marks_only_that_message_read_on_another_dev
 
 #[test]
 fn v29_sender_auto_enrollment_readable_reply_and_clear_close_the_pathway() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
@@ -4241,7 +4206,6 @@ fn v29_sender_auto_enrollment_readable_reply_and_clear_close_the_pathway() {
 
 #[test]
 fn activity_reply_returns_when_the_sender_reenrolls_on_another_host() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let config = json!({"default_hub":"work","hubs":{
@@ -4355,7 +4319,6 @@ fn activity_reply_returns_when_the_sender_reenrolls_on_another_host() {
 
 #[test]
 fn activity_reply_requires_a_bound_human_sender() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let config = |user| {
@@ -4483,7 +4446,6 @@ fn activity_reply_requires_a_bound_human_sender() {
 
 #[test]
 fn activity_reply_tracks_the_senders_current_scope() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let config = |user| {
@@ -4604,7 +4566,6 @@ fn activity_reply_tracks_the_senders_current_scope() {
 
 #[test]
 fn directory_local_candidates_keep_endpoint_readiness_when_target_hub_is_unavailable() {
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     let token_port = port();
     remote.spawn(
@@ -4756,7 +4717,6 @@ fn cli_status_keeps_verified_oidc_identity_in_json_only() {
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
     use std::os::unix::fs::PermissionsExt;
 
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let issuer = renewable_oidc_issuer(&host);
     let subject = cito_native::plugins::random_uuid_v4();
@@ -4950,7 +4910,6 @@ finally:
 
 #[test]
 fn cli_status_preserves_available_session_paths_in_pipe_and_narrow_pty() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     f.provider("delivered_unconfirmed");
     let options = f.state.join("plugins/fixture/options.json");
@@ -5026,7 +4985,6 @@ fn cli_status_preserves_available_session_paths_in_pipe_and_narrow_pty() {
 
 #[test]
 fn mcp_status_distinguishes_hub_auth_reasons_and_disabled_local() {
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     let hub_port = port();
     let hub_url = format!("http://127.0.0.1:{hub_port}");
@@ -5070,6 +5028,14 @@ r.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p[
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[("CITO_BROWSER_BIN", opener.to_str().unwrap())]);
     f.action_ok(json!({"op":"hub_action","action":"login","hub":"studio"}));
+    // A login acknowledgment does not mean the new authority has settled.
+    wait(|| {
+        let mut frame = f.snapshot();
+        cito_native::core::daemon::project_companion_frame(&mut frame, &f.home);
+        frame["hubs"].as_array().unwrap().iter().any(|hub| {
+            hub["name"] == "studio" && hub["capabilities"]["auth_reason"] == "oidc_role_denied"
+        })
+    });
     // Trigger a real rejection, not just missing-credential admission.
     let find = f.tool("cito_find", json!({"hub":"work"}), json!({}));
     assert_eq!(find["warnings"][0]["hub"], "work", "{find}");
@@ -5182,7 +5148,6 @@ r.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p[
 
 #[test]
 fn anonymous_401_with_truncated_rpc_body_does_not_fallback_to_local() {
-    let _lock = serial();
     let remote = port();
     let f = Fixture::new(json!({"default_hub":"work","hubs":{
         "local":{"url":"local://"},
@@ -5279,7 +5244,6 @@ http.createServer(async (req, res) => {
 
 #[test]
 fn local_mcp_listen_find_send_inbox_ack_idempotency_and_channel_detach() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
@@ -5528,7 +5492,6 @@ fn local_mcp_listen_find_send_inbox_ack_idempotency_and_channel_detach() {
 }
 #[test]
 fn mcp_inbox_fences_retained_authority_and_send_replays_after_revocation() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
@@ -5624,7 +5587,6 @@ fn mcp_inbox_fences_retained_authority_and_send_replays_after_revocation() {
 
 #[test]
 fn confirmed_delivery_business_ack_and_pending_hub_ack_reconciliation() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered");
     f.daemon(&[]);
@@ -5659,7 +5621,6 @@ fn confirmed_delivery_business_ack_and_pending_hub_ack_reconciliation() {
 }
 #[test]
 fn standalone_http_hub_dedup_atomic_batch_claims_and_business_ack() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let (_, p) = f.hub();
     assert_eq!(
@@ -5725,7 +5686,6 @@ fn standalone_http_hub_dedup_atomic_batch_claims_and_business_ack() {
 }
 #[test]
 fn unscoped_find_settles_reloaded_and_unauthenticated_hubs_independently() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, upstream) = host.hub();
     let proxy = port();
@@ -5817,7 +5777,6 @@ http.createServer(async(req,res)=>{
 
 #[test]
 fn mcp_and_cli_find_exclude_unjoined_local_candidates() {
-    let _lock = serial();
     let f = Fixture::new(json!({"hubs":{"local":{"url":"local://","autoListen":false}}}));
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
@@ -5856,7 +5815,6 @@ fn mcp_and_cli_find_exclude_unjoined_local_candidates() {
 
 #[test]
 fn find_filters_hub_names_and_prefers_an_active_route_over_the_retained_default() {
-    let _lock = serial();
     let a = Fixture::new(json!({}));
     let b = Fixture::new(json!({}));
     let (_, pa) = a.hub();
@@ -6059,7 +6017,6 @@ fn find_filters_hub_names_and_prefers_an_active_route_over_the_retained_default(
 
 #[test]
 fn find_host_filters_use_eligible_projected_attachments() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let f = Fixture::new(
@@ -6113,7 +6070,6 @@ fn find_host_filters_use_eligible_projected_attachments() {
 
 #[test]
 fn find_ranks_text_globally_by_liveness_then_weakest_token_match() {
-    let _lock = serial();
     let a = Fixture::new(json!({}));
     let b = Fixture::new(json!({}));
     let (_, primary) = a.hub();
@@ -6184,7 +6140,6 @@ fn find_ranks_text_globally_by_liveness_then_weakest_token_match() {
 
 #[test]
 fn find_round_robins_distinct_nodes_on_their_selected_hubs() {
-    let _lock = serial();
     let a = Fixture::new(json!({}));
     let b = Fixture::new(json!({}));
     let (_, primary) = a.hub();
@@ -6238,7 +6193,6 @@ fn find_round_robins_distinct_nodes_on_their_selected_hubs() {
 
 #[test]
 fn find_preserves_the_next_hubs_only_tied_best_route() {
-    let _lock = serial();
     let a = Fixture::new(json!({}));
     let b = Fixture::new(json!({}));
     let (_, primary) = a.hub();
@@ -6303,7 +6257,6 @@ fn find_preserves_the_next_hubs_only_tied_best_route() {
 
 #[test]
 fn find_prioritizes_unserved_hubs_over_later_rounds() {
-    let _lock = serial();
     let a = Fixture::new(json!({}));
     let b = Fixture::new(json!({}));
     let c = Fixture::new(json!({}));
@@ -6367,7 +6320,6 @@ fn find_prioritizes_unserved_hubs_over_later_rounds() {
 
 #[test]
 fn find_looks_past_colliding_hubs_when_the_round_exceeds_the_limit() {
-    let _lock = serial();
     let hubs = std::array::from_fn::<_, 4, _>(|_| Fixture::new(json!({})));
     let [primary, secondary, tertiary, quaternary] = hubs.each_ref().map(|hub| hub.hub().1);
     let f = Fixture::new(json!({
@@ -6428,7 +6380,6 @@ fn find_looks_past_colliding_hubs_when_the_round_exceeds_the_limit() {
 
 #[test]
 fn cli_status_only_reports_directory_online_count_without_a_hub_filter() {
-    let _lock = serial();
     let a = Fixture::new(json!({}));
     let b = Fixture::new(json!({}));
     let (_, hub) = a.hub();
@@ -6477,7 +6428,6 @@ fn cli_status_only_reports_directory_online_count_without_a_hub_filter() {
 
 #[test]
 fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
-    let _lock = serial();
     let a = Fixture::new(json!({}));
     let b = Fixture::new(json!({}));
     let (ha, pa) = a.hub();
@@ -6858,7 +6808,6 @@ fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
 }
 #[test]
 fn implicit_send_keeps_the_remote_reservation_after_a_lost_publish_receipt() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, upstream) = host.hub();
     let proxy = port();
@@ -6951,7 +6900,6 @@ http.createServer(async(req,res)=>{
 
 #[test]
 fn implicit_send_reuses_local_reservations_after_default_hub_recovers() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let remote = port();
     let f = Fixture::new(json!({"default_hub":"work","hubs":{
@@ -7185,7 +7133,6 @@ fn r3_r4_alias_backfill_replays_v76_fallback_without_publishing_again() {
 fn assert_legacy_alias_migration_replays_v76_fallback(r2_schema: bool) {
     use cito_native::core::identity::{hash, principal};
 
-    let _lock = serial();
     let url = format!("http://127.0.0.1:{}", port());
     let f = Fixture::new(json!({"default_hub":"previous","hubs":{
         "previous":{"url":url}, "local":{"url":"local://","user":"bob"}
@@ -7286,7 +7233,6 @@ fn assert_legacy_alias_migration_replays_v76_fallback(r2_schema: bool) {
 fn fallback_reservations_keep_pre_edit_effective_route_bytes() {
     use cito_native::core::identity::{hash, principal};
 
-    let _lock = serial();
     for (override_url, rename) in [(true, true), (true, false), (false, true), (false, false)] {
         let host = Fixture::new(json!({}));
         let remote = port();
@@ -7552,7 +7498,6 @@ fn fallback_reservations_keep_pre_edit_effective_route_bytes() {
 
 #[test]
 fn implicit_fallback_replays_after_canonical_equivalent_external_and_cli_edits() {
-    let _lock = serial();
     for cli in [false, true] {
         let endpoint = format!("http://127.0.0.1:{}/team", port());
         let f = Fixture::new(json!({"default_hub":"work","hubs":{
@@ -7598,7 +7543,6 @@ fn implicit_fallback_replays_after_canonical_equivalent_external_and_cli_edits()
 fn renaming_and_repointing_default_hub_does_not_replay_old_endpoint_fallback() {
     use cito_native::core::identity::{hash, principal};
 
-    let _lock = serial();
     let old_url = format!("http://127.0.0.1:{}", port());
     let f = Fixture::new(json!({"default_hub":"previous","hubs":{
         "previous":{"url":old_url}, "local":{"url":"local://","user":"bob"}
@@ -7706,7 +7650,6 @@ fn renaming_and_repointing_default_hub_does_not_replay_old_endpoint_fallback() {
 
 #[test]
 fn explicit_local_reservations_do_not_intercept_default_hub_sends() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, remote) = host.hub();
     let f = Fixture::new(json!({"default_hub":"work","hubs":{
@@ -7742,7 +7685,6 @@ fn explicit_local_reservations_do_not_intercept_default_hub_sends() {
 
 #[test]
 fn implicit_send_fallback_requires_an_in_process_local_hub() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, remote) = host.hub();
     let offline = port();
@@ -7774,7 +7716,6 @@ fn implicit_send_fallback_requires_an_in_process_local_hub() {
 
 #[test]
 fn bare_cli_with_piped_stdin_serves_mcp() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     f.daemon(&[]);
     let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
@@ -7789,7 +7730,6 @@ fn bare_cli_with_piped_stdin_serves_mcp() {
 
 #[test]
 fn stdio_signal_handlers_exit_cleanly_and_daemon_health_owns_sandbox() {
-    let _lock = serial();
     for signal in [libc::SIGINT, libc::SIGTERM] {
         let f = Fixture::new(json!({}));
         f.daemon(&[]);

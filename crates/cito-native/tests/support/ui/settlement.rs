@@ -58,7 +58,6 @@ pub(super) fn rejected_hub_action(f: &Fixture, action: &Value) -> Value {
 
 #[test]
 fn inbox_confirmation_polarity_preserves_history_until_explicit_removal() {
-    let _lock = serial();
     for (command, title, operation, destructive) in [
         (
             "Mark All Read",
@@ -182,7 +181,6 @@ fn inbox_confirmation_polarity_preserves_history_until_explicit_removal() {
 
 #[test]
 fn inbox_receipt_enables_resume_after_the_paused_projection_arrives_first() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let mut cycle = RelayLoop::new(&f);
     cycle.until(|s| s.menu("header_subtitle")["text"] == "Personal inbox active");
@@ -225,7 +223,6 @@ fn inbox_receipt_enables_resume_after_the_paused_projection_arrives_first() {
 
 #[test]
 fn channel_subscription_timeout_waits_for_explicit_recovery() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     f.env
         .insert("CITO_UI_RECEIPT_TIMEOUT".into(), "0.15".into());
@@ -252,7 +249,6 @@ fn channel_subscription_timeout_waits_for_explicit_recovery() {
 
 #[test]
 fn inventory_failure_ownership_survives_subscription_failure_until_an_independent_read() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     open_settings(&f, p, &cfg, "channels");
@@ -289,7 +285,6 @@ fn inventory_failure_ownership_survives_subscription_failure_until_an_independen
 
 #[test]
 fn nested_companion_reopens_the_outer_app_without_daemon_stdio() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     let contents = f.dir.join("Installed Apps/Cito.app/Contents");
     let helper = contents.join("Helpers/Cito.app/Contents/MacOS/cito-ui");
@@ -314,7 +309,6 @@ fn nested_companion_reopens_the_outer_app_without_daemon_stdio() {
 /// only the app entry point is replaced, so no Carbon registration or visible UI is needed.
 #[test]
 fn companion_update_shortcut_and_listen_settlement() {
-    let _lock = serial();
     let mut f = Fixture::new(
         json!({"default_hub":"local", "launch_at_login":true, "hubs":{"local":{"url":"local://","auto_listen":false}}}),
     );
@@ -598,7 +592,6 @@ print(String(decoding: try JSONSerialization.data(withJSONObject: ["op":"observe
 
 #[test]
 fn update_recovery_retries_the_failed_operation_and_delivery_mode_requires_restart_approval() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     f.daemon(&[]);
     let mut cfg = settings();
@@ -681,7 +674,6 @@ fn update_recovery_retries_the_failed_operation_and_delivery_mode_requires_resta
 
 #[test]
 fn directory_return_copies_and_stays_in_an_ordinary_workspace() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     f.send(p, json!({"op":"test_open_panel","surface":"directory"}));
@@ -720,7 +712,6 @@ fn directory_return_copies_and_stays_in_an_ordinary_workspace() {
 
 #[test]
 fn quick_select_copies_and_records_only_the_settled_directory_slice() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     f.send(p, json!({"op":"test_open_quick_select"}));
@@ -769,7 +760,6 @@ fn quick_select_copies_and_records_only_the_settled_directory_slice() {
 
 #[test]
 fn activity_query_failure_and_stale_directory_failure_keep_their_ingress_modes() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     f.send(p, json!({"op":"test_open_panel","surface":"directory"}));
@@ -825,7 +815,6 @@ fn activity_query_failure_and_stale_directory_failure_keep_their_ingress_modes()
 
 #[test]
 fn all_hubs_directory_drops_replaced_authority_before_recapturing_the_viewport() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["hubs"][0]["url"] = json!("https://hub.example.com");
@@ -890,7 +879,6 @@ fn all_hubs_directory_drops_replaced_authority_before_recapturing_the_viewport()
 
 #[test]
 fn host_access_receipt_owns_the_banner_and_committed_warnings_use_advisory_ink() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["host_hub"]["enabled"] = json!(true);
@@ -938,7 +926,6 @@ fn host_access_receipt_owns_the_banner_and_committed_warnings_use_advisory_ink()
 
 #[test]
 fn ipc_delivers_live_state_while_the_menu_is_tracking() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     f.send(p, json!({"op":"test_menu_open"}));
@@ -965,7 +952,6 @@ fn blocked_outbound_pipe_keeps_appkit_responsive_and_preserves_order() {
         }
     }
 
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let binary = test_ui_binary();
     let log = f.dir.join("ui-stderr");
@@ -1028,7 +1014,6 @@ fn blocked_outbound_pipe_keeps_appkit_responsive_and_preserves_order() {
 
 #[test]
 fn directory_projection_loss_retries_once_and_late_result_cannot_settle_the_retry() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     f.recording_daemon();
     f.action_ok(json!({"op":"open_settings","hub":"local"}));
@@ -1084,7 +1069,6 @@ fn directory_projection_loss_retries_once_and_late_result_cannot_settle_the_retr
 
 #[test]
 fn malformed_projection_settles_only_its_matching_receipt() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     open_settings(&f, p, &settings(), "channels");
     control(&f, p, "pair_channel:channel");
@@ -1116,7 +1100,6 @@ pub(super) fn ui_with_short_receipt_timeout() -> (Fixture, usize) {
 
 #[test]
 fn missing_pair_receipt_expires_and_late_code_cannot_overwrite_retry() {
-    let _lock = serial();
     let (f, p) = ui_with_short_receipt_timeout();
     open_settings(&f, p, &settings(), "channels");
     control(&f, p, "pair_channel:channel");
@@ -1143,7 +1126,6 @@ fn missing_pair_receipt_expires_and_late_code_cannot_overwrite_retry() {
 
 #[test]
 fn closed_hub_save_failure_routes_to_hubs_without_claiming_the_next_draft() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     open_settings(&f, p, &settings(), "hubs");
     control(&f, p, "open_add_hub");
@@ -1174,7 +1156,6 @@ fn closed_hub_save_failure_routes_to_hubs_without_claiming_the_next_draft() {
 
 #[test]
 fn pending_setup_inspection_does_not_settle_first_launch() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["apps"][0]["configured"] = Value::Null;
@@ -1191,7 +1172,6 @@ fn pending_setup_inspection_does_not_settle_first_launch() {
 
 #[test]
 fn menu_card_failure_stays_on_menu_and_is_scoped_to_its_hub_and_retry() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     open_settings(&f, p, &settings(), "apps");
     control(&f, p, "toggle_auto_listen");
@@ -1247,7 +1227,6 @@ fn menu_card_failure_stays_on_menu_and_is_scoped_to_its_hub_and_retry() {
 fn control_reopen_opens_settings_before_remote_inventory_settles() {
     use std::time::{Duration, Instant};
 
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let plugin = host.state.join("hub/plugins/remote-channel");
     fs::create_dir_all(&plugin).unwrap();
@@ -1297,7 +1276,6 @@ pub(super) fn publish_and_hold_receipt(f: &Fixture, action: &Value) -> Value {
 
 #[test]
 fn uncertain_composer_retry_cannot_extend_the_original_publication_window() {
-    let _lock = serial();
     for transition in ["expired", "unchanged", "edited", "deauthorized"] {
         verify_late_lookup_settlement(transition);
     }
@@ -1540,7 +1518,6 @@ fn assert_legacy_composer_action(action: &Value) {
 
 #[test]
 fn composer_reply_uses_the_latest_live_capability_even_with_unchanged_authority() {
-    let _lock = serial();
     let (f, ui) = ui_with_short_receipt_timeout();
     let caller = f.provider("delivered_unconfirmed");
     f.recording_daemon();
@@ -1616,7 +1593,6 @@ fn composer_reply_uses_the_latest_live_capability_even_with_unchanged_authority(
 fn legacy_composer_error_after_hub_commit_cannot_authorize_resend() {
     use std::io::Write;
 
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, hub_port) = host.hub();
     let proxy_port = port();
@@ -1776,7 +1752,6 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Proxy) as 
 
 #[test]
 fn human_reply_round_trip_preserves_the_original_agent_correlation() {
-    let _lock = serial();
     for pruned in [false, true] {
         check_human_reply_round_trip(pruned);
     }
@@ -2057,7 +2032,6 @@ fn check_human_reply_round_trip(pruned: bool) {
 #[test]
 fn composer_reconciliation_never_publishes_across_queue_expiry_or_receipt_races() {
     use std::io::Write;
-    let _lock = serial();
     #[derive(Clone, Copy, PartialEq, Debug)]
     enum Case {
         Expired,
@@ -2411,7 +2385,6 @@ fn composer_reconciliation_never_publishes_across_queue_expiry_or_receipt_races(
 
 #[test]
 fn composer_reply_retires_only_the_submitted_attempt_and_never_acks_a_replaced_listener() {
-    let _lock = serial();
     let (f, ui) = ui_with_short_receipt_timeout();
     let mut frame = state();
     frame["composer_reconcile_only"] = json!(true);
@@ -2491,7 +2464,6 @@ fn composer_reply_retires_only_the_submitted_attempt_and_never_acks_a_replaced_l
 
 #[test]
 fn listen_and_message_is_bound_to_search_filter_selection_and_authority() {
-    let _lock = serial();
     for transition in [
         "none",
         "search",
@@ -2646,7 +2618,6 @@ fn listen_and_message_is_bound_to_search_filter_selection_and_authority() {
 
 #[test]
 fn companion_decodes_complete_passive_listener_and_attachment_collections() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["hubs"][0]["attachments"] = json!((0..129).map(|i| json!({"channel_id":format!("device-{i}"),"location":"device","display_name":format!("Device {i}"),"availability":"ACTIVE","is_local":false})).collect::<Vec<_>>());
@@ -2666,7 +2637,6 @@ fn companion_decodes_complete_passive_listener_and_attachment_collections() {
 
 #[test]
 fn swift_decodes_daemon_fleet_after_host_name_and_directory_reference_commits() {
-    let _lock = serial();
     let hub = Fixture::new(json!({}));
     let (_, port) = hub.hub();
     let url = format!("http://127.0.0.1:{port}");
@@ -2842,7 +2812,6 @@ fn swift_decodes_daemon_fleet_after_host_name_and_directory_reference_commits() 
 
 #[test]
 fn human_device_names_and_machine_supersession_reach_the_directory_cell() {
-    let _lock = serial();
     let hub = Fixture::new(json!({}));
     let (_, port) = hub.hub();
     let url = format!("http://127.0.0.1:{port}");
@@ -2949,7 +2918,6 @@ fn human_device_names_and_machine_supersession_reach_the_directory_cell() {
 fn attachment_dedup_uses_device_host_before_channel_and_hub_channel_before_host() {
     use cito_native::core::lease::attachments;
 
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let now = 100_000;
     let channels = json!({
@@ -3001,7 +2969,6 @@ fn attachment_dedup_uses_device_host_before_channel_and_hub_channel_before_host(
 
 #[test]
 fn settings_refresh_scalars_and_channels_and_state_banners_redraw() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let mut base = state_with_settings(cfg.clone());
@@ -3064,7 +3031,6 @@ fn settings_refresh_scalars_and_channels_and_state_banners_redraw() {
 
 #[test]
 fn identical_channel_and_operation_diagnostics_keep_separate_owners() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["channel_inventory_error"] = json!("Inventory could not refresh.");
@@ -3112,7 +3078,6 @@ fn identical_channel_and_operation_diagnostics_keep_separate_owners() {
 
 #[test]
 fn hub_only_disconnect_discards_only_its_submitted_gateway_draft() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["channels"][0]["configured"] = json!(true);
@@ -3158,7 +3123,6 @@ fn hub_only_disconnect_discards_only_its_submitted_gateway_draft() {
 
 #[test]
 fn channel_receipts_without_channel_ids_settle_resets_and_retire_only_committed_secrets() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["channels"][0]["configured"] = json!(true);
@@ -3215,7 +3179,6 @@ fn channel_receipts_without_channel_ids_settle_resets_and_retire_only_committed_
 
 #[test]
 fn a_fenced_pair_receipt_settles_only_the_matching_control_without_copying() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     open_settings(&f, p, &settings(), "channels");
     control(&f, p, "pair_channel:channel");
@@ -3241,7 +3204,6 @@ fn a_fenced_pair_receipt_settles_only_the_matching_control_without_copying() {
 
 #[test]
 fn read_only_pairing_editor_can_select_and_copy_and_feedback_restores_full_width() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["channels"][0]["configured"] = json!(true);
@@ -3305,7 +3267,6 @@ fn read_only_pairing_editor_can_select_and_copy_and_feedback_restores_full_width
 
 #[test]
 fn gateway_clear_only_bar_fits_and_new_channel_edits_remove_saved_feedback() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["channels"][0]["hub_ready"] = json!(false);
@@ -3355,7 +3316,6 @@ fn gateway_clear_only_bar_fits_and_new_channel_edits_remove_saved_feedback() {
 
 #[test]
 fn channel_pair_without_prior_test_result_disables_immediately() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     open_settings(&f, p, &settings(), "channels");
     let before = render_state(&f, p);
@@ -3378,7 +3338,6 @@ fn channel_pair_without_prior_test_result_disables_immediately() {
 
 #[test]
 fn menu_close_removes_inline_rename_without_a_background_frame() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     f.send(p, json!({"op":"test_menu_open"}));
@@ -3411,7 +3370,6 @@ fn menu_close_removes_inline_rename_without_a_background_frame() {
 
 #[test]
 fn host_port_matching_receipt_settles_normalized_values_and_keeps_new_drafts() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["host_hub"]["enabled"] = json!(true);
@@ -3483,7 +3441,6 @@ fn host_port_matching_receipt_settles_normalized_values_and_keeps_new_drafts() {
 
 #[test]
 fn every_settings_popover_entry_closes_it_and_advertises_shortcut() {
-    let _lock = serial();
     for (id, tab) in [
         ("open_hub_settings:personal", "hubs"),
         ("empty_open_setup", "apps"),
@@ -3528,7 +3485,6 @@ fn every_settings_popover_entry_closes_it_and_advertises_shortcut() {
 
 #[test]
 fn local_key_monitor_accepts_only_exact_command_shortcuts() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let frame = state_with_settings(settings());
     send_ui_fixture(&f, p, frame);
@@ -3578,7 +3534,6 @@ pub(super) fn assert_compact_checkbox(checkbox: &Value) {
 
 #[test]
 fn settings_checkbox_first_mouse_activates_without_changing_launch_preference() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     open_settings(&f, p, &settings(), "apps");
     let id = "settings_launch_at_login";
@@ -3603,7 +3558,6 @@ fn settings_checkbox_first_mouse_activates_without_changing_launch_preference() 
 
 #[test]
 fn native_form_accessibility_checkbox_values_and_tab_navigation() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     open_settings(&f, p, &cfg, "hubs");
@@ -3790,7 +3744,6 @@ fn native_form_accessibility_checkbox_values_and_tab_navigation() {
 
 #[test]
 fn app_check_pending_uses_checking_label_and_accessibility() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["apps"] = json!([{"id":"fixture","display_name":"Fixture","tier":"stable","installed":true,"configured":true,"status":"configured","detail":"Connected","paths":[]}]);

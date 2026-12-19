@@ -3,7 +3,6 @@ use std::path::PathBuf;
 
 #[test]
 fn claude_wake_distinguishes_session_switch_from_transient_socket_failure() {
-    let _lock = serial();
     for (mode, uds) in [
         ("mismatch", false),
         ("lost_reply", false),
@@ -78,7 +77,6 @@ fn claude_wake_distinguishes_session_switch_from_transient_socket_failure() {
 
 #[test]
 fn claude_uds_wake_reads_fragmented_reply_when_sidecar_closes() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let pid = f.pid(spawn_hook_parent(&f, &[]));
     fs::create_dir_all(f.state.join("sockets")).unwrap();
@@ -113,7 +111,7 @@ fn claude_desktop_wakes_over_uds_without_hook_replay() {
     use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
 
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let app = f.dir.join("claude.mjs");
     fs::write(
@@ -365,7 +363,7 @@ for await (const input of createInterface({input:process.stdin})) {
 fn noninteractive_claude_children_neither_publish_nor_consume_sessions() {
     use std::io::ErrorKind;
 
-    let _lock = serial();
+    let _discovery = discovery_serial();
     for args in [
         &["-p", "--output-format", "stream-json"][..],
         &["--bare"][..],
@@ -448,7 +446,6 @@ fn noninteractive_claude_children_neither_publish_nor_consume_sessions() {
 
 #[test]
 fn claude_desktop_native_files_require_setup_and_interactive_provenance() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let app = f.dir.join("claude.mjs");
     fs::write(&app, "console.log('ready');process.stdin.resume();").unwrap();
@@ -522,7 +519,7 @@ fn claude_desktop_native_files_require_setup_and_interactive_provenance() {
 
 #[test]
 fn two_unhooked_claude_endpoints_never_adopt_a_shared_workspace_transcript() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let app = f.dir.join("claude.mjs");
     fs::write(&app, "console.log('ready');setInterval(()=>{},1000)").unwrap();
@@ -610,7 +607,7 @@ fn two_unhooked_claude_endpoints_never_adopt_a_shared_workspace_transcript() {
 #[test]
 fn claude_fallback_hook_handoff_and_descendant_session_fence() {
     use std::os::unix::fs::PermissionsExt;
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let ack_server = r#"import http.server,json,socketserver
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -786,7 +783,6 @@ print(json.dumps({'port':s.server_address[1]}),flush=True);s.serve_forever()
 fn claude_endpoint_writers_reread_under_the_shared_lock() {
     use cito_native::support::{atomic_write, FileLock};
     use std::time::Duration;
-    let _serial = serial();
     let f = Fixture::new(json!({}));
     let parent = spawn_hook_parent(&f, &[]);
     let pid = f.pid(parent);
@@ -985,7 +981,6 @@ s.settimeout(2);print(s.makefile().readline(),flush=True)
 
 #[test]
 fn claude_cached_caller_adopts_the_new_binding_for_the_same_pid() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let parent = spawn_hook_parent(&f, &[]);
     let pid = f.pid(parent);
@@ -1020,7 +1015,6 @@ fn claude_rejection_preserves_a_hook_committed_during_bridge_io() {
     use std::io::{BufRead, BufReader, Write};
     use std::sync::mpsc;
     use std::time::Duration;
-    let _serial = serial();
     for (op, replacement) in ["discover_sessions", "probe"]
         .into_iter()
         .flat_map(|op| [(op, "new-session"), (op, "old-session")])
@@ -1093,7 +1087,7 @@ fn claude_rejection_preserves_a_hook_committed_during_bridge_io() {
 
 #[test]
 fn claude_hook_only_http_ack_and_shell_cli_keep_transport_pids_out_of_identity() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let mut f = Fixture::new(json!({}));
     f.env.insert("TEST_CITO".into(), NATIVE.into());
     let plugin = f.state.join("plugins/claude");
@@ -1240,7 +1234,6 @@ print(json.dumps({'port':server.server_address[1]}),flush=True);server.serve_for
 #[test]
 fn cross_harness_ancestor_rejects_hook_before_the_endpoint_lock() {
     use cito_native::support::FileLock;
-    let _serial = serial();
     let f = Fixture::new(json!({}));
     // Prepare the normal hook-parent fixture, then launch it below another harness.
     let prepared = spawn_hook_parent(&f, &[]);
@@ -1286,7 +1279,6 @@ setInterval(()=>{},1000);
 
 #[test]
 fn claude_probe_rejection_supersedes_a_valid_cached_binding() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let process = spawn_hook_parent(&f, &[]);
     let pid = f.pid(process);
@@ -1346,7 +1338,7 @@ fn socket(path: &std::path::Path, request: Value) -> Value {
 
 #[test]
 fn claude_transcript_fallback_requires_uuid_separator_positions() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let project = f.home.join(".claude/projects/-example-workspace");
     fs::create_dir_all(&project).unwrap();
@@ -1361,7 +1353,6 @@ fn claude_transcript_fallback_requires_uuid_separator_positions() {
 
 #[test]
 fn claude_hook_special_path_runs_as_one_shell_word_and_is_removed() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let dir = f.dir.join("Alice's $(echo example) plugin");
     script(
@@ -1388,7 +1379,7 @@ fn claude_hook_special_path_runs_as_one_shell_word_and_is_removed() {
 
 #[test]
 fn claude_probe_resolves_hook_only_sessions_and_drain_read_failure_preserves_alias() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let endpoint = spawn_hook_parent(&f, &[]);
     let transcripts = f.home.join(".claude/projects/-repo");
@@ -1496,7 +1487,6 @@ fn claude_probe_resolves_hook_only_sessions_and_drain_read_failure_preserves_ali
 }
 #[test]
 fn claude_setup_preserves_foreign_hooks_and_installs_absolute_paths() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let path = f.home.join(".claude/settings.json");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1545,7 +1535,6 @@ fn claude_setup_preserves_foreign_hooks_and_installs_absolute_paths() {
 }
 #[test]
 fn claude_flock_torn_lines_concurrent_drain_and_passive_stop() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let queue = f.state.join("claude/wakes/session-a.jsonl");
     fs::create_dir_all(queue.parent().unwrap()).unwrap();
@@ -1623,7 +1612,6 @@ fn claude_flock_torn_lines_concurrent_drain_and_passive_stop() {
 }
 #[test]
 fn claude_offline_hook_retires_output_only_after_identity_bound_durable_ack() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let local = cito_native::core::state::LocalState::open(&f.state).unwrap();
     local.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,hub_url,binding_generation) VALUES('work','c_offline','none#alice','alice','host','laptop','claude','session-a','/repo','Work','','workspace','ACTIVE','https://hub.example.com',1); INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,batch_id,queue_written,queue_confirmed,hub_url,principal_id) VALUES('work','offline-signal','c_offline',1,1,'bob','desktop','','Delivered exactly once','now',9999999999999,'DISPATCHED','offline-batch',1,1,'https://hub.example.com','none#alice')",&[]).unwrap();
@@ -1687,7 +1675,6 @@ fn claude_offline_hook_retires_output_only_after_identity_bound_durable_ack() {
 
 #[test]
 fn claude_hook_delivers_standalone_once_when_mixed_queue_database_is_invalid() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let queue = f.state.join("claude/wakes/session-a.jsonl");
     assert_eq!(f.plugin(CLAUDE,json!({"op":"wake","session_id":"session-a","batch_id":"tracked","text":"Tracked context","signals":[{"hub":"work"}]}))["outcome"], "delivered_unconfirmed");
@@ -1716,7 +1703,6 @@ fn claude_hook_delivers_standalone_once_when_mixed_queue_database_is_invalid() {
 
 #[test]
 fn claude_hook_context_only_shows_unread_current_membership() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let local = cito_native::core::state::LocalState::open(&f.state).unwrap();
     local.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,hub_url,binding_generation) VALUES('work','c_hook','none#alice','alice','host','laptop','claude','session-a','/repo','Work','','workspace','ACTIVE','https://hub.example.com',1)", &[]).unwrap();
@@ -1775,7 +1761,6 @@ fn submit_ack_hook(f: &Fixture, parent: usize) -> PathBuf {
 #[test]
 fn claude_hook_routes_alias_and_session_acks_and_requires_confirmed_counts() {
     use std::net::TcpListener;
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     f.env.insert(
@@ -1829,7 +1814,6 @@ fn claude_hook_routes_alias_and_session_acks_and_requires_confirmed_counts() {
 fn claude_hook_ack_prefers_environment_daemon_port_over_config() {
     use std::{net::TcpListener, time::Duration};
 
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     let environment = TcpListener::bind("127.0.0.1:0").unwrap();
     let configured = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1886,7 +1870,6 @@ fn claude_hook_ack_prefers_environment_daemon_port_over_config() {
 }
 #[test]
 fn claude_sidecar_socket_dedup_session_fencing_and_eof_cleanup() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let endpoint_script = f.dir.join("claude.mjs");
     fs::write(
@@ -2074,7 +2057,6 @@ fn claude_sidecar_socket_dedup_session_fencing_and_eof_cleanup() {
 
 #[test]
 fn sidecar_notifications_require_initialized_and_framing_failure_leaves_mcp_alive() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let driver = f.dir.join("sidecar");
     script(
@@ -2150,7 +2132,6 @@ if sys.stdin.read() == '':
 #[test]
 fn staging_repairs_secondary_executables_without_content_changes() {
     use std::os::unix::fs::PermissionsExt;
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let plugin =
         cito_native::plugins::parse_manifest_dir(&root().join("plugins/claude"), true).unwrap();
@@ -2173,7 +2154,6 @@ fn staging_repairs_secondary_executables_without_content_changes() {
 
 #[test]
 fn empty_and_unbound_hooks_are_silent_and_malformed_input_preserves_queue() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     for input in ["", "{\"hook_event_name\":\"Stop\",\"cwd\":\"/repo\"}\n"] {
         let (ok, out, err) = f.command(HOOK, &[], input);

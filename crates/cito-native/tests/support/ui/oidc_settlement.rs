@@ -6,7 +6,6 @@ const EXPANDED_OIDC_FORM_HEIGHT: u64 = 330;
 
 #[test]
 fn selecting_a_hub_that_needs_oidc_keeps_its_drawer_open_and_disables_listen() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["hubs"][1]["status"] = json!("auth_required");
@@ -56,7 +55,6 @@ fn selecting_a_hub_that_needs_oidc_keeps_its_drawer_open_and_disables_listen() {
 
 #[test]
 fn payload_free_save_errors_have_only_the_form_as_their_owner() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["host_hub"]["enabled"] = json!(true);
@@ -164,7 +162,6 @@ r.urlopen(args['redirect_uri'][0] + '?' + u.urlencode({'state': args['state'][0]
 
 #[test]
 fn real_sign_in_stays_pending_across_menu_and_settings_until_correlated_receipt() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let browser = install_delayed_role_denied_sign_in(&f);
     let mut cycle = ClosedLoop::with_env(&f, &[("CITO_BROWSER_BIN", browser.to_str().unwrap())]);
@@ -203,7 +200,6 @@ fn real_sign_in_stays_pending_across_menu_and_settings_until_correlated_receipt(
 
 #[test]
 fn rejected_sign_in_stays_with_its_hub_after_the_operator_switches_away() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     for hub in frame["hubs"].as_array_mut().unwrap() {
@@ -246,7 +242,6 @@ fn rejected_sign_in_stays_with_its_hub_after_the_operator_switches_away() {
 
 #[test]
 fn inbox_sign_in_and_cached_channel_actions_follow_live_readiness_during_editing() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["hubs"][0]["auth_mode"] = json!("oidc");
@@ -336,7 +331,6 @@ fn inbox_sign_in_and_cached_channel_actions_follow_live_readiness_during_editing
 
 #[test]
 fn delayed_hub_save_failure_preserves_the_active_draft_editor() {
-    let _lock = serial();
     for marked in [false, true] {
         let (f, p) = ui_fixture();
         let mut cfg = settings();
@@ -401,7 +395,6 @@ fn delayed_hub_save_failure_preserves_the_active_draft_editor() {
 
 #[test]
 fn delayed_sibling_save_failures_keep_the_active_editor() {
-    let _lock = serial();
     for marked in [false, true] {
         for (tab, field, save, op, draft, error_id) in [
             (
@@ -463,7 +456,6 @@ fn delayed_sibling_save_failures_keep_the_active_editor() {
 
 #[test]
 fn successful_hub_save_collapses_the_form_and_transfers_editor_focus() {
-    let _lock = serial();
     for pointer in [false, true] {
         let (f, p) = ui_fixture();
         let mut cfg = settings();
@@ -502,7 +494,6 @@ fn successful_hub_save_collapses_the_form_and_transfers_editor_focus() {
 
 #[test]
 fn delayed_save_failures_keep_the_refocused_unchanged_editor() {
-    let _lock = serial();
     for (tab, field, save, op, value, error_id, full) in [
         (
             "hubs",
@@ -615,7 +606,6 @@ fn delayed_save_failures_keep_the_refocused_unchanged_editor() {
 
 #[test]
 fn real_host_and_invite_receipts_settle_the_initiating_request() {
-    let _lock = serial();
     let f = Fixture::new(json!({"host_hub":{"bind":"127.0.0.1","port":port()}}));
     f.recording_daemon();
     let p = start(&f);
@@ -691,7 +681,6 @@ fn real_host_and_invite_receipts_settle_the_initiating_request() {
 #[test]
 fn url_only_oidc_edit_discovers_destination_metadata_and_preserves_overrides() {
     use std::net::TcpListener;
-    let _lock = serial();
     let f = Fixture::new(
         json!({"hubs":{"personal":{"url":"https://old.example.com","authMode":"oidc","issuer":"https://old-id.example.com","clientId":"old-client","redirectPort":8400}}}),
     );
@@ -742,7 +731,6 @@ fn url_only_oidc_edit_discovers_destination_metadata_and_preserves_overrides() {
 
 #[test]
 fn v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["hubs"][0]["is_builtin"] = json!(false);
@@ -897,7 +885,6 @@ fn v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases() {
 
 #[test]
 fn v49_passive_editor_refresh_preserves_undo_and_ime_until_end_editing() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     open(&f, p, &cfg, "hubs");
@@ -954,7 +941,6 @@ fn v49_passive_editor_refresh_preserves_undo_and_ime_until_end_editing() {
 
 #[test]
 fn state_replaces_nested_attachments_and_updates_scalars() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["hubs"][0]["attachments"] = json!((0..129).map(|i| json!({"channel_id":format!("device-{i}"),"location":"device","display_name":format!("Device {i}"),"availability":"ACTIVE","is_local":false})).collect::<Vec<_>>());
@@ -975,7 +961,6 @@ fn state_replaces_nested_attachments_and_updates_scalars() {
 
 #[test]
 fn oidc_edit_keeps_newer_overrides_when_discovery_arrives_after_the_receipt() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["hubs"][0] = json!({"name":"personal","url":"https://old.example.com","auth_mode":"oidc","enabled":true,"is_default":true,"status":"connected","issuer":"https://old-id.example.com","client_id":"old-client","redirect_port":8400});
@@ -1007,7 +992,6 @@ fn oidc_edit_keeps_newer_overrides_when_discovery_arrives_after_the_receipt() {
 
 #[test]
 fn delayed_inventory_error_settles_origin_without_leaking_into_selected_hub() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["settings_hub"] = json!("personal");

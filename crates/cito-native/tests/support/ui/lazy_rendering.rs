@@ -36,7 +36,6 @@ pub(super) fn render_state(f: &Fixture, p: usize) -> Value {
 
 #[test]
 fn menu_visibility_defers_views_but_status_updates_and_visibility_ipc_are_immediate() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     send_ui_fixture(&f, p, frame.clone());
@@ -153,7 +152,6 @@ fn menu_visibility_defers_views_but_status_updates_and_visibility_ipc_are_immedi
 
 #[test]
 fn closed_settings_reselects_disabled_hub_without_reopening_discovery() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let frame = state_with_settings(settings());
     send_ui_fixture(&f, p, frame);
@@ -181,7 +179,6 @@ fn closed_settings_reselects_disabled_hub_without_reopening_discovery() {
 
 #[test]
 fn passive_settings_receipts_and_tab_navigation_keep_native_chrome_and_picker() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     super::settlement::open_settings(&f, p, &cfg, "channels");
@@ -224,7 +221,6 @@ fn passive_settings_receipts_and_tab_navigation_keep_native_chrome_and_picker() 
 
 #[test]
 fn closing_inline_rename_dirties_the_cached_menu_without_a_hidden_rebuild() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     f.send(p, json!({"op":"test_menu_open"}));
@@ -250,7 +246,6 @@ fn closing_inline_rename_dirties_the_cached_menu_without_a_hidden_rebuild() {
 
 #[test]
 fn hidden_panels_retain_models_and_render_only_on_open_or_explicit_setup() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     let mut cfg = settings();
@@ -358,7 +353,6 @@ fn hidden_panels_retain_models_and_render_only_on_open_or_explicit_setup() {
 
 #[test]
 fn update_timeout_does_not_retire_daemon_progress() {
-    let _lock = serial();
     for (phase, label) in [
         ("installing", "Downloading and installing…"),
         ("verifying", "Verifying update…"),
@@ -399,7 +393,6 @@ fn update_timeout_does_not_retire_daemon_progress() {
 
 #[test]
 fn homebrew_update_failure_keeps_retry_and_copy_without_a_dmg_link() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     f.daemon(&[]);
     let base = f.snapshot()["update"].clone();
@@ -476,7 +469,6 @@ fn homebrew_update_failure_keeps_retry_and_copy_without_a_dmg_link() {
 
 #[test]
 fn cold_settings_apps_wait_for_inspection_before_enabling_setup() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     assert_eq!(render_state(&f, p)["settings_rebuilds"], 0);
@@ -502,7 +494,6 @@ fn cold_settings_apps_wait_for_inspection_before_enabling_setup() {
 
 #[test]
 fn remote_mcp_health_updates_preserve_the_mounted_apps_document_and_focus() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     super::settlement::open_settings(&f, p, &cfg, "apps");
@@ -549,7 +540,6 @@ fn remote_mcp_health_updates_preserve_the_mounted_apps_document_and_focus() {
 
 #[test]
 fn remote_mcp_disclosure_is_independent_of_first_signal_and_tab_mounts() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["apps"][0]["status"] = json!("not_configured");
@@ -578,7 +568,6 @@ fn remote_mcp_disclosure_is_independent_of_first_signal_and_tab_mounts() {
 
 #[test]
 fn directory_arrows_preserve_unaffected_row_views_without_reloading() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_directory");
@@ -634,7 +623,6 @@ fn directory_arrows_preserve_unaffected_row_views_without_reloading() {
 
 #[test]
 fn native_tracking_exits_and_window_close_clear_hover() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let frame = state_with_settings(settings());
     send_ui_fixture(&f, p, frame);
@@ -679,7 +667,6 @@ fn native_tracking_exits_and_window_close_clear_hover() {
 
 #[test]
 fn cached_dates_and_fast_text_width_match_appkit_reference_metrics() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let metrics = report(
         &f,

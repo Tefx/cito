@@ -57,7 +57,7 @@ fn main() {
     };
     let temporary = output.with_extension(format!("{}.tmp", std::process::id()));
     let mut args = vec![
-        "-O",
+        if release { "-O" } else { "-Onone" },
         "-warnings-as-errors",
         "-target",
         "arm64-apple-macos13.0",

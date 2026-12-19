@@ -3,7 +3,6 @@ use super::*;
 
 #[test]
 fn v45_directory_rebuilds_menu_only_for_visible_counters_or_scope_changes() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut state_frame = state();
     state_frame["hubs"][0]["auth_mode"] = json!("none");
@@ -64,7 +63,6 @@ fn v45_directory_rebuilds_menu_only_for_visible_counters_or_scope_changes() {
 
 #[test]
 fn settings_banners_follow_the_originating_tab_and_hub() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let cfg = settings();
     super::settlement::open_settings(&f, p, &cfg, "channels");
@@ -107,7 +105,6 @@ fn settings_banners_follow_the_originating_tab_and_hub() {
 fn alternating_channel_inventories_do_not_rebuild_global_surfaces() {
     use super::lazy_rendering::render_state;
 
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state_with_settings(settings());
     frame["settings"]["settings_hub"] = json!("personal");
@@ -152,7 +149,6 @@ fn alternating_channel_inventories_do_not_rebuild_global_surfaces() {
 #[test]
 fn same_channel_id_keeps_independent_pending_controls_on_mounted_hubs() {
     use super::settlement::{input, latest, open_settings};
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["settings_hub"] = json!("personal");
@@ -209,7 +205,6 @@ fn same_channel_id_keeps_independent_pending_controls_on_mounted_hubs() {
 fn state_replaces_collections_and_updates_scalars() {
     use super::lazy_rendering::render_state;
 
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut before = state();
     before["available"] =
@@ -284,7 +279,6 @@ fn state_replaces_collections_and_updates_scalars() {
 
 #[test]
 fn menu_rebuilds_only_for_rendered_hub_inputs() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     send_ui_fixture(&f, p, frame.clone());
@@ -314,7 +308,6 @@ fn menu_rebuilds_only_for_rendered_hub_inputs() {
 
 #[test]
 fn another_hubs_shared_ack_and_candidate_enrollment_keep_menu_and_listen_mounted() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let f = Fixture::new(
@@ -398,7 +391,6 @@ fn another_hubs_shared_ack_and_candidate_enrollment_keep_menu_and_listen_mounted
 
 #[test]
 fn another_hubs_enrollment_preserves_candidate_order_and_visible_menu_slice() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (hub, port) = host.hub();
     let f = Fixture::new(json!({"default_hub":"local","hubs":{
@@ -509,7 +501,6 @@ fn another_hubs_enrollment_preserves_candidate_order_and_visible_menu_slice() {
 
 #[test]
 fn pushed_remote_and_online_changes_requery_only_the_open_directory() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state_with_settings(settings());
     send_ui_fixture(&f, p, frame.clone());
@@ -558,7 +549,6 @@ fn pushed_remote_and_online_changes_requery_only_the_open_directory() {
 
 #[test]
 fn scoped_directory_revision_refreshes_same_count_rows_not_activity_badges() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
@@ -606,7 +596,6 @@ fn scoped_directory_revision_refreshes_same_count_rows_not_activity_badges() {
 
 #[test]
 fn v45_invite_reading_feedback_settles_without_committing_a_hub() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     let cfg = settings();
@@ -631,7 +620,6 @@ fn v45_invite_reading_feedback_settles_without_committing_a_hub() {
 
 #[test]
 fn v45_settings_dedup_scroll_editor_and_inventory_diagnostics() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let frame = state_with_settings(cfg.clone());
@@ -716,7 +704,6 @@ fn v45_settings_dedup_scroll_editor_and_inventory_diagnostics() {
 
 #[test]
 fn settings_errors_cap_banner_previews_but_keep_the_full_form_error_during_editing() {
-    let _lock = serial();
     let message =
         "The destination did not respond. Check the connection before trying again. ".repeat(8);
     let message = message.trim_end();
@@ -793,7 +780,6 @@ fn settings_errors_cap_banner_previews_but_keep_the_full_form_error_during_editi
 
 #[test]
 fn v45_directory_timestamp_dedup_hover_copy_and_error_clear() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_directory");
@@ -882,7 +868,6 @@ fn v45_directory_timestamp_dedup_hover_copy_and_error_clear() {
 
 #[test]
 fn mounted_peer_menu_tracks_hub_policy_without_replacing_the_row() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["hubs"][0]["auto_listen"] = json!(false);
@@ -935,7 +920,6 @@ fn mounted_peer_menu_tracks_hub_policy_without_replacing_the_row() {
 
 #[test]
 fn settled_empty_workspace_refits_the_mounted_recovery_control_on_resize() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     f.recording_daemon();
     let ui = start(&f);
@@ -1002,7 +986,6 @@ fn settled_empty_workspace_refits_the_mounted_recovery_control_on_resize() {
 
 #[test]
 fn activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_activity");
@@ -1083,7 +1066,6 @@ fn activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply() {
 
 #[test]
 fn activity_follows_reader_visibility_without_prefetching_the_compact_list() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     let open = |width| {
@@ -1163,7 +1145,6 @@ fn activity_follows_reader_visibility_without_prefetching_the_compact_list() {
 fn activity_resumes_visible_reads_when_directory_confirmations_settle() {
     use super::directory::directory_command;
 
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let caller = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
@@ -1321,7 +1302,6 @@ fn activity_resumes_visible_reads_when_directory_confirmations_settle() {
 fn activity_waits_for_delete_settlement_across_delayed_directory_pages() {
     use super::directory::directory_command;
 
-    let _lock = serial();
     #[derive(Clone, Copy, PartialEq)]
     enum Outcome {
         Commit,
@@ -1555,7 +1535,6 @@ fn activity_waits_for_delete_settlement_across_delayed_directory_pages() {
 fn timed_out_send_settles_from_the_daemons_reference_without_replacing_a_new_edit() {
     use super::lazy_rendering::render_state;
 
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let caller = f.provider("delivered_unconfirmed");
     f.recording_daemon();
@@ -1670,7 +1649,6 @@ fn timed_out_send_settles_from_the_daemons_reference_without_replacing_a_new_edi
 
 #[test]
 fn copy_in_settings_releases_the_mounted_inbox_copy_feedback_immediately() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let endpoint = "https://work.example.com/mcp";
@@ -1709,7 +1687,6 @@ fn copy_in_settings_releases_the_mounted_inbox_copy_feedback_immediately() {
 
 #[test]
 fn delayed_activity_copy_requires_the_original_scope_and_clipboard() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_activity");
@@ -1756,7 +1733,6 @@ fn delayed_activity_copy_requires_the_original_scope_and_clipboard() {
 
 #[test]
 fn v45_activity_copy_survives_cell_replacement_and_confirmation_stays_mounted() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_activity");
@@ -1833,7 +1809,6 @@ fn v45_activity_copy_survives_cell_replacement_and_confirmation_stays_mounted() 
 
 #[test]
 fn invalid_rename_shows_banner_without_replacing_the_focused_editor() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     f.send(p, json!({"op":"test_menu_open"}));
@@ -1887,7 +1862,6 @@ fn invalid_rename_shows_banner_without_replacing_the_focused_editor() {
 
 #[test]
 fn app_receipt_updates_only_its_tab_while_a_channel_editor_is_composing() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     send_ui_fixture(&f, p, state_with_settings(cfg.clone()));
@@ -1977,7 +1951,6 @@ fn app_receipt_updates_only_its_tab_while_a_channel_editor_is_composing() {
 
 #[test]
 fn channel_save_expiry_preserves_the_active_marked_text_editor() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["channels"][0]["configured"] = json!(true);
@@ -2036,7 +2009,6 @@ fn channel_save_expiry_preserves_the_active_marked_text_editor() {
 
 #[test]
 fn v45_menu_candidate_timestamp_empty_drawer_and_active_rename_stability() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["hubs"] = json!([hubs()[0].clone()]);

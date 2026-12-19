@@ -25,7 +25,6 @@ pub(crate) fn bundled_manifests(plugins: &Path) -> Vec<(PathBuf, Value)> {
 #[test]
 fn listener_app_fences_reordered_host_messages_and_binding_loss() {
     use cito_native::core::{auth::HubAuth, hub::HubEngine};
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let hub = HubEngine::open(&f.dir.join("hub")).unwrap();
     let server = hub
@@ -69,7 +68,6 @@ fn listener_app_fences_reordered_host_messages_and_binding_loss() {
 
 #[test]
 fn website_contracts_match_runtime_and_published_references() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     f.daemon(&[]);
     let schemas = f.mcp("tools/list", json!({}));
@@ -81,7 +79,6 @@ fn website_contracts_match_runtime_and_published_references() {
 }
 #[test]
 fn release_linker_stages_production_binaries_but_never_libtest_harnesses() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     let package = f.dir.join("package");
     let bin = package.join("bin");
@@ -268,7 +265,6 @@ fn debug_ui_build_reuses_fresh_output_and_release_always_rebuilds() {
         path::Path,
         time::{Duration, UNIX_EPOCH},
     };
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     let manifest = f.dir.join("crates/native");
     let src = f.dir.join("src/macos");
@@ -295,8 +291,13 @@ fn debug_ui_build_reuses_fresh_output_and_release_always_rebuilds() {
     let main = src.join("main.swift");
     let peer = src.join("Peer.swift");
     let ui = bin.join("cito-ui-darwin-arm64");
-    fs::write(&main, "print(message)\n").unwrap();
+    fs::write(
+        &main,
+        "var assertionsEnabled = false\nassert({ assertionsEnabled = true; return true }())\nprint(message, assertionsEnabled)\n",
+    )
+    .unwrap();
     fs::write(&peer, "let message = \"rebuilt\"\n").unwrap();
+    let private = out_dir.join("cito-ui");
     let stamp = |path: &Path, secs| {
         fs::File::open(path)
             .unwrap()
@@ -316,33 +317,44 @@ fn debug_ui_build_reuses_fresh_output_and_release_always_rebuilds() {
     ] {
         f.env.insert("PROFILE".into(), profile.into());
         fs::write(&ui, "existing").unwrap();
-        for path in [&ui, &main, &peer, &build] {
-            stamp(path, 100);
+        stamp(&ui, 100);
+        fs::write(&private, "fresh private output").unwrap();
+        // Put the controlled stamps beyond the fixture directory's creation time.
+        let fresh = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 60;
+        for path in [&main, &peer, &build, &private] {
+            stamp(path, fresh);
         }
         if let Some(path) = newer {
-            stamp(path, 101);
+            stamp(path, fresh + 1);
         }
         let (ok, out, err) = f.command(runner.to_str().unwrap(), &[], "");
         assert!(ok, "{out} {err}");
+        if profile != "release" {
+            assert!(out.contains(&format!(
+                "cargo:rustc-env=CITO_TEST_BUILT_UI={}",
+                private.display()
+            )));
+        }
         if rebuild {
-            let rebuilt = if profile == "release" {
-                ui.clone()
+            let (rebuilt, expected) = if profile == "release" {
+                (&ui, "rebuilt false\n")
             } else {
-                out_dir.join("cito-ui")
+                (&private, "rebuilt true\n")
             };
-            if profile != "release" {
-                assert!(out.contains(&format!(
-                    "cargo:rustc-env=CITO_TEST_BUILT_UI={}",
-                    rebuilt.display()
-                )));
-            }
             assert_eq!(
                 f.command(rebuilt.to_str().unwrap(), &[], ""),
-                (true, "rebuilt\n".into(), String::new())
+                (true, expected.into(), String::new())
             );
-            if profile != "release" {
-                fs::remove_file(rebuilt).unwrap();
-            }
+        } else {
+            assert_eq!(fs::read(&private).unwrap(), b"fresh private output");
+            assert_eq!(
+                private.metadata().unwrap().modified().unwrap(),
+                UNIX_EPOCH + Duration::from_secs(fresh)
+            );
         }
         if profile != "release" {
             assert_eq!(fs::read(&ui).unwrap(), b"existing");
@@ -353,20 +365,56 @@ fn debug_ui_build_reuses_fresh_output_and_release_always_rebuilds() {
         }
     }
 }
+fn release_python(f: &Fixture) -> &'static str {
+    use cito_native::support::wait_child_exit;
+    use std::time::Duration;
+
+    const CANDIDATES: [&str; 5] = [
+        "python3",
+        "python3.11",
+        "/opt/homebrew/bin/python3.11",
+        "/opt/homebrew/bin/python3",
+        "/usr/local/bin/python3",
+    ];
+    for candidate in CANDIDATES {
+        let Ok(mut child) = f
+            .command_builder(
+                candidate,
+                &[
+                    "-I",
+                    "-S",
+                    "-c",
+                    "import sys; sys.exit(sys.version_info < (3, 11))",
+                ],
+            )
+            .spawn()
+        else {
+            continue;
+        };
+        if !wait_child_exit(&child, Duration::from_millis(150)).unwrap_or(false) {
+            let _ = child.kill();
+            child.wait().expect("Cannot reap Python version probe");
+        } else if child.wait().is_ok_and(|status| status.success()) {
+            return candidate;
+        }
+    }
+    panic!("packaging/release.py requires Python 3.11 or newer; checked {CANDIDATES:?}");
+}
+
 #[test]
 fn distribution_versions_native_manifests_cask_and_signed_ui() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let r = root();
     let producer = r.join("packaging/release.py");
     let producer = producer.to_str().unwrap();
-    let (ok, out, err) = f.command("python3", &[producer, "check"], "");
+    let python = release_python(&f);
+    let (ok, out, err) = f.command(python, &[producer, "check"], "");
     assert!(ok, "{out} {err}");
     assert_eq!(out.trim(), env!("CARGO_PKG_VERSION"));
     let cask = f.dir.join("cito.rb");
     let checksum = "a".repeat(64);
     let (ok, out, err) = f.command(
-        "python3",
+        python,
         &[
             producer,
             "render-cask",
@@ -399,7 +447,6 @@ fn distribution_versions_native_manifests_cask_and_signed_ui() {
 }
 #[test]
 fn repository_wrappers_dispatch_relocatably_and_test_runner_isolates_environment() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     let bin = f.dir.join("wrappers/bin");
     fs::create_dir_all(&bin).unwrap();
@@ -451,7 +498,7 @@ fn repository_wrappers_dispatch_relocatably_and_test_runner_isolates_environment
         .lines()
         .filter_map(|l| l.split_once('='))
         .collect::<std::collections::BTreeMap<_, _>>();
-    assert_eq!(env["RUST_TEST_THREADS"], "2");
+    assert_eq!(env["RUST_TEST_THREADS"], "6");
     assert!(!env.contains_key("CITO_WRAPPER_SENTINEL"));
     assert!(
         !std::path::Path::new(env["HOME"]).exists(),
@@ -480,7 +527,6 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
         assert!(bytes > 100_000);
         assert_eq!(receipt["bytes"], bytes);
     };
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     f.env
         .insert("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into());
@@ -804,7 +850,8 @@ fn relocation_consent_worker() {
 #[test]
 fn finder_setup_relocation_hands_off_only_to_the_installed_bundle() {
     use std::os::unix::fs::MetadataExt;
-    let _lock = serial();
+    let _desktop = desktop_serial();
+    let _desktop_process = desktop_process_lock();
     let mut f = Fixture::new(json!({}));
     let source = f.home.join("Downloads/Cito.app");
     let installed = f.home.join("Applications/Cito.app");
@@ -970,7 +1017,6 @@ fn finder_setup_relocation_hands_off_only_to_the_installed_bundle() {
 
 #[test]
 fn website_diagram_is_accessible_and_png_assets_decode() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let site = root().join("site");
     let architecture = fs::read_to_string(site.join("docs/architecture.html")).unwrap();
@@ -1056,7 +1102,6 @@ fn luminance(hex: &str) -> f64 {
 }
 #[test]
 fn brand_svg_self_backing_and_foreground_contrast_on_both_readme_themes() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let r = root();
     for path in [

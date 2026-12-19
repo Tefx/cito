@@ -2,7 +2,6 @@ use super::*;
 
 #[test]
 fn cold_reopen_waits_for_ui_without_blocking_health() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let ui = f.dir.join("companion");
     // Exercise actual spawn failure before making the signed helper available.
@@ -45,7 +44,6 @@ fn cold_reopen_waits_for_ui_without_blocking_health() {
 
 #[test]
 fn cli_setup_sets_and_clears_host_name_and_both_status_commands_report_precedence() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({"hubs":{"local":{"url":"local://"}}}));
     f.env.remove("CITO_HOST_NAME");
     let daemon = f.daemon(&[]);
@@ -131,7 +129,6 @@ fn cli_setup_sets_and_clears_host_name_and_both_status_commands_report_precedenc
 
 #[test]
 fn cli_status_uses_daemon_auth_reason_and_lists_disabled_profiles() {
-    let _lock = serial();
     let f = Fixture::new(json!({"default_hub":"work","hubs":{
         "local":{"url":"local://","enabled":false},
         "work":{"url":"http://127.0.0.1:1","authMode":"token"},
@@ -197,7 +194,6 @@ fn cli_status_uses_daemon_auth_reason_and_lists_disabled_profiles() {
 #[test]
 fn setup_print_mcp_url_selects_a_hub_and_fails_closed() {
     use cito_native::core::{auth::HubAuth, hub::HubEngine};
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let engine = HubEngine::open(&f.dir.join("remote")).unwrap();
     let mut auth = HubAuth::new("token", Some("fixture-token".into()), None, None).unwrap();
@@ -273,7 +269,6 @@ fn setup_print_mcp_url_selects_a_hub_and_fails_closed() {
 
 #[test]
 fn cli_setup_url_rejects_online_misconfiguration_but_conserves_offline_and_metadata_edits() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let host = Fixture::new(json!({}));
     host.daemon(&[]);
@@ -364,7 +359,6 @@ fn cli_setup_url_rejects_online_misconfiguration_but_conserves_offline_and_metad
 
 #[test]
 fn ui_login_coalesces_by_hub_while_other_actions_settle() {
-    let _lock = serial();
     let issuers = ["work", "personal"].map(|hub| {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -460,7 +454,6 @@ with open(os.path.join(os.environ['HOME'], 'ui-frames'), 'w') as out:
 
 #[test]
 fn paused_cli_and_mcp_status_discover_sessions_started_after_idle() {
-    let _lock = serial();
     let f = Fixture::new(json!({"hubs":{"local":{"url":"local://","autoListen":false}}}));
     f.provider("delivered_unconfirmed");
     let provider = f.state.join("plugins/fixture");
@@ -536,7 +529,6 @@ fn paused_cli_and_mcp_status_discover_sessions_started_after_idle() {
 
 #[test]
 fn u1_discovery_hides_unconfigured_apps_and_refreshes_setup_lifecycle() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     // Discovery finds the live socket; subsequent probes also verify the process entrypoint.
     let script = f.dir.join("pi.js");
@@ -652,7 +644,7 @@ fn u1_discovery_hides_unconfigured_apps_and_refreshes_setup_lifecycle() {
 
 #[test]
 fn codex_discovery_keeps_old_open_threads_past_live_listeners() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let source =
         cito_native::database::Database::open(&f.home.join(".codex/state_5.sqlite")).unwrap();
@@ -702,7 +694,7 @@ fn codex_discovery_keeps_old_open_threads_past_live_listeners() {
 
 #[test]
 fn codex_reopen_restores_retained_sessions_outside_recent_and_menu_slices() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({"hubs":{"local":{"url":"local://","autoListen":true}}}));
     let source =
         cito_native::database::Database::open(&f.home.join(".codex/state_5.sqlite")).unwrap();
@@ -795,7 +787,6 @@ fn codex_reopen_restores_retained_sessions_outside_recent_and_menu_slices() {
 }
 #[test]
 fn cli_disable_stops_active_listeners_and_invalidates_cached_discovery() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered");
     f.daemon(&[]);
@@ -826,7 +817,6 @@ fn cli_disable_stops_active_listeners_and_invalidates_cached_discovery() {
 }
 #[test]
 fn daemon_plugins_strip_inherited_caller_identity_but_honor_explicit_request_environment() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     for key in [
         "CODEX_THREAD_ID",
@@ -880,7 +870,6 @@ fn daemon_plugins_strip_inherited_caller_identity_but_honor_explicit_request_env
 #[test]
 fn uninstall_requires_exclusive_owner_lock_even_when_health_is_unreachable() {
     use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let mut preferences = read_json(&f.config);
     preferences["global_shortcut"] = json!("disabled");
@@ -981,7 +970,6 @@ fn uninstall_requires_exclusive_owner_lock_even_when_health_is_unreachable() {
 #[test]
 fn setup_purge_removes_corrupt_sqlite_without_starting_a_daemon() {
     use std::os::unix::fs::{symlink, PermissionsExt};
-    let _lock = serial();
     for operation in ["--disconnect-all", "--uninstall"] {
         let f = Fixture::new(json!({"hubs":{"work":{"url":"https://hub.example.com"}}}));
         fs::write(&f.config, "{incomplete").unwrap();
@@ -1045,7 +1033,6 @@ fn setup_purge_removes_corrupt_sqlite_without_starting_a_daemon() {
 
 #[test]
 fn incomplete_update_work_cleanup_preserves_unknown_contents_but_settles_the_purge() {
-    let _lock = serial();
     for operation in ["--disconnect-all", "--uninstall"] {
         let f = Fixture::new(json!({"global_shortcut":"disabled"}));
         let mount = f.state.join("update-work/mount");
@@ -1072,7 +1059,6 @@ fn incomplete_update_work_cleanup_preserves_unknown_contents_but_settles_the_pur
 
 #[test]
 fn setup_open_app_restores_only_a_requested_login_item() {
-    let _lock = serial();
     let f = Fixture::new(json!({"global_shortcut":"disabled"}));
     let plist = cito_native::setup::launch_agent_plist_path(&f.home);
     let setup = |flags: &[&str]| {
@@ -1124,7 +1110,6 @@ fn setup_open_app_restores_only_a_requested_login_item() {
 
 #[test]
 fn setup_offline_retirement_is_atomic_and_isolates_driver_failures() {
-    let _lock = serial();
     let f = Fixture::new(json!({"hubs":{"local":{"url":"local://"}}}));
     let meta = f.provider("delivered");
     let daemon = f.daemon(&[]);
@@ -1222,7 +1207,6 @@ print(json.dumps({'ok': False, 'message': message} if message else {'ok': True})
 
 #[test]
 fn setup_invite_preview_admits_input_without_network_or_writes() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let endpoint = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     endpoint.set_nonblocking(true).unwrap();
@@ -1491,7 +1475,6 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
 
 #[test]
 fn reviewed_access_edits_do_not_import_an_inactive_oidc_cache() {
-    let _lock = serial();
     let url = "https://hub.example.com";
     let issuer = "https://id.example.com";
     // With no saved access mode the profile defaults to No Auth, even if
@@ -1526,7 +1509,6 @@ fn reviewed_access_edits_do_not_import_an_inactive_oidc_cache() {
 fn setup_save_hub_rejects_preview_replay_before_discovery() {
     use std::os::unix::fs::MetadataExt;
 
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     f.daemon(&[]);
     let endpoint = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1631,7 +1613,6 @@ fn setup_save_hub_rejects_preview_replay_before_discovery() {
 
 #[test]
 fn setup_print_invite_requires_running_shared_hub() {
-    let _lock = serial();
     let blocked = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = blocked.local_addr().unwrap().port();
     let f = Fixture::new(json!({"host_hub":{"enabled":true,"bind":"127.0.0.1","port":port}}));
@@ -1659,7 +1640,6 @@ fn setup_print_invite_requires_running_shared_hub() {
 
 #[test]
 fn setup_retry_reloads_profile_and_round_trips_a_local_self_signal() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
     let plugin = f.state.join("plugins/fixture");
@@ -1770,7 +1750,6 @@ fn assert_initial_fixture_setup(f: &Fixture, configured: bool) {
 
 #[test]
 fn cold_setup_inspection_projects_checking_before_ready() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     f.provider("delivered");
     let options_path = f.state.join("plugins/fixture/options.json");
@@ -1810,7 +1789,6 @@ fn cold_setup_inspection_projects_checking_before_ready() {
 
 #[test]
 fn setup_inspection_cache_and_hub_rename_migrate_persistent_state() {
-    let _lock = serial();
     let f = Fixture::new(
         json!({"hub_order":["work","local","blocked"],"hubs":{"local":{"url":"local://"},"work":{"url":"https://hub.example.com","enabled":false}}}),
     );
@@ -1883,7 +1861,6 @@ fn setup_inspection_cache_and_hub_rename_migrate_persistent_state() {
 #[test]
 fn setup_refresh_preserves_cached_settings_without_blocking_hub_or_mcp_and_fences_stale_generations(
 ) {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered");
     f.daemon(&[]);
@@ -1964,7 +1941,6 @@ fn setup_refresh_preserves_cached_settings_without_blocking_hub_or_mcp_and_fence
 }
 #[test]
 fn directory_reports_the_filtered_local_total_beyond_its_display_cap() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, work) = host.hub();
     let unavailable = port();
@@ -2070,7 +2046,6 @@ fn directory_reports_the_filtered_local_total_beyond_its_display_cap() {
 
 #[test]
 fn setup_apply_uses_reloaded_command_and_leaves_snapshot_available() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered");
     let dir = f.state.join("plugins/fixture");
@@ -2151,7 +2126,6 @@ print(json.dumps(reply))
 
 #[test]
 fn disconnect_checks_config_after_plugin_preflight_before_removing_files() {
-    let _lock = serial();
     let f = Fixture::new(json!({"hubs":{"work":{"url":"http://127.0.0.1:1","enabled":false}}}));
     f.provider("delivered");
     let dir = f.state.join("plugins/fixture");
@@ -2200,7 +2174,6 @@ print(json.dumps(dict(ok=True, installed=True, configured=True, paths=[], action
 
 #[test]
 fn incomplete_activity_purge_keeps_same_owner_on_fresh_databases() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let daemon = f.daemon(&[]);
     let instance = f.rows("SELECT id FROM local_instance");
@@ -2223,7 +2196,6 @@ fn incomplete_activity_purge_keeps_same_owner_on_fresh_databases() {
 
 #[test]
 fn setup_receipts_wait_for_post_mutation_inspections() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     f.provider("delivered");
     let options_path = f.state.join("plugins/fixture/options.json");
@@ -2325,7 +2297,6 @@ fn setup_receipts_wait_for_post_mutation_inspections() {
 }
 #[test]
 fn auto_listen_reenrollment_preserves_ui_scope_on_the_hub() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let f = Fixture::new(
@@ -2359,7 +2330,6 @@ fn auto_listen_reenrollment_preserves_ui_scope_on_the_hub() {
 
 #[test]
 fn u1_synthetic_sessions_follow_explicit_configuration_without_global_hardcoding() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let f = Fixture::new(
@@ -2651,7 +2621,6 @@ fn user_plugin_overrides_take_precedence_and_fall_back_after_removal() {
         }
         return;
     }
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     let driver = f.dir.join("override.py");
     script(&driver, "# purpose: Report the actual selected plugin command and setup source.\n# usage: python3 override.py DISPLAY_NAME\n# effects: Reads one request; emits JSON only.\n# requires: Python standard library.\nimport json, os, sys\nr=json.loads(sys.stdin.readline())\nprint(json.dumps({'ok':True,'installed':True,'configured':True,'source':sys.argv[1],'cwd':os.getcwd(),'paths':[r.get('plugin_dir','')],'actions':[{'target':sys.argv[1],'path':r.get('plugin_dir',''),'status':'removed','detail':'Fixture'}]}))\n");
@@ -2689,7 +2658,6 @@ fn path_and_identity_overrides_are_admitted_before_discovery() {
         }
         return;
     }
-    let _lock = serial();
     let f = Fixture::new(json!({"default_hub":"work", "hubs":{"work":{"url":"local://"}}}));
     let exe = std::env::current_exe().unwrap();
     for (key, value, expected) in [
@@ -2738,7 +2706,6 @@ fn path_and_identity_overrides_are_admitted_before_discovery() {
 
 #[test]
 fn legacy_cleanup_rejects_invalid_native_config_without_deleting_plugins() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     f.env.remove("CITO_USER");
     let legacy = f.state.join("plugins/pi");
@@ -2839,7 +2806,6 @@ fn bundled_plugin_sources_survive_user_root_and_child_symlinks() {
         }
         return;
     }
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     // Relocate our own libtest binary so the real packaged-root resolver uses sandbox data.
     // No system binary, desktop application, daemon, or network service is launched.
@@ -3017,7 +2983,6 @@ fn legacy_staged_plugins_migrate_without_discarding_custom_overrides() {
         }
         return;
     }
-    let _lock = serial();
     for mode in ["native", "hub"] {
         let mut f = Fixture::new(json!({}));
         for id in ["pi", "codex", "antigravity", "claude", "telegram"] {
@@ -3082,7 +3047,6 @@ fn lifecycle_setup_repairs_deleted_builtin_loaded_from_staged_plugins() {
         return;
     }
 
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     let daemon = f.daemon(&[]);
     f.action_ok(json!({"op":"setup_apply","harness":"pi"}));
@@ -3197,7 +3161,6 @@ fn lifecycle_setup_repairs_deleted_builtin_loaded_from_staged_plugins() {
 
 #[test]
 fn lifecycle_setup_repairs_shims_disconnects_listeners_and_keeps_daemon_ui_alive() {
-    let _lock = serial();
     let f = Fixture::new(
         json!({"default_hub":"local","hubs":{"local":{"url":"local://"},"work":{"url":"https://hub.example.com","enabled":false}}}),
     );
@@ -3333,7 +3296,6 @@ fn lifecycle_setup_repairs_shims_disconnects_listeners_and_keeps_daemon_ui_alive
 }
 #[test]
 fn cli_setup_reads_legacy_config_but_emits_only_canonical_keys() {
-    let _lock = serial();
     let legacy = json!({"defaultHub":"work","hostHub":{"enabled":false,"port":4291},"defaultScope":"self",
         "hubs":{"work":{"natsUrl":"https://work.example.com","defaultScope":"workspace"},
                 "personal":{"url":"local://"}}});
@@ -3376,7 +3338,6 @@ fn cli_setup_reads_legacy_config_but_emits_only_canonical_keys() {
 
 #[test]
 fn v29_malformed_inspection_stays_unknown_and_surfaces_error() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     f.provider("delivered");
     fs::write(f.state.join("plugins/fixture/options.json"), "{").unwrap();
@@ -3404,7 +3365,6 @@ fn v29_malformed_inspection_stays_unknown_and_surfaces_error() {
 
 #[test]
 fn standalone_hub_data_dir_rejects_blank_and_only_expands_home_when_needed() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     let guard = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = guard.local_addr().unwrap().port().to_string();
@@ -3436,7 +3396,6 @@ fn standalone_hub_data_dir_rejects_blank_and_only_expands_home_when_needed() {
 
 #[test]
 fn standalone_hub_validates_plugin_dir_before_opening_storage() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     let guard = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = guard.local_addr().unwrap().port().to_string();
@@ -3469,7 +3428,6 @@ fn standalone_hub_validates_plugin_dir_before_opening_storage() {
 
 #[test]
 fn cli_help_precedes_config_and_state_access_for_every_command() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     fs::write(&f.config, "not valid JSON").unwrap();
     let hub_dir = f.dir.join("unused-hub");
@@ -3527,7 +3485,6 @@ fn cli_help_precedes_config_and_state_access_for_every_command() {
 
 #[test]
 fn find_round_robins_hubs_and_ranks_visible_nodes_before_truncating() {
-    let _lock = serial();
     let a = Fixture::new(json!({}));
     let b = Fixture::new(json!({}));
     let (_, primary) = a.hub();
@@ -3649,7 +3606,6 @@ fn find_round_robins_hubs_and_ranks_visible_nodes_before_truncating() {
 
 #[test]
 fn cli_validation_dry_run_and_selective_harness_configuration() {
-    let _lock = serial();
     let ids = ["pi", "codex", "antigravity", "claude"];
     let plugins = cito_native::plugins::LoadedPlugins {
         plugins: ids

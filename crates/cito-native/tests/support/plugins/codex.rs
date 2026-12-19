@@ -2,7 +2,6 @@ use super::*;
 
 #[test]
 fn codex_multiline_toml_and_complete_subtree_removal() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let p = f.home.join(".codex/config.toml");
     fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -59,7 +58,7 @@ fn codex_multiline_toml_and_complete_subtree_removal() {
 
 #[test]
 fn codex_rollout_errors_are_isolated_and_non_utf8_lines_are_lossy() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let app = f.dir.join("codex.mjs");
     fs::write(&app, "console.log('ready'); setInterval(()=>{},1000)").unwrap();
@@ -105,7 +104,6 @@ fn codex_rollout_errors_are_isolated_and_non_utf8_lines_are_lossy() {
 }
 #[test]
 fn codex_setup_redacts_invalid_toml_source() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let config = f.home.join(".codex/config.toml");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
@@ -121,7 +119,7 @@ fn codex_setup_redacts_invalid_toml_source() {
 fn codex_checkpoint_migrates_and_consumes_each_effect_once() {
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::MetadataExt;
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let app = f.dir.join("codex.mjs");
     fs::write(&app, "console.log('ready'); setInterval(()=>{},1000);").unwrap();
@@ -188,7 +186,7 @@ fn codex_checkpoint_migrates_and_consumes_each_effect_once() {
 #[test]
 fn codex_rollout_catches_up_after_unscanned_wake_eviction() {
     use sha2::{Digest, Sha256};
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let mut f = Fixture::new(json!({}));
     let app = f.dir.join("codex.mjs");
     fs::write(&app, "console.log('ready'); setInterval(()=>{},1000);").unwrap();
@@ -245,7 +243,7 @@ fn codex_rollout_catches_up_after_unscanned_wake_eviction() {
 
 #[test]
 fn codex_activity_is_durable_unbounded_and_wal_errors_reach_probe() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let mut f = Fixture::new(json!({}));
     let home = f.dir.join("source #?%");
     fs::create_dir_all(&home).unwrap();
@@ -425,7 +423,7 @@ fn codex_activity_is_durable_unbounded_and_wal_errors_reach_probe() {
 }
 #[test]
 fn codex_no_rollout_effect_is_delivery_bound_and_new_user_revision_recovers() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let mut f = Fixture::new(json!({}));
     let source =
         cito_native::database::Database::open(&f.home.join(".codex/state_5.sqlite")).unwrap();
@@ -531,7 +529,7 @@ fn codex_no_rollout_effect_is_delivery_bound_and_new_user_revision_recovers() {
 }
 #[test]
 fn codex_inflight_wake_defers_source_checkpoint_until_delivery_settles() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     for (with_rollout, prior_effect, deliver, interrupted) in [
         (false, false, true, false),
         (false, true, true, false),
@@ -741,7 +739,7 @@ sys.exit(0 if os.environ["DELIVER"] == "1" else 1)
 }
 #[test]
 fn codex_metadata_validation_and_sqlite_thread_projection() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let mut f = Fixture::new(json!({}));
     for meta in [
         json!({"openai/threadId":"thread-a"}),
@@ -1052,7 +1050,7 @@ fn spawn_codex_desktop(f: &Fixture) -> usize {
 
 #[test]
 fn codex_terminal_discovery_resolution_and_desktop_coexistence() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let mut f = Fixture::new(json!({}));
     let db = cito_native::database::Database::open(&f.home.join(".codex/state_5.sqlite")).unwrap();
     db.execute(
@@ -1168,7 +1166,7 @@ fn codex_terminal_discovery_resolution_and_desktop_coexistence() {
 
 #[test]
 fn codex_tilde_binary_override_is_expanded_and_fail_closed() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let mut f = Fixture::new(json!({}));
     let binary = f.home.join("queue");
     script(
@@ -1199,7 +1197,7 @@ fn codex_tilde_binary_override_is_expanded_and_fail_closed() {
 
 #[test]
 fn codex_locked_threads_never_open_desktop() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let mut f = Fixture::new(json!({}));
     let app = spawn_codex_desktop(&f);
     let db = cito_native::database::Database::open(&f.home.join(".codex/state_5.sqlite")).unwrap();
@@ -1249,7 +1247,7 @@ fn codex_locked_threads_never_open_desktop() {
 #[test]
 fn codex_wake_batch_survives_driver_death_and_releases_rejected_reservation() {
     use sha2::{Digest, Sha256};
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let mut f = Fixture::new(json!({}));
     let app = spawn_codex_desktop(&f);
     let queue = f.dir.join("queue");
@@ -1390,7 +1388,7 @@ fn codex_wake_batch_survives_driver_death_and_releases_rejected_reservation() {
 #[test]
 fn codex_full_unconfirmed_wake_ledger_rejects_new_batches_without_submission() {
     use sha2::{Digest, Sha256};
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let mut f = Fixture::new(json!({}));
     let path = f
         .state
@@ -1441,7 +1439,7 @@ fn codex_full_unconfirmed_wake_ledger_rejects_new_batches_without_submission() {
 
 #[test]
 fn codex_queue_literal_arguments_and_open_retry_do_not_duplicate_insertion() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let mut f = Fixture::new(json!({}));
     let _app = spawn_codex_desktop(&f);
     let queue = f.dir.join("queue");
@@ -1509,7 +1507,7 @@ fn codex_queue_literal_arguments_and_open_retry_do_not_duplicate_insertion() {
 fn codex_batch_recovers_insertion_but_requires_authoritative_open_routing() {
     use cito_native::support::MAX_WAKE_RECEIPTS;
     use sha2::{Digest, Sha256};
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let mut f = Fixture::new(json!({}));
     let _app = spawn_codex_desktop(&f);
     let queue = f.dir.join("queue");
@@ -1588,7 +1586,7 @@ fn codex_batch_recovers_insertion_but_requires_authoritative_open_routing() {
 
 #[test]
 fn codex_large_queue_uses_stdio_with_resolved_home_and_does_not_replay() {
-    let _lock = serial();
+    let _discovery = discovery_serial();
     let mut f = Fixture::new(json!({}));
     let queue = f.dir.join("queue");
     let selected = f.dir.join("selected");

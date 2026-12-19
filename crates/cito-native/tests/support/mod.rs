@@ -23,12 +23,28 @@ pub const CLAUDE: &str = env!("CARGO_BIN_EXE_cito-plugin-claude");
 pub const HOOK: &str = env!("CARGO_BIN_EXE_cito-claude-hook");
 pub const TELEGRAM: &str = env!("CARGO_BIN_EXE_cito-plugin-telegram");
 pub const HUMAN: &str = "{\"expected_harness\":\"human\",\"expected_session_id\":\"default\"}";
-static PROCESS_TEST: Mutex<()> = Mutex::new(());
 static NEXT: AtomicU64 = AtomicU64::new(0);
-// One process-test owner at a time, including tests that need multiple hubs.
-// Cargo runs integration targets sequentially; unit engine tests stay in-memory.
-pub fn serial() -> MutexGuard<'static, ()> {
-    PROCESS_TEST.lock().unwrap_or_else(|p| p.into_inner())
+
+// Discovery fixtures share this libtest process as their ancestry boundary.
+pub fn discovery_serial() -> MutexGuard<'static, ()> {
+    static DISCOVERY: Mutex<()> = Mutex::new(());
+    DISCOVERY.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+pub fn desktop_serial() -> MutexGuard<'static, ()> {
+    static DESKTOP: Mutex<()> = Mutex::new(());
+    DESKTOP.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+// Nextest uses a separate process and may also use a different fixture TMPDIR.
+// Acquire after desktop_serial and before constructing the fixture.
+pub fn desktop_process_lock() -> cito_native::support::FileLock {
+    // SAFETY: geteuid only reads the effective user ID of the test process.
+    let uid = unsafe { libc::geteuid() };
+    cito_native::support::FileLock::acquire(Path::new(&format!(
+        "/tmp/cito-native-test-desktop-{uid}.lock"
+    )))
+    .expect("Cannot acquire the cross-process desktop test lock")
 }
 pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -42,7 +58,7 @@ pub fn port() -> u16 {
 }
 #[track_caller]
 pub fn wait(predicate: impl FnMut() -> bool) {
-    wait_for(Duration::from_secs(12), predicate);
+    wait_for(Duration::from_secs(20), predicate);
 }
 #[track_caller]
 fn wait_for(timeout: Duration, mut predicate: impl FnMut() -> bool) {
@@ -52,7 +68,7 @@ fn wait_for(timeout: Duration, mut predicate: impl FnMut() -> bool) {
             return;
         }
         assert!(Instant::now() < until, "condition timed out");
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 #[track_caller]
@@ -116,7 +132,11 @@ pub fn reply_mock_http(
     write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())?;
     stream.write_all(body)?;
     stream.flush()?;
-    stream.shutdown(std::net::Shutdown::Write)
+    match stream.shutdown(std::net::Shutdown::Write) {
+        // A client may read the entire framed reply and close before shutdown.
+        Err(error) if error.kind() == io::ErrorKind::NotConnected => Ok(()),
+        result => result,
+    }
 }
 
 pub fn http(port: u16, path: &str, body: Option<&Value>) -> (u16, Value) {
@@ -394,11 +414,14 @@ impl Fixture {
         self.send_raw(index, format!("{value}\n").as_bytes());
     }
     pub fn output(&self, index: usize, error: bool) -> String {
+        self.with_output(index, error, str::to_owned)
+    }
+    pub fn with_output<T>(&self, index: usize, error: bool, read: impl FnOnce(&str) -> T) -> T {
         let children = self.children.borrow();
         let p = &children[index];
         let value = if error { &p.stderr } else { &p.stdout };
-        let text = value.lock().unwrap().clone();
-        text
+        let text = value.lock().unwrap();
+        read(&text)
     }
     pub fn frames(&self, index: usize) -> Vec<Value> {
         self.output(index, false)
@@ -466,14 +489,17 @@ impl Fixture {
     pub fn daemon(&self, extra: &[(&str, &str)]) -> usize {
         let index = self.spawn(NATIVE, &["daemon"], extra);
         wait(|| {
-            assert!(!self.exited(index), "{}", self.output(index, true));
-            if TcpStream::connect(("127.0.0.1", self.port)).is_err() {
-                return false;
+            // A preceding CLI command may have started a compatible daemon in
+            // this sandbox. Match the state directory, not the launcher PID.
+            if try_http(self.port, "/health", None).is_ok_and(|(status, health)| {
+                status == 200
+                    && health["version"] == env!("CARGO_PKG_VERSION")
+                    && health["stateDir"] == json!(self.state)
+            }) {
+                return true;
             }
-            let (s, h) = http(self.port, "/health", None);
-            s == 200
-                && h["version"] == env!("CARGO_PKG_VERSION")
-                && h["stateDir"] == json!(self.state)
+            assert!(!self.exited(index), "{}", self.output(index, true));
+            false
         });
         index
     }
@@ -662,7 +688,6 @@ fn fixture_teardown_failure_worker() {
 #[test]
 fn fixture_teardown_settles_children_and_preserves_primary_failures() {
     use std::os::unix::process::ExitStatusExt;
-    let _lock = serial();
     let parent = Fixture::new(json!({}));
     let marker = parent.dir.join("child-directory");
     for mode in [

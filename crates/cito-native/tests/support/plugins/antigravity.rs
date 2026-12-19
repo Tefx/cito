@@ -156,7 +156,6 @@ pub fn antigravity_insert(
 #[test]
 fn antigravity_offline_setup_preserves_denies_ownership_and_permissions() {
     use std::os::unix::fs::PermissionsExt;
-    let _serial = serial();
     let f = Fixture::new(json!({}));
     let dir = f.home.join(".gemini/config");
     let config = dir.join("config.json");
@@ -298,7 +297,6 @@ fn antigravity_offline_setup_preserves_denies_ownership_and_permissions() {
 #[test]
 fn antigravity_online_setup_reads_first_frame_and_never_falls_back_after_rpc_failure() {
     use std::sync::{Arc, Mutex};
-    let _serial = serial();
     let f = Fixture::new(json!({}));
     let config_path = f.home.join(".gemini/config/config.json");
     fs::create_dir_all(config_path.parent().unwrap()).unwrap();
@@ -588,7 +586,7 @@ fn antigravity_desktop_registration_must_belong_to_the_current_incarnation() {
     use std::sync::{Arc, Mutex};
     use std::time::UNIX_EPOCH;
 
-    let _serial = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let calls = Arc::new(Mutex::new(Vec::new()));
     let observed = calls.clone();
@@ -680,7 +678,7 @@ fn antigravity_desktop_registration_must_belong_to_the_current_incarnation() {
 
 #[test]
 fn antigravity_without_hub_distinguishes_cli_from_language_server() {
-    let _serial = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let call = |req| f.plugin(ANTIGRAVITY, req);
     assert_eq!(call(json!({"op":"setup_apply"}))["ok"], true);
@@ -787,7 +785,7 @@ fn antigravity_agy_hook_discovers_routes_and_coexists_with_desktop() {
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
     };
-    let _serial = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let hook = install_agy_hook(&f, &f.home.join(".gemini"));
     let sends = Arc::new(Mutex::new(Vec::new()));
@@ -964,7 +962,7 @@ fn antigravity_agy_hook_discovers_routes_and_coexists_with_desktop() {
 
 #[test]
 fn antigravity_agy_headless_is_neither_registered_nor_discovered() {
-    let _serial = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let hook = install_agy_hook(&f, &f.home.join(".gemini"));
     let agy = AntigravityMock::start(
@@ -1002,7 +1000,7 @@ fn antigravity_agy_headless_is_neither_registered_nor_discovered() {
 #[test]
 fn antigravity_loaded_hook_uses_the_installed_profile_and_cannot_recreate_records_after_disconnect()
 {
-    let _serial = serial();
+    let _discovery = discovery_serial();
     let mut f = Fixture::new(json!({}));
     let ambient_state = f.state.clone();
     f.state = f.home.join("Cito's profile");
@@ -1046,7 +1044,7 @@ fn antigravity_live_cli_survives_a_stalled_desktop_and_locked_sibling_database()
         atomic::{AtomicUsize, Ordering},
         Arc,
     };
-    let _serial = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let hook = install_agy_hook(&f, &f.home.join(".gemini"));
     let sid = "cli-open";
@@ -1114,7 +1112,7 @@ fn antigravity_probe_reaches_cli_with_both_summaries_locked() {
 }
 
 fn assert_probe_reaches_cli(locked_surfaces: &[&str], cli_delay: Duration) {
-    let _serial = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let hook = install_agy_hook(&f, &f.home.join(".gemini"));
     let config = read_json(f.home.join(".gemini/config/config.json"));
@@ -1174,7 +1172,7 @@ fn antigravity_discovery_and_workspace_binding_read_later_pages_within_the_page_
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     };
-    let _serial = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let capped = Arc::new(AtomicBool::new(false));
     let keep_paging = capped.clone();
@@ -1273,7 +1271,7 @@ fn antigravity_accepted_wake_reports_delivery_when_receipt_publication_fails() {
         atomic::{AtomicUsize, Ordering},
         Arc,
     };
-    let _serial = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let sid = "receipt-failure";
     let path = cito_native::support::activity_ledger_path(
@@ -1338,7 +1336,7 @@ fn antigravity_real_driver_discovers_binds_probes_and_replays_wakes() {
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
     };
-    let _serial = serial();
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     assert_eq!(
         f.plugin(ANTIGRAVITY, json!({"op":"setup_apply"}))["ok"],

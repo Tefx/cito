@@ -3,7 +3,6 @@ use super::*;
 
 #[test]
 fn sharing_mcp_copy_keeps_the_address_bar_geometry_and_copies_the_selected_url() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let default_url = "http://127.0.0.1:4291";
@@ -133,7 +132,6 @@ fn sharing_mcp_copy_keeps_the_address_bar_geometry_and_copies_the_selected_url()
 
 #[test]
 fn settings_remote_mcp_connectors_onboarding_uses_the_first_usable_hub() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["apps"]
@@ -295,7 +293,6 @@ fn settings_remote_mcp_connectors_onboarding_uses_the_first_usable_hub() {
 
 #[test]
 fn global_shortcut_stays_above_the_fold_with_settings_banner() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let apps = cfg["apps"].as_array_mut().unwrap();
@@ -351,7 +348,6 @@ fn global_shortcut_stays_above_the_fold_with_settings_banner() {
 
 #[test]
 fn updates_in_settings_settle_progress_and_confirm_major_and_unsaved_drafts() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     f.daemon(&[]);
     let base = f.snapshot()["update"].clone();
@@ -555,7 +551,6 @@ const RENAME_FIELD: &str = "rename_field:personal:repo-abcdefghijkl";
 
 #[test]
 fn staged_update_keeps_the_menu_rename_across_both_confirmation_prompts() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     f.daemon(&[]);
     let mut update = super::capabilities::update_fixture(
@@ -624,7 +619,6 @@ fn staged_update_keeps_the_menu_rename_across_both_confirmation_prompts() {
 
 #[test]
 fn staged_update_observes_live_composition_before_editor_detachment() {
-    let _lock = serial();
     for (field, surface, entry) in [
         (RENAME_FIELD, "menu", "menu_update_action"),
         (RENAME_FIELD, "menu", "staged"),
@@ -763,7 +757,6 @@ fn staged_update_observes_live_composition_before_editor_detachment() {
 
 #[test]
 fn staged_update_fences_the_latest_composition_and_restores_it_on_rejection() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     f.daemon(&[]);
     let mut cfg = settings();
@@ -833,7 +826,6 @@ fn staged_update_fences_the_latest_composition_and_restores_it_on_rejection() {
 
 #[test]
 fn updates_prompt_for_directory_rename_drafts_and_fence_restart_approval() {
-    let _lock = serial();
     let title = "directory_rename_title";
     let rename = "directory_rename_commit";
     let warning = "You have unsaved drafts. Updating will restart Cito and may discard them.";
@@ -1026,7 +1018,6 @@ fn updates_prompt_for_directory_rename_drafts_and_fence_restart_approval() {
 
 #[test]
 fn staged_update_rechecks_directory_and_settings_drafts_after_admission() {
-    let _lock = serial();
     for (entry, draft, confirm) in [
         ("menu", "directory", false),
         ("settings", "settings", true),
@@ -1289,7 +1280,6 @@ fn oversized_pairing_instruction() -> String {
 
 #[test]
 fn change_token_reveals_gateway_editor_over_an_oversized_pairing_receipt() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let cfg = settings();
     open_settings(&f, p, &cfg, "channels");
@@ -1335,7 +1325,6 @@ fn change_token_reveals_gateway_editor_over_an_oversized_pairing_receipt() {
 
 #[test]
 fn manual_disclosure_keeps_pairing_actions_visible_on_collapse() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["channels"][0]["pairing_manual_disclosure"] = json!(true);
@@ -1422,7 +1411,6 @@ fn assert_channel_view_visible(s: &Value, parent: &str, id: &str) {
 }
 
 fn assert_pair_code_reveal(instruction: &str, oversized: bool) {
-    let _lock = serial();
     let mut cfg = settings();
     let target = cfg["channels"][0].clone();
     cfg["channels"] = json!((0..7)
@@ -1525,7 +1513,6 @@ fn assert_pair_code_reveal(instruction: &str, oversized: bool) {
 
 #[test]
 fn panel_presentation_restores_missing_focus_and_preserves_an_active_field_editor() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     open_settings(&f, p, &settings(), "hubs");
     control(&f, p, "open_add_hub");
@@ -1601,7 +1588,6 @@ fn panel_presentation_restores_missing_focus_and_preserves_an_active_field_edito
 
 #[test]
 fn saved_panel_placement_is_constrained_and_reopen_preserves_editing() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     open_settings(&f, p, &settings(), "hubs");
     control(&f, p, "open_add_hub");
@@ -1678,7 +1664,6 @@ fn saved_panel_placement_is_constrained_and_reopen_preserves_editing() {
 
 #[test]
 fn daemon_projects_distinct_clear_and_unpair_permissions_when_service_is_removed() {
-    let _lock = serial();
     let (_host, admin, member) = super::settings_channels::shared_channel_clients();
     let mut administrator = RelayLoop::new(&admin);
     let mut personal = RelayLoop::new(&member);
@@ -1762,7 +1747,6 @@ fn daemon_projects_distinct_clear_and_unpair_permissions_when_service_is_removed
 
 #[test]
 fn daemon_directory_fences_stale_rename_and_routes_search_keys_to_the_current_row() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let caller = f.provider("delivered_unconfirmed");
     f.recording_daemon();
@@ -1883,7 +1867,6 @@ fn daemon_directory_fences_stale_rename_and_routes_search_keys_to_the_current_ro
 
 #[test]
 fn daemon_inbox_bulk_confirmation_preserves_history_and_rejects_a_stale_clear() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let caller = f.provider("delivered_unconfirmed");
     let mut relay = RelayLoop::new(&f);
@@ -1981,7 +1964,6 @@ fn daemon_inbox_bulk_confirmation_preserves_history_and_rejects_a_stale_clear() 
 
 #[test]
 fn daemon_inbox_bulk_leaves_disabled_hub_rows_unread_and_visible() {
-    let _lock = serial();
     let work = Fixture::new(json!({}));
     let (_, port) = work.hub();
     let f = Fixture::new(json!({"default_hub":"local","hubs":{
@@ -2067,7 +2049,6 @@ fn daemon_inbox_bulk_leaves_disabled_hub_rows_unread_and_visible() {
 
 #[test]
 fn daemon_inbox_reader_does_not_copy_across_an_authority_change_during_a_press() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, hub) = host.hub();
     let f = Fixture::new(
@@ -2118,7 +2099,6 @@ fn daemon_inbox_reader_does_not_copy_across_an_authority_change_during_a_press()
 
 #[test]
 fn daemon_inbox_reader_reaches_the_full_message_in_both_scroller_styles() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let caller = f.provider("delivered_unconfirmed");
     f.recording_daemon();
@@ -2339,7 +2319,6 @@ fn scroller_style_retiles_channel_strata_and_inbox_while_composing() {
 }
 
 fn assert_settings_retile(tab: &str, field: &str) {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["hubs"][0]["supports_workspace_scope"] = json!(true);
@@ -2482,7 +2461,6 @@ fn assert_settings_retile(tab: &str, field: &str) {
 
 #[test]
 fn main_menu_key_equivalents_reach_the_key_windows_appkit_responder_chain() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     open_settings(&f, p, &settings(), "apps");
     f.send(
@@ -2509,7 +2487,6 @@ fn main_menu_key_equivalents_reach_the_key_windows_appkit_responder_chain() {
 
 #[test]
 fn failed_state_and_directory_receipts_route_errors_before_projection_guards() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state_with_settings(settings());
     frame["settings"]["hubs"][0]["human_state_status"] = json!("current");
@@ -2594,7 +2571,6 @@ fn failed_state_and_directory_receipts_route_errors_before_projection_guards() {
 
 #[test]
 fn partial_settings_keep_channels_and_actions_use_saved_values_and_drafts() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     let mut cfg = settings();
@@ -2651,7 +2627,6 @@ fn partial_settings_keep_channels_and_actions_use_saved_values_and_drafts() {
 
 #[test]
 fn daemon_oidc_sign_in_rejection_stays_with_the_origin_after_switching_hubs() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let browser = super::oidc_settlement::install_delayed_role_denied_sign_in(&f);
     let mut cycle = ClosedLoop::with_env(&f, &[("CITO_BROWSER_BIN", browser.to_str().unwrap())]);
@@ -2699,7 +2674,6 @@ fn daemon_oidc_sign_in_rejection_stays_with_the_origin_after_switching_hubs() {
 
 #[test]
 fn daemon_late_sign_in_rejection_cannot_settle_the_pending_retry() {
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     super::oidc_settlement::install_delayed_role_denied_sign_in(&f);
     f.env.insert("CITO_UI_RECEIPT_TIMEOUT".into(), "2".into());
@@ -2749,7 +2723,6 @@ fn daemon_late_sign_in_rejection_cannot_settle_the_pending_retry() {
 
 #[test]
 fn daemon_menu_keeps_entrances_while_exact_ack_clears_the_badge() {
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     let (_, port) = remote.hub();
     let f = Fixture::new(
@@ -2794,7 +2767,6 @@ fn daemon_menu_keeps_entrances_while_exact_ack_clears_the_badge() {
 
 #[test]
 fn daemon_unread_projection_keeps_exact_accessibility_counts_while_hovered() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let caller = f.provider("delivered_unconfirmed");
     let mut cycle = ClosedLoop::new(&f);
@@ -2841,7 +2813,6 @@ fn daemon_unread_projection_keeps_exact_accessibility_counts_while_hovered() {
 
 #[test]
 fn pin_stop_and_auto_listen_settle_through_the_real_daemon_with_semantic_a() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered");
     let mut cycle = RelayLoop::new(&f);
@@ -2932,7 +2903,6 @@ fn pin_stop_and_auto_listen_settle_through_the_real_daemon_with_semantic_a() {
 
 #[test]
 fn inbox_summary_truncates_while_channel_diagnostics_wrap_without_displacing_controls() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["hubs"][0]["human_state_status"] = json!("current");
@@ -2992,7 +2962,6 @@ fn inbox_summary_truncates_while_channel_diagnostics_wrap_without_displacing_con
 
 #[test]
 fn ink_oracle_rejects_bad_label_geometry_at_an_unchanged_frame_center() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     super::settlement::open_settings(&f, p, &settings(), "apps");
     let id = "global_shortcut_status";
@@ -3048,7 +3017,6 @@ fn ink_oracle_rejects_bad_label_geometry_at_an_unchanged_frame_center() {
 
 #[test]
 fn oracle_detects_fixed_height_native_field_clipping_above_the_crush_threshold() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     f.send(p, json!({"op":"test_menu_open"}));
@@ -3108,7 +3076,6 @@ fn oracle_detects_fixed_height_native_field_clipping_above_the_crush_threshold()
 
 #[test]
 fn add_hub_errors_wrap_below_fields_and_above_actions() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let frame = state_with_settings(settings());
     send_companion(&f, p, frame);
@@ -3161,7 +3128,6 @@ fn add_hub_errors_wrap_below_fields_and_above_actions() {
 
 #[test]
 fn text_and_exterior_keyboard_focus_keep_contrast_in_both_appearances() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state_with_settings(settings());
     let mut remote = peer("Review");
@@ -3307,7 +3273,6 @@ fn text_and_exterior_keyboard_focus_keep_contrast_in_both_appearances() {
 
 #[test]
 fn empty_secure_and_dynamic_placeholders_are_checked_for_contrast_and_width() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["host_name"] = json!({"effective":"Studio", "os_default":"Studio"});
@@ -3364,7 +3329,6 @@ fn empty_secure_and_dynamic_placeholders_are_checked_for_contrast_and_width() {
 
 #[test]
 fn segment_and_confirmation_controls_keep_pressed_label_contrast() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["hubs"][1]["name"] = json!("Work-Internal");
@@ -3426,7 +3390,6 @@ fn segment_and_confirmation_controls_keep_pressed_label_contrast() {
 
 #[test]
 fn activity_clear_confirmation_and_dynamic_accessibility() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     let inventory = builtin_inventory(&f);
@@ -3613,7 +3576,6 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
 
 #[test]
 fn expanding_channel_gateway_reveals_the_card_action_edge() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let mut first = cfg["channels"][0].clone();
@@ -3648,7 +3610,6 @@ fn expanding_channel_gateway_reveals_the_card_action_edge() {
 
 #[test]
 fn native_panel_navigation_accepts_ime_keys_without_editing_marked_text() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state_with_settings(settings()));
     control(&f, p, "open_settings");
@@ -3760,7 +3721,6 @@ fn native_panel_navigation_accepts_ime_keys_without_editing_marked_text() {
 
 #[test]
 fn native_edit_shortcuts_use_real_field_editors_for_secure_text_search_and_composer() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let frame = state_with_settings(settings());
     send_ui_fixture(&f, p, frame);
@@ -4051,7 +4011,6 @@ fn native_edit_shortcuts_use_real_field_editors_for_secure_text_search_and_compo
 
 #[test]
 fn edit_hub_trust_settles_in_appkit_config_and_daemon_projection() {
-    let _lock = serial();
     let f = Fixture::new(json!({"hubs": {
         "local": {"url": "local://"},
         "work": {"url": "https://hub.example.com/team", "enabled": false, "authMode": "none", "trust": "trusted"}
@@ -4224,7 +4183,6 @@ fn edit_hub_trust_settles_in_appkit_config_and_daemon_projection() {
 
 #[test]
 fn trust_only_edit_stays_bound_to_the_displayed_endpoint_across_settings_refresh() {
-    let _lock = serial();
     let original = "http://127.0.0.1:1/team/ ";
     for (updated, equivalent) in [
         ("http://127.0.0.1:1/team/%20", true),
@@ -4307,7 +4265,6 @@ fn trust_only_edit_stays_bound_to_the_displayed_endpoint_across_settings_refresh
 
 #[test]
 fn remote_trust_choice_does_not_cross_into_embedded_hub_save() {
-    let _lock = serial();
     let remote = "http://127.0.0.1:1";
     let f = Fixture::new(json!({"default_hub":"work","hubs": {
         "work": {"url":remote,"authMode":"none","trust":"trusted"}
@@ -4474,7 +4431,6 @@ with Server(('127.0.0.1', int(sys.argv[1])), Mount) as server:
 
 #[test]
 fn stale_token_edit_is_rejected_before_contacting_the_replacement_hub() {
-    let _lock = serial();
     let mount_port = port();
     let b = format!("http://127.0.0.1:{mount_port}/team");
     let a = format!("{b}/%20");
@@ -4596,7 +4552,6 @@ fn stale_token_edit_is_rejected_before_contacting_the_replacement_hub() {
 
 #[test]
 fn edit_live_token_hub_keeps_stream_and_listener_only_at_the_same_endpoint() {
-    let _lock = serial();
     let token = "fixture-token";
     let mount_port = port();
     let team = format!("http://127.0.0.1:{mount_port}/team");
@@ -4805,7 +4760,6 @@ fn edit_live_token_hub_keeps_stream_and_listener_only_at_the_same_endpoint() {
 
 #[test]
 fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() {
-    let _lock = serial();
     let f = Fixture::new(json!({"host_hub":{"bind":"127.0.0.1","port":port()}}));
     f.provider("delivered_unconfirmed");
     let fixture_manifest = f.state.join("plugins/fixture/plugin.json");
@@ -5396,7 +5350,6 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
 
 #[test]
 fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["settings_hub"] = json!("local");
@@ -6181,7 +6134,6 @@ fn u3_u11_visual_states_strata_navigation_labels_and_retina_snapshots() {
 
 #[test]
 fn address_validation_and_activity_titles_use_projected_data() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     for appearance in ["light", "dark"] {
@@ -6364,7 +6316,6 @@ fn builtin_settings_fixture(inventory: &Value) -> Value {
 
 #[test]
 fn projected_plugin_badges_fall_back_when_the_artwork_is_unavailable() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let plugin_root = f.state.join("plugins");
     let agent = plugin_root.join("fixture");
@@ -6437,7 +6388,6 @@ fn projected_plugin_badges_fall_back_when_the_artwork_is_unavailable() {
 
 #[test]
 fn directory_type_picker_lists_all_builtin_app_names_and_people() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let inventory = builtin_inventory(&f);
     let mut frame = state();
@@ -6457,7 +6407,6 @@ fn directory_type_picker_lists_all_builtin_app_names_and_people() {
 
 #[test]
 fn all_named_plugin_has_an_independent_selection_and_receipt() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let plugin = f.state.join("plugins/all");
     fs::create_dir_all(&plugin).unwrap();
@@ -6530,7 +6479,6 @@ fn all_named_plugin_has_an_independent_selection_and_receipt() {
 
 #[test]
 fn v29_canonical_four_surface_retina_states_in_both_appearances() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let capture = |surface: &str, state: &str| {
         for appearance in ["light", "dark"] {
@@ -7020,7 +6968,6 @@ fn generate_site_screenshots() {
     if !update_screenshots {
         return;
     }
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let p = f.spawn(test_ui_binary(), &[], &[("TZ", "UTC")]);
     let inventory = builtin_inventory(&f);
@@ -8050,7 +7997,6 @@ pub(super) fn capture_narrow_remote_mcp(f: &Fixture, ui: usize, narrow: &Value, 
 
 #[test]
 fn directory_escape_clears_search_before_closing() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_directory");
@@ -8100,7 +8046,6 @@ fn directory_escape_clears_search_before_closing() {
 
 #[test]
 fn correlation_editor_keys_and_modal_escape() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state_with_settings(settings());
     frame["harnesses"] = json!((0..6).map(|i| json!({"id":format!("agent-{i}"),"display_name":format!("Agent {i}"),"kind":"agent","sf_symbol":"terminal","tint":"blue","tier":"stable","order":i})).collect::<Vec<_>>());
@@ -8254,7 +8199,6 @@ fn correlation_editor_keys_and_modal_escape() {
 
 #[test]
 fn appkit_fragmented_utf8_invalid_frames_activity_and_eof() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let bytes = format!("{}\n", state()).into_bytes();
     let split = bytes.iter().position(|b| *b == 0xc3).unwrap() + 1;
@@ -8285,7 +8229,6 @@ fn appkit_fragmented_utf8_invalid_frames_activity_and_eof() {
 
 #[test]
 fn native_quit_sends_one_request_and_exits_if_the_daemon_does_not_close_the_pipe() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     f.send(p, json!({"op":"test_terminate"}));
     f.send(p, json!({"op":"test_terminate"}));
@@ -8303,7 +8246,6 @@ fn native_quit_shuts_down_the_supervising_daemon_without_respawn() {
     use std::io::Write;
     use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
 
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let commands = f.home.join("ui-commands");
     let path = std::ffi::CString::new(commands.as_os_str().as_bytes()).unwrap();
@@ -8345,7 +8287,6 @@ fn native_quit_shuts_down_the_supervising_daemon_without_respawn() {
 
 #[test]
 fn daemon_ui_action_stream_accepts_full_messages_and_recovers_after_oversized_lines() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
     let ui = f.dir.join("action-ui.py");
@@ -8456,7 +8397,6 @@ with open(os.environ['HOME'] + '/ui-frames', 'a') as out:
 }
 #[test]
 fn daemon_owns_headless_ui_child_and_reaps_it_on_shutdown() {
-    let _lock = serial();
     let f = Fixture::new(json!({"hubs":{"local":{"url":"local://","autoListen":false}}}));
     let daemon = f.recording_daemon();
     wait(|| f.home.join("ui-pid").exists());
@@ -8759,7 +8699,6 @@ fn assert_row(cycle: &mut ClosedLoop<'_>, state: HubMatrixState) {
 
 #[test]
 fn closed_loop_matrix_connected_covers_menu_directory_activity_and_settings() {
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     let (_hub, hub_port) = remote.hub();
     let f = Fixture::new(json!({
@@ -8804,7 +8743,6 @@ fn closed_loop_matrix_connected_covers_menu_directory_activity_and_settings() {
 
 #[test]
 fn closed_loop_matrix_oidc_missing_and_role_forbidden_cover_four_surfaces() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let (provider, issuer) = spawn_oidc_role_denied_provider(&f, false);
     fs::write(
@@ -8831,7 +8769,6 @@ fn closed_loop_matrix_oidc_missing_and_role_forbidden_cover_four_surfaces() {
 
 #[test]
 fn closed_loop_matrix_token_and_anonymous_rejections_cover_four_surfaces_and_recover() {
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     let hub_port = port();
     remote.spawn(
@@ -8902,7 +8839,6 @@ fn closed_loop_matrix_token_and_anonymous_rejections_cover_four_surfaces_and_rec
 
 #[test]
 fn closed_loop_matrix_offline_and_disabled_cover_four_surfaces_and_toggle() {
-    let _lock = serial();
     let f = Fixture::new(json!({
         "default_hub": "work",
         "hubs": {"local": {"url": "local://"}, "work": {"url": format!("http://127.0.0.1:{}", port()), "authMode": "none"}}
@@ -8937,7 +8873,6 @@ fn closed_loop_matrix_offline_and_disabled_cover_four_surfaces_and_toggle() {
 
 #[test]
 fn channel_readiness_oracle_checks_mounted_text_and_effective_foregrounds() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["settings_hub"] = json!("personal");
@@ -9026,7 +8961,6 @@ fn channel_readiness_oracle_checks_mounted_text_and_effective_foregrounds() {
 
 #[test]
 fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positives() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["hubs"][0]["status"] = json!("auth_required");

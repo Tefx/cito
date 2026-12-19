@@ -23,7 +23,6 @@ pub(super) fn update_fixture(
 
 #[test]
 fn inbox_bulk_uses_established_hubs_and_preserves_legacy_counts() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let issuer = format!("http://127.0.0.1:{port}");
@@ -95,7 +94,6 @@ fn inbox_bulk_uses_established_hubs_and_preserves_legacy_counts() {
 
 #[test]
 fn global_shortcut_projects_committed_choices_and_runtime_conflict_separately() {
-    let _lock = serial();
     let (f, ui) = ui_fixture();
     f.recording_daemon();
     let commit = |action: &Value| {
@@ -346,7 +344,6 @@ fn global_shortcut_projects_committed_choices_and_runtime_conflict_separately() 
 
 #[test]
 fn hovered_quick_search_tracks_live_shortcuts_and_purge_receipts() {
-    let _lock = serial();
     let (f, ui) = ui_fixture();
     f.recording_daemon();
     let mut frame = state_with_settings(settings());
@@ -435,7 +432,6 @@ fn channels(f: &Fixture, ui: usize, cfg: &Value) -> Value {
 
 #[test]
 fn native_channel_inventory_status_reaches_the_mounted_settings_hub() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     f.recording_daemon();
     f.send(p, f.snapshot());
@@ -469,7 +465,6 @@ fn native_channel_inventory_status_reaches_the_mounted_settings_hub() {
 fn this_mac_attachment_uses_the_daemon_binding_without_changing_inbox_pause() {
     use super::settlement::latest;
 
-    let _lock = serial();
     let mut f = Fixture::new(json!({}));
     f.env.remove("CITO_HOST_NAME");
     let p = start(&f);
@@ -583,7 +578,6 @@ fn this_mac_attachment_uses_the_daemon_binding_without_changing_inbox_pause() {
 
 #[test]
 fn v48_non_admin_channel_authority_and_gateway_health() {
-    let _lock = serial();
     let (f, ui) = ui_fixture();
     f.send(ui, state());
     control(&f, ui, "open_settings");
@@ -746,7 +740,6 @@ fn v48_non_admin_channel_authority_and_gateway_health() {
 
 #[test]
 fn v48_personal_form_requires_every_required_value_and_explicit_edit_authority() {
-    let _lock = serial();
     let (f, ui) = ui_fixture();
     f.send(ui, state());
     control(&f, ui, "open_settings");
@@ -783,7 +776,6 @@ fn v48_personal_form_requires_every_required_value_and_explicit_edit_authority()
 
 #[test]
 fn v48_team_controls_use_authoritative_capabilities_and_directory_identity() {
-    let _lock = serial();
     let (f, ui) = ui_fixture();
     let mut frame = state();
     frame["hubs"][0]["auto_listen"] = json!(true);
@@ -855,7 +847,6 @@ fn v48_team_controls_use_authoritative_capabilities_and_directory_identity() {
 
 #[test]
 fn v48_host_hub_and_nonconnected_drawers_gate_only_projected_affordances() {
-    let _lock = serial();
     let (f, ui) = ui_fixture();
     let mut frame = state();
     let mut cfg = settings();
@@ -918,7 +909,6 @@ fn v48_host_hub_and_nonconnected_drawers_gate_only_projected_affordances() {
 
 #[test]
 fn candidate_readiness_counts_and_listen_actions_share_one_predicate() {
-    let _lock = serial();
     let (f, ui) = ui_fixture();
     for (index, pid_bound, endpoint, reload, open) in [
         (0, true, None, false, false),
@@ -969,7 +959,6 @@ fn candidate_readiness_counts_and_listen_actions_share_one_predicate() {
 
 #[test]
 fn v48_failed_destructive_receipts_preserve_drafts_and_newer_intent() {
-    let _lock = serial();
     let (f, ui) = ui_fixture();
     let mut frame = state();
     let mut cfg = settings();
@@ -1017,7 +1006,6 @@ fn v48_failed_destructive_receipts_preserve_drafts_and_newer_intent() {
 
 #[test]
 fn v48_centered_channel_bars_bound_long_summaries_and_expanded_controls() {
-    let _lock = serial();
     let (f, ui) = ui_fixture();
     let mut frame = state();
     // The inbox is hosted remotely; this Mac has no Human listener.
@@ -1175,7 +1163,6 @@ fn v48_centered_channel_bars_bound_long_summaries_and_expanded_controls() {
 
 #[test]
 fn v48_reply_authority_separates_activity_ownership_from_send_permission() {
-    let _lock = serial();
     let (f, ui) = ui_fixture();
     f.send(ui, state());
     control(&f, ui, "open_activity");
@@ -1240,7 +1227,6 @@ fn v48_reply_authority_separates_activity_ownership_from_send_permission() {
 
 #[test]
 fn v48_hub_form_errors_require_a_hub_operation_or_matching_submission() {
-    let _lock = serial();
     let (f, ui) = ui_fixture();
     let frame = state_with_settings(settings());
     f.send(ui, frame);

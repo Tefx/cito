@@ -9,6 +9,7 @@ struct RelayLoop<'a> {
     ui: usize,
     actions: usize,
     frames: Vec<Value>,
+    frame_offset: u64,
     results: Vec<(Value, u16, Value)>,
 }
 impl<'a> RelayLoop<'a> {
@@ -19,6 +20,7 @@ impl<'a> RelayLoop<'a> {
             ui: start(f),
             actions: 0,
             frames: Vec::new(),
+            frame_offset: 0,
             results: Vec::new(),
         }
     }
@@ -41,21 +43,38 @@ impl<'a> RelayLoop<'a> {
             self.results.push((action.clone(), status, result));
         }
         self.actions = actions.len();
-        for frame in ui_frames(self.f).into_iter().skip(self.frames.len()) {
-            self.f.send(self.ui, frame.clone());
-            let reached = stop(&frame);
-            self.frames.push(frame);
-            if reached {
-                return true;
+        use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+        let mut file = fs::File::open(self.f.home.join("ui-frames")).unwrap();
+        let end = file.metadata().unwrap().len();
+        file.seek(SeekFrom::Start(self.frame_offset)).unwrap();
+        let mut input = BufReader::new(file.take(end.saturating_sub(self.frame_offset)));
+        let mut line = String::new();
+        loop {
+            let bytes = input.read_line(&mut line).unwrap();
+            // The producer may still be writing its last line. Retain that
+            // line's starting offset until its newline lands.
+            if !line.ends_with('\n') {
+                return false;
             }
+            self.frame_offset += bytes as u64;
+            if let Ok(frame) = serde_json::from_str::<Value>(&line) {
+                self.f.send(self.ui, frame.clone());
+                let reached = stop(&frame);
+                self.frames.push(frame);
+                if reached {
+                    return true;
+                }
+            }
+            line.clear();
         }
-        false
     }
     #[track_caller]
     fn until(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(24);
         loop {
-            self.pump();
+            // A predicate needs one observation of the settled frame batch.
+            // pump_through still observes each frame for ordering assertions.
+            self.relay_through(|_| false);
             let s = inspect(self.f, self.ui);
             if predicate(&s) {
                 return s;
@@ -66,7 +85,7 @@ impl<'a> RelayLoop<'a> {
                 s["settings_tab"],
                 self.results.last().map(|(a, status, _)| (&a["op"], status))
             );
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(std::time::Duration::from_millis(15));
         }
     }
     fn control(&mut self, id: &str) {
@@ -195,7 +214,7 @@ impl<'a> ClosedLoop<'a> {
     }
     #[track_caller]
     fn until(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(24);
         loop {
             let s = self.inspect();
             if predicate(&s) {
@@ -213,7 +232,7 @@ impl<'a> ClosedLoop<'a> {
                 s.settings("add_hub_error")["text"],
                 s.settings("settings_error_label")["text"]
             );
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(std::time::Duration::from_millis(15));
         }
     }
     fn control(&mut self, id: &str) {
@@ -373,39 +392,33 @@ fn inspect_command(f: &Fixture, p: usize, op: &str, appearance: Option<&str>) ->
 }
 #[track_caller]
 fn inspect_frame(f: &Fixture, p: usize, command: Value) -> Value {
-    let count = f
-        .output(p, true)
-        .lines()
-        .filter(|l| l.starts_with("cito-ui: menu "))
-        .count();
+    const PREFIX: &str = "cito-ui: menu ";
+    // The reader appends whole lines. Only inspect replies after this request,
+    // not the accumulated snapshots from every preceding UI interaction.
+    let start = f.with_output(p, true, str::len);
     f.send(p, command.clone());
+    let mut snapshot = None;
     wait(|| {
-        let output = f.output(p, true);
         assert!(
             !f.exited(p),
             "UI exited while handling {command}: {}",
-            output
+            f.with_output(p, true, |text| text
                 .lines()
                 .rev()
-                .find(|line| !line.starts_with("cito-ui: menu "))
+                .find(|line| !line.starts_with(PREFIX))
                 .unwrap_or("")
+                .to_owned())
         );
-        output
-            .lines()
-            .filter(|l| l.starts_with("cito-ui: menu "))
-            .count()
-            > count
+        snapshot = f.with_output(p, true, |text| {
+            text[start..]
+                .lines()
+                .rev()
+                .find_map(|line| line.strip_prefix(PREFIX))
+                .map(str::to_owned)
+        });
+        snapshot.is_some()
     });
-    let output = f.output(p, true);
-    let snapshot: Value = serde_json::from_str(
-        output
-            .lines()
-            .rev()
-            .find_map(|l| l.strip_prefix("cito-ui: menu "))
-            .unwrap(),
-    )
-    .unwrap();
-    snapshot
+    serde_json::from_str(&snapshot.unwrap()).unwrap()
 }
 fn assert_snapshot_clean(snapshot: &Value) {
     assert_eq!(

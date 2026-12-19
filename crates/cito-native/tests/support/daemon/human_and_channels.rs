@@ -2,7 +2,6 @@ use super::*;
 
 #[test]
 fn listen_preflight_preserves_sibling_titles_and_blank_descriptions_use_defaults() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     // Two names for local:// share one device-generation fence, not two Hubs.
     let (_, port) = f.hub();
@@ -91,7 +90,6 @@ fn listen_preflight_preserves_sibling_titles_and_blank_descriptions_use_defaults
 
 #[test]
 fn control_routes_preserve_an_implicit_last_enabled_hub() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     f.daemon(&[]);
     let before = fs::read(&f.config).ok();
@@ -113,7 +111,6 @@ fn control_routes_preserve_an_implicit_last_enabled_hub() {
 
 #[test]
 fn title_bearing_cli_and_mcp_enrollment_preserves_siblings_on_remote_failure() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let (_, port) = f.hub();
     fs::write(&f.config, json!({"hubs":{"local":{"url":"local://"},"work":{"url":format!("http://127.0.0.1:{port}")}}}).to_string()).unwrap();
@@ -204,7 +201,6 @@ fn title_bearing_cli_and_mcp_enrollment_preserves_siblings_on_remote_failure() {
 
 #[test]
 fn cli_and_mcp_enrollment_report_post_commit_title_failures() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let (_, port) = f.hub();
     fs::write(&f.config, json!({"hubs":{"local":{"url":"local://"},"work":{"url":format!("http://127.0.0.1:{port}")}}}).to_string()).unwrap();
@@ -290,7 +286,6 @@ fn cli_and_mcp_enrollment_report_post_commit_title_failures() {
 
 #[test]
 fn disabled_hub_retirement_reaches_durable_agent_and_human_bindings() {
-    let _lock = serial();
     for route in [
         "mcp",
         "cli-agent",
@@ -451,7 +446,6 @@ fn disabled_hub_retirement_reaches_durable_agent_and_human_bindings() {
 
 #[test]
 fn large_committed_channel_values_get_complete_settings_receipts() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let mut fields = vec![json!({"key":"address","scope":"user","type":"string","required":true})];
     let mut values = json!({"address":"room"});
@@ -536,7 +530,6 @@ fn large_committed_channel_values_get_complete_settings_receipts() {
 
 #[test]
 fn lifecycle_channel_test_failures_emit_results_before_configured_refresh() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     channel_provider(
         &f,
@@ -615,7 +608,6 @@ fn lifecycle_channel_test_failures_emit_results_before_configured_refresh() {
 
 #[test]
 fn role_denied_login_selects_account_and_fences_a_changed_hub() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let (provider, issuer) = spawn_oidc_role_denied_provider(&f, true);
     let mut config = json!({"hubs":{"local":{"url":"local://"},"work":{"url":issuer,"authMode":"oidc","issuer":issuer,"clientId":"client","redirectPort":0}}});
@@ -681,7 +673,6 @@ else:
 
 #[test]
 fn hub_seeds_the_first_channel_configure_frame_atomically() {
-    let _lock = serial();
     let mut host = Fixture::new(json!({}));
     let data = host.state.join("hub");
     let plugin = data.join("plugins/sample");
@@ -737,7 +728,6 @@ fn hub_seeds_the_first_channel_configure_frame_atomically() {
 
 #[test]
 fn lifecycle_remote_only_channel_schema_and_selected_settings_hub() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let plugin = host.state.join("hub/plugins/remote-channel");
     fs::create_dir_all(&plugin).unwrap();
@@ -979,7 +969,6 @@ fn same_name_oidc_switch_fences_in_flight_pair_test_and_save_but_keeps_the_servi
     use std::net::TcpStream;
     use std::os::unix::fs::PermissionsExt;
 
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let issuer = renewable_oidc_issuer(&host);
     let plugin = host.state.join("hub/plugins/channel");
@@ -1130,7 +1119,6 @@ fn same_name_oidc_switch_fences_in_flight_pair_test_and_save_but_keeps_the_servi
 
 #[test]
 fn selected_remote_channel_refresh_is_nonblocking_and_recovers_invalidated_slots() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let plugin = host.state.join("hub/plugins/remote-channel");
     fs::create_dir_all(&plugin).unwrap();
@@ -1405,7 +1393,6 @@ fn selected_remote_channel_refresh_is_nonblocking_and_recovers_invalidated_slots
 
 #[test]
 fn standalone_hub_rejects_explicit_invalid_admission_settings_before_open() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let dir = f.dir.join("unopened");
     for (key, raw) in [
@@ -1436,6 +1423,7 @@ fn standalone_hub_rejects_explicit_invalid_admission_settings_before_open() {
         );
         wait(|| f.exited(child) || f.output(child, true).contains("ready on"));
         assert!(f.exited(child), "unexpected startup with {key}");
+        f.stop(child); // Reap the child and drain stderr before inspecting the diagnostic.
         assert!(
             f.output(child, true).contains(key),
             "{}",
@@ -1447,7 +1435,6 @@ fn standalone_hub_rejects_explicit_invalid_admission_settings_before_open() {
 
 #[test]
 fn telegram_restarts_resume_the_confirmed_hub_partition_across_sender_versions() {
-    let _lock = serial();
     // Supply an independently built da9d3856 plugin at compile time for the
     // upgrade and rollback legs. Ordinary builds always exercise cold restart.
     let mut legs = vec![(TELEGRAM, TELEGRAM)];
@@ -1594,7 +1581,6 @@ fn telegram_restarts_resume_the_confirmed_hub_partition_across_sender_versions()
 
 #[test]
 fn hub_settles_telegram_transport_loss_and_resumes_confirmed_prefixes() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let api = root().join("crates/cito-native/tests/support/telegram-api.py");
     let server = f.spawn("python3", &[api.to_str().unwrap()], &[]);
@@ -1899,7 +1885,6 @@ sys.exit(worker.returncode)
 
 #[test]
 fn external_delivery_settlement_marks_the_mac_read_only_when_enabled_and_successful() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
     let channel = install_builtin_override(
@@ -2013,7 +1998,6 @@ for line in sys.stdin:
 
 #[test]
 fn human_desktop_replies_commit_publication_and_ack_atomically_then_reconcile_local_state() {
-    let _lock = serial();
     let f = Fixture::new(json!({"hubs":{"work":{"url":"local://"}},"defaultHub":"work"}));
     let meta = f.provider("delivered_unconfirmed");
     let channel = channel_provider(
@@ -2307,7 +2291,6 @@ fn human_desktop_replies_commit_publication_and_ack_atomically_then_reconcile_lo
 
 #[test]
 fn ui_ipc_actions_mutate_real_state_and_only_sandbox_host_services() {
-    let _lock = serial();
     let owner = Fixture::new(json!({}));
     let manifest = json!({"id":"channel","kind":"human-channel","scope":"hub","displayName":"Fixture Channel",
         "command":["python3",root().join("crates/cito-native/tests/hub/channel.py")],
@@ -2597,7 +2580,6 @@ fn ui_ipc_actions_mutate_real_state_and_only_sandbox_host_services() {
 
 #[test]
 fn scoped_pause_all_preserves_sibling_hubs_and_human_attachment_projection() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let f = Fixture::new(
@@ -2695,7 +2677,6 @@ fn scoped_pause_all_preserves_sibling_hubs_and_human_attachment_projection() {
 
 #[test]
 fn human_daemon_registers_and_renews_through_legacy_host_metadata() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, hub_port) = host.hub();
     let proxy_port = port();
@@ -2914,7 +2895,6 @@ server.serve_forever()
 
 #[test]
 fn remote_human_scope_updates_admit_cross_principal_activity() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let port = port();
     let hub = host.spawn(
@@ -3025,7 +3005,6 @@ fn remote_human_scope_updates_admit_cross_principal_activity() {
 
 #[test]
 fn cli_human_devices_inbox_policy_and_mcp_authority_are_distinct() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered");
     let daemon = f.daemon(&[]);
@@ -3147,7 +3126,6 @@ fn cli_human_devices_inbox_policy_and_mcp_authority_are_distinct() {
 
 #[test]
 fn r1_remote_schema_hub_only_saves_never_create_or_resume_personal_rows() {
-    let _lock = serial();
     let owner = Fixture::new(json!({}));
     let manifest = json!({"id":"channel","kind":"human-channel","scope":"hub","displayName":"Messenger",
         "command":["python3",root().join("crates/cito-native/tests/hub/channel.py")],"pairing":{"supported":true},"fields":[

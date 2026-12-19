@@ -3,7 +3,6 @@ use super::*;
 
 #[test]
 fn single_line_entrances_and_available_updates_fit_the_menu_in_both_appearances() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     f.daemon(&[]);
     let daemon = f.snapshot();
@@ -189,7 +188,6 @@ fn single_line_entrances_and_available_updates_fit_the_menu_in_both_appearances(
 
 #[test]
 fn appearance_overrides_are_scoped_to_one_observation() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     f.send(p, json!({"op":"test_appearance","appearance":"light"}));
     settlement::open_settings(&f, p, &settings(), "apps");
@@ -221,7 +219,6 @@ fn appearance_overrides_are_scoped_to_one_observation() {
 
 #[test]
 fn pin_states_follow_hub_mode_and_idle_capability_without_squeezing_the_title() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let id = "personal:repo-abcdefghijkl";
     let title_text = "A deliberately long conversation title";
@@ -295,7 +292,6 @@ fn pin_states_follow_hub_mode_and_idle_capability_without_squeezing_the_title() 
 
 #[test]
 fn compact_session_shows_passive_indicators_and_tooltips_only_for_hidden_text() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let id = "personal:repo-abcdefghijkl";
     let mut frame = state();
@@ -389,7 +385,6 @@ fn compact_session_shows_passive_indicators_and_tooltips_only_for_hidden_text() 
 
 #[test]
 fn errors_unwrap_protocol_diagnostics_preserve_word_boundaries_and_expand_discovery() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     for (raw, expected) in [
         (
@@ -492,7 +487,6 @@ fn errors_unwrap_protocol_diagnostics_preserve_word_boundaries_and_expand_discov
 
 #[test]
 fn hub_drawer_renders_the_presented_error_as_visible_text() {
-    let _lock = serial();
     let (f, ui) = ui_fixture();
     let mut frame = state();
     frame["hubs"][0]["error"] = json!("personal: FAILED: Port already in use (os error 48)");
@@ -514,7 +508,6 @@ fn hub_drawer_renders_the_presented_error_as_visible_text() {
 }
 #[test]
 fn unrelated_operation_with_matching_copy_is_not_owned_by_the_recovery_drawer() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["hubs"][1]["status"] = json!("disconnected");
@@ -561,7 +554,6 @@ fn unrelated_operation_with_matching_copy_is_not_owned_by_the_recovery_drawer() 
 
 #[test]
 fn work_sign_in_banner_is_not_owned_by_the_personal_drawer() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["hubs"][1]["status"] = json!("auth_required");
@@ -653,7 +645,6 @@ fn work_sign_in_banner_is_not_owned_by_the_personal_drawer() {
 
 #[test]
 fn real_anonymous_denial_keeps_menu_diagnostic_and_status_button_actionable() {
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     let hub_port = port();
     remote.spawn(
@@ -718,7 +709,6 @@ fn real_anonymous_denial_keeps_menu_diagnostic_and_status_button_actionable() {
 
 #[test]
 fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_change() {
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     let issuer = renewable_oidc_issuer(&remote);
     let hub_port = port();
@@ -895,14 +885,15 @@ fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_cha
         "url":format!("http://127.0.0.1:{hub_port}"),"authMode":"oidc",
         "issuer":other_issuer,"clientId":"client","redirectPort":0}),
     );
-    cycle.until(|s| s.menu("login:work")["text"] == "Sign In…");
+    cycle.until(|s| {
+        let login = s.menu("login:work");
+        login["text"] == "Sign In…" && login["enabled"] == true
+    });
     cycle.control("login:work");
-    wait(|| {
-        let frame = f.snapshot();
-        frame["hubs"].as_array().unwrap().iter().any(|h| {
-            h["name"] == "work"
-                && h["status"] == "connected"
-                && h["principal_id"] == format!("oidc:{other_issuer}|alice")
+    let principal = format!("oidc:{other_issuer}|alice");
+    cycle.until(|_| {
+        f.snapshot()["hubs"].as_array().unwrap().iter().any(|h| {
+            h["name"] == "work" && h["status"] == "connected" && h["principal_id"] == principal
         })
     });
     assert!(f.snapshot()["listeners"]
@@ -916,7 +907,6 @@ fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_cha
 
 #[test]
 fn stop_all_real_daemon_receipts_settle_mutation_and_idempotent_success() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered");
     let mut cycle = RelayLoop::new(&f);
@@ -986,7 +976,6 @@ fn stop_fixture() -> Fixture {
 #[test]
 fn stop_all_rejects_zero_durable_changes_and_preserves_active_listener() {
     use std::os::unix::fs::PermissionsExt;
-    let _lock = serial();
     let f = stop_fixture();
     let meta = f.provider("delivered");
     let mut cycle = RelayLoop::new(&f);
@@ -1061,7 +1050,6 @@ fn stop_all_rejects_zero_durable_changes_and_preserves_active_listener() {
 
 fn stop_two_sessions(read_only: bool) {
     use std::os::unix::fs::PermissionsExt;
-    let _lock = serial();
     let f = stop_fixture();
     let profile = f.config.parent().unwrap();
     let meta = f.provider("delivered");
@@ -1271,7 +1259,6 @@ fn stop_two_sessions(read_only: bool) {
 
 #[test]
 fn menu_stop_and_detach_keep_hub_device_and_session_scopes_distinct() {
-    let _lock = serial();
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let work = format!("http://127.0.0.1:{port}");
@@ -1425,7 +1412,6 @@ fn menu_stop_and_detach_keep_hub_device_and_session_scopes_distinct() {
 
 #[test]
 fn menu_device_generation_is_bound_independently_of_shared_pause() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     f.recording_daemon();
     let project = || {
@@ -1523,7 +1509,6 @@ fn menu_device_generation_is_bound_independently_of_shared_pause() {
 
 #[test]
 fn menu_orders_unknown_harness_after_all_lower_explicit_orders() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     let mut late = frame["harnesses"][0].clone();
@@ -1548,7 +1533,6 @@ fn menu_orders_unknown_harness_after_all_lower_explicit_orders() {
 
 #[test]
 fn v41_menu_pid_bound_group_counts_discovery_and_scoped_pending_stop() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["hubs"][0]["auto_listen"] = json!(true);
@@ -1602,7 +1586,6 @@ fn v41_menu_pid_bound_group_counts_discovery_and_scoped_pending_stop() {
 
 #[test]
 fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
-    let _lock = serial();
     let f = Fixture::new(json!({}));
     let mut l = RelayLoop::new(&f);
     let s = l.until(|s| {
@@ -1762,7 +1745,6 @@ fn c1_c2_human_only_counter_and_real_disable_enable_normalize_title() {
 
 #[test]
 fn c1_c3_c5_agent_counter_semantic_contrast_and_explicit_entries_in_both_appearances() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut human = listener();
     human["harness"] = json!("human");
@@ -1947,7 +1929,6 @@ fn c1_c3_c5_agent_counter_semantic_contrast_and_explicit_entries_in_both_appeara
 
 #[test]
 fn dynamic_identity_and_error_labels_keep_full_tooltips_without_layout_overflow() {
-    let _lock = serial();
     for length in [40, 64] {
         let (f, p) = ui_fixture();
         let handle = "w".repeat(length);
@@ -2103,7 +2084,6 @@ fn dynamic_identity_and_error_labels_keep_full_tooltips_without_layout_overflow(
 
 #[test]
 fn hub_popup_preserves_full_names_and_pairing_warning_wraps() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let wide = format!("{}{}", "m".repeat(15), "w".repeat(16));
     let max_length = "w".repeat(32);
@@ -2170,7 +2150,6 @@ fn hub_popup_preserves_full_names_and_pairing_warning_wraps() {
 
 #[test]
 fn status_button_toggles_transient_popover_and_native_key_loop() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     let click = || f.send(p, json!({"op":"test_status_click"}));
@@ -2207,7 +2186,6 @@ fn status_button_toggles_transient_popover_and_native_key_loop() {
 
 #[test]
 fn menu_hub_shortcuts_reach_every_option_without_closing_the_menu_or_stealing_rename() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     send_ui_fixture(&f, p, frame.clone());
@@ -2268,7 +2246,6 @@ fn menu_hub_shortcuts_reach_every_option_without_closing_the_menu_or_stealing_re
 
 #[test]
 fn attention_drawers_identify_the_hub_even_with_only_one_hub() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     for (mode, status, detail) in [
         ("none", "disconnected", "Offline"),
@@ -2304,7 +2281,6 @@ fn attention_drawers_identify_the_hub_even_with_only_one_hub() {
 
 #[test]
 fn fleet_host_labels_reserve_all_and_literal_suffixes() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     let hosts = [
@@ -2352,7 +2328,6 @@ fn fleet_host_labels_reserve_all_and_literal_suffixes() {
 
 #[test]
 fn fleet_device_filter_preserves_recency_while_tracking() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     let local = |id: &str, mode: &str, rank: Option<u32>| {
@@ -2495,7 +2470,6 @@ fn fleet_device_filter_preserves_recency_while_tracking() {
 
 #[test]
 fn hub_drawer_wraps_status_when_packed_actions_need_the_width() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     send_ui_fixture(&f, p, frame.clone());
@@ -2517,7 +2491,6 @@ fn hub_drawer_wraps_status_when_packed_actions_need_the_width() {
 
 #[test]
 fn available_menu_counts_full_daemon_inventory_before_preview() {
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     let (_, port) = remote.hub();
     let f = Fixture::new(json!({"default_hub":"local","hubs":{
@@ -2583,7 +2556,6 @@ fn available_menu_counts_full_daemon_inventory_before_preview() {
 
 #[test]
 fn appkit_available_scroll_restores_each_hubs_own_viewport() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["harnesses"].as_array_mut().unwrap().push(json!({
@@ -2659,7 +2631,6 @@ fn appkit_available_scroll_restores_each_hubs_own_viewport() {
 
 #[test]
 fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["hubs"][1]["action_authority"] = json!({"hub":"work","instance":"displayed","epoch":3,"endpoint":"https://example.com","principal_id":"none#alice","auth_mode":"none"});
@@ -2900,7 +2871,6 @@ fn appkit_available_scroll_hub_selector_and_noop_state_diff() {
 }
 #[test]
 fn auto_listen_reload_notice_uses_full_count_for_the_selected_hub() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     for (hub, count) in frame["hubs"].as_array_mut().unwrap().iter_mut().zip([9, 3]) {
@@ -2947,7 +2917,6 @@ fn auto_listen_reload_notice_uses_full_count_for_the_selected_hub() {
 
 #[test]
 fn available_preview_interleaves_after_scoping_and_routes_empty_channels_to_that_hub() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["listeners"] = json!([]);
@@ -2982,7 +2951,6 @@ fn available_preview_interleaves_after_scoping_and_routes_empty_channels_to_that
 
 #[test]
 fn badge_artwork_uses_projected_icon_path() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let icon = f.home.join("custom plugins/fixture/icon.png");
     fs::create_dir_all(icon.parent().unwrap()).unwrap();
@@ -2997,7 +2965,6 @@ fn badge_artwork_uses_projected_icon_path() {
 
 #[test]
 fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let icon = f.home.join("fixture/icon.png");
     fs::create_dir_all(icon.parent().unwrap()).unwrap();
@@ -3404,7 +3371,6 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
 
 #[test]
 fn menu_discloses_named_copy_actions_with_exact_local_and_remote_clipboard_values() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     let mut other = listener();
@@ -3455,7 +3421,6 @@ fn menu_discloses_named_copy_actions_with_exact_local_and_remote_clipboard_value
 
 #[test]
 fn listening_viewport_fits_native_actions_with_overlay_and_legacy_scrollers() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     let rows: Vec<_> = (0..6)
@@ -3525,7 +3490,6 @@ fn listening_viewport_fits_native_actions_with_overlay_and_legacy_scrollers() {
 
 #[test]
 fn hovered_entrances_keep_hit_targets_while_unread_and_online_counts_change() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     send_ui_fixture(&f, p, frame.clone());
@@ -3590,7 +3554,6 @@ fn hovered_entrances_keep_hit_targets_while_unread_and_online_counts_change() {
 
 #[test]
 fn dismissed_attention_rearms_across_daemon_recovery_during_hover() {
-    let _lock = serial();
     let remote = Fixture::new(json!({}));
     let hub_port = port();
     let f = Fixture::new(
@@ -3648,7 +3611,6 @@ fn dismissed_attention_rearms_across_daemon_recovery_during_hover() {
 
 #[test]
 fn connection_status_ignores_search_counts_and_reports_nonselected_listeners() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["directory_online_count"] = json!(7);
@@ -3704,7 +3666,6 @@ fn connection_status_ignores_search_counts_and_reports_nonselected_listeners() {
 
 #[test]
 fn stop_this_mac_applies_to_selected_hub_even_without_local_agent_sessions() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["listeners"] = json!([]);
@@ -3746,7 +3707,6 @@ fn stop_this_mac_applies_to_selected_hub_even_without_local_agent_sessions() {
 
 #[test]
 fn status_only_frame_uses_live_non_first_default_hub_without_refreshed_settings() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut work_listener = listener();
     work_listener["hub"] = json!("work");
@@ -3803,7 +3763,6 @@ fn status_only_frame_uses_live_non_first_default_hub_without_refreshed_settings(
 
 #[test]
 fn state_frame_reconciles_default_from_root_hub() {
-    let _lock = serial();
     let (f, p) = ui_fixture();
     let mut initial = state();
     initial["hub"] = json!("personal");
