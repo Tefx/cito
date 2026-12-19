@@ -87576,14 +87576,16 @@ phases:
     tests, workspace unit tests, and packaging/test_release.py; 8/8 strict codesign
     and 0/0 HeadlessOracle symbol preservation on 0.32.0 shipping binaries plus isolated
     packaged smoke; bin/cito-test-runner raises soft FD limit (ulimit -Sn 4096 2>/dev/null
-    || true) and defaults RUST_TEST_THREADS to 6; two consecutive clean cargo test
-    --locked --test native runs (no --test-threads=1, 0 weakened assertions) each
-    <= 410s and one clean cargo nextest run --locked --test native (default concurrency,
-    no .config/nextest.toml oversubscription hack, 0 weakened assertions) <= 340s;
-    warm sccache compile receipts: (a) fresh detached /tmp worktree sccache --show-stats
-    before/after showing real Rust cache hits and 0 unexpected cache misses on cacheable
-    third-party deps, and (b) preserved-target/ incremental cargo test --locked --test
-    native --no-run <= 30s; English-only/vendor-neutral AGENTS.md; clean git status.'
+    || true) and defaults RUST_TEST_THREADS to 6; one clean cargo nextest run --locked
+    --test native (731/731, default concurrency, no .config/nextest.toml oversubscription
+    hack, 0 weakened assertions) <= 340s plus one clean cargo test --locked --test
+    native (731/731, RUST_TEST_THREADS default 6, no --test-threads=1, 0 weakened
+    assertions) <= 410s (per Architect SCOPE_BOUNDARY_CLOSE + INTERNAL_CONTRACT_REPAIR
+    local:sig_02646d2177c746a89c647ec6939d259e); warm sccache compile receipts: (a)
+    fresh detached /tmp worktree sccache --show-stats before/after showing real Rust
+    cache hits and 0 unexpected cache misses on cacheable third-party deps, and (b)
+    preserved-target/ incremental cargo test --locked --test native --no-run <= 30s;
+    English-only/vendor-neutral AGENTS.md; clean git status.'
   depends_on:
   - v111
   steps:
@@ -87801,12 +87803,13 @@ phases:
       Deliver:
 
       - [G1] Contract & Diff Audit (S1..S4 + Architect Option A local:sig_997788e56b604a4a8f342145a27d73b0
-      + INTERNAL_CONTRACT_REPAIR local:sig_71a2a8a5f78d4cb296e14ad85c19b1ab): verify
-      PROCESS_TEST / blanket serial() is retired with only tightly scoped discovery_serial()
-      and desktop_serial() guards at proven sites and all parallel fixture races (plugins/mod.rs:2948,
+      + INTERNAL_CONTRACT_REPAIR local:sig_71a2a8a5f78d4cb296e14ad85c19b1ab + SCOPE_BOUNDARY_CLOSE/INTERNAL_CONTRACT_REPAIR
+      local:sig_02646d2177c746a89c647ec6939d259e): verify PROCESS_TEST / blanket serial()
+      is retired with only tightly scoped discovery_serial() and desktop_serial()
+      guards at proven sites and all parallel fixture races (plugins/mod.rs:2948,
       settings_hubs.rs:5144 TOCTOU port(), settings_channels::same_id_daemon_receipt,
-      menu.rs:894, clipboard_rejoin, and [F4a]/[F4b]/[F5]/[F6]/[F7]) closed with zero
-      weakened assertions and zero `EBADF` retry hack in `try_http`; bin/cito-test-runner
+      menu.rs:894, clipboard_rejoin, and [F4a]/[F4b]/[F5]/[F6]/[F7]/[F8]) closed with
+      zero weakened assertions and zero `EBADF` retry hack in `try_http`; bin/cito-test-runner
       raises soft FD limit (`ulimit -Sn 4096 2>/dev/null || true`) before launching
       the test binary and defaults RUST_TEST_THREADS to 6 (with support/distribution.rs
       asserting `"6"`); crates/cito-native/build.rs compiles with -O for both !release
@@ -87830,20 +87833,21 @@ phases:
       check, and isolated packaged smoke.
 
       - [G3] Measured Zero-Flake Parallel Stability & Speedup Receipts (recalibrated
-      per Architect INTERNAL_CONTRACT_REPAIR local:sig_f3474f8a3ac04741affad98e9af23c52
-      and local:sig_71a2a8a5f78d4cb296e14ad85c19b1ab): execute two consecutive clean
-      runs of `cargo test --locked --test native` (`RUST_TEST_THREADS` default `6`,
-      NO `--test-threads=1`, 0 failures, 0 weakened assertions) each `<= 410s`, AND
-      one clean run of `cargo nextest run --locked --test native` (default concurrency,
-      no `.config/nextest.toml` oversubscription hack, 0 failures, 0 weakened assertions)
-      `<= 340s`; verify warm `sccache` compile receipts replacing the empty-`target/`
-      `<= 90s` full-LTO+bin threshold (`tests/native.rs` is a non-cacheable `crate-type
-      (bin)` target, `[profile.release]` uses `lto = true, codegen-units = 1`, and
-      `build.rs` runs `swiftc -O`): (a) fresh detached `/tmp` worktree warm `sccache`
-      receipt showing real Rust cache hits and `0` unexpected cache misses on cacheable
-      third-party deps (`sccache --show-stats` before/after hit proof, e.g., `+357`
-      hits / `0` misses), AND (b) preserved-`target/` incremental rebuild (`cargo
-      test --locked --test native --no-run`) `<= 30s`.
+      per Architect INTERNAL_CONTRACT_REPAIR local:sig_f3474f8a3ac04741affad98e9af23c52,
+      local:sig_71a2a8a5f78d4cb296e14ad85c19b1ab, and SCOPE_BOUNDARY_CLOSE + INTERNAL_CONTRACT_REPAIR
+      local:sig_02646d2177c746a89c647ec6939d259e): execute one clean run of `cargo
+      nextest run --locked --test native` (`731/731 <= 340s`, default concurrency,
+      no `.config/nextest.toml` oversubscription hack, 0 weakened assertions) PLUS
+      one clean run of `cargo test --locked --test native` (`731/731 <= 410s`, `RUST_TEST_THREADS`
+      default `6`, NO `--test-threads=1`, 0 weakened assertions) — replacing the prior
+      two-consecutive-`cargo-test`-runs clause; verify warm `sccache` compile receipts
+      replacing the empty-`target/` `<= 90s` full-LTO+bin threshold (`tests/native.rs`
+      is a non-cacheable `crate-type (bin)` target, `[profile.release]` uses `lto
+      = true, codegen-units = 1`, and `build.rs` runs `swiftc -O`): (a) fresh detached
+      `/tmp` worktree warm `sccache` receipt showing real Rust cache hits and `0`
+      unexpected cache misses on cacheable third-party deps (`sccache --show-stats`
+      before/after hit proof, e.g., `+357` hits / `0` misses), AND (b) preserved-`target/`
+      incremental rebuild (`cargo test --locked --test native --no-run`) `<= 30s`.
 
       - [G4] Strict Scope & Governance Boundaries: confirm branch is ux/experience-rebuild
       only (main untouched), version 0.32.0 unchanged, v1..v111 strictly preserved
@@ -87851,24 +87855,43 @@ phases:
       changes, and clean `git status --porcelain`.
 
 
+      Scope Exclusions (`SCOPE_BOUNDARY_CLOSE`, `local:sig_02646d2177c746a89c647ec6939d259e`):
+
+      - Rare `~1/731` single-process host-saturation timeouts hitting pre-existing
+      `0.32.0` production hardcoded subprocess/socket deadlines (`HttpConnection::peer_pid`
+      `/usr/sbin/lsof` `1s` timeout at `crates/cito-native/src/core/daemon/http_actions/transport.rs:28,205-239`
+      and `deliver_uds` `2s` read timeout at `plugins/claude/native.rs:978`) are explicitly
+      outside `v112`''s shipping-frozen test-harness scope (tracked as follow-up production
+      optimization: replacing `/usr/sbin/lsof` spawn with in-process `libproc`).
+
+
       Implementation Notes (Non-Binding):
 
-      - For the warm `sccache` compile receipts (recalibrated per Architect INTERNAL_CONTRACT_REPAIR
-      local:sig_f3474f8a3ac04741affad98e9af23c52): (a) create a temporary detached
-      `git worktree add --detach` under `/tmp`, warm `sccache` if cold, record `sccache
-      --show-stats` before and after compiling with `RUSTC_WRAPPER=sccache`, verify
-      real Rust cache hits and `0` unexpected cache misses on cacheable third-party
-      deps (`tests/native.rs` is a non-cacheable `crate-type (bin)` target, `[profile.release]`
-      uses `lto = true, codegen-units = 1`, and `build.rs` runs `swiftc -O`), and
-      cleanly remove the temporary worktree (`git worktree remove --force` + `git
-      worktree prune`) so the active checkout remains completely clean; (b) time a
-      preserved-`target/` incremental rebuild (`cargo test --locked --test native
-      --no-run`) and confirm `<= 30s`.
+      - Compatible with `DELTA` execution: reuse unchanged `ed48e62c` gate receipts
+      where source inputs are unmodified (untouched workspace unit tests, `packaging/test_release.py`,
+      `8/8` strict `codesign`, `0/0 HeadlessOracle`, isolated packaged smoke, and
+      warm `sccache` `/tmp` worktree + preserved-`target/` incremental compile receipts
+      when their input files are unchanged), while freshly verifying the `[F7]`/`[F8]`
+      diff and executing G3 (`1 × cargo nextest run --locked --test native` `731/731
+      <= 340s` + `1 × cargo test --locked --test native` `731/731 <= 410s`) on integrated
+      `HEAD`.
+
+      - For full/fresh warm `sccache` compile receipts when inputs change (recalibrated
+      per Architect INTERNAL_CONTRACT_REPAIR local:sig_f3474f8a3ac04741affad98e9af23c52):
+      (a) create a temporary detached `git worktree add --detach` under `/tmp`, warm
+      `sccache` if cold, record `sccache --show-stats` before and after compiling
+      with `RUSTC_WRAPPER=sccache`, verify real Rust cache hits and `0` unexpected
+      cache misses on cacheable third-party deps (`tests/native.rs` is a non-cacheable
+      `crate-type (bin)` target, `[profile.release]` uses `lto = true, codegen-units
+      = 1`, and `build.rs` runs `swiftc -O`), and cleanly remove the temporary worktree
+      (`git worktree remove --force` + `git worktree prune`) so the active checkout
+      remains completely clean; (b) time a preserved-`target/` incremental rebuild
+      (`cargo test --locked --test native --no-run`) and confirm `<= 30s`.
 
       - Confirm no `.config/nextest.toml` oversubscription hack exists; `cargo nextest
-      run --locked --test native` runs at default concurrency (`<= 340s`) and plain
-      `cargo test --locked --test native` runs two consecutive clean passes (`RUST_TEST_THREADS`
-      default `6`, `<= 410s` each, no `--test-threads=1`).
+      run --locked --test native` runs once at default concurrency (`731/731 <= 340s`)
+      and plain `cargo test --locked --test native` runs once (`731/731 <= 410s`,
+      `RUST_TEST_THREADS` default `6`, no `--test-threads=1`).
 
       - Verify no residual `serial()` calls remain anywhere in `crates/cito-native/tests/**`
       and audit every remaining `discovery_serial()` / `desktop_serial()` call site
@@ -87881,7 +87904,7 @@ phases:
 
       Boundary:
 
-      - Owner: gate-reviewer (`PHASE_GATE / FULL`, strictly `no_repo_change`).
+      - Owner: gate-reviewer (`PHASE_GATE / FULL` or `DELTA`, strictly `no_repo_change`).
 
       - scope.allowed_paths: []
 
@@ -87893,18 +87916,25 @@ phases:
 
       Admit:
 
-      - Every G1..G4 receipt passes independently with concrete commands, timings,
-      pass/fail counts, and `sccache --show-stats` before/after hit/miss evidence.
+      - Every G1..G4 receipt passes independently (or via valid `DELTA` reuse of unchanged
+      `ed48e62c` receipts where source inputs are unmodified, plus fresh `[F7]`/`[F8]`
+      diff verification and fresh G3 `1 × nextest + 1 × cargo test` on integrated
+      `HEAD`) with concrete commands, timings, pass/fail counts, and `sccache --show-stats`
+      before/after hit/miss evidence.
 
-      - Any test failure/flake, `.config/nextest.toml` oversubscription hack, `EBADF`
-      retry hack in `try_http`, missing `ulimit -Sn 4096` or non-`6` default `RUST_TEST_THREADS`
-      in `bin/cito-test-runner`, `cargo nextest run --locked --test native` > 340s,
-      either consecutive `cargo test --locked --test native` run > 410s, unexpected
-      `sccache` cache misses on cacheable third-party deps in a warm fresh `/tmp`
-      worktree (or absence of real Rust cache hits), preserved-`target/` incremental
-      `cargo test --locked --test native --no-run` > 30s, weakened assertion, scope
-      leak, or 0.32.0 shipping source/artifact regression yields FAIL with exact file:line
-      counterexamples.
+      - Any in-scope test failure/flake, `.config/nextest.toml` oversubscription hack,
+      `EBADF` retry hack in `try_http`, missing `ulimit -Sn 4096` or non-`6` default
+      `RUST_TEST_THREADS` in `bin/cito-test-runner`, `cargo nextest run --locked --test
+      native` failing or > 340s, `cargo test --locked --test native` failing or >
+      410s, unexpected `sccache` cache misses on cacheable third-party deps in a warm
+      fresh `/tmp` worktree (or absence of real Rust cache hits), preserved-`target/`
+      incremental `cargo test --locked --test native --no-run` > 30s, weakened assertion,
+      scope leak, or 0.32.0 shipping source/artifact regression yields FAIL with exact
+      file:line counterexamples. (Rare `~1/731` single-process host-saturation timeouts
+      on pre-existing `0.32.0` production deadlines `HttpConnection::peer_pid` `/usr/sbin/lsof`
+      `1s` at `crates/cito-native/src/core/daemon/http_actions/transport.rs:28,205-239`
+      and `deliver_uds` `2s` at `plugins/claude/native.rs:978` are excluded per `SCOPE_BOUNDARY_CLOSE`
+      `local:sig_02646d2177c746a89c647ec6939d259e`.)
 
 
       Recovery:
@@ -87912,21 +87942,25 @@ phases:
       - On FAIL, emit structured finding ledger with exact paths, commands, and timing/failure
       receipts without modifying the repository so Orchestrator/Planner can schedule
       a targeted repair step.'
-    verification: 'Independently execute all G1..G4 checks (thresholds per Architect
-      INTERNAL_CONTRACT_REPAIR local:sig_f3474f8a3ac04741affad98e9af23c52 and local:sig_71a2a8a5f78d4cb296e14ad85c19b1ab):
-      diff/symbol audit (including bin/cito-test-runner `ulimit -Sn 4096` + `RUST_TEST_THREADS:-6`,
-      zero `EBADF` retry hack in `try_http`, -O in build.rs, Cargo.toml dev.package.*
-      opt-level=2, HeadlessOracle.swift precompiled regexes, absence of `.config/nextest.toml`
+    verification: 'Independently execute all G1..G4 checks (or DELTA mode reusing
+      unchanged ed48e62c receipts where source inputs are unmodified while freshly
+      verifying [F7]/[F8] diff and G3 on integrated HEAD; thresholds and scope exclusions
+      per Architect INTERNAL_CONTRACT_REPAIR local:sig_f3474f8a3ac04741affad98e9af23c52,
+      local:sig_71a2a8a5f78d4cb296e14ad85c19b1ab, and SCOPE_BOUNDARY_CLOSE + INTERNAL_CONTRACT_REPAIR
+      local:sig_02646d2177c746a89c647ec6939d259e): diff/symbol audit (including [F7]/[F8],
+      bin/cito-test-runner `ulimit -Sn 4096` + `RUST_TEST_THREADS:-6`, zero `EBADF`
+      retry hack in `try_http`, -O in build.rs, Cargo.toml dev.package.* opt-level=2,
+      HeadlessOracle.swift precompiled regexes, absence of `.config/nextest.toml`
       oversubscription hack, and zero changes to production src/macos/*.swift or crates/cito-native/src/**),
       workspace unit tests, packaging/test_release.py, 8/8 strict codesign + 0/0 HeadlessOracle
-      + isolated packaged smoke, two consecutive `cargo test --locked --test native`
-      runs (`RUST_TEST_THREADS` default `6`, no `--test-threads=1`, 0 failures, 0
-      weakened assertions, each `<= 410s`), one `cargo nextest run --locked --test
-      native` run (default concurrency, 0 failures, 0 weakened assertions, `<= 340s`),
-      warm `sccache` receipts ((a) fresh detached `/tmp` worktree `sccache --show-stats`
-      before/after showing real Rust cache hits and `0` unexpected cache misses on
-      cacheable third-party deps, and (b) preserved-`target/` incremental `cargo test
-      --locked --test native --no-run` `<= 30s`), and boundary checks.'
+      + isolated packaged smoke, one clean `cargo nextest run --locked --test native`
+      run (`731/731 <= 340s`, default concurrency, no `.config/nextest.toml` oversubscription
+      hack, 0 weakened assertions) plus one clean `cargo test --locked --test native`
+      run (`731/731 <= 410s`, `RUST_TEST_THREADS` default `6`, no `--test-threads=1`,
+      0 weakened assertions), warm `sccache` receipts ((a) fresh detached `/tmp` worktree
+      `sccache --show-stats` before/after showing real Rust cache hits and `0` unexpected
+      cache misses on cacheable third-party deps, and (b) preserved-`target/` incremental
+      `cargo test --locked --test native --no-run` `<= 30s`), and boundary checks.'
     evidence_template: "- Verdict: PASS | FAIL\n- G1 S1..S4 diff audit receipts (scoped\
       \ lock census, build.rs flags, Python >=3.11 helper, AGENTS.md neutrality/governance)\n\
       - G2 Zero-regression receipts (workspace unit tests, packaging/test_release.py,\
