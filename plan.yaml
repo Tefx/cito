@@ -88079,7 +88079,7 @@ phases:
   - id: v112.fix-2
     name: 'Fix v112.gate Parallel Flakes: RelayLoop Early Stop, Oracle Port TOCTOU,
       Composer Timeout & OS-FD/Parallel-Load Isolation'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [F4a] crates/cito-native/tests/support/ui/mod.rs:RelayLoop::until_frame\
       \ & RelayLoop::until (:79-100) — stop `relay_through` immediately once `predicate(&s)`\
@@ -88163,3 +88163,44 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-19T17:01:29.414330Z'
+    done_at: '2026-12-19T17:22:08.178945+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 05581fa8e08910b0d33336d42125aed7f20eb48a (rebased from ec9bb081f42bc525be24b6750e82ef9943f35785
+      onto dbda79e4601d925b6ef9875837956a66517c3f9c; git diff --exit-code ec9bb081
+      HEAD -- '':!plan.yaml'' = 0)
+
+
+      Verification (on final non-plan code ec9bb081, RUST_TEST_THREADS unset so bin/cito-test-runner
+      defaults to 6, logs in /tmp/cito-v112-fix2-logs/):
+
+      - Targeted test cone: `cargo test --locked --test native -- r3_r5_real_daemon_hub_and_composer_errors_and_retina_states
+      composer_reconciliation_never_publishes_across_queue_expiry activity_bulk_delete_settles_late_or_missing_receipts
+      r1_remote_schema_hub_only_saves_never_create_or_resume_personal_rows repository_wrappers_dispatch_relocatably_and_test_runner_isolates_environment`
+      -> 5 passed, 0 failed in 25.57s (`targeted.log`).
+
+      - `cargo clippy --workspace --all-targets -- -D warnings` -> 0 warnings in 7.14s
+      (`clippy.log`).
+
+      - `cargo test --locked --test native` (run 1) -> 731 passed, 0 failed, 5 ignored
+      in 374.47s <= 410s (`native-1.log`).
+
+      - `cargo test --locked --test native` (run 2) -> 731 passed, 0 failed, 5 ignored
+      in 380.46s <= 410s (`native-2.log`).
+
+      - `cargo nextest run --locked --test native` (default concurrency) -> 731 passed,
+      0 failed, 5 skipped in 323.41s <= 340s (`nextest.log`).
+
+      - Verified `bin/cito-test-runner` raises inherited soft FD limit 256 -> 4096
+      (`ulimit -Sn 4096 2>/dev/null || true`) and defaults `RUST_TEST_THREADS=6` (`distribution.rs:501`
+      updated to `"6"`), `support/mod.rs:64` exposes `pub(crate) fn wait_for` with
+      zero `EBADF` retry hack in `try_http`, `render_stability.rs:1363` uses `"8"`,
+      and `human_and_channels.rs:3150` uses `wait_for(Duration::from_secs(30), ...)`,
+      preserving `dd8b18b2` (`RelayLoop::until_frame`, `TcpListener` port hold, `settlement.rs`
+      `"2.0"` + pending assertions).
+
+
+      Spec link:
+
+      - `plan.yaml` v112.fix-2 ([F4a], [F4b], [F5], [F6]); Architect INTERNAL_CONTRACT_REPAIR
+      `local:sig_71a2a8a5f78d4cb296e14ad85c19b1ab`.'
