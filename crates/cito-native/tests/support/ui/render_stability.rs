@@ -1298,29 +1298,47 @@ fn activity_resumes_visible_reads_when_directory_confirmations_settle() {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ActivityDeleteOutcome {
+    Commit,
+    Reject,
+    LateCommit,
+    NoReceipt,
+}
+
 #[test]
 fn activity_waits_for_delete_settlement_across_delayed_directory_pages() {
-    use super::directory::directory_command;
-
-    #[derive(Clone, Copy, PartialEq)]
-    enum Outcome {
-        Commit,
-        Reject,
-        LateCommit,
-        NoReceipt,
-    }
-    use Outcome::*;
-    for (command, unread, outcome) in [
+    use ActivityDeleteOutcome::*;
+    check_delayed_activity_deletes([
         ("Remove…", true, Commit),
         ("Remove…", false, Commit),
         ("Clear History", true, Commit),
         ("Remove…", true, Reject),
         ("Clear History", true, Reject),
-        ("Remove…", true, LateCommit),
+    ]);
+}
+
+#[test]
+fn activity_single_delete_settles_late_or_missing_receipts() {
+    use ActivityDeleteOutcome::*;
+    check_delayed_activity_deletes([("Remove…", true, LateCommit), ("Remove…", true, NoReceipt)]);
+}
+
+#[test]
+fn activity_bulk_delete_settles_late_or_missing_receipts() {
+    use ActivityDeleteOutcome::*;
+    check_delayed_activity_deletes([
         ("Clear History", true, LateCommit),
-        ("Remove…", true, NoReceipt),
         ("Clear History", true, NoReceipt),
-    ] {
+    ]);
+}
+
+fn check_delayed_activity_deletes(
+    cases: impl IntoIterator<Item = (&'static str, bool, ActivityDeleteOutcome)>,
+) {
+    use super::directory::directory_command;
+    use ActivityDeleteOutcome::*;
+    for (command, unread, outcome) in cases {
         let f = Fixture::new(json!({}));
         let caller = f.provider("delivered_unconfirmed");
         f.recording_daemon();
@@ -1340,7 +1358,9 @@ fn activity_waits_for_delete_settlement_across_delayed_directory_pages() {
         }
         let expires = matches!(outcome, LateCommit | NoReceipt);
         let ui = if expires {
-            f.spawn(test_ui_binary(), &[], &[("CITO_UI_RECEIPT_TIMEOUT", "1.5")])
+            // Leave time for the native close/open and query round trips before
+            // asserting the pre-expiry fence; expiry still exercises the real timer.
+            f.spawn(test_ui_binary(), &[], &[("CITO_UI_RECEIPT_TIMEOUT", "4")])
         } else {
             start(&f)
         };

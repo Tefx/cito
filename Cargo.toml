@@ -2,6 +2,9 @@
 members = ["crates/cito-native"]
 resolver = "2"
 
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.release]
 opt-level = "z"
 lto = true

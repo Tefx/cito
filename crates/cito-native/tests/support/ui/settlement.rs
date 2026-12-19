@@ -455,6 +455,8 @@ print(String(decoding: try JSONSerialization.data(withJSONObject: ["op":"observe
         "/usr/bin/swiftc",
         &[
             "-whole-module-optimization",
+            "-num-threads",
+            "4",
             "-DCITO_HEADLESS_ORACLE",
             "-warnings-as-errors",
             "-target",
@@ -1276,9 +1278,22 @@ pub(super) fn publish_and_hold_receipt(f: &Fixture, action: &Value) -> Value {
 
 #[test]
 fn uncertain_composer_retry_cannot_extend_the_original_publication_window() {
-    for transition in ["expired", "unchanged", "edited", "deauthorized"] {
-        verify_late_lookup_settlement(transition);
-    }
+    verify_late_lookup_settlement("expired");
+}
+
+#[test]
+fn late_composer_lookup_reconciles_an_unchanged_draft() {
+    verify_late_lookup_settlement("unchanged");
+}
+
+#[test]
+fn late_composer_lookup_preserves_an_edited_draft() {
+    verify_late_lookup_settlement("edited");
+}
+
+#[test]
+fn late_composer_lookup_cannot_reauthorize_a_draft() {
+    verify_late_lookup_settlement("deauthorized");
 }
 
 fn verify_late_lookup_settlement(transition: &str) {
@@ -2029,39 +2044,44 @@ fn check_human_reply_round_trip(pruned: bool) {
     assert_eq!(published(), rows);
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum ComposerReconciliationCase {
+    Expired,
+    Pruned,
+    Pending,
+    Recovered,
+    Unsent,
+    LateUnsent,
+    Late,
+    Offline,
+    Replaced,
+    Legacy,
+    LegacySuccess,
+    Marked,
+}
+
 #[test]
-fn composer_reconciliation_never_publishes_across_queue_expiry_or_receipt_races() {
+fn composer_reconciliation_never_publishes_across_queue_expiry() {
+    use ComposerReconciliationCase::*;
+    verify_composer_reconciliation([Expired, Pruned, Pending, Recovered]);
+}
+
+#[test]
+fn composer_reconciliation_handles_definitive_and_late_receipts() {
+    use ComposerReconciliationCase::*;
+    verify_composer_reconciliation([Unsent, LateUnsent, Late, Marked]);
+}
+
+#[test]
+fn composer_reconciliation_respects_authority_and_legacy_capabilities() {
+    use ComposerReconciliationCase::*;
+    verify_composer_reconciliation([Offline, Replaced, Legacy, LegacySuccess]);
+}
+
+fn verify_composer_reconciliation(cases: [ComposerReconciliationCase; 4]) {
     use std::io::Write;
-    #[derive(Clone, Copy, PartialEq, Debug)]
-    enum Case {
-        Expired,
-        Pruned,
-        Pending,
-        Recovered,
-        Unsent,
-        LateUnsent,
-        Late,
-        Offline,
-        Replaced,
-        Legacy,
-        LegacySuccess,
-        Marked,
-    }
-    use Case::*;
-    for case in [
-        Expired,
-        Pruned,
-        Pending,
-        Recovered,
-        Unsent,
-        LateUnsent,
-        Late,
-        Offline,
-        Replaced,
-        Legacy,
-        LegacySuccess,
-        Marked,
-    ] {
+    use ComposerReconciliationCase::*;
+    for case in cases {
         eprintln!("Composer case: {case:?}");
         let f = Fixture::new(json!({}));
         let caller = f.provider("delivered_unconfirmed");

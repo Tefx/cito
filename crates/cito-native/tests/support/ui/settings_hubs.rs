@@ -2789,10 +2789,17 @@ fn clipboard_replacement_token_stays_at_its_reviewed_endpoint_over_real_pipes() 
 
 #[test]
 fn clipboard_rejoin_rechecks_edits_and_config_drift_before_confirmation() {
-    let url = format!("http://127.0.0.1:{}", port());
+    let host = Fixture::new(
+        json!({"host_hub":{"enabled":true,"bind":"127.0.0.1","port":0,"auth_mode":"none"}}),
+    );
+    host.daemon(&[]);
+    let hosted = host.snapshot();
+    let url = hosted["settings"]["host_hub"]["endpoint_url"]
+        .as_str()
+        .unwrap();
     let f = Fixture::new(json!({"default_hub":"personal","hubs":{
-        "personal":{"url":format!("http://127.0.0.1:{}", port())},
-        "Work":{"url":url,"authMode":"none","user":"alice"}
+        "personal":{"url":"http://127.0.0.1:1","autoListen":false},
+        "Work":{"url":url,"authMode":"none","user":"alice","autoListen":false}
     }}));
     let mut ui = RelayLoop::new(&f);
     ui.until(|s| s.menu("header").is_object());
@@ -2824,15 +2831,58 @@ fn clipboard_rejoin_rechecks_edits_and_config_drift_before_confirmation() {
     });
     assert_eq!(failed.settings("settings_hub_user")["text"], "alice");
     assert_eq!(read_json(&f.config), drifted);
+    let (_, status, result) = ui
+        .results
+        .iter()
+        .rev()
+        .find(|(action, _, _)| action["op"] == "setup_save_hub")
+        .expect("the stale review must reach the daemon");
+    assert_eq!(*status, 400, "{result}");
+    assert!(
+        result["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("Hub configuration or account changed")),
+        "{result}"
+    );
+    // Observe the new authority on the real wire as well as the rejection;
+    // the authority change may retire a preview dispatched too early.
+    let has_new_account = |frame: &Value| {
+        frame["settings"]["hubs"].as_array().is_some_and(|hubs| {
+            hubs.iter()
+                .any(|hub| hub["name"] == "Work" && hub["user"] == "bob")
+        })
+    };
+    wait(|| ui.frames.iter().any(has_new_account) || ui.pump_through(has_new_account));
+    ui.until(|s| s.settings("submit_add_hub")["enabled"] == true);
+    let previews = f.frames_for(ui.ui, "paste_hub_invite").count();
     ui.control("submit_add_hub");
-    ui.until(|s| s.settings("settings_hub_user")["text"] == "bob");
+    assert_eq!(
+        f.frames_for(ui.ui, "paste_hub_invite").count(),
+        previews + 1,
+        "stale save rejection and the updated account must settle before re-review"
+    );
+    ui.until(|s| {
+        s.settings("settings_hub_user")["text"] == "bob"
+            && s.settings("submit_add_hub")["enabled"] == true
+    });
     assert_eq!(read_json(&f.config), drifted);
     ui.control("join_hub_set_default");
     ui.control("settings_hub_trust:trusted");
     ui.input("settings_hub_user", "");
+    let previews = f.frames_for(ui.ui, "paste_hub_invite").count();
     ui.control("submit_add_hub");
+    let preview = latest(&f, ui.ui, "paste_hub_invite");
+    assert_eq!(
+        f.frames_for(ui.ui, "paste_hub_invite").count(),
+        previews + 1
+    );
+    assert_eq!(preview["parse_only"], true);
+    assert_eq!(preview["changes"].get("user"), Some(&Value::Null));
+    // The previous review's "updated" notice and the just-edited blank
+    // field are already visible while this new review is still in flight.
     let updated = ui.until(|s| {
-        s.settings("settings_hub_user")["text"] == ""
+        s.settings("submit_add_hub")["enabled"] == true
+            && s.settings("settings_hub_user")["text"] == ""
             && s.settings("add_hub_error")["text"]
                 .as_str()
                 .is_some_and(|t| t.contains("updated"))
@@ -2842,7 +2892,17 @@ fn clipboard_rejoin_rechecks_edits_and_config_drift_before_confirmation() {
         1
     );
     assert_eq!(read_json(&f.config), drifted);
+    assert!(ui.frames.iter().any(|frame| {
+        frame["op"] == "hub_invite" && frame["request_id"] == preview["request_id"]
+    }));
+    let submitted = f.frames_for(ui.ui, "setup_save_hub").count();
     ui.control("submit_add_hub");
+    assert_eq!(
+        f.frames_for(ui.ui, "setup_save_hub").count(),
+        submitted + 1,
+        "confirming the updated review must emit a save, not another preview: {}",
+        latest(&f, ui.ui, "paste_hub_invite")
+    );
     ui.until(|s| s.settings("add_hub_form").is_null());
     let saved = read_json(&f.config);
     assert_eq!(saved["default_hub"], "Work");
@@ -5059,6 +5119,22 @@ fn hosted_lan_invite_round_trips_through_desktop_paste_to_authenticated_hub() {
     assert_eq!(remote["mcp_url"], mcp_url);
     control(&client, ui, "copy_hub_mcp_url:remote");
     assert_eq!(inspect(&client, ui)["clipboard"], mcp_url);
+    // The Apps connector only admits connected Hubs. A committed join can
+    // already advertise its MCP URL while its first connection is pending.
+    wait(|| {
+        let live = client.snapshot();
+        if live["settings"]["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hub| hub["name"] == "remote" && hub["status"] == "connected")
+        {
+            client.send(ui, live);
+            true
+        } else {
+            false
+        }
+    });
     control(&client, ui, "settings_tab:apps");
     assert_eq!(
         inspect(&client, ui).settings("remote_mcp_endpoint")["text"],
@@ -5121,41 +5197,6 @@ fn hosted_lan_invite_round_trips_through_desktop_paste_to_authenticated_hub() {
         client.action(json!({"op":"paste_hub_invite","invite":invite.to_string()}));
     assert_eq!(status, 200, "{result}");
 
-    // Inspect documentation-range binds without opening non-loopback test sockets.
-    // Explicit no-auth must override a retained token.
-    for (bind, authority) in [
-        ("192.0.2.35", "192.0.2.35"),
-        ("2001:db8::35", "[2001:db8::35]"),
-    ] {
-        host.action_ok(
-            json!({"op":"set_host_hub","enabled":false,"port":port,"bind":bind,"auth_mode":"none"}),
-        );
-        let (_, snapshot) = host.action(json!({"op":"get_snapshot"}));
-        assert_eq!(
-            snapshot["settings"]["host_hub"]["endpoint_url"],
-            format!("http://{authority}:{port}")
-        );
-        assert_eq!(
-            snapshot["settings"]["host_hub"]["invite_command"],
-            format!("cito setup --hub remote --url http://{authority}:{port} --default")
-        );
-    }
-    for bind in ["0.0.0.0", "::"] {
-        host.action_ok(json!({"op":"set_host_hub","enabled":true,"bind":bind}));
-        let (_, snapshot) = host.action(json!({"op":"get_snapshot"}));
-        assert_eq!(snapshot["settings"]["host_hub"]["running"], true);
-        let url = url::Url::parse(
-            snapshot["settings"]["host_hub"]["endpoint_url"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
-        assert!(url
-            .host_str()
-            .is_some_and(|host| !host.is_empty() && host != "0.0.0.0" && host != "[::]"));
-        assert_eq!(url.port(), Some(port));
-    }
-
     // The client keeps the old token. Rotate it on the real Hub and use the
     // resulting auth-recovery projection, not a hand-built readiness value.
     control(&client, ui, "cancel_add_hub");
@@ -5188,6 +5229,43 @@ fn hosted_lan_invite_round_trips_through_desktop_paste_to_authenticated_hub() {
     let expanded = inspect(&client, ui);
     assert!(expanded.settings("recover_hub:remote").is_null());
     assert_eq!(expanded.settings("edit_hub:remote")["text"], "Edit…");
+
+    // Inspect documentation-range binds without opening non-loopback test sockets.
+    // Explicit no-auth must override the retained token.
+    for (bind, authority) in [
+        ("192.0.2.35", "192.0.2.35"),
+        ("2001:db8::35", "[2001:db8::35]"),
+    ] {
+        host.action_ok(
+            json!({"op":"set_host_hub","enabled":false,"port":port,"bind":bind,"auth_mode":"none"}),
+        );
+        let (_, snapshot) = host.action(json!({"op":"get_snapshot"}));
+        assert_eq!(
+            snapshot["settings"]["host_hub"]["endpoint_url"],
+            format!("http://{authority}:{port}")
+        );
+        assert_eq!(
+            snapshot["settings"]["host_hub"]["invite_command"],
+            format!("cito setup --hub remote --url http://{authority}:{port} --default")
+        );
+    }
+    // Allocate through the actual wildcard bind, never by reusing a released
+    // loopback port. Rotation above retained the original bound listener.
+    for bind in ["0.0.0.0", "::"] {
+        host.action_ok(json!({"op":"set_host_hub","enabled":true,"port":0,"bind":bind}));
+        let snapshot = host.snapshot();
+        let hosted = &snapshot["settings"]["host_hub"];
+        assert_eq!(hosted["running"], true);
+        let bound_port = u16::try_from(hosted["port"].as_u64().unwrap()).unwrap();
+        assert_ne!(bound_port, 0);
+        let url = url::Url::parse(hosted["endpoint_url"].as_str().unwrap()).unwrap();
+        assert!(url
+            .host_str()
+            .is_some_and(|host| !host.is_empty() && host != "0.0.0.0" && host != "[::]"));
+        assert_eq!(url.port_or_known_default(), Some(bound_port));
+        let saved = read_json(&host.config);
+        assert_eq!(saved["host_hub"]["port"], 0);
+    }
 }
 
 #[test]

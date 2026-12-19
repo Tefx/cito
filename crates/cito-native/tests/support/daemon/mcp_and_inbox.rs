@@ -4985,36 +4985,28 @@ fn cli_status_preserves_available_session_paths_in_pipe_and_narrow_pty() {
 
 #[test]
 fn mcp_status_distinguishes_hub_auth_reasons_and_disabled_local() {
-    let remote = Fixture::new(json!({}));
-    let hub_port = port();
-    let hub_url = format!("http://127.0.0.1:{hub_port}");
-    let oidc_url = format!("http://127.0.0.1:{}", port());
-    remote.spawn(
-        NATIVE,
-        &[
-            "hub",
-            "--bind",
-            "127.0.0.1",
-            "--port",
-            &hub_port.to_string(),
-            "--data-dir",
-            remote.state.to_str().unwrap(),
-            "--auth",
-            "token",
-            "--token",
-            "expected-token",
-        ],
-        &[],
-    );
-    wait(|| std::net::TcpStream::connect(("127.0.0.1", hub_port)).is_ok());
+    let token_hosts = ["expected-token", "shared-token"].map(|token| {
+        let host = Fixture::new(json!({"host_hub":{"enabled":true,"bind":"127.0.0.1","port":0,"auth_mode":"token","token":token}}));
+        host.daemon(&[]);
+        host
+    });
+    let [hub_url, shared_url] = token_hosts.each_ref().map(|host| {
+        host.snapshot()["settings"]["host_hub"]["endpoint_url"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
     let f = Fixture::new(json!({}));
     let (_, issuer) = spawn_oidc_role_denied_provider(&f, false);
+    let (_, signed_out_issuer) = spawn_oidc_role_denied_provider(&f, false);
+    // Keep every auth endpoint owned for the whole test. A temporarily free
+    // port can become a different test's live hub during a send's reload.
     fs::write(&f.config, json!({"default_hub":"work","hubs":{
         "local":{"url":"local://","enabled":false},
-        "work":{"url":hub_url,"authMode":"token","token":"wrong-token"},
-        "personal":{"url":oidc_url,"authMode":"oidc","issuer":oidc_url,"clientId":"fixture-client"},
-        "studio":{"url":issuer,"authMode":"oidc","issuer":issuer,"clientId":"client","redirectPort":0},
-        "shared":{"url":format!("http://127.0.0.1:{}", port()),"authMode":"token"}
+        "work":{"url":hub_url,"authMode":"token","token":"wrong-token","autoListen":false},
+        "personal":{"url":signed_out_issuer,"authMode":"oidc","issuer":signed_out_issuer,"clientId":"fixture-client","autoListen":false},
+        "studio":{"url":issuer,"authMode":"oidc","issuer":issuer,"clientId":"client","redirectPort":0,"autoListen":false},
+        "shared":{"url":shared_url,"authMode":"token","autoListen":false}
     }}).to_string()).unwrap();
     let opener = f.dir.join("browser");
     script(

@@ -31,6 +31,17 @@ private var reactivatedPIDKey: UInt8 = 0
 extension Companion {
     static var snapshotActivityNow: Date?
 
+    // These literal patterns are shared across all mounted-view inspections.
+    private static let rawWireTokenRegex = try! NSRegularExpression(pattern: #"(?i:\bbearer\s+token\s+required\b|\binvalid_grant\b)"#)
+    private static let sessionSuffixRegex = try! NSRegularExpression(pattern: #"#[a-zA-Z0-9]{4,}"#)
+    private static let jargonRegexes = [false, true].map { singleHub in
+        try! NSRegularExpression(pattern: #"(?i:\bhandle\b|human nodes?|every human|each human|\breceive wakes\b|\bwake banners?\b|\bcito_listen\b|\bhub service:|\bchannel inventory\b|\bui action exceeds\b)"# + (singleHub ? "|on 'local'" : "") + #"|local://|Human Node|Human listening|Human receiver|All Harnesses|\bSession\b|· (none|token|oidc|auth_required|disconnected)\b|\bPassive\b|\[Passive\]|\b(?:[A-Z][A-Z0-9_]{2,}|[0-9]{3,}):(?:\s+|$)|\b(?:ACTIVE|UNLISTENED|EXPIRED|CONFLICT|FORBIDDEN|UNAUTHORIZED|UNAVAILABLE|OFFLINE|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b|"error_code"|(?i:SQLITE_|sqlite3|\(SQLite\b|unable to open database|database is locked|database disk image is malformed|no such table:)"#)
+    }
+
+    private static func matches(_ regex: NSRegularExpression, in text: String) -> Bool {
+        regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
     var lastReactivatedPID: pid_t {
         get { (objc_getAssociatedObject(self, &reactivatedPIDKey) as? NSNumber)?.int32Value ?? 0 }
         set { objc_setAssociatedObject(self, &reactivatedPIDKey, NSNumber(value: newValue), .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
@@ -1044,13 +1055,13 @@ extension Companion {
         var jargonLeaks: [String] = []
         var addressMismatches: [String] = []
         var semanticViolations: [String] = []
-        let rawWireTokenPattern = "(?i:\\bbearer\\s+token\\s+required\\b|\\binvalid_grant\\b)"
+        let rawWireTokenRegex = Self.rawWireTokenRegex
         let settingsHubRows = resolvedSettingsHubs
         let channels = mountedChannelsSettings.map { channelsPresentation(hub: $0.hub) }
         func stripPrefix(_ prefix: String, from value: String) -> String? {
             value.hasPrefix(prefix) ? String(value.dropFirst(prefix.count)) : nil
         }
-        let jargonPattern = "(?i:\\bhandle\\b|human nodes?|every human|each human|\\breceive wakes\\b|\\bwake banners?\\b|\\bcito_listen\\b|\\bhub service:|\\bchannel inventory\\b|\\bui action exceeds\\b)" + (hubs.count <= 1 ? "|on 'local'" : "") + "|local://|Human Node|Human listening|Human receiver|All Harnesses|\\bSession\\b|· (none|token|oidc|auth_required|disconnected)\\b|\\bPassive\\b|\\[Passive\\]|\\b(?:[A-Z][A-Z0-9_]{2,}|[0-9]{3,}):(?:\\s+|$)|\\b(?:ACTIVE|UNLISTENED|EXPIRED|CONFLICT|FORBIDDEN|UNAUTHORIZED|UNAVAILABLE|OFFLINE|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\\b|\"error_code\"|(?i:SQLITE_|sqlite3|\\(SQLite\\b|unable to open database|database is locked|database disk image is malformed|no such table:)"
+        let jargonRegex = Self.jargonRegexes[hubs.count <= 1 ? 1 : 0]
         func name(_ view: NSView) -> String {
             view.identifier?.rawValue ?? (view as? NSTextField)?.stringValue ?? String(describing:type(of:view))
         }
@@ -1274,7 +1285,7 @@ extension Companion {
                 if let accountHub, accountHub.auth_mode != "oidc", let user = accountHub.user, !user.isEmpty {
                     text = text.components(separatedBy: " · ").filter { $0 != "Handle: @\(user)" }.joined(separator: " · ")
                 }
-                return text.range(of: jargonPattern, options: .regularExpression) != nil
+                return Self.matches(jargonRegex, in: text)
             }
             func generatedActivityText(_ text: String, item: ActivityItem, reader: Bool) -> String {
                 let prefix = item.senderPrefix
@@ -1321,7 +1332,7 @@ extension Companion {
                     .compactMap { $0 }.filter { $0 != (reader ? (view as? NSTextView)?.string : text) }.map(scrub)
                 if ([scrubbedText] + scrubbedAlternate).contains(where: { value in
                     routes.contains(where: { value.contains($0) }) ||
-                        (!human && value.range(of: "#[a-zA-Z0-9]{4,}", options: .regularExpression) != nil)
+                        (!human && Self.matches(Self.sessionSuffixRegex, in: value))
                 }) {
                     semanticViolations.append("activity_route_leak: \(name(view))")
                 }
@@ -1372,13 +1383,13 @@ extension Companion {
                 }
                 let nonDataText = data && !id.hasPrefix("act_title:") ? "" : generatedText
                 if hasJargon(nonDataText) { jargonLeaks.append(id) }
-                if withoutHubSpan(nonDataText, in: view).range(of: rawWireTokenPattern, options: .regularExpression) != nil {
+                if Self.matches(rawWireTokenRegex, in: withoutHubSpan(nonDataText, in: view)) {
                     semanticViolations.append("raw_wire_token_leak: \(id)")
                 }
             }
             if visible, let button = view as? NSButton {
                 if hasJargon(button.title) { jargonLeaks.append(name(button)) }
-                if button.title.range(of: rawWireTokenPattern, options: .regularExpression) != nil {
+                if Self.matches(rawWireTokenRegex, in: button.title) {
                     semanticViolations.append("raw_wire_token_leak: \(name(button))")
                 }
             }
@@ -1394,7 +1405,7 @@ extension Companion {
                            value == (label.superview as? DirectoryPeerCellView)?.activityItem?.message { continue }
                     }
                     if hasJargon(value) { jargonLeaks.append("\(name(view)): \(source)") }
-                    if withoutHubSpan(value, in: view).range(of: rawWireTokenPattern, options: .regularExpression) != nil {
+                    if Self.matches(rawWireTokenRegex, in: withoutHubSpan(value, in: view)) {
                         semanticViolations.append("raw_wire_token_leak: \(name(view)): \(source)")
                     }
                 }
@@ -2074,7 +2085,7 @@ extension Companion {
         if let button {
             for (source, value) in [("title", button.title), ("attributed title", button.attributedTitle.string),
                                     ("tooltip", button.toolTip), ("accessibility label", button.accessibilityLabel())] {
-                if value?.range(of: rawWireTokenPattern, options: .regularExpression) != nil {
+                if let value, Self.matches(rawWireTokenRegex, in: value) {
                     semanticViolations.append("raw_wire_token_leak: status_button: \(source)")
                 }
             }

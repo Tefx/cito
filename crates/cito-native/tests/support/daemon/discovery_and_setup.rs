@@ -425,7 +425,18 @@ with open(os.path.join(os.environ['HOME'], 'ui-frames'), 'w') as out:
     let fail_discovery = |mut stream: std::net::TcpStream| {
         let line = read_mock_request(&stream).unwrap().line;
         assert!(line.contains("/.well-known/openid-configuration"), "{line}");
-        reply_mock_http(&mut stream, "200 OK", "application/json", b"{}").unwrap();
+        if let Err(error) = reply_mock_http(&mut stream, "200 OK", "application/json", b"{}") {
+            // Discovery sockets are shared with background recovery, which can
+            // abandon a request while the fixture is holding its reply. The
+            // correlated login receipts below still require a completed reply.
+            assert!(
+                matches!(
+                    error.kind(),
+                    std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                ),
+                "{error}"
+            );
+        }
     };
     connections.into_iter().flatten().for_each(fail_discovery);
     wait(|| {

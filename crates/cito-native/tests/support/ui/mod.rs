@@ -7,7 +7,7 @@ use std::fs;
 struct RelayLoop<'a> {
     f: &'a Fixture,
     ui: usize,
-    actions: usize,
+    action_offset: usize,
     frames: Vec<Value>,
     frame_offset: u64,
     results: Vec<(Value, u16, Value)>,
@@ -18,7 +18,7 @@ impl<'a> RelayLoop<'a> {
         Self {
             f,
             ui: start(f),
-            actions: 0,
+            action_offset: 0,
             frames: Vec::new(),
             frame_offset: 0,
             results: Vec::new(),
@@ -37,12 +37,20 @@ impl<'a> RelayLoop<'a> {
         })
     }
     fn relay_through(&mut self, mut stop: impl FnMut(&Value) -> bool) -> bool {
-        let actions = self.f.frames(self.ui);
-        for action in &actions[self.actions..] {
+        let (end, actions) = self.f.with_output(self.ui, false, |output| {
+            // The stdout reader appends complete lines; parse only the suffix
+            // not yet forwarded and release the reader lock before HTTP I/O.
+            let actions = output[self.action_offset..]
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .collect::<Vec<_>>();
+            (output.len(), actions)
+        });
+        for action in actions {
             let (status, result) = self.f.action(action.clone());
-            self.results.push((action.clone(), status, result));
+            self.results.push((action, status, result));
         }
-        self.actions = actions.len();
+        self.action_offset = end;
         use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
         let mut file = fs::File::open(self.f.home.join("ui-frames")).unwrap();
         let end = file.metadata().unwrap().len();
@@ -101,9 +109,9 @@ impl<'a> RelayLoop<'a> {
     }
     fn snapshot(&mut self, surface: &str, name: &str) {
         self.pump();
-        inspect(self.f, self.ui);
+        // render_png already checks the mounted view before capture and again
+        // after any requested capture. No extra identical inspections needed.
         render_png(self.f, self.ui, surface, name);
-        inspect(self.f, self.ui);
     }
 }
 
@@ -374,6 +382,7 @@ fn test_ui_binary() -> &'static str {
 fn start(f: &Fixture) -> usize {
     f.spawn(test_ui_binary(), &[], &[])
 }
+#[track_caller]
 fn inspect(f: &Fixture, p: usize) -> Value {
     inspect_as(f, p, None)
 }
@@ -420,6 +429,7 @@ fn inspect_frame(f: &Fixture, p: usize, command: Value) -> Value {
     });
     serde_json::from_str(&snapshot.unwrap()).unwrap()
 }
+#[track_caller]
 fn assert_snapshot_clean(snapshot: &Value) {
     assert_eq!(
         snapshot["truncated_labels"],
@@ -446,6 +456,7 @@ fn assert_snapshot_clean(snapshot: &Value) {
         assert_eq!(snapshot[key], json!([]), "{key}");
     }
 }
+#[track_caller]
 fn inspect_as(f: &Fixture, p: usize, appearance: Option<&str>) -> Value {
     let snapshot = inspect_unchecked(f, p, appearance);
     assert_snapshot_clean(&snapshot);

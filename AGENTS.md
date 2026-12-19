@@ -73,7 +73,7 @@ For inner-loop changes and point repairs, run only the affected reverse-dependen
 
 Integration tests run in parallel with an environment-cleared sandbox per fixture. Use the fixture command API for child processes. Use `discovery_serial` only where process discovery scans shared libtest ancestry. Use `desktop_serial` and the cross-process desktop file lock only for foreground desktop tests, including under nextest. Fix fixture isolation rather than serializing sandboxed tests. Never copy system executables into app bundles; use scripts or a properly signed complete bundle. The Pi host extension is the sole TypeScript file and package manifest; test it through dependency-free Node type stripping.
 
-Debug and test Swift builds use `-Onone` and keep the headless oracle under `OUT_DIR`. Release builds use `-O` and exclude the oracle. The Swift build script and macOS post-link staging hook install signed release output into `bin/` and `plugins/*/bin/`; use a release staging checkout when those artifacts must remain untouched. Do not recursively invoke Cargo from `build.rs`.
+All Swift builds use `-O`. Debug and test builds keep the headless oracle under `OUT_DIR`; release builds exclude it. The Rust dev profile optimizes non-workspace dependencies at level 2 and leaves workspace crates unoptimized. The Swift build script and macOS post-link staging hook install signed release output into `bin/` and `plugins/*/bin/`; use a release staging checkout when those artifacts must remain untouched. Do not recursively invoke Cargo from `build.rs`.
 
 ## Versioning, Compatibility & Release Governance
 

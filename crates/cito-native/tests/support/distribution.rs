@@ -293,7 +293,7 @@ fn debug_ui_build_reuses_fresh_output_and_release_always_rebuilds() {
     let ui = bin.join("cito-ui-darwin-arm64");
     fs::write(
         &main,
-        "var assertionsEnabled = false\nassert({ assertionsEnabled = true; return true }())\nprint(message, assertionsEnabled)\n",
+        "#if CITO_HEADLESS_ORACLE\nprint(message, \"with oracle\")\n#else\nprint(message, \"without oracle\")\n#endif\n",
     )
     .unwrap();
     fs::write(&peer, "let message = \"rebuilt\"\n").unwrap();
@@ -341,9 +341,9 @@ fn debug_ui_build_reuses_fresh_output_and_release_always_rebuilds() {
         }
         if rebuild {
             let (rebuilt, expected) = if profile == "release" {
-                (&ui, "rebuilt false\n")
+                (&ui, "rebuilt without oracle\n")
             } else {
-                (&private, "rebuilt true\n")
+                (&private, "rebuilt with oracle\n")
             };
             assert_eq!(
                 f.command(rebuilt.to_str().unwrap(), &[], ""),
@@ -498,7 +498,7 @@ fn repository_wrappers_dispatch_relocatably_and_test_runner_isolates_environment
         .lines()
         .filter_map(|l| l.split_once('='))
         .collect::<std::collections::BTreeMap<_, _>>();
-    assert_eq!(env["RUST_TEST_THREADS"], "6");
+    assert_eq!(env["RUST_TEST_THREADS"], "8");
     assert!(!env.contains_key("CITO_WRAPPER_SENTINEL"));
     assert!(
         !std::path::Path::new(env["HOME"]).exists(),

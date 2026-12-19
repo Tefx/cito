@@ -745,7 +745,7 @@ fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_cha
     let opener = f.dir.join("browser");
     script(
         &opener,
-        "#!/usr/bin/env python3\nimport sys, urllib.parse as u, urllib.request as r\np=u.parse_qs(u.urlparse(sys.argv[1]).query)\nr.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0],'code':p['nonce'][0]}),timeout=5).read()\n",
+        "#!/usr/bin/env python3\nimport os, sys, urllib.parse as u, urllib.request as r\na=u.urlparse(sys.argv[1])\np=u.parse_qs(a.query)\nwith open(os.path.join(os.environ['HOME'], 'browser-attempts'), 'a') as log:\n log.write(a.netloc+'\\n')\nr.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0],'code':p['nonce'][0]}),timeout=5).read()\n",
     );
     let mut cycle = ClosedLoop::with_env(&f, &[("CITO_BROWSER_BIN", opener.to_str().unwrap())]);
     cycle.until(|s| s.menu("menu_hub_picker").option("work").is_object());
@@ -872,6 +872,14 @@ fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_cha
     // A profile authority change fences the prior session, not just its button.
     let (_, other_issuer) = spawn_oidc_role_denied_provider(&remote, false);
     remote.stop(rejecting);
+    // The old endpoint also displayed an enabled Sign In button. Observe
+    // its retirement before waiting for the new endpoint's sign-in state.
+    cycle.until(|s| s.menu("header_subtitle")["text"] == "Hub unavailable");
+    f.action_ok(
+        json!({"op":"setup_save_hub","name":"work","edit":true,"original_name":"work",
+        "url":format!("http://127.0.0.1:{hub_port}"),"authMode":"oidc",
+        "issuer":other_issuer,"clientId":"client","redirectPort":0}),
+    );
     start_hub(&[
         "--auth",
         "oidc",
@@ -880,21 +888,27 @@ fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_cha
         "--client-id",
         "client",
     ]);
-    f.action_ok(
-        json!({"op":"setup_save_hub","name":"work","edit":true,"original_name":"work",
-        "url":format!("http://127.0.0.1:{hub_port}"),"authMode":"oidc",
-        "issuer":other_issuer,"clientId":"client","redirectPort":0}),
-    );
     cycle.until(|s| {
         let login = s.menu("login:work");
-        login["text"] == "Sign In…" && login["enabled"] == true
+        s.menu("header_subtitle")["text"] == "Sign-in required"
+            && login["text"] == "Sign In…"
+            && login["enabled"] == true
     });
     cycle.control("login:work");
     let principal = format!("oidc:{other_issuer}|alice");
-    cycle.until(|_| {
-        f.snapshot()["hubs"].as_array().unwrap().iter().any(|h| {
-            h["name"] == "work" && h["status"] == "connected" && h["principal_id"] == principal
-        })
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    cycle.until(|mounted| {
+        let snapshot = f.snapshot();
+        let hub = snapshot["hubs"].as_array().unwrap().iter().find(|h| h["name"] == "work").unwrap();
+        if hub["status"] == "connected" && hub["principal_id"] == principal {
+            return true;
+        }
+        assert!(std::time::Instant::now() < deadline,
+            "Second sign-in did not settle: work={hub}; browser attempts={:?}; menu diagnostic={:?}; pending={}",
+            fs::read_to_string(f.home.join("browser-attempts")),
+            nodes(&mounted["items"]).into_iter().filter(|node| node["id"] == "menu_error_row").collect::<Vec<_>>(),
+            mounted["pending_controls"]);
+        false
     });
     assert!(f.snapshot()["listeners"]
         .as_array()

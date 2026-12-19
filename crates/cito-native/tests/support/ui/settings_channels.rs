@@ -155,6 +155,15 @@ fn same_id_daemon_receipt_does_not_interrupt_the_other_hubs_editor() {
     for (hub, credential) in [("local", "invalid"), ("work", "valid")] {
         f.action_ok(json!({"op":"save_hub_service","hub":hub,"channel_id":"channel","values":{"credential":credential}}));
     }
+    // Settle the live transport before mounting the measured editor, so its
+    // initial HTTP-only capability projection cannot straddle the test phase.
+    wait(|| {
+        f.snapshot()["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == "work" && row["capabilities"]["sse_live"] == true)
+    });
     relay.until(|s| s.menu("header").is_object());
     relay.control("open_settings");
     relay.control("settings_tab:channels");
@@ -199,13 +208,6 @@ fn same_id_daemon_receipt_does_not_interrupt_the_other_hubs_editor() {
         before.settings(field)["instance"],
         local.settings(field)["instance"]
     );
-    wait(|| {
-        f.snapshot()["hubs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| row["name"] == "work" && row["capabilities"]["sse_live"] == true)
-    });
     let ui = relay.ui;
     let stable = |sample: &Value| {
         assert_snapshot_clean(sample);
@@ -294,7 +296,13 @@ fn same_id_daemon_receipt_does_not_interrupt_the_other_hubs_editor() {
     };
     save_destination("alice-room");
     let more = "more_channel:channel";
-    relay.until(|s| s.settings(more)["enabled"] == true);
+    // The destination inventory can enable Unpair before the independent
+    // Inbox attachment projection arrives. The sheet retains its parent
+    // document, so establish both parts of the baseline before opening it.
+    relay.until(|s| {
+        s.settings(more)["enabled"] == true
+            && s.settings("inbox_control_summary")["text"] == "Messenger · Activity on this Mac"
+    });
     channel_menu(&f, ui, more, "Unpair");
     let original = inspect_mounted(&f, ui);
     let accept = "confirmation_accept";

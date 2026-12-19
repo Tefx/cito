@@ -75,7 +75,12 @@ fn menu_visibility_defers_views_but_status_updates_and_visibility_ipc_are_immedi
     assert_eq!(opened["menu_open"], true);
     assert_eq!(opened["menu_dirty"], false);
     assert_eq!(opened["menu_rebuilds"], 1);
-    assert_eq!(f.frames(p).last().unwrap()["op"], "open_menu");
+    // The render report and IPC are drained by independent readers.
+    wait(|| {
+        f.frames(p)
+            .last()
+            .is_some_and(|action| action["op"] == "open_menu")
+    });
     frame["unread_count"] = json!(0);
     send_ui_fixture(&f, p, frame.clone());
     let cleared = inspect_mounted(&f, p);
@@ -93,7 +98,11 @@ fn menu_visibility_defers_views_but_status_updates_and_visibility_ipc_are_immedi
     f.send(p, json!({"op":"test_menu_close"}));
     let closed = render_state(&f, p);
     assert_eq!(closed["menu_open"], false);
-    assert_eq!(f.frames(p).last().unwrap()["op"], "close_menu");
+    wait(|| {
+        f.frames(p)
+            .last()
+            .is_some_and(|action| action["op"] == "close_menu")
+    });
     frame["listeners"][0]["title"] = json!("Latest hidden title");
     send_ui_fixture(&f, p, frame.clone());
     let dirty = render_state(&f, p);

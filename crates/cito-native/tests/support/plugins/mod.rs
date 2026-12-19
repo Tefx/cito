@@ -2938,27 +2938,29 @@ fn subprocess_readiness_drains_pipes_and_enforces_a_single_deadline() {
     assert!(started.elapsed() < Duration::from_millis(500));
     // Parent exit must kill its owned group, including inherited-pipe holders,
     // so a successful result settles promptly without waiting for the deadline.
-    let inherited =
-        "import subprocess,pathlib; p=subprocess.Popen(['python3','-c','import time; time.sleep(10)']); pathlib.Path('grandchild.pid').write_text(str(p.pid))";
-    let command = f.command_builder("python3", &["-c", inherited]);
+    // The shell forks an inherited-pipe holder without starting a Python
+    // interpreter or importing subprocess inside the timed window.
+    let inherited = "/bin/sleep 10 & printf '%s\\n' \"$!\" > grandchild.pid";
+    let command = f.command_builder("/bin/sh", &["-c", inherited]);
     let started = Instant::now();
     assert!(
-        cito_native::support::run_command_with_timeout(command, Duration::from_millis(200))
+        cito_native::support::run_command_with_timeout(command, Duration::from_millis(600))
             .unwrap()
-            .unwrap()
+            .expect("parent exit and pipe drain must settle before the deadline")
             .status
             .success()
     );
     assert!(started.elapsed() < Duration::from_millis(700));
     let grandchild: u32 = fs::read_to_string(f.dir.join("grandchild.pid"))
         .unwrap()
+        .trim_end()
         .parse()
         .unwrap();
     wait(|| !cito_native::support::alive(grandchild));
 
     let dir = f.state.join("plugins/inherited");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("plugin.json"), json!({"id":"inherited","kind":"agent","displayName":"Inherited pipes","command":["python3","-c",format!("{inherited}; print('{{}}', flush=True)")]}).to_string()).unwrap();
+    fs::write(dir.join("plugin.json"), json!({"id":"inherited","kind":"agent","displayName":"Inherited pipes","command":["/bin/sh","-c",format!("{inherited}; printf '{{}}\\n'")]}).to_string()).unwrap();
     let plugin = cito_native::plugins::parse_manifest_dir(&dir, false).unwrap();
     let mut iterations = 0;
     let started = Instant::now();
@@ -2975,6 +2977,7 @@ fn subprocess_readiness_drains_pipes_and_enforces_a_single_deadline() {
     assert_eq!(reply, json!({}));
     let grandchild: u32 = fs::read_to_string(f.dir.join("grandchild.pid"))
         .unwrap()
+        .trim_end()
         .parse()
         .unwrap();
     wait(|| !cito_native::support::alive(grandchild));

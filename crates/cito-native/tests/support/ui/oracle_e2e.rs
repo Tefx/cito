@@ -4510,6 +4510,7 @@ fn stale_token_edit_is_rejected_before_contacting_the_replacement_hub() {
     assert_eq!(inspect(&f, l.ui).settings("settings_hub_url")["text"], b);
     l.input("settings_hub_url", &a);
     l.input("settings_hub_token", token_a);
+    let retarget = l.frames.len();
     l.control("submit_add_hub");
     l.until(|s| s.settings("add_hub_form").is_null());
     let (save, status, _) = l
@@ -4524,6 +4525,19 @@ fn stale_token_edit_is_rejected_before_contacting_the_replacement_hub() {
     assert_eq!(saved["url"], a);
     assert_eq!(saved["token"], token_a);
 
+    // Retargeting commits before the replacement transport is live. Finish
+    // that independent authority transition before opening a new editor for
+    // the equivalent-URL case, which must not retire the pending save.
+    let live_a = |frame: &Value| {
+        frame["hubs"].as_array().is_some_and(|hubs| {
+            hubs.iter().any(|hub| {
+                hub["name"] == "work"
+                    && hub["endpoint"] == a
+                    && hub["capabilities"]["sse_live"] == true
+            })
+        })
+    };
+    wait(|| l.frames[retarget..].iter().any(live_a) || l.pump_through(live_a));
     if inspect(&f, l.ui).settings("edit_hub:work").is_null() {
         l.control("hub_options:work");
     }
@@ -4531,7 +4545,9 @@ fn stale_token_edit_is_rejected_before_contacting_the_replacement_hub() {
     l.input("settings_hub_user", "alice");
     let equivalent = format!("{a}/");
     f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"work","url":equivalent}));
+    let saves = f.frames_for(l.ui, "setup_save_hub").count();
     l.control("submit_add_hub");
+    assert_eq!(f.frames_for(l.ui, "setup_save_hub").count(), saves + 1);
     l.until(|s| s.settings("add_hub_form").is_null());
     let (save, status, _) = l
         .results
@@ -4759,14 +4775,9 @@ fn edit_live_token_hub_keeps_stream_and_listener_only_at_the_same_endpoint() {
 }
 
 #[test]
-fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() {
-    let f = Fixture::new(json!({"host_hub":{"bind":"127.0.0.1","port":port()}}));
+fn r1_real_daemon_gateway_and_personal_settings_settle_independently() {
+    let f = Fixture::new(json!({}));
     f.provider("delivered_unconfirmed");
-    let fixture_manifest = f.state.join("plugins/fixture/plugin.json");
-    let mut descriptor: Value =
-        serde_json::from_slice(&fs::read(&fixture_manifest).unwrap()).unwrap();
-    descriptor["reloadCommand"] = json!("/refresh");
-    fs::write(fixture_manifest, descriptor.to_string()).unwrap();
     let plugin = f.state.join("plugins/channel");
     fs::create_dir_all(&plugin).unwrap();
     fs::write(plugin.join("plugin.json"),json!({"id":"channel","kind":"human-channel","scope":"hub","displayName":"Messenger","setupGuide":["Create a gateway credential with your provider.","Save it once, then pair your personal account."],
@@ -4916,7 +4927,27 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
     l.snapshot("settings", "r1_pairing_real_code.png");
     l.control("test_channel:channel");
     l.until(|s| s.settings("settings_channel_detail:channel")["text"] == "Fixture test succeeded");
+    for op in ["state", "settings", "pair_code", "channel_test_result"] {
+        assert!(
+            l.frames.iter().any(|frame| frame["op"] == op),
+            "Missing real daemon frame: {op}"
+        );
+    }
+}
 
+#[test]
+fn r3_r5_real_daemon_hub_and_composer_errors_and_retina_states() {
+    let f = Fixture::new(json!({"host_hub":{"bind":"127.0.0.1","port":port()}}));
+    f.provider("delivered_unconfirmed");
+    let fixture_manifest = f.state.join("plugins/fixture/plugin.json");
+    let mut descriptor: Value =
+        serde_json::from_slice(&fs::read(&fixture_manifest).unwrap()).unwrap();
+    descriptor["reloadCommand"] = json!("/refresh");
+    fs::write(fixture_manifest, descriptor.to_string()).unwrap();
+    let mut l = RelayLoop::new(&f);
+    l.until(|s| s.menu("header").is_object());
+    l.control("open_settings");
+    l.until(|s| s["settings_open"] == true);
     l.control("settings_tab:hubs");
     l.control("open_add_hub");
     l.control("submit_add_hub");
@@ -5258,15 +5289,7 @@ fn r1_r5_real_daemon_ui_closed_loop_gateway_personal_errors_and_retina_states() 
     l.control("composer_send");
     l.until(|s| s["composer_open"] == false);
     l.snapshot("directory", "r5_real_composer_acknowledged.png");
-    for op in [
-        "state",
-        "settings",
-        "directory",
-        "pair_code",
-        "channel_test_result",
-        "composer_result",
-        "error",
-    ] {
+    for op in ["state", "settings", "directory", "composer_result", "error"] {
         assert!(
             l.frames.iter().any(|frame| frame["op"] == op),
             "Missing real daemon frame: {op}"
