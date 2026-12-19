@@ -76,24 +76,30 @@ impl<'a> RelayLoop<'a> {
             line.clear();
         }
     }
+    /// Observe the mounted state after draining the available batch.
     #[track_caller]
     fn until(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {
+        self.until_snapshot(predicate, false)
+    }
+    /// Observe transient feedback before relaying any later frames.
+    #[track_caller]
+    fn until_frame(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {
+        self.until_snapshot(predicate, true)
+    }
+    #[track_caller]
+    fn until_snapshot(&mut self, predicate: impl Fn(&Value) -> bool, stop_on_match: bool) -> Value {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(24);
         loop {
             let (f, ui) = (self.f, self.ui);
-            let mut observed = None;
-            self.relay_through(|_| {
+            let mut snapshot = None;
+            let matched = self.relay_through(|_| {
                 let s = inspect(f, ui);
-                let matched = predicate(&s);
-                observed = Some((s, matched));
+                let matched = stop_on_match && predicate(&s);
+                snapshot = Some(s);
                 matched
             });
-            let (s, matched) = observed.unwrap_or_else(|| {
-                let s = inspect(f, ui);
-                let matched = predicate(&s);
-                (s, matched)
-            });
-            if matched {
+            let s = snapshot.unwrap_or_else(|| inspect(f, ui));
+            if matched || (!stop_on_match && predicate(&s)) {
                 return s;
             }
             assert!(

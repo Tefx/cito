@@ -5144,7 +5144,7 @@ fn r3_r5_real_daemon_hub_and_composer_errors_and_retina_states() {
     // Keep this port reserved through the trust round-trip, then let the daemon bind it.
     drop(reserved);
     l.control("apply_host_hub_port");
-    let healthy = l.until(|s| s.settings("apply_host_hub_port")["text"] == "✓ Saved");
+    let healthy = l.until_frame(|s| s.settings("apply_host_hub_port")["text"] == "✓ Saved");
     let (action, status, _) = l.results[results_before_apply..]
         .iter()
         .find(|(action, _, _)| action["op"] == "set_host_hub")
