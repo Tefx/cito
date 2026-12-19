@@ -87588,7 +87588,7 @@ phases:
     name: 'Implement S1..S4 Velocity Cure: Scoped Test Parallelism, -O Swift + Opt-2
       Deps + HeadlessOracle Precompiled Regex, Python >=3.11 Resolution & AGENTS.md
       Governance'
-    status: claimed
+    status: pending
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -87756,8 +87756,6 @@ phases:
     - Cargo.toml
     - src/macos/HeadlessOracle.swift
     agent: software-engineer
-    claimed_by: software-engineer
-    claimed_at: '2026-12-19T11:14:01.561224Z'
   - id: v112.gate
     name: 'Phase Gate (FULL): Verify S1..S4 Velocity Cure, Zero-Flake Parallel Stability
       (<=300s / 350s Floor), Warm sccache Compile (<=90s) & 0.32.0 Preservation'
