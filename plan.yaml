@@ -88079,7 +88079,7 @@ phases:
   - id: v112.fix-2
     name: 'Fix v112.gate Parallel Flakes: RelayLoop Early Stop, Oracle Port TOCTOU,
       Composer Timeout & OS-FD/Parallel-Load Isolation'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [F4a] crates/cito-native/tests/support/ui/mod.rs:RelayLoop::until_frame\
       \ & RelayLoop::until (:79-100) — stop `relay_through` immediately once `predicate(&s)`\
@@ -88161,3 +88161,5 @@ phases:
     depends_on:
     - v112.fix-1
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-19T17:01:29.414330Z'
