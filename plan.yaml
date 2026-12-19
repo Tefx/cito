@@ -86527,7 +86527,7 @@ phases:
   - id: v111.c5-boundary-fence-pivot
     name: C5 Foundation Boundary-Fence Oracle (PIVOT_PI_DOWN) & G10 Regression + Release
       Closure
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Human-authorized\
       \ Option A1 (`local:sig_864aa37d2caa4b2d9004a1d280162370`, matching the repo's\
@@ -86703,6 +86703,34 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-19T05:24:41.810081Z'
+    done_at: '2026-12-19T05:54:31.042906+00:00'
+    evidence: "Integrated commit e4d654d02a129cdb459c7e7c8a85198994c0b001 onto ux/experience-rebuild\
+      \ (allowed paths only, temporary worktree & branch removed reclaiming ~1.90\
+      \ GiB, empty 6d554914..HEAD core/site/packaging diff, empty 134e3cf4..HEAD C4/sibling\
+      \ Swift diff, cargo fmt --check PASS, CodeGraph synced).\n\nVerified by senior-engineer\
+      \ e674b64e + direct diff inspection:\n- PIVOT_PI_DOWN architectural contraction\
+      \ in src/macos/MessageReaderView.swift (897 -> 880 lines, 181 deletions):\n\
+      \  - Deleted all hand-written inline link/reference/destination/title/column-tail\
+      \ lexers (afterClosedTail, hasSameLineFollower, afterLabel, checkElidedTrailingLinks,\
+      \ lineOriginAnchor, lineFloor, sourceIndex, manual ![ tail parsing in checkedImageGap,\
+      \ manual escaped-entity bracket stepping).\n  - Replaced with macOS Foundation\
+      \ AttributedString(markdown:) boundary-fence oracle (`fenceProbe`, `signatures(of:throughBlock:beforeFence:)`\
+      \ stopping upper collection at `fenceToken` and filtering for lower proof, `checkedImageGap`\
+      \ fence proof, bounded single-line `[]` `hasElidedLink(in:)`, Pass 1 `hardBreakColumns`\
+      \ + backslash hard-break `columnCorrection` + positionless bare GFM autolink\
+      \ positioning with upper/lower fence proof, and unchanged Pass 2 `provenRule`/`hasSetextUnderline`/HTTP(S)\
+      \ allowlist).\n- Preserved all existing directory.rs assertions with 0 deletions\
+      \ and added 27 new regression inputs covering all 20 requested G10 cases (backslash\
+      \ hard breaks across root/quote/list/bold/code/multiline-code/HTML/image/angle/double-break,\
+      \ mid-line & standalone/quoted/list/pair bare HTTPS autolinks, `[ref]: url\\\
+      n\\nurl\\n\\n***`, `See []()`, `<!--cito-fence-->` collision control, multiline\
+      \ negative controls).\n- Matching-code receipts at unchanged version 0.32.0\
+      \ (/tmp/cito-v111-c5-*.log): both Swift -warnings-as-errors typechecks, cargo\
+      \ fmt --check, git diff --check, Clippy -D warnings, 60/60 ui::directory, 4/4\
+      \ ui::render_stability::activity_, cargo build --locked --release @ 0.32.0,\
+      \ 8/8 strict codesign, 0/0 HeadlessOracle in shipping bin/cito-ui-darwin-arm64,\
+      \ cito v0.32.0, and isolated packaged daemon <-> AppKit smoke (reopen ACK, unread\
+      \ 0->1->0, debug exact-source reader verification, clean teardown)."
   - id: v111.gate
     name: Independent Cumulative eec5c6f4..HEAD Acceptance Gate (v111, no_repo_change)
     status: pending
