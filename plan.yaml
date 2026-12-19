@@ -86478,3 +86478,361 @@ phases:
       \ in shipping bin/cito-ui-darwin-arm64, cito v0.32.0, plus isolated packaged\
       \ daemon <-> AppKit smoke (unread 0->1->0, reopen ACK, exact-source debug oracle\
       \ reader inspection, clean teardown)."
+- id: v111
+  name: 'V111 C5 Foundation Boundary-Fence Oracle (Pi_down) & Full eec5c6f4..HEAD
+    Acceptance Gate [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]'
+  status: pending
+  gate: 'v111.c5-boundary-fence-pivot is DONE and v111.gate (gate-reviewer, no_repo_change)
+    emits a fresh independent gate.report.v2 (0 exemptions, immutable per-SHA /tmp/cito-v111-gate.delta-<sha8>.report.json
+    or /tmp/cito-v111-gate.full-<sha8>.report.json) PASS auditing the complete cumulative
+    eec5c6f44cc1dd935912a0a5995a153d0e3d0266..HEAD diff against all 12/12 v110+v111
+    obligations (C1..C6, P01..P04, W01..W02) and protected docs/EXPERIENCE.md contracts
+    (MAC-05 read-only viewing, Mark All Read? confirmation polarity & effective-authority
+    scoping, retained incoming history on disabled Hubs visible & individually acknowledgeable,
+    bidirectional daemon compatibility shims). All hand-written inline link/reference/destination/title/column-tail
+    lexers in src/macos/MessageReaderView.swift are deleted (PIVOT_PI_DOWN) and replaced
+    by Foundation AttributedString(markdown:) fenceProbe; all 204 existing assertions
+    + full G10 matrix + adversarial edge challenges pass in live AppKit; matching-SHA
+    Swift -warnings-as-errors typechecks, cargo fmt --check, git diff --check, Clippy
+    -D warnings, ui::directory, ui::render_stability::activity_, cargo build --locked
+    --release @ 0.32.0, 8/8 strict codesign, 0/0 HeadlessOracle, cito v0.32.0, isolated
+    packaged 0.32.0 daemon <-> AppKit smoke, and clean git status --porcelain pass.
+    Reuses verified 6d554914 workspace/site/packaging receipts (PHASE_GATE / DELTA)
+    strictly when git diff 6d554914..HEAD -- crates/cito-native/src/core site packaging
+    is empty (and reuses 134e3cf4 C4 receipts when 134e3cf4..HEAD C4/sibling Swift
+    diff is empty), otherwise escalates to PHASE_GATE / FULL + cargo test --workspace
+    --locked. Strict boundaries hold: v1..v110 strictly untouched, branch ux/experience-rebuild
+    only (main untouched), version 0.32.0 unchanged, English-only/vendor-neutral examples,
+    zero deploy/release/tag/Pages/Homebrew/Applications/live-state/human-notification
+    changes.'
+  context: 'Human-authorized Option A1 (local:sig_864aa37d2caa4b2d9004a1d280162370,
+    matching the repo''s v87 -> v88 precedent): anchored across the full cumulative
+    baseline eec5c6f44cc1dd935912a0a5995a153d0e3d0266..HEAD (starting HEAD 97963c53b7756506970ccf4cb938223eeeacb632
+    on ux/experience-rebuild). Strict history constraint: v1..v110 remain strictly
+    untouched (all 16 DONE v110 steps DONE, v110.gate skipped as superseded, v110
+    done). Preserves all locked v110 contracts: C1..C6, P01..P04, W01..W02, MAC-05
+    read-only viewing (daemon/tests.rs:8624-8631), Mark All Read? confirmation polarity
+    & effective-authority scoping, retained incoming history on disabled Hubs visible
+    & individually acknowledgeable (daemon/tests.rs:7536-7600), bidirectional daemon
+    compatibility shims (ProtectedActivityBulk.supported, PendingComposerSend.ReplyAck,
+    legacy ack_signals(ack_all:true) / clear_activity_history(bulk:true)), and docs/EXPERIENCE.md.
+    Strict boundaries: branch ux/experience-rebuild only (main untouched); crates/cito-native/Cargo.toml
+    version remains 0.32.0; English-only UI/code/docs with vendor-neutral examples
+    (personal, work, alice, bob, acme/service, https://id.example.com); zero deploy,
+    release, tag, Pages, Homebrew, /Applications, ~/Applications/Cito Candidates,
+    ~/.cito live-state, or human-notification changes.'
+  depends_on:
+  - v110
+  steps:
+  - id: v111.c5-boundary-fence-pivot
+    name: C5 Foundation Boundary-Fence Oracle (PIVOT_PI_DOWN) & G10 Regression + Release
+      Closure
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Human-authorized\
+      \ Option A1 (`local:sig_864aa37d2caa4b2d9004a1d280162370`, matching the repo's\
+      \ `v87 -> v88` precedent), anchored across the full cumulative baseline `eec5c6f44cc1dd935912a0a5995a153d0e3d0266..HEAD`\
+      \ (starting HEAD `97963c53b7756506970ccf4cb938223eeeacb632` on `ux/experience-rebuild`).\n\
+      - Replaces the incremental hand-written inline link/reference/destination/title/column-tail\
+      \ lexers in `src/macos/MessageReaderView.swift` via `PIVOT_PI_DOWN` with macOS\
+      \ Foundation's `AttributedString(markdown:)` as the single authoritative boundary-fence\
+      \ oracle (`fenceProbe`), preserving all locked `v110` contracts (`C1..C6`, `P01..P04`,\
+      \ `W01..W02`, `docs/EXPERIENCE.md`) and keeping frozen Rust core/site/packaging\
+      \ (`6d554914..HEAD`) and C4/sibling Swift (`134e3cf4..HEAD`) untouched.\n\n\
+      Deliver (Architect Binding Specification `local:sig_864aa37d2caa4b2d9004a1d280162370`):\n\
+      1. **Architectural Contraction (`PIVOT_PI_DOWN` in `src/macos/MessageReaderView.swift`)**:\n\
+      \   - Delete ALL hand-written inline link/reference/destination/title/column-tail\
+      \ lexers (`afterClosedTail`, `hasSameLineFollower`, `afterLabel`, `checkElidedTrailingLinks`,\
+      \ `lineOriginAnchor`, `lineFloor`, `sourceIndex(at:)`, manual `![` tail parsing\
+      \ in `checkedImageGap`, and manual escaped-entity bracket stepping) and replace\
+      \ them with macOS Foundation's `AttributedString(markdown:)` as the single authoritative\
+      \ boundary-fence oracle (`fenceProbe`).\n2. **Pass 1 Physical Line Positioning**:\n\
+      \   - Maintain `lineCorrection` and `columnCorrection` across:\n     - Backslash\
+      \ hard breaks (`\\\\\\n`): when `inline.contains(.lineBreak)` and `lines[physicalLine\
+      \ - 1].last == \"\\\\\"`, compute `prevEndCol = lines[physicalLine - 1].utf8.count\
+      \ - columnCorrection`, increment `lineCorrection += 1`, and set `columnCorrection\
+      \ = nextPrefix - (prevEndCol + 1)` where `nextPrefix = lines[physicalLine].utf8.prefix\
+      \ { $0 == 32 || $0 == 9 || $0 == 62 }.count`.\n     - Multiline `.inlineHTML`\
+      \ and multiline `.code` spans (for `.code` with `end > start`, set `columnCorrection\
+      \ = bytes.distance(from: bytes.startIndex, to: closing.upperBound) - 1 - position.endColumn`).\n\
+      \   - Positionless bare GFM autolinks (`run.markdownSourcePosition == nil &&\
+      \ run.link != nil && run.imageURL == nil && !unboundedLiteralBlocks.contains(positionedIntent)`):\
+      \ extract `urlText = String(String.UnicodeScalarView(parsed[run.range].unicodeScalars))`,\
+      \ locate candidate physical line `cand` (`1-based`) containing single-line `urlText`\
+      \ (`nextPos.startLine + lineCorrection` if `index + 1` in the same `positionedIntent`\
+      \ has `nextPos`, else first matching line in `(lastCommittedLine + 1)...min(lines.count,\
+      \ nextPositionedStartLine - 1)`), recording `positions[index] = cand...cand`\
+      \ (subject to mandatory upper + lower boundary fence proof); otherwise `markUnbounded()`.\n\
+      3. **Foundation Boundary-Fence Oracle (`fenceProbe`)**:\n   - Construct a collision-free\
+      \ HTML comment sentinel `fenceToken` absent from `source` (`<!--cito-fence-->`\
+      \ / `<!--cito-fence-N-->`) and `fastOptions` (`appliesSourcePositionAttributes:\
+      \ false`).\n   - `fenceProbe(afterLine k: Int, quoteDepth: Int) -> AttributedString?`:\
+      \ inserts `\"\\n\\(q)\\n\\(q)\\(fenceToken)\\n\\(q)\\n\"` (`q = String(repeating:\
+      \ \"> \", count: quoteDepth)`) at `lines[k - 1].endIndex` and parses with `fastOptions`.\n\
+      \   - `signatures(of attr: AttributedString, throughBlock limit: Int)` over\
+      \ runs (filtering out any run containing `fenceToken`) as `[(blockOrdinal, blockKindTag,\
+      \ text, inlineRaw, link, image)]` up through distinct `PresentationIntent` ordinal\
+      \ `limit`.\n   - Positionless empty-alt image gaps (`checkedImageGap`): collect\
+      \ all 1-based lines in `gap` containing `\"![\"` into `imageLines`; `gap` is\
+      \ bounded iff non-empty and every such line contains `\"![]\"` AND (`lineNum\
+      \ == lines.count` OR `fenceProbe(afterLine: lineNum, quoteDepth: qDepth)` preserves\
+      \ the total `imageURL != nil` run count of `parsed`); otherwise mark the image\
+      \ block unbounded.\n   - Link/image/bracket-bearing `.paragraph` & `.header`\
+      \ blocks: for each non-unbounded `.paragraph`/`.header` block `ord` spanning\
+      \ `openLine...closeLine` (`closeLine = maxEnd + (hasSetextUnderline ? 1 : 0)`)\
+      \ where any run has `link != nil || imageURL != nil` or any line in `openLine...closeLine`\
+      \ contains `\"[\"`:\n     - Upper boundary proof: `closeLine == lines.count`\
+      \ OR `signatures(of: probedAfterClose, throughBlock: ord) == signatures(of:\
+      \ parsed, throughBlock: ord)`.\n     - Lower boundary proof for positionless\
+      \ block-leading runs (`runs[blockFirstIdx].markdownSourcePosition == nil &&\
+      \ openLine > 1`): `signatures(of: fenceProbe(afterLine: openLine - 1, quoteDepth:\
+      \ qDepth), throughBlock: ord) == signatures(of: parsed, throughBlock: ord)`.\n\
+      \     - On failure, insert `intent` into `literalBlocks` and `unboundedLiteralBlocks`\
+      \ (clearing `literalBlockEndLine[intent]`).\n     - Bounded single-line parser-elided\
+      \ empty link check (`See []()`, `See [](url)`, `\\![](url)`, `[Docs](u)[](u)`):\
+      \ when boundary proof succeeds and `!literalBlocks.contains(intent)` and `openLine...closeLine`\
+      \ contains `\"[]\"`, replace every unescaped non-image `\"[]\"` (not preceded\
+      \ by unescaped `\"!\"`) within `lines[openLine - 1].startIndex ..< lines[closeLine\
+      \ - 1].endIndex` with `\"\\\\[]\"`; if non-`.code`/non-`.inlineHTML`/non-`.blockHTML`\
+      \ scalar count strictly increases (`plainScalars(check) > plainScalars(parsed)`),\
+      \ insert `intent` into `literalBlocks` (keeping `literalBlockEndLine[intent]`\
+      \ bounded).\n   - Keep Pass 2 (`provenRule` with `<!--c-->`, `hasSetextUnderline`,\
+      \ `imageLines`, `beginLine`, code-fence EOF guard, and HTTP/HTTPS scheme allowlist)\
+      \ intact.\n   - Preserve the shared reader & `ActivityExcerpt` projection, zero\
+      \ second Markdown parser, inert images (`attachment == false`), byte-exact `Copy`\
+      \ / `Details…`, and zero read ACKs (`MAC-05`).\n4. **Tests (`crates/cito-native/tests/support/ui/directory.rs`)**:\n\
+      \   - Preserve all 204 existing assertions and add the full G10 matrix:\n  \
+      \   - all backslash hard-break variants,\n     - mid-line & block-leading/quoted/list/multi-line\
+      \ bare GFM HTTPS autolinks,\n     - negative multiline `[https://...](url \"\
+      a\\n    ---\\nb\")`,\n     - `[\\nhttps://...\\n](https://...)\\n\\n***`,\n\
+      \     - `Line\\\\\\n[Docs](url \"a\\n    ---\\nb\") **after**\\n\\n***`,\n \
+      \    - and `See []()\\n\\n***`.\n5. **Inner-Loop Verification Cadence (`0.32.0`)**:\n\
+      \   - Empty frozen diffs (`6d554914..HEAD` core/site/packaging and `134e3cf4..HEAD`\
+      \ C4/sibling Swift);\n   - `cargo fmt --check`, `git diff --check`, both Swift\
+      \ `-warnings-as-errors` typechecks (`-DCITO_HEADLESS_ORACLE` and shipping),\
+      \ `cargo clippy --workspace --all-targets -- -D warnings`;\n   - Targeted UI\
+      \ cone (`cargo test --locked --test native ui::directory -- --test-threads=1`\
+      \ and `cargo test --locked --test native ui::render_stability::activity_ --\
+      \ --test-threads=1`);\n   - `cargo build --locked --release` (`0.32.0`), `8/8`\
+      \ strict `codesign`, `0/0 HeadlessOracle` (`nm`/`strings`), `cito v0.32.0`,\
+      \ and isolated packaged `0.32.0` `daemon <-> AppKit` smoke under a temporary\
+      \ `CITO_STATE_DIR` (zero writes to `~/.cito`, `/Applications`, or `~/Applications/Cito\
+      \ Candidates`).\n\nBoundary:\n- scope.allowed_paths: `src/macos/MessageReaderView.swift`,\
+      \ `crates/cito-native/tests/support/ui/directory.rs`, `bin/cito-native-darwin-arm64`,\
+      \ `bin/cito-ui-darwin-arm64`, `plugins/antigravity/bin/cito-plugin-antigravity`,\
+      \ `plugins/claude/bin/cito-claude-hook`, `plugins/claude/bin/cito-plugin-claude`,\
+      \ `plugins/codex/bin/cito-plugin-codex`, `plugins/pi/bin/cito-plugin-pi`, `plugins/telegram/bin/cito-plugin-telegram`\n\
+      - scope.blocked_paths: `plan.yaml`, `crates/cito-native/src/core/**`, `site/**`,\
+      \ `packaging/**`, `crates/cito-native/Cargo.toml`, `src/macos/Companion.swift`,\
+      \ `src/macos/ComposerView.swift`, `src/macos/DirectoryCell.swift`, `src/macos/DirectorySurface.swift`,\
+      \ `src/macos/HeadlessOracle.swift`, `src/macos/InboxSurface.swift`, `src/macos/Models.swift`,\
+      \ `src/macos/UIPrimitives.swift`, `src/macos/WorkspaceState.swift`, `docs/**`,\
+      \ `~/.cito/**`, `/Applications/**`, `~/Applications/Cito Candidates/**`\n- Branch\
+      \ `ux/experience-rebuild` only (`main` untouched); version `0.32.0` unchanged;\
+      \ `v1..v110` strictly untouched; zero deploy/release/tag/Pages/Homebrew/`/Applications`/`~/Applications/Cito\
+      \ Candidates`/`~/.cito`/human-notification changes; English-only UI/code/docs\
+      \ with vendor-neutral examples (`personal`, `work`, `alice`, `bob`, `acme/service`,\
+      \ `https://id.example.com`).\n\nAdmit:\n- All listed hand-written inline link/reference/destination/title/column-tail\
+      \ lexers are deleted from `src/macos/MessageReaderView.swift` (`PIVOT_PI_DOWN`)\
+      \ and replaced by the Foundation `AttributedString(markdown:)` boundary-fence\
+      \ oracle (`fenceProbe`, `signatures`, Pass 1 `lineCorrection`/`columnCorrection`\
+      \ across backslash hard breaks & multiline `.inlineHTML`/`.code`, positionless\
+      \ bare GFM autolink positioning + mandatory upper/lower fence proof, `checkedImageGap`\
+      \ fence proof, bounded single-line parser-elided `[]` check, intact Pass 2 `provenRule`/`hasSetextUnderline`/`imageLines`/`beginLine`/code-fence\
+      \ EOF guard/HTTP(S) allowlist, zero second Markdown parser); all 204 existing\
+      \ assertions + full G10 matrix pass in `crates/cito-native/tests/support/ui/directory.rs`;\
+      \ empty frozen diffs (`6d554914..HEAD` core/site/packaging and `134e3cf4..HEAD`\
+      \ C4/sibling Swift); exact-HEAD `cargo fmt --check`, `git diff --check`, both\
+      \ Swift `-warnings-as-errors` typechecks, Clippy `-D warnings`, `ui::directory`,\
+      \ `ui::render_stability::activity_`, `cargo build --locked --release` (`0.32.0`),\
+      \ `8/8` strict `codesign`, `0/0 HeadlessOracle`, `cito v0.32.0`, and isolated\
+      \ packaged `0.32.0` `daemon <-> AppKit` smoke all PASS; clean commit and clean\
+      \ `git status --porcelain`.\n\nRecovery:\n- Repair strictly within `src/macos/MessageReaderView.swift`\
+      \ and `crates/cito-native/tests/support/ui/directory.rs` without reintroducing\
+      \ deleted hand-written inline lexers, adding a second Markdown parser, weakening\
+      \ assertions, bumping `0.32.0`, or touching blocked paths/branches."
+    verification: test -z "$(git diff 6d554914..HEAD -- crates/cito-native/src/core
+      site packaging)" && test -z "$(git diff 134e3cf4..HEAD -- src/macos/Companion.swift
+      src/macos/ComposerView.swift src/macos/DirectoryCell.swift src/macos/DirectorySurface.swift
+      src/macos/HeadlessOracle.swift src/macos/InboxSurface.swift src/macos/Models.swift
+      src/macos/UIPrimitives.swift src/macos/WorkspaceState.swift)" && cargo fmt --check
+      && git diff --check && swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0
+      -DCITO_HEADLESS_ORACLE src/macos/*.swift && swiftc -typecheck -warnings-as-errors
+      -target arm64-apple-macos13.0 $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && cargo clippy --workspace --all-targets -- -D warnings && cargo test --locked
+      --test native ui::directory -- --test-threads=1 && cargo test --locked --test
+      native ui::render_stability::activity_ -- --test-threads=1 && cargo build --locked
+      --release && for b in bin/cito-native-darwin-arm64 bin/cito-ui-darwin-arm64
+      plugins/antigravity/bin/cito-plugin-antigravity plugins/claude/bin/cito-claude-hook
+      plugins/claude/bin/cito-plugin-claude plugins/codex/bin/cito-plugin-codex plugins/pi/bin/cito-plugin-pi
+      plugins/telegram/bin/cito-plugin-telegram; do codesign --verify --deep --strict
+      "$b"; done && test "$(nm bin/cito-ui-darwin-arm64 | grep -c HeadlessOracle)"
+      -eq 0 && test "$(strings bin/cito-ui-darwin-arm64 | grep -c HeadlessOracle)"
+      -eq 0 && test "$(bin/cito-native-darwin-arm64 --version)" = "cito v0.32.0"
+    evidence_template: '## Implementation & Verification Receipts (`v111.c5-boundary-fence-pivot`)
+
+      - Commit SHA (exact candidate HEAD on `ux/experience-rebuild`): `<sha>`
+
+      - `PIVOT_PI_DOWN` Deletions Confirmed (`src/macos/MessageReaderView.swift`):
+      `afterClosedTail`, `hasSameLineFollower`, `afterLabel`, `checkElidedTrailingLinks`,
+      `lineOriginAnchor`, `lineFloor`, `sourceIndex(at:)`, manual `![` tail parsing
+      in `checkedImageGap`, manual escaped-entity bracket stepping -> `0` matches.
+
+      - `fenceProbe` Oracle & Pass 1 Positioning: summarize `lineCorrection`/`columnCorrection`,
+      bare GFM autolinks, upper/lower `signatures` proof, `checkedImageGap`, bounded
+      `[]` elided-link check, and intact Pass 2 `provenRule` / `hasSetextUnderline`
+      / HTTP(S) allowlist.
+
+      - Tests (`crates/cito-native/tests/support/ui/directory.rs`): 204 existing assertions
+      + full G10 matrix counts & pass output.
+
+      - Frozen Diffs: `6d554914..HEAD` (core/site/packaging) = empty; `134e3cf4..HEAD`
+      (C4/sibling Swift) = empty.
+
+      - Build/Lint/Typecheck/Smoke (`0.32.0`): `cargo fmt --check`, `git diff --check`,
+      both Swift `-warnings-as-errors` typechecks, `cargo clippy --workspace --all-targets
+      -- -D warnings`, `ui::directory`, `ui::render_stability::activity_`, `cargo
+      build --locked --release`, `8/8` strict `codesign`, `0/0 HeadlessOracle` (`nm`/`strings`),
+      `cito v0.32.0`, isolated packaged `daemon <-> AppKit` smoke, clean `git status
+      --porcelain`.'
+    refs:
+    - src/macos/MessageReaderView.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    - docs/EXPERIENCE.md
+    - AGENTS.md
+    agent: senior-engineer
+  - id: v111.gate
+    name: Independent Cumulative eec5c6f4..HEAD Acceptance Gate (v111, no_repo_change)
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
+      \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Fresh\
+      \ independent `gate.report.v2` (**0 exemptions**, immutable per-SHA `/tmp/cito-v111-gate.delta-<sha8>.report.json`\
+      \ or `/tmp/cito-v111-gate.full-<sha8>.report.json`) auditing the **complete\
+      \ cumulative `eec5c6f44cc1dd935912a0a5995a153d0e3d0266..HEAD` diff** against\
+      \ all `12/12` `v110`+`v111` obligations (`C1..C6`, `P01..P04`, `W01..W02`) and\
+      \ protected `docs/EXPERIENCE.md` contracts, anchored to ALL 11 prior immutable\
+      \ `v110` reports:\n  - `/tmp/cito-v110-gate.full-6d554914.report.json` (`git:6d55491445f4b0232cfcb1780af144230fdc93e2`)\n\
+      \  - `/tmp/cito-v110-gate.delta-381e8645.report.json` (`git:381e864541f6a2ac62a9ad432e4cb023a8300a4c`)\n\
+      \  - `/tmp/cito-v110-gate.delta-21163cba.report.json` (`git:21163cbac6351c7607cde68536e343ea2802ee22`)\n\
+      \  - `/tmp/cito-v110-gate.delta-134e3cf4.report.json` (`git:134e3cf47bc6cc83bc3f29a1408c668835d4999e`)\n\
+      \  - `/tmp/cito-v110-gate.delta-aeac9a23.report.json` (`git:aeac9a2388d7b283f125fdc60ebdb99440501f84`)\n\
+      \  - `/tmp/cito-v110-gate.delta-a5b3c306.report.json` (`git:a5b3c306f1b89bcea0435d18439663d6ebb31516`)\n\
+      \  - `/tmp/cito-v110-gate.delta-787b2ae1.report.json` (`git:787b2ae1840816867b75e6000941f3334bed620a`)\n\
+      \  - `/tmp/cito-v110-gate.delta-e71b330f.report.json` (`git:e71b330f154123ee68d828bcf4e38f578137d3f1`)\n\
+      \  - `/tmp/cito-v110-gate.delta-185d5b10.report.json` (`git:185d5b104074935750a3b4c90cbaf4855b6f25b6`)\n\
+      \  - `/tmp/cito-v110-gate.delta-e82df114.report.json` (`git:e82df1145b52320c545d1b3760359ee51f75e7ad`)\n\
+      \  - `/tmp/cito-v110-gate.delta-ee634cc2.report.json` (`git:ee634cc2dc2099deb4b202a8d1684687805ec869`)\n\
+      - Verify the following 5 mandatory gates:\n  1. **Delta vs. Full Mode Eligibility\
+      \ & Reuse Discipline**:\n     - Reuse verified `6d554914` workspace/site/packaging\
+      \ receipts (`PHASE_GATE / DELTA`) strictly when `git diff 6d554914..HEAD --\
+      \ crates/cito-native/src/core site packaging` is empty (verified via explicit\
+      \ `git diff` receipt) and reuse `134e3cf4` `C4` receipts strictly when `git\
+      \ diff 134e3cf4..HEAD -- src/macos/Companion.swift src/macos/ComposerView.swift\
+      \ src/macos/DirectoryCell.swift src/macos/DirectorySurface.swift src/macos/HeadlessOracle.swift\
+      \ src/macos/InboxSurface.swift src/macos/Models.swift src/macos/UIPrimitives.swift\
+      \ src/macos/WorkspaceState.swift` is empty; otherwise escalate to `PHASE_GATE\
+      \ / FULL` + `cargo test --workspace --locked`.\n  2. **Fresh Live AppKit & Architectural\
+      \ Verification of `fenceProbe` (`PIVOT_PI_DOWN`)**:\n     - Verify complete\
+      \ deletion of all hand-written inline link/reference/destination/title/column-tail\
+      \ lexers (`afterClosedTail`, `hasSameLineFollower`, `afterLabel`, `checkElidedTrailingLinks`,\
+      \ `lineOriginAnchor`, `lineFloor`, `sourceIndex(at:)`, manual `![` tail parsing\
+      \ in `checkedImageGap`, and manual escaped-entity bracket stepping) in `src/macos/MessageReaderView.swift`\
+      \ and replacement by Foundation `AttributedString(markdown:)` `fenceProbe` (zero\
+      \ second Markdown parser; shared reader & `ActivityExcerpt` projection).\n \
+      \    - Run fresh live AppKit verification of the new `fenceProbe` `Pi_down`\
+      \ architecture across ALL cumulative `G1..G10` cases + adversarial edge challenges:\
+      \ backslash hard breaks (`\\\\\\n`), mid-line & block-leading/quoted/list/multi-line\
+      \ bare GFM autolinks, multiline titles/destinations/references, inline HTML/images\
+      \ (`attachment == false`), elided empty links (`See []()`, `See [](url)`, `\\\
+      ![](url)`, `[Docs](u)[](u)`), setext headers, nested containers, code-fence\
+      \ EOF guard, HTTP/HTTPS scheme allowlist, byte-exact `Copy` / `Details…`, and\
+      \ zero read ACKs (`MAC-05`).\n  3. **Full Cumulative `eec5c6f4..HEAD` `12/12`\
+      \ Contract Closure & Zero `[REPAIR_REGRESSION]`**:\n     - Confirm `12/12` `PROVEN`\
+      \ (`0` exemptions) across `C1..C6`, `P01..P04`, `W01..W02` and protected `docs/EXPERIENCE.md`\
+      \ contracts (`MAC-05` read-only viewing, `Mark All Read?` confirmation polarity\
+      \ & effective-authority scoping, retained incoming history on disabled Hubs\
+      \ visible & individually acknowledgeable, bidirectional daemon compatibility\
+      \ shims).\n  4. **Independent Matching-SHA Artifact & Verification Receipts\
+      \ (`0.32.0`)**:\n     - Independently verify both Swift `-warnings-as-errors`\
+      \ typechecks (`-DCITO_HEADLESS_ORACLE` and shipping), `cargo fmt --check`, `git\
+      \ diff --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `ui::directory`\
+      \ (and `ui::render_stability::activity_`), `8/8` strict `codesign --verify --deep\
+      \ --strict`, `0/0 HeadlessOracle` (`nm`/`strings`), `bin/cito-native-darwin-arm64\
+      \ --version` == `cito v0.32.0`, isolated packaged `0.32.0` `daemon <-> AppKit`\
+      \ staged smoke, and clean `git status --porcelain`.\n  5. **Strict Boundaries\
+      \ & Immutability Audit**:\n     - `v1..v110` strictly untouched (all 16 `DONE`\
+      \ `v110` steps `DONE`, `v110.gate` `skipped` as superseded, `v110` `done`);\n\
+      \     - Branch `ux/experience-rebuild` only (`main` untouched); version `0.32.0`\
+      \ unchanged;\n     - All 11 prior immutable `v110` gate reports preserved untouched;\n\
+      \     - Zero deploy/release/tag/Pages/Homebrew/`/Applications`/`~/Applications/Cito\
+      \ Candidates`/`~/.cito`/human-notification changes;\n     - English-only UI/code/docs\
+      \ with vendor-neutral examples (`personal`, `work`, `alice`, `bob`, `acme/service`,\
+      \ `https://id.example.com`).\n\nBoundary:\n- scope.allowed_paths: (read-only;\
+      \ `no_repo_change`)\n- scope.blocked_paths: `plan.yaml`, `src/**`, `crates/**`,\
+      \ `docs/**`, `site/**`, `bin/**`, `plugins/**`, `packaging/**`, `~/.cito/**`,\
+      \ `/Applications/**`, `~/Applications/Cito Candidates/**`\n\nAdmit:\n- Emit\
+      \ validated `gate.report.v2` (`0 exemptions`, immutable per-SHA `/tmp/cito-v111-gate.delta-<sha8>.report.json`\
+      \ or `/tmp/cito-v111-gate.full-<sha8>.report.json`) with PASS/FAIL verdict bound\
+      \ to exact candidate HEAD SHA across the complete cumulative `eec5c6f44cc1dd935912a0a5995a153d0e3d0266..HEAD`\
+      \ diff proving `12/12 PROVEN`, `0 [REPAIR_REGRESSION]`, full `fenceProbe` `PIVOT_PI_DOWN`\
+      \ closure across `G1..G10` + adversarial edge challenges, matching-SHA Swift/fmt/diff/Clippy/`ui::directory`/`8/8`\
+      \ codesign/`0/0 HeadlessOracle`/`0.32.0` staged smoke receipts, strict boundaries,\
+      \ and clean `git status --porcelain`.\n\nRecovery:\n- On FAIL, report every\
+      \ blocking counterexample with exact `path:line` and smallest replaceable cut-set;\
+      \ do not modify repository files."
+    verification: Read-only fresh independent gate.report.v2 (0 exemptions, immutable
+      per-SHA /tmp/cito-v111-gate.delta-<sha8>.report.json or .full-<sha8>.report.json)
+      auditing eec5c6f44cc1dd935912a0a5995a153d0e3d0266..HEAD across all 12/12 v110+v111
+      obligations (C1..C6, P01..P04, W01..W02) and protected docs/EXPERIENCE.md contracts,
+      anchored to all 11 prior immutable v110 reports (6d554914, 381e8645, 21163cba,
+      134e3cf4, aeac9a23, a5b3c306, 787b2ae1, e71b330f, 185d5b10, e82df114, ee634cc2);
+      verifies PHASE_GATE/DELTA empty-diff preconditions (else escalates to FULL +
+      cargo test --workspace --locked), complete deletion of legacy inline lexers
+      + live AppKit fenceProbe verification across G1..G10 & adversarial edges, independent
+      Swift typechecks, fmt/diff, ui::directory, 8/8 codesign, 0/0 HeadlessOracle,
+      0.32.0 staged smoke, strict boundaries, and clean git status --porcelain.
+    evidence_template: '## Gate Report Receipts (`v111.gate`)
+
+      - Report Path: `/tmp/cito-v111-gate.<delta|full>-<sha8>.report.json` (validated
+      `gate.report.v2`, `0 exemptions`)
+
+      - Mode & Precondition Diffs: `PHASE_GATE / <DELTA|FULL>`; `6d554914..HEAD` (core/site/packaging)
+      diff receipt; `134e3cf4..HEAD` (C4/sibling Swift) diff receipt.
+
+      - Cumulative `eec5c6f4..HEAD` Requirements (`12/12`): `C1..C6`, `P01..P04`,
+      `W01..W02` status & anchor reports (`6d554914`..`ee634cc2`).
+
+      - Fresh Live AppKit `fenceProbe` (`PIVOT_PI_DOWN`) & Adversarial Edge Audit
+      (`G1..G10`): lexer deletion check, live pass receipts, zero second parser, byte-exact
+      Copy/Details, zero read ACKs.
+
+      - Independent Matching-SHA Checks (`0.32.0`): Swift typechecks, `cargo fmt --check`,
+      `git diff --check`, `ui::directory`, `8/8` codesign, `0/0 HeadlessOracle`, staged
+      `0.32.0` smoke, clean `git status --porcelain`, strict boundaries.'
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - docs/IMAGEGEN_PROMPTS.md
+    - src/macos/UIPrimitives.swift
+    - src/macos/HeadlessOracle.swift
+    - src/macos/Models.swift
+    - src/macos/WorkspaceState.swift
+    - src/macos/MessageReaderView.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/DirectoryCell.swift
+    - src/macos/ComposerView.swift
+    - src/macos/Companion.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/ui/capabilities.rs
+    - crates/cito-native/tests/support/distribution.rs
+    - site/assets/screenshots/activity-dark.png
+    - site/assets/og-card.png
+    - site/docs/guide.html
+    - site/docs/architecture.html
+    depends_on:
+    - v111.c5-boundary-fence-pivot
+    agent: gate-reviewer
