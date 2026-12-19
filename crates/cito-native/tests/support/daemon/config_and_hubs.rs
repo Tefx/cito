@@ -573,40 +573,8 @@ fn cli_terminal_routes_and_redirected_protocol_output() {
     f.daemon(&[]);
     let target = enroll(&f, meta);
     let exact = format!("local:{}", target["listener_id"].as_str().unwrap());
-    let pty = r#"
-import errno, fcntl, os, struct, subprocess, sys, termios
-master, slave = os.openpty()
-try:
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 30, int(sys.argv[1]), 0, 0))
-    with subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=slave) as child:
-        os.close(slave)
-        slave = None
-        try:
-            while True:
-                try:
-                    data = os.read(master, 8192)
-                except OSError as exc:
-                    if exc.errno == errno.EIO:
-                        break
-                    raise
-                if not data:
-                    break
-                sys.stdout.buffer.write(data)
-        finally:
-            if child.poll() is None:
-                child.wait(timeout=5)
-        sys.exit(child.returncode)
-finally:
-    os.close(master)
-    if slave is not None:
-        os.close(slave)
-"#;
     for width in ["40", "80", "120"] {
-        let (ok, out, err) = f.command(
-            "python3",
-            &["-c", pty, width, NATIVE, "find", "--harness", "fixture"],
-            "",
-        );
+        let (ok, out, err) = cli_pty_output(&f, width, &["find", "--harness", "fixture"]);
         assert!(ok && err.is_empty(), "{out} {err}");
         assert!(out.starts_with("Find: network"), "{out}");
         assert!(out.contains("1 listener (1 online)"), "{out}");
@@ -616,11 +584,7 @@ finally:
             out.lines().any(|line| line == guidance),
             "The terminal, not the CLI, wraps the guidance at {width} columns: {out}"
         );
-        let (ok, status, err) = f.command(
-            "python3",
-            &["-c", pty, width, NATIVE, "status", "--hub", "local"],
-            "",
-        );
+        let (ok, status, err) = cli_pty_output(&f, width, &["status", "--hub", "local"]);
         assert!(ok && err.is_empty(), "{status} {err}");
         assert!(status.starts_with("LISTENING AGENT SESSIONS (local)"));
         assert!(status.contains("This device") && status.contains("Auto-Listen:"));
@@ -630,11 +594,7 @@ finally:
         ok && err.is_empty() && redirected.starts_with("1 listener"),
         "{redirected} {err}"
     );
-    let (ok, routes, err) = f.command(
-        "python3",
-        &["-c", pty, "40", NATIVE, "find", "--harness", "human"],
-        "",
-    );
+    let (ok, routes, err) = cli_pty_output(&f, "40", &["find", "--harness", "human"]);
     assert!(ok && err.is_empty(), "{routes} {err}");
     let copied = routes
         .lines()

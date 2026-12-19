@@ -4870,7 +4870,7 @@ fn cli_status_keeps_verified_oidc_identity_in_json_only() {
             assert!(err.is_empty(), "unexpected status stderr: {context}");
             let (_, rows) = out
                 .split_once("HUBS\n")
-                .expect("missing Hub status section");
+                .unwrap_or_else(|| panic!("missing Hub status section: {context}; stdout={out:?}"));
             for (hub, admin) in accounts {
                 let row = rows
                     .lines()
@@ -4926,37 +4926,11 @@ fn cli_status_keeps_verified_oidc_identity_in_json_only() {
 }
 
 fn cli_output(f: &Fixture, args: &[&str], terminal: bool) -> (bool, String, String) {
-    if !terminal {
-        return f.command(NATIVE, args, "");
+    if terminal {
+        cli_pty_output(f, "40", args)
+    } else {
+        f.command(NATIVE, args, "")
     }
-    // Give stdout a narrow terminal while keeping stderr separately piped.
-    let pty = r#"
-import errno, fcntl, os, struct, subprocess, sys, termios
-master, slave = os.openpty()
-try:
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 40, 0, 0))
-    with subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=slave) as child:
-        os.close(slave)
-        slave = None
-        while True:
-            try:
-                data = os.read(master, 8192)
-            except OSError as exc:
-                if exc.errno != errno.EIO:
-                    raise
-                break
-            if not data:
-                break
-            sys.stdout.buffer.write(data)
-    sys.exit(child.returncode)
-finally:
-    os.close(master)
-    if slave is not None:
-        os.close(slave)
-"#;
-    let mut wrapped_args = vec!["-c", pty, NATIVE];
-    wrapped_args.extend_from_slice(args);
-    f.command("python3", &wrapped_args, "")
 }
 
 #[test]

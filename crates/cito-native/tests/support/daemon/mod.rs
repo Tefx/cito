@@ -39,6 +39,34 @@ fn rpc(p: u16, op: &str, params: Value) -> Value {
     r["result"].clone()
 }
 
+fn cli_pty_output(f: &Fixture, width: &str, args: &[&str]) -> (bool, String, String) {
+    // Give stdout a terminal while keeping stderr separately piped.
+    let pty = r#"
+import fcntl, os, select, struct, subprocess, sys, termios
+master, slave = os.openpty()
+try:
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 30, int(sys.argv[1]), 0, 0))
+    with subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=slave) as child:
+        # On macOS, closing the last slave can discard unread master output.
+        # Observe exit before checking for an empty master so late writes aren't lost.
+        while True:
+            rc = child.poll()
+            readable, _, _ = select.select([master], [], [], 0.1 if rc is None else 0)
+            if readable:
+                sys.stdout.buffer.write(os.read(master, 8192))
+            elif rc is not None:
+                break
+finally:
+    os.close(slave)
+    os.close(master)
+sys.stdout.buffer.flush()
+sys.exit(rc)
+"#;
+    let mut wrapped_args = vec!["-c", pty, width, NATIVE];
+    wrapped_args.extend_from_slice(args);
+    f.command("python3", &wrapped_args, "")
+}
+
 mod config_and_hubs;
 mod discovery_and_setup;
 mod human_and_channels;
