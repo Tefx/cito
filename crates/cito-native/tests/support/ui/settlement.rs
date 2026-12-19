@@ -580,6 +580,7 @@ print(String(decoding: try JSONSerialization.data(withJSONObject: ["op":"observe
     );
     f.send(p, frame);
     wait(|| f.exited(p));
+    f.stop(p);
     assert_eq!(
         f.frames_for(p, "observed_reset")
             .next()

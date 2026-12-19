@@ -682,6 +682,7 @@ sys.exit(0 if os.environ["DELIVER"] == "1" else 1)
         }
         fs::write(&release, "").unwrap();
         wait(|| f.exited(wake));
+        f.stop(wake);
         let response = f.frames(wake).pop().unwrap();
         if deliver {
             assert_eq!(response["queue_confirmed"], true, "{response}");
