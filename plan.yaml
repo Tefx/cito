@@ -87590,7 +87590,7 @@ phases:
     name: 'Implement S1..S4 Velocity Cure: Scoped Test Parallelism, -O Swift + Opt-2
       Deps + HeadlessOracle Precompiled Regex, Python >=3.11 Resolution & AGENTS.md
       Governance'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [S1] crates/cito-native/tests/support/mod.rs, crates/cito-native/tests/native.rs,\
       \ crates/cito-native/tests/support/**/*.rs: retire blanket PROCESS_TEST / serial()\
@@ -87729,6 +87729,64 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-19T14:26:14.824960Z'
+    done_at: '2026-12-19T14:32:10.898805+00:00'
+    evidence: 'Integrated rebased commit 2c59e79e34698663dc5f854d0e4bfc1691bcf6a0
+      (byte-identical non-plan.yaml content to eea482b8; reverted 34cf4af2 per Architect
+      local:sig_f3474f8a3ac04741affad98e9af23c52) onto ux/experience-rebuild and cleaned
+      worktree/branch (reclaimed 5,422,780 KB; 167,011,280 KB free).
+
+      Deliverables:
+
+      - [S1/S1-runner] Retired blanket PROCESS_TEST / serial() across 700+ integration
+      tests, keeping tightly scoped discovery_serial() (CITO_PROCESS_DISCOVERY_ROOT_PID
+      tests) and desktop_serial() + desktop_process_lock() (foreground CITO_UI_HEADLESS=0
+      / Relocation desktop tests); closed parallel fixture races across plugins/mod.rs,
+      settings_hubs.rs, settings_channels.rs, menu.rs, settlement.rs, mcp_and_inbox.rs,
+      discovery_and_setup.rs, render_stability.rs, oracle_e2e.rs, lazy_rendering.rs,
+      directory.rs; set bin/cito-test-runner default RUST_TEST_THREADS="${RUST_TEST_THREADS:-8}"
+      and updated distribution.rs assertion.
+
+      - [S2/S2-optA] Preserved -O for both !release and release Swift builds in crates/cito-native/build.rs
+      (-DCITO_HEADLESS_ORACLE !release only, OUT_DIR/cito-ui isolation, distribution.rs
+      mtime/staging invariants intact); added `[profile.dev.package."*"] opt-level
+      = 2` in Cargo.toml leaving [profile.release] and cito-native untouched; precompiled
+      static NSRegularExpression instances in !release-only src/macos/HeadlessOracle.swift
+      leaving all production src/macos/*.swift and crates/cito-native/src/** untouched
+      at 0.32.0.
+
+      - [S3] Added fast-fail (<1s) release_python() resolver (>=3.11) in crates/cito-native/tests/support/distribution.rs.
+
+      - [S4] Updated AGENTS.md Native Build & Test with scoped locks, parallel sandbox,
+      nextest, sccache, no artificial CARGO_BUILD_JOBS=3 / --test-threads=1 throttling,
+      and strict verification gradient in English-only vendor-neutral prose.
+
+      Verification on 2c59e79e (and identical non-plan.yaml tree eea482b8):
+
+      - cargo test --locked --workspace --lib --bins: 805 passed, 0 failed, 6 ignored
+      (119.49s)
+
+      - /opt/homebrew/bin/python3.11 packaging/test_release.py: 64 passed, 0 failed
+      (18.79s)
+
+      - cargo clippy --workspace --all-targets -- -D warnings: passed, 0 warnings
+      (92.35s)
+
+      - swiftc -O -warnings-as-errors typecheck (-D CITO_HEADLESS_ORACLE & release):
+      passed (11.30s, 9.89s)
+
+      - Preserved-target/ incremental `touch crates/cito-native/tests/native.rs &&
+      cargo test --locked --test native --no-run`: 9.47s (<= 30s)
+
+      - 8/8 strict codesign + 0/0 HeadlessOracle + cito v0.32.0: passed (0.60s)
+
+      - Full native on identical non-plan.yaml eea482b8 (preserved in /tmp/cito-v112-velocity-logs/revised-close-*.log):
+      two consecutive `cargo test --locked --test native` runs 731/731 passed (0 failed,
+      5 ignored) in 339.76s and 334.96s (<= 360s); `cargo nextest run --locked --test
+      native` 731/731 passed (0 failed, 5 skipped) in 309.42s (<= 325s).
+
+      - Warm sccache fresh-worktree probe logs preserved in /tmp/cito-v112-velocity-logs/precision-sccache-*.log
+      (+285 Rust cache hits, 0 extra misses on 34cf4af2; v112.gate will verify fresh-worktree
+      sccache directly on final HEAD).'
   - id: v112.gate
     name: 'Phase Gate (FULL): Verify S1..S4 Velocity Cure, Zero-Flake Parallel Stability
       (nextest <=325s / cargo test <=360s), Warm sccache Hits + Incremental Rebuild
