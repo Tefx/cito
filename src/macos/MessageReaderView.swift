@@ -149,49 +149,9 @@ final class MessageReaderView: NSView {
         var columnCorrection = 0
         var literalBlocks = Set<PresentationIntent?>()
         var unboundedLiteralBlocks = Set<PresentationIntent?>()
-        func markUnbounded() {
-            literalBlocks.insert(positionedIntent)
-            unboundedLiteralBlocks.insert(positionedIntent)
-        }
-        // Foundation positions the label, not the destination, title or reference.
-        // Only prove closure on this line; leave Markdown interpretation to Foundation.
-        func afterClosedTail(_ tail: Substring) -> Substring? {
-            var s = tail.dropFirst()
-            func consume(through end: Character, rejecting nested: Character? = nil) -> Bool {
-                while let c = s.popFirst() {
-                    if c == "\\" { _ = s.popFirst() }
-                    else if c == nested { return false }
-                    else if c == end { return true }
-                }
-                return false
-            }
-            // Quotes and angle brackets are ordinary characters in a reference name.
-            if tail.first == "[" { return consume(through: "]", rejecting: "[") ? s : nil }
-            guard tail.first == "(" else { return nil }
-            s = s.drop { $0 == " " || $0 == "\t" }
-            if s.first == "<" {
-                s = s.dropFirst()
-                guard consume(through: ">", rejecting: "<") else { return nil }
-            } else {
-                var parens = 0
-                while let c = s.first, c != " " && c != "\t" {
-                    s = s.dropFirst()
-                    if c == "\\" { _ = s.popFirst() }
-                    else if c == "(" { parens += 1 }
-                    else if c == ")" {
-                        if parens == 0 { return s }
-                        parens -= 1
-                    }
-                }
-                guard parens == 0 else { return nil }
-            }
-            let beforeSpace = s.startIndex
-            s = s.drop { $0 == " " || $0 == "\t" }
-            if s.first == ")" { return s.dropFirst() }
-            guard s.startIndex != beforeSpace, let quote = s.popFirst(), "\"'(".contains(quote),
-                  consume(through: quote == "(" ? ")" : quote, rejecting: quote == "(" ? "(" : nil) else { return nil }
-            s = s.drop { $0 == " " || $0 == "\t" }
-            return s.first == ")" ? s.dropFirst() : nil
+        func markUnbounded(_ intent: PresentationIntent?) {
+            literalBlocks.insert(intent)
+            unboundedLiteralBlocks.insert(intent)
         }
         let tick = UInt8(ascii: "`")
         func closingTicks(in bytes: Substring.UTF8View, count: Int) -> Range<String.Index>? {
@@ -203,49 +163,7 @@ final class MessageReaderView: NSView {
             }
             return nil
         }
-        func hasSameLineFollower(after index: Int, on line: Int) -> Bool {
-            for next in runs.dropFirst(index + 1) {
-                guard next.presentationIntent == positionedIntent,
-                      (next.inlinePresentationIntent ?? []).intersection([.lineBreak, .softBreak]).isEmpty else { break }
-                if let position = next.markdownSourcePosition { return position.startLine == line }
-            }
-            return false
-        }
-        func afterLabel(_ suffix: Substring, allowAutolink: Bool) -> Substring? {
-            var rest = suffix
-            while let c = rest.popFirst() {
-                if c == "\\" { _ = rest.popFirst() }
-                else if c == "`" {
-                    let more = rest.prefix { $0 == "`" }
-                    rest = rest[more.endIndex...]
-                    if let closing = closingTicks(in: rest.utf8, count: more.count + 1) {
-                        rest = rest[closing.upperBound...]
-                    }
-                } else if c == ">", allowAutolink { return rest }
-                else if c == "]" {
-                    return rest.first == "(" || rest.first == "[" ? afterClosedTail(rest) : rest
-                }
-            }
-            return nil
-        }
-        // Empty labels vanish from Foundation's runs. Only inspect source not
-        // owned by a positioned run; positionless images have their own pass.
-        func checkElidedTrailingLinks(_ suffix: Substring) -> Bool {
-            var rest = suffix
-            while let c = rest.popFirst() {
-                if c == "\\" { _ = rest.popFirst() }
-                else if c == "!", rest.first == "[" { rest = rest.dropFirst() }
-                else if c == "[" {
-                    guard rest.popFirst() == "]", let after = afterClosedTail(rest) else { return false }
-                    literalBlocks.insert(positionedIntent)
-                    rest = after
-                }
-            }
-            return true
-        }
-        var lineOriginAnchor = (line: 0, byteOffset: 0, column: 1)
-        var lineFloor = (line: 0, index: source.startIndex)
-        var blockOpeningLine: [PresentationIntent?: Int] = [:]
+        var hardBreakColumns: [Int: Int] = [:]
         var literalRuns: [Int: String] = [:]
         var positions = [ClosedRange<Int>?](repeating: nil, count: runs.count)
         for (index, run) in runs.enumerated() {
@@ -253,31 +171,56 @@ final class MessageReaderView: NSView {
                 positionedIntent = run.presentationIntent
                 lineCorrection = 0
                 logicalLine = 0
+                columnCorrection = 0
             }
+            guard !unboundedLiteralBlocks.contains(positionedIntent) else { continue }
             let inline = run.inlinePresentationIntent ?? []
             guard let position = run.markdownSourcePosition else {
-                if inline.contains(.lineBreak), lines.indices.contains(physicalLine - 1),
-                   lines[physicalLine - 1].last == "\\" { lineCorrection += 1 }
-                if inline.contains(.lineBreak) || inline.contains(.softBreak) {
-                    physicalLine += 1
+                if inline.contains(.lineBreak), physicalLine > 0, physicalLine < lines.count,
+                   lines[physicalLine - 1].last == "\\" {
+                    let prevEndCol = lines[physicalLine - 1].utf8.count - columnCorrection
+                    let nextPrefix = lines[physicalLine].utf8.prefix { $0 == 32 || $0 == 9 || $0 == 62 }.count
+                    lineCorrection += 1
+                    columnCorrection = nextPrefix - (prevEndCol + 1)
+                    hardBreakColumns[physicalLine + 1] = columnCorrection
+                }
+                if inline.contains(.lineBreak) || inline.contains(.softBreak) { continue }
+                if run.link != nil, run.imageURL == nil {
+                    // A leading GFM autolink can lack coordinates. Treat a text
+                    // match as provisional until both block fences are proven.
+                    let urlText = String(String.UnicodeScalarView(parsed[run.range].unicodeScalars))
+                    let following = runs[(index + 1)...]
+                    let candidate: Int?
+                    if let next = following.first, next.presentationIntent == positionedIntent,
+                       let nextPos = next.markdownSourcePosition {
+                        candidate = nextPos.startLine + lineCorrection
+                    } else {
+                        let next = following.first { $0.markdownSourcePosition != nil }
+                        let upper = min(lines.count, (next?.markdownSourcePosition?.startLine ?? (lines.count + 1)) - 1)
+                        candidate = (physicalLine..<max(physicalLine, upper)).first { lines[$0].contains(urlText) }.map { $0 + 1 }
+                    }
+                    guard !urlText.isEmpty, !urlText.contains(where: \.isNewline), let line = candidate,
+                          lines.indices.contains(line - 1), lines[line - 1].contains(urlText) else {
+                        markUnbounded(positionedIntent)
+                        continue
+                    }
+                    physicalLine = line
+                    logicalLine = line - lineCorrection
+                    positions[index] = line...line
                 } else if positionedIntent?.components.first?.kind != .thematicBreak,
                           run.imageURL == nil || literalBlocks.contains(positionedIntent) ||
                           positionedIntent?.components.first?.kind != .paragraph ||
                           String(String.UnicodeScalarView(parsed[run.range].unicodeScalars)) != "\u{FFFC}" {
-                    markUnbounded()
+                    markUnbounded(positionedIntent)
                 }
                 continue
             }
-            // A literal block can still have a proven physical extent. Keep
-            // positioning its remaining runs unless a boundary was lost.
-            guard !unboundedLiteralBlocks.contains(positionedIntent) else { continue }
-            defer { if positions[index] == nil { markUnbounded() } }
+            defer { if positions[index] == nil { markUnbounded(positionedIntent) } }
             let start = position.startLine + lineCorrection
             var end = position.endLine + lineCorrection
             guard start > 0, start <= end, end <= lines.count else { continue }
             if logicalLine != position.startLine { columnCorrection = 0 }
             logicalLine = position.endLine
-            var runUpperBoundOnEnd: String.Index?
             if start == end, inline.contains(.inlineHTML) {
                 let raw = String(String.UnicodeScalarView(parsed[run.range].unicodeScalars))
                 let parts = raw.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
@@ -293,11 +236,8 @@ final class MessageReaderView: NSView {
                     } else {
                         literalBlocks.insert(positionedIntent)
                     }
-                    runUpperBoundOnEnd = closing.upperBound
                     let bytes = lines[end - 1].utf8
-                    let afterHTML = bytes.distance(from: bytes.startIndex, to: closing.upperBound)
-                    columnCorrection = afterHTML - position.endColumn
-                    lineOriginAnchor = (end, afterHTML, position.endColumn + 1)
+                    columnCorrection = bytes.distance(from: bytes.startIndex, to: closing.upperBound) - position.endColumn
                 }
             } else if start == end, inline.contains(.code) {
                 // Code text has already replaced newlines with spaces. Use
@@ -327,63 +267,33 @@ final class MessageReaderView: NSView {
                 }
                 guard let closing else { continue }
                 let bytes = lines[end - 1].utf8
-                runUpperBoundOnEnd = closing.upperBound
                 let afterTicksByte = bytes.distance(from: bytes.startIndex, to: closing.upperBound)
                 if end > start {
                     // Foundation counts every closing tick before the next run.
                     columnCorrection = afterTicksByte - ticks - position.endColumn
-                    lineOriginAnchor = (end, afterTicksByte, position.endColumn + ticks + 1)
                 } else if afterTicksByte - ticks != position.endColumn + columnCorrection { continue }
             }
-            let line = lines[end - 1]
-            let hasLabel = run.link != nil || run.imageURL != nil
-            if lineOriginAnchor.line != end {
-                // Continuation indentation may have been stripped before inline
-                // columns were measured. Rebase once at the first run on the line.
-                let prefix = line.utf8.prefix { $0 == 32 || $0 == 9 || $0 == 62 }.count
-                let column = start == end ? position.startColumn : 1
-                let offset = start == end && hasLabel && prefix > 0 && line.dropFirst(prefix).first == "["
-                    ? prefix + 1 : max(prefix, column - 1)
-                lineOriginAnchor = (end, offset, column)
-            }
-            if lineFloor.line != end { lineFloor = (end, line.startIndex) }
-            func sourceIndex(at column: Int) -> String.Index {
-                let offset = lineOriginAnchor.byteOffset + max(0, column - lineOriginAnchor.column)
-                let index = line.utf8.index(line.startIndex, offsetBy: offset, limitedBy: line.endIndex) ?? line.endIndex
-                return max(lineFloor.index, index)
-            }
-            var myAfterIndex = runUpperBoundOnEnd ?? sourceIndex(at: position.endColumn + 1)
-            // A follower can share the logical line even across a multiline title.
-            // Prove the label's physical tail before considering any following run.
-            if hasLabel {
-                let endsLabel = index + 1 == runs.count || runs[index + 1].presentationIntent != positionedIntent ||
-                    runs[index + 1].link != run.link || runs[index + 1].imageURL != run.imageURL
-                if endsLabel {
-                    guard let after = afterLabel(line[myAfterIndex...], allowAutolink: start == end && run.imageURL == nil) else { continue }
-                    myAfterIndex = after.startIndex
-                }
-            }
-            if !hasSameLineFollower(after: index, on: position.endLine) {
-                var rest = line[myAfterIndex...]
-                if !hasLabel, start == end, !inline.contains(.inlineHTML), !inline.contains(.blockHTML), runUpperBoundOnEnd == nil {
-                    // Plain runs own literal brackets too. Advance over the raw
-                    // spelling of escaped punctuation and decoded entities.
-                    rest = line[sourceIndex(at: position.startColumn)...]
-                    for _ in String(String.UnicodeScalarView(parsed[run.range].unicodeScalars)) {
-                        guard let c = rest.popFirst() else { break }
-                        if c == "\\", let next = rest.first, next.isASCII && (next.isPunctuation || next.isSymbol) {
-                            _ = rest.popFirst()
-                        } else if c == "&", let stop = rest.firstIndex(where: { !$0.isLetter && !$0.isNumber && $0 != "#" }),
-                                  rest[stop] == ";" { rest = rest[rest.index(after: stop)...] }
-                    }
-                }
-                guard checkElidedTrailingLinks(rest) else { continue }
-            }
-            lineFloor.index = myAfterIndex
             if position.startLine == position.endLine { lineCorrection += end - start }
             physicalLine = end
             positions[index] = start...end
-            if blockOpeningLine[positionedIntent] == nil { blockOpeningLine[positionedIntent] = start }
+        }
+        // Foundation alone decides whether a boundary splits Markdown syntax.
+        var fastOptions = options
+        fastOptions.appliesSourcePositionAttributes = false
+        var fenceToken = "<!--cito-fence-->"
+        var suffix = 0
+        while source.contains(fenceToken) {
+            suffix += 1
+            fenceToken = "<!--cito-fence-\(suffix)-->"
+        }
+        func quoteDepth(_ intent: PresentationIntent?) -> Int {
+            intent?.components.count { $0.kind == .blockQuote } ?? 0
+        }
+        func fenceProbe(afterLine k: Int, quoteDepth: Int) -> AttributedString? {
+            let q = String(repeating: "> ", count: quoteDepth)
+            var probe = source
+            probe.insert(contentsOf: "\n\(q)\n\(q)\(fenceToken)\n\(q)\n", at: lines[k - 1].endIndex)
+            return try? AttributedString(markdown: probe, options: fastOptions)
         }
         // Positionless runs cannot claim lines owned by a later block.
         var nextLine = lines.count + 1
@@ -394,8 +304,9 @@ final class MessageReaderView: NSView {
         // Image positions only cover alt text. Where neighboring runs bound
         // the syntax on this line, take the literal image between them. Keep
         // whole source lines when the parser doesn't give us those boundaries.
+        lazy var imageCount = parsed.runs.count { $0.imageURL != nil }
         var imageLines = IndexSet()
-        var checkedImageGap: (range: Range<Int>, bounded: Bool)?
+        var checkedImageGap: (range: Range<Int>, depth: Int, bounded: Bool)?
         var precedingLine: Int?
         for (index, (position, followingLine)) in zip(positions, followingLines).enumerated() {
             if let position { precedingLine = position.upperBound }
@@ -405,13 +316,14 @@ final class MessageReaderView: NSView {
             let leftLine = index > 0 ? positions[index - 1]?.upperBound : nil
             let rightLine = index + 1 < runs.count ? positions[index + 1]?.lowerBound : nil
             if let line = position?.lowerBound, position?.upperBound == line,
-               runs[index].markdownSourcePosition?.startLine == line,
+               runs[index].markdownSourcePosition?.startLine == line || hardBreakColumns[line] != nil,
                leftLine == line || rightLine == line, before?.imageURL == nil, after?.imageURL == nil {
                 let bytes = lines[line - 1].utf8
                 // Foundation columns are one-based UTF-8 byte columns, and
                 // endColumn is inclusive. Only slice between proven neighbors.
-                let lower = leftLine == line ? before?.markdownSourcePosition?.endColumn ?? 0 : 0
-                let upper = rightLine == line ? (after?.markdownSourcePosition?.startColumn ?? 1) - 1 : bytes.count
+                let correction = hardBreakColumns[line] ?? 0
+                let lower = leftLine == line ? (before?.markdownSourcePosition?.endColumn ?? 0) + correction : 0
+                let upper = rightLine == line ? (after?.markdownSourcePosition?.startColumn ?? 1) - 1 + correction : bytes.count
                 if lower >= 0, lower < upper, upper <= bytes.count {
                     let gap = String(decoding: bytes.dropFirst(lower).prefix(upper - lower), as: UTF8.self)
                     if let start = gap.range(of: "!["), let end = gap.lastIndex(where: { $0 == ")" || $0 == "]" }),
@@ -427,28 +339,19 @@ final class MessageReaderView: NSView {
                 // a closed neighbor cannot prove a multiline image's extent.
                 let lower = precedingLine ?? 0
                 let gap = lower..<max(lower, min(lines.count, followingLine - 1))
-                if checkedImageGap?.range != gap {
-                    var bounded: Bool?
-                    for line in gap where lines[line].contains("![") {
-                        imageLines.insert(line + 1)
-                        var rest = lines[line]
-                        while bounded != false, let bang = rest.range(of: "![") {
-                            let afterBang = rest[bang.upperBound...]
-                            guard afterBang.first == "]" else { bounded = false; break }
-                            let tail = afterBang.dropFirst()
-                            if tail.first == "(" || tail.first == "[" {
-                                guard let after = afterClosedTail(tail) else { bounded = false; break }
-                                rest = after
-                            } else { rest = tail }
-                            bounded = true
-                        }
+                let depth = quoteDepth(runs[index].presentationIntent)
+                if checkedImageGap?.range != gap || checkedImageGap?.depth != depth {
+                    let candidates = gap.filter { lines[$0].contains("![") }
+                    for line in candidates { imageLines.insert(line + 1) }
+                    let bounded = !candidates.isEmpty && candidates.allSatisfy { line in
+                        guard lines[line].contains("![]") else { return false }
+                        if line + 1 == lines.count { return true }
+                        guard let check = fenceProbe(afterLine: line + 1, quoteDepth: depth) else { return false }
+                        return check.runs.count { $0.imageURL != nil } == imageCount
                     }
-                    checkedImageGap = (gap, bounded == true)
+                    checkedImageGap = (gap, depth, bounded)
                 }
-                if checkedImageGap?.bounded != true {
-                    literalBlocks.insert(runs[index].presentationIntent)
-                    unboundedLiteralBlocks.insert(runs[index].presentationIntent)
-                }
+                if checkedImageGap?.bounded != true { markUnbounded(runs[index].presentationIntent) }
             }
         }
         // If a literal image shares a folded span whose columns are no
@@ -496,18 +399,98 @@ final class MessageReaderView: NSView {
             let trimmed = underline.trimmingCharacters(in: .whitespaces)
             return !trimmed.isEmpty && trimmed.allSatisfy { $0 == (level == 1 ? "=" : "-") }
         }
+        struct Signature: Equatable {
+            let block: Int
+            let kind: PresentationIntent.Kind?
+            let text: String
+            let inline: InlinePresentationIntent
+            let link, image: URL?
+        }
+        func signatures(of attr: AttributedString, throughBlock limit: Int, beforeFence: Bool = false) -> [Signature] {
+            var result: [Signature] = []
+            var previous: PresentationIntent?
+            var ordinal = 0
+            for run in attr.runs {
+                let text = String(String.UnicodeScalarView(attr[run.range].unicodeScalars))
+                if text.contains(fenceToken) {
+                    // A URL in an elided definition can precede the actual autolink.
+                    // An upper fence must not count runs beyond that candidate.
+                    if beforeFence { break }
+                    continue
+                }
+                if ordinal == 0 || previous != run.presentationIntent {
+                    ordinal += 1
+                    if ordinal > limit { break }
+                    previous = run.presentationIntent
+                }
+                result.append(Signature(block: ordinal, kind: previous?.components.first?.kind, text: text,
+                    inline: run.inlinePresentationIntent ?? [], link: run.link, image: run.imageURL))
+            }
+            return result
+        }
+        // Dropping positions coalesces adjacent runs just as fastOptions does.
+        lazy var baseline: [Signature] = {
+            var normalized = parsed
+            normalized.markdownSourcePosition = nil
+            return signatures(of: normalized, throughBlock: .max)
+        }()
+        func plainScalars(_ attr: AttributedString) -> Int {
+            attr.runs.reduce(0) { count, run in
+                let inline = run.inlinePresentationIntent ?? []
+                return inline.intersection([.code, .inlineHTML, .blockHTML]).isEmpty
+                    ? count + attr[run.range].unicodeScalars.count : count
+            }
+        }
+        lazy var originalScalars = plainScalars(parsed)
+        func hasElidedLink(in span: Substring) -> Bool {
+            func escaped(_ index: String.Index) -> Bool {
+                !span[..<index].reversed().prefix { $0 == "\\" }.count.isMultiple(of: 2)
+            }
+            var probe = source
+            for match in span.ranges(of: "[]").reversed() {
+                let start = match.lowerBound
+                if escaped(start) { continue }
+                if start > span.startIndex, span[span.index(before: start)] == "!", !escaped(span.index(before: start)) { continue }
+                probe.insert("\\", at: start)
+            }
+            guard probe.utf8.count > source.utf8.count,
+                  let check = try? AttributedString(markdown: probe, options: fastOptions) else { return false }
+            return plainScalars(check) > originalScalars
+        }
         // Only a fully bounded block may release later lines to a positionless rule.
+        var blockOpeningLine: [PresentationIntent?: Int] = [:]
         var literalBlockEndLine: [PresentationIntent?: Int] = [:]
-        if !literalBlocks.isEmpty {
-            for (run, position) in zip(runs, positions) {
-                let intent = run.presentationIntent
-                guard let position, literalBlocks.contains(intent), !unboundedLiteralBlocks.contains(intent) else { continue }
-                literalBlockEndLine[intent] = max(literalBlockEndLine[intent] ?? 0, position.upperBound)
+        var ordinal = 0
+        var first = 0
+        while first < runs.count {
+            let intent = runs[first].presentationIntent
+            let end = runs[(first + 1)...].firstIndex { $0.presentationIntent != intent } ?? runs.count
+            defer { first = end }
+            ordinal += 1
+            let extent = positions[first..<end].lazy.compactMap { $0 }
+            guard !unboundedLiteralBlocks.contains(intent), let openLine = extent.first?.lowerBound,
+                  let maxEnd = extent.map(\.upperBound).max() else { continue }
+            blockOpeningLine[intent] = openLine
+            let closeLine = maxEnd + (hasSetextUnderline(intent, openingLine: openLine, afterEndLine: maxEnd) ? 1 : 0)
+            let span = source[lines[openLine - 1].startIndex..<lines[closeLine - 1].endIndex]
+            switch intent?.components.first?.kind {
+            case .paragraph, .header:
+                if span.contains("[") || runs[first..<end].contains(where: { $0.link != nil || $0.imageURL != nil }) {
+                    func preservesBlock(after line: Int) -> Bool {
+                        guard let check = fenceProbe(afterLine: line, quoteDepth: quoteDepth(intent)) else { return false }
+                        return signatures(of: check, throughBlock: ordinal, beforeFence: line == closeLine)
+                            .elementsEqual(baseline.prefix { $0.block <= ordinal })
+                    }
+                    guard closeLine == lines.count || preservesBlock(after: closeLine),
+                          runs[first].markdownSourcePosition != nil || openLine == 1 || preservesBlock(after: openLine - 1) else {
+                        markUnbounded(intent)
+                        continue
+                    }
+                    if !literalBlocks.contains(intent), span.contains("[]"), hasElidedLink(in: span) { literalBlocks.insert(intent) }
+                }
+            default: break
             }
-            for (intent, endLine) in literalBlockEndLine where
-                hasSetextUnderline(intent, openingLine: blockOpeningLine[intent] ?? endLine, afterEndLine: endLine) {
-                literalBlockEndLine[intent] = endLine + 1
-            }
+            if literalBlocks.contains(intent) { literalBlockEndLine[intent] = closeLine }
         }
         func appendLiteral(_ value: String) {
             result.append(NSAttributedString(string: value, attributes: [.font: base, .foregroundColor: NSColor.labelColor]))

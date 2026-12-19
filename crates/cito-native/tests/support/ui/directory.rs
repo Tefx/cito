@@ -8328,6 +8328,132 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
     };
     let docs = format!("[Docs]({url})");
     let image = format!("![alt]({url})");
+    let check_followed = |source: &str, rendered: &str, excerpt: &str, label: &str, bold: &str| {
+        let body = check_body(source, rendered);
+        let runs = body["runs"].as_array().unwrap();
+        let links: Vec<_> = runs.iter().filter(|r| r["link"] != "").collect();
+        assert_eq!(links.len(), usize::from(!label.is_empty()), "{source:?}");
+        if let Some(link) = links.first() {
+            assert_eq!(link["link"], url);
+            assert_eq!(link["text"], label);
+            assert_eq!(link["bold"], source.contains("**[Docs]"));
+        }
+        assert!(runs.iter().any(|r| r["text"] == bold && r["bold"] == true));
+        if source.contains("`code`") {
+            assert!(runs
+                .iter()
+                .any(|r| r["text"] == "code" && r["monospace"] == true));
+        }
+        assert_eq!(
+            inspect(&f, p).directory("act_msg:personal:one")["text"],
+            excerpt
+        );
+    };
+    for (prefix, continuation, marker, rule) in [
+        ("", "", "", "\n\n***"),
+        ("> ", "> ", "▎ ", "\n>\n> ***"),
+        ("- ", "  ", "• ", "\n\n  ***"),
+    ] {
+        check_followed(
+            &format!("{prefix}Line\\\n{continuation}{docs} **after**{rule}"),
+            &format!("{marker}Line\nDocs after\n\n⸻"),
+            "Line",
+            "Docs",
+            "after",
+        );
+        check_followed(
+            &format!("{prefix}{url} **now**{rule}"),
+            &format!("{marker}{url} now\n\n⸻"),
+            &format!("{url} now"),
+            url,
+            "now",
+        );
+    }
+    for (token, visible, label) in [
+        (format!("**{docs}**"), "Docs".into(), "Docs"),
+        (format!("`code` {docs}"), "code Docs".into(), "Docs"),
+        (
+            format!("``one\ntwo`` `code` {docs}"),
+            "one two code Docs".into(),
+            "Docs",
+        ),
+        (
+            format!("<span\n a='x'>`code`</span> {docs}"),
+            "<span\n a='x'>code</span> Docs".into(),
+            "Docs",
+        ),
+        (format!("<{url}>"), url.into(), url),
+        (image.clone(), image.clone(), ""),
+        (format!("Before {image}"), format!("Before {image}"), ""),
+    ] {
+        check_followed(
+            &format!("Line\\\n{token} **after**"),
+            &format!("Line\n{visible} after"),
+            "Line",
+            label,
+            "after",
+        );
+    }
+    check_followed(
+        &format!("Line  \n{docs} **after**"),
+        "Line\nDocs after",
+        "Line",
+        "Docs",
+        "after",
+    );
+    for text in [format!("Go to {url}"), format!("({url})")] {
+        check_followed(
+            &format!("{text} **now**\n\n***"),
+            &format!("{text} now\n\n⸻"),
+            &format!("{text} now"),
+            url,
+            "now",
+        );
+    }
+    check_tail(
+        &format!("Line1\\\nLine2\\\n{docs}"),
+        "Line1\nLine2\nDocs",
+        "Docs",
+        url,
+    );
+    check_link(&format!("{url}\n\n***"), url, "");
+    for separator in ["\n", "\n\n"] {
+        let first = "https://id.example.com/1";
+        let second = "https://id.example.com/2";
+        let pair = format!("{first}{separator}{second}");
+        let body = check_body(&format!("{pair}\n\n***"), &format!("{pair}\n\n⸻"));
+        let links: Vec<_> = body["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["link"] != "")
+            .map(|r| {
+                assert_eq!(r["text"], r["link"]);
+                r["link"].as_str().unwrap()
+            })
+            .collect();
+        assert_eq!(links, [first, second]);
+        assert_eq!(
+            inspect(&f, p).directory("act_msg:personal:one")["text"],
+            first
+        );
+    }
+    for source in [
+        format!("Line\\\n[Docs]({url} \"a\n    ---\nb\") **after**\n\n***"),
+        format!("[{url}]({url} \"a\n    ---\nb\") after"),
+        format!("[\n{url}\n]({url})\n\n***"),
+        format!("[\n{url}]({url})\n\n***"),
+        format!("[ref]: {url}\n\n{url}\n\n***"),
+    ] {
+        check_tail(&source, &source, "", "");
+    }
+    check_tail("See []()\n\n***", "See []()\n\n⸻", "", "");
+    check_tail(
+        &format!("{docs} `[]()` <span title=\"[]\">body</span> <!--cito-fence-->\n\n***"),
+        "Docs []() <span title=\"[]\">body</span> <!--cito-fence-->\n\n⸻",
+        "Docs",
+        url,
+    );
     for (token, text, label) in [(&docs, "Docs", "Docs"), (&image, image.as_str(), "")] {
         for foreign in ["<span title=\"[draft](\">body</span>", "then [draft]("] {
             for (raw, visible) in [
