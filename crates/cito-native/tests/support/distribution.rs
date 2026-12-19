@@ -498,7 +498,7 @@ fn repository_wrappers_dispatch_relocatably_and_test_runner_isolates_environment
         .lines()
         .filter_map(|l| l.split_once('='))
         .collect::<std::collections::BTreeMap<_, _>>();
-    assert_eq!(env["RUST_TEST_THREADS"], "8");
+    assert_eq!(env["RUST_TEST_THREADS"], "6");
     assert!(!env.contains_key("CITO_WRAPPER_SENTINEL"));
     assert!(
         !std::path::Path::new(env["HOME"]).exists(),

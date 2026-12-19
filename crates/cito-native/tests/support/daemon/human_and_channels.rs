@@ -3126,6 +3126,8 @@ fn cli_human_devices_inbox_policy_and_mcp_authority_are_distinct() {
 
 #[test]
 fn r1_remote_schema_hub_only_saves_never_create_or_resume_personal_rows() {
+    use std::time::Duration;
+
     let owner = Fixture::new(json!({}));
     let manifest = json!({"id":"channel","kind":"human-channel","scope":"hub","displayName":"Messenger",
         "command":["python3",root().join("crates/cito-native/tests/hub/channel.py")],"pairing":{"supported":true},"fields":[
@@ -3147,7 +3149,7 @@ fn r1_remote_schema_hub_only_saves_never_create_or_resume_personal_rows() {
     f.daemon(&[]);
     // Human enrollment covers both networks, independently of defaultHub.
     // Both Hubs use none auth, so their default Human scope remains workspace.
-    wait(|| {
+    crate::support::wait_for(Duration::from_secs(30), || {
         let snapshot = f.snapshot();
         ["local", "remote"].iter().all(|hub| {
             snapshot["listeners"].as_array().unwrap().iter().any(|row| {

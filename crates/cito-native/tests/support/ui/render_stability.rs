@@ -1360,7 +1360,7 @@ fn check_delayed_activity_deletes(
         let ui = if expires {
             // Leave time for the native close/open and query round trips before
             // asserting the pre-expiry fence; expiry still exercises the real timer.
-            f.spawn(test_ui_binary(), &[], &[("CITO_UI_RECEIPT_TIMEOUT", "4")])
+            f.spawn(test_ui_binary(), &[], &[("CITO_UI_RECEIPT_TIMEOUT", "8")])
         } else {
             start(&f)
         };

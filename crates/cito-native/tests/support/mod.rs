@@ -61,7 +61,7 @@ pub fn wait(predicate: impl FnMut() -> bool) {
     wait_for(Duration::from_secs(20), predicate);
 }
 #[track_caller]
-fn wait_for(timeout: Duration, mut predicate: impl FnMut() -> bool) {
+pub(crate) fn wait_for(timeout: Duration, mut predicate: impl FnMut() -> bool) {
     let until = Instant::now() + timeout;
     loop {
         if predicate() {

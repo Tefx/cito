@@ -19,9 +19,11 @@ fi
 if [ -n "${CITO_TEST_SNAPSHOT_DIR:-}" ]; then
   set -- /usr/bin/env CITO_TEST_SNAPSHOT_DIR="$CITO_TEST_SNAPSHOT_DIR" "$@"
 fi
+# Give concurrent fixtures headroom above macOS's low default FD limit.
+ulimit -Sn 4096 2>/dev/null || true
 # env -i prevents inherited credentials, plugin paths and harness homes leaking in.
 env -i PATH="$PATH" TMPDIR="$scratch" CITO_TEST_SCRATCH_DIR="$scratch" HOME="$root/home" USER=alice \
-  RUST_TEST_THREADS="${RUST_TEST_THREADS:-8}" \
+  RUST_TEST_THREADS="${RUST_TEST_THREADS:-6}" \
   CITO_STATE_DIR="$root/state" CITO_CONFIG_PATH="$root/state/config.json" \
   CITO_DAEMON_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')" \
   CITO_DISABLE_UI=1 CITO_UI_HEADLESS=1 \
