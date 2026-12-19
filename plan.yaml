@@ -86481,7 +86481,7 @@ phases:
 - id: v111
   name: 'V111 C5 Foundation Boundary-Fence Oracle (Pi_down) & Full eec5c6f4..HEAD
     Acceptance Gate [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]'
-  status: pending
+  status: in_progress
   gate: 'v111.c5-boundary-fence-pivot is DONE and v111.gate (gate-reviewer, no_repo_change)
     emits a fresh independent gate.report.v2 (0 exemptions, immutable per-SHA /tmp/cito-v111-gate.delta-<sha8>.report.json
     or /tmp/cito-v111-gate.full-<sha8>.report.json) PASS auditing the complete cumulative
@@ -86527,7 +86527,7 @@ phases:
   - id: v111.c5-boundary-fence-pivot
     name: C5 Foundation Boundary-Fence Oracle (PIVOT_PI_DOWN) & G10 Regression + Release
       Closure
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Human-authorized\
       \ Option A1 (`local:sig_864aa37d2caa4b2d9004a1d280162370`, matching the repo's\
@@ -86701,6 +86701,8 @@ phases:
     - docs/EXPERIENCE.md
     - AGENTS.md
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-19T05:24:41.810081Z'
   - id: v111.gate
     name: Independent Cumulative eec5c6f4..HEAD Acceptance Gate (v111, no_repo_change)
     status: pending
