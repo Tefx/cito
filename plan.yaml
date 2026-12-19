@@ -87043,7 +87043,7 @@ phases:
   - id: v111.repair-c5-image-ownership
     name: Repair C5 Image Ownership (Bounded Image Groups & Break-Scoped Gap Boundaries)
       (v111)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Upstream\
       \ Architect Arbitration `local:sig_26322018366a41b590ce6b3d16ad7308`, closing\
@@ -87176,3 +87176,25 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-19T06:58:53.669222Z'
+    done_at: '2026-12-19T07:17:50.332378+00:00'
+    evidence: 'Implemented and fast-forwarded commit 1037e61e0121db74e1b656b5641cfaebd067e5b5
+      (ux/experience-rebuild), closing V111-C5-BOUNDED-IMAGE-PAIR-SUPPRESSES-NEIGHBOR-RUNS
+      and V111-C5-IMAGE-GAP-CLAIMS-POSITIONED-NEIGHBORS inside src/macos/MessageReaderView.swift:301-406
+      without adding a second Markdown parser or reintroducing deleted inline lexers
+      (removed lastEmptyImageLine, grouped contiguous same-intent image runs with
+      empty-alt/fence-proof guards, replaced proven-image equality with (imageURL,
+      unicodeScalars) + per-parse (line, quoteDepth) memoization, and scoped checkedImageGap
+      endpoints using Boundary(line, index, intent) + hasBreak). Strengthened and
+      expanded crates/cito-native/tests/support/ui/directory.rs:9050-9235 to 45 producer-backed
+      AppKit cases (zero raw **after** acceptance on bounded image pairs, separated
+      & contiguous pairs across root/quote/list, code/HTML/![alt] positioned-neighbor
+      both directions, negative multiline controls, inert attachments, ActivityExcerpt,
+      byte-exact Copy/Details, and zero passive ACKs). Verified in isolated worktree
+      (logs /tmp/cito-v111-c5-ownership.f0Vyz1/): empty frozen diffs (6d554914..HEAD
+      core/site/packaging, 134e3cf4..HEAD C4/sibling Swift), cargo fmt --check, git
+      diff --check, both Swift -warnings-as-errors typechecks, Clippy -D warnings,
+      ui::directory 61/61 (305.22s), ui::render_stability::activity_ 4/4 (27.21s),
+      cargo build --locked --release (cito v0.32.0), 8/8 strict codesign, 0/0 HeadlessOracle
+      (nm/strings), and isolated packaged daemon <-> AppKit smoke (reopen ACK 0->1->0,
+      clean exit). Removed worktree/branch (+1,971,272 KB reclaimed), synced CodeGraph
+      (3 files, 142 nodes).'
