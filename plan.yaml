@@ -87381,7 +87381,7 @@ phases:
       145 nodes).'
   - id: v111.repair-c5-full-doc-references
     name: Repair C5 Full-Document Reference Proof (Pi_down) (v111)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Implements\
       \ Architect Arbitration `local:sig_5f567dc2c22f4705a05880975bfba046` closing\
@@ -87521,3 +87521,30 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-19T08:22:45.948999Z'
+    done_at: '2026-12-19T08:50:01.799193+00:00'
+    evidence: 'Implemented and fast-forwarded commit 7f06f69f4ea9b244949d6c919e7aab5c5a6f4f98
+      (ux/experience-rebuild), closing V111-C5-DETACHED-DEFINITIONS-DIVERGE-FROM-DOCUMENT
+      via PIVOT_PI_DOWN inside src/macos/MessageReaderView.swift:338-404 without adding
+      a second Markdown parser or reintroducing deleted inline lexers: deleted definitions,
+      LineContent, lineContent, and originalLine completely; kept standalone fastOptions
+      fast path on direct match (!candidate.hasSuffix("]") && clean gap && !hasLinks,
+      falling through to full-document proof on mismatch so mixed reference+inline
+      groups like ![alt][r]![](y) resolve cleanly while preserving 250-image fast
+      path); verified contextual/reference image ownership via single in-place full-document
+      source substitution with collision-free punctuation-bounded imageToken (",citoimg0,"
+      checked against source, parsed.unicodeScalars, and non-image scalar projection
+      originalContent.scalars) parsed once with options proving remaining image runs
+      minus group, exact non-image link sequence, and non-image decoded scalar stream
+      equality after token removal. Added 37 daemon-backed AppKit regression cases
+      in crates/cito-native/tests/support/ui/directory.rs:9217-9384 (real_daemon_inbox_resolves_reference_images_in_their_document)
+      covering multiline [r]:\n  url, fenced-code and <pre>/<div> HTML [r]: decoys,
+      [Docs][r]![alt][r] **after**, mixed ![alt][r]![](y), _a_![alt][r]_b_, **![alt][r]**,
+      _![alt][r]_, 3-space-indented ![alt][r] _b_, cross-image token collision ,citoimg![alt][r]0,,
+      and quote/list siblings. Verified in isolated worktree (logs /tmp/cito-v111-full-ref.IgFN73/):
+      empty frozen diffs (6d554914..HEAD core/site/packaging, 134e3cf4..HEAD C4/sibling
+      Swift), cargo fmt --check, git diff --check, both Swift -warnings-as-errors
+      typechecks, Clippy -D warnings, ui::directory 62/62 (356.08s), ui::render_stability::activity_
+      4/4 (26.60s), cargo build --locked --release (cito v0.32.0), 8/8 strict codesign,
+      0/0 HeadlessOracle (nm/strings), isolated packaged daemon <-> AppKit smoke,
+      and exact-source AppKit italic font trait + 250-image probe. Removed worktree/branch
+      (+2,201,788 KB reclaimed), synced CodeGraph (2 files, 147 nodes).'
