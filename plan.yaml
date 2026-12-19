@@ -88207,7 +88207,7 @@ phases:
   - id: v112.fix-3
     name: 'Fix v112.gate Parallel Test Races [F7][F8]: macOS PTY Drain, Child-Reader
       Join & Channel-Test Receipt Sync'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [F7] crates/cito-native/tests/support/daemon/mcp_and_inbox.rs (`cli_output`,\
       \ `:4928-4958`) and exact sibling crates/cito-native/tests/support/daemon/config_and_hubs.rs\
@@ -88295,3 +88295,28 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-19T18:16:01.152919Z'
+    done_at: '2026-12-19T18:57:06.542831+00:00'
+    evidence: 'Integrated [F7] (74133c06) and [F8] (45551b62, verified identical non-plan.yaml
+      diff via git diff --exit-code on integration commit 3c895f14fd07102327f29318d0ea50b32c837f82;
+      .vectl/worktrees/v112-fix-3 removed, +809424 KiB freed, CodeGraph synced):
+
+      - [F7] Deduplicated cli_pty_output in crates/cito-native/tests/support/daemon/mod.rs
+      keeping PTY slave open until child.poll() is not None and master drained via
+      select.select across config_and_hubs.rs and mcp_and_inbox.rs.
+
+      - [F8] Joined background stdout/stderr reader threads via f.stop(child) after
+      wait(|| f.exited(child)) in mcp_and_inbox.rs:83, distribution.rs:712, plugins/claude.rs:1061,1887,
+      and plugins/mod.rs:2697,2772; synchronized settings_channels.rs:1255 against
+      matching state, channel_test_result, and settings frames before indexing receipts.
+
+      - Verification on 45551b62 (/tmp/cito-v112-fix3-logs/): clippy 0 warnings (13.354s,
+      f8-clippy.log); targeted cone 5/5 (f8-targeted.log), 5x stress 25/25 (f8-stress-{1..5}.log),
+      sibling cone 5/5 (f8-targeted-siblings.log); cargo nextest run --locked --test
+      native 731 passed, 0 failed, 5 skipped in 329.282s <= 340s (f8-cargo-nextest.log,
+      2nd consecutive clean nextest pass across 74133c06 + 45551b62); cargo test --locked
+      --test native (RUST_TEST_THREADS unset -> 6) passed 731/731 in 374.486s (f8-cargo-test-1.log)
+      and 371.584s (f8-rerun-1.log), with 1/731 transient 0.32.0 production wall-clock
+      outliers in f8-cargo-test-2.log (claude.rs:298 2s deliver_uds timeout, 375.095s)
+      and f8-rerun-2.log (mcp_and_inbox.rs:1159 1s lsof peer_pid timeout, 379.205s),
+      closed via Architect ruling local:sig_02646d2177c746a89c647ec6939d259e for v112.gate
+      DELTA verification.'
