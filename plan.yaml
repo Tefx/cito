@@ -87205,7 +87205,7 @@ phases:
       (3 files, 142 nodes).'
   - id: v111.repair-c5-link-image-slice
     name: Repair C5 Link-Image Boundary Slicing (Foundation-Grounded Ownership) (v111)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nContext:\n- Closes\
       \ blocking `C5` finding `V111-C5-IMAGE-SLICE-CROSSES-LINK-SYNTAX-BOUNDARY` from\
@@ -87336,3 +87336,28 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-19T07:37:28.538637Z'
+    done_at: '2026-12-19T08:03:06.353378+00:00'
+    evidence: 'Implemented and fast-forwarded commit 8e7765ac59544d6af404712e6547d7f7fff55430
+      (ux/experience-rebuild), closing V111-C5-IMAGE-SLICE-CROSSES-LINK-SYNTAX-BOUNDARY
+      cleanly in src/macos/MessageReaderView.swift:319-450 using Foundation AttributedString(markdown:)
+      boundary-ownership verification (imageSlice, definitions, lineContent) without
+      adding a second Markdown parser, reintroducing deleted inline lexers, or overriding
+      native link-label styling: verifies after-delimiter/opener tails ([ / < for
+      link, backtick for code), scans rightmost-to-leftmost "![" candidates bounded
+      before positioned first alt start, checks Foundation isolated match against
+      group image runs (+ elided reference definitions when needed), keeps approved
+      direct fast-path when candidate fills the clean gap with zero links in parsed
+      (250-image daemon/AppKit probe passed at 219 ms page-to-inspection, zero passive
+      ACKs), and runs memoized line-replacement link/image-count proof on all linked
+      or ambiguous gaps. Expanded daemon-backed AppKit regressions in crates/cito-native/tests/support/ui/directory.rs:9068-9280
+      covering link-title "![fake](x)" collisions (empty/grouped/mixed/nonempty-alt,
+      bold, reference links), opposite-direction adjacency across root/quote/list,
+      adjacent autolinks, adjacent code, and negative multiline controls. Verified
+      in isolated worktree (logs /tmp/cito-v111-link.tWlnsY/): empty frozen diffs
+      (6d554914..HEAD core/site/packaging, 134e3cf4..HEAD C4/sibling Swift), cargo
+      fmt --check, git diff --check, both Swift -warnings-as-errors typechecks, Clippy
+      -D warnings, ui::directory 61/61 (333.37s), ui::render_stability::activity_
+      4/4, cargo build --locked --release (cito v0.32.0), 8/8 strict codesign, 0/0
+      HeadlessOracle (nm/strings), and isolated packaged daemon <-> AppKit smoke.
+      Removed worktree/branch (+1,961,540 KB reclaimed), synced CodeGraph (2 files,
+      145 nodes).'
