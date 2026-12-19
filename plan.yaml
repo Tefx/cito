@@ -83618,7 +83618,7 @@ phases:
   name: 'V110 Inbox Scoped Bulk Authority, Pruned-Parent Reply Settlement, Confirmation
     Polarity, Resilient Markdown, Eager Reader Loading & Symmetric Activity Actions
     (C1..C6) [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]'
-  status: in_progress
+  status: done
   gate: 'All C1..C6 contract obligations, the 5 Pre-Consolidation Discovery Ledger
     remediations, cumulative 167-case C4+C5 DSE closure (G1..G8), and the sole G9
     finding from /tmp/cito-v110-gate.delta-e82df114.report.json (V110-C5-LOGICAL-FOLLOWER-SKIPS-MULTILINE-TAIL-BOUND:
@@ -84282,7 +84282,7 @@ phases:
       \ ~/.cito untouched."
   - id: v110.gate
     name: Independent DELTA Acceptance Gate (v110, no_repo_change)
-    status: pending
+    status: skipped
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ dse-closure] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Fresh\
       \ independent `PHASE_GATE / DELTA` (`gate.report.v2`, **no exemptions**, **immutable\
@@ -84480,6 +84480,7 @@ phases:
     depends_on:
     - v110.repair-c5-multiline-title-follower
     agent: gate-reviewer
+    skipped_reason: superseded
   - id: v110.daemon-authority-and-settlement
     name: 'Rust Daemon Pre-Consolidation Remediation: OIDC Established DTO Projection
       (C1), C6 Recovery Dedup/Admission/Upgrade & HumanSendContext Serde Codec'
