@@ -88386,7 +88386,7 @@ phases:
       DELTA verification.'
   - id: v112.fix-4
     name: Fix v112.gate [F9] Child-Reader Joins & AGENTS.md Nextest Runner Preference
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -88475,3 +88475,5 @@ phases:
     depends_on:
     - v112.fix-3
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-19T19:27:06.697539Z'
