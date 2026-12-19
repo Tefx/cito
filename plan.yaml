@@ -87575,14 +87575,15 @@ phases:
     unchanged and v1..v111 preserved: 0 failures across all tests/native.rs integration
     tests, workspace unit tests, and packaging/test_release.py; 8/8 strict codesign
     and 0/0 HeadlessOracle symbol preservation on 0.32.0 shipping binaries plus isolated
-    packaged smoke; two consecutive clean cargo test --locked --test native runs (no
-    --test-threads=1, 0 weakened assertions) each <= 360s and one clean cargo nextest
-    run --locked --test native (default concurrency, no .config/nextest.toml oversubscription
-    hack, 0 weakened assertions) <= 325s; warm sccache compile receipts: (a) fresh
-    detached /tmp worktree sccache --show-stats before/after showing real Rust cache
-    hits and 0 unexpected cache misses on cacheable third-party deps, and (b) preserved-target/
-    incremental cargo test --locked --test native --no-run <= 30s; English-only/vendor-neutral
-    AGENTS.md; clean git status.'
+    packaged smoke; bin/cito-test-runner raises soft FD limit (ulimit -Sn 4096 2>/dev/null
+    || true) and defaults RUST_TEST_THREADS to 6; two consecutive clean cargo test
+    --locked --test native runs (no --test-threads=1, 0 weakened assertions) each
+    <= 410s and one clean cargo nextest run --locked --test native (default concurrency,
+    no .config/nextest.toml oversubscription hack, 0 weakened assertions) <= 340s;
+    warm sccache compile receipts: (a) fresh detached /tmp worktree sccache --show-stats
+    before/after showing real Rust cache hits and 0 unexpected cache misses on cacheable
+    third-party deps, and (b) preserved-target/ incremental cargo test --locked --test
+    native --no-run <= 30s; English-only/vendor-neutral AGENTS.md; clean git status.'
   depends_on:
   - v111
   steps:
@@ -87789,7 +87790,7 @@ phases:
       sccache directly on final HEAD).'
   - id: v112.gate
     name: 'Phase Gate (FULL): Verify S1..S4 Velocity Cure, Zero-Flake Parallel Stability
-      (nextest <=325s / cargo test <=360s), Warm sccache Hits + Incremental Rebuild
+      (nextest <=340s / cargo test <=410s), Warm sccache Hits + Incremental Rebuild
       (<=30s) & 0.32.0 Preservation'
     status: pending
     description: 'step_type: gate
@@ -87799,15 +87800,18 @@ phases:
 
       Deliver:
 
-      - [G1] Contract & Diff Audit (S1..S4 + Architect Option A local:sig_997788e56b604a4a8f342145a27d73b0):
-      verify PROCESS_TEST / blanket serial() is retired with only tightly scoped discovery_serial()
+      - [G1] Contract & Diff Audit (S1..S4 + Architect Option A local:sig_997788e56b604a4a8f342145a27d73b0
+      + INTERNAL_CONTRACT_REPAIR local:sig_71a2a8a5f78d4cb296e14ad85c19b1ab): verify
+      PROCESS_TEST / blanket serial() is retired with only tightly scoped discovery_serial()
       and desktop_serial() guards at proven sites and all parallel fixture races (plugins/mod.rs:2948,
       settings_hubs.rs:5144 TOCTOU port(), settings_channels::same_id_daemon_receipt,
-      menu.rs:894, clipboard_rejoin) closed with zero weakened assertions; bin/cito-test-runner
-      defaults RUST_TEST_THREADS to 6 (or 8 only if empirically flake-free on 10-core
-      Apple Silicon); crates/cito-native/build.rs compiles with -O for both !release
-      and release (no -Onone) while preserving -warnings-as-errors, -DCITO_HEADLESS_ORACLE
-      (!release only), OUT_DIR/cito-ui isolation, and support/distribution.rs debug_ui_build_reuses_fresh_output_and_release_always_rebuilds
+      menu.rs:894, clipboard_rejoin, and [F4a]/[F4b]/[F5]/[F6]) closed with zero weakened
+      assertions and zero `EBADF` retry hack in `try_http`; bin/cito-test-runner raises
+      soft FD limit (`ulimit -Sn 4096 2>/dev/null || true`) before launching the test
+      binary and defaults RUST_TEST_THREADS to 6 (with support/distribution.rs asserting
+      `"6"`); crates/cito-native/build.rs compiles with -O for both !release and release
+      (no -Onone) while preserving -warnings-as-errors, -DCITO_HEADLESS_ORACLE (!release
+      only), OUT_DIR/cito-ui isolation, and support/distribution.rs debug_ui_build_reuses_fresh_output_and_release_always_rebuilds
       mtime/staging invariants; Cargo.toml adds `[profile.dev.package."*"] opt-level
       = 2` while leaving `[profile.release]` and cito-native (opt-level = 0) untouched;
       src/macos/HeadlessOracle.swift (!release-only) precompiles static NSRegularExpression
@@ -87826,12 +87830,13 @@ phases:
       check, and isolated packaged smoke.
 
       - [G3] Measured Zero-Flake Parallel Stability & Speedup Receipts (recalibrated
-      per Architect INTERNAL_CONTRACT_REPAIR local:sig_f3474f8a3ac04741affad98e9af23c52):
-      execute two consecutive clean runs of `cargo test --locked --test native` (NO
-      `--test-threads=1`, 0 failures, 0 weakened assertions) each `<= 360s`, AND one
-      clean run of `cargo nextest run --locked --test native` (default concurrency,
+      per Architect INTERNAL_CONTRACT_REPAIR local:sig_f3474f8a3ac04741affad98e9af23c52
+      and local:sig_71a2a8a5f78d4cb296e14ad85c19b1ab): execute two consecutive clean
+      runs of `cargo test --locked --test native` (`RUST_TEST_THREADS` default `6`,
+      NO `--test-threads=1`, 0 failures, 0 weakened assertions) each `<= 410s`, AND
+      one clean run of `cargo nextest run --locked --test native` (default concurrency,
       no `.config/nextest.toml` oversubscription hack, 0 failures, 0 weakened assertions)
-      `<= 325s`; verify warm `sccache` compile receipts replacing the empty-`target/`
+      `<= 340s`; verify warm `sccache` compile receipts replacing the empty-`target/`
       `<= 90s` full-LTO+bin threshold (`tests/native.rs` is a non-cacheable `crate-type
       (bin)` target, `[profile.release]` uses `lto = true, codegen-units = 1`, and
       `build.rs` runs `swiftc -O`): (a) fresh detached `/tmp` worktree warm `sccache`
@@ -87861,9 +87866,9 @@ phases:
       --no-run`) and confirm `<= 30s`.
 
       - Confirm no `.config/nextest.toml` oversubscription hack exists; `cargo nextest
-      run --locked --test native` runs at default concurrency (`<= 325s`) and plain
-      `cargo test --locked --test native` runs two consecutive clean passes (`<= 360s`
-      each, no `--test-threads=1`).
+      run --locked --test native` runs at default concurrency (`<= 340s`) and plain
+      `cargo test --locked --test native` runs two consecutive clean passes (`RUST_TEST_THREADS`
+      default `6`, `<= 410s` each, no `--test-threads=1`).
 
       - Verify no residual `serial()` calls remain anywhere in `crates/cito-native/tests/**`
       and audit every remaining `discovery_serial()` / `desktop_serial()` call site
@@ -87891,13 +87896,15 @@ phases:
       - Every G1..G4 receipt passes independently with concrete commands, timings,
       pass/fail counts, and `sccache --show-stats` before/after hit/miss evidence.
 
-      - Any test failure/flake, `.config/nextest.toml` oversubscription hack, `cargo
-      nextest run --locked --test native` > 325s, either consecutive `cargo test --locked
-      --test native` run > 360s, unexpected `sccache` cache misses on cacheable third-party
-      deps in a warm fresh `/tmp` worktree (or absence of real Rust cache hits), preserved-`target/`
-      incremental `cargo test --locked --test native --no-run` > 30s, weakened assertion,
-      scope leak, or 0.32.0 shipping source/artifact regression yields FAIL with exact
-      file:line counterexamples.
+      - Any test failure/flake, `.config/nextest.toml` oversubscription hack, `EBADF`
+      retry hack in `try_http`, missing `ulimit -Sn 4096` or non-`6` default `RUST_TEST_THREADS`
+      in `bin/cito-test-runner`, `cargo nextest run --locked --test native` > 340s,
+      either consecutive `cargo test --locked --test native` run > 410s, unexpected
+      `sccache` cache misses on cacheable third-party deps in a warm fresh `/tmp`
+      worktree (or absence of real Rust cache hits), preserved-`target/` incremental
+      `cargo test --locked --test native --no-run` > 30s, weakened assertion, scope
+      leak, or 0.32.0 shipping source/artifact regression yields FAIL with exact file:line
+      counterexamples.
 
 
       Recovery:
@@ -87906,19 +87913,20 @@ phases:
       receipts without modifying the repository so Orchestrator/Planner can schedule
       a targeted repair step.'
     verification: 'Independently execute all G1..G4 checks (thresholds per Architect
-      INTERNAL_CONTRACT_REPAIR local:sig_f3474f8a3ac04741affad98e9af23c52): diff/symbol
-      audit (including -O in build.rs, Cargo.toml dev.package.* opt-level=2, HeadlessOracle.swift
-      precompiled regexes, absence of `.config/nextest.toml` oversubscription hack,
-      and zero changes to production src/macos/*.swift or crates/cito-native/src/**),
+      INTERNAL_CONTRACT_REPAIR local:sig_f3474f8a3ac04741affad98e9af23c52 and local:sig_71a2a8a5f78d4cb296e14ad85c19b1ab):
+      diff/symbol audit (including bin/cito-test-runner `ulimit -Sn 4096` + `RUST_TEST_THREADS:-6`,
+      zero `EBADF` retry hack in `try_http`, -O in build.rs, Cargo.toml dev.package.*
+      opt-level=2, HeadlessOracle.swift precompiled regexes, absence of `.config/nextest.toml`
+      oversubscription hack, and zero changes to production src/macos/*.swift or crates/cito-native/src/**),
       workspace unit tests, packaging/test_release.py, 8/8 strict codesign + 0/0 HeadlessOracle
       + isolated packaged smoke, two consecutive `cargo test --locked --test native`
-      runs (no `--test-threads=1`, 0 failures, 0 weakened assertions, each `<= 360s`),
-      one `cargo nextest run --locked --test native` run (default concurrency, 0 failures,
-      0 weakened assertions, `<= 325s`), warm `sccache` receipts ((a) fresh detached
-      `/tmp` worktree `sccache --show-stats` before/after showing real Rust cache
-      hits and `0` unexpected cache misses on cacheable third-party deps, and (b)
-      preserved-`target/` incremental `cargo test --locked --test native --no-run`
-      `<= 30s`), and boundary checks.'
+      runs (`RUST_TEST_THREADS` default `6`, no `--test-threads=1`, 0 failures, 0
+      weakened assertions, each `<= 410s`), one `cargo nextest run --locked --test
+      native` run (default concurrency, 0 failures, 0 weakened assertions, `<= 340s`),
+      warm `sccache` receipts ((a) fresh detached `/tmp` worktree `sccache --show-stats`
+      before/after showing real Rust cache hits and `0` unexpected cache misses on
+      cacheable third-party deps, and (b) preserved-`target/` incremental `cargo test
+      --locked --test native --no-run` `<= 30s`), and boundary checks.'
     evidence_template: "- Verdict: PASS | FAIL\n- G1 S1..S4 diff audit receipts (scoped\
       \ lock census, build.rs flags, Python >=3.11 helper, AGENTS.md neutrality/governance)\n\
       - G2 Zero-regression receipts (workspace unit tests, packaging/test_release.py,\
@@ -88069,98 +88077,87 @@ phases:
       passed (0 failed, 5 skipped) in 304.92s (<= 325s) (two earlier unchanged attempts
       on 7805fcd8 hit transient oracle_e2e.rs:5140 and settlement.rs:2280).'
   - id: v112.fix-2
-    name: 'Fix v112.gate Parallel Flakes: RelayLoop Early Stop, Oracle Port TOCTOU
-      & Composer Receipt Timeout'
+    name: 'Fix v112.gate Parallel Flakes: RelayLoop Early Stop, Oracle Port TOCTOU,
+      Composer Timeout & OS-FD/Parallel-Load Isolation'
     status: pending
-    description: 'step_type: implementation
-
-      repo_change_policy: modifies_repo
-
-
-      Deliver:
-
-      - [F4a] crates/cito-native/tests/support/ui/mod.rs:RelayLoop::until (:79-100)
-      — stop `relay_through` immediately once `predicate(&s)` becomes true while retaining
-      per-frame `inspect(f, ui)` cleanliness observation on every daemon frame consumed
-      up to the match, so transient UI feedback (such as `"✓ Saved"`) is never overwritten
-      by trailing queued frames before the predicate observes it; keep the incremental
-      append-only `frame_offset` reader and zero new global locks.
-
-      - [F4b] crates/cito-native/tests/support/ui/oracle_e2e.rs:r3_r5_real_daemon_hub_and_composer_errors_and_retina_states
-      (:5095-5141) — eliminate the unreserved `draft_port = port()` TOCTOU window
-      (hold a `TcpListener` reservation until immediately before `apply_host_hub_port`)
-      and deterministically verify correlated `apply_host_hub_port` `"✓ Saved"` /
-      `set_host_hub` port settlement while preserving success, occupied-port failure,
-      and per-frame cleanliness assertions.
-
-      - [F5] crates/cito-native/tests/support/ui/settlement.rs:composer_reconciliation_never_publishes_across_queue_expiry
-      (:2060-2121, :2249-2291) — eliminate the `0.5s` wall-clock `CITO_UI_RECEIPT_TIMEOUT`
-      race under 10-thread parallel `nextest` load where `retry = submit()` could
-      expire before `control("composer_send"); enter();`, re-enabling `composer_send`
-      and producing `3` `send_signal` frames instead of `2` at `settlement.rs:2280`
-      (`Pruned` case), ensuring `composer_send` remains pending/disabled across `control`+`enter`
-      without extending test tail or weakening duplicate-control, reconcile-only,
-      non-publication, or expiry assertions.
-
-
-      Implementation Notes (Non-Binding):
-
-      - Counterexample ledger source: `v112.gate` (`DELTA` on `2890419a`, `/tmp/cito-v112-gate.delta-2890419a.report.json`).
-
-      - For [F5], increasing `CITO_UI_RECEIPT_TIMEOUT` headroom (e.g. `"2.0"`) plus
-      asserting `composer_send` stays pending/disabled across `control`+`enter` eliminates
-      the parallel CPU-starvation race without weakening expiry coverage.
-
-      - Keep repairs strictly minimal and isolated to the three authorized test-support
-      files; zero weakened assertions and zero new global locks.
-
-
-      Boundary:
-
-      - Owner: software-engineer on branch ux/experience-rebuild only (main untouched;
-      version 0.32.0 unchanged; v1..v111, v112.velocity-cure DONE, and v112.fix-1
-      DONE strictly preserved; zero deploys, tags, live-state mutations, or human
-      notifications).
-
-      - scope.allowed_paths: ["crates/cito-native/tests/support/ui/mod.rs", "crates/cito-native/tests/support/ui/oracle_e2e.rs",
-      "crates/cito-native/tests/support/ui/settlement.rs"]
-
-      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/src/**", "src/macos/**",
-      "bin/**", "plugins/*/bin/**", "Cargo.lock"]
-
-      - Rollback class: git revert of worktree commit.
-
-
-      Admit:
-
-      - Both parallel-flake findings ([F4a]/[F4b] and [F5]) closed cleanly with zero
-      weakened assertions, zero new global locks, and zero changes outside `scope.allowed_paths`.
-
-      - Targeted test cone passes first; then on the final committed code: `cargo
-      clippy --workspace --all-targets -- -D warnings` (0 warnings), two consecutive
-      clean `cargo test --locked --test native` runs (no `--test-threads=1`, 0 failures,
-      `<= 360s` each), and one clean `cargo nextest run --locked --test native` run
-      (default concurrency, 0 failures, `<= 325s`), with clean `git status --porcelain`.
-
-
-      Recovery:
-
-      - If parallel runs reveal another timing/TOCTOU hazard inside these three test-support
-      files, close it cleanly via deterministic fencing or resource reservation without
-      weakening assertions or adding global locks and rerun on the final committed
-      code; stop and escalate if any production file (`crates/cito-native/src/**`
-      or `src/macos/**`) would be required.'
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [F4a] crates/cito-native/tests/support/ui/mod.rs:RelayLoop::until_frame\
+      \ & RelayLoop::until (:79-100) — stop `relay_through` immediately once `predicate(&s)`\
+      \ becomes true while retaining per-frame `inspect(f, ui)` cleanliness observation\
+      \ on every daemon frame consumed up to the match, so transient UI feedback (such\
+      \ as `\"✓ Saved\"`) is never overwritten by trailing queued frames before the\
+      \ predicate observes it; keep the incremental append-only `frame_offset` reader\
+      \ and zero new global locks.\n- [F4b] crates/cito-native/tests/support/ui/oracle_e2e.rs:r3_r5_real_daemon_hub_and_composer_errors_and_retina_states\
+      \ (:5095-5141) — hold a `TcpListener` port reservation until immediately before\
+      \ `apply_host_hub_port` and deterministically verify correlated `set_host_hub`\
+      \ receipt / `\"✓ Saved\"` port settlement while preserving success, occupied-port\
+      \ failure, and per-frame cleanliness assertions.\n- [F5] crates/cito-native/tests/support/ui/settlement.rs:composer_reconciliation_never_publishes_across_queue_expiry\
+      \ (:2060-2121, :2249-2291) — set `CITO_UI_RECEIPT_TIMEOUT=\"2.0\"` and assert\
+      \ `composer_send` stays pending/disabled across `control(\"composer_send\");\
+      \ enter();`, eliminating the `0.5s` wall-clock race under 10-thread parallel\
+      \ `nextest` load without weakening duplicate-control, reconcile-only, non-publication,\
+      \ or expiry assertions.\n- [F6] OS-FD & Parallel-Load Timing Isolation (per\
+      \ Architect INTERNAL_CONTRACT_REPAIR local:sig_71a2a8a5f78d4cb296e14ad85c19b1ab;\
+      \ do NOT add any `EBADF` retry hack in `try_http`):\n  - bin/cito-test-runner\
+      \ — raise soft FD limit (`ulimit -Sn 4096 2>/dev/null || true`) before launching\
+      \ the test binary, and restore default `RUST_TEST_THREADS=\"${RUST_TEST_THREADS:-6}\"\
+      `.\n  - crates/cito-native/tests/support/distribution.rs:501 — update the runner\
+      \ env assertion from `\"8\"` to `\"6\"`.\n  - crates/cito-native/tests/support/mod.rs:64\
+      \ — expose `pub(crate) fn wait_for` (no `EBADF` retry hack in `try_http`).\n\
+      \  - crates/cito-native/tests/support/ui/render_stability.rs:1363 — raise `CITO_UI_RECEIPT_TIMEOUT`\
+      \ from `\"4\"` to `\"8\"` for `LateCommit`/`NoReceipt` in `check_delayed_activity_deletes`\
+      \ so the pre-expiry fence holds under 10-process `nextest` CPU contention while\
+      \ still exercising real timer expiry.\n  - crates/cito-native/tests/support/daemon/human_and_channels.rs:3150\
+      \ — use `crate::support::wait_for(Duration::from_secs(30), ...)` for multi-process\
+      \ `channel.py` + `remote` Hub + `local` Human enrollment under parallel load.\n\
+      \nImplementation Notes (Non-Binding):\n- Grounded in `v112.gate` (`DELTA` on\
+      \ `2890419a`, `/tmp/cito-v112-gate.delta-2890419a.report.json`) and upstream\
+      \ Architect `INTERNAL_CONTRACT_REPAIR` ruling `local:sig_71a2a8a5f78d4cb296e14ad85c19b1ab`.\n\
+      - Keep all repairs strictly minimal and isolated to the authorized test-support\
+      \ files and `bin/cito-test-runner`; zero weakened assertions, zero `EBADF` retry\
+      \ hacks in `try_http`, and zero new global locks.\n\nBoundary:\n- Owner: software-engineer\
+      \ on branch ux/experience-rebuild only (main untouched; version 0.32.0 unchanged;\
+      \ v1..v111, v112.velocity-cure DONE, and v112.fix-1 DONE strictly preserved;\
+      \ zero deploys, tags, live-state mutations, or human notifications).\n- scope.allowed_paths:\
+      \ [\"crates/cito-native/tests/support/ui/mod.rs\", \"crates/cito-native/tests/support/ui/oracle_e2e.rs\"\
+      , \"crates/cito-native/tests/support/ui/settlement.rs\", \"bin/cito-test-runner\"\
+      , \"crates/cito-native/tests/support/mod.rs\", \"crates/cito-native/tests/support/daemon/human_and_channels.rs\"\
+      , \"crates/cito-native/tests/support/ui/render_stability.rs\", \"crates/cito-native/tests/support/distribution.rs\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/src/**\", \"\
+      src/macos/**\", \"bin/cito-native*\", \"bin/cito-ui*\", \"plugins/*/bin/**\"\
+      , \"Cargo.lock\"]\n- Rollback class: git revert of worktree commit.\n\nAdmit:\n\
+      - Findings [F4a], [F4b], [F5], and [F6] closed cleanly with zero weakened assertions,\
+      \ zero `EBADF` retry hack in `try_http`, zero new global locks, and zero changes\
+      \ outside `scope.allowed_paths`.\n- Targeted test cone passes first; then on\
+      \ final committed code: `cargo clippy --workspace --all-targets -- -D warnings`\
+      \ (0 warnings), two consecutive clean `cargo test --locked --test native` runs\
+      \ (`RUST_TEST_THREADS` default `6`, no `--test-threads=1`, 0 failures, `<= 410s`\
+      \ each), one clean `cargo nextest run --locked --test native` (default concurrency,\
+      \ 0 failures, `<= 340s`), and clean `git status --porcelain`.\n\nRecovery:\n\
+      - If parallel runs reveal another timing/TOCTOU hazard inside `scope.allowed_paths`,\
+      \ close it cleanly via deterministic fencing or resource reservation without\
+      \ weakening assertions, adding `EBADF` retry hacks, or adding global locks and\
+      \ rerun on the final committed code; stop and escalate if any production file\
+      \ (`crates/cito-native/src/**` or `src/macos/**`) would be required."
     verification: "1) Targeted test cone first: `cargo test --locked --test native\
-      \ -- r3_r5_real_daemon_hub_and_composer_errors_and_retina_states composer_reconciliation_never_publishes_across_queue_expiry`.\n\
+      \ -- r3_r5_real_daemon_hub_and_composer_errors_and_retina_states composer_reconciliation_never_publishes_across_queue_expiry\
+      \ activity_bulk_delete_settles_late_or_missing_receipts r1_remote_schema_hub_only_saves_never_create_or_resume_personal_rows\
+      \ repository_wrappers_dispatch_relocatably_and_test_runner_isolates_environment`.\n\
       2) On the final committed code, run:\n   - `cargo clippy --workspace --all-targets\
       \ -- -D warnings` (0 warnings);\n   - Two consecutive clean runs of `cargo test\
-      \ --locked --test native` (no `--test-threads=1`, 0 failures, `<= 360s` each);\n\
-      \   - One clean run of `cargo nextest run --locked --test native` (default concurrency,\
-      \ 0 failures, `<= 325s`) and clean `git status --porcelain`."
+      \ --locked --test native` (`RUST_TEST_THREADS` default `6`, no `--test-threads=1`,\
+      \ 0 failures, `<= 410s` each);\n   - One clean run of `cargo nextest run --locked\
+      \ --test native` (default concurrency, 0 failures, `<= 340s`) and clean `git\
+      \ status --porcelain`."
     refs:
     - crates/cito-native/tests/support/ui/mod.rs
     - crates/cito-native/tests/support/ui/oracle_e2e.rs
     - crates/cito-native/tests/support/ui/settlement.rs
+    - bin/cito-test-runner
+    - crates/cito-native/tests/support/mod.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    - crates/cito-native/tests/support/distribution.rs
     depends_on:
     - v112.fix-1
     agent: software-engineer
