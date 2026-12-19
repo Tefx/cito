@@ -335,28 +335,29 @@ final class MessageReaderView: NSView {
             return matches
         }
         lazy var hasLinks = runs.contains { $0.link != nil }
-        // Keep only definitions that Foundation elides, not unrelated text
-        // containing the same punctuation. Reference images can share a group
-        // with inline images, and the adjacent link may itself be a reference.
-        lazy var definitions = lines.filter {
-            $0.contains("]:") && (try? AttributedString(markdown: String($0), options: fastOptions))?.runs.isEmpty == true
-        }.map { "\n\n" + $0 }.joined()
-        // Retain positions here: stripping them can merge adjacent images with
-        // the same destination, changing the number of runs in the group.
-        typealias LineContent = (images: Int, links: [(URL, [Unicode.Scalar])])
-        var originalLine: (start: String.Index, content: LineContent)?
-        func lineContent(_ line: Substring) -> LineContent? {
-            guard let text = try? AttributedString(markdown: String(line) + definitions, options: options) else { return nil }
-            var count = 0
+        func nonImageContent(_ text: AttributedString) -> (scalars: [Unicode.Scalar], links: [(URL, [Unicode.Scalar])]) {
+            var scalars: [Unicode.Scalar] = []
             var links: [(URL, [Unicode.Scalar])] = []
-            for run in text.runs {
-                if run.imageURL != nil { count += 1 }
-                else if let link = run.link { links.append((link, Array(text[run.range].unicodeScalars))) }
+            for run in text.runs where run.imageURL == nil {
+                let value = text[run.range].unicodeScalars
+                scalars.append(contentsOf: value)
+                if let link = run.link { links.append((link, Array(value))) }
             }
-            return (count, links)
+            return (scalars, links)
         }
-        // Positions cover labels, not complete links. Prove the image spelling
-        // in isolation and its ownership in context, without parsing link syntax.
+        lazy var originalContent = nonImageContent(parsed)
+        // Preserve emphasis delimiter flanking. Omitting images can join
+        // previously separate text into a token, so check that stream too.
+        lazy var imageToken: String = {
+            var suffix = 0
+            var token = ",citoimg0,"
+            while source.contains(token) || parsed.unicodeScalars.contains(token.unicodeScalars) ||
+                  originalContent.scalars.contains(token.unicodeScalars) {
+                suffix += 1
+                token = ",citoimg\(suffix),"
+            }
+            return token
+        }()
         func imageSlice(_ group: ClosedRange<Int>, line: Substring, gap: Substring,
                         correction: Int, after: AttributedString.Runs.Run?) -> String? {
             guard let end = gap.lastIndex(where: { $0 == ")" || $0 == "]" }),
@@ -367,28 +368,36 @@ final class MessageReaderView: NSView {
                   }) else { return nil }
             let first = runs[group.lowerBound]
             let alt = first.markdownSourcePosition.map { $0.startColumn - 1 + correction } ?? line.utf8.count
-            let expected = normalized[first.range.lowerBound..<runs[group.upperBound].range.upperBound].runs
             // Each image run needs at least one opener, even when several
             // identical empty images were coalesced into a single run.
             for start in gap[..<end].ranges(of: "![").reversed().dropFirst(group.count - 1) {
                 guard line.utf8.distance(from: line.startIndex, to: start.upperBound) <= alt else { continue }
                 let candidate = gap[start.lowerBound...end]
-                guard let check = try? AttributedString(markdown: String(candidate) + definitions, options: fastOptions),
-                      check.runs.elementsEqual(expected, by: { sameImage(check, $0, $1) }) else { continue }
-                // A complete gap without links cannot borrow link syntax.
-                // Avoid reparsing a long row for each space-separated image.
-                if candidate.startIndex == gap.startIndex, candidate.endIndex == gap.endIndex, !hasLinks {
-                    return String(candidate)
+                // Complete inline images need no document reparse. A group
+                // ending in one may still start with a reference image.
+                if !candidate.hasSuffix("]"), candidate.startIndex == gap.startIndex,
+                   candidate.endIndex == gap.endIndex, !hasLinks {
+                    let expected = normalized[first.range.lowerBound..<runs[group.upperBound].range.upperBound].runs
+                    if let check = try? AttributedString(markdown: String(candidate), options: fastOptions),
+                       check.runs.elementsEqual(expected, by: { sameImage(check, $0, $1) }) {
+                        return String(candidate)
+                    }
                 }
-                if originalLine?.start != line.startIndex {
-                    guard let content = lineContent(line) else { return nil }
-                    originalLine = (line.startIndex, content)
-                }
-                var replaced = line
-                replaced.replaceSubrange(candidate.startIndex..<candidate.endIndex, with: " ")
-                guard let original = originalLine?.content, let remaining = lineContent(replaced),
-                      original.images == remaining.images + group.count,
-                      original.links.elementsEqual(remaining.links, by: ==) else { continue }
+                // Only the full document resolves references and determines which
+                // syntax belongs to a neighboring link. Retain source positions
+                // so adjacent images with equal destinations stay distinct.
+                var probe = source
+                probe.replaceSubrange(candidate.startIndex..<candidate.endIndex, with: imageToken)
+                let remaining = runs.indices.lazy.filter { !group.contains($0) && runs[$0].imageURL != nil }
+                guard let check = try? AttributedString(markdown: probe, options: options),
+                      check.runs.lazy.filter({ $0.imageURL != nil }).elementsEqual(remaining, by: {
+                          sameImage(check, $0, runs[$1])
+                      }) else { continue }
+                var content = nonImageContent(check)
+                guard content.links.elementsEqual(originalContent.links, by: ==),
+                      let token = content.scalars.firstRange(of: imageToken.unicodeScalars) else { continue }
+                content.scalars.removeSubrange(token)
+                guard content.scalars == originalContent.scalars else { continue }
                 return String(candidate)
             }
             return nil

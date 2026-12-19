@@ -9048,11 +9048,6 @@ fn inbox_markdown_blocks_links_and_literal_fallbacks_are_selectable_and_inert() 
 
 #[test]
 fn real_daemon_inbox_preserves_decoded_text_and_empty_images_before_rules() {
-    let _lock = serial();
-    let f = Fixture::new(json!({}));
-    let sender = f.provider("delivered_unconfirmed");
-    f.daemon(&[]);
-    f.tool("cito_listen", json!({"about":"Review"}), sender.clone());
     let url = "https://id.example.com/x";
     let image = format!("![]({url})");
     let pair = "![](https://id.example.com/1) ![](https://id.example.com/2)";
@@ -9215,6 +9210,82 @@ fn real_daemon_inbox_preserves_decoded_text_and_empty_images_before_rules() {
             format!("{visible}{image}{space}after\n\n⸻"),
         ));
     }
+    check_daemon_inbox_images(cases, url);
+}
+
+#[test]
+fn real_daemon_inbox_resolves_reference_images_in_their_document() {
+    let url = "https://id.example.com/x";
+    let decoy = "[r]: https://id.example.com/y";
+    let mut cases = vec![
+        (
+            format!("[Docs]({url} \"![fake][r]\")![alt][r] **after**\n\n***\n\n[r]: {url}"),
+            format!("Docs![alt][r] after\n\n⸻\n\n[r]: {url}"),
+        ),
+        (
+            format!("![alt][r]![](y) **after**\n\n***\n\n[r]: {url}"),
+            format!("![alt][r]![](y) after\n\n⸻\n\n[r]: {url}"),
+        ),
+        (
+            format!(",citoimg![alt][r]0, ![alt][r] **after**\n\n***\n\n[r]: {url}"),
+            format!(",citoimg![alt][r]0, ![alt][r] after\n\n⸻\n\n[r]: {url}"),
+        ),
+        (
+            format!(",citoimg0, &#44;citoimg1, ![alt][r] ![][r] **after**\n\n***\n\n[r]: {url}"),
+            format!(",citoimg0, ,citoimg1, ![alt][r] ![][r] after\n\n⸻\n\n[r]: {url}"),
+        ),
+    ];
+    let fence = format!("```\n{decoy}\n```");
+    let pre = format!("<pre>\n{decoy}\n</pre>");
+    let div = format!("<div>\n{decoy}\n</div>");
+    for (prefix, visible, rule) in [
+        ("", "", "\n\n***"),
+        ("> ", "▎ ", "\n>\n> ***"),
+        ("- ", "• ", "\n\n  ***"),
+    ] {
+        for link in [format!("[Docs]({url})"), "[Docs][r]".into()] {
+            cases.push((
+                format!("{prefix}{link}![alt][r] **after**{rule}\n\n[r]:\n  {url}"),
+                format!("{visible}Docs![alt][r] after\n\n⸻\n\n[r]:\n  {url}"),
+            ));
+        }
+        for (inline, rendered) in [
+            ("[Docs][r]![alt][r] **after**", "Docs![alt][r] after"),
+            ("_a_![alt][r]_b_", "a![alt][r]b"),
+            ("**![alt][r]** **after**", "![alt][r] after"),
+            ("_![alt][r]_ **after**", "![alt][r] after"),
+        ] {
+            cases.push((
+                format!("{prefix}{inline}{rule}\n\n[r]: {url}"),
+                format!("{visible}{rendered}\n\n⸻\n\n[r]: {url}"),
+            ));
+        }
+        // The sender trims outer whitespace, so keep the indentation inside the message.
+        cases.push((
+            format!("[Docs][r]\n\n{prefix}   ![alt][r] _b_{rule}\n\n[r]: {url}"),
+            format!("Docs\n\n{visible}![alt][r] b\n\n⸻\n\n[r]: {url}"),
+        ));
+        for (image, block, literal) in [
+            ("![alt][r]", &fence, decoy),
+            ("![][r]", &fence, decoy),
+            ("![alt][r]", &pre, &pre),
+            ("![][r]", &div, &div),
+        ] {
+            cases.push((
+                format!("{prefix}[Docs][r]{image} **after**{rule}\n\n{block}\n\n[r]: {url}"),
+                format!("{visible}Docs{image} after\n\n⸻\n\n{literal}\n\n[r]: {url}"),
+            ));
+        }
+    }
+    check_daemon_inbox_images(cases, url);
+}
+
+fn check_daemon_inbox_images(cases: Vec<(String, String)>, url: &str) {
+    let _lock = serial();
+    let f = Fixture::new(json!({}));
+    let sender = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    f.tool("cito_listen", json!({"about":"Review"}), sender.clone());
     for (source, _) in &cases {
         let sent = f.tool(
             "cito_send",
@@ -9266,6 +9337,18 @@ fn real_daemon_inbox_preserves_decoded_text_and_empty_images_before_rules() {
                 source.contains(&format!("`{code}`")),
                 "{source:?}"
             );
+        }
+        // The oracle enumerates effective attribute ranges. Emphasis must
+        // stay distinct from the adjoining regular image text and spaces.
+        for letter in ["a", "b"] {
+            if source.contains(&format!("_{letter}_")) {
+                assert!(
+                    runs.iter().any(|r| r["text"] == letter
+                        && r["bold"] == false
+                        && r["monospace"] == false),
+                    "{source:?}: {runs:?}"
+                );
+            }
         }
         for word in ["Before", "After", "after", "tail"] {
             assert_eq!(
