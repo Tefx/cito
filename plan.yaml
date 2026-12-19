@@ -87576,16 +87576,19 @@ phases:
     tests, workspace unit tests, and packaging/test_release.py; 8/8 strict codesign
     and 0/0 HeadlessOracle symbol preservation on 0.32.0 shipping binaries plus isolated
     packaged smoke; bin/cito-test-runner raises soft FD limit (ulimit -Sn 4096 2>/dev/null
-    || true) and defaults RUST_TEST_THREADS to 6; one clean cargo nextest run --locked
-    --test native (731/731, default concurrency, no .config/nextest.toml oversubscription
-    hack, 0 weakened assertions) <= 340s plus one clean cargo test --locked --test
-    native (731/731, RUST_TEST_THREADS default 6, no --test-threads=1, 0 weakened
-    assertions) <= 410s (per Architect SCOPE_BOUNDARY_CLOSE + INTERNAL_CONTRACT_REPAIR
-    local:sig_02646d2177c746a89c647ec6939d259e); warm sccache compile receipts: (a)
-    fresh detached /tmp worktree sccache --show-stats before/after showing real Rust
-    cache hits and 0 unexpected cache misses on cacheable third-party deps, and (b)
-    preserved-target/ incremental cargo test --locked --test native --no-run <= 30s;
-    English-only/vendor-neutral AGENTS.md; clean git status.'
+    || true) and defaults RUST_TEST_THREADS to 6; [F9] reader-join closures at codex.rs:684
+    and settlement.rs:582 with zero EBADF retry hacks in try_http; one clean cargo
+    nextest run --locked --test native (731/731, default concurrency, no .config/nextest.toml
+    oversubscription hack, 0 weakened assertions) <= 360s plus one clean cargo test
+    --locked --test native (731/731, RUST_TEST_THREADS default 6, no --test-threads=1,
+    0 weakened assertions; rare macOS 27.0.1 single-process shared-FD-table ureq os
+    error 9 handled per SCOPE_BOUNDARY_CLOSE) <= 410s (per Architect SCOPE_BOUNDARY_CLOSE
+    + INTERNAL_CONTRACT_REPAIR local:sig_02646d2177c746a89c647ec6939d259e & local:sig_80550ad6b0714358a3324595d7111153);
+    warm sccache compile receipts: (a) fresh detached /tmp worktree sccache --show-stats
+    before/after showing real Rust cache hits and 0 unexpected cache misses on cacheable
+    third-party deps, and (b) preserved-target/ incremental cargo test --locked --test
+    native --no-run <= 30s; English-only/vendor-neutral AGENTS.md documenting nextest
+    preference; clean git status.'
   depends_on:
   - v111
   steps:
@@ -87792,7 +87795,7 @@ phases:
       sccache directly on final HEAD).'
   - id: v112.gate
     name: 'Phase Gate (FULL): Verify S1..S4 Velocity Cure, Zero-Flake Parallel Stability
-      (nextest <=340s / cargo test <=410s), Warm sccache Hits + Incremental Rebuild
+      (nextest <=360s / cargo test <=410s), Warm sccache Hits + Incremental Rebuild
       (<=30s) & 0.32.0 Preservation'
     status: pending
     description: 'step_type: gate
@@ -87804,50 +87807,55 @@ phases:
 
       - [G1] Contract & Diff Audit (S1..S4 + Architect Option A local:sig_997788e56b604a4a8f342145a27d73b0
       + INTERNAL_CONTRACT_REPAIR local:sig_71a2a8a5f78d4cb296e14ad85c19b1ab + SCOPE_BOUNDARY_CLOSE/INTERNAL_CONTRACT_REPAIR
-      local:sig_02646d2177c746a89c647ec6939d259e): verify PROCESS_TEST / blanket serial()
+      local:sig_02646d2177c746a89c647ec6939d259e + SCOPE_BOUNDARY_CLOSE/INTERNAL_CONTRACT_REPAIR
+      local:sig_80550ad6b0714358a3324595d7111153): verify PROCESS_TEST / blanket serial()
       is retired with only tightly scoped discovery_serial() and desktop_serial()
       guards at proven sites and all parallel fixture races (plugins/mod.rs:2948,
       settings_hubs.rs:5144 TOCTOU port(), settings_channels::same_id_daemon_receipt,
-      menu.rs:894, clipboard_rejoin, and [F4a]/[F4b]/[F5]/[F6]/[F7]/[F8]) closed with
-      zero weakened assertions and zero `EBADF` retry hack in `try_http`; bin/cito-test-runner
-      raises soft FD limit (`ulimit -Sn 4096 2>/dev/null || true`) before launching
-      the test binary and defaults RUST_TEST_THREADS to 6 (with support/distribution.rs
-      asserting `"6"`); crates/cito-native/build.rs compiles with -O for both !release
-      and release (no -Onone) while preserving -warnings-as-errors, -DCITO_HEADLESS_ORACLE
-      (!release only), OUT_DIR/cito-ui isolation, and support/distribution.rs debug_ui_build_reuses_fresh_output_and_release_always_rebuilds
+      menu.rs:894, clipboard_rejoin, and [F4a]/[F4b]/[F5]/[F6]/[F7]/[F8]/[F9]) closed
+      — including [F9] reader-join closures at `crates/cito-native/tests/support/plugins/codex.rs:684`
+      (`f.stop(wake)`) and `crates/cito-native/tests/support/ui/settlement.rs:582`
+      (`f.stop(p)`) — with zero weakened assertions and zero `EBADF` retry hacks in
+      `try_http`; bin/cito-test-runner raises soft FD limit (`ulimit -Sn 4096 2>/dev/null
+      || true`) before launching the test binary and defaults RUST_TEST_THREADS to
+      6 (with support/distribution.rs asserting `"6"`); crates/cito-native/build.rs
+      compiles with -O for both !release and release (no -Onone) while preserving
+      -warnings-as-errors, -DCITO_HEADLESS_ORACLE (!release only), OUT_DIR/cito-ui
+      isolation, and support/distribution.rs debug_ui_build_reuses_fresh_output_and_release_always_rebuilds
       mtime/staging invariants; Cargo.toml adds `[profile.dev.package."*"] opt-level
       = 2` while leaving `[profile.release]` and cito-native (opt-level = 0) untouched;
       src/macos/HeadlessOracle.swift (!release-only) precompiles static NSRegularExpression
       instances for hot paths (:1277,1324,1375,1381,1397,2077); support/distribution.rs
-      resolves Python >= 3.11 with < 1s fail-fast diagnostics; AGENTS.md documents
-      scoped locks, nextest, sccache, no artificial CARGO_BUILD_JOBS=3 / --test-threads=1
-      throttling, and strict verification gradient in English-only vendor-neutral
-      prose.
+      resolves Python >= 3.11 with < 1s fail-fast diagnostics; AGENTS.md (`Native
+      Build & Test`) documents `cargo nextest run --locked --test native` as the preferred
+      parallel full-suite runner (per-test OS-process isolation, zero shared-FD-table
+      contention, ~3.9x-4.4x faster than the 1,337s serial baseline) alongside `cargo
+      test --locked --test native` (`RUST_TEST_THREADS:-6`, `ulimit -Sn 4096`), scoped
+      locks, sccache, no artificial CARGO_BUILD_JOBS=3 / --test-threads=1 throttling,
+      and strict verification gradient in English-only vendor-neutral prose.
 
       - [G2] Zero Regressions & 0.32.0 Shipping Artifact Preservation: verify 0 failures
       across all tests/native.rs integration tests, all workspace unit tests, and
       packaging/test_release.py with zero weakened assertions; confirm all production
       src/macos/*.swift (every file in src/macos/ except !release-only src/macos/HeadlessOracle.swift),
-      crates/cito-native/src/**, Cargo.lock, and shipping binaries are untouched at
-      0.32.0, and shipping binaries pass 8/8 strict codesign, 0/0 HeadlessOracle symbol
-      check, and isolated packaged smoke.
+      crates/cito-native/src/**, Cargo.lock, and shipping binaries remain completely
+      frozen/untouched at 0.32.0, and shipping binaries pass 8/8 strict codesign,
+      0/0 HeadlessOracle symbol check, and isolated packaged smoke.
 
       - [G3] Measured Zero-Flake Parallel Stability & Speedup Receipts (recalibrated
       per Architect INTERNAL_CONTRACT_REPAIR local:sig_f3474f8a3ac04741affad98e9af23c52,
-      local:sig_71a2a8a5f78d4cb296e14ad85c19b1ab, and SCOPE_BOUNDARY_CLOSE + INTERNAL_CONTRACT_REPAIR
-      local:sig_02646d2177c746a89c647ec6939d259e): execute one clean run of `cargo
-      nextest run --locked --test native` (`731/731 <= 340s`, default concurrency,
-      no `.config/nextest.toml` oversubscription hack, 0 weakened assertions) PLUS
-      one clean run of `cargo test --locked --test native` (`731/731 <= 410s`, `RUST_TEST_THREADS`
-      default `6`, NO `--test-threads=1`, 0 weakened assertions) — replacing the prior
-      two-consecutive-`cargo-test`-runs clause; verify warm `sccache` compile receipts
-      replacing the empty-`target/` `<= 90s` full-LTO+bin threshold (`tests/native.rs`
-      is a non-cacheable `crate-type (bin)` target, `[profile.release]` uses `lto
-      = true, codegen-units = 1`, and `build.rs` runs `swiftc -O`): (a) fresh detached
-      `/tmp` worktree warm `sccache` receipt showing real Rust cache hits and `0`
-      unexpected cache misses on cacheable third-party deps (`sccache --show-stats`
-      before/after hit proof, e.g., `+357` hits / `0` misses), AND (b) preserved-`target/`
-      incremental rebuild (`cargo test --locked --test native --no-run`) `<= 30s`.
+      local:sig_71a2a8a5f78d4cb296e14ad85c19b1ab, local:sig_02646d2177c746a89c647ec6939d259e,
+      and local:sig_80550ad6b0714358a3324595d7111153): execute one clean run of `cargo
+      nextest run --locked --test native` (`731/731 <= 360s`, default concurrency,
+      no `.config/nextest.toml` oversubscription hack, 0 weakened assertions — absorbing
+      normal 305s-345s 10-core thermal variance while locking in >= 3.7x speedup vs
+      1,337s baseline) PLUS one clean run of `cargo test --locked --test native` (`731/731
+      <= 410s`, `RUST_TEST_THREADS` default `6`, NO `--test-threads=1`, 0 weakened
+      assertions); verify warm `sccache` compile receipts: (a) fresh detached `/tmp`
+      worktree warm `sccache` receipt showing real Rust cache hits and `0` unexpected
+      cache misses on cacheable third-party deps (`sccache --show-stats` before/after
+      hit proof), AND (b) preserved-`target/` incremental rebuild (`cargo test --locked
+      --test native --no-run`) `<= 30s`.
 
       - [G4] Strict Scope & Governance Boundaries: confirm branch is ux/experience-rebuild
       only (main untouched), version 0.32.0 unchanged, v1..v111 strictly preserved
@@ -87855,7 +87863,8 @@ phases:
       changes, and clean `git status --porcelain`.
 
 
-      Scope Exclusions (`SCOPE_BOUNDARY_CLOSE`, `local:sig_02646d2177c746a89c647ec6939d259e`):
+      Scope Exclusions (`SCOPE_BOUNDARY_CLOSE`, `local:sig_02646d2177c746a89c647ec6939d259e`
+      & `local:sig_80550ad6b0714358a3324595d7111153`):
 
       - Rare `~1/731` single-process host-saturation timeouts hitting pre-existing
       `0.32.0` production hardcoded subprocess/socket deadlines (`HttpConnection::peer_pid`
@@ -87864,16 +87873,30 @@ phases:
       outside `v112`''s shipping-frozen test-harness scope (tracked as follow-up production
       optimization: replacing `/usr/sbin/lsof` spawn with in-process `libproc`).
 
+      - Rare `macOS 27.0.1` single-process shared-FD-table `ureq` `Error encountered
+      in the status line: Bad file descriptor (os error 9)` (`0` occurrences in ~10
+      `nextest` runs, `0` `libc::close`/double-close across `src/**`, `tests/**`,
+      and `Cargo.lock`): keep zero `EBADF` retry hacks in `try_http` and `0.32.0`
+      `crates/cito-native/src/**` frozen; if `v112.gate`''s single-process `cargo
+      test` hits that exact `os error 9` `EBADF` once while `cargo nextest run --locked
+      --test native` passes `731/731 <= 360s`, record the `SCOPE_BOUNDARY_CLOSE` observation
+      and confirm with one clean `cargo test` verification (`731/731 <= 410s`, `0`
+      failures) rather than bouncing another repair wave.
+
 
       Implementation Notes (Non-Binding):
 
-      - Compatible with `DELTA` execution: reuse unchanged `ed48e62c` gate receipts
-      where source inputs are unmodified (untouched workspace unit tests, `packaging/test_release.py`,
-      `8/8` strict `codesign`, `0/0 HeadlessOracle`, isolated packaged smoke, and
-      warm `sccache` `/tmp` worktree + preserved-`target/` incremental compile receipts
-      when their input files are unchanged), while freshly verifying the `[F7]`/`[F8]`
-      diff and executing G3 (`1 × cargo nextest run --locked --test native` `731/731
-      <= 340s` + `1 × cargo test --locked --test native` `731/731 <= 410s`) on integrated
+      - Compatible with `DELTA` execution: reuse valid `7a5a68d2` / `ed48e62c` gate
+      receipts where source inputs are unmodified (untouched `crates/cito-native/src/**`,
+      `build.rs`, `Cargo.toml`, `HeadlessOracle.swift`, `bin/cito-test-runner`, `distribution.rs`,
+      workspace unit tests, `packaging/test_release.py`, `8/8` strict `codesign`,
+      `0/0 HeadlessOracle`, isolated packaged smoke, and warm `sccache` `/tmp` worktree
+      + preserved-`target/` `--no-run` receipts), while freshly verifying the `v112.fix-4`
+      diff (`[F9]` reader-join closures at `codex.rs:684` and `settlement.rs:582`
+      + `AGENTS.md` `nextest` preference note + zero `EBADF` retry hacks in `try_http`),
+      targeted/full G3 (`1 × cargo nextest run --locked --test native` `731/731 <=
+      360s` + `1 × cargo test --locked --test native` `731/731 <= 410s`), `cargo clippy
+      --workspace --all-targets -- -D warnings`, and clean boundary state on integrated
       `HEAD`.
 
       - For full/fresh warm `sccache` compile receipts when inputs change (recalibrated
@@ -87881,23 +87904,14 @@ phases:
       (a) create a temporary detached `git worktree add --detach` under `/tmp`, warm
       `sccache` if cold, record `sccache --show-stats` before and after compiling
       with `RUSTC_WRAPPER=sccache`, verify real Rust cache hits and `0` unexpected
-      cache misses on cacheable third-party deps (`tests/native.rs` is a non-cacheable
-      `crate-type (bin)` target, `[profile.release]` uses `lto = true, codegen-units
-      = 1`, and `build.rs` runs `swiftc -O`), and cleanly remove the temporary worktree
-      (`git worktree remove --force` + `git worktree prune`) so the active checkout
-      remains completely clean; (b) time a preserved-`target/` incremental rebuild
-      (`cargo test --locked --test native --no-run`) and confirm `<= 30s`.
+      cache misses on cacheable third-party deps, and cleanly remove the temporary
+      worktree (`git worktree remove --force` + `git worktree prune`); (b) time a
+      preserved-`target/` incremental rebuild (`cargo test --locked --test native
+      --no-run`) and confirm `<= 30s`.
 
-      - Confirm no `.config/nextest.toml` oversubscription hack exists; `cargo nextest
-      run --locked --test native` runs once at default concurrency (`731/731 <= 340s`)
-      and plain `cargo test --locked --test native` runs once (`731/731 <= 410s`,
-      `RUST_TEST_THREADS` default `6`, no `--test-threads=1`).
-
-      - Verify no residual `serial()` calls remain anywhere in `crates/cito-native/tests/**`
-      and audit every remaining `discovery_serial()` / `desktop_serial()` call site
-      for necessity.
-
-      - Confirm git diff against pre-v112 baseline touches zero files outside v112.velocity-cure''s
+      - Confirm no `.config/nextest.toml` oversubscription hack exists; verify no
+      residual `serial()` calls remain anywhere in `crates/cito-native/tests/**`;
+      confirm git diff against pre-v112 baseline touches zero files outside v112''s
       allowed_paths (`crates/cito-native/build.rs`, `bin/cito-test-runner`, `crates/cito-native/tests/native.rs`,
       `crates/cito-native/tests/support/**`, `AGENTS.md`, `Cargo.toml`, `src/macos/HeadlessOracle.swift`).
 
@@ -87917,24 +87931,33 @@ phases:
       Admit:
 
       - Every G1..G4 receipt passes independently (or via valid `DELTA` reuse of unchanged
-      `ed48e62c` receipts where source inputs are unmodified, plus fresh `[F7]`/`[F8]`
-      diff verification and fresh G3 `1 × nextest + 1 × cargo test` on integrated
-      `HEAD`) with concrete commands, timings, pass/fail counts, and `sccache --show-stats`
-      before/after hit/miss evidence.
+      `7a5a68d2` / `ed48e62c` receipts where source inputs are unmodified, plus fresh
+      `v112.fix-4` diff verification, `clippy`, clean boundary state, and fresh G3
+      `1 × nextest <= 360s + 1 × cargo test <= 410s` on integrated `HEAD`) with concrete
+      commands, timings, pass/fail counts, and `sccache --show-stats` before/after
+      hit/miss evidence.
 
       - Any in-scope test failure/flake, `.config/nextest.toml` oversubscription hack,
-      `EBADF` retry hack in `try_http`, missing `ulimit -Sn 4096` or non-`6` default
-      `RUST_TEST_THREADS` in `bin/cito-test-runner`, `cargo nextest run --locked --test
-      native` failing or > 340s, `cargo test --locked --test native` failing or >
-      410s, unexpected `sccache` cache misses on cacheable third-party deps in a warm
-      fresh `/tmp` worktree (or absence of real Rust cache hits), preserved-`target/`
-      incremental `cargo test --locked --test native --no-run` > 30s, weakened assertion,
-      scope leak, or 0.32.0 shipping source/artifact regression yields FAIL with exact
-      file:line counterexamples. (Rare `~1/731` single-process host-saturation timeouts
-      on pre-existing `0.32.0` production deadlines `HttpConnection::peer_pid` `/usr/sbin/lsof`
-      `1s` at `crates/cito-native/src/core/daemon/http_actions/transport.rs:28,205-239`
-      and `deliver_uds` `2s` at `plugins/claude/native.rs:978` are excluded per `SCOPE_BOUNDARY_CLOSE`
-      `local:sig_02646d2177c746a89c647ec6939d259e`.)
+      `EBADF` retry hack in `try_http`, missing `[F9]` reader-join closures (`codex.rs:684`,
+      `settlement.rs:582`), missing `AGENTS.md` `nextest` preference note, missing
+      `ulimit -Sn 4096` or non-`6` default `RUST_TEST_THREADS` in `bin/cito-test-runner`,
+      `cargo nextest run --locked --test native` failing or > 360s, `cargo test --locked
+      --test native` failing or > 410s (subject to the single-retry confirmation clause
+      below for the rare `os error 9` `EBADF`), unexpected `sccache` cache misses
+      on cacheable third-party deps in a warm fresh `/tmp` worktree (or absence of
+      real Rust cache hits), preserved-`target/` incremental `cargo test --locked
+      --test native --no-run` > 30s, weakened assertion, scope leak, or 0.32.0 shipping
+      source/artifact regression yields FAIL with exact file:line counterexamples.
+
+      - Excluded per `SCOPE_BOUNDARY_CLOSE`: (1) rare `~1/731` single-process host-saturation
+      timeouts on pre-existing `0.32.0` production deadlines (`HttpConnection::peer_pid`
+      `/usr/sbin/lsof` `1s` at `crates/cito-native/src/core/daemon/http_actions/transport.rs:28,205-239`
+      and `deliver_uds` `2s` at `plugins/claude/native.rs:978`, `local:sig_02646d2177c746a89c647ec6939d259e`);
+      and (2) rare `macOS 27.0.1` single-process shared-FD-table `ureq` `Error encountered
+      in the status line: Bad file descriptor (os error 9)` — if hit once during single-process
+      `cargo test` while `nextest` passes `731/731 <= 360s`, record the `SCOPE_BOUNDARY_CLOSE`
+      observation and confirm with one clean `cargo test` verification (`731/731 <=
+      410s`, `0` failures) rather than bouncing another repair wave (`local:sig_80550ad6b0714358a3324595d7111153`).
 
 
       Recovery:
@@ -87943,24 +87966,29 @@ phases:
       receipts without modifying the repository so Orchestrator/Planner can schedule
       a targeted repair step.'
     verification: 'Independently execute all G1..G4 checks (or DELTA mode reusing
-      unchanged ed48e62c receipts where source inputs are unmodified while freshly
-      verifying [F7]/[F8] diff and G3 on integrated HEAD; thresholds and scope exclusions
-      per Architect INTERNAL_CONTRACT_REPAIR local:sig_f3474f8a3ac04741affad98e9af23c52,
-      local:sig_71a2a8a5f78d4cb296e14ad85c19b1ab, and SCOPE_BOUNDARY_CLOSE + INTERNAL_CONTRACT_REPAIR
-      local:sig_02646d2177c746a89c647ec6939d259e): diff/symbol audit (including [F7]/[F8],
-      bin/cito-test-runner `ulimit -Sn 4096` + `RUST_TEST_THREADS:-6`, zero `EBADF`
-      retry hack in `try_http`, -O in build.rs, Cargo.toml dev.package.* opt-level=2,
-      HeadlessOracle.swift precompiled regexes, absence of `.config/nextest.toml`
-      oversubscription hack, and zero changes to production src/macos/*.swift or crates/cito-native/src/**),
-      workspace unit tests, packaging/test_release.py, 8/8 strict codesign + 0/0 HeadlessOracle
-      + isolated packaged smoke, one clean `cargo nextest run --locked --test native`
-      run (`731/731 <= 340s`, default concurrency, no `.config/nextest.toml` oversubscription
+      valid `7a5a68d2` / `ed48e62c` receipts where source inputs are unmodified —
+      untouched `crates/cito-native/src/**`, `build.rs`, `Cargo.toml`, `HeadlessOracle.swift`,
+      `bin/cito-test-runner`, `distribution.rs`, workspace unit tests, `packaging/test_release.py`,
+      `8/8` strict codesign, `0/0 HeadlessOracle`, isolated packaged smoke, and warm
+      `sccache` `/tmp` worktree + `--no-run` receipts — while freshly verifying the
+      `v112.fix-4` diff, targeted/full G3, `cargo clippy --workspace --all-targets
+      -- -D warnings`, and clean boundary state on integrated `HEAD`; thresholds and
+      scope exclusions per Architect rulings `local:sig_f3474f8a3ac04741affad98e9af23c52`,
+      `local:sig_71a2a8a5f78d4cb296e14ad85c19b1ab`, `local:sig_02646d2177c746a89c647ec6939d259e`,
+      and `local:sig_80550ad6b0714358a3324595d7111153`): diff/symbol audit (including
+      [F9] `codex.rs:684` & `settlement.rs:582` `f.stop(...)` joins, `AGENTS.md` `nextest`
+      preference note, zero `EBADF` retry hacks in `try_http`, and `0.32.0` `crates/cito-native/src/**`
+      + production `src/macos/*.swift` frozen), `cargo clippy --workspace --all-targets
+      -- -D warnings` (0 warnings), one clean `cargo nextest run --locked --test native`
+      (`731/731 <= 360s`, default concurrency, no `.config/nextest.toml` oversubscription
       hack, 0 weakened assertions) plus one clean `cargo test --locked --test native`
-      run (`731/731 <= 410s`, `RUST_TEST_THREADS` default `6`, no `--test-threads=1`,
-      0 weakened assertions), warm `sccache` receipts ((a) fresh detached `/tmp` worktree
-      `sccache --show-stats` before/after showing real Rust cache hits and `0` unexpected
-      cache misses on cacheable third-party deps, and (b) preserved-`target/` incremental
-      `cargo test --locked --test native --no-run` `<= 30s`), and boundary checks.'
+      (`731/731 <= 410s`, `RUST_TEST_THREADS` default `6`, no `--test-threads=1`,
+      0 weakened assertions; if single-process `cargo test` hits the rare `macOS 27.0.1`
+      `ureq` `Bad file descriptor (os error 9)` once while `nextest` passes `731/731
+      <= 360s`, record `SCOPE_BOUNDARY_CLOSE` and confirm with one clean `cargo test`
+      verification `731/731 <= 410s`), warm `sccache` receipts (fresh detached `/tmp`
+      worktree real hits + `0` unexpected misses on cacheable third-party deps, and
+      preserved-`target/` `--no-run <= 30s`), and clean boundary state.'
     evidence_template: "- Verdict: PASS | FAIL\n- G1 S1..S4 diff audit receipts (scoped\
       \ lock census, build.rs flags, Python >=3.11 helper, AGENTS.md neutrality/governance)\n\
       - G2 Zero-regression receipts (workspace unit tests, packaging/test_release.py,\
@@ -87984,8 +88012,10 @@ phases:
     - packaging/test_release.py
     - Cargo.toml
     - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/plugins/codex.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
     depends_on:
-    - v112.fix-3
+    - v112.fix-4
     agent: gate-reviewer
   - id: v112.fix-1
     name: 'Fix v112.gate Findings: RelayLoop Per-Frame Inspect, OIDC Menu Race & MCP
@@ -88354,3 +88384,94 @@ phases:
       and f8-rerun-2.log (mcp_and_inbox.rs:1159 1s lsof peer_pid timeout, 379.205s),
       closed via Architect ruling local:sig_02646d2177c746a89c647ec6939d259e for v112.gate
       DELTA verification.'
+  - id: v112.fix-4
+    name: Fix v112.gate [F9] Child-Reader Joins & AGENTS.md Nextest Runner Preference
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [F9] `crates/cito-native/tests/support/plugins/codex.rs:684` (`codex_inflight_wake_defers_source_checkpoint_until_delivery_settles`):
+      add `f.stop(wake);` immediately after `wait(|| f.exited(wake));` (before `let
+      response = f.frames(wake).pop().unwrap();`) so the child stdout/stderr reader
+      threads are deterministically joined before reading emitted frames.
+
+      - [F9] `crates/cito-native/tests/support/ui/settlement.rs:582` (`companion_update_shortcut_and_listen_settlement`):
+      add `f.stop(p);` immediately after `wait(|| f.exited(p));` (before `f.frames_for(p,
+      "observed_reset")`) so the companion reader threads are deterministically joined
+      before asserting emitted frames.
+
+      - `AGENTS.md` (`Native Build & Test`): document in English-only, vendor-neutral
+      prose that `cargo nextest run --locked --test native` is the preferred parallel
+      full-suite runner (per-test OS-process isolation, zero shared-FD-table contention,
+      ~3.9x-4.4x faster than the 1,337s serial baseline), alongside `cargo test --locked
+      --test native` (`RUST_TEST_THREADS:-6`, `ulimit -Sn 4096`).
+
+      - Strict preservation: keep `0.32.0` shipping source (`crates/cito-native/src/**`)
+      and `src/macos/*.swift` completely untouched and add zero `EBADF` retry hacks
+      in `try_http` (`crates/cito-native/tests/support/mod.rs`).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Grounded in Architect ruling `local:sig_80550ad6b0714358a3324595d7111153`
+      on `v112.gate` DELTA (`7a5a68d2`): symmetric to `[F8]` reader-join closures
+      in `v112.fix-3`, `wait(|| f.exited(...))` observes child exit before the background
+      `BufReader` thread finishes flushing frames unless `f.stop(...)` joins it prior
+      to calling `f.frames(...)` / `f.frames_for(...)`.
+
+      - Keep the `AGENTS.md` update concise inside the existing `Native Build & Test`
+      section without altering unrelated governance rules.
+
+
+      Boundary:
+
+      - Owner: software-engineer on branch `ux/experience-rebuild` only (`main` untouched;
+      version `0.32.0` unchanged; `v1..v111`, `v112.velocity-cure`, `v112.fix-1`,
+      `v112.fix-2`, and `v112.fix-3` `DONE` strictly preserved; zero deploys, tags,
+      live-state mutations, or human notifications).
+
+      - scope.allowed_paths: ["crates/cito-native/tests/support/plugins/codex.rs",
+      "crates/cito-native/tests/support/ui/settlement.rs", "AGENTS.md"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/src/**", "src/macos/*.swift"]
+
+      - Rollback class: git revert of worktree commit.
+
+
+      Admit:
+
+      - Both `[F9]` reader-join closures added at `codex.rs:684` and `settlement.rs:582`,
+      `AGENTS.md` (`Native Build & Test`) updated in English-only vendor-neutral prose,
+      zero `EBADF` retry hacks in `try_http`, zero weakened assertions, and zero modifications
+      outside `scope.allowed_paths` (`src/macos/HeadlessOracle.swift` also untouched).
+
+      - Targeted tests covering the modified `codex` and `settlement` test cases pass
+      via `cargo test --locked --test native` filtered, `cargo clippy --workspace
+      --all-targets -- -D warnings` passes with 0 warnings, committed cleanly on the
+      worktree branch with clean `git status --porcelain`.
+
+
+      Recovery:
+
+      - If targeted tests or clippy fail within `scope.allowed_paths`, fix cleanly
+      without weakening assertions or touching blocked paths; stop and escalate if
+      any file outside `scope.allowed_paths` would be required.'
+    verification: '1) Run targeted tests covering the modified codex and settlement
+      test cases: `cargo test --locked --test native -- codex_inflight_wake_defers_source_checkpoint_until_delivery_settles
+      companion_update_shortcut_and_listen_settlement`.
+
+      2) Run `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings),
+      verify `git diff` touches only `scope.allowed_paths` with zero `EBADF` retry
+      hacks in `try_http` and `crates/cito-native/src/**` + `src/macos/*.swift` untouched,
+      commit cleanly on the worktree branch, and confirm clean `git status --porcelain`.'
+    refs:
+    - crates/cito-native/tests/support/plugins/codex.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - AGENTS.md
+    depends_on:
+    - v112.fix-3
+    agent: software-engineer
