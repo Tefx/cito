@@ -88071,7 +88071,7 @@ phases:
   - id: v112.fix-2
     name: 'Fix v112.gate Parallel Flakes: RelayLoop Early Stop, Oracle Port TOCTOU
       & Composer Receipt Timeout'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -88164,3 +88164,5 @@ phases:
     depends_on:
     - v112.fix-1
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-19T16:24:53.912266Z'
