@@ -87948,7 +87948,7 @@ phases:
   - id: v112.fix-1
     name: 'Fix v112.gate Findings: RelayLoop Per-Frame Inspect, OIDC Menu Race & MCP
       Slot Saturation'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -88036,3 +88036,35 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-19T15:11:21.622706Z'
+    done_at: '2026-12-19T15:56:39.455992+00:00'
+    evidence: 'Integrated 7805fcd80621fe49a1c37e218811c5ee7eb98054 onto ux/experience-rebuild
+      and cleaned worktree/branch (reclaimed 1,709,556 KB; 166,632,492 KB free; logs
+      preserved in /tmp/cito-v112-fix1-logs/).
+
+      Closures on allowed_paths only:
+
+      - [F1] crates/cito-native/tests/support/ui/mod.rs:80-95: RelayLoop::until now
+      inspects every intermediate relayed daemon frame for AppKit cleanliness via
+      relay_through and reuses the last inspected snapshot instead of inspecting twice.
+
+      - [F2] crates/cito-native/tests/support/ui/menu.rs:753-778,894-942: wait_for_sign_in
+      fences on daemon authority (issuer, auth_required, oidc_sign_in, and distinct
+      action_authority.instance) plus open live popover with enabled visible Sign
+      In... and retired prior session before clicking login:work, with 20s second
+      sign-in settlement deadline.
+
+      - [F3] crates/cito-native/tests/support/daemon/mcp_and_inbox.rs:3800-3874: health_bypasses_saturated_mcp_worker_slots
+      pipelines keep-alive cito_status + incomplete request #2 in bounded batches
+      of 16, verifies 64/64 200 OK keep-alive receipts and pending peek before asserting
+      /mcp 503 and /health 200.
+
+      Verification on 7805fcd8 (/tmp/cito-v112-fix1-logs/):
+
+      - Targeted cone + Clippy (-D warnings): passed (fast-fenced.log, clippy-fenced.log).
+
+      - Two consecutive default-concurrency `cargo test --locked --test native` runs:
+      731/731 passed (0 failed, 5 ignored) in 325.52s and 328.85s (<= 360s).
+
+      - Final default-concurrency `cargo nextest run --locked --test native`: 731/731
+      passed (0 failed, 5 skipped) in 304.92s (<= 325s) (two earlier unchanged attempts
+      on 7805fcd8 hit transient oracle_e2e.rs:5140 and settlement.rs:2280).'
