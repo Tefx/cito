@@ -3800,25 +3800,76 @@ fn http_early_rejections_deliver_json_with_unread_request_bytes() {
 fn health_bypasses_saturated_mcp_worker_slots() {
     use std::io::Write;
     use std::net::TcpStream;
+    use std::time::{Duration, Instant};
 
     let f = Fixture::new(json!({}));
     f.daemon(&[]);
-    let _blocked: Vec<_> = (0..64).map(|_| {
-        let mut socket = TcpStream::connect(("127.0.0.1", f.port)).unwrap();
-        write!(socket, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: 1\r\n\r\n", f.port).unwrap();
-        socket
-    }).collect();
     let ping = json!({"jsonrpc":"2.0","id":1,"method":"ping"});
-    wait(|| {
-        let (status, body) = http(f.port, "/mcp", Some(&ping));
-        if status == 503 {
-            assert_eq!(body, json!({"error":"Too many daemon requests"}));
+    // Ping closes the connection. Use a caller-attributed tool call to get
+    // a keep-alive receipt, with the next request already queued past idle.
+    let call =
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cito_status"}})
+            .to_string();
+    let head = format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: ", f.port);
+    let requests = format!("{head}{}\r\n\r\n{call}{head}1\r\n\r\n", call.len());
+    let frame_timeout = Duration::from_secs(5);
+    let still_blocked = |socket: &TcpStream| {
+        let mut byte = [0];
+        match socket.peek(&mut byte) {
+            Ok(_) => false, // Second response or EOF: no longer a witness.
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => true,
+            Err(err) if err.kind() == std::io::ErrorKind::ConnectionReset => false,
+            Err(err) => panic!("Cannot check MCP worker socket: {err}"),
         }
-        status == 503
-    });
-    let (status, health) = http(f.port, "/health", None);
-    assert_eq!(status, 200, "{health}");
-    assert_eq!(health["ok"], true, "{health}");
+    };
+    let mut confirmed = 0;
+    'attempt: for _ in 0..3 {
+        let deadline = Instant::now() + frame_timeout;
+        let mut blocked = Vec::with_capacity(64);
+        // Bound concurrent peer PID lookups. A 200 with Connection: close
+        // did not retain its slot and must not be counted.
+        for _ in 0..12 {
+            let batch: Vec<_> = (0..(64 - blocked.len()).min(16))
+                .map(|_| TcpStream::connect(("127.0.0.1", f.port)).unwrap())
+                .collect();
+            for mut socket in &batch {
+                socket.set_write_timeout(Some(frame_timeout)).unwrap();
+                socket.write_all(requests.as_bytes()).unwrap();
+            }
+            for socket in batch {
+                // The same HttpWork guard spans both requests. A 200 keep-alive
+                // response proves acquisition; withholding body #2 keeps it held.
+                let receipt = read_mock_request(&socket);
+                if Instant::now() >= deadline {
+                    continue 'attempt;
+                }
+                let receipt = receipt.unwrap();
+                assert_eq!(receipt.line, "HTTP/1.1 200 OK");
+                if receipt.headers.get("connection").map(String::as_str) == Some("keep-alive") {
+                    socket.set_nonblocking(true).unwrap();
+                    blocked.push(socket);
+                }
+            }
+            blocked.retain(still_blocked);
+            confirmed = blocked.len();
+            if confirmed == 64 {
+                break;
+            }
+        }
+        if confirmed != 64 {
+            continue;
+        }
+        let mcp = http(f.port, "/mcp", Some(&ping));
+        let (status, health) = http(f.port, "/health", None);
+        if Instant::now() >= deadline || !blocked.iter().all(still_blocked) {
+            continue;
+        }
+        assert_eq!(mcp, (503, json!({"error":"Too many daemon requests"})));
+        assert_eq!(status, 200, "{health}");
+        assert_eq!(health["ok"], true, "{health}");
+        return;
+    }
+    panic!("Could not confirm all 64 MCP worker slots and probe health within a frame deadline (last confirmed batch: {confirmed})");
 }
 
 #[test]

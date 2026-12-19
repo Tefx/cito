@@ -750,11 +750,35 @@ fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_cha
     let mut cycle = ClosedLoop::with_env(&f, &[("CITO_BROWSER_BIN", opener.to_str().unwrap())]);
     cycle.until(|s| s.menu("menu_hub_picker").option("work").is_object());
     cycle.pick("menu_hub_picker", "work");
-    cycle.until(|s| {
-        s.menu("login:work")["text"] == "Sign In…"
-            && s.menu("header_subtitle")["text"] == "Sign-in required"
-    });
+    let wait_for_sign_in =
+        |cycle: &mut ClosedLoop<'_>, issuer: &str, retired: Option<(&str, &str)>| {
+            wait(|| {
+                f.snapshot()["hubs"].as_array().unwrap().iter().any(|h| {
+                    h["name"] == "work"
+                        && h["issuer"] == issuer
+                        && h["status"] == "auth_required"
+                        && h["capabilities"]["auth_reason"] == "oidc_sign_in"
+                        && h["action_authority"]["instance"]
+                            .as_str()
+                            .is_some_and(|instance| {
+                                retired.is_none_or(|(_, old_instance)| instance != old_instance)
+                            })
+                })
+            });
+            cycle.until(|s| {
+                let login = s.menu("login:work");
+                s["popover_shown"] == true
+                    && s.menu("header_subtitle")["text"] == "Sign-in required"
+                    && login["text"] == "Sign In…"
+                    && login["enabled"] == true
+                    && login["hidden"] == false
+                    && retired.is_none_or(|(id, _)| s.menu(&format!("session:{id}")).is_null())
+            });
+        };
+    cycle.send_command(json!({"op":"test_menu_open"}));
+    wait_for_sign_in(&mut cycle, &issuer, None);
     cycle.control("login:work");
+    cycle.send_command(json!({"op":"test_menu_close"}));
     wait(|| {
         f.snapshot()["hubs"]
             .as_array()
@@ -867,6 +891,15 @@ fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_cha
     let denied = cycle.until(|s| s.menu("header_subtitle")["text"] == "Sign-in required");
     assert!(denied.menu(&format!("session:{id}")).is_object());
     assert!(denied.menu(&scope).option("workspace").is_null());
+    let rejected_snapshot = f.snapshot();
+    let rejected_instance = rejected_snapshot["hubs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["name"] == "work")
+        .unwrap()["action_authority"]["instance"]
+        .as_str()
+        .unwrap();
 
     // A second issuer verifies a different principal.
     // A profile authority change fences the prior session, not just its button.
@@ -888,15 +921,14 @@ fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_cha
         "--client-id",
         "client",
     ]);
-    cycle.until(|s| {
-        let login = s.menu("login:work");
-        s.menu("header_subtitle")["text"] == "Sign-in required"
-            && login["text"] == "Sign In…"
-            && login["enabled"] == true
-    });
+    // The old authority can render identical sign-in copy. Require the new
+    // daemon authority and let the open popover follow the live projection
+    // through the click, rather than leaving a closed offscreen copy mounted.
+    cycle.send_command(json!({"op":"test_menu_open"}));
+    wait_for_sign_in(&mut cycle, &other_issuer, Some((&id, rejected_instance)));
     cycle.control("login:work");
     let principal = format!("oidc:{other_issuer}|alice");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     cycle.until(|mounted| {
         let snapshot = f.snapshot();
         let hub = snapshot["hubs"].as_array().unwrap().iter().find(|h| h["name"] == "work").unwrap();
@@ -904,9 +936,9 @@ fn verified_oidc_session_keeps_scope_offline_but_not_after_auth_or_principal_cha
             return true;
         }
         assert!(std::time::Instant::now() < deadline,
-            "Second sign-in did not settle: work={hub}; browser attempts={:?}; menu diagnostic={:?}; pending={}",
+            "Second sign-in did not settle: work={hub}; browser attempts={:?}; menu error={}; recovery error={}; pending={}",
             fs::read_to_string(f.home.join("browser-attempts")),
-            nodes(&mounted["items"]).into_iter().filter(|node| node["id"] == "menu_error_row").collect::<Vec<_>>(),
+            mounted.menu("menu_error_row"), mounted.menu("menu_recovery_error:work"),
             mounted["pending_controls"]);
         false
     });

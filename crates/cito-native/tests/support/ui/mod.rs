@@ -80,10 +80,13 @@ impl<'a> RelayLoop<'a> {
     fn until(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(24);
         loop {
-            // A predicate needs one observation of the settled frame batch.
-            // pump_through still observes each frame for ordering assertions.
-            self.relay_through(|_| false);
-            let s = inspect(self.f, self.ui);
+            let (f, ui) = (self.f, self.ui);
+            let mut snapshot = None;
+            self.relay_through(|_| {
+                snapshot = Some(inspect(f, ui));
+                false
+            });
+            let s = snapshot.unwrap_or_else(|| inspect(f, ui));
             if predicate(&s) {
                 return s;
             }
