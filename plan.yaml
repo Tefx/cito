@@ -87794,7 +87794,7 @@ phases:
     name: 'Phase Gate (FULL): Verify S1..S4 Velocity Cure, Zero-Flake Parallel Stability
       (nextest <=340s / cargo test <=410s), Warm sccache Hits + Incremental Rebuild
       (<=30s) & 0.32.0 Preservation'
-    status: claimed
+    status: pending
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -87987,8 +87987,6 @@ phases:
     depends_on:
     - v112.fix-3
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-19T18:59:10.573295Z'
   - id: v112.fix-1
     name: 'Fix v112.gate Findings: RelayLoop Per-Frame Inspect, OIDC Menu Race & MCP
       Slot Saturation'
