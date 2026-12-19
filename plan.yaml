@@ -87567,3 +87567,279 @@ phases:
       0/0 HeadlessOracle (nm/strings), isolated packaged daemon <-> AppKit smoke,
       and exact-source AppKit italic font trait + 250-image probe. Removed worktree/branch
       (+2,201,788 KB reclaimed), synced CodeGraph (2 files, 147 nodes).'
+- id: v112
+  name: 'V112 Systemic Build & Test Velocity Cure (S1..S4): Scoped Test Parallelism,
+    -Onone Debug Swift, Python >=3.11 Resolution & Verification-Gradient Governance'
+  status: pending
+  gate: 'All S1..S4 contracts implemented on ux/experience-rebuild with version 0.32.0
+    unchanged and v1..v111 preserved: 0 failures across all tests/native.rs integration
+    tests, workspace unit tests, and packaging/test_release.py; 8/8 strict codesign
+    and 0/0 HeadlessOracle symbol preservation on 0.32.0 shipping binaries plus isolated
+    packaged smoke; two consecutive clean cargo test --locked --test native runs (no
+    --test-threads=1) and one clean cargo nextest run --locked --test native each
+    <= 300s; fresh-worktree sccache warm-cache compile (cargo test --no-run + cargo
+    clippy --workspace --all-targets -- -D warnings + cargo build --locked --release)
+    <= 90s with sccache --show-stats hit proof; English-only/vendor-neutral AGENTS.md;
+    clean git status.'
+  depends_on:
+  - v111
+  steps:
+  - id: v112.velocity-cure
+    name: 'Implement S1..S4 Velocity Cure: Scoped Test Parallelism, -Onone Debug Swift,
+      Python >=3.11 Resolution & AGENTS.md Governance'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [S1] crates/cito-native/tests/support/mod.rs, crates/cito-native/tests/native.rs,
+      crates/cito-native/tests/support/**/*.rs: retire blanket PROCESS_TEST / serial()
+      mutex and replace with two scoped guards: discovery_serial() ONLY for tests
+      relying on CITO_PROCESS_DISCOVERY_ROOT_PID process-tree scanning (support/daemon/discovery_and_setup.rs,
+      support/plugins/**, plus any other test proven to rely on global process-tree
+      scanning), and desktop_serial() ONLY for non-headless OS-foreground/desktop
+      tests (CITO_UI_HEADLESS=0 at support/ui/settings_hubs.rs:630, support/distribution.rs:807/857,
+      and #[ignore] generate_site_screenshots). Remove blanket serialization from
+      all fully sandboxed tests (ui::*, headless distribution::*, daemon::{config_and_hubs,human_and_channels,mcp_and_inbox},
+      hub::*, native.rs, support::fixture_teardown_settles_children_and_preserves_primary_failures).
+      Fix any genuine hidden shared-state fixture race exposed under parallel execution
+      via fixture isolation rather than re-adding a global lock.
+
+      - [S1-runner] bin/cito-test-runner & crates/cito-native/tests/support/distribution.rs:
+      raise default RUST_TEST_THREADS="${RUST_TEST_THREADS:-6}" (removing the 2-thread
+      choke) and update the runner assertion in support/distribution.rs.
+
+      - [S2] crates/cito-native/build.rs: compile src/macos/*.swift with -Onone when
+      !release (test/debug/clippy) and keep -O strictly for release; preserve -warnings-as-errors,
+      -DCITO_HEADLESS_ORACLE (!release only), OUT_DIR/cito-ui isolation, and all existing
+      mtime/staging tests in support/distribution.rs.
+
+      - [S3] crates/cito-native/tests/support/distribution.rs: resolve a Python >=
+      3.11 interpreter for packaging/release.py calls (checking python3 version first,
+      then python3.11, /opt/homebrew/bin/python3.11, /opt/homebrew/bin/python3, /usr/local/bin/python3),
+      failing fast (< 1s) with a clear diagnostic if unavailable.
+
+      - [S4] AGENTS.md (Native Build & Test): document scoped locks (discovery_serial
+      / desktop_serial) vs parallel sandboxed integration tests, cargo nextest, and
+      sccache; prohibit artificial CARGO_BUILD_JOBS=3 or --test-threads=1 throttling
+      on multi-core Apple Silicon hosts; codify strict verification gradient (inner-loop/point-repair
+      runs ONLY affected reverse-dependency test cone + Swift typechecks + clippy;
+      full --test native / --workspace runs ONCE at consolidation or FULL gate). Keep
+      English-only and vendor-neutral.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Inspect support/ui/settlement.rs:302 (removes CITO_UI_HEADLESS before spawning
+      mock launcher) and support/daemon/mcp_and_inbox.rs:14/274 (spawn_interactive
+      / start_live_codex) to verify whether any individual test truly depends on desktop
+      focus or global process-tree scanning before leaving it unlocked vs assigning
+      a scoped guard.
+
+      - Remember cargo nextest executes each test in its own OS process (so each test
+      already has a unique PID for discovery, whereas non-headless CITO_UI_HEADLESS=0
+      desktop tests running under nextest may need cross-process exclusion or documented
+      non-overlap if both touch OS foreground state simultaneously).
+
+      - In support/distribution.rs:454, repository_wrappers_dispatch_relocatably_and_test_runner_isolates_environment
+      asserts env["RUST_TEST_THREADS"] == "2"; update to "6" alongside bin/cito-test-runner.
+
+      - In support/distribution.rs:285-355, debug_ui_build_reuses_fresh_output_and_release_always_rebuilds
+      invokes build.rs with debug and release profiles; preserve all existing assertions
+      and consider verifying -Onone vs -O behavior.
+
+      - Apply S2 (-Onone) and S1 (parallelization) before running full --test native
+      so your own verification loop runs fast.
+
+
+      Boundary:
+
+      - Owner: software-engineer on branch ux/experience-rebuild only (main untouched;
+      version 0.32.0 unchanged; zero deploys, tags, live-state mutations, or human
+      notifications).
+
+      - scope.allowed_paths: ["crates/cito-native/build.rs", "bin/cito-test-runner",
+      "crates/cito-native/tests/native.rs", "crates/cito-native/tests/support/**",
+      "AGENTS.md"]
+
+      - scope.blocked_paths: ["plan.yaml", "src/macos/**", "crates/cito-native/src/**",
+      "bin/cito-native-darwin-arm64", "bin/cito-ui-darwin-arm64", "plugins/*/bin/**",
+      "Cargo.toml", "Cargo.lock"]
+
+      - Rollback class: git revert of worktree commit.
+
+
+      Admit:
+
+      - Zero weakened test assertions; zero new global test locks; all S1..S4 contracts
+      verified by real executable commands.
+
+      - Two consecutive clean cargo test --locked --test native runs (no --test-threads=1)
+      and one clean cargo nextest run --locked --test native each complete with 0
+      failures and <= 300s wall clock.
+
+      - Workspace unit tests, packaging/test_release.py, clippy (-D warnings), and
+      0.32.0 binary codesign/HeadlessOracle preservation all pass with clean git status.
+
+
+      Recovery:
+
+      - If parallel runs expose a hidden shared-state race in a fixture, fix the fixture''s
+      sandbox isolation (or prove OS-global state for a minimal scoped guard) and
+      re-run both consecutive cargo test runs + nextest run until clean; stop and
+      escalate if an out-of-scope production file in src/ would be required.'
+    verification: "1) Inner-loop fast cone first: `cargo test --locked --test native\
+      \ -- distribution:: support::fixture_teardown` and `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`.\n2) Once all S1..S4 edits settle, run once:\n\
+      \   - Two consecutive clean runs of `cargo test --locked --test native` (NO\
+      \ --test-threads=1), each <= 300s with 0 failures;\n   - One clean run of `cargo\
+      \ nextest run --locked --test native`, <= 300s with 0 failures;\n   - `cargo\
+      \ test --locked --workspace --lib --bins` and `packaging/test_release.py` (using\
+      \ resolved Python >= 3.11);\n   - Strict codesign & 0/0 HeadlessOracle check\
+      \ on 0.32.0 shipping binaries and clean `git status --porcelain`."
+    evidence_template: '- Files modified (git diff --stat) confirming src/macos/**,
+      crates/cito-native/src/**, and 0.32.0 shipping binaries untouched
+
+      - Targeted inner-loop check output (distribution::*, fixture_teardown, clippy
+      -D warnings)
+
+      - Run 1 & Run 2 wall-clock times + pass counts for `cargo test --locked --test
+      native` (no --test-threads=1, both <= 300s, 0 failures)
+
+      - Wall-clock time + pass count for `cargo nextest run --locked --test native`
+      (<= 300s, 0 failures)
+
+      - Workspace unit tests (`cargo test --locked --workspace --lib --bins`) + `packaging/test_release.py`
+      pass counts
+
+      - 8/8 strict codesign & 0/0 HeadlessOracle symbol check output on shipping 0.32.0
+      binaries
+
+      - Any fixture races discovered and isolated (or "none")'
+    refs:
+    - crates/cito-native/build.rs
+    - bin/cito-test-runner
+    - crates/cito-native/tests/support/mod.rs
+    - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/tests/native.rs
+    - AGENTS.md
+    - packaging/release.py
+    - packaging/test_release.py
+    agent: software-engineer
+  - id: v112.gate
+    name: 'Phase Gate (FULL): Verify S1..S4 Velocity Cure, Parallel Stability (<=300s),
+      Warm sccache Compile (<=90s) & 0.32.0 Preservation'
+    status: pending
+    description: 'step_type: gate
+
+      repo_change_policy: no_repo_change
+
+
+      Deliver:
+
+      - [G1] Contract & Diff Audit (S1..S4): verify PROCESS_TEST / blanket serial()
+      is retired with only tightly scoped discovery_serial() and desktop_serial()
+      guards remaining at proven sites; bin/cito-test-runner defaults RUST_TEST_THREADS
+      to 6; crates/cito-native/build.rs compiles with -Onone when !release and -O
+      when release while preserving -warnings-as-errors, -DCITO_HEADLESS_ORACLE (!release
+      only), and OUT_DIR/cito-ui; support/distribution.rs resolves Python >= 3.11
+      with < 1s fail-fast diagnostics; AGENTS.md documents scoped locks, nextest,
+      sccache, no artificial CARGO_BUILD_JOBS=3 / --test-threads=1 throttling, and
+      strict verification gradient in English-only vendor-neutral prose.
+
+      - [G2] Zero Regressions & 0.32.0 Shipping Artifact Preservation: verify 0 failures
+      across all tests/native.rs integration tests, all workspace unit tests, and
+      packaging/test_release.py with zero weakened assertions; confirm src/macos/*.swift
+      and crates/cito-native/src/core/** are untouched at 0.32.0 and shipping binaries
+      pass 8/8 strict codesign, 0/0 HeadlessOracle symbol check, and isolated packaged
+      smoke.
+
+      - [G3] Measured Parallel Stability & Speedup Receipts: execute two consecutive
+      clean runs of `cargo test --locked --test native` (NO --test-threads=1) AND
+      one clean run of `cargo nextest run --locked --test native`, each <= 300s wall-clock;
+      execute fresh-worktree sccache warm-cache compile benchmark (`cargo test --no-run`
+      + `cargo clippy --workspace --all-targets -- -D warnings` + `cargo build --locked
+      --release`) <= 90s with `sccache --show-stats` cache hit proof.
+
+      - [G4] Strict Scope & Governance Boundaries: confirm branch is ux/experience-rebuild
+      only (main untouched), version 0.32.0 unchanged, v1..v111 strictly preserved
+      (including v110.gate skipped), zero deploy/tag/live-state/human-notification
+      changes, and clean `git status --porcelain`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - For the fresh-worktree sccache warm-cache compile measurement (`<= 90s`),
+      create a temporary detached `git worktree add --detach` outside the repo (or
+      under `/tmp`), warm sccache if cold, then time the warm fresh-worktree compile
+      sequence (`RUSTC_WRAPPER=sccache cargo test --locked --no-run`, `cargo clippy
+      --workspace --all-targets -- -D warnings`, `cargo build --locked --release`),
+      record `sccache --show-stats` before/after hit counts, and cleanly remove the
+      temporary worktree (`git worktree remove --force` + `git worktree prune`) so
+      the active checkout remains completely clean.
+
+      - Verify no residual `serial()` calls remain anywhere in `crates/cito-native/tests/**`
+      and audit every remaining `discovery_serial()` / `desktop_serial()` call site
+      for necessity.
+
+
+      Boundary:
+
+      - Owner: gate-reviewer (`PHASE_GATE / FULL`, strictly `no_repo_change`).
+
+      - scope.allowed_paths: []
+
+      - scope.blocked_paths: ["plan.yaml", "**"]
+
+      - Rollback class: read-only (remove any temporary `/tmp` worktree before returning
+      verdict).
+
+
+      Admit:
+
+      - Every G1..G4 receipt passes independently with concrete commands, timings,
+      pass/fail counts, and `sccache --show-stats` evidence.
+
+      - Any test failure, > 300s parallel run, > 90s warm fresh-worktree compile,
+      weakened assertion, scope leak, or 0.32.0 artifact regression yields FAIL with
+      exact file:line counterexamples.
+
+
+      Recovery:
+
+      - On FAIL, emit structured finding ledger with exact paths, commands, and timing/failure
+      receipts without modifying the repository so Orchestrator/Planner can schedule
+      a targeted repair step.'
+    verification: 'Independently execute all G1..G4 checks: diff/symbol audit, workspace
+      unit tests, packaging/test_release.py, 8/8 strict codesign + 0/0 HeadlessOracle
+      + isolated packaged smoke, two consecutive `cargo test --locked --test native`
+      runs (<=300s each, no --test-threads=1), one `cargo nextest run --locked --test
+      native` run (<=300s), fresh-worktree sccache warm-cache compile sequence (<=90s
+      with `sccache --show-stats` hit proof), and boundary checks.'
+    evidence_template: "- Verdict: PASS | FAIL\n- G1 S1..S4 diff audit receipts (scoped\
+      \ lock census, build.rs flags, Python >=3.11 helper, AGENTS.md neutrality/governance)\n\
+      - G2 Zero-regression receipts (workspace unit tests, packaging/test_release.py,\
+      \ 8/8 strict codesign, 0/0 HeadlessOracle symbol check, isolated packaged smoke,\
+      \ 0.32.0 source untouched proof)\n- G3 Quantitative timing receipts:\n  * cargo\
+      \ test --locked --test native Run 1: <Xs> (<N> passed, 0 failed)\n  * cargo\
+      \ test --locked --test native Run 2: <Xs> (<N> passed, 0 failed)\n  * cargo\
+      \ nextest run --locked --test native: <Xs> (<N> passed, 0 failed)\n  * Fresh-worktree\
+      \ sccache warm-cache compile (`cargo test --no-run` + `clippy` + `cargo build\
+      \ --release`): <Xs> (<= 90s) + `sccache --show-stats` cache hit delta\n- G4\
+      \ Boundary proof (branch, version 0.32.0, v1..v111 intact, clean `git status\
+      \ --porcelain`)"
+    refs:
+    - crates/cito-native/build.rs
+    - bin/cito-test-runner
+    - crates/cito-native/tests/support/mod.rs
+    - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/tests/native.rs
+    - AGENTS.md
+    - packaging/release.py
+    - packaging/test_release.py
+    depends_on:
+    - v112.velocity-cure
+    agent: gate-reviewer
