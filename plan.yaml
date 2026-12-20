@@ -90659,7 +90659,7 @@ phases:
   - id: v115.setup-updater-and-config
     name: Harden Setup/Bundle/LaunchAgent/Updater, Atomic Config, O_NONBLOCK Reads
       & CLI/Daemon Handover (B1-13, B1-14, B1-17, B1-19)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-13 Config & Plugins]: Atomic-write `host-id`\
       \ (`core/plugins.rs:1309`), load `config.json` from a single atomic snapshot\
@@ -90732,6 +90732,32 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-20T15:58:13.451952Z'
+    done_at: '2026-12-20T16:28:54.957705+00:00'
+    evidence: "- Commit SHA: 6700d157ba09d2c13d25b02329f17a06f8057eeb (fast-forwarded\
+      \ onto ux/experience-rebuild; worktree and branch removed, RECLAIMED_KB=2066612).\n\
+      - git diff --stat 61e3434d..6700d157: 17 files changed, 1313 insertions, 314\
+      \ deletions, strictly within scope.allowed_paths. Version unchanged at 0.32.0.\n\
+      - Delivered:\n  - B1-13: atomic host-ID helper (plugins::ensure_host_id), single-snapshot\
+      \ config load, strict boolean validation (config::validate_hub_flags), persisted\
+      \ Hub rename intent schema (config::PendingHubRename / pending_hub_rename /\
+      \ to_value).\n  - B1-14: isolated staging/cleanup, bundle/Cask ownership checks,\
+      \ profile-scoped LaunchAgent with rollback (setup::with_launch_at_login), detached\
+      \ env handling, updater approval/recovery/interrupted-stage cleanup, Cito-owned\
+      \ clean_sidecars & 0600 mutate_with_mode without symlink re-resolution.\n  -\
+      \ B1-17: shutdown cancellation of updater helper process group (download & hdiutil),\
+      \ O_NONBLOCK regular-file checks for JSON reads, plugins::http_post_mcp_cancellable\
+      \ exposed for main.rs Wave 2 wiring.\n  - B1-19: daemon ownership & incompatible-version\
+      \ handover, canonical stateDir, plugin & callerEnv isolation, read-only status\
+      \ requests, mixed find filters, plugins::load_native_config_readonly. Existing\
+      \ v114 provenance checks retained.\n- Verification (senior-engineer 9f9ffbdf):\n\
+      \  - cargo fmt --check && git diff --check: PASS (2.414s)\n  - cargo clippy\
+      \ --workspace --all-targets -- -D warnings: PASS (14.842s)\n  - Support files\
+      \ + staged daemon handover tests: 9 passed, 0 failed (8.937s)\n  - core::config\
+      \ core::plugins core::setup core::updater core::cli lib cone: 136 passed, 0\
+      \ failed, 3 ignored, 669 filtered (9.010s)\n- Cross-wave handoffs queued for\
+      \ v115.daemon-liveness-and-mutations & consolidation (ensure_host_id, validate_hub_flags,\
+      \ PendingHubRename, with_launch_at_login inside config lock, get_snapshot read_only=true,\
+      \ admit_send self-check before listen, main.rs http_post_mcp_cancellable + load_native_config_readonly)."
   - id: v115.hub-transport-receiver-bounds
     name: Enforce Shutdown Cancellation, Resource Quotas, Keyset Receiver ACK, Fallible
       Threads & Event-Driven SSE (B1-17..B1-19 Core/Plugins)
