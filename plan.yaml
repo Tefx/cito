@@ -92942,6 +92942,7 @@ phases:
     depends_on:
     - v119.linux-test-parity-and-consolidate
     - v119.fix-gate-1
+    - v119.fix-gate-2
     agent: gate-reviewer
   - id: v119.fix-gate-1
     name: 'Fix Gate-1 Findings: Login Health Isolation, Caller-Env Browser Launch,
@@ -93068,3 +93069,69 @@ phases:
       \ 243 unit passed / 1 ignored; 12 targeted native passed.\n  - Linux: 1 status-projection\
       \ unit + 5 CLI login integration tests passed.\n  - Node (`pi-bridge.mjs` +\
       \ `site-clipboard.mjs`): 42 passed, 0 failed."
+  - id: v119.fix-gate-2
+    name: Fix Gate-2 Linux CLI Status Test Expectation in mcp_and_inbox.rs (v119)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      1. [T1 — Non-macOS CLI Status Test Parity] `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs:5256`:
+      Update `mcp_status_distinguishes_hub_auth_reasons_and_disabled_local` so that
+      on `cfg(not(target_os = "macos"))` the `cito status` CLI assertion expects Linux
+      CLI recovery commands (`cito setup --status` / `cito login --hub <name> --switch-account`
+      / `cito login --hub <name>` matching the non-macOS `cito status` output) across
+      both CLI status sections (`count() == 2`), while keeping its MCP (`cito_status`)
+      and macOS companion assertions completely intact.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Test-only repair: zero production, CLI, packaging, or doc bytes change (so
+      peer `v119.blind-verify` remains directly reusable).
+
+      - Keep macOS `cfg(target_os = "macos")` expectations identical to current assertions
+      and preserve all MCP wire/privacy/inbox checks unchanged.
+
+
+      Boundary:
+
+      - Owner: software-engineer (`implementation`, `modifies_repo`).
+
+      - scope.allowed_paths: ["crates/cito-native/tests/support/daemon/mcp_and_inbox.rs"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/src/**", "docs/**",
+      "site/**", "packaging/**", ".github/**"]
+
+      - Protected state: `v1..v118` immutable, `version = "0.32.0"` unchanged, zero
+      production/doc/packaging changes, `ux/experience-rebuild` only.
+
+      - Rollback class: git revert of worktree commit.
+
+
+      Admit:
+
+      - `mcp_status_distinguishes_hub_auth_reasons_and_disabled_local` passes on both
+      macOS and Linux ARM64 Docker; `rustfmt --check` on touched file, `cargo clippy
+      --workspace --all-targets --locked -- -D warnings`, and `git diff --check` pass
+      with zero diffs outside `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`.
+
+
+      Recovery:
+
+      - If Linux `cito status` output diverges from the expected recovery commands
+      due to production code rather than test expectations, stop and report the exact
+      observed stdout without editing `crates/cito-native/src/**`.'
+    verification: rustfmt --check crates/cito-native/tests/support/daemon/mcp_and_inbox.rs;
+      git diff --check; cargo clippy --workspace --all-targets --locked -- -D warnings;
+      run mcp_status_distinguishes_hub_auth_reasons_and_disabled_local on both macOS
+      (cargo test --locked --test native mcp_status_distinguishes_hub_auth_reasons_and_disabled_local)
+      and Linux ARM64 Docker; verify zero diffs outside crates/cito-native/tests/support/daemon/mcp_and_inbox.rs.
+    refs:
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    depends_on:
+    - v119.fix-gate-1
+    agent: software-engineer
