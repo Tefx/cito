@@ -90211,7 +90211,7 @@ phases:
   - id: v114.gate
     name: 'Phase Gate (FULL): Verify Domain A Remediation (B1-01..B1-12) & Protected
       Invariants (no_repo_change)'
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent `PHASE_GATE / FULL` (`gate.report.v2`, 0 exemptions, immutable\
       \ per-SHA report `/tmp/cito-v114-gate.full-<sha8>.report.json`) auditing all\
@@ -90265,8 +90265,6 @@ phases:
     - v114.fix-gate-1
     - v114.fix-gate-2
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-20T15:37:22.084942Z'
   - id: v114.fix-gate-1
     name: 'Fix V114 Gate Findings: Executable/Symlink Handover (V114-G1-01), Pre-Upgrade
       Pairing Continuity (V114-G1-02) & Release Companion Distribution Test (V114-G3-01)'
