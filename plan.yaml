@@ -92474,7 +92474,7 @@ phases:
   - id: v119.oidc-cli-login
     name: 'M2: Single-Authority Daemon OIDC Login (cito login, Desktop & Headless
       Loopback/TTY Race) & CLI Copy'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -92585,6 +92585,27 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-20T17:18:33.425108Z'
+    done_at: '2026-12-20T17:50:57.008197+00:00'
+    evidence: "- Commit SHA: 25c2426b2a4d7468f4b1d5f9f03aaee8ab4f94cb (rebased cleanly\
+      \ with zero conflicts as a8eaf2d6210f46372334062971c90eb6f38acad7; worktree\
+      \ and branch removed, RECLAIMED_KB=3524664; CodeGraph synced).\n- git diff --stat\
+      \ c534fe4e..a8eaf2d6: 9 allowed files changed, 1502 insertions, 242 deletions.\
+      \ Version unchanged at 0.32.0.\n- Delivered M2-01..M2-07:\n  - `cito login [--hub]\
+      \ [--switch-account] [--headless]` defaulting to enabled default Hub, rejecting\
+      \ disabled/non-OIDC Hubs without enabling them.\n  - Daemon sole interactive\
+      \ OIDC authority (single-flight InteractiveLogin, recovery cancel/join, config\
+      \ commit fence, atomic 0600 cache, prompt=select_account, stale-listener fencing).\n\
+      \  - Desktop control timeout 105s (> 45s LOGIN_TIMEOUT); headless 180s loopback\
+      \ session printing daemon authorization URL + `ssh -L` hint without launching\
+      \ a browser.\n  - Loopback HTTP + hidden TTY paste race (termios restored on\
+      \ completion/SIGINT; zero `--callback-url` flag), shared state/nonce/PKCE S256\
+      \ validation, malformed noise ignored, IdP denial distinguished, stalled HTTP\
+      \ read cannot starve TTY paste.\n  - Separate honest 3-stage reporting (credential\
+      \ saved, daemon adopted, Hub authorized) and role denial pointing to `cito login\
+      \ --hub <name> --switch-account`.\n- Verification (software-engineer 4ca1a65f,\
+      \ Rust 1.93.1):\n  - fmt/diff PASS (2.31s); Clippy `-D warnings` PASS (9.41s)\n\
+      \  - Library tests: 267 passed, 0 failed, 1 ignored (20.51s)\n  - Native integration\
+      \ tests: 9 passed, 0 failed (15.69s). Live Linux execution runs in Wave 3 (`v119.linux-test-parity-and-consolidate`)."
   - id: v119.docs-and-pi-headless-guidance
     name: 'Docs & Pi Headless Guidance: Pi Bridge/Manifest Hints & Linux CLI-Only
       Documentation'
