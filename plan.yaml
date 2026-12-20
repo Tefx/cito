@@ -89958,7 +89958,7 @@ phases:
   - id: v114.daemon-auth-and-mcp-boundary
     name: Authenticate Loopback Daemon Control/Snapshot Endpoints, Whitelist setup
       --status --json & Harden Daemon MCP/OIDC (B1-01, B1-03..09 Daemon)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-01 Daemon Local Auth & Process Ownership]:\n\
       \  1. Authenticate local loopback daemon control/snapshot endpoints (`daemon/mod*`,\
@@ -90024,6 +90024,49 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-20T11:32:52.699411Z'
+    done_at: '2026-12-20T11:56:58.181309+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 373bb2216ca612bc45e54f5642576fe646ea8d82 (fast-forwarded onto ux/experience-rebuild
+      HEAD; worktree .vectl/worktrees/v114-daemon-auth-and-mcp-boundary and branch
+      removed, RECLAIMED_KB=1783452).
+
+
+      Changes verified via git diff --stat (20 files strictly within allowed_paths):
+
+      - B1-01/03: Authenticated loopback control/snapshot/MCP endpoints using constant-time
+      LOOPBACK_AUTH_HEADER comparison, kept /health public, stripped LOOPBACK_AUTH_HEADER
+      before MCP _meta, migrated legacy cache names before loading slots, published
+      profile secret after bind, enforced verify_daemon_process on uninstall/SIGTERM
+      paths, whitelisted setup --status --json.
+
+      - B1-04/06: Fenced daemon config publication, moved save-only DNS outside config
+      lock with pre-image CAS, revalidated both OIDC worker types, preserved coalesced
+      Switch Account intent, wired identity::match_human_handle and display_address_for.
+
+      - B1-08/09: Applied HTTP write deadlines / no 500 after partial 200, returned
+      JSON-RPC -32602 for unknown tools/invalid params, checked retained ACK rows
+      before bare signal_id ACK across Hubs.
+
+      - Preserved protected v110/v111 Inbox blocks and version 0.32.0.
+
+
+      Verification (senior-engineer 0d44b13b):
+
+      - cargo fmt --check && git diff --check -> PASS; cargo clippy --workspace --all-targets
+      -- -D warnings -> 0 warnings.
+
+      - cargo test --locked --workspace --lib -- core::daemon core::setup core::cli
+      -> 245 passed, 0 failed, 1 ignored.
+
+      - Production Rust AST census -> 26 layers, 76 files, 0 SCCs > 1.
+
+
+      Follow-up noted:
+
+      - Small cross-process with_config_lock(config_path, ...) extension in core/login.rs::write_cache
+      (config -> ACCOUNT_PUBLICATION order) dispatched cleanly before consolidation;
+      tests/support/mod.rs secret header update goes to v114.domain-a-tests-and-consolidation.'
   - id: v114.domain-a-tests-and-consolidation
     name: Add Domain A Integration Tests (B1-01..B1-12) & Run V114 Consolidation Barrier
     status: pending
