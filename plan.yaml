@@ -88852,7 +88852,7 @@ phases:
   - id: v113.rust-daemon-monoliths
     name: Split Daemon Monoliths, Consolidate libproc peer_pid/HostHubConfig/Batched
       signal_ack & Tighten Daemon Hot-Paths (B2-02..B2-06 Daemon)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B2-02 DECOUPLE — Daemon Monoliths]: Split `crates/cito-native/src/core/daemon/{http_actions,mcp,mod}.rs`\
       \ into cohesive submodules under `crates/cito-native/src/core/daemon/`, maintaining\
@@ -88904,6 +88904,37 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-20T08:39:15.662480Z'
+    done_at: '2026-12-20T09:04:59.373143+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 2362415838d6df80ffa091ffeff9bca76bff2d36 (rebased from c3a36229f49659573a14757aa87a322c0beedc50
+      onto ux/experience-rebuild HEAD and fast-forwarded; worktree .vectl/worktrees/v113-rust-daemon-monoliths
+      and branch removed; combined cleanup RECLAIMED_KB=4744088).
+
+
+      Changes verified via git diff --stat (25 files strictly under core/daemon/**):
+
+      - B2-02: Split daemon/{http_actions,mcp,mod}.rs into 16 cohesive lifecycle,
+      HTTP-action, and MCP submodules.
+
+      - B2-03 / B2-04 / B2-05 / B2-06: Replaced /usr/sbin/lsof spawning with in-process
+      macOS libproc peer_pid resolver (0 lsof references remain); consolidated HostHubConfig
+      validation in daemon/host_server.rs (noting config.rs::apply_host_hub_patch
+      follow-up); structured action-result encoding; batched signal_ack per node and
+      source channel; pruned retired retries in flush_acks; removed unreachable in_reply_to_is_raw;
+      skipped closed-Settings embedded channel inventory; strengthened real dispatch_action
+      burst test; protected Inbox tests preserved.
+
+
+      Verification (senior-engineer 84f7d44a):
+
+      - Production SCC scan: 0 SCCs > 1 (26 modules, 58 files, 128 edges).
+
+      - cargo fmt --check -> PASS; cargo clippy --workspace --all-targets -- -D warnings
+      -> PASS (0 warnings).
+
+      - core::daemon unit tests: 179 passed, 0 failed; targeted receiver/registration/native
+      ACK/purge/channel tests: 6 passed, 0 failed.'
   - id: v113.rust-setup-login-activity
     name: Split core/setup.rs Monolith, Consolidate FileLock/finish_http & Add Manifest-Driven
       Badge Capability (B2-02..B2-05 Setup/Login/Activity)
