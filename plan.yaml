@@ -90865,7 +90865,7 @@ phases:
   - id: v115.swift-reader-linear-pass
     name: Make MessageReaderView Link & Thematic-Break Handling Single-Pass Linear
       O(N) (B1-18 Swift)
-    status: claimed
+    status: pending
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -90919,8 +90919,6 @@ phases:
     refs:
     - src/macos/MessageReaderView.swift
     agent: frontend-engineer
-    claimed_by: frontend-engineer
-    claimed_at: '2026-12-20T15:58:13.452820Z'
   - id: v115.daemon-liveness-and-mutations
     name: Harden Daemon Mutations, Lock-Free Teardown, Bounded Projections/Mailboxes
       & Fallible Threads (B1-13, B1-17..B1-19 Daemon)
