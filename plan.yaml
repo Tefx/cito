@@ -91187,7 +91187,7 @@ phases:
   - id: v115.fix-consolidation-1
     name: Fix CLI Hub Removal Ordering & Gate CITO_UI_HEADLESS Out of Release 0.32.0
       Binaries
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -91261,6 +91261,8 @@ phases:
     depends_on:
     - v115.domain-b-tests-and-consolidation
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-20T20:41:47.930773Z'
 - id: v116
   name: 'V116 Domain C Remediation: Channels, Telegram, Webhooks & Built-in Plugins
     (B1-15, B1-16) [REQUIRES_SKILL: dse-closure]'
