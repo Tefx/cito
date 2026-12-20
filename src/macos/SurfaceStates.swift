@@ -261,7 +261,7 @@ extension Companion {
             hasUnsavedComposerText ||
             !liveSettingsDrafts.isEmpty || hubForm.hasUnsavedDraft ||
             hostNameEditor.draft != nil || hostPort.draft.map { $0 != settings?.host_hub.port.description } == true ||
-            settingsChannels.editors.values.contains { !$0.drafts.isEmpty }
+            settingsChannels.editors.values.contains { !$0.drafts.isEmpty || $0.deliveryModeDraft != nil }
     }
 
     func openHubSettings(hub name: String, edit: Bool) {
