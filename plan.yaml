@@ -90263,6 +90263,7 @@ phases:
     depends_on:
     - v114.domain-a-tests-and-consolidation
     - v114.fix-gate-1
+    - v114.fix-gate-2
     agent: gate-reviewer
   - id: v114.fix-gate-1
     name: 'Fix V114 Gate Findings: Executable/Symlink Handover (V114-G1-01), Pre-Upgrade
@@ -90420,6 +90421,125 @@ phases:
       \ (0.32.0): PASS (142.549s); 8/8 strict codesign, 0/0 HeadlessOracle/CITO_UI_HEADLESS/CITO_UI_RECEIPT_TIMEOUT,\
       \ 0/0 CITO_ALLOW_HTTP_OIDC_LOOPBACK; both assembled bundles passed codesign\
       \ --verify --deep --strict."
+  - id: v114.fix-gate-2
+    name: 'Fix V114 Delta Gate Findings: Daemon Executable Provenance (V114-G1-01-R1)
+      & Stale Pairing Receipt Resurrection (V114-G1-02-R1)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- Close BOTH remaining validated findings from `/tmp/cito-v114-gate.delta-40036091.report.json`\
+      \ (`PHASE_GATE / DELTA`, `CONTRADICTION`, `target_ref: git:40036091ba1157b2d8b4c647be833048dd6a261f`;\
+      \ `V114-G3-01` is CLOSED) in one bounded pass with zero `[REPAIR_REGRESSION]`\
+      \ across sibling handlers:\n  1. **`V114-G1-01-R1` (`REPAIR_REGRESSION`, `V114-G1-01`,\
+      \ `B1-01`, `G1`) — Daemon Executable Provenance & Symlink-Safe Handover Validation**:\n\
+      \     - Locations: `crates/cito-native/src/core/plugins.rs:1555-1607`, `1640-1664`,\
+      \ `crates/cito-native/src/core/setup/cli.rs:627-685`, `crates/cito-native/src/core/setup/relocation.rs:199-213`,\
+      \ `crates/cito-native/src/core/setup/removal.rs:249-298` (and coupled helpers\
+      \ in `crates/cito-native/src/plugin_support/**`, `crates/cito-native/src/core/daemon/mod.rs`\
+      \ as needed).\n     - Contradiction: Custom/default (`Cito.app`, `Personal.app`)\
+      \ in-place handover now passes on both `/tmp` and `/private/tmp`, **but** `verify_daemon_process`\
+      \ accepts an unrelated same-UID native executable placed at a generic `*.app/Contents/Helpers/cito-native`\
+      \ path with `daemon` role arg because `native_app_bundle` validates path layout\
+      \ alone without proving genuine Cito daemon identity/provenance. With matching\
+      \ health this is the last guard before `SIGTERM`, and uninstall uses the same\
+      \ guard before authenticated control.\n     - Closure condition: Keep alias-safe\
+      \ (`/tmp` vs `/private/tmp`) handover for active and displaced Cito images under\
+      \ custom/default bundle names (`Cito.app`, `Personal.app`). Reject an unrelated\
+      \ same-UID binary even at a matching `*.app/Contents/Helpers/cito-native` path\
+      \ (e.g., `Fake.app/Contents/Helpers/cito-native daemon`) and with `daemon` role\
+      \ arg, before control or `SIGTERM`; retain rejection of ordinary wrong-path\
+      \ and wrong-role controls.\n  2. **`V114-G1-02-R1` (`REPAIR_REGRESSION`, `V114-G1-02`,\
+      \ `B1-05`, `G1`) — Authoritative Pre-Upgrade Pairing Proof & Receipt Retirement\
+      \ on Unpair/Reset**:\n     - Locations: `crates/cito-native/src/core/hub/channel_config.rs:25-64,\
+      \ 570-572`, `crates/cito-native/src/core/hub/channels.rs:173-224, 273-322`,\
+      \ `crates/cito-native/src/core/hub/worker.rs:26-43`, `crates/cito-native/src/core/hub/replies.rs:134-176`,\
+      \ `crates/cito-native/src/core/hub/regression_tests.rs:3018-3086` (and `crates/cito-native/tests/hub/cases.rs`,\
+      \ `plugins/telegram/plugin.json` if needed).\n     - Contradiction: A real `v113`\
+      \ (`3b34fe6d`) unpair/reset followed by an outbound-only manual Save of the\
+      \ same Chat ID retains the historical consumed `redemption_json` receipt. Candidate\
+      \ startup (`migrate_pairing_proofs`) compares plugin, principal, and Chat/User\
+      \ IDs without verifying that the historical receipt still authorizes the current\
+      \ binding; it mistakes that stale receipt for current authorization, persists\
+      \ `_paired: true`, retains both inferred inbound IDs, and publishes a quoted\
+      \ Telegram reply after unpairing.\n     - Closure condition: Across a real `v113`-to-candidate\
+      \ restart, migrate a still-authoritative pairing (persisting `_paired: true`\
+      \ and allowing quoted reply), **never** resurrect inbound reply authority after\
+      \ unpair/reset + manual re-entry (or destination replacement), preserve the\
+      \ manual outbound Chat ID, and allow fresh legitimate pairing. Also ensure modern\
+      \ `reset`/unpair (and destination replacement) retires/clears prior consumed\
+      \ pairing receipts so stale receipts can never be reused on future upgrades\
+      \ or saves.\n  3. **Re-Stage Release `0.32.0` Binaries & Verify Full Barrier**:\n\
+      \     - Run `cargo build --locked --release` at unchanged `0.32.0` to re-stage\
+      \ all 8 release binaries (`bin/cito-native-darwin-arm64`, `bin/cito-ui-darwin-arm64`,\
+      \ `plugins/*/bin/**`), verify `8/8` strict `codesign`, `0/0 HeadlessOracle`\
+      \ (`0/0 CITO_UI_HEADLESS` & `0/0 CITO_UI_RECEIPT_TIMEOUT`), and run isolated\
+      \ signed-package `0.32.0` smoke (including custom/default bundle in-place handover\
+      \ on `/tmp` and `/private/tmp` and unrelated `Fake.app/Contents/Helpers/cito-native\
+      \ daemon` rejection).\n\nBoundary:\n- Owner: senior-engineer on branch `ux/experience-rebuild`\
+      \ only (`main` untouched; version `0.32.0` unchanged; zero tags/releases/Pages/Homebrew/`/Applications`\
+      \ mutations; zero integration-specific logic in `core/` or `src/macos/`; `0`\
+      \ circular SCCs in `core/`).\n- scope.allowed_paths: [\"crates/cito-native/src/core/plugins.rs\"\
+      , \"crates/cito-native/src/plugin_support/**\", \"crates/cito-native/src/core/setup/**\"\
+      , \"crates/cito-native/src/core/hub/**\", \"crates/cito-native/src/core/daemon/mod.rs\"\
+      , \"plugins/telegram/plugin.json\", \"crates/cito-native/tests/hub/cases.rs\"\
+      , \"bin/cito-native-darwin-arm64\", \"bin/cito-ui-darwin-arm64\", \"plugins/*/bin/**\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"src/macos/**\", \"crates/cito-native/Cargo.toml\"\
+      , \"Cargo.toml\", \"packaging/**\"]\n- Rollback class: git revert of worktree\
+      \ commit.\n\nAdmit:\n- Both remaining findings (`V114-G1-01-R1`, `V114-G1-02-R1`)\
+      \ closed with discriminating regression tests, zero weakened assertions, and\
+      \ zero new warnings or circular SCCs.\n- Targeted tests for BOTH findings pass:\n\
+      \  - `V114-G1-01-R1`: unrelated same-UID binary at `Fake.app/Contents/Helpers/cito-native\
+      \ daemon` rejected before control/`SIGTERM` + wrong-path and wrong-role controls\
+      \ still rejected + custom (`Personal.app`) & default (`Cito.app`) in-place handover\
+      \ passes on both `/tmp` and `/private/tmp`.\n  - `V114-G1-02-R1`: real `3b34fe6d`\
+      \ (`v113`) upgrade probe/tests covering (a) still-paired binding (migrates `_paired:\
+      \ true` and publishes quoted reply), (b) never-paired manual Chat ID (strips\
+      \ inferred inbound IDs, preserves outbound Chat ID, denies quoted reply, allows\
+      \ fresh pairing), AND (c) paired -> reset/unpair -> manual re-entry of same\
+      \ Chat ID (never resurrects `_paired: true` or inbound IDs, preserves manual\
+      \ outbound Chat ID, denies quoted reply, allows fresh pairing), plus modern\
+      \ reset/unpair retiring prior consumed receipts.\n- `cargo fmt --check`, `git\
+      \ diff --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo\
+      \ test --locked --workspace --lib --bins`, targeted `distribution` & `plugins`\
+      \ native tests (full `nextest` optional here or reused where untouched), `cargo\
+      \ build --locked --release` (`0.32.0`), `8/8` strict `codesign`, `0/0 HeadlessOracle`,\
+      \ and isolated signed-package `0.32.0` smoke all pass with clean `git status\
+      \ --porcelain`.\n\nRecovery:\n- If either finding exposes a counterexample requiring\
+      \ edits under `scope.blocked_paths`, pause dependent work and report the exact\
+      \ `path:line` counterexample without touching blocked paths."
+    verification: Targeted tests for V114-G1-01-R1 (Fake.app/Contents/Helpers/cito-native
+      daemon rejected + custom/default /tmp & /private/tmp handover) and V114-G1-02-R1
+      (real 3b34fe6d v113 upgrade with (a) still-paired, (b) never-paired manual,
+      and (c) paired -> reset/unpair -> manual re-entry of same Chat ID + modern reset
+      receipt retirement) && cargo fmt --check && git diff --check && cargo clippy
+      --workspace --all-targets -- -D warnings && cargo test --locked --workspace
+      --lib --bins && targeted distribution & plugins native tests && cargo build
+      --locked --release && <8/8 strict codesign, 0/0 HeadlessOracle, isolated signed-package
+      0.32.0 smoke>
+    evidence_template: Commit SHA, git diff --stat strictly within scope.allowed_paths,
+      targeted test & real probe receipts for V114-G1-01-R1 (Fake.app/Contents/Helpers/cito-native
+      daemon rejected + custom/default /tmp & /private/tmp handover) and V114-G1-02-R1
+      (real 3b34fe6d v113 upgrade across still-paired, never-paired manual, and paired->reset/unpair->manual
+      re-entry of same Chat ID + modern reset receipt retirement), cargo fmt/clippy/lib+bins/targeted
+      native tests (distribution & plugins), cargo build --locked --release (0.32.0),
+      8/8 strict codesign, 0/0 HeadlessOracle, and isolated signed-package smoke.
+    refs:
+    - crates/cito-native/src/core/plugins.rs
+    - crates/cito-native/src/plugin_support/process.rs
+    - crates/cito-native/src/core/setup/cli.rs
+    - crates/cito-native/src/core/setup/relocation.rs
+    - crates/cito-native/src/core/setup/removal.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/hub/channel_config.rs
+    - crates/cito-native/src/core/hub/channels.rs
+    - crates/cito-native/src/core/hub/worker.rs
+    - crates/cito-native/src/core/hub/replies.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - plugins/telegram/plugin.json
+    - crates/cito-native/tests/hub/cases.rs
+    - /tmp/cito-v114-gate.delta-40036091.report.json
+    depends_on:
+    - v114.fix-gate-1
+    agent: senior-engineer
 - id: v115
   name: 'V115 Domain B Remediation: Config, Setup, Updater, Liveness & Resource Bounds
     (B1-13, B1-14, B1-17..B1-19) [REQUIRES_SKILL: dse-closure]'
