@@ -89077,3 +89077,473 @@ phases:
     depends_on:
     - v113.test-harness-and-consolidation
     agent: gate-reviewer
+- id: v114
+  name: 'V114 Domain A Remediation: Security, Auth, Identity, Hub, SQLite & Protocol
+    Boundaries (B1-01..B1-12) [REQUIRES_SKILL: dse-closure]'
+  status: locked
+  gate: 'All Domain A findings (B1-01..B1-12) closed on ux/experience-rebuild (version
+    0.32.0 unchanged; v1..v113 preserved): loopback daemon control/snapshot endpoints
+    authenticated to owning OS principal and process ownership verified before SIGTERM
+    (B1-01); OIDC KV writes bound to authenticated principal/tuple, client-minted
+    permanent leases forbidden & bare-channel fallback legacy-only (B1-02); saved
+    hub tokens cleared on URL overrides, setup --status --json whitelist-projected,
+    HTTP loopback OIDC test/opt-in gated, colon Telegram token leak closed, rejected
+    invite tokens cleared & CITO_UI_HEADLESS/RECEIPT_TIMEOUT gated out of release
+    Cito.app (B1-03); JWKS/OIDC cache, Switch Account intent, duplicate browser guard,
+    rotated refresh token, APFS case-safe filenames, OAuth loopback deadline & query
+    dedup fixed (B1-04); manual outbound Telegram Chat ID separated from verified
+    inbound reply identity & /start @bot matched case-insensitively (B1-05); canonical
+    @name collision addressing, unified @handle matching & HTTP 403 no-fallback enforced
+    (B1-06); wake card data fence & deterministic pre-spawn failure retry recovery
+    fixed (B1-07); DeadlineStream clamped to JWT exp, strict HTTP framing/Host normalization,
+    no 500 after partial 200, MCP-Protocol-Version, local -32602 & stdio framing fixed
+    (B1-08); scoped Hub msg_id idempotency, seq-keyed ledgers, retired Hub local_signals
+    partitioning & retained ACK resolution fixed (B1-09); committed-row ack_with_audit/ack_frames,
+    max_age parity, replay BUSY safety, OIDC sender, self->workspace before 2 MiB
+    & MCP admission fixed (B1-10); standalone Hub exclusive FileLock + listener-before-workers
+    enforced (B1-11); complete v7 markers, NULL-safe SQLite extraction & empty-authority
+    // URIs fixed (B1-12). Full v114 barrier passes and independent gate-reviewer
+    emits PHASE_GATE / FULL PASS (gate.report.v2, 0 exemptions).'
+  context: 'Pinned base_commit: 35299cc271880e3a5a9289a419ac5f48e1eaf9eb on branch
+    ux/experience-rebuild (version 0.32.0). Domain A remediation phase (`depends_on:
+    v113`) closing Tier 1 [CONTRACT / WIRE] findings B1-01..B1-12 across auth, HTTP/MCP
+    protocol framing, SQLite admission/extraction, wake fencing, Hub leases/idempotency/audit,
+    and local daemon principal authentication. Uses directory/module globs under crates/cito-native/src/core/{hub,daemon,setup,primitives}/
+    and src/macos/ to remain resilient to v113 monolith splits. Hard Guardrails: ux/experience-rebuild
+    only (main untouched); version 0.32.0 unchanged; zero tags/releases/Pages/Homebrew//Applications
+    mutations; zero integration-specific logic in core/ or src/macos/; preserve unified
+    HubEngine, symmetric Node <-> Hub <-> Channels, v110/v111 Inbox contracts/shims,
+    and v112 build/test velocity; English-only/vendor-neutral prose; v1..v113 strictly
+    untouched.'
+  depends_on:
+  - v113
+  steps:
+  - id: v114.auth-http-protocol
+    name: Harden Auth/OIDC/JWKS, HTTP/MCP Framing, Identity Collisions & Wake Card
+      Fence (B1-01 helper, B1-03/04/06/07/08)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [B1-01 shared helper]: Implement OS process ownership\
+      \ verification helper in `crates/cito-native/src/core/plugins.rs` (or `core/primitives`)\
+      \ validating target PID UID/executable identity before `stop_daemon` / handover\
+      \ / uninstall sends `SIGTERM`, plus profile-scoped `0600` loopback auth secret\
+      \ helper consumed by daemon, CLI, and `cito-mcp`.\n- [B1-03 auth/login/plugins]:\
+      \ Clear saved hub tokens when `CITO_HUB_URL` / `CITO_NATS_URL` overrides target\
+      \ a different canonical endpoint (`core/plugins.rs:427,444`); restrict HTTP\
+      \ loopback OIDC allowance strictly to test/opt-in cfg (`core/auth.rs:44`, `core/login.rs:174`).\n\
+      - [B1-04 auth/login]:\n  1. Do not wipe a valid unexpired JWKS cache on an all-unparseable\
+      \ non-empty refresh, and do not let one bad JWK block post-cooldown refresh\
+      \ (`core/auth.rs:214,239,342`).\n  2. Prevent duplicate browser launch on short-lived\
+      \ ID token coalesce; retain rotated refresh token when refresh omits `id_token`;\
+      \ make OIDC cache/lock filenames case-collision-safe on APFS (`Work` vs `work`);\
+      \ add per-connection header deadline on the OAuth loopback listener; avoid duplicating\
+      \ `scope` / `client_id` query parameters (`core/login.rs:261,426,566,621,658,777`).\n\
+      - [B1-06 identity/protocol/transport]: Emit unambiguous canonical address whenever\
+      \ `@name` collides across distinct principals or self-shadows (`core/identity.rs:193`,\
+      \ `core/mcp_protocol.rs:351`); provide a single shared `@handle` matcher for\
+      \ both daemon and hosted MCP; ensure HTTP `403` never falls back to local Hub\
+      \ regardless of body error code (`core/transport.rs:1214`).\n- [B1-07 protocol]:\
+      \ Apply canonical payload data fence inside `render_wake_card` for untrusted\
+      \ wakes (`core/mcp_protocol.rs:260`).\n- [B1-08 http_boundary/protocol/main]:\n\
+      \  1. Add `DeadlineStream` clamped to deadline / JWT `exp` (`core/http_boundary.rs:18,312,337`)\
+      \ for SSE frame writes and keep-alive MCP responses.\n  2. Reject pre-colon\
+      \ header whitespace, `+` `Content-Length`, and trailing-slash `Host`; normalize\
+      \ IPv4-mapped IPv6 `Host` on dual-stack listeners.\n  3. Enforce `MCP-Protocol-Version`\
+      \ validation helper (`core/mcp_protocol.rs:42,141`).\n  4. Preserve id-less\
+      \ `-32600`, accept `params: null`, and require trailing `\\n` framing in `run_mcp_stdio`\
+      \ (`src/main.rs:87,383`).\n- Hard Guardrails: maintain acyclic `core/` layers\
+      \ from `v113`; zero integration-specific logic in `core/`; English-only/vendor-neutral\
+      \ diagnostics.\n\nBoundary:\n- Owner: senior-engineer on branch ux/experience-rebuild\
+      \ only.\n- scope.allowed_paths: [\"crates/cito-native/src/core/auth.rs\", \"\
+      crates/cito-native/src/core/login.rs\", \"crates/cito-native/src/core/http_boundary.rs\"\
+      , \"crates/cito-native/src/core/identity.rs\", \"crates/cito-native/src/core/mcp_protocol.rs\"\
+      , \"crates/cito-native/src/core/transport.rs\", \"crates/cito-native/src/core/transport_tests.rs\"\
+      , \"crates/cito-native/src/core/plugins.rs\", \"crates/cito-native/src/core/primitives.rs\"\
+      , \"crates/cito-native/src/core/primitives/**\", \"crates/cito-native/src/main.rs\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/src/core/hub*\"\
+      , \"crates/cito-native/src/core/daemon/**\", \"crates/cito-native/src/core/state*\"\
+      , \"crates/cito-native/src/core/database.rs\", \"crates/cito-native/src/core/receiver*\"\
+      , \"crates/cito-native/src/plugin_support*\", \"src/macos/**\", \"plugins/**\"\
+      , \"crates/cito-native/tests/**\", \"bin/**\"]\n- Rollback class: git revert\
+      \ of worktree commit.\n\nAdmit:\n- Discriminating unit tests cover every B1-03/04/06/07/08\
+      \ invariant above; `cargo fmt --check`, `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`, and `cargo test --locked --workspace --lib -- core::auth\
+      \ core::login core::http_boundary core::identity core::mcp_protocol core::transport\
+      \ core::plugins` pass with 0 warnings.\n\nRecovery:\n- Keep all edits strictly\
+      \ in the allowed lower-layer Rust modules; preserve backwards compatibility\
+      \ for local cooperative callers while hardening untrusted HTTP/OIDC/MCP boundaries."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && cargo test --locked --workspace --lib -- core::auth core::login
+      core::http_boundary core::identity core::mcp_protocol core::transport core::plugins
+    evidence_template: "## Deliverables & Receipts (v114.auth-http-protocol)\n- Commit\
+      \ SHA: `<sha>`\n- Findings closed (B1-01 helper, B1-03/04/06/07/08 lower layers):\
+      \ `<checklist>`\n- Verification commands & results:\n  - `cargo fmt --check`:\
+      \ `<result>`\n  - `cargo clippy --workspace --all-targets -- -D warnings`: `<result>`\n\
+      \  - `cargo test --locked --workspace --lib -- core::auth core::login core::http_boundary\
+      \ core::identity core::mcp_protocol core::transport core::plugins`: `<passed/failed>`\n\
+      - Gaps / notes: `<none or explicit list>`"
+    refs:
+    - crates/cito-native/src/core/auth.rs
+    - crates/cito-native/src/core/login.rs
+    - crates/cito-native/src/core/http_boundary.rs
+    - crates/cito-native/src/core/identity.rs
+    - crates/cito-native/src/core/mcp_protocol.rs
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/plugins.rs
+    - crates/cito-native/src/main.rs
+    agent: senior-engineer
+  - id: v114.sqlite-state-and-wake-fence
+    name: Harden SQLite v7 Markers/NULL Extraction/URIs, Retired-Hub State Partitioning
+      & Pre-Spawn Wake Retry (B1-07, B1-09 state, B1-12)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [B1-07 state/receiver/plugins]: Distinguish deterministic\
+      \ pre-spawn failure from uncertain delivery outcome across `core/state*`, `core/receiver.rs`\
+      \ (:194,725), `plugins/pi/cito-bridge.ts:553`, and `plugins/codex/native.rs:1095`\
+      \ so a failed `spawn()` clears `batch_submitted` and recomputes current trust/fence\
+      \ policy on retry instead of leaking stale unfenced batches.\n- [B1-09 state]:\
+      \ Partition local `local_signals` across retired Hub authority rebindings (`core/state.rs:512`)\
+      \ so signals from a retired Hub authority never collide with or poison a newly\
+      \ bound Hub on the same alias/URL.\n- [B1-12 SQLite admission & safety]:\n \
+      \ 1. Check complete v7 schema markers (`ack_scan_seq`, `queue_confirmed`, `updated_at`,\
+      \ `route_url`) before taking the v7 fast-path (`core/state.rs:164-203,246`),\
+      \ falling back to transactional migration if any marker is missing.\n  2. Guard\
+      \ `sqlite3_column_name` and text pointers for `NULL` and surface SQLite conversion\
+      \ errors instead of silently returning empty strings (`core/database.rs:275-299`).\n\
+      \  3. Emit empty-authority SQLite URIs (`file:////...` / RFC 8089 empty authority)\
+      \ for filesystem paths starting with `//` (`crates/cito-native/src/plugin_support*`).\n\
+      - Hard Guardrails: preserve SQLite `PRAGMA user_version = 7` contract, `v110/v111`\
+      \ `state/activity.rs` contracts, and zero integration-specific logic in `core/`.\n\
+      \nBoundary:\n- Owner: software-engineer on branch ux/experience-rebuild only.\n\
+      - scope.allowed_paths: [\"crates/cito-native/src/core/state.rs\", \"crates/cito-native/src/core/state/**\"\
+      , \"crates/cito-native/src/core/state_tests.rs\", \"crates/cito-native/src/core/database.rs\"\
+      , \"crates/cito-native/src/core/receiver.rs\", \"crates/cito-native/src/core/receiver_tests.rs\"\
+      , \"crates/cito-native/src/plugin_support.rs\", \"crates/cito-native/src/plugin_support/**\"\
+      , \"plugins/pi/cito-bridge.ts\", \"plugins/codex/native.rs\"]\n- scope.blocked_paths:\
+      \ [\"plan.yaml\", \"crates/cito-native/src/core/hub*\", \"crates/cito-native/src/core/daemon/**\"\
+      , \"crates/cito-native/src/core/auth.rs\", \"crates/cito-native/src/core/login.rs\"\
+      , \"crates/cito-native/src/core/http_boundary.rs\", \"crates/cito-native/src/core/plugins.rs\"\
+      , \"src/macos/**\", \"crates/cito-native/tests/**\", \"bin/**\"]\n- Rollback\
+      \ class: git revert of worktree commit.\n\nAdmit:\n- Discriminating unit tests\
+      \ verify complete v7 marker fast-path gating, NULL/error SQLite extraction,\
+      \ `//` path SQLite URIs, retired Hub `local_signals` partitioning, and pre-spawn\
+      \ failure `batch_submitted` reset + trust/fence recomputation; `cargo fmt --check`,\
+      \ `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --locked\
+      \ --workspace --lib -- core::state core::database core::receiver` pass.\n\n\
+      Recovery:\n- Preserve backward compatibility for existing v7 and legacy SQLite\
+      \ databases; never bump `PRAGMA user_version`."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && cargo test --locked --workspace --lib -- core::state core::database
+      core::receiver
+    evidence_template: "## Deliverables & Receipts (v114.sqlite-state-and-wake-fence)\n\
+      - Commit SHA: `<sha>`\n- Findings closed (B1-07 state/receiver/plugins, B1-09\
+      \ state, B1-12): `<checklist>`\n- Verification commands & results:\n  - `cargo\
+      \ fmt --check`: `<result>`\n  - `cargo clippy --workspace --all-targets -- -D\
+      \ warnings`: `<result>`\n  - `cargo test --locked --workspace --lib -- core::state\
+      \ core::database core::receiver`: `<passed/failed>`\n- Gaps / notes: `<none\
+      \ or explicit list>`"
+    refs:
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state_tests.rs
+    - crates/cito-native/src/core/database.rs
+    - crates/cito-native/src/core/receiver.rs
+    - crates/cito-native/src/core/receiver_tests.rs
+    - crates/cito-native/src/plugin_support.rs
+    - plugins/pi/cito-bridge.ts
+    - plugins/codex/native.rs
+    agent: software-engineer
+  - id: v114.swift-security-gates
+    name: Clear Rejected Invite Tokens & Compile-Time Gate Test-Harness Env Vars Out
+      of Release Cito.app (B1-03 Swift)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [B1-03 Swift]:\n  1. Clear rejected invite tokens from the Hub URL\
+      \ input (`src/macos/SettingsHubsTab*.swift`, originally `:1094`) so a rejected\
+      \ invite secret is never left visible or re-submitted inadvertently.\n  2. Gate\
+      \ `CITO_UI_HEADLESS` and `CITO_UI_RECEIPT_TIMEOUT` strictly out of the release\
+      \ `Cito.app` binary via a compile-time test-harness flag (`-DCITO_HEADLESS_ORACLE`\
+      \ / `#if CITO_HEADLESS_ORACLE` across `src/macos/Companion*.swift`, `src/macos/main.swift`,\
+      \ and `crates/cito-native/build.rs`), ensuring release builds honor neither\
+      \ test-harness env variable while keeping debug/test headless oracle harnesses\
+      \ working seamlessly.\n- Hard Guardrails: preserve `build.rs` `-O` and `-warnings-as-errors`,\
+      \ `HeadlessOracle.swift` excluded from release binary (`0/0 HeadlessOracle`\
+      \ symbols), zero integration-specific logic in `src/macos/`, and `support/distribution.rs`\
+      \ `debug_ui_build_reuses_fresh_output_and_release_always_rebuilds` invariants.\n\
+      \nBoundary:\n- Owner: frontend-engineer on branch ux/experience-rebuild only.\n\
+      - scope.allowed_paths: [\"src/macos/**\", \"crates/cito-native/build.rs\"]\n\
+      - scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/src/**\", \"crates/cito-native/tests/**\"\
+      , \"plugins/**\", \"bin/**\", \"packaging/**\"]\n- Rollback class: git revert\
+      \ of worktree commit.\n\nAdmit:\n- Both Swift `-O -warnings-as-errors` typechecks\
+      \ (with `-DCITO_HEADLESS_ORACLE` and release without it) pass; release binary\
+      \ ignores `CITO_UI_HEADLESS` / `CITO_UI_RECEIPT_TIMEOUT` and retains `0/0 HeadlessOracle`\
+      \ symbols; targeted UI tests (`ui::settings_hubs`) pass.\n\nRecovery:\n- Keep\
+      \ `build.rs` profile flags and staging contracts identical to `v112`; only gate\
+      \ the two env-var lookups behind `#if CITO_HEADLESS_ORACLE`."
+    verification: cargo test --locked --test native -- ui::settings_hubs
+    evidence_template: "## Deliverables & Receipts (v114.swift-security-gates)\n-\
+      \ Commit SHA: `<sha>`\n- Findings closed (B1-03 Swift invite token clear & release\
+      \ env gating): `<checklist>`\n- Verification commands & results:\n  - Swift\
+      \ `-O -warnings-as-errors` typecheck (debug `-DCITO_HEADLESS_ORACLE` & release):\
+      \ `<result>`\n  - `cargo test --locked --test native -- ui::settings_hubs`:\
+      \ `<passed/failed>`\n- Gaps / notes: `<none or explicit list>`"
+    refs:
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/Companion.swift
+    - src/macos/main.swift
+    - crates/cito-native/build.rs
+    agent: frontend-engineer
+  - id: v114.hub-auth-leases-and-ledger
+    name: Enforce Hub Principal KV/Lease Auth, Telegram Pairing Isolation, Idempotency,
+      Audit/Admission & Startup Lock (B1-02, B1-05, B1-08..B1-11)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [B1-02 Hub & Leases]: Bind OIDC KV writes of canonical\
+      \ Node/Human keys, `public_id`, and `from.listener_id` to the authenticated\
+      \ principal & tuple (`core/hub*`, `core/hub/mcp.rs:321`); forbid client-minted\
+      \ permanent leases (`host_id:\"hub\"` or empty channel map) and restrict bare-channel\
+      \ fallback in `lease::claim` (`core/lease.rs:10,43,86`) to explicit legacy records\
+      \ only (fail-closed for pruned modern attachments).\n- [B1-03 Hub]: Prevent\
+      \ malformed colon Telegram token leak via `public_service_identity` (`core/hub*`).\n\
+      - [B1-05 Telegram Pairing/Inbound Boundary]: Separate unverified manual outbound\
+      \ Chat ID from verified inbound reply identity (`core/hub*`, `plugins/telegram/native.rs:2026-2065`,\
+      \ `plugins/telegram/plugin.json:47`) — never grant inbound reply authority,\
+      \ block rightful owner pairing, or leak existence on manual Chat ID; require\
+      \ `/start` `@bot` suffix (when present) to match the verified bot username case-insensitively.\n\
+      - [B1-06 Hub MCP]: Wire unified `@handle` matching from `core/identity.rs` into\
+      \ `core/hub/mcp.rs:541`.\n- [B1-08 Hub HTTP/SSE]: Apply `DeadlineStream` clamped\
+      \ to JWT `exp` on SSE frame writes and keep-alive MCP responses (`core/hub/http.rs:347,372,513,525`);\
+      \ avoid writing `500` after a partial `200` write error; enforce `MCP-Protocol-Version`\
+      \ on remote MCP.\n- [B1-09 Hub Idempotency & Ledgers]: Scope Hub `msg_id` idempotency\
+      \ by authenticated caller + target + immutable intent and check existing receipt\
+      \ BEFORE fresh-target validation (returning stored `signal_id` + `seq`); key\
+      \ 7-day external delivery/reference ledgers by durable `seq`.\n- [B1-10 Hub\
+      \ Audit, Replay & Admission]:\n  1. Emit `ack_with_audit` / `ack_frames` strictly\
+      \ from committed DB rows and original timestamps.\n  2. Apply `max_age` consistently\
+      \ on single-seq/batch reads & counts.\n  3. Prevent `replay` SQLite `BUSY` from\
+      \ turning untouched tail deliveries into `effect_unknown`.\n  4. Populate `sender`\
+      \ from authenticated OIDC principal (`core/hub/mcp.rs:12`).\n  5. Normalize\
+      \ `self->workspace` before the 2 MiB size check (`core/hub/mcp_app.rs:117`).\n\
+      \  6. Enforce valid `signal_id` and string `message` at MCP admission.\n- [B1-11\
+      \ Standalone Hub Locking & Startup Order]: Acquire exclusive `FileLock` on standalone\
+      \ `cito hub` data directory and bind TCP listener BEFORE activating supervisor/delivery\
+      \ workers (`core/hub*`).\n- Hard Guardrails: preserve unified SQLite WAL `HubEngine`,\
+      \ symmetric `Node <-> Hub <-> Channels`, and zero integration-specific logic\
+      \ inside `core/hub*` (Telegram-specific `/start` handling lives strictly inside\
+      \ `plugins/telegram/**`).\n\nBoundary:\n- Owner: senior-engineer on branch ux/experience-rebuild\
+      \ only.\n- scope.allowed_paths: [\"crates/cito-native/src/core/hub.rs\", \"\
+      crates/cito-native/src/core/hub/**\", \"crates/cito-native/src/core/lease.rs\"\
+      , \"plugins/telegram/native.rs\", \"plugins/telegram/plugin.json\"]\n- scope.blocked_paths:\
+      \ [\"plan.yaml\", \"crates/cito-native/src/core/daemon/**\", \"crates/cito-native/src/core/setup*\"\
+      , \"crates/cito-native/src/core/state*\", \"src/macos/**\", \"crates/cito-native/tests/**\"\
+      , \"bin/**\"]\n- Rollback class: git revert of worktree commit.\n\nAdmit:\n\
+      - Discriminating unit tests cover B1-02/03/05/06/08/09/10/11 Hub & Telegram\
+      \ invariants; `cargo fmt --check`, `cargo clippy --workspace --all-targets --\
+      \ -D warnings`, and `cargo test --locked --workspace --lib -- core::hub core::lease`\
+      \ pass with 0 warnings.\n\nRecovery:\n- Keep all edits strictly within Hub,\
+      \ Lease, and Telegram plugin paths; do not reintroduce any circular dependency\
+      \ back to `core/daemon` or `core/plugins`."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && cargo test --locked --workspace --lib -- core::hub core::lease
+    evidence_template: "## Deliverables & Receipts (v114.hub-auth-leases-and-ledger)\n\
+      - Commit SHA: `<sha>`\n- Findings closed (B1-02, B1-03 Hub, B1-05, B1-06 Hub,\
+      \ B1-08 Hub, B1-09 Hub, B1-10, B1-11): `<checklist>`\n- Verification commands\
+      \ & results:\n  - `cargo fmt --check`: `<result>`\n  - `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`: `<result>`\n  - `cargo test --locked --workspace\
+      \ --lib -- core::hub core::lease`: `<passed/failed>`\n- Gaps / notes: `<none\
+      \ or explicit list>`"
+    refs:
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/src/core/lease.rs
+    - plugins/telegram/native.rs
+    - plugins/telegram/plugin.json
+    depends_on:
+    - v114.auth-http-protocol
+    - v114.sqlite-state-and-wake-fence
+    agent: senior-engineer
+  - id: v114.daemon-auth-and-mcp-boundary
+    name: Authenticate Loopback Daemon Control/Snapshot Endpoints, Whitelist setup
+      --status --json & Harden Daemon MCP/OIDC (B1-01, B1-03..09 Daemon)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [B1-01 Daemon Local Auth & Process Ownership]:\n\
+      \  1. Authenticate local loopback daemon control/snapshot endpoints (`daemon/mod*`,\
+      \ `daemon/http_actions/transport.rs:326-390`, `daemon/projection.rs:836-879`)\
+      \ to the owning OS principal via a `0600` profile-scoped secret/handshake compatible\
+      \ with local `cito` CLI, `cito-mcp`, and `cito-ui` without breaking same-host\
+      \ callers, preventing other local OS users from reading `settings_snapshot`\
+      \ Host Hub tokens or invoking control mutations.\n  2. Enforce OS process ownership\
+      \ validation (from `v114.auth-http-protocol`) before `stop_daemon` / handover\
+      \ / uninstall sends `SIGTERM` across `core/setup*`, `core/daemon*`, and `core/cli.rs`.\n\
+      - [B1-03 Setup]: Whitelist-project `cito setup --status --json` (`core/setup*`)\
+      \ so `host_hub.token` and other secrets are strictly omitted.\n- [B1-04 Daemon]:\
+      \ Synchronize OIDC credential cache publish with config mutation lock; preserve\
+      \ `Switch Account` prompt intent on coalesced login (`daemon/http_actions*`).\n\
+      - [B1-06 Daemon]: Wire unambiguous canonical address emission on `@name` collisions\
+      \ and unified `@handle` matching in `daemon/mcp*`.\n- [B1-08 Daemon]: Apply\
+      \ `DeadlineStream` / no `500` after partial `200` on `daemon/http_actions/transport.rs:425,478`;\
+      \ return JSON-RPC `-32602` on local MCP unknown tools/invalid params (`daemon/mcp*`).\n\
+      - [B1-09 Daemon]: Check retained ACKed rows before resolving bare `signal_id`\
+      \ ACK across Hubs; align daemon idempotency and retired Hub authority rebinding\
+      \ (`daemon/mcp*`, `daemon/http_actions*`).\n- Hard Guardrails: preserve `v110/v111`\
+      \ Inbox contracts (`daemon/tests.rs:7536-7600`, `8624-8631`, `ProtectedActivityBulk.supported`,\
+      \ `PendingComposerSend.ReplyAck`, legacy bulk shims); zero integration-specific\
+      \ logic in `core/daemon/` or `core/setup/`.\n\nBoundary:\n- Owner: senior-engineer\
+      \ on branch ux/experience-rebuild only.\n- scope.allowed_paths: [\"crates/cito-native/src/core/daemon/**\"\
+      , \"crates/cito-native/src/core/setup.rs\", \"crates/cito-native/src/core/setup/**\"\
+      , \"crates/cito-native/src/core/cli.rs\"]\n- scope.blocked_paths: [\"plan.yaml\"\
+      , \"crates/cito-native/src/core/hub*\", \"crates/cito-native/src/core/state*\"\
+      , \"crates/cito-native/src/core/auth.rs\", \"crates/cito-native/src/core/login.rs\"\
+      , \"src/macos/**\", \"plugins/**\", \"crates/cito-native/tests/**\", \"bin/**\"\
+      ]\n- Rollback class: git revert of worktree commit.\n\nAdmit:\n- Discriminating\
+      \ daemon unit tests verify loopback auth rejection of unauthenticated callers\
+      \ + acceptance of same-principal `0600` secret callers, PID ownership guard,\
+      \ setup status whitelist projection, `-32602` local MCP error codes, retained\
+      \ ACK resolution, and OIDC lock sync; `cargo fmt --check`, `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`, and `cargo test --locked --workspace --lib\
+      \ -- core::daemon core::setup core::cli` pass.\n\nRecovery:\n- Ensure `cito`\
+      \ CLI, `cito-mcp`, and `cito-daemon` share the single `0600` secret helper so\
+      \ same-profile callers succeed transparently while unauthenticated local callers\
+      \ fail closed with `401`/`403`."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && cargo test --locked --workspace --lib -- core::daemon core::setup
+      core::cli
+    evidence_template: "## Deliverables & Receipts (v114.daemon-auth-and-mcp-boundary)\n\
+      - Commit SHA: `<sha>`\n- Findings closed (B1-01, B1-03 setup, B1-04 daemon,\
+      \ B1-06 daemon, B1-08 daemon, B1-09 daemon): `<checklist>`\n- Verification commands\
+      \ & results:\n  - `cargo fmt --check`: `<result>`\n  - `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`: `<result>`\n  - `cargo test --locked --workspace\
+      \ --lib -- core::daemon core::setup core::cli`: `<passed/failed>`\n- Gaps /\
+      \ notes: `<none or explicit list>`"
+    refs:
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/http_actions/transport.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/src/core/cli.rs
+    depends_on:
+    - v114.auth-http-protocol
+    - v114.sqlite-state-and-wake-fence
+    agent: senior-engineer
+  - id: v114.domain-a-tests-and-consolidation
+    name: Add Domain A Integration Tests (B1-01..B1-12) & Run V114 Consolidation Barrier
+    status: pending
+    description: "step_type: consolidation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [Domain A Integration Test Closure (`B1-01..B1-12`)]:\n\
+      \  1. Update test harness helpers (`crates/cito-native/tests/support/**`) to\
+      \ present the `0600` profile-scoped loopback auth secret where testing authenticated\
+      \ daemon control/snapshot endpoints, AND add explicit negative integration tests\
+      \ proving unauthenticated local HTTP requests to control/snapshot endpoints\
+      \ are rejected (`B1-01`).\n  2. Add end-to-end integration tests across `crates/cito-native/tests/hub/{auth_cases,cases,login_cases}.rs`,\
+      \ `tests/support/daemon/**`, and `tests/support/ui/**` verifying `B1-02..B1-12`\
+      \ (OIDC KV principal binding & forbidden permanent leases, URL override token\
+      \ clearing & setup JSON whitelist, JWKS/OIDC login edge cases, manual Telegram\
+      \ Chat ID isolation & `/start @bot`, `@name` collisions & `403` no-fallback,\
+      \ wake card fence & pre-spawn retry, HTTP framing/SSE `exp` clamping/`-32602`/stdio\
+      \ framing, `msg_id` idempotency & retired Hub partitioning, committed-row audit/admission,\
+      \ standalone Hub `FileLock`, v7 marker & SQLite URI safety).\n- [V114 Consolidation\
+      \ Barrier]: Run `cargo fmt --check`, `git diff --check`, `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`, Swift debug+release `-O -warnings-as-errors`\
+      \ typechecks, `cargo test --locked --workspace --lib --bins`, `cargo nextest\
+      \ run --locked --test native`, `packaging/test_release.py`, `cargo build --locked\
+      \ --release` (at `0.32.0`), `8/8` strict `codesign`, `0/0 HeadlessOracle`, and\
+      \ isolated packaged `0.32.0` smoke.\n\nBoundary:\n- Owner: software-engineer\
+      \ on branch ux/experience-rebuild only.\n- scope.allowed_paths: [\"crates/cito-native/tests/**\"\
+      , \"bin/cito-native-darwin-arm64\", \"bin/cito-ui-darwin-arm64\", \"plugins/*/bin/**\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/src/**\", \"\
+      src/macos/**\", \"crates/cito-native/Cargo.toml\", \"Cargo.toml\", \"packaging/**\"\
+      ]\n- Rollback class: git revert of worktree commit.\n\nAdmit:\n- All B1-01..B1-12\
+      \ integration tests pass with zero weakened assertions; full consolidation barrier\
+      \ passes with 0 failures/warnings, 8/8 strict codesign, 0/0 HeadlessOracle,\
+      \ and clean `git status --porcelain`.\n\nRecovery:\n- If an integration test\
+      \ reveals a gap in a Wave 1/2 production module, report the exact counterexample\
+      \ for targeted repair instead of weakening assertions."
+    verification: cargo fmt --check && git diff --check && cargo clippy --workspace
+      --all-targets -- -D warnings && cargo test --locked --workspace --lib --bins
+      && cargo nextest run --locked --test native && /opt/homebrew/bin/python3.11
+      packaging/test_release.py
+    evidence_template: "## Deliverables & Receipts (v114.domain-a-tests-and-consolidation)\n\
+      - Commit SHA: `<sha>`\n- B1-01..B1-12 integration tests added/updated: `<list>`\n\
+      - Full Consolidation Barrier Receipts:\n  - `cargo fmt --check` & `git diff\
+      \ --check`: `<result>`\n  - `cargo clippy --workspace --all-targets -- -D warnings`:\
+      \ `<result>`\n  - Swift debug & release `-O -warnings-as-errors`: `<result>`\n\
+      \  - `cargo test --locked --workspace --lib --bins`: `<passed/failed, wall>`\n\
+      \  - `cargo nextest run --locked --test native`: `<passed/failed, wall>`\n \
+      \ - `packaging/test_release.py`: `<passed/failed>`\n  - `cargo build --locked\
+      \ --release` + `8/8` strict `codesign` + `0/0 HeadlessOracle` + isolated packaged\
+      \ smoke: `<result>`\n- Gaps / notes: `<none or explicit list>`"
+    refs:
+    - crates/cito-native/tests/hub/auth_cases.rs
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/tests/hub/login_cases.rs
+    - crates/cito-native/tests/support/mod.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    - crates/cito-native/tests/support/ui/settings_hubs.rs
+    depends_on:
+    - v114.swift-security-gates
+    - v114.hub-auth-leases-and-ledger
+    - v114.daemon-auth-and-mcp-boundary
+    agent: software-engineer
+  - id: v114.gate
+    name: 'Phase Gate (FULL): Verify Domain A Remediation (B1-01..B1-12) & Protected
+      Invariants (no_repo_change)'
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Independent `PHASE_GATE / FULL` (`gate.report.v2`, 0 exemptions, immutable\
+      \ per-SHA report `/tmp/cito-v114-gate.full-<sha8>.report.json`) auditing all\
+      \ Domain A obligations (`B1-01..B1-12`) against the `v113..HEAD` diff:\n  1.\
+      \ [G1 — Domain A Closure]: Independently verify every sub-item of `B1-01..B1-12`\
+      \ in source and executable tests, checking for `[REPAIR_REGRESSION]` or `[UNCLOSED_ORIGINAL]`\
+      \ across all sibling endpoints/handlers.\n  2. [G2 — Protected Invariants]:\
+      \ Verify 0-SCC `core/` graph preserved, zero integration-specific logic in `core/`\
+      \ or `src/macos/`, `v110/v111` Inbox contracts & shims intact, `v112` parallel\
+      \ velocity & `build.rs` preserved, release `Cito.app` excludes `HeadlessOracle`\
+      \ and gates `CITO_UI_HEADLESS`/`CITO_UI_RECEIPT_TIMEOUT`.\n  3. [G3 — Full Verification\
+      \ Barrier]: Independently verify `cargo fmt --check`, `git diff --check`, `cargo\
+      \ clippy --workspace --all-targets -- -D warnings`, Swift debug+release `-O\
+      \ -warnings-as-errors`, `cargo test --locked --workspace --lib --bins`, `cargo\
+      \ nextest run --locked --test native`, `packaging/test_release.py`, `8/8` strict\
+      \ `codesign`, `0/0 HeadlessOracle`, isolated packaged `0.32.0` smoke, and clean\
+      \ `git status --porcelain`.\n  4. [G4 — Boundaries]: Verify `ux/experience-rebuild`\
+      \ only (`main` untouched), version `0.32.0`, `v1..v113` preserved, zero external\
+      \ release/deploy mutations.\n\nBoundary:\n- Owner: gate-reviewer (`PHASE_GATE\
+      \ / FULL`, strictly `no_repo_change`).\n- scope.allowed_paths: []\n- scope.blocked_paths:\
+      \ [\"plan.yaml\", \"**\"]\n- Rollback class: read-only.\n\nAdmit:\n- Independent\
+      \ `gate.report.v2` `PASS` (`0` exemptions, `0` `[REPAIR_REGRESSION]`) with complete\
+      \ G1..G4 receipts.\n\nRecovery:\n- On FAIL, emit structured finding ledger with\
+      \ exact `path:line` counterexamples without mutating the repo."
+    verification: Independently audit Domain A (B1-01..B1-12) and protected invariants;
+      run cargo fmt --check, git diff --check, cargo clippy --workspace --all-targets
+      -- -D warnings, Swift debug+release typechecks, cargo test --locked --workspace
+      --lib --bins, cargo nextest run --locked --test native, packaging/test_release.py,
+      8/8 strict codesign, 0/0 HeadlessOracle, and isolated packaged 0.32.0 smoke.
+    evidence_template: '## Independent Gate Verdict (v114.gate)
+
+      - Target SHA: `<sha>`
+
+      - Report path: `/tmp/cito-v114-gate.full-<sha8>.report.json`
+
+      - Verdict: `PASS | FAIL` (`0` exemptions)
+
+      - G1..G4 receipts & timings: `<summary>`'
+    refs:
+    - crates/cito-native/src/core/auth.rs
+    - crates/cito-native/src/core/login.rs
+    - crates/cito-native/src/core/http_boundary.rs
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/lease.rs
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/database.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - src/macos/SettingsHubsTab.swift
+    depends_on:
+    - v114.domain-a-tests-and-consolidation
+    agent: gate-reviewer
