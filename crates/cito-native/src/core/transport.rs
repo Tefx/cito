@@ -394,8 +394,10 @@ impl HubClient {
         )
         .map_err(|e| self.disconnected(e))?;
         let status = response.status;
-        if status == 401 {
-            self.reject_request(bearer.as_deref(), false);
+        if matches!(status, 401 | 403) {
+            if status == 401 {
+                self.reject_request(bearer.as_deref(), false);
+            }
             let bytes = response.read_body(RPC_BODY_LIMIT).unwrap_or_default();
             return self.parse_rpc_response(status, &bytes, &bearer);
         }
@@ -456,8 +458,11 @@ impl HubClient {
             self.set_rpc_status(&mut state, next);
         }
         if status != 200 || response["ok"] == false || !error.is_null() {
+            // A truncated body or an outage code must not authorize a local fallback.
+            if status == 403 && code.is_none_or(|code| code.status() != 403) {
+                return Err(hub_error(ErrorCode::Forbidden.wire(), detail()).into());
+            }
             let fallback = match status {
-                403 => ErrorCode::Forbidden,
                 200 | 500..=599 => ErrorCode::HubUnavailable,
                 _ => ErrorCode::InvalidInput,
             };

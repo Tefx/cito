@@ -165,12 +165,51 @@ impl Drop for BrowserGuard {
     }
 }
 
-fn cache_path(dir: &Path, hub: &str) -> Result<PathBuf, String> {
+pub fn cache_path(dir: &Path, hub: &str) -> Result<PathBuf, String> {
     if !crate::core::primitives::validate_hub_name(hub) {
         return Err("INVALID_INPUT: Invalid hub name".into());
     }
-    Ok(dir.join(format!("oidc-token-{hub}.json")))
+    // Keep lowercase profile paths compatible. A dot cannot appear in a hub
+    // name, so an escaped capital cannot alias a literal on case-folding volumes.
+    let mut name = String::new();
+    for ch in hub.chars() {
+        if ch.is_ascii_uppercase() {
+            name.push('.');
+        }
+        name.push(ch);
+    }
+    Ok(dir.join(format!("oidc-token-{name}.json")))
 }
+
+/// Run once under daemon ownership before loading any profiles. Use the actual
+/// directory spelling, never a case-insensitive lookup of a requested hub.
+pub fn migrate_legacy_cache_names(dir: &Path) -> Result<(), String> {
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let Some(hub) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix("oidc-token-"))
+            .and_then(|s| s.strip_suffix(".json"))
+            .filter(|s| {
+                s.bytes().any(|b| b.is_ascii_uppercase())
+                    && crate::core::primitives::validate_hub_name(s)
+            })
+        else {
+            continue;
+        };
+        let target = cache_path(dir, hub)?;
+        if !entry.file_type().map_err(|e| e.to_string())?.is_file()
+            || target.symlink_metadata().is_ok()
+        {
+            return Err(format!("Cannot safely migrate OIDC credentials for {hub}"));
+        }
+        std::fs::rename(entry.path(), target)
+            .map_err(|e| format!("Cannot migrate OIDC credentials for {hub}: {e}"))?;
+    }
+    Ok(())
+}
+
 fn read_cache(path: &Path, settings: &Settings) -> std::io::Result<Option<Value>> {
     let file = match File::open(path) {
         Ok(file) => file,
@@ -213,10 +252,13 @@ fn read_cache(path: &Path, settings: &Settings) -> std::io::Result<Option<Value>
     }
     Ok(Some(cache))
 }
-fn fresh(cache: &Value) -> bool {
+fn fresh(cache: &Value, interactive: bool) -> bool {
+    // Only background refresh needs a head start. An interactive waiter may
+    // reuse any unexpired winner except the explicitly rejected generation.
+    let margin = if interactive { 0.0 } else { 60.0 };
     cache["expires_at"]
         .as_f64()
-        .is_some_and(|expires| expires > (crate::support::now_ms() / 1000 + 60) as f64)
+        .is_some_and(|expires| expires > crate::support::now_ms() as f64 / 1000.0 + margin)
 }
 fn verify_cache(
     cache: &Value,
@@ -230,6 +272,12 @@ fn verify_cache(
     let (identity, _) = OidcVerifier::new(&settings.issuer, &settings.client)?
         .verify_with_deadline(token, deadline.http_deadline())?;
     deadline.remaining()?;
+    if identity["token_expires_at"]
+        .as_f64()
+        .is_none_or(|exp| exp <= crate::support::now_ms() as f64 / 1000.0)
+    {
+        return Err("AUTHORIZATION_VIOLATION: Cached ID token expired".into());
+    }
     Ok((token.to_owned(), identity))
 }
 
@@ -394,6 +442,29 @@ pub fn recover_cancellable(
         &deadline,
     )
 }
+fn authorization_url(
+    raw: &str,
+    params: &[(&str, &str)],
+    select_account: bool,
+) -> Result<url::Url, String> {
+    let mut url = url::Url::parse(raw).map_err(|e| e.to_string())?;
+    let retained: Vec<_> = url
+        .query_pairs()
+        .into_owned()
+        .filter(|(key, _)| {
+            !(select_account && key == "prompt" || params.iter().any(|(name, _)| key == name))
+        })
+        .collect();
+    {
+        let mut query = url.query_pairs_mut();
+        query.clear().extend_pairs(retained).extend_pairs(params);
+        if select_account {
+            query.append_pair("prompt", "select_account");
+        }
+    }
+    Ok(url)
+}
+
 fn recover_inner(
     dir: &Path,
     hub: &str,
@@ -416,7 +487,9 @@ fn recover_inner(
         deadline.remaining()?;
         let old = read()?;
         if let Some(cache) = old.as_ref().filter(|cache| {
-            !force_account_select && fresh(cache) && cache["token_sha256"].as_str() != rejected
+            !force_account_select
+                && fresh(cache, interactive)
+                && cache["token_sha256"].as_str() != rejected
         }) {
             match verify_cache(cache, settings, deadline) {
                 Err(error)
@@ -471,6 +544,16 @@ fn recover_inner(
                 ]),
             )?;
             match token_response(response, deadline)? {
+                TokenResponse::Tokens(body) if body.get("id_token").is_none() => {
+                    // OAuth rotation can retire the old credential without issuing
+                    // a new ID token. Do not promote or extend the old identity.
+                    if let Some(rotated) = body["refresh_token"].as_str().filter(|s| !s.is_empty())
+                    {
+                        cache["refresh_token"] = json!(rotated);
+                        write_cache(&path, cache, deadline, || Ok(()))?;
+                    }
+                    return Err("UNAUTHORIZED: Token exchange omitted id_token".into());
+                }
                 TokenResponse::Tokens(body) => Some(body),
                 TokenResponse::InvalidGrant => {
                     // Retire only the rejected refresh credential, even if the cached
@@ -524,28 +607,20 @@ fn recover_inner(
         let request_nonce = random()?;
         nonce = Some(request_nonce.clone());
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(pkce.as_bytes()));
-        let mut url = url::Url::parse(&authorization).map_err(|e| e.to_string())?;
-        if force_account_select {
-            let pairs: Vec<_> = url
-                .query_pairs()
-                .into_owned()
-                .filter(|(name, _)| name != "prompt")
-                .collect();
-            url.query_pairs_mut()
-                .clear()
-                .extend_pairs(pairs)
-                .append_pair("prompt", "select_account");
-        }
-        url.query_pairs_mut().extend_pairs([
-            ("response_type", "code"),
-            ("client_id", settings.client.as_str()),
-            ("redirect_uri", redirect.as_str()),
-            ("scope", scopes.as_str()),
-            ("state", state.as_str()),
-            ("nonce", request_nonce.as_str()),
-            ("code_challenge", challenge.as_str()),
-            ("code_challenge_method", "S256"),
-        ]);
+        let url = authorization_url(
+            &authorization,
+            &[
+                ("response_type", "code"),
+                ("client_id", settings.client.as_str()),
+                ("redirect_uri", redirect.as_str()),
+                ("scope", scopes.as_str()),
+                ("state", state.as_str()),
+                ("nonce", request_nonce.as_str()),
+                ("code_challenge", challenge.as_str()),
+                ("code_challenge_method", "S256"),
+            ],
+            force_account_select,
+        )?;
         let opener = std::env::var("CITO_BROWSER_BIN").unwrap_or_else(|_| {
             if cfg!(target_os = "macos") {
                 "/usr/bin/open".into()
@@ -690,6 +765,7 @@ fn callback(
     stream
         .set_nonblocking(false)
         .map_err(|error| error.to_string())?;
+    let until = Instant::now() + Duration::from_millis(500);
     let mut headers = Vec::new();
     let mut chunk = [0; 1024];
     let line = loop {
@@ -697,8 +773,14 @@ fn callback(
         if room == 0 {
             break None;
         }
+        let remaining = deadline
+            .remaining()?
+            .min(until.saturating_duration_since(Instant::now()));
+        if remaining.is_zero() {
+            return Ok(None);
+        }
         stream
-            .set_read_timeout(Some(deadline.remaining()?.min(Duration::from_millis(100))))
+            .set_read_timeout(Some(remaining.min(Duration::from_millis(100))))
             .map_err(|e| e.to_string())?;
         let count = match stream.read(&mut chunk[..room]) {
             Ok(0) | Err(_) if headers.is_empty() => return Ok(None),
@@ -821,5 +903,138 @@ svg {{ color:var(--accent) }}
 }
 
 #[cfg(test)]
-#[path = "../../tests/hub/login_cases.rs"]
-mod tests;
+mod tests {
+    include!("../../tests/hub/login_cases.rs");
+
+    #[test]
+    fn case_folded_filesystems_keep_cache_and_lock_names_distinct() {
+        let dir = Temp::new();
+        fs::write(dir.0.join("oidc-token-Work.json"), "legacy").unwrap();
+        migrate_legacy_cache_names(&dir.0).unwrap();
+        assert_eq!(
+            fs::read_to_string(cache_path(&dir.0, "Work").unwrap()).unwrap(),
+            "legacy"
+        );
+        assert!(!cache_path(&dir.0, "work").unwrap().exists());
+        let mut names = std::collections::HashSet::new();
+        for hub in ["Work", "work", "WORK", "wOrk", "w_ork"] {
+            let cache = cache_path(&dir.0, hub).unwrap();
+            for path in [cache.clone(), cache.with_extension("json.lock")] {
+                assert!(names.insert(path.to_string_lossy().to_ascii_lowercase()));
+            }
+            fs::write(&cache, hub).unwrap();
+        }
+        migrate_legacy_cache_names(&dir.0).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.0.join("oidc-token-work.json")).unwrap(),
+            "work"
+        );
+        assert_eq!(
+            fs::read_to_string(cache_path(&dir.0, "Work").unwrap()).unwrap(),
+            "Work"
+        );
+    }
+
+    #[test]
+    fn interactive_waiter_reuses_a_short_lived_verified_winner() {
+        let dir = Temp::new();
+        let provider = Provider::new();
+        provider.seed(&dir.0, crate::support::now_ms() / 1000 + 30);
+        let mut cache = read(&dir.0);
+        let token = sign(&provider.issuer, "subject", None, 30, false);
+        cache["id_token"] = json!(token);
+        cache["token_sha256"] = json!(hash(&token));
+        cache["refresh_token"] = Value::Null;
+        fs::write(cache_path(&dir.0, "work").unwrap(), cache.to_string()).unwrap();
+        let mut config = provider.config();
+        config["reuse_fresh"] = json!(true);
+        let value = result(&dir.0, worker(&dir.0, &config, None, 3000));
+        assert_eq!(value["token"], token);
+        assert_eq!(provider.state.lock().unwrap().authorization_requests, 0);
+        assert!(!dir.0.join("browser.py.pid").exists());
+    }
+
+    #[test]
+    fn refresh_without_id_token_keeps_rotation_but_not_a_new_identity() {
+        let dir = Temp::new();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        let config = json!({"issuer":issuer,"clientId":"client"});
+        let mut cache = json!({"issuer":issuer,"client_id":"client","id_token":"previous","refresh_token":"old","token_sha256":hash("previous"),"expires_at":0,"verified_principal_id":"subject","verified_user":"alice"});
+        crate::support::atomic_write_with_mode(
+            &cache_path(&dir.0, "work").unwrap(),
+            cache.to_string().as_bytes(),
+            Some(0o600),
+        )
+        .unwrap();
+        let server = std::thread::spawn(move || {
+            for response in [
+                json!({"issuer":issuer,"jwks_uri":format!("{issuer}/keys"),"token_endpoint":format!("{issuer}/token")}),
+                json!({"refresh_token":"new"}),
+            ] {
+                let mut peer = crate::core::http_boundary::accept_test_client(&listener).unwrap();
+                let mut reader = BufReader::new(&peer);
+                let head = crate::core::http_boundary::read_head(&mut reader, 16384).unwrap();
+                let mut body = vec![0; head.length];
+                reader.read_exact(&mut body).unwrap();
+                if head.method == "POST" {
+                    assert!(String::from_utf8(body)
+                        .unwrap()
+                        .contains("refresh_token=old"));
+                }
+                reply(&mut peer, 200, &response.to_string(), None);
+            }
+        });
+        let error = refresh(&dir.0, &config, None).unwrap_err();
+        server.join().unwrap();
+        assert!(error.contains("omitted id_token"));
+        cache["refresh_token"] = json!("new");
+        assert_eq!(read(&dir.0), cache);
+    }
+
+    #[test]
+    fn authorization_parameters_replace_discovery_defaults_without_duplicates() {
+        let url = authorization_url("https://id.example.com/auth?tenant=work&scope=x&sc%6fpe=y&client_id=stale&state=stale&prompt=none", &[("scope","openid"),("client_id","client"),("state","fresh")],true).unwrap();
+        assert_eq!(
+            url.query().unwrap(),
+            "tenant=work&scope=openid&client_id=client&state=fresh&prompt=select_account"
+        );
+    }
+
+    #[test]
+    fn progressing_callback_headers_cannot_consume_the_login_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let slow = std::thread::spawn(move || {
+            sender
+                .write_all(b"GET /callback?state=ok&code=slow HTTP/1.1\r\nX: ")
+                .unwrap();
+            for _ in 0..40 {
+                if sender.write_all(b"x").is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = sender.write_all(b"\r\n\r\n");
+        });
+        let deadline = Deadline {
+            at: Instant::now() + Duration::from_secs(3),
+            cancelled: &|| false,
+            cancellation_fd: None,
+        };
+        assert_eq!(callback(&mut peer, "ok", &deadline).unwrap(), None);
+        drop(peer);
+        slow.join().unwrap();
+        let mut good = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        good.write_all(b"GET /callback?state=ok&code=fast HTTP/1.1\r\n\r\n")
+            .unwrap();
+        good.shutdown(std::net::Shutdown::Write).unwrap();
+        assert_eq!(
+            callback(&mut listener.accept().unwrap().0, "ok", &deadline)
+                .unwrap()
+                .as_deref(),
+            Some("fast")
+        );
+    }
+}

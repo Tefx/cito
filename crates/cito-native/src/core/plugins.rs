@@ -329,6 +329,15 @@ pub fn apply_hub_url_override(name: &str, selected: &str, hub: &mut Value) -> Re
         if let Ok(raw) = env::var("CITO_HUB_URL").or_else(|_| env::var("CITO_NATS_URL")) {
             let url = validate_nats_url(&raw)?;
             let trust = resolve_hub_trust(Some(hub), &url, None)?;
+            if !same_canonical_hub_endpoint(super::config::configured_hub_url(hub), &url) {
+                if let Some(profile) = hub.as_object_mut() {
+                    profile.remove("token");
+                    // Cached ID tokens are bearer credentials too. Do not start
+                    // account recovery for an unreviewed destination.
+                    profile.remove("issuer");
+                    profile.remove("oidcIssuer");
+                }
+            }
             hub["url"] = json!(url);
             hub["trust"] = json!(trust.as_str());
         }
@@ -357,6 +366,7 @@ pub fn resolve_state_and_config_paths() -> Result<(PathBuf, PathBuf, PathBuf), S
     };
     for name in [
         "daemon.lock",
+        LOOPBACK_SECRET_FILE,
         "runtime/staging.lock",
         RELOCATION_LOCK,
         crate::core::update_work::LOCK,
@@ -1393,6 +1403,54 @@ fn daemon_response(
     Ok(HttpResponse { status, body })
 }
 
+pub const LOOPBACK_AUTH_HEADER: &str = "x-cito-daemon-secret";
+const LOOPBACK_SECRET_FILE: &str = "daemon.secret";
+
+/// Publish a new generation after binding the listener under daemon.lock.
+/// Clients never provision credentials and do not cache them across handover.
+pub fn publish_loopback_secret(state_dir: &Path) -> Result<String, String> {
+    let path = state_dir.join(LOOPBACK_SECRET_FILE);
+    if path.is_symlink() {
+        return Err("Daemon secret must not be a symlink".into());
+    }
+    let secret = try_random_hex(32)?;
+    crate::support::atomic_write_with_mode(&path, secret.as_bytes(), Some(0o600))?;
+    Ok(secret)
+}
+
+/// Absent only for pre-authentication daemon versions. Never follow a secret
+/// symlink or send an unchecked file's contents as an HTTP header.
+pub fn read_loopback_secret(state_dir: &Path) -> Result<Option<String>, String> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(state_dir.join(LOOPBACK_SECRET_FILE))
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Cannot open daemon secret: {e}")),
+    };
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    // SAFETY: geteuid only reads process credentials.
+    if !metadata.is_file()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.mode() & 0o7777 != 0o600
+        || metadata.nlink() != 1
+    {
+        return Err("Unsafe daemon secret ownership or permissions".into());
+    }
+    let mut secret = String::new();
+    file.take(65)
+        .read_to_string(&mut secret)
+        .map_err(|_| "Cannot read daemon secret")?;
+    if secret.len() != 64 || !secret.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid daemon secret".into());
+    }
+    Ok(Some(secret))
+}
+
 fn daemon_request(
     port: u16,
     method: &str,
@@ -1402,18 +1460,22 @@ fn daemon_request(
 ) -> Result<HttpResponse, String> {
     let url =
         url::Url::parse(&format!("http://127.0.0.1:{port}{path}")).map_err(|e| e.to_string())?;
-    let headers: &[(&str, &str)] = if body.is_some() {
-        &[
+    let mut headers = Vec::new();
+    let secret;
+    if body.is_some() {
+        headers.extend([
             ("Content-Type", "application/json"),
             ("Accept", "application/json, text/event-stream"),
-        ]
-    } else {
-        &[]
-    };
+        ]);
+        secret = read_loopback_secret(&state_dir_from_env()?)?;
+        if let Some(value) = secret.as_deref() {
+            headers.push((LOOPBACK_AUTH_HEADER, value));
+        }
+    }
     let response = http_request(
         &url,
         method,
-        headers,
+        &headers,
         body.map(str::as_bytes),
         HttpDeadline::uncancelled(at),
         &HTTP_TLS,
@@ -1483,13 +1545,44 @@ fn daemon_health_from_json(config: &NativeConfig, val: &Value) -> Option<DaemonH
     })
 }
 
+/// A matching health response alone cannot authorize signaling an arbitrary PID.
+pub fn verify_daemon_process(pid: i32) -> Result<(), String> {
+    let invalid = "Cannot verify daemon process ownership and executable";
+    if pid <= 1 || pid as u32 == std::process::id() {
+        return Err(invalid.into());
+    }
+    let pid = pid as u32;
+    let started = crate::support::process_start(pid).ok_or(invalid)?;
+    let executable = crate::support::process_executable_path(pid).ok_or(invalid)?;
+    let current = env::current_exe().map_err(|_| invalid)?;
+    // A relocation or upgrade may be initiated by another installed bundle.
+    let installed = executable.ends_with("Cito.app/Contents/Helpers/cito-native");
+    let command = crate::support::process_command(pid)?;
+    let mut args = command.split_terminator('\0');
+    let launcher = args.next().map(Path::new).and_then(Path::file_name);
+    let daemon = match args.next() {
+        Some("daemon") => true,
+        None => launcher.is_some_and(|name| name == "Cito"),
+        _ => false,
+    };
+    if !daemon
+        || (executable != current && !installed)
+        || !crate::support::user_processes()?.contains(&pid)
+        || crate::support::process_start(pid).as_ref() != Some(&started)
+    {
+        return Err(invalid.into());
+    }
+    Ok(())
+}
+
 pub fn stop_daemon(config: &NativeConfig, health: &DaemonHealth) -> Result<(), String> {
     let current = probe_daemon_health(config).ok_or("Daemon identity could not be revalidated")?;
     if current.pid != health.pid || current.version != health.version {
         return Err("Daemon identity changed before shutdown".to_string());
     }
     let exited = crate::support::child_exit_fd(health.pid as u32)?;
-    // SAFETY: PID was obtained twice from the matching state directory's health endpoint.
+    verify_daemon_process(health.pid)?;
+    // SAFETY: the profile, process generation, UID, executable and role were checked.
     if unsafe { libc::kill(health.pid, libc::SIGTERM) } != 0 {
         let e = std::io::Error::last_os_error();
         if e.raw_os_error() != Some(libc::ESRCH) {
@@ -1753,12 +1846,18 @@ mod tests {
             return;
         }
         let url = env::var("TEST_OVERRIDE_WORKER").unwrap();
-        let mut hub = json!({"url":"http://gw.example.com/a", "trust":"trusted"});
+        let mut hub = json!({"url":"http://gw.example.com/a", "trust":"trusted", "authMode":"token", "token":"saved"});
         let before = hub.clone();
         apply_hub_url_override("work", "personal", &mut hub).unwrap();
         assert_eq!(hub, before);
         apply_hub_url_override("work", "work", &mut hub).unwrap();
         assert_eq!(hub["url"], validate_nats_url(&url).unwrap());
+        let same = url.ends_with("/a/");
+        assert_eq!(hub.get("token"), same.then_some(&before["token"]));
+        let mut oidc = json!({"natsUrl":"http://gw.example.com/a", "authMode":"oidc","issuer":"https://id.example.com","clientId":"client"});
+        apply_hub_url_override("work", "work", &mut oidc).unwrap();
+        assert_eq!(oidc["authMode"], "oidc");
+        assert_eq!(crate::core::config::OidcSettings::new(&oidc).is_ok(), same);
         assert_eq!(
             hub["trust"],
             if url.ends_with("/b") {
@@ -2433,13 +2532,103 @@ mod tests {
     }
 
     #[test]
+    fn loopback_secret_is_private_rotated_and_profile_scoped() {
+        let (root, _) = fixture("/bin/cat");
+        let path = root.join(LOOPBACK_SECRET_FILE);
+        assert_eq!(read_loopback_secret(&root).unwrap(), None);
+        let first = publish_loopback_secret(&root).unwrap();
+        assert_eq!(read_loopback_secret(&root).unwrap().unwrap(), first);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_ne!(publish_loopback_secret(&root.join("other")).unwrap(), first);
+        let second = publish_loopback_secret(&root).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(read_loopback_secret(&root).unwrap().unwrap(), second);
+        fs::write(&path, "invalid").unwrap();
+        assert!(read_loopback_secret(&root).is_err());
+        publish_loopback_secret(&root).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read_loopback_secret(&root).is_err());
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(root.join("other").join(LOOPBACK_SECRET_FILE), &path).unwrap();
+        assert!(read_loopback_secret(&root).is_err());
+        assert!(publish_loopback_secret(&root).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cli_and_mcp_send_only_the_current_profile_secret() {
+        const TEST: &str = "core::plugins::tests::cli_and_mcp_send_only_the_current_profile_secret";
+        if env::var_os("TEST_DAEMON_AUTH_WORKER").is_none() {
+            let (root, _) = fixture("/bin/cat");
+            let output = Command::new(env::current_exe().unwrap())
+                .args(["--exact", TEST])
+                .env("TEST_DAEMON_AUTH_WORKER", "1")
+                .env("CITO_STATE_DIR", &root)
+                .output()
+                .unwrap();
+            fs::remove_dir_all(root).unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
+        let dir = state_dir_from_env().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        for target in ["/mcp", "/control"] {
+            let secret = publish_loopback_secret(&dir).unwrap();
+            thread::scope(|scope| {
+                let server = scope.spawn(|| {
+                    let mut peer =
+                        super::super::http_boundary::accept_test_client(&listener).unwrap();
+                    let mut input = std::io::BufReader::new(&peer);
+                    let head = super::super::http_boundary::read_head(&mut input, 16384).unwrap();
+                    assert_eq!(head.target, target);
+                    assert!(head.headers[LOOPBACK_AUTH_HEADER] == secret);
+                    input.read_exact(&mut vec![0; head.length]).unwrap();
+                    peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                        .unwrap();
+                });
+                let timeout = Duration::from_secs(3);
+                let reply = if target == "/mcp" {
+                    http_post_mcp(port, "{}", timeout)
+                } else {
+                    http_post_json(port, target, "{}", timeout)
+                };
+                server.join().unwrap();
+                assert_eq!(reply.unwrap().status, 200);
+            });
+        }
+    }
+
+    #[test]
+    #[ignore = "owned process for daemon shutdown tests"]
+    fn daemon_owner() {
+        thread::park_timeout(Duration::from_secs(20));
+    }
+
+    #[test]
     fn handover_preserves_current_and_stops_stale_or_legacy_daemons() {
         use std::net::TcpListener;
         for version in [Some(CITO_VERSION), Some("0.0.0"), None] {
             let (root, _) = fixture("/bin/cat");
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
-            let mut child = Command::new("/bin/sleep").arg("20").spawn().unwrap();
+            let mut child = Command::new(env::current_exe().unwrap())
+                .args([
+                    "daemon",
+                    "--exact",
+                    "--ignored",
+                    "core::plugins::tests::daemon_owner",
+                ])
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
             let pid = child.id();
             let config = NativeConfig {
                 state_dir: root.clone(),
@@ -2504,6 +2693,51 @@ mod tests {
             );
             fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[test]
+    fn forged_health_cannot_signal_an_unrelated_same_user_process() {
+        let (root, _) = fixture("/bin/cat");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        // The role matches but the OS executable does not.
+        fs::write(root.join("daemon"), "read line\n").unwrap();
+        let mut child = Command::new("/bin/sh")
+            .arg("daemon")
+            .current_dir(&root)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        let config = NativeConfig {
+            state_dir: root.clone(),
+            config_path: root.join("config.json"),
+            home_dir: root.clone(),
+            daemon_port: listener.local_addr().unwrap().port(),
+            user: "alice".into(),
+            default_hub: "local".into(),
+        };
+        let body = json!({"ok":true,"pid":pid,"stateDir":root}).to_string();
+        let server = thread::spawn(move || {
+            let mut peer = super::super::http_boundary::accept_test_client(&listener).unwrap();
+            let head =
+                super::super::http_boundary::read_head(&mut std::io::BufReader::new(&peer), 16384)
+                    .unwrap();
+            assert!(!head.headers.contains_key(LOOPBACK_AUTH_HEADER));
+            write!(
+                peer,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let stopped = stop_daemon(&config, &DaemonHealth { pid, version: None });
+        let alive = child.try_wait().unwrap().is_none();
+        let _ = child.kill();
+        child.wait().unwrap();
+        server.join().unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(stopped.unwrap_err().contains("executable"));
+        assert!(alive);
     }
 
     #[test]

@@ -1280,6 +1280,24 @@ fn http_rpc_response_status_and_error_envelopes() {
         ),
         (
             403,
+            json!({"error":{"code":"HUB_UNAVAILABLE","message":"HUB_UNAVAILABLE: Retry"}}),
+            Err("FORBIDDEN: HUB_UNAVAILABLE: Retry"),
+            "connected",
+        ),
+        (
+            403,
+            json!({"error":{"code":"CONTROL_REVISION_CONFLICT","message":"Retry","snapshot":{}}}),
+            Err("FORBIDDEN: Retry"),
+            "connected",
+        ),
+        (
+            403,
+            json!({"error":{"code":"FORBIDDEN_TARGET_SCOPE","message":"Private"}}),
+            Err("FORBIDDEN_TARGET_SCOPE: Private"),
+            "connected",
+        ),
+        (
+            403,
             json!({"error":{}}),
             Err("FORBIDDEN: Hub rejected request"),
             "disconnected",
@@ -1335,6 +1353,30 @@ fn http_rpc_response_status_and_error_envelopes() {
         );
     }
 }
+#[test]
+fn truncated_forbidden_directory_is_not_an_outage() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let peer = accept_test_client(&listener).unwrap();
+        let mut socket = bounded_io(&peer);
+        let mut reader = BufReader::new(&mut socket);
+        let head = read_head(&mut reader, 16384).unwrap();
+        reader.read_exact(&mut vec![0; head.length]).unwrap();
+        socket
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 42\r\n\r\n{")
+            .unwrap();
+    });
+    let client = HubClient::new(
+        "work".into(),
+        json!({"url":format!("http://{address}")}),
+        "alice",
+        None,
+    );
+    assert!(client.directory().unwrap_err().starts_with("FORBIDDEN:"));
+    server.join().unwrap();
+}
+
 #[test]
 fn missing_and_expired_credentials_do_not_open_rpc_or_sse_connections() {
     for (mode, token) in [

@@ -232,7 +232,49 @@ pub(crate) fn is_live_peer(row: &Value, now: u64) -> bool {
         )
 }
 
+pub fn principal_ids_equal(a: &str, b: &str) -> bool {
+    !a.is_empty()
+        && (a == b
+            || normalize_legacy_principal(a).as_deref().unwrap_or(a)
+                == normalize_legacy_principal(b).as_deref().unwrap_or(b))
+}
+
+/// Prefer an exact username across the directory before trying readable slug aliases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HumanHandleMatch {
+    Slug,
+    Exact,
+}
+
+/// `handle` excludes the @. Only the reserved self handle selects by principal.
+pub fn match_human_handle(handle: &str, row: &Value, is_self: bool) -> Option<HumanHandleMatch> {
+    if row["harness"] != "human" || handle.is_empty() {
+        return None;
+    }
+    if handle.eq_ignore_ascii_case("self") {
+        return is_self.then_some(HumanHandleMatch::Exact);
+    }
+    let user = string(row, "owner_user");
+    if user.eq_ignore_ascii_case(handle) {
+        Some(HumanHandleMatch::Exact)
+    } else {
+        (!user.is_empty() && normalize_slug(user) == normalize_slug(handle))
+            .then_some(HumanHandleMatch::Slug)
+    }
+}
+
 pub fn display_address(hub: &str, default_hub: &str, row: &Value, peers: &[Value]) -> String {
+    display_address_for(hub, default_hub, row, peers, &Value::Null)
+}
+
+/// Include the viewer even when its Human node is absent from this directory page.
+pub fn display_address_for(
+    hub: &str,
+    default_hub: &str,
+    row: &Value,
+    peers: &[Value],
+    viewer: &Value,
+) -> String {
     let user = normalize_slug(string(row, "owner_user"));
     let harness = string(row, "harness");
     let id = string(row, "listener_id");
@@ -244,7 +286,26 @@ pub fn display_address(hub: &str, default_hub: &str, row: &Value, peers: &[Value
     let address = if user == "self" {
         public_listener_id(&user, id)
     } else if harness == "human" {
-        format!("@{}", string(row, "owner_user"))
+        let handle = string(row, "owner_user");
+        let address = format!("@{handle}");
+        let different = |peer: &Value| {
+            !principal_ids_equal(string(row, "principal_id"), string(peer, "principal_id"))
+        };
+        let shadowed =
+            handle.eq_ignore_ascii_case(string(viewer, "owner_user")) && different(viewer);
+        if human_handle(&address).is_none()
+            || handle.chars().any(char::is_whitespace)
+            || shadowed
+            || peers.iter().any(|peer| {
+                !same_node_id(id, string(peer, "listener_id"))
+                    && different(peer)
+                    && match_human_handle(handle, peer, false).is_some()
+            })
+        {
+            public_listener_id(&user, id)
+        } else {
+            address
+        }
     } else {
         let mut chosen = None;
         for length in [4, 8, 12, 16] {
@@ -654,6 +715,44 @@ mod tests {
         assert!(readable_alias("alice/agent#").is_none());
         assert!(readable_alias("SELF/agent#abcd").is_none());
     }
+    #[test]
+    fn human_addresses_disambiguate_principals_and_absent_viewer_nodes() {
+        let row = |principal: &str, owner: &str| json!({"listener_id":listener_id(principal,"human","default"), "principal_id":principal,"owner_user":owner,"harness":"human"});
+        let first = row("oidc:https://id.example.com|a", "Alice");
+        let legacy = row("https://id.example.com#a", "alice");
+        let other = row("oidc:https://id.example.com|b", "ALICE");
+        let canonical = public_listener_id("alice", string(&first, "listener_id"));
+        assert_eq!(
+            display_address("work", "work", &first, &[first.clone(), legacy]),
+            "@Alice"
+        );
+        assert_eq!(
+            display_address("work", "work", &first, std::slice::from_ref(&other)),
+            canonical
+        );
+        assert_eq!(
+            display_address_for("work", "local", &first, &[], &other),
+            format!("work:{canonical}")
+        );
+        assert_eq!(
+            display_address_for("work", "work", &first, &[], &first),
+            "@Alice"
+        );
+        assert_eq!(
+            match_human_handle("a.b", &row("b", "A-B"), false),
+            Some(HumanHandleMatch::Slug)
+        );
+        assert_eq!(
+            match_human_handle("alice", &first, false),
+            Some(HumanHandleMatch::Exact)
+        );
+        assert_eq!(match_human_handle("SELF", &first, false), None);
+        assert_eq!(
+            match_human_handle("SELF", &first, true),
+            Some(HumanHandleMatch::Exact)
+        );
+    }
+
     #[test]
     fn display_address_collision_liveness_matches_the_hub_clock() {
         let row =

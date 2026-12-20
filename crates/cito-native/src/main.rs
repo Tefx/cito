@@ -84,7 +84,11 @@ fn read_sidecar_line(reader: &mut impl BufRead) -> std::io::Result<Option<String
     }
     Ok((n > 0).then_some(line))
 }
-fn read_stdio_line(pending: &mut Vec<u8>, wake_fd: i32) -> Result<Option<String>, String> {
+fn read_stdio_line(
+    pending: &mut Vec<u8>,
+    input_fd: i32,
+    wake_fd: i32,
+) -> Result<Option<String>, String> {
     loop {
         if STDIO_STOP.load(std::sync::atomic::Ordering::Relaxed) {
             return Ok(None);
@@ -94,7 +98,7 @@ fn read_stdio_line(pending: &mut Vec<u8>, wake_fd: i32) -> Result<Option<String>
         }
         let mut fds = [
             libc::pollfd {
-                fd: libc::STDIN_FILENO,
+                fd: input_fd,
                 events: libc::POLLIN,
                 revents: 0,
             },
@@ -124,8 +128,7 @@ fn read_stdio_line(pending: &mut Vec<u8>, wake_fd: i32) -> Result<Option<String>
         }
         let mut bytes = [0u8; 8192];
         // SAFETY: the writable buffer spans exactly the length passed to read.
-        let count =
-            unsafe { libc::read(libc::STDIN_FILENO, bytes.as_mut_ptr().cast(), bytes.len()) };
+        let count = unsafe { libc::read(input_fd, bytes.as_mut_ptr().cast(), bytes.len()) };
         if count < 0 {
             let error = std::io::Error::last_os_error();
             if error.kind() == std::io::ErrorKind::Interrupted {
@@ -137,9 +140,7 @@ fn read_stdio_line(pending: &mut Vec<u8>, wake_fd: i32) -> Result<Option<String>
             return if pending.is_empty() {
                 Ok(None)
             } else {
-                String::from_utf8(std::mem::take(pending))
-                    .map(Some)
-                    .map_err(|e| e.to_string())
+                Err("MCP input closed before newline".into())
             };
         }
         pending.extend_from_slice(&bytes[..count as usize]);
@@ -381,26 +382,15 @@ fn run_mcp_stdio() -> Result<(), String> {
     }
     let stdio_meta = json!({"endpoint_pid":endpoint,"caller_env":plugins.capture_caller_env()});
     let mut pending = Vec::new();
-    while let Some(line) = read_stdio_line(&mut pending, wake.read_fd())? {
-        let mut req = match serde_json::from_str::<Value>(&line) {
-            Ok(req) if req.is_object() => req,
-            result => {
-                let (code, message) = if result.is_err() {
-                    (-32700, "Parse error")
-                } else {
-                    (-32600, "Invalid Request")
-                };
-                output(
-                    &lock,
-                    &json!({"jsonrpc":"2.0","id":null,"error":{"code":code,"message":message}}),
-                )?;
+    while let Some(line) = read_stdio_line(&mut pending, libc::STDIN_FILENO, wake.read_fd())? {
+        let mut req = match cito_native::core::mcp_protocol::parse_json_rpc(line.as_bytes()) {
+            Ok(req) => req,
+            Err(error) => {
+                output(&lock, &error.response())?;
                 continue;
             }
         };
-        if req["jsonrpc"] == "2.0"
-            && req["method"] == "notifications/initialized"
-            && req.get("id").is_none()
-        {
+        if req["method"] == "notifications/initialized" && req.get("id").is_none() {
             initialized.store(true, Ordering::Release);
         }
         if req["method"] == "tools/call" {
@@ -592,7 +582,21 @@ mod framing_tests {
     }
     #[test]
     fn invalid_poll_descriptor_is_an_input_error() {
-        assert!(read_stdio_line(&mut Vec::new(), i32::MAX).is_err());
+        assert!(read_stdio_line(&mut Vec::new(), libc::STDIN_FILENO, i32::MAX).is_err());
+    }
+    #[test]
+    fn eof_does_not_dispatch_an_unterminated_request() {
+        use std::os::fd::AsRawFd;
+        let (reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let wake = cito_native::support::WakePipe::new().unwrap();
+        writer
+            .write_all(b"{}\n{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}")
+            .unwrap();
+        drop(writer);
+        let mut pending = Vec::new();
+        let mut next = || read_stdio_line(&mut pending, reader.as_raw_fd(), wake.read_fd());
+        assert_eq!(next().unwrap().as_deref(), Some("{}\n"));
+        assert!(next().unwrap_err().contains("newline"));
     }
     #[test]
     fn sidecar_lines_stop_at_the_budget() {

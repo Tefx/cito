@@ -38,33 +38,49 @@ impl RpcError {
     }
 }
 
-/// Classify the envelope before handing any params to tool dispatch.
-pub fn classify_json_rpc(body: &[u8]) -> Result<RpcEnvelope, RpcError> {
-    let Value::Object(mut fields) = serde_json::from_slice(body).map_err(|_| RpcError::Parse)?
-    else {
-        return Err(RpcError::InvalidRequest);
-    };
+/// Missing headers remain compatible with older clients. Explicit versions must
+/// be ones the hosted initialize method actually negotiates.
+pub fn validate_mcp_protocol_version(version: Option<&str>) -> Result<(), (u16, &'static str)> {
+    match version {
+        None | Some("2025-06-18" | "2025-11-25") => Ok(()),
+        Some(_) => Err((400, "Unsupported MCP-Protocol-Version")),
+    }
+}
+
+/// Validate before injecting stdio metadata or suppressing notifications.
+pub fn parse_json_rpc(body: &[u8]) -> Result<Value, RpcError> {
+    let request: Value = serde_json::from_slice(body).map_err(|_| RpcError::Parse)?;
+    let fields = request.as_object().ok_or(RpcError::InvalidRequest)?;
     if fields.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
         || fields.contains_key("result")
         || fields.contains_key("error")
         || fields
             .get("params")
-            .is_some_and(|v| !v.is_object() && !v.is_array())
+            .is_some_and(|v| !v.is_null() && !v.is_object() && !v.is_array())
+        || !request["method"].is_string()
+        || fields
+            .get("id")
+            .is_some_and(|id| !id.is_string() && !id.is_i64() && !id.is_u64())
     {
         return Err(RpcError::InvalidRequest);
     }
-    let Some(Value::String(method)) = fields.remove("method") else {
-        return Err(RpcError::InvalidRequest);
-    };
-    match fields.remove("id") {
-        None => Ok(RpcEnvelope::Notification),
-        Some(id) if id.is_string() || id.is_i64() || id.is_u64() => Ok(RpcEnvelope::Request {
-            id,
-            method,
-            params: fields.remove("params").unwrap_or(Value::Null),
-        }),
-        Some(_) => Err(RpcError::InvalidRequest),
+    Ok(request)
+}
+
+/// Classify the envelope before handing any params to tool dispatch.
+pub fn classify_json_rpc(body: &[u8]) -> Result<RpcEnvelope, RpcError> {
+    let mut request = parse_json_rpc(body)?;
+    if request.get("id").is_none() {
+        return Ok(RpcEnvelope::Notification);
     }
+    let Value::String(method) = request["method"].take() else {
+        unreachable!()
+    };
+    Ok(RpcEnvelope::Request {
+        id: request["id"].take(),
+        method,
+        params: request["params"].take(),
+    })
 }
 
 static BASE_TOOLS: LazyLock<Value> = LazyLock::new(|| {
@@ -349,12 +365,7 @@ impl<'a> NodeAddress<'a> {
         let id = string(row, "listener_id");
         match *self {
             Self::Human(handle) => {
-                harness == "human"
-                    && if handle == "self" {
-                        is_self
-                    } else {
-                        user.to_lowercase() == handle
-                    }
+                super::identity::match_human_handle(handle, row, is_self).is_some()
             }
             Self::Alias(owner, app, prefix) => {
                 id.strip_prefix("c_")
@@ -748,6 +759,19 @@ mod tests {
         assert_eq!(rank(&["review", "#release"]), None);
     }
     #[test]
+    fn hosted_protocol_versions_are_optional_but_not_arbitrary() {
+        for version in [None, Some("2025-06-18"), Some("2025-11-25")] {
+            assert!(validate_mcp_protocol_version(version).is_ok());
+        }
+        for version in ["", "2024-11-05", "2025-11-25, 2025-06-18", "unknown"] {
+            assert_eq!(
+                validate_mcp_protocol_version(Some(version)).unwrap_err().0,
+                400
+            );
+        }
+    }
+
+    #[test]
     fn json_rpc_envelopes_keep_ids_and_reject_client_responses() {
         for body in ["{", "null true", ""] {
             let error = classify_json_rpc(body.as_bytes()).unwrap_err();
@@ -758,6 +782,7 @@ mod tests {
             "null",
             r#"{"jsonrpc":"1.0","method":"ping"}"#,
             r#"{"jsonrpc":"2.0","method":1}"#,
+            r#"{"jsonrpc":"2.0","method":"tools/call","params":false}"#,
             r#"{"jsonrpc":"2.0","method":"ping","id":null}"#,
             r#"{"jsonrpc":"2.0","method":"ping","id":false}"#,
             r#"{"jsonrpc":"2.0","method":"ping","id":1.0}"#,
@@ -782,7 +807,17 @@ mod tests {
             );
         }
         assert_eq!(
-            classify_json_rpc(br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#),
+            classify_json_rpc(br#"{"jsonrpc":"2.0","method":"ping","id":1,"params":null}"#),
+            Ok(RpcEnvelope::Request {
+                id: json!(1),
+                method: "ping".into(),
+                params: Value::Null
+            })
+        );
+        assert_eq!(
+            classify_json_rpc(
+                br#"{"jsonrpc":"2.0","method":"notifications/initialized","params":null}"#
+            ),
             Ok(RpcEnvelope::Notification),
         );
     }
@@ -905,6 +940,13 @@ mod tests {
         );
         assert!(canonical.matches(&json!({"listener_id":"c_0123456789abcdef"}), false));
         assert!(NodeAddress::parse("bad/address").is_none());
+        let owner = json!({"harness":"human","owner_user":"alice.smith"});
+        for handle in ["@Alice.Smith", "@alice-smith"] {
+            assert!(NodeAddress::parse(handle).unwrap().matches(&owner, false));
+        }
+        let me = NodeAddress::parse("@SELF").unwrap();
+        assert!(me.matches(&owner, true));
+        assert!(!me.matches(&owner, false));
     }
 
     #[test]

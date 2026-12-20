@@ -1,5 +1,5 @@
 //! HTTP authentication. Only cryptographically verified OIDC principals enter the engine.
-use super::http_boundary::{host_matches_ip, strict_url, validate_content_type};
+use super::http_boundary::{authority, host_matches_ip, strict_url, validate_content_type};
 use super::http_client::{http_request, HttpDeadline, HTTP_TLS};
 use super::primitives::{valid_client_id, CITO_VERSION};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -21,13 +21,7 @@ pub fn env_value(key: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-pub fn principal_ids_equal(a: &str, b: &str) -> bool {
-    use super::identity::normalize_legacy_principal;
-    !a.is_empty()
-        && (a == b
-            || normalize_legacy_principal(a).as_deref().unwrap_or(a)
-                == normalize_legacy_principal(b).as_deref().unwrap_or(b))
-}
+pub use super::identity::principal_ids_equal;
 /// `principal` must come from verified authentication or the trusted local boundary.
 pub fn principal_matches(stored: &str, principal: &Value) -> bool {
     ["principal_id", "legacy_principal_id"]
@@ -237,12 +231,18 @@ impl OidcVerifier {
             .get_mut("keys")
             .and_then(Value::as_array_mut)
             .ok_or("AUTH_UNAVAILABLE: Invalid JWKS JSON")?;
-        Ok(JwkSet {
-            keys: std::mem::take(keys)
-                .into_iter()
-                .filter_map(|key| serde_json::from_value(key).ok())
-                .collect(),
-        })
+        // An explicitly empty set revokes all keys. A non-empty but unreadable
+        // publication is a failed refresh, not a revocation or a new cache epoch.
+        let empty = keys.is_empty();
+        let keys: Vec<_> = std::mem::take(keys)
+            .into_iter()
+            .filter_map(|key| serde_json::from_value(key).ok())
+            .filter(|key| DecodingKey::from_jwk(key).is_ok())
+            .collect();
+        if !empty && keys.is_empty() {
+            return Err("AUTH_UNAVAILABLE: No parseable keys in JWKS".into());
+        }
+        Ok(JwkSet { keys })
     }
 
     fn verification_key(
@@ -272,11 +272,7 @@ impl OidcVerifier {
                     {
                         match signing_key(key, header.alg) {
                             Ok(()) if selected.is_some() => {
-                                if header.kid.is_some() {
-                                    return Err(
-                                        "AUTHORIZATION_VIOLATION: ambiguous JWT signing key".into(),
-                                    );
-                                }
+                                rejected = "AUTHORIZATION_VIOLATION: ambiguous JWT signing key";
                                 selected = None;
                                 break;
                             }
@@ -570,8 +566,55 @@ mod owner_tests {
 }
 
 #[cfg(test)]
-#[path = "../../tests/hub/auth_cases.rs"]
-mod tests;
+mod tests {
+    include!("../../tests/hub/auth_cases.rs");
+
+    #[test]
+    fn unreadable_jwks_preserves_verified_cache_and_rotation_recovers() {
+        let (key, signer) = key_material(Algorithm::RS256);
+        let server = key_server(json!({"keys":[key]}));
+        let verifier = OidcVerifier::with_cache_policy(
+            &server.issuer,
+            "client",
+            Duration::from_secs(60),
+            Duration::ZERO,
+        )
+        .unwrap();
+        let now = crate::support::now_ms() / 1000;
+        let claims =
+            json!({"iss":server.issuer,"aud":"client","sub":"alice","iat":now,"exp":now+60});
+        let sign = |kid: &str| {
+            let mut header = Header::new(Algorithm::RS256);
+            header.kid = Some(kid.into());
+            encode(&header, &claims, &signer).unwrap()
+        };
+        let old = sign("test-key");
+        let rotated = sign("rotated");
+        verifier.verify(&old).unwrap();
+        let mut bad = key.clone();
+        bad["kid"] = json!("rotated");
+        bad["n"] = json!("!");
+        for document in [json!({"keys":[{}]}), json!({"keys":[bad]})] {
+            *server.keys.lock().unwrap() = document;
+            assert!(verifier
+                .verify(&rotated)
+                .unwrap_err()
+                .starts_with("AUTH_UNAVAILABLE:"));
+            verifier.verify(&old).unwrap();
+        }
+        let mut next = key.clone();
+        next["kid"] = json!("rotated");
+        *server.keys.lock().unwrap() = json!({"keys":[key,bad]});
+        assert!(verifier.verify(&rotated).is_err());
+        *server.keys.lock().unwrap() = json!({"keys":[next,next]});
+        assert!(verifier.verify(&rotated).unwrap_err().contains("ambiguous"));
+        *server.keys.lock().unwrap() = json!({"keys":[bad,next]});
+        verifier.verify(&rotated).unwrap();
+        *server.keys.lock().unwrap() = json!({"keys":[]});
+        assert!(verifier.verify(&old).is_err());
+        assert!(verifier.verify(&rotated).is_err());
+    }
+}
 
 pub struct HubAuth {
     pub mode: String,
@@ -680,13 +723,14 @@ impl HubAuth {
     ) -> Result<(), (u16, &'static str)> {
         let host = headers
             .get("host")
-            .filter(|s| !s.contains(['/', '?', '#', '@', '\\']))
-            .and_then(|s| strict_url(&format!("http://{s}")))
+            .and_then(|s| authority(s))
             .ok_or((403, "Forbidden Host"))?;
         let local_host = host.port_or_known_default() == Some(local.port())
             && match host.host() {
                 Some(Host::Ipv4(ip)) if local.ip().is_unspecified() => ip.is_loopback(),
-                Some(Host::Ipv6(ip)) if local.ip().is_unspecified() => ip.is_loopback(),
+                Some(Host::Ipv6(ip)) if local.ip().is_unspecified() => {
+                    std::net::IpAddr::V6(ip).to_canonical().is_loopback()
+                }
                 _ => host_matches_ip(&host, local),
             };
         if self.mode == "none" && !local_host {
@@ -706,6 +750,9 @@ impl HubAuth {
                 return Err((403, "Forbidden Origin"));
             }
         }
+        super::mcp_protocol::validate_mcp_protocol_version(
+            headers.get("mcp-protocol-version").map(String::as_str),
+        )?;
         validate_content_type(method, headers.get("content-type").map(String::as_str))
     }
 

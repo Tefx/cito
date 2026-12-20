@@ -84,22 +84,44 @@ pub(super) fn read_head(
             break;
         }
         let (key, value) = line.split_once(':').ok_or((400, "Malformed HTTP header"))?;
-        let key = key.trim().to_ascii_lowercase();
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+        {
+            return Err((400, "Invalid HTTP header name"));
+        }
+        let key = key.to_ascii_lowercase();
         if key == "transfer-encoding" {
             return Err((
                 if mcp { 413 } else { 400 },
                 "Transfer-Encoding is not supported",
             ));
         }
-        if headers.insert(key, value.trim().to_owned()).is_some() {
+        let value = value
+            .strip_suffix('\n')
+            .ok_or((400, "Truncated HTTP header"))?;
+        let value = value
+            .strip_suffix('\r')
+            .unwrap_or(value)
+            .trim_matches([' ', '\t']);
+        if value.bytes().any(|b| b.is_ascii_control() && b != b'\t') {
+            return Err((400, "Invalid HTTP header value"));
+        }
+        if headers.insert(key, value.to_owned()).is_some() {
             return Err((400, "Duplicate header"));
         }
     }
     let length = headers
         .get("content-length")
-        .map(|value| value.parse::<usize>())
-        .transpose()
-        .map_err(|_| (400, "Invalid Content-Length"))?
+        .map(|value| {
+            value
+                .parse::<usize>()
+                .ok()
+                .filter(|_| !value.starts_with('+'))
+                .ok_or((400, "Invalid Content-Length"))
+        })
+        .transpose()?
         .unwrap_or(0);
     if mcp && length > 1_048_576 {
         return Err((413, "Request body exceeds 1 MiB"));
@@ -213,7 +235,25 @@ pub(super) struct DeadlineStream<'a> {
     pub until: Instant,
 }
 
-impl DeadlineStream<'_> {
+impl<'a> DeadlineStream<'a> {
+    /// Convert a verified JWT's Unix expiration to a monotonic deadline once per frame.
+    pub(super) fn clamped(stream: &'a TcpStream, until: Instant, expires_at: Option<f64>) -> Self {
+        let now = Instant::now();
+        let until = expires_at.map_or(until, |exp| {
+            let remaining = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|time| exp - time.as_secs_f64())
+                .unwrap_or_default();
+            let budget = until.saturating_duration_since(now);
+            if remaining >= budget.as_secs_f64() {
+                until
+            } else {
+                now + Duration::try_from_secs_f64(remaining).unwrap_or_default()
+            }
+        });
+        Self { stream, until }
+    }
+
     fn remaining(&self) -> std::io::Result<Duration> {
         self.until
             .checked_duration_since(Instant::now())
@@ -233,16 +273,14 @@ impl Write for DeadlineStream<'_> {
         self.stream.write(buf)
     }
     fn flush(&mut self) -> std::io::Result<()> {
+        self.remaining()?;
         self.stream.flush()
     }
 }
 
 pub(super) fn write_json(stream: &mut TcpStream, status: u16, body: &[u8]) -> std::io::Result<()> {
     let timeout = stream.write_timeout()?.unwrap_or(Duration::from_secs(2));
-    let mut stream = DeadlineStream {
-        stream,
-        until: Instant::now() + timeout,
-    };
+    let mut stream = DeadlineStream::clamped(stream, Instant::now() + timeout, None);
     let reason = match status {
         200 => "OK",
         202 => "Accepted",
@@ -309,22 +347,19 @@ pub(super) fn strict_url(raw: &str) -> Option<Url> {
     .then_some(url)
 }
 
-fn authority(value: &str) -> Option<Url> {
-    let url = Url::parse(&format!("http://{value}")).ok()?;
-    (url.username().is_empty()
-        && url.password().is_none()
-        && url.path() == "/"
-        && url.query().is_none()
-        && url.fragment().is_none()
-        && url.host().is_some())
-    .then_some(url)
+pub(super) fn authority(value: &str) -> Option<Url> {
+    if value.contains(['/', '?', '#', '@', '\\']) {
+        return None;
+    }
+    strict_url(&format!("http://{value}"))
 }
 
 pub(super) fn host_matches_ip(host: &Url, local: SocketAddr) -> bool {
+    let local = local.ip().to_canonical();
     match host.host() {
-        Some(Host::Ipv4(ip)) => local.ip() == ip,
-        Some(Host::Ipv6(ip)) => local.ip() == ip,
-        Some(Host::Domain("localhost")) => local.ip().is_loopback() || local.ip().is_unspecified(),
+        Some(Host::Ipv4(ip)) => local == ip,
+        Some(Host::Ipv6(ip)) => local == std::net::IpAddr::V6(ip).to_canonical(),
+        Some(Host::Domain("localhost")) => local.is_loopback() || local.is_unspecified(),
         _ => false,
     }
 }
@@ -420,6 +455,10 @@ mod tests {
                 "Transfer-Encoding: chunked\r\n\r\n",
                 "Content-Length: 1\r\ncontent-length: 2\r\n\r\n",
                 "Content-Length: invalid\r\n\r\n",
+                "Content-Length: +2\r\n\r\n",
+                "Content-Length : 2\r\n\r\n",
+                "Host\t: localhost\r\n\r\n",
+                " Transfer-Encoding: chunked\r\n\r\n",
                 "Host: localhost\r\n",
             ] {
                 let request = format!("POST /control HTTP/1.1\r\n{headers}");
@@ -513,6 +552,21 @@ mod tests {
                     ("x-forwarded-host".into(), "untrusted.example".into()),
                 ]);
                 assert!(auth.validate_mcp_request(bound, method, &headers).is_ok());
+                headers.insert("mcp-protocol-version".into(), "invalid".into());
+                assert_eq!(
+                    auth.validate_mcp_request(bound, method, &headers)
+                        .unwrap_err()
+                        .0,
+                    400
+                );
+                headers.insert("mcp-protocol-version".into(), "2025-11-25".into());
+                assert!(auth
+                    .validate_mcp_request(
+                        "[::ffff:127.0.0.1]:4291".parse().unwrap(),
+                        method,
+                        &headers
+                    )
+                    .is_ok());
                 for allowed in ["https://hub.example:8443", "http://127.0.0.1:4291"] {
                     headers.insert("origin".into(), allowed.into());
                     assert!(auth.validate_mcp_request(bound, method, &headers).is_ok());
@@ -566,6 +620,22 @@ mod tests {
                 .target,
             "/mcp"
         );
+        let bound = io.until;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64();
+        assert_eq!(
+            DeadlineStream::clamped(&socket, bound, Some(now + 60.0)).until,
+            bound
+        );
+        assert!(DeadlineStream::clamped(&socket, bound, Some(now + 0.5)).until < bound);
+        let mut expired = DeadlineStream::clamped(&socket, bound, Some(now));
+        assert_eq!(
+            expired.write_all(b"event").unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        assert!(expired.flush().is_err());
         io.write_all(b"ok").unwrap();
         io.until = Instant::now();
         client.write_all(b"x").unwrap();
@@ -603,6 +673,8 @@ mod tests {
             for bad in [
                 "alice@cito.example.com",
                 "cito.example.com/path",
+                "cito.example.com/",
+                "cito.example.com\\",
                 "cito.example.com#x",
                 "",
             ] {
@@ -614,6 +686,19 @@ mod tests {
     #[test]
     fn browser_boundary_checks_authority_origin_and_media_type() {
         let bound = "127.0.0.1:4291".parse().unwrap();
+        let mapped = "[::ffff:127.0.0.1]:4291".parse().unwrap();
+        for local in [bound, mapped] {
+            for host in [
+                "127.0.0.1:4291",
+                "[::ffff:127.0.0.1]:4291",
+                "localhost:4291",
+            ] {
+                assert!(validate_hub(local, "GET", Some(host), None, None, false).is_ok());
+            }
+            for host in ["127.0.0.1:4291/", "[::ffff:127.0.0.2]:4291"] {
+                assert!(validate_hub(local, "GET", Some(host), None, None, false).is_err());
+            }
+        }
         let check =
             |host, origin, media| validate_hub(bound, "POST", Some(host), origin, media, false);
         assert!(check(

@@ -156,8 +156,15 @@ pub fn same_canonical_hub_endpoint(a: &str, b: &str) -> bool {
 
 /// Validate OIDC issuer or resource URLs without changing their canonical bytes.
 pub fn validate_oidc_url(raw: &str, issuer: bool) -> Result<url::Url, String> {
+    let allow_loopback = cfg!(test)
+        || (cfg!(debug_assertions)
+            && std::env::var("CITO_ALLOW_HTTP_OIDC_LOOPBACK").as_deref() == Ok("1"));
+    oidc_url(raw, issuer, allow_loopback)
+}
+
+fn oidc_url(raw: &str, issuer: bool, allow_loopback: bool) -> Result<url::Url, String> {
     let url = url::Url::parse(raw).map_err(|_| "Invalid OIDC URL")?;
-    let loopback = url.host_str() == Some("127.0.0.1");
+    let loopback = allow_loopback && url.host_str() == Some("127.0.0.1");
     if raw != raw.trim()
         || url.host().is_none()
         || !(url.scheme() == "https" || url.scheme() == "http" && loopback)
@@ -250,4 +257,18 @@ pub(super) fn reserved_cli_flag(flag: &str) -> bool {
             | "keep-unread"
             | "about"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn oidc_http_is_limited_to_opted_in_loopback() {
+        for issuer in [true, false] {
+            let validate = |raw, allow| super::oidc_url(raw, issuer, allow);
+            assert!(validate("http://127.0.0.1:8080", false).is_err());
+            assert!(validate("http://127.0.0.1:8080", true).is_ok());
+            assert!(validate("http://id.example.com", true).is_err());
+            assert!(validate("https://id.example.com", false).is_ok());
+        }
+    }
 }
