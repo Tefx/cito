@@ -92588,7 +92588,7 @@ phases:
   - id: v119.docs-and-pi-headless-guidance
     name: 'Docs & Pi Headless Guidance: Pi Bridge/Manifest Hints & Linux CLI-Only
       Documentation'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -92673,6 +92673,27 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-20T17:18:33.425539Z'
+    done_at: '2026-12-20T17:24:41.434630+00:00'
+    evidence: "- Commit SHA: a379a4ed9b153532963e4dd4d176a1f557120637 (fast-forwarded\
+      \ onto ux/experience-rebuild; worktree and branch removed).\n- git diff --stat\
+      \ 20fb43d0..a379a4ed: 8 allowed files changed, 134 insertions, 7 deletions (plugins/pi/{cito-bridge.ts,plugin.json},\
+      \ tests/support/{pi-bridge,site-clipboard}.mjs, README.md, docs/{DESIGN,RELEASING}.md,\
+      \ site/docs/guide.html). Version unchanged at 0.32.0.\n- Delivered D-01..D-04\
+      \ + critical Pi `/cito on` HTTP 401 fix:\n  - `plugins/pi/cito-bridge.ts` reads\
+      \ the profile's `daemon.secret` per request (owner-held `0600` regular file,\
+      \ 1 hard link, symlink-rejected, redirects disallowed) and sends canonical `x-cito-daemon-secret`\
+      \ on every loopback `/mcp` request; tested header, rotation, and missing/unreadable/unsafe\
+      \ errors without sending unauthenticated requests.\n  - Added Linux `/reload`\
+      \ and `/cito on` guidance while retaining macOS `+ Listen`.\n  - Documented\
+      \ CLI-only `x86_64`/`aarch64`, Pi-only bundling (no Linux GUI/auto-updater/Cask/claude/codex/antigravity),\
+      \ kernel>=5.3, glibc 2.35/2.36, runtime `libsqlite3.so.0`, short `CITO_STATE_DIR`\
+      \ (107-byte UDS limit), one profile per `CITO_PI_HOME`, TTY/systemd/linger,\
+      \ relocation, headless `cito login` (`--headless`, `ssh -L`, TTY paste, `--switch-account`)\
+      \ in English-only distro-neutral prose.\n- Verification (software-engineer 39f9174a):\n\
+      \  - Node tests (`pi-bridge.mjs` + `site-clipboard.mjs`): 42/42 passed on macOS\
+      \ arm64 AND 42/42 passed in isolated Linux aarch64 container.\n  - `python3\
+      \ packaging/release.py check`: PASS on both macOS and Linux.\n  - Full installed-artifact\
+      \ Pi 1.10.0 + native daemon E2E runs in Wave 3 (`v119.linux-test-parity-and-consolidate`)."
   - id: v119.linux-test-parity-and-consolidate
     name: Linux Test Parity, PTY Pi E2E Wiring & Full V119 Consolidation Barrier
     status: pending
