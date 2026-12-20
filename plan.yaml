@@ -92946,7 +92946,7 @@ phases:
   - id: v119.fix-gate-1
     name: 'Fix Gate-1 Findings: Login Health Isolation, Caller-Env Browser Launch,
       Non-macOS Status Guidance & Docs Parity (F1–F3, B1, B3)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -93047,3 +93047,5 @@ phases:
     depends_on:
     - v119.linux-test-parity-and-consolidate
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-20T18:54:38.809862Z'
