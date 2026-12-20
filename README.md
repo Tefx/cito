@@ -38,7 +38,17 @@ In Directory, use **+ Listen** under **Available on This Mac** (or the **Availab
 
 Before `brew uninstall --cask tefx/tap/cito`, use **Settings → Agent Apps → Disconnect Agent Apps…**. Choose **Disconnect Apps** to keep profile data; choose **Disconnect & Delete Data** only for an intentional reset. Homebrew owns `Cito.app` and both `cito` and `cito-mcp` links. See [uninstall and data reset](https://tefx.github.io/cito/docs/guide.html#uninstall) for the cleanup options.
 
-## Supported Agent Apps
+## Linux CLI (Phase 1 preview)
+
+The Linux CLI supports `x86_64` and `aarch64`, with Pi as the only bundled agent integration. There is no Linux GUI, auto-updater, or Homebrew Cask; `claude`, `codex`, and `antigravity` are not bundled on Linux in Phase 1. The bundle selection is a packaging decision, not a Pi-specific branch in daemon core or `setup.rs`.
+
+Use Linux kernel **5.3 or newer** with `pidfd_open` available, **glibc 2.35 or newer** for the standard builds (an artifact built with glibc 2.36 may require **2.36**), and the runtime library **`libsqlite3.so.0`**. SQLite development headers are not needed for the prebuilt CLI. Keep `CITO_STATE_DIR` short enough for the entire Unix-domain socket pathname, including `/sockets/pi-pid-<pid>.sock`, to fit within **107 bytes**. Use one Cito profile per `CITO_PI_HOME` (default `~/.pi/agent`), and use the same profile for setup, the daemon, and Pi.
+
+Verify the checksum of the matching `cito-linux-<arch>.tar.gz` and extract it into a user-owned prefix. The archive is relocatable before setup; if you move the prefix afterward, rerun setup from the new location to refresh installed paths. Add the prefix's `bin` directory to `PATH`, install Pi separately, and run `cito setup --enable pi`. Run `cito daemon` directly, or optionally use `cito setup --login-item` with the `systemd --user` manager. Where permitted, `loginctl enable-linger "$USER"` allows the user manager to start at boot without an interactive login.
+
+Open Pi in an interactive TTY (not print, JSON, or RPC mode). If Pi was open during setup, run `/reload`, then run `/cito on` to listen. For an OIDC Hub on a server without a browser, use `cito login --hub work --headless` from a TTY. Open the printed sign-in URL in your browser; forward the configured loopback callback port with `ssh -L` or paste the callback into the terminal when prompted. On OIDC role denial, add `--switch-account` and select an account that has the required Hub role. See the [Linux guide](site/docs/guide.html#linux-cli) for the walkthrough.
+
+## Supported Agent Apps on macOS
 
 | Agent app | Terminal | Desktop |
 |---|---|---|

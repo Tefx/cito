@@ -1,4 +1,5 @@
 import { chmodSync, closeSync, constants, createReadStream, existsSync, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, unlinkSync, watch } from "node:fs";
+import { open } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
@@ -313,6 +314,31 @@ function expandHome(path: string): string {
   return path === "~" ? homedir() : path.startsWith("~/") ? join(homedir(), path.slice(2)) : resolve(path);
 }
 
+// Match the daemon's loopback credential contract in core/plugins.rs.
+async function readDaemonSecret(stateDir: string): Promise<string> {
+  try {
+    const file = await open(join(stateDir, "daemon.secret"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || stat.uid !== process.geteuid?.() || (stat.mode & 0o7777) !== 0o600 || stat.nlink !== 1) {
+        throw new Error("Unsafe daemon secret file");
+      }
+      const buffer = Buffer.alloc(65);
+      let size = 0;
+      while (size < buffer.length) {
+        const { bytesRead } = await file.read(buffer, size, buffer.length - size, size);
+        if (!bytesRead) break;
+        size += bytesRead;
+      }
+      const secret = buffer.toString("latin1", 0, size);
+      if (size !== 64 || !/^[0-9a-fA-F]{64}$/.test(secret)) throw new Error("Invalid daemon secret file");
+      return secret;
+    } finally { await file.close(); }
+  } catch {
+    throw new Error("Cannot read a valid Cito daemon credential (daemon.secret). Check CITO_STATE_DIR and start the matching daemon with `cito daemon` as the same user.");
+  }
+}
+
 export default function citoBridge(pi: BridgeAPI): void {
   const stateDir = process.env.CITO_STATE_DIR ?? "~/.cito";
   if (!stateDir) throw new Error("CITO_STATE_DIR must not be empty");
@@ -413,12 +439,16 @@ export default function citoBridge(pi: BridgeAPI): void {
       if (!validPort(envPort)) throw new Error("CITO_DAEMON_PORT must be an integer in 1..65535");
       port = envPort;
     }
+    // Read for each request: the daemon rotates the credential when it restarts.
+    const secret = await readDaemonSecret(resolvedStateDir);
     const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: "POST",
+      redirect: "error",
       signal: AbortSignal.timeout(15_000),
       headers: {
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
+        "x-cito-daemon-secret": secret,
       },
       body: JSON.stringify({
         jsonrpc: "2.0",
@@ -432,6 +462,9 @@ export default function citoBridge(pi: BridgeAPI): void {
       }),
     });
     const raw = await res.text();
+    if (res.status === 401) {
+      throw new Error("Cito daemon rejected the local credential. Check that Pi and the daemon use the same CITO_STATE_DIR and daemon port, then retry.");
+    }
     const dataLines = raw.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5).trim()).filter(Boolean);
     const jsonText = dataLines.at(-1) ?? (raw.trim().startsWith("{") ? raw.trim() : "");
     if (!jsonText) throw new Error(raw.trim() || `HTTP ${res.status}`);
@@ -787,6 +820,10 @@ export default function citoBridge(pi: BridgeAPI): void {
     }
     if (sub === "off" && rest) {
       ctx.ui.notify?.(usage, "warning");
+      return;
+    }
+    if (!discoveryAllowed) {
+      ctx.ui.notify?.("Cito listening requires Pi in an interactive terminal. Run /reload if Pi was open during setup, then use /cito on.", "warning");
       return;
     }
     const isCurrent = () => session.sessionId === commandSessionId && generation === session.commandGen;

@@ -841,6 +841,7 @@ const internalEnv = new Set([
   'CITO_SETUP_TEST_LOAD_CONFIG',
   'CITO_UI_RECEIPT_TIMEOUT', // Read only by the headless companion.
   'CITO_UI_TEST_COMMANDS_FD',
+  'CITO_TEST_DETACH', // Read only by the standalone bundle detachment unit test.
   'CITO_UNINSTALL_TEST_WORKER'
 ]);
 

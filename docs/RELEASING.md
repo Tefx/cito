@@ -66,6 +66,20 @@ exists, the selected run was cancelled, or a passing candidate is unavailable,
 the workflow checks and rebuilds the same commit. It never substitutes a newer
 `main` commit.
 
+## Linux CLI candidates (Phase 1)
+
+Build and validate `cito-linux-x86_64.tar.gz` and `cito-linux-aarch64.tar.gz` on native Linux runners. The standard CI builds target glibc 2.35; the build tool accepts a native glibc baseline up to 2.36. An artifact built against 2.36 may require that version at runtime. Test on Linux kernel 5.3 or newer with `pidfd_open` available and runtime `libsqlite3.so.0`. SQLite development headers are for builds, not for installing the archive.
+
+```sh
+# Set arch to the native target: x86_64 or aarch64.
+python3 packaging/release.py build-linux "$arch" dist
+python3 packaging/release.py verify-linux "dist/cito-linux-$arch.tar.gz"
+```
+
+The archive ships `bin/cito`, the relative `bin/cito-mcp` shim, and the Pi plugin under `share/cito/plugins/pi`. Verify each tarball with its `.sha256` sidecar. Phase 1 limits the Linux bundle to Pi in packaging, not by special-casing Pi in `core/` or `setup.rs`. The Linux artifacts do not bundle `claude`, `codex`, or `antigravity` and have no GUI, auto-updater, or Homebrew Cask. The DMG and Cask procedures below are for macOS only.
+
+Verify that an unpacked prefix can move before setup, and that setup stages the Pi integration from the new location. If a configured prefix moves, rerun setup from the new path. Use an isolated, short `CITO_STATE_DIR` (the complete socket path is limited to 107 bytes) and one profile per `CITO_PI_HOME`. The installed smoke test uses real Pi in an interactive pseudo-TTY and checks `/cito on`, wake delivery, and recovery after daemon restart. For a manual check, run `/reload` first if Pi was open during setup. Check optional `systemd --user` startup when a user manager is available; `loginctl enable-linger "$USER"` is optional for boot without sign-in. The daemon runs without either. The [Linux guide](../site/docs/guide.html#linux-cli) describes terminal setup and OIDC sign-in without a desktop.
+
 ## Version preparation on main
 
 `crates/cito-native/Cargo.toml` is the canonical product version. Prepare a normal

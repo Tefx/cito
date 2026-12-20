@@ -25,6 +25,6 @@
   ],
   "reloadCommand": "/reload",
   "reloadHint": "Run /reload in Pi to enable 1-click listen",
-  "postSetupHint": "Run /reload in open Pi sessions, then click + Listen",
+  "postSetupHint": "Run /reload in open Pi sessions, then click + Listen on macOS or use /cito on in an interactive Pi terminal on Linux.",
   "postDisconnectHint": "Disconnected · Active Pi listeners stopped"
 }

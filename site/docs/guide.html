@@ -5,7 +5,7 @@
   <meta name="application-version" content="0.32.0" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Getting Started Guide — Cito Documentation</title>
-  <meta name="description" content="Install Cito via Homebrew or Cito.app, configure Agent Apps and Telegram in the visual Settings window (⌘,), and share hubs across your Macs or team." />
+  <meta name="description" content="Install Cito on macOS or try the Linux CLI, connect an agent app, and send a signal on a local or shared Hub." />
   <link rel="canonical" href="https://tefx.github.io/cito/docs/guide.html" />
   <meta property="og:type" content="article" />
   <meta property="og:title" content="Getting Started Guide — Cito Documentation" />
@@ -70,7 +70,8 @@
               <li><a class="docs-nav-link" href="#option-2-download-cito-app-for-macos">Option 2: Download Cito.app for macOS</a></li>
               <li><a class="docs-nav-link" href="#agent-apps">Connect an agent app</a></li>
               <li><a class="docs-nav-link" href="#local-mcp">Local MCP setup</a></li>
-              <li><a class="docs-nav-link" href="#updates">Keep Cito up to date</a></li>
+              <li><a class="docs-nav-link" href="#updates">Keep Cito up to date on macOS</a></li>
+              <li><a class="docs-nav-link" href="#linux-cli">Linux CLI (Phase 1 preview)</a></li>
             </ul>
           </li>
           <li><a class="docs-nav-link" href="#first-signal">2. Send &amp; Reply to Your First Local Signal</a></li>
@@ -109,7 +110,7 @@
 
       <h2 id="installation">1. Install &amp; First Launch<a class="heading-anchor" href="#installation" aria-label="Link to 1. Install &amp; First Launch">#</a></h2>
       <p>
-        Cito requires Apple Silicon and macOS Ventura 13 or later.
+        The desktop app requires Apple Silicon and macOS Ventura 13 or later. For a Linux terminal, see the <a class="text-link" href="#linux-cli">Linux CLI preview</a>.
       </p>
 
       <h3 id="option-1-homebrew-recommended">Option 1: Homebrew (Recommended)<a class="heading-anchor" href="#option-1-homebrew-recommended" aria-label="Link to Option 1: Homebrew (Recommended)">#</a></h3>
@@ -151,7 +152,7 @@
       <h3 id="local-mcp">Local MCP setup<a class="heading-anchor" href="#local-mcp" aria-label="Link to Local MCP setup">#</a></h3>
       <p>Prefer <strong>Settings → Agent Apps → Set Up</strong> for a supported app; it installs both the MCP registration and any app-specific wake integration. A local MCP client that supports stdio can start <code>cito-mcp</code> with no arguments, or <code>cito mcp-stdio</code>. Choose the installed executable on your PATH or its absolute path (for a DMG install, launch Cito first to stage <code>~/.cito/bin/cito-mcp</code>). A manual stdio entry does not add native wake support to an unrecognized app. See <a class="text-link" href="#generated-config">generated configuration</a> for the supported apps. To connect a cloud client, <a class="text-link" href="#cloud-chat">use the Hub's remote MCP endpoint</a>; do not expose or proxy the local daemon.</p>
 
-      <h3 id="updates">Keep Cito up to date<a class="heading-anchor" href="#updates" aria-label="Link to Keep Cito up to date">#</a></h3>
+      <h3 id="updates">Keep Cito up to date on macOS<a class="heading-anchor" href="#updates" aria-label="Link to Keep Cito up to date on macOS">#</a></h3>
       <p>Cito checks for stable releases automatically every 24 hours while running. Open <strong>Settings → Updates…</strong> to see the installed version and check for an update. For a standalone install, choose to install the offered release; a new major version requires confirmation in Updates. If a failed installation can be retried, choose <strong>Retry Install</strong>. Before replacing the app, Cito matches the download to its SHA-256 checksum and uses stock macOS tools to verify the disk image and app signatures, the app identity and version, and Gatekeeper approval.</p>
       <p>Homebrew owns its installation. When an update is available, run:</p>
       <div class="code-block">
@@ -159,6 +160,22 @@
         <pre tabindex="0"><code>brew upgrade --cask tefx/tap/cito</code></pre>
       </div>
       <p>Open Cito normally from Applications, Spotlight, or the Dock after an upgrade. Opening either the installed app or its companion through macOS brings Cito back through the installed launcher. The saved <strong>Start Cito at Login</strong> preference carries forward; reopening restores a missing login item if you enabled it.</p>
+
+      <h3 id="linux-cli">Linux CLI (Phase 1 preview)<a class="heading-anchor" href="#linux-cli" aria-label="Link to Linux CLI (Phase 1 preview)">#</a></h3>
+      <p>Linux is CLI-only on <code>x86_64</code> and <code>aarch64</code>. Phase 1 bundles the Pi integration only; <code>claude</code>, <code>codex</code>, and <code>antigravity</code> are not yet bundled on Linux. The archive contents set this scope, not Pi-specific logic in Cito core or <code>setup.rs</code>. Linux has no GUI, auto-updater, or Homebrew Cask.</p>
+      <ol>
+        <li>Use Linux kernel <strong>5.3 or newer</strong> with <code>pidfd_open</code> available and <strong>glibc 2.35 or newer</strong> for the standard build (an artifact built against 2.36 may require <strong>glibc 2.36</strong>). Install the runtime library <code>libsqlite3.so.0</code>; SQLite development headers are not needed.</li>
+        <li>Verify the checksum for the matching <code>cito-linux-x86_64.tar.gz</code> or <code>cito-linux-aarch64.tar.gz</code>. Extract it to a user-owned prefix and add its <code>bin</code> directory to <code>PATH</code>. The prefix can move before setup. After setup has written installed paths, rerun setup from the new location if you move it.</li>
+        <li>Use the same <code>CITO_STATE_DIR</code> for setup, the daemon, and Pi. Keep it short: the full Unix-domain socket path, including <code>/sockets/pi-pid-&lt;pid&gt;.sock</code>, must fit in 107 bytes. Use one Cito profile per <code>CITO_PI_HOME</code> (default <code>~/.pi/agent</code>).</li>
+        <li>With Pi installed, run <code>cito setup --enable pi</code>. Start the daemon with <code>cito daemon</code> in another terminal, or configure optional login startup with <code>cito setup --login-item</code> and the <code>systemd --user</code> manager. Where permitted, <code>loginctl enable-linger "$USER"</code> allows the user manager to start at boot without signing in. The daemon does not require systemd.</li>
+        <li>Open Pi in an interactive TTY; print, JSON, and RPC modes are not supported for listening. If Pi was open during setup, run <code>/reload</code>, then run <code>/cito on</code> to listen. There is no <strong>+ Listen</strong> button on Linux. Run <code>cito status</code> with the same profile to check the listener and Hub.</li>
+      </ol>
+      <p><strong>OIDC sign-in without a browser on the server:</strong> Run <code>cito login --hub work --headless</code> in an interactive terminal and open the printed URL on a machine with a browser. To deliver the callback over SSH, forward the configured callback port, not the daemon port. For example, for callback port 8400, start the remote session with:</p>
+      <div class="code-block">
+        <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+        <pre tabindex="0"><code>ssh -t -L 127.0.0.1:8400:127.0.0.1:8400 alice@host.example.com</code></pre>
+      </div>
+      <p>Use the actual port configured for your Hub on both sides. If not forwarding the callback, paste it into the sign-in TTY when prompted, not into a shell or chat. If the Hub denies the account because it lacks a required OIDC role, run <code>cito login --hub work --headless --switch-account</code> and select an account with that role.</p>
 
       <h2 id="first-signal">2. Send &amp; Reply to Your First Local Signal<a class="heading-anchor" href="#first-signal" aria-label="Link to 2. Send &amp; Reply to Your First Local Signal">#</a></h2>
       <ol>

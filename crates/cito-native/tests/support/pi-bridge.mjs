@@ -78,8 +78,15 @@ const legacyAddress='alice-very-long-project-abcdefgh1234';
 const statusReceipt=registered=>({ok:true,registered,hubs:[{name:'personal',is_default:false},{name:'work',is_default:true}]});
 const rpcReply=payload=>JSON.stringify({jsonrpc:'2.0',id:1,result:{content:[{type:'text',text:JSON.stringify(payload)}]}});
 let defaultRegistered=false, commandWarnings=false, removed=1;
+const secretPath=join(state,'daemon.secret');
+let expectedSecret='a9'.repeat(32), httpRequests=0;
 const server=createServer(async(req,res)=>{
+ httpRequests++;
  let body='';for await(const chunk of req)body+=chunk;
+ if(req.method!=='POST'||req.url!=='/mcp'||req.headers['x-cito-daemon-secret']!==expectedSecret) {
+  res.writeHead(401,{'content-type':'application/json'}).end(JSON.stringify({error:'Daemon authentication required'}));
+  return;
+ }
  const call=JSON.parse(body);calls.push(call);
  if(holdHttp){held.push(res);heldArrival?.();return;}
  if(stallHttp)return;
@@ -364,6 +371,26 @@ try {
  assert.equal(widest,mixed);
  let c=0;const theme={fg:(_n,t)=>{c++;return t},bg:(_n,t)=>t,bold:t=>t};const card=renderer({content:[{type:'text',text:'hello café 👩‍💻 é'}]},{expanded:false},theme);assert(card.render(12).some(s=>s.includes('hello')));assert.deepEqual(card.render(0),[]);const before=c;card.invalidate();card.render(10);assert(c>before);
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const port=server.address().port;writeFileSync(join(state,'config.json'),JSON.stringify({daemonPort:1}));process.env.CITO_DAEMON_PORT='\u0085+'+port+'\t ';
+ const privateSecret=join(root,'private-secret');
+ writeFileSync(privateSecret,expectedSecret,{mode:0o600});
+ for(const prepare of [
+  ()=>{}, // Missing credential.
+  ()=>fs.symlinkSync(privateSecret,secretPath),
+  ()=>fs.linkSync(privateSecret,secretPath),
+  ()=>mkdirSync(secretPath,{mode:0o700}),
+  ()=>execFileSync('mkfifo',['-m','600',secretPath],{timeout:1000}),
+  ()=>{writeFileSync(secretPath,expectedSecret,{mode:0o600});fs.chmodSync(secretPath,0o644);},
+  ()=>writeFileSync(secretPath,expectedSecret,{mode:0o000}),
+  ()=>writeFileSync(secretPath,expectedSecret+'\n',{mode:0o600}),
+ ]) {
+  prepare();
+  const before=notices.length;
+  await command.handler('on',context);
+  assert.equal(httpRequests,0,'An absent or unsafe credential must not contact the daemon');
+  assert.deepEqual(notices.slice(before),[{s:'Cannot read a valid Cito daemon credential (daemon.secret). Check CITO_STATE_DIR and start the matching daemon with `cito daemon` as the same user.',t:'error'}]);
+  fs.rmSync(secretPath,{recursive:true,force:true});
+ }
+ writeFileSync(secretPath,expectedSecret,{mode:0o600});
  for(const arg of ['on --hub Work Review','team --hub=Work Pair','only-me --hub Work Private','everyone --hub=Work Shared','off --hub Work']) {
   await command.handler(arg,context);
   if(arg.startsWith('on ')) {
@@ -379,8 +406,15 @@ try {
   {about:'Private',scope:'self',hub:'Work'}, {about:'Shared',scope:'workspace',hub:'Work'}, {hub:'Work'},
  ]);
  assert(calls.every(v=>v.params._meta.endpoint_pid===process.pid));assert(calls.every(v=>v.params._meta.expected_session_id==='session-a'));
- // The same aggregate badge may belong to a different Hub, or to both Hubs.
+ // A daemon restart rotates the credential without requiring a Pi reload.
  const startToggle=calls.length;
+ expectedSecret='b8'.repeat(32);
+ await command.handler('on',context);
+ assert.equal(calls.length,startToggle,'The daemon must not accept the old credential');
+ assert.deepEqual(notices.at(-1),{s:'Cito daemon rejected the local credential. Check that Pi and the daemon use the same CITO_STATE_DIR and daemon port, then retry.',t:'error'});
+ writeFileSync(privateSecret,expectedSecret,{mode:0o600});
+ fs.renameSync(privateSecret,secretPath);
+ // The same aggregate badge may belong to a different Hub, or to both Hubs.
  await request({op:'status',session_id:session,badge:'Cito · Personal (2)'});
  await command.handler('',context);
  defaultRegistered=true;
@@ -631,6 +665,10 @@ try {
  bridge({...api,on:(n,f)=>headless.set(n,f),registerMcpServer:()=>{}});
  await headless.get('session_start')({},context);
  assert.equal(existsSync(path),false);
+ const before=httpRequests;
+ await command.handler('on',context);
+ assert.equal(httpRequests,before);
+ assert.deepEqual(notices.at(-1),{s:'Cito listening requires Pi in an interactive terminal. Run /reload if Pi was open during setup, then use /cito on.',t:'warning'});
 } finally {
  await headless.get('session_shutdown')?.({},context);fs.watch=originalWatch;syncBuiltinESMExports();process.argv.splice(0,process.argv.length,...savedArgs);
  if(savedHeadless===undefined)delete process.env.CITO_PI_ALLOW_HEADLESS_DISCOVERY;else process.env.CITO_PI_ALLOW_HEADLESS_DISCOVERY=savedHeadless;
