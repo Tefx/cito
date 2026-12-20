@@ -92328,7 +92328,7 @@ phases:
   - id: v119.packaging-release-and-ci
     name: 'M4: Linux Tarball Packaging, Parameterized release.py, Atomic Multi-Platform
       release.yml & Linux CI'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -92421,6 +92421,31 @@ phases:
     agent: devops-engineer
     claimed_by: devops-engineer
     claimed_at: '2026-12-20T16:45:42.532586Z'
+    done_at: '2026-12-20T17:14:12.110984+00:00'
+    evidence: "- Commit SHA: 40bbb797281b8f3432b2409c2c41116055c1591b (fast-forwarded\
+      \ onto ux/experience-rebuild; worktree and branch removed).\n- git diff --stat\
+      \ 401aa997..40bbb797: 4 allowed files changed, 798 insertions, 89 deletions\
+      \ (packaging/release.py, packaging/test_release.py, .github/workflows/ci.yml,\
+      \ .github/workflows/release.yml). Version unchanged at 0.32.0; zero live release/tag/Pages/Homebrew\
+      \ mutations.\n- Delivered M4-01..M4-06:\n  - Both real Linux release tarballs\
+      \ (`x86_64` & `aarch64`) built & verified on glibc 2.36 against sibling snapshot:\
+      \ strictly 6 required files, `DT_NEEDED libsqlite3.so.0`, passed `cito --version`\
+      \ and Pi setup in runtime containers without SQLite `-devel` headers; relocatable\
+      \ prefix & `cito-mcp` shim verified.\n  - Parameterized `release.py` across\
+      \ all 6 release assets + synthetic ELF `verify_linux_tarball` tests.\n  - Atomic\
+      \ single-draft -> upload all -> verify all remote -> single-promote `release.yml`\
+      \ (idempotent retries, macOS signing/notarization/Cask preserved).\n  - Linux\
+      \ CI (`ci.yml`) wired with Clippy `-D warnings`, workspace tests, tarball verification,\
+      \ real PTY Pi E2E, and conditional `systemd --user` check.\n- Verification (devops-engineer\
+      \ 81fdfa56):\n  - `python3 packaging/release.py check`: PASS (`0.32.0`)\n  -\
+      \ Packaging tests: macOS 72 passed / 2 skipped; Linux 67 passed / 7 skipped\n\
+      \  - YAML + actionlint/ShellCheck: PASS (excluding unsupported documented `queue:\
+      \ max` key).\n- Open cross-wave blocker caught by real Pi 1.10.0 E2E (logged\
+      \ for Wave 2 `v119.docs-and-pi-headless-guidance` / Wave 3 `v119.linux-test-parity-and-consolidate`):\
+      \ `plugins/pi/cito-bridge.ts:425-430` POSTs to `/mcp` without the `v114` `B1-01`\
+      \ loopback auth header, returning HTTP 401 `Daemon authentication required`\
+      \ on `/cito on`. Live GitHub Release promotion & bus-present systemd check remain\
+      \ unrun."
   - id: v119.oidc-cli-login
     name: 'M2: Single-Authority Daemon OIDC Login (cito login, Desktop & Headless
       Loopback/TTY Race) & CLI Copy'
