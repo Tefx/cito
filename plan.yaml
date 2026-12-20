@@ -90924,7 +90924,7 @@ phases:
   - id: v115.daemon-liveness-and-mutations
     name: Harden Daemon Mutations, Lock-Free Teardown, Bounded Projections/Mailboxes
       & Fallible Threads (B1-13, B1-17..B1-19 Daemon)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-13 Daemon Mutations & Recovery]:\n  1. Persist\
       \ Hub rename intent so interrupted renames complete SQLite and credential migration\
@@ -90980,6 +90980,8 @@ phases:
     - v115.setup-updater-and-config
     - v115.hub-transport-receiver-bounds
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-20T16:29:40.674211Z'
   - id: v115.domain-b-tests-and-consolidation
     name: Add Domain B Integration Tests (B1-13, B1-14, B1-17..B1-19) & Run V115 Consolidation
       Barrier
