@@ -89742,7 +89742,7 @@ phases:
   - id: v114.swift-security-gates
     name: Clear Rejected Invite Tokens & Compile-Time Gate Test-Harness Env Vars Out
       of Release Cito.app (B1-03 Swift)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [B1-03 Swift]:\n  1. Clear rejected invite tokens from the Hub URL\
       \ input (`src/macos/SettingsHubsTab*.swift`, originally `:1094`) so a rejected\
@@ -89781,6 +89781,30 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-20T11:10:42.367762Z'
+    done_at: '2026-12-20T11:21:09.577621+00:00'
+    evidence: 'Artifact:
+
+      - Commit: acaec5781242cb9c11e9d86e706e19a3d20880c9 (fast-forwarded onto ux/experience-rebuild;
+      worktree .vectl/worktrees/v114-swift-security-gates and branch removed, RECLAIMED_KB=1235436).
+
+
+      Changes verified via git diff --stat (7 files strictly under src/macos/**):
+
+      - B1-03 Swift: Cleared rejected invite tokens from Hub URL draft, live editor,
+      and undo history across SettingsHubsTabForm.swift / Companion*.swift / Models.swift;
+      gated CITO_UI_HEADLESS and CITO_UI_RECEIPT_TIMEOUT behind #if CITO_HEADLESS_ORACLE
+      across Companion.swift and main.swift (build.rs unchanged).
+
+
+      Verification (frontend-engineer c0c64287):
+
+      - Debug/oracle & release swiftc -O -warnings-as-errors -typecheck -> 0 warnings.
+
+      - Temporary release binary strings/nm -> 0 matches for CITO_UI_HEADLESS, CITO_UI_RECEIPT_TIMEOUT,
+      and HeadlessOracle (binary deleted).
+
+      - cargo test --locked --test native -- ui::settings_hubs -> 67 passed, 0 failed;
+      build-cache regression 1 passed; focused AppKit invite rejection probe passed.'
   - id: v114.hub-auth-leases-and-ledger
     name: Enforce Hub Principal KV/Lease Auth, Telegram Pairing Isolation, Idempotency,
       Audit/Admission & Startup Lock (B1-02, B1-05, B1-08..B1-11)
