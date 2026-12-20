@@ -20,46 +20,9 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const FRAME_TIMEOUT: Duration = Duration::from_millis(400);
 #[cfg(not(test))]
-const PEER_PID_TTL: Duration = Duration::from_secs(1);
-// Leave room for scheduling delays between requests from the test subprocess.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(1);
 #[cfg(test)]
-const PEER_PID_TTL: Duration = Duration::from_secs(5);
-// A system-wide lsof scan can exceed 250 ms even under ordinary local load.
-const PEER_PID_LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
-
-#[derive(Default)]
-struct HttpConnection {
-    work: Option<HttpWork>,
-    peer_pid: Option<(u32, String, Instant)>,
-}
-
-impl HttpConnection {
-    fn peer_pid(&mut self, stream: &TcpStream) -> Option<u32> {
-        // The accepted stream can outlive its original client's ownership.
-        #[cfg(target_os = "macos")]
-        if let Some((pid, started, verified)) = &self.peer_pid {
-            if verified.elapsed() < PEER_PID_TTL
-                && crate::support::process_start(*pid).as_ref() == Some(started)
-            {
-                #[cfg(test)]
-                super::super::tests::observe_http_peer_cache_check();
-                if is_sole_http_peer_owner(*pid, stream) {
-                    return Some(*pid);
-                }
-            }
-        }
-        self.peer_pid = None;
-        let pid = http_client_pid(stream)?;
-        let started = crate::support::process_start(pid);
-        // Ownership may also have changed during the subprocess lookup.
-        #[cfg(target_os = "macos")]
-        if !is_sole_http_peer_owner(pid, stream) {
-            return None;
-        }
-        self.peer_pid = started.map(|started| (pid, started, Instant::now()));
-        Some(pid)
-    }
-}
+const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl HttpWork {
     fn try_start() -> Option<Self> {
@@ -92,40 +55,42 @@ pub(in crate::core::daemon) fn respond(stream: &mut TcpStream, status: u16, valu
 }
 
 #[cfg(target_os = "macos")]
-fn is_sole_http_peer_owner(pid: u32, stream: &TcpStream) -> bool {
+fn peer_pid(stream: &TcpStream) -> Option<u32> {
     use std::net::SocketAddr::V4;
 
-    // The daemon listener and the fallback resolver are both IPv4 loopback only.
-    let (Ok(V4(client)), Ok(V4(server))) = (stream.peer_addr(), stream.local_addr()) else {
-        return false;
+    #[cfg(test)]
+    super::super::tests::observe_http_peer_lookup();
+    let (V4(client), V4(server)) = (stream.peer_addr().ok()?, stream.local_addr().ok()?) else {
+        return None;
     };
-    let (Ok(pid), Ok(daemon)) = (i32::try_from(pid), i32::try_from(std::process::id())) else {
-        return false;
-    };
+    let daemon = i32::try_from(std::process::id()).ok()?;
     // SAFETY: a null buffer and zero length query the PID count without writing.
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-    if count <= 0 || pid <= 0 || pid == daemon {
-        return false;
+    if count <= 0 {
+        return None;
     }
     // Leave room for new processes between the size query and the snapshot.
     let mut pids = vec![0i32; count as usize + 128];
-    let Ok(bytes) = i32::try_from(std::mem::size_of_val(pids.as_slice())) else {
-        return false;
-    };
+    let bytes = i32::try_from(std::mem::size_of_val(pids.as_slice())).ok()?;
     // SAFETY: pids is aligned and writable for bytes bytes; libproc borrows it
     // synchronously and does not retain the pointer.
     let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
     if count <= 0 || count as usize >= pids.len() {
-        return false;
+        return None;
     }
-    let pids = &pids[..count as usize];
-    pids.contains(&pid)
-        && pids
-            .iter()
-            .copied()
-            .filter(|&other| other > 0 && other != pid && other != daemon)
-            .all(|other| owns_http_peer_socket(other, client, server) == Some(false))
-        && owns_http_peer_socket(pid, client, server) == Some(true)
+    // A keep-alive socket may be shared or transferred. Resolve each request
+    // independently and recheck the sole candidate after the process scan.
+    let mut owner = None;
+    for &pid in &pids[..count as usize] {
+        if pid <= 0 || pid == daemon || !owns_http_peer_socket(pid, client, server)? {
+            continue;
+        }
+        if owner.replace(pid).is_some() {
+            return None;
+        }
+    }
+    let pid = owner?;
+    owns_http_peer_socket(pid, client, server)?.then_some(pid as u32)
 }
 
 #[cfg(target_os = "macos")]
@@ -140,7 +105,7 @@ fn owns_http_peer_socket(
     let capacity =
         unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
     if capacity <= 0 {
-        // Like unprivileged lsof, libproc cannot see other users' descriptors.
+        // Unprivileged libproc cannot see other users' descriptors.
         return Some(false);
     }
     if !(capacity as usize).is_multiple_of(fd_size) {
@@ -211,43 +176,9 @@ fn owns_http_peer_socket(
     }))
 }
 
-fn http_client_pid(stream: &TcpStream) -> Option<u32> {
-    let remote = stream.peer_addr().ok()?.port();
-    let local = stream.local_addr().ok()?.port();
-    let mut command = Command::new("/usr/sbin/lsof");
-    command
-        .args([
-            "-nP",
-            &format!("-iTCP:{remote}"),
-            "-sTCP:ESTABLISHED",
-            "-Fpn",
-        ])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
-    #[cfg(test)]
-    super::super::tests::observe_http_peer_lookup();
-    let output =
-        crate::support::run_command_with_timeout(command, PEER_PID_LOOKUP_TIMEOUT).ok()??;
-    let expected = format!("n127.0.0.1:{remote}->127.0.0.1:{local}");
-    let mut pid = None;
-    let mut matches = std::collections::HashSet::new();
-    for line in std::str::from_utf8(&output.stdout).ok()?.lines() {
-        if let Some(value) = line.strip_prefix('p') {
-            pid = value.parse::<u32>().ok();
-        }
-        if line == expected {
-            if let Some(pid) = pid {
-                matches.insert(pid);
-            }
-        }
-    }
-    matches.remove(&std::process::id());
-    if matches.len() == 1 {
-        matches.into_iter().next()
-    } else {
-        None
-    }
+#[cfg(not(target_os = "macos"))]
+fn peer_pid(_: &TcpStream) -> Option<u32> {
+    None
 }
 
 pub(in crate::core::daemon) fn handle_http(
@@ -266,25 +197,25 @@ pub(in crate::core::daemon) fn handle_http(
         stream: &copy,
         until: Instant::now() + FRAME_TIMEOUT,
     });
-    let mut connection = HttpConnection::default();
+    let mut work = None;
     for remaining in (0..MAX_REQUESTS_PER_CONNECTION).rev() {
         if !handle_http_request(
             &mut stream,
             &mut reader,
             &service,
             &health,
-            &mut connection,
+            &mut work,
             remaining > 0,
         ) {
             // No more requests will run on this socket. The listener still
             // counts the connection while it drains, but the work slot is free.
-            drop(connection);
+            drop(work);
             crate::core::http_boundary::finish_http(&mut stream);
             return;
         }
         // Keep the work slot while idle, leaving the listener's health reserve
         // available. A pooled socket that goes idle closes without a response.
-        reader.get_mut().until = Instant::now() + PEER_PID_TTL;
+        reader.get_mut().until = Instant::now() + IDLE_TIMEOUT;
         if !matches!(reader.fill_buf(), Ok(bytes) if !bytes.is_empty()) {
             break;
         }
@@ -297,7 +228,7 @@ fn handle_http_request(
     reader: &mut BufReader<DeadlineStream<'_>>,
     service: &Arc<Mutex<DaemonService>>,
     health: &Value,
-    connection: &mut HttpConnection,
+    work: &mut Option<HttpWork>,
     can_reuse: bool,
 ) -> bool {
     let head = match crate::core::http_boundary::read_head(reader, 16_384) {
@@ -344,12 +275,12 @@ fn handle_http_request(
         return false;
     }
     // Classify validated health requests before acquiring a work slot.
-    if connection.work.is_none() {
-        let Some(work) = HttpWork::try_start() else {
+    if work.is_none() {
+        let Some(slot) = HttpWork::try_start() else {
             respond(stream, 503, &json!({"error":"Too many daemon requests"}));
             return false;
         };
-        connection.work = Some(work);
+        *work = Some(slot);
     }
     if method != "POST" {
         respond(stream, 404, &json!({"error":"Not found"}));
@@ -368,28 +299,9 @@ fn handle_http_request(
         match serde_json::from_slice::<Value>(&body) {
             Err(_) => respond(stream, 400, &json!({"error":"Invalid JSON"})),
             Ok(parsed) if matches!(path, "/ui" | "/action" | "/control") => {
-                match dispatch_action(service, &parsed, None) {
-                    Ok(v) if parsed["op"] == "unlisten_all" && v["ok"] == false => {
-                        respond(stream, 500, &v)
-                    }
-                    Ok(v) => respond(stream, 200, &v),
-                    Err(e)
-                        if channel_action_kind(&parsed)
-                            == Some(super::super::channels::ChannelActionKind::Mutation) =>
-                    {
-                        let code = crate::core::http_boundary::coded_error(&e).0;
-                        let mismatch = ErrorCode::ChannelAuthorityMismatch;
-                        let mut receipt = json!({"ok":false,"error":e,"error_code":code});
-                        let status = if code == mismatch.wire() {
-                            receipt["committed"] = json!(false);
-                            mismatch.status()
-                        } else {
-                            400
-                        };
-                        respond(stream, status, &receipt);
-                    }
-                    Err(e) => respond(stream, 400, &json!({"ok":false,"error":e})),
-                }
+                let result = dispatch_action(service, &parsed, None);
+                let reply = receipts::ActionReply::encode(&parsed, result);
+                respond(stream, reply.status, &reply.body);
             }
             Ok(_) => respond(stream, 404, &json!({"error":"Not found"})),
         }
@@ -441,9 +353,9 @@ fn handle_http_request(
                         Ok(None)
                     )
                 {
-                    if let Some(pid) = connection.peer_pid(stream) {
+                    if let Some(pid) = peer_pid(stream) {
                         meta.insert("_http_client".into(), json!(pid));
-                        reuse = can_reuse && connection.peer_pid.is_some();
+                        reuse = can_reuse;
                     }
                 }
                 #[cfg(test)]

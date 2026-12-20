@@ -1,0 +1,646 @@
+//! Action admission, local edits and capture of deferred Hub work.
+use super::*;
+
+fn human_send_args(action: &Value) -> Result<(Value, SendMode), String> {
+    let mut args = action.clone();
+    let fields = args
+        .as_object_mut()
+        .ok_or("INVALID_INPUT: Action must be an object")?;
+    fields.remove("op");
+    fields.remove("request_id");
+    let authority = fields.remove("expected_authority");
+    let mode = match fields.remove("reconcile_only") {
+        None | Some(Value::Bool(false)) => SendMode::Publish,
+        Some(Value::Bool(true))
+            if authority.is_some()
+                && fields.contains_key("hub")
+                && fields.get("idempotency_key").is_some_and(Value::is_string) =>
+        {
+            SendMode::ReconcileOnly
+        }
+        _ => {
+            return Err(
+                "INVALID_INPUT: Reconciliation requires the original Hub, authority and key".into(),
+            )
+        }
+    };
+    validate_tool_input("cito_send", &args)?;
+    Ok((args, mode))
+}
+
+impl DaemonService {
+    fn known_rename_session(
+        &self,
+        harness: &Value,
+        session_id: &Value,
+        listener_id: &Value,
+    ) -> Result<Option<Value>, String> {
+        let listeners = self.state.db.query(
+            "SELECT * FROM local_listeners WHERE status!='FENCED_INACTIVE'",
+            &[],
+        )?;
+        Ok(listeners
+            .into_iter()
+            .chain(self.session_activity.iter().flat_map(|a| a.candidates()))
+            .find(|row| {
+                (harness.is_null() || *harness == row["harness"])
+                    && (session_id.is_null() || *session_id == row["session_id"])
+                    && (listener_id.is_null() || *listener_id == row["listener_id"])
+                    && ((harness.is_string() && session_id.is_string()) || listener_id.is_string())
+            }))
+    }
+
+    pub(super) fn prepare_action(
+        &mut self,
+        action: &Value,
+        ui_generation: Option<u64>,
+        recover: bool,
+    ) -> Result<ToolCall, String> {
+        if !action.is_object() {
+            return Err("INVALID_INPUT: Action must be an object".into());
+        }
+        let op = string(action, "op");
+        match op {
+            "hub_action"
+                if !matches!(
+                    action["action"].as_str(),
+                    Some("login" | "switch_account" | "disconnect" | "reconnect")
+                ) =>
+            {
+                return Err("INVALID_INPUT: Unknown hub action".into())
+            }
+            "cli_human_device" | "set_human_device" if !action["attach"].is_boolean() => {
+                return Err("INVALID_INPUT: attach must be a boolean".into())
+            }
+            "set_launch_at_login" if !action["enabled"].is_boolean() => {
+                return Err("INVALID_INPUT: enabled must be a boolean".into())
+            }
+            "open_directory" | "query_directory" if action["mode"] == "activity" => {
+                let hub = Self::directory_hub(action)?;
+                // Supersede queued/in-flight Directory work before publishing local Activity.
+                self.begin_directory_request(action);
+                self.set_activity_selector(action, hub);
+                return self
+                    .directory_result(
+                        action,
+                        None,
+                        None,
+                        Ok(json!({"listeners":[],"matched_count":0,"online_count":0})),
+                    )
+                    .map(ToolCall::Ready);
+            }
+            "quit" | "close_settings" | "close_directory" | "close_menu" => {
+                match op {
+                    "quit" => request_shutdown(),
+                    "close_settings" => self.active_settings_hub = None,
+                    "close_directory" => {
+                        self.directory_open = false;
+                        self.directory_pending = None;
+                    }
+                    _ => self.menu_open = false,
+                }
+                return Ok(ToolCall::Ready(json!({"ok":true})));
+            }
+            _ => {}
+        }
+        if matches!(op, "hub_action" | "setup_toggle_hub") {
+            let hub = action_hub(action)?;
+            if op == "setup_toggle_hub" && !action["enabled"].is_boolean() {
+                return Err("INVALID_INPUT: enabled must be a boolean".into());
+            }
+            if hub != "local" && self.raw_config()?["hubs"].get(hub).is_none() {
+                return Err("NOT_FOUND: Unknown hub".into());
+            }
+        }
+        if matches!(op, "unlisten_session" | "unlisten_all") {
+            if action
+                .get("hub")
+                .is_some_and(|v| !v.is_null() && !v.is_string())
+            {
+                return Err("INVALID_INPUT: hub must be a string".into());
+            }
+            if op == "unlisten_session" && action["harness"] != "human" {
+                super::super::mcp::validate_agent_session(
+                    string(action, "harness"),
+                    string(action, "session_id"),
+                )?;
+            }
+            if action["harness"] == "human" && action["session_id"] != "default" {
+                return Err("INVALID_INPUT: Human session must be default".into());
+            }
+        }
+        if !(recover || op == "setup_disconnect_all" && action["purge_data"] == true) {
+            self.reload_slots()?;
+        }
+        self.validate_action_authority(action)?;
+        if op == "set_human_device"
+            && (action.get("expected_authority").is_none()
+                || action.get("expected_binding").is_none()
+                || !action["hub"].is_string())
+        {
+            return Err(
+                "INVALID_INPUT: This Mac device edits require the captured Hub and local binding"
+                    .into(),
+            );
+        }
+        if (matches!(op, "cli_human_device" | "set_human_device") && action["attach"] == false)
+            || matches!(
+                op,
+                "set_auto_listen"
+                    | "unlisten_all"
+                    | "set_listen_mode"
+                    | "unlisten_session"
+                    | "setup_remove_app"
+                    | "setup_disconnect_all"
+            )
+        {
+            let hubs = self.registration_targets(action)?;
+            let expected_profile = (op == "set_auto_listen")
+                .then(|| {
+                    self.auto_listen_profile(
+                        action["hub"].as_str().unwrap_or(&self.config.default_hub),
+                    )
+                })
+                .transpose()?;
+            return Ok(ToolCall::RegistrationEdit {
+                hubs,
+                action: action.clone(),
+                ui_generation,
+                expected_profile,
+            });
+        }
+        let hub = action["hub"]
+            .as_str()
+            .unwrap_or(&self.config.default_hub)
+            .to_owned();
+        match op {
+            "get_snapshot" => {
+                self.refresh_available()?;
+                for hub in self.hubs.values_mut() {
+                    hub.observations.remove(&HubWorker::Directory);
+                }
+                wake_daemon();
+                return self.snapshot().map(ToolCall::Ready);
+            }
+            "open_menu" => {
+                self.menu_open = true;
+                self.refresh_available()?;
+            }
+            "cli_human_device" => {
+                let slot = self.slot(&hub)?;
+                let caller = json!({"harness":"human","session_id":"default","cwd":"","title":"Human","principal_id":slot.identity["principal_id"]});
+                return Ok(ToolCall::Listen {
+                    hub,
+                    args: json!({"about":"Human"}),
+                    caller,
+                    expected_authority: action.get("expected_authority").cloned(),
+                });
+            }
+            "set_human_device" => {
+                self.slot(&hub)?;
+                return Ok(ToolCall::HubControl {
+                    hub,
+                    action: action.clone(),
+                });
+            }
+            "set_scope" | "human_inbox_update" => {
+                // The companion edits a previously mounted account. Direct CLI
+                // calls without a projection continue to target the current account.
+                if op == "human_inbox_update"
+                    && ui_generation.is_some()
+                    && !action["principal_id"].is_string()
+                {
+                    return Err(
+                        "INVALID_INPUT: Inbox updates require the selected Hub account".into(),
+                    );
+                }
+                if op == "set_scope"
+                    && !action["scope"]
+                        .as_str()
+                        .is_some_and(|s| matches!(s, "self" | "workspace"))
+                {
+                    return Err("INVALID_INPUT: Invalid scope".into());
+                }
+                if op == "human_inbox_update"
+                    && action.get("scope").is_some_and(|v| {
+                        !v.is_null()
+                            && !v
+                                .as_str()
+                                .is_some_and(|s| matches!(s, "self" | "workspace"))
+                    })
+                {
+                    return Err("INVALID_INPUT: Invalid scope".into());
+                }
+                self.slot(&hub)?;
+                return Ok(ToolCall::HubControl {
+                    hub,
+                    action: action.clone(),
+                });
+            }
+            "send_signal" => {
+                let (args, mode) = human_send_args(action)?;
+                return Ok(ToolCall::Send {
+                    hub,
+                    args,
+                    mode,
+                    caller: Some(
+                        json!({"harness":"human","session_id":"default","cwd":"","title":"Human"}),
+                    ),
+                });
+            }
+            "cli_rename" | "rename_session" => {
+                let caller = if op == "cli_rename" {
+                    let meta = &action["meta"];
+                    let harness = string(meta, "expected_harness");
+                    let session = string(meta, "expected_session_id");
+                    // An explicit local title edit selects a target, not the
+                    // caller. Do not ask a provider to bind the foreign shell.
+                    let known = if meta["cli_cmd"] == "rename"
+                        && super::super::mcp::validate_agent_session(harness, session).is_ok()
+                    {
+                        self.known_rename_session(
+                            &meta["expected_harness"],
+                            &meta["expected_session_id"],
+                            &Value::Null,
+                        )?
+                    } else {
+                        None
+                    };
+                    match known {
+                        Some(row) => row,
+                        None => self
+                            .caller(meta, true)?
+                            .ok_or("BINDING_REQUIRED: Caller required")?,
+                    }
+                } else {
+                    self.known_rename_session(
+                        &action["harness"],
+                        &action["session_id"],
+                        &action["listener_id"],
+                    )?
+                    .ok_or("LISTENER_NOT_FOUND: Session is unknown")?
+                };
+                return Ok(ToolCall::Rename {
+                    caller,
+                    title: string(action, "title").to_owned(),
+                });
+            }
+            "setup_toggle_hub" | "hub_action" => {
+                let enabled = if op == "setup_toggle_hub" {
+                    action["enabled"] == true
+                } else {
+                    string(action, "action") != "disconnect"
+                };
+                self.mutate_config(|v| {
+                    if !enabled {
+                        check_last_enabled_hub(v, &hub)?;
+                    }
+                    if v["hubs"].is_null() {
+                        v["hubs"] = json!({});
+                    }
+                    if !v["hubs"].is_object() {
+                        return Err("INVALID_INPUT: Hubs must be an object".into());
+                    }
+                    if v["hubs"][&hub].is_null() {
+                        if hub != "local" {
+                            return Err("NOT_FOUND: Unknown hub".into());
+                        }
+                        v["hubs"][&hub] = json!({"url":"local://"});
+                    }
+                    set_profile_enabled(
+                        v,
+                        &hub,
+                        enabled,
+                        self.host_server.as_ref().map(|server| server.address),
+                    )
+                })?;
+                let maintenance = if !enabled {
+                    self.cancel_hub_interaction(&hub);
+                    Ok(())
+                } else if op == "hub_action" && action["action"] == "reconnect" {
+                    self.remove_slot(&hub)
+                } else {
+                    Ok(())
+                };
+                let reload = self.reload_slots();
+                return Ok(ToolCall::Ready(committed_projection(
+                    json!({"ok":true}),
+                    maintenance.and(reload),
+                )));
+            }
+            "setup_remove_hub" => {
+                let hub = action_hub(action)?.to_owned();
+                if hub == "local" {
+                    return Err("INVALID_INPUT: Cannot remove the local hub".into());
+                }
+                let (mut after_default, mut remaining) = (String::new(), Map::new());
+                self.mutate_config(|v| {
+                    check_last_enabled_hub(v, &hub)?;
+                    if let Some(h) = v["hubs"].as_object_mut() {
+                        h.remove(&hub);
+                    }
+                    if let Some(order) = v.get_mut("hub_order").and_then(Value::as_array_mut) {
+                        order.retain(|entry| entry.as_str() != Some(hub.as_str()));
+                    }
+                    repair_default_hub(v);
+                    let (default, hubs, _) =
+                        crate::core::config::try_normalize_existing_config(Some(&v.to_string()))?;
+                    after_default = std::env::var("CITO_HUB")
+                        .ok()
+                        .filter(|h| !h.trim().is_empty())
+                        .unwrap_or(default);
+                    remaining = hubs;
+                    Ok(())
+                })?;
+                let purge = self.purge_hub_state(&hub, &remaining, &after_default);
+                let reload = self.reload_slots();
+                let projection = match (purge, reload) {
+                    (Ok(()), Ok(())) => Ok(()),
+                    (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
+                    (Err(e1), Err(e2)) => Err(format!("{e1}; {e2}")),
+                };
+                return Ok(ToolCall::Ready(committed_projection(
+                    json!({"ok":true}),
+                    projection,
+                )));
+            }
+            "setup_reorder_hub" | "setup_set_default_hub" => {
+                let hub = action_hub(action)?;
+                self.mutate_config(|v| {
+                    let (_, hubs, _) =
+                        crate::core::config::try_normalize_existing_config(Some(&v.to_string()))?;
+                    // Use the inventory Settings displayed, including the implicit local Hub.
+                    let mut order =
+                        ordered_hub_names(&hubs, v.get("hub_order"), &self.config.default_hub);
+                    if op == "setup_set_default_hub" {
+                        if !hubs.get(hub).is_some_and(hub_enabled) {
+                            return Err(
+                                "INVALID_INPUT: Default Hub must be configured and enabled".into(),
+                            );
+                        }
+                        v["default_hub"] = json!(hub);
+                        repair_default_hub(v);
+                    } else {
+                        let idx = order
+                            .iter()
+                            .position(|name| name == hub)
+                            .ok_or("INVALID_INPUT: Unknown configured Hub")?;
+                        let neighbor = match action["direction"].as_str() {
+                            Some("up") => idx.checked_sub(1),
+                            Some("down") => (idx + 1 < order.len()).then_some(idx + 1),
+                            _ => return Err("INVALID_INPUT: direction must be up or down".into()),
+                        };
+                        if let Some(neighbor) = neighbor {
+                            order.swap(idx, neighbor);
+                        }
+                    }
+                    // Pin the pre-action order even when changing a default-derived rank.
+                    v["hub_order"] = json!(order);
+                    Ok(())
+                })?;
+            }
+            "mark_activity_read" | "clear_activity_history_protected" => {
+                use crate::core::state::ActivityBulk;
+                let operation = if op == "mark_activity_read" {
+                    ActivityBulk::MarkRead
+                } else {
+                    ActivityBulk::ClearHistory
+                };
+                self.state
+                    .apply_protected_activity(action, &self.host_id, operation)?;
+                self.flush_acks();
+                return Ok(ToolCall::Ready(json!({"ok":true,"committed":true})));
+            }
+            "ack_signals" => {
+                let bulk = action["ack_all"] == true;
+                self.state.acknowledge_activity(
+                    action,
+                    &self.activity_filter,
+                    &self.host_id,
+                    bulk,
+                )?;
+                self.flush_acks();
+            }
+            "copy_activity_message" | "read_activity_message" => {
+                let snapshot = action
+                    .get("activity_snapshot")
+                    .map(|value| {
+                        value
+                            .as_str()
+                            .ok_or("INVALID_INPUT: activity_snapshot must be a string")
+                    })
+                    .transpose()?;
+                let row = self
+                    .state
+                    .activity_message(&hub, &action["signal_id"], snapshot)?;
+                if op == "copy_activity_message" {
+                    self.emit(json!({"op":"activity_message","request_id":action["request_id"],"message":row["message"]}));
+                    return Ok(ToolCall::Ready(json!({"ok":true})));
+                }
+                let frame = json!({"op":"activity_message_body","ok":true,"source_op":op,"request_id":action["request_id"],"hub":hub,"signal_id":action["signal_id"],"message":row["message"]});
+                self.emit(frame.clone());
+                return Ok(ToolCall::Ready(frame));
+            }
+            "clear_activity_history" => {
+                let acknowledged_count = self.state.clear_activity_history(
+                    action,
+                    &self.activity_filter,
+                    &self.host_id,
+                )?;
+                self.flush_acks();
+                return Ok(ToolCall::Ready(
+                    json!({"ok":true,"committed":true,"acknowledged_count":acknowledged_count}),
+                ));
+            }
+            "listen_session" => {
+                // Directory candidates submit the canonical Hub. Do not fall back
+                // to a different profile if that Hub is no longer available.
+                let explicit_title = action.get("title").filter(|v| !v.is_null());
+                if let Some(title) = explicit_title {
+                    crate::core::primitives::validate_title(
+                        title
+                            .as_str()
+                            .ok_or("INVALID_INPUT: title must be a string")?,
+                    )?;
+                }
+                if let Some(tag) = action.get("tag") {
+                    if !tag
+                        .as_str()
+                        .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 64)
+                    {
+                        return Err("INVALID_INPUT: Invalid tag".into());
+                    }
+                }
+                let mut caller = action.clone();
+                if caller["session_id"].is_null() {
+                    caller["session_id"] = json!("default");
+                }
+                if caller["harness"] != "human" {
+                    if !self
+                        .plugins
+                        .agent_plugins()
+                        .iter()
+                        .any(|p| p.id == string(&caller, "harness"))
+                    {
+                        return Err("UNSUPPORTED_HARNESS: Unknown harness".into());
+                    }
+                    let mut meta = json!({"expected_harness":caller["harness"],"expected_session_id":caller["session_id"],"cwd":caller["cwd"]});
+                    if caller["endpoint_pid"].is_number() {
+                        meta["endpoint_pid"] = caller["endpoint_pid"].clone();
+                    }
+                    caller = self
+                        .caller(&meta, true)?
+                        .ok_or("BINDING_REQUIRED: Session is not open")?;
+                }
+                if caller["harness"] == "human" && caller["session_id"] != "default" {
+                    return Err("INVALID_INPUT: Human session must be default".into());
+                }
+                if caller["harness"] == "human" && string(&caller, "title").trim().is_empty() {
+                    caller["title"] = json!("Human");
+                }
+                let about = action["about"]
+                    .as_str()
+                    .filter(|about| !about.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        action["title"]
+                            .as_str()
+                            .unwrap_or(if caller["harness"] == "human" {
+                                "Human"
+                            } else {
+                                "Session"
+                            })
+                    });
+                let mut args = json!({"about":about,"scope":action["scope"]});
+                if let Some(tag) = action.get("tag") {
+                    args["tag"] = tag.clone();
+                }
+                if caller["harness"] != "human" {
+                    if let Some(title) = explicit_title {
+                        args["title"] = title.clone();
+                    }
+                }
+                return Ok(ToolCall::Listen {
+                    hub,
+                    args,
+                    caller,
+                    expected_authority: action.get("expected_authority").cloned(),
+                });
+            }
+            "set_host_hub" => {
+                let mut prepared = None;
+                let mut applied = None;
+                let result = self.mutate_config(|v| {
+                    let (_, _, rest) =
+                        crate::core::config::try_normalize_existing_config(Some(&v.to_string()))?;
+                    let base = &rest["host_hub"];
+                    v["host_hub"] = if action.get("trust").is_some()
+                        && ["enabled", "port", "bind", "auth_mode", "token"]
+                            .iter()
+                            .all(|key| action.get(*key).is_none())
+                    {
+                        // No socket provisioning on a policy edit (including older,
+                        // tokenless profiles that intentionally use anonymous access).
+                        let mut host = base.clone();
+                        host["trust"] = json!(crate::core::config::HubTrust::from_config(
+                            action.get("trust"),
+                            false
+                        )?
+                        .as_str());
+                        host
+                    } else {
+                        apply_host_hub_patch(base, action)?
+                    };
+                    let settings = HostHubConfig::from_value(&v["host_hub"])?;
+                    let address = settings.as_ref().map(|s| s.address);
+                    let ephemeral = address.is_some_and(|a| a.port() == 0);
+                    if !ephemeral {
+                        validate_hub_endpoints(v, address, None)?;
+                    }
+                    if !self.closing && !self.host_socket_unchanged(&v["host_hub"]) {
+                        prepared = settings
+                            .map(|s| s.prepare(self.host_server.as_ref()))
+                            .transpose()?;
+                        applied = Some(v["host_hub"].clone());
+                    }
+                    if let Some(m) = v.as_object_mut() {
+                        m.remove("hostHub");
+                    }
+                    if ephemeral {
+                        validate_hub_endpoints(
+                            v,
+                            prepared
+                                .as_ref()
+                                .map(|s| s.address)
+                                .or_else(|| self.host_server.as_ref().map(|s| s.address)),
+                            None,
+                        )?;
+                    }
+                    Ok(())
+                });
+                if let Err(error) = result {
+                    self.host_hub_error = Some(super::super::HostHubError::Action(error.clone()));
+                    return Err(error);
+                }
+                if applied.is_some() {
+                    self.install_host_server(prepared);
+                    self.applied_host_config = applied;
+                }
+                self.host_hub_error = None;
+            }
+            "set_global_shortcut" => {
+                let value = action
+                    .get("global_shortcut")
+                    .ok_or("INVALID_INPUT: global_shortcut required")?;
+                let shortcut = crate::core::config::GlobalShortcut::from_config(
+                    (value != "default").then_some(value),
+                )?;
+                self.mutate_config(|raw| {
+                    if action["if_default"] == true && raw.get("global_shortcut").is_some() {
+                        return Ok(());
+                    }
+                    shortcut.write_to(raw.as_object_mut().unwrap())
+                })?;
+                return Ok(ToolCall::Ready(
+                    json!({"ok":true,"request_id":action["request_id"]}),
+                ));
+            }
+            "set_launch_at_login" => {
+                let enabled = action["enabled"] == true;
+                self.mutate_config(|raw| {
+                    set_launch_at_login(
+                        enabled,
+                        &self.config.state_dir,
+                        &self.config.home_dir,
+                        &self.plugins,
+                    )?;
+                    crate::core::config::write_launch_at_login(
+                        raw.as_object_mut().unwrap(),
+                        Some(enabled),
+                    );
+                    Ok(())
+                })?;
+            }
+            "refresh_available" => {
+                self.refresh_available()?;
+                self.poll()?;
+                // A CLI setup refresh has no requesting UI surface. Let finish_action
+                // publish the normal open/closed projection after poll reloaded the slots.
+                if ui_generation.is_none() && action["request_id"].is_null() {
+                    return Ok(ToolCall::Ready(json!({"ok":true})));
+                }
+            }
+            _ => return Err(format!("INVALID_INPUT: Unknown UI action: {op}")),
+        }
+        if matches!(op, "set_host_hub" | "setup_set_default_hub") {
+            let reload = self.reload_slots();
+            return Ok(ToolCall::Ready(committed_projection(
+                json!({"ok":true}),
+                reload,
+            )));
+        }
+        if !mutating_action(action) {
+            self.push_ui_result(Some(action));
+        }
+        Ok(ToolCall::Ready(json!({"ok":true})))
+    }
+}

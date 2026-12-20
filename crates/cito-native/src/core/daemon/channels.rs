@@ -187,6 +187,18 @@ pub(super) enum ChannelActionKind {
     Mutation,
 }
 
+pub(super) fn encode_channel_error(receipt: &mut Value, error: &str) -> u16 {
+    use crate::core::http_boundary::{coded_error, ErrorCode};
+    let code = coded_error(error).0;
+    receipt["error_code"] = json!(code);
+    if code == ErrorCode::ChannelAuthorityMismatch.wire() {
+        receipt["committed"] = json!(false);
+        ErrorCode::ChannelAuthorityMismatch.status()
+    } else {
+        400
+    }
+}
+
 pub(super) fn channel_action_kind(action: &Value) -> Option<ChannelActionKind> {
     match string(action, "op") {
         "open_settings" => Some(ChannelActionKind::Read),
@@ -697,13 +709,7 @@ impl DaemonService {
             match result {
                 Err(error) => {
                     settlement["error"] = json!(error);
-                    let code = crate::core::http_boundary::coded_error(error).0;
-                    settlement["error_code"] = json!(code);
-                    if code
-                        == crate::core::http_boundary::ErrorCode::ChannelAuthorityMismatch.wire()
-                    {
-                        settlement["committed"] = json!(false);
-                    }
+                    encode_channel_error(&mut settlement, error);
                 }
                 Ok(value) if !ok => settlement["error"] = value["error"].clone(),
                 _ => {}

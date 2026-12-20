@@ -1,0 +1,622 @@
+//! Action settlement, reset completion and correlated UI receipts.
+use super::*;
+
+/// HTTP status is independent of an operation's business and commit receipts.
+pub(super) struct ActionReply {
+    pub(super) status: u16,
+    pub(super) body: Value,
+}
+
+impl ActionReply {
+    pub(super) fn encode(action: &Value, result: Result<Value, String>) -> Self {
+        match result {
+            Ok(body) => {
+                let status = if committed_failure(&body) {
+                    400
+                } else if action["op"] == "unlisten_all" && body["ok"] == false {
+                    500
+                } else {
+                    200
+                };
+                Self { status, body }
+            }
+            Err(error) => {
+                let mut body = json!({"ok":false,"error":error});
+                let status = if channel_action_kind(action)
+                    == Some(super::super::channels::ChannelActionKind::Mutation)
+                {
+                    super::super::channels::encode_channel_error(&mut body, &error)
+                } else {
+                    400
+                };
+                Self { status, body }
+            }
+        }
+    }
+}
+
+// A preference reset can commit before the independent data purge fails.
+fn committed_failure(receipt: &Value) -> bool {
+    receipt["ok"] == false && receipt["committed"] == true
+}
+
+pub(super) fn settle_action(
+    service: &Arc<Mutex<DaemonService>>,
+    action: &Value,
+    ui_generation: Option<u64>,
+    mut result: Result<Value, String>,
+    login: Option<&LoginRequest>,
+) -> Result<Value, String> {
+    let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
+    if refreshes_setup(action) {
+        let (guard, inspection) = settle_setup(service, s, ui_generation)?;
+        s = guard;
+        if let Err(error) = s.validate_ui_generation(ui_generation) {
+            return result.map(|value| committed_projection(value, Err(error)));
+        }
+        if let Err(error) = inspection {
+            result = result.map(|value| committed_projection(value, Err(error)));
+        }
+    } else if action["op"] != "send_signal" {
+        // Composer actions settle under their original guard.
+        if let Err(error) = s.validate_ui_generation(ui_generation) {
+            return match result {
+                Ok(value) if value["committed"] == true => {
+                    Ok(committed_projection(value, Err(error)))
+                }
+                _ => Err(error),
+            };
+        }
+    }
+    if login.is_some_and(|request| {
+        let hub = string(action, "hub");
+        s.hub_control(hub)
+            .and_then(|control| control.login_cancelled_at)
+            .is_none_or(|at| request.received_at > at)
+            && login_profile(&s.config.config_path, hub)
+                .is_ok_and(|current| same_profile_authority(&current, &request.profile))
+    }) {
+        s.record_hub_result(action, &result, None);
+    }
+    let failure = match &result {
+        Ok(value) if committed_failure(value) => Some(string(value, "error")),
+        Err(error) => Some(error.as_str()),
+        Ok(_) => None,
+    };
+    if let Some(error) = failure {
+        let op = string(action, "op");
+        let has_receipt = match op {
+            "open_settings" => s.active_settings_hub.as_deref().is_some_and(|hub| {
+                if action["hub"].as_str().unwrap_or(&s.config.default_hub) != hub {
+                    return false;
+                }
+                let settings = s.settings_for_hub(hub);
+                if settings["channel_inventory_error"] != error {
+                    return false;
+                }
+                // Carry both projections in one frame. The companion knows the
+                // active tab and can fall back to a banner from this receipt.
+                s.emit(
+                    json!({"op":"settings","ok":false,"settings":settings,"hub":hub,
+                    "source_op":op,"request_id":action["request_id"],"error":error}),
+                );
+                true
+            }),
+            "set_host_hub" => true,
+            "setup_save_hub" => {
+                // The companion correlates the receipt to the current form, or
+                // presents it as a standalone error if no form owns the request.
+                if s.active_settings_hub.is_some() {
+                    s.emit_settings_receipt(action, &result, None);
+                    true
+                } else {
+                    false
+                }
+            }
+            "send_signal" => s.composer_owns_action(action),
+            _ => {
+                channel_action_kind(action)
+                    == Some(super::super::channels::ChannelActionKind::Mutation)
+            }
+        };
+        if !has_receipt {
+            let hub = action["hub"]
+                .as_str()
+                .or_else(|| (op == "open_settings").then_some(s.config.default_hub.as_str()));
+            let mut frame = json!({"op":"error","ok":false,"error":error,"request_id":action["request_id"],"hub":hub});
+            let origin = action
+                .get("expected_authority")
+                .filter(|_| authority_bound_action(action));
+            if origin.is_some() {
+                frame["authority_changed"] = json!(s.validate_action_authority(action).is_err());
+            }
+            correlate_receipt(&mut frame, action, hub, origin.cloned().unwrap_or_default());
+            if result.is_ok() {
+                frame["committed"] = json!(true);
+            }
+            // A standalone error must not be discarded as a stale form or
+            // composer result by the companion's request-correlation guards.
+            if !matches!(op, "send_signal" | "setup_save_hub") {
+                frame["source_op"] = action["op"].clone();
+            }
+            s.emit(frame);
+        }
+    }
+    if action["op"] == "paste_hub_invite" && action["parse_only"] == true {
+        return result;
+    }
+    if refreshes_setup(action) && failure.is_none() {
+        s.emit_settings_receipt(action, &result, None);
+        s.push_ui_result(Some(action));
+    } else {
+        s.push_ui();
+    }
+    drop(s);
+    wake_daemon();
+    result
+}
+
+impl DaemonService {
+    pub(super) fn finish_action<'a, S: std::borrow::BorrowMut<DaemonService>>(
+        owner: &'a Mutex<S>,
+        mut guard: std::sync::MutexGuard<'a, S>,
+        action: &Value,
+        operation: &Value,
+        (resolved_hub, authority): (Option<&str>, Value),
+        lifecycle: Option<&ConfigSnapshot>,
+        result: Result<Value, String>,
+    ) -> Result<Value, String> {
+        let ingress_ui = (*guard).borrow_mut().ui_generation;
+        let mut result = result;
+        if let Some(before) =
+            lifecycle.filter(|_| operation["op"] == "setup_disconnect_all" && result.is_ok())
+        {
+            let s = (*guard).borrow_mut();
+            let plugins = s.plugins.clone();
+            let config = s.config.clone();
+            let target = crate::support::publication_target(&config.config_path)?;
+            let purge = operation["purge_data"] == true;
+            drop(guard);
+            let removal = crate::setup::IntegrationRemoval::preflight(&plugins);
+            guard = owner
+                .lock()
+                .map_err(|_| "Daemon lock poisoned during disconnect")?;
+            let s = (*guard).borrow_mut();
+            before.check_current(&config.config_path)?;
+            s.check_action(Some(ingress_ui))?;
+            if !purge && s.state.active()?.iter().any(|r| r["harness"] != "human") {
+                return Err("STALE_GENERATION: Active bindings changed during disconnect".into());
+            }
+            // Fence enrollment while applying the admitted plan. Never take the service
+            // mutex under the config lock: other writers acquire them in the opposite order.
+            if purge {
+                s.check_update_reset()?;
+            }
+            s.purging = true;
+            drop(guard);
+            let removed = crate::core::config::with_config_lock(&target, || {
+                before.check_current(&config.config_path)?;
+                if crate::support::publication_target(&config.config_path)? != target {
+                    return Err(
+                        "STALE_GENERATION: Configuration target changed during disconnect".into(),
+                    );
+                }
+                if purge {
+                    crate::setup::validate_purge_target(&config, &target)?;
+                    set_launch_at_login(false, &config.state_dir, &config.home_dir, &plugins)?;
+                    before.reset_hubs_locked(&config.config_path, &target)?;
+                }
+                Ok(removal.apply())
+            });
+            guard = owner
+                .lock()
+                .map_err(|_| "Daemon lock poisoned during disconnect")?;
+            let s = (*guard).borrow_mut();
+            s.purging = false;
+            for p in plugins.agent_plugins() {
+                s.invalidate_setup(&p.id);
+            }
+            match removed.and_then(|actions| {
+                if let Ok(value) = &mut result {
+                    for action in actions
+                        .into_iter()
+                        .filter(|a| matches!(a.status.as_str(), "warning" | "conflict"))
+                    {
+                        super::super::mcp::add_warning(
+                            value,
+                            "warning",
+                            &format!("{}: {}", action.target, action.detail),
+                        );
+                    }
+                }
+                s.begin_disconnect(purge)
+            }) {
+                Err(error) => result = Err(error),
+                Ok(None) => {}
+                Ok(Some(workers)) => {
+                    // The reset owns admission until all retired workers have exited.
+                    let s = (*guard).borrow_mut();
+                    let mut activity = s.session_activity.take();
+                    let check = s.retire_update_check();
+                    drop(guard);
+                    if let Some(worker) = check {
+                        let _ = worker.join();
+                    }
+                    for worker in workers {
+                        let _ = worker.join();
+                    }
+                    let shutdown = activity.as_mut().map(|a| a.shutdown()).transpose();
+                    guard = owner
+                        .lock()
+                        .map_err(|_| "Daemon lock poisoned during reset")?;
+                    let s = (*guard).borrow_mut();
+                    s.session_activity = Some(crate::core::session_activity::SessionActivity::new(
+                        &s.config, &s.plugins,
+                    ));
+                    if let (Err(error), Ok(value)) = (shutdown, &mut result) {
+                        super::super::mcp::add_warning(
+                            value,
+                            "warning",
+                            &format!("Badge cleanup failed: {error}"),
+                        );
+                    }
+                    let database = s.finish_purge();
+                    drop(guard);
+                    let purge = crate::setup::finish_data_purge(&config.state_dir, database);
+                    guard = owner
+                        .lock()
+                        .map_err(|_| "Daemon lock poisoned during reset")?;
+                    (*guard).borrow_mut().purging = false;
+                    if let Err(error) = purge {
+                        result = Ok(
+                            json!({"ok":false, "committed":true, "error":format!("RESET_INCOMPLETE: Configuration reset committed; local data purge failed: {error}")}),
+                        );
+                    }
+                }
+            }
+        }
+        let s = (*guard).borrow_mut();
+        let result = result
+            .map(|value| match string(operation, "op") {
+                "setup_disconnect_all" => committed_projection(value, s.reload_slots()),
+                _ => value,
+            })
+            .map(|mut value| {
+                if mutating_action(action) && value["ok"] != false {
+                    value["ok"] = json!(true);
+                    value["committed"] = json!(true);
+                }
+                if let Some(name) = resolved_hub {
+                    value["redirect_port"] = s
+                        .slots
+                        .get(name)
+                        .map(|slot| slot.config["redirectPort"].clone())
+                        .unwrap_or(Value::Null);
+                }
+                value
+            });
+        if ingress_ui != s.ui_generation {
+            return result.map(|v| {
+                committed_projection(v, Err("STALE_GENERATION: UI changed during reset".into()))
+            });
+        }
+        if action["op"] == "listen_session" {
+            if let Ok(mut receipt) = result {
+                // MCP returns its scoped public address as listener_id. Directory rows
+                // distinguish the canonical listener, the public ID and its Hub scope.
+                let scoped = string(&receipt, "listener_id");
+                receipt["public_id"] = json!(scoped.split_once(':').map_or(scoped, |(_, id)| id));
+                receipt["scoped_id"] = receipt["listener_id"].take();
+                receipt["listener_id"] = receipt["canonical_listener_id"].clone();
+                let mut frame = json!({"op":"state", "source_op":"listen_session", "request_id":receipt["request_id"],
+                    "ok":true, "committed":true, "hub":receipt["hub"], "listener_id":receipt["listener_id"],
+                    "public_id":receipt["public_id"], "scoped_id":receipt["scoped_id"],
+                    "display_address":receipt["display_address"], "warning":receipt["warning"],
+                    "authority_changed":receipt["authority_changed"]});
+                correlate_receipt(&mut frame, action, receipt["hub"].as_str(), authority);
+                frame["target"]["listener_id"] = receipt["listener_id"].clone();
+                s.emit(frame);
+                s.push_ui();
+                return Ok(receipt);
+            }
+        }
+        s.record_hub_result(operation, &result, resolved_hub);
+        let settings_receipt = action["op"] == "set_host_hub"
+            || (operation["op"] == "setup_save_hub" && result.is_ok());
+        if settings_receipt {
+            s.emit_settings_receipt(action, &result, resolved_hub);
+        }
+        // Keep the legacy state refresh paired with Settings receipts. Only
+        // Settings owns their advisory; Composer uses its dedicated receipt.
+        let state_receipt = result.as_ref().ok().filter(|value| {
+            action["op"] == "unlisten_all"
+                || (value["committed"] == true
+                    && value["ok"] != false
+                    && action["op"] != "send_signal"
+                    && !refreshes_setup(action))
+        });
+        if let Some(value) = state_receipt {
+            let failed = value["ok"] == false;
+            let mut frame = json!({"op":if failed {"error"} else {"state"},"ok":!failed,
+                "committed":value["committed"],"source_op":action["op"],"request_id":action["request_id"]});
+            if failed {
+                frame["error"] = value["error"].clone();
+                frame["hub"] = action["hub"].clone();
+            }
+            if !settings_receipt {
+                for key in [
+                    "warning",
+                    "maintenance_warning",
+                    "authority_changed",
+                    "detach_status",
+                    "removed",
+                    "outcomes",
+                    "local_errors",
+                    "policy_errors",
+                    "warnings",
+                ] {
+                    if let Some(field) = value.get(key) {
+                        frame[key] = field.clone();
+                    }
+                }
+            }
+            let hub = resolved_hub
+                .or_else(|| value["hub"].as_str())
+                .or_else(|| authority["hub"].as_str())
+                .or_else(|| action["hub"].as_str())
+                .or_else(|| action["name"].as_str())
+                .or_else(|| (action["op"] == "set_host_hub").then_some("local"))
+                .map(str::to_owned);
+            correlate_receipt(&mut frame, action, hub.as_deref(), authority);
+            if failed || frame["authority_changed"] == true {
+                s.emit(frame);
+                s.push_ui();
+            } else {
+                s.push_ui_receipt(Some(frame), true);
+            }
+        } else {
+            s.push_ui();
+        }
+        result
+    }
+
+    pub(super) fn emit_settings_receipt(
+        &self,
+        action: &Value,
+        result: &Result<Value, String>,
+        saved_hub: Option<&str>,
+    ) {
+        let ok = result.as_ref().is_ok_and(|value| value["ok"] != false);
+        let mut frame = json!({"op":"settings", "ok":ok, "committed":false, "source_op":action["op"], "request_id":action["request_id"], "settings":self.ui_settings()});
+        match result {
+            Ok(value) => {
+                frame["committed"] = json!(value["committed"] == true);
+                for key in ["warning", "maintenance_warning", "error"] {
+                    if let Some(field) = value.get(key) {
+                        frame[key] = field.clone();
+                    }
+                }
+                if action["op"] == "setup_apply" {
+                    frame["harness"] = action["harness"].clone();
+                    frame["post_setup_hint"] = value["post_setup_hint"].clone();
+                }
+                if let Some(name) = saved_hub {
+                    frame["hub"] = json!(name);
+                } else if let Some(name) = value["config"]["resolved_name"].as_str() {
+                    frame["config"] = json!({"resolved_name":name});
+                }
+            }
+            Err(error) => frame["error"] = json!(error),
+        }
+        let hub = saved_hub
+            .or_else(|| (action["op"] == "set_host_hub").then_some("local"))
+            .or_else(|| action["hub"].as_str());
+        let original_hub = edited_hub(action);
+        let hub = hub.or(original_hub.as_deref());
+        // Configuration commits are local. A live slot under this name can
+        // belong to the previous profile if post-save reconciliation failed.
+        correlate_receipt(&mut frame, action, hub, Value::Null);
+        self.emit(frame);
+    }
+
+    fn composer_owns_action(&self, action: &Value) -> bool {
+        self.directory_open && action["request_id"].is_string()
+    }
+
+    pub(super) fn composer_authority_current(&self, action: &Value) -> bool {
+        let Some(expected) = action.get("expected_authority") else {
+            return true; // Legacy and direct callers target the current profile.
+        };
+        let hub = string(action, "hub");
+        self.slot(hub)
+            .is_ok_and(|slot| self.hub_authority_matches(slot, expected))
+    }
+
+    pub(super) fn emit_composer_result(
+        &self,
+        action: &Value,
+        result: &Result<Value, String>,
+        authority_changed: bool,
+        authority: Value,
+    ) {
+        let mut frame =
+            json!({"op":"composer_result","request_id":action["request_id"],"ok":result.is_ok()});
+        if action["request_id"].is_string() {
+            frame["source_op"] = json!("send_signal");
+            // A failed lookup or transport error does not establish non-publication.
+            if let Err(error) = result {
+                frame["outcome_unknown"] = json!(
+                    action["reconcile_only"] == true
+                        || !matches!(
+                            action_error_code(error),
+                            Some(
+                                ErrorCode::ListenerNotFound
+                                    | ErrorCode::ForbiddenTargetScope
+                                    | ErrorCode::SelfSendForbidden
+                                    | ErrorCode::Forbidden
+                                    | ErrorCode::Unauthorized
+                            )
+                        )
+                );
+            }
+            frame["committed"] = json!(result.is_ok());
+            frame["authority_changed"] = json!(authority_changed);
+        }
+        match result {
+            Ok(value) => {
+                frame["hub"] = value["hub"].clone();
+                if let Some(warning) = value.get("maintenance_warning") {
+                    frame["maintenance_warning"] = warning.clone();
+                }
+                frame["signal_id"] = value["scoped_signal_id"].clone();
+                if let Some(warning) = value["maintenance_warning"]
+                    .as_str()
+                    .or_else(|| value["warning"].as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    frame["warning"] = json!(warning);
+                }
+            }
+            Err(error) => frame["error"] = json!(error),
+        }
+        let hub = frame["hub"]
+            .as_str()
+            .or_else(|| authority["hub"].as_str())
+            .or_else(|| action["hub"].as_str())
+            .map(str::to_owned);
+        correlate_receipt(&mut frame, action, hub.as_deref(), authority);
+        self.emit(frame);
+    }
+
+    fn record_hub_result(
+        &mut self,
+        action: &Value,
+        result: &Result<Value, String>,
+        resolved_hub: Option<&str>,
+    ) {
+        if matches!(
+            string(action, "op"),
+            "hub_action" | "setup_save_hub" | "setup_toggle_hub"
+        ) {
+            let saving = action["op"] == "setup_save_hub";
+            let mut hubs = Vec::new();
+            if saving {
+                hubs.extend(edited_hub(action));
+                // A failed edit belongs to its source, not to the proposed destination.
+                if result.is_ok() || hubs.is_empty() {
+                    if let Some(hub) = resolved_hub {
+                        hubs.push(hub.to_owned());
+                    } else {
+                        hubs.extend(resolve_explicit_hub_name(string(action, "name")));
+                    }
+                }
+            } else {
+                hubs.push(
+                    action["hub"]
+                        .as_str()
+                        .or_else(|| action["name"].as_str())
+                        .filter(|h| !h.is_empty())
+                        .unwrap_or(&self.config.default_hub)
+                        .to_owned(),
+                );
+            }
+            hubs.sort_unstable();
+            hubs.dedup();
+            for hub in hubs {
+                match result {
+                    Ok(_) => {
+                        self.clear_hub_error(&hub);
+                    }
+                    Err(error) => {
+                        let transient = matches!(
+                            action_error_code(error),
+                            Some(
+                                ErrorCode::HubUnavailable
+                                    | ErrorCode::Unavailable
+                                    | ErrorCode::InternalError
+                                    | ErrorCode::AuthUnavailable
+                                    | ErrorCode::Unauthorized
+                            )
+                        );
+                        self.set_hub_error(&hub, error.clone(), transient);
+                    }
+                }
+            }
+        }
+    }
+
+    fn begin_disconnect(
+        &mut self,
+        purge: bool,
+    ) -> Result<Option<Vec<std::thread::JoinHandle<()>>>, String> {
+        self.caller_cache
+            .lock()
+            .map_err(|_| "Caller cache lock poisoned")?
+            .clear();
+        if purge {
+            let logins = self
+                .hubs
+                .values_mut()
+                .filter_map(|hub| hub.control.as_mut()?.login.take())
+                .collect::<Vec<_>>();
+            for attempt in &logins {
+                attempt.cancelled.store(true, Ordering::SeqCst);
+            }
+            for attempt in &logins {
+                drop(
+                    attempt
+                        .published
+                        .lock()
+                        .map_err(|_| "Login lock poisoned")?,
+                );
+            }
+            for slot in self.slots.values() {
+                slot.close_and_drain()?;
+            }
+            self.events
+                .extend(self.workers.drain().map(|(_, worker)| worker));
+            self.purging = true;
+            return Ok(Some(std::mem::take(&mut self.events)));
+        }
+        self.clear_disconnected_candidates();
+        Ok(None)
+    }
+
+    fn clear_disconnected_candidates(&mut self) {
+        if let Some(activity) = self.session_activity.as_mut() {
+            for plugin in self.access.plugins.agent_plugins() {
+                activity.remove_candidates(&plugin.id);
+            }
+        }
+    }
+
+    fn finish_purge(&mut self) -> Result<(), String> {
+        self.updates.known = None;
+        self.updates.phase = super::super::UpdatePhase::Idle;
+        self.updates.next_check = Instant::now() + super::super::DaemonUpdates::INTERVAL;
+        self.slots.clear();
+        self.sync_activity_authorities()?;
+        for hub in self.hubs.values_mut() {
+            hub.channel_inventory = None;
+            hub.mcp_health = None;
+            hub.observations.clear();
+        }
+        self.active_settings_hub = None;
+        self.local.shutdown_before(|| drop(self.host_server.take()));
+        self.cancel_logins();
+        self.join_recoveries();
+        (|| -> Result<(), String> {
+            self.local.close_database()?;
+            self.state.db.close()?;
+            crate::setup::purge_database_files(&self.config.state_dir)?;
+            let (state, local) = Self::open_databases(&self.config)?;
+            self.state = state;
+            self.sync_activity_authorities()?;
+            self.local = local;
+            self.record_owner()
+        })()
+        .inspect_err(|_| request_shutdown())?;
+        self.clear_disconnected_candidates();
+        Ok(())
+    }
+}

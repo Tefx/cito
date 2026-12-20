@@ -1,0 +1,821 @@
+//! Hub invite review, profile edits, rename history and teardown.
+use super::*;
+
+const HUB_TABLES: &[&str] = &[
+    "local_signals",
+    "local_outbound_activity",
+    "local_listeners",
+    "pending_hub_acks",
+    "pending_hub_detaches",
+    "local_sent_idempotency",
+    "wake_retries",
+];
+
+pub(super) fn edited_hub(action: &Value) -> Option<String> {
+    if action["edit"] != true {
+        return None;
+    }
+    action["original_name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| resolve_explicit_hub_name(string(action, "name")))
+}
+
+pub(super) fn preview_hub_invite(
+    action: &Value,
+    raw: &Value,
+    remote_default: bool,
+    state_dir: &Path,
+) -> Result<Value, String> {
+    let text = string(action, "invite").trim();
+    let mut preview = if text.starts_with('{')
+        || text
+            .strip_prefix("cito")
+            .is_some_and(|s| s.starts_with(char::is_whitespace))
+    {
+        let invite = admit_invite_review(action, raw)?;
+        let mut preview = invite.summary(raw);
+        let has_token = |profile: &Value| {
+            profile["token"]
+                .as_str()
+                .is_some_and(crate::core::config::valid_hub_token)
+        };
+        preview["review"] = json!({
+            "revision": invite.review_revision(raw, state_dir),
+            "rejoin": invite.base.is_some(),
+            "enabled": hub_enabled(&invite.draft),
+            "has_saved_token": invite.base.is_some_and(has_token),
+            "has_invite_token": has_token(&invite.patch),
+        });
+        for key in ["url", "user", "issuer", "clientId"] {
+            if let Some(value) = invite.draft.get(key).filter(|value| !value.is_null()) {
+                if !value.is_string() {
+                    return Err(format!("INVALID_INPUT: Hub {key} must be a string"));
+                }
+                preview[key] = value.clone();
+            }
+        }
+        preview["endpoint"] = json!(canonical_hub_endpoint(string(&invite.draft, "url"))?);
+        preview["name"] = json!(invite.target);
+        preview["redirect_port"] = invite.draft["redirectPort"].clone();
+        preview["set_default"] = json!(!remote_default && invite.patch["set_default"] == true);
+        preview
+    } else {
+        // Live URL typing and rename hints are not submitted joins.
+        match canonical_hub_endpoint(text) {
+            Ok(endpoint) => {
+                let editing = action["original_name"].as_str().filter(|s| !s.is_empty());
+                let name = available_hub_name(
+                    None,
+                    raw["hubs"].as_object(),
+                    &json!(text),
+                    editing.map_or(HubNameUse::Automatic, HubNameUse::Rename),
+                );
+                if endpoint == "local://" {
+                    json!({"url":endpoint,"endpoint":endpoint,"resolved_name":name,"trust":"trusted","auth_mode":"none"})
+                } else {
+                    let trust = resolve_hub_trust(raw["hubs"].get(&name), &endpoint, None)?;
+                    json!({"url":text,"endpoint":endpoint,"resolved_name":name,"trust":trust.as_str(),"auth_mode":"auto"})
+                }
+            }
+            Err(_) => json!({"url":text,"endpoint":""}),
+        }
+    };
+    preview["has_enabled_remote_default"] = json!(remote_default);
+    Ok(preview)
+}
+
+fn rename_hub_token(from: &Path, to: &Path, case_only: bool) -> Result<(), String> {
+    if !case_only {
+        return fs::rename(from, to).map_err(|e| e.to_string());
+    }
+    // On a case-insensitive filesystem both names may resolve to the same entry.
+    // Move through a distinct name so the final directory entry has the new spelling.
+    let temporary = from.with_extension(format!("{}.tmp", crate::plugins::try_random_hex(16)?));
+    fs::rename(from, &temporary).map_err(|e| e.to_string())?;
+    if let Err(error) = fs::rename(&temporary, to) {
+        fs::rename(&temporary, from).map_err(|recovery| {
+            format!(
+                "{error}; credential remains at {}: {recovery}",
+                temporary.display()
+            )
+        })?;
+        return Err(error.to_string());
+    }
+    Ok(())
+}
+
+pub(super) fn check_last_enabled_hub(raw: &Value, replaced: &str) -> Result<(), String> {
+    let (_, hubs, _) = crate::core::config::try_normalize_existing_config(Some(&raw.to_string()))?;
+    // Match CLI setup: reject a transition to zero, not a legacy pre-image
+    // that already has no enabled Hub. Count the same implicit Hub as readers.
+    if hubs.get(replaced).is_some_and(hub_enabled)
+        && !hubs
+            .iter()
+            .any(|(name, hub)| name != replaced && hub_enabled(hub))
+    {
+        return Err("INVALID_INPUT: At least one Hub must remain enabled".into());
+    }
+    Ok(())
+}
+
+pub(super) fn set_profile_enabled(
+    raw: &mut Value,
+    name: &str,
+    enabled: bool,
+    address: Option<std::net::SocketAddr>,
+) -> Result<(), String> {
+    let hub = raw["hubs"][name]
+        .as_object_mut()
+        .ok_or("INVALID_INPUT: Hub must be an object")?;
+    hub.insert("enabled".into(), json!(enabled));
+    hub.remove("disabled");
+    validate_hub_endpoints(raw, address, Some(name))?;
+    repair_default_hub(raw);
+    Ok(())
+}
+
+// Resolve against the same snapshot that the locked write must still match.
+pub(super) struct HubSaveTarget {
+    pub(super) name: String,
+    original: Option<String>,
+    reset_name: bool,
+}
+
+impl HubSaveTarget {
+    pub(super) fn resolve(
+        action: &Value,
+        before: &Value,
+        invited: Option<String>,
+        replay: Option<&str>,
+    ) -> Result<Self, String> {
+        let original = edited_hub(action);
+        if action["edit"] == true && original.is_none() {
+            return Err("INVALID_INPUT: Unknown hub to edit".into());
+        }
+        let reset_requested = action["reset_name"] == true && original.is_some();
+        let reset_name = reset_requested
+            && original.as_ref().is_some_and(|old| {
+                old != "local"
+                    && (replay.is_some() || configured_hub_url(&before["hubs"][old]) != "local://")
+            });
+        let requested = string(action, "name").trim();
+        let cfg = &action["config"];
+        let name = if let Some(invited) = invited {
+            invited
+        } else if !reset_requested
+            && (original.is_some() || action["name_explicit"] == true)
+            && !requested.is_empty()
+        {
+            resolve_explicit_hub_name(requested).ok_or("INVALID_INPUT: Invalid hub name")?
+        } else if let Some(replay) = replay {
+            replay.to_owned()
+        } else if let Some(old) = original.as_ref().filter(|_| !reset_name) {
+            old.clone()
+        } else {
+            available_hub_name(
+                cfg["discovered_name"].as_str().map(str::to_owned),
+                before["hubs"].as_object(),
+                &cfg["url"],
+                original
+                    .as_deref()
+                    .map_or(HubNameUse::Automatic, HubNameUse::Rename),
+            )
+        };
+        if name == "local" && cfg["url"] != "local://" {
+            return Err("INVALID_INPUT: The local hub must use local://".into());
+        }
+        Ok(Self {
+            name,
+            original,
+            reset_name,
+        })
+    }
+}
+
+pub(super) fn save_hub_base(
+    service: &DaemonService,
+    before: &Value,
+    action: &Value,
+    replay: &mut Option<String>,
+) -> Result<Value, String> {
+    let check_endpoint = |profile: &Value| -> Result<(), String> {
+        let current = configured_hub_url(profile);
+        for expected in [&action["expected_url"], &action["config"]["expected_url"]] {
+            if expected.is_null() {
+                continue;
+            }
+            let expected = expected
+                .as_str()
+                .ok_or("INVALID_INPUT: expected_url must be a string")?;
+            if !(expected == current || same_canonical_hub_endpoint(expected, current)) {
+                return Err(
+                    "INVALID_INPUT: Hub URL changed while editing; reopen and confirm".into(),
+                );
+            }
+        }
+        Ok(())
+    };
+    let checked = |base: &Value| {
+        check_endpoint(base)?;
+        Ok(base.clone())
+    };
+    let hubs = &before["hubs"];
+    let Some(original) = edited_hub(action) else {
+        return checked(&Value::Null);
+    };
+    if let Some(source) = hubs.get(&original) {
+        return checked(source);
+    }
+    if original == "local" {
+        return checked(&json!({"url":"local://"}));
+    }
+
+    // The rename pre-image, not a profile guessed from its endpoint, supplies
+    // the base for replaying a partial patch against a missing source.
+    let unknown = "INVALID_INPUT: Unknown hub to edit";
+    let receipt = service
+        .state
+        .db
+        .query(
+            "SELECT target_hub, source_config FROM local_hub_aliases
+         WHERE alias=? AND target_hub IS NOT NULL AND source_config <> 'null' LIMIT 1",
+            &[json!(original)],
+        )?
+        .pop()
+        .ok_or(unknown)?;
+    let target = receipt["target_hub"].as_str().ok_or(unknown)?;
+    let saved: Value = serde_json::from_str(receipt["source_config"].as_str().ok_or(unknown)?)
+        .map_err(|_| unknown)?;
+    if saved["reset_name"] != (action["reset_name"] == true)
+        || !hubs.get(target).is_some_and(Value::is_object)
+    {
+        return Err(unknown.into());
+    }
+    check_endpoint(&hubs[target])?;
+    *replay = Some(target.to_owned());
+    checked(&saved["profile"])
+}
+
+pub(in crate::core::daemon) fn prune_hub_aliases(
+    db: &Connection,
+    remaining: &Map<String, Value>,
+    default_hub: &str,
+) -> Result<(), String> {
+    let mut effective = remaining.get(default_hub).cloned();
+    if let Some(profile) = &mut effective {
+        apply_hub_url_override(default_hub, default_hub, profile)?;
+    }
+    let raw_urls: HashSet<_> = remaining
+        .values()
+        .chain(&effective)
+        .map(configured_hub_url)
+        .collect();
+    let endpoints: HashSet<_> = raw_urls
+        .iter()
+        .filter_map(|url| canonical_hub_endpoint(url).ok())
+        .collect();
+    for row in db.query(
+        "SELECT hub_url, alias, route_url, target_hub FROM local_hub_aliases",
+        &[],
+    )? {
+        let retained = row["target_hub"]
+            .as_str()
+            .is_some_and(|target| remaining.contains_key(target))
+            || ["hub_url", "route_url"].into_iter().any(|key| {
+                let raw = string(&row, key);
+                row["route_url"] != ""
+                    && (raw_urls.contains(raw)
+                        || canonical_hub_endpoint(raw)
+                            .is_ok_and(|endpoint| endpoints.contains(&endpoint)))
+            });
+        if !retained {
+            db.execute(
+                "DELETE FROM local_hub_aliases WHERE hub_url=? AND alias=?",
+                &[row["hub_url"].clone(), row["alias"].clone()],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+// A configured spelling takes precedence without removing another profile's history.
+pub(in crate::core::daemon) fn retire_reused_aliases(
+    db: &Connection,
+    original: &str,
+    name: &str,
+) -> Result<(), String> {
+    let args = [json!(original), json!(name)];
+    db.execute("DELETE FROM local_hub_aliases WHERE target_hub=?1 AND alias=?2 AND route_url IN ('','repointed')", &args)?;
+    db.execute("UPDATE local_hub_aliases SET target_hub=NULL, source_config=NULL WHERE target_hub=?1 AND alias=?2", &args)?;
+    db.execute("UPDATE local_hub_aliases SET route_url='', source_config='null'
+        WHERE alias IN (?1,?2) AND target_hub<>?1 AND (route_url<>'' OR source_config IS NOT 'null')", &args)?;
+    Ok(())
+}
+
+pub(in crate::core::daemon) fn remove_hub_alias_owner(
+    db: &Connection,
+    hub: &str,
+) -> Result<(), String> {
+    db.execute("DELETE FROM local_hub_aliases WHERE (target_hub=?1 OR (alias=?1 AND target_hub IS NULL)) AND route_url IN ('','repointed')", &[json!(hub)])?;
+    db.execute("UPDATE local_hub_aliases SET target_hub=NULL, source_config=NULL WHERE target_hub=?1 OR (alias=?1 AND target_hub IS NULL)", &[json!(hub)])?;
+    Ok(())
+}
+
+fn aliases_at_endpoint(db: &Connection, alias: &str, url: &str) -> Result<Vec<Value>, String> {
+    let mut rows = db.query(
+        "SELECT hub_url,target_hub FROM local_hub_aliases WHERE alias=? ORDER BY hub_url",
+        &[json!(alias)],
+    )?;
+    rows.retain(|row| same_canonical_hub_endpoint(string(row, "hub_url"), url));
+    Ok(rows)
+}
+
+// Keep legacy route bytes in their own rows, without qualifier ownership.
+// JSON null marks tombstones without a rename receipt; SQL NULL with an empty
+// route would make the released schema backfill an endpoint into route_url.
+pub(in crate::core::daemon) fn repoint_hub_aliases(
+    db: &Connection,
+    original: &str,
+    name: &str,
+    url: &str,
+) -> Result<(), String> {
+    for row in db.query(
+        "SELECT hub_url,alias,route_url FROM local_hub_aliases WHERE target_hub=? AND alias<>?",
+        &[json!(original), json!(name)],
+    )? {
+        let raw = string(&row, "hub_url");
+        let alias = string(&row, "alias");
+        let key = [json!(raw), json!(alias)];
+        if same_canonical_hub_endpoint(raw, url) {
+            if original != name {
+                db.execute(
+                    "UPDATE local_hub_aliases SET target_hub=?3 WHERE hub_url=?1 AND alias=?2",
+                    &[json!(raw), json!(alias), json!(name)],
+                )?;
+            }
+            continue;
+        }
+        let destination = aliases_at_endpoint(db, alias, url)?;
+        if destination
+            .iter()
+            .filter_map(|row| row["target_hub"].as_str())
+            .any(|owner| owner != original && owner != name)
+        {
+            // A third owner blocks the move across every spelling of this endpoint.
+            db.execute("UPDATE local_hub_aliases SET route_url='',target_hub=?3,source_config='null' WHERE hub_url=?1 AND alias=?2", &[json!(raw), json!(alias), json!(name)])?;
+            continue;
+        }
+        if !destination.iter().any(|row| row["target_hub"].is_string()) {
+            let key_url = destination
+                .first()
+                .map_or(url, |row| string(row, "hub_url"));
+            db.execute("INSERT INTO local_hub_aliases(hub_url,alias,route_url,target_hub,source_config) VALUES(?,?,'',?,'null')
+                ON CONFLICT(hub_url,alias) DO UPDATE SET route_url='',target_hub=excluded.target_hub,source_config='null'", &[json!(key_url), json!(alias), json!(name)])?;
+        }
+        if matches!(string(&row, "route_url"), "" | "repointed") {
+            db.execute(
+                "DELETE FROM local_hub_aliases WHERE hub_url=? AND alias=?",
+                &key,
+            )?;
+        } else {
+            db.execute("UPDATE local_hub_aliases SET target_hub=NULL,source_config=NULL WHERE hub_url=? AND alias=?", &key)?;
+        }
+    }
+    Ok(())
+}
+
+impl DaemonService {
+    fn teardown_hub_runtime(&mut self, hub: &str) -> Result<(), String> {
+        if self.active_settings_hub.as_deref() == Some(hub) {
+            self.active_settings_hub = None;
+        }
+        self.cancel_hub_interaction(hub);
+        self.remove_slot(hub)?;
+        self.stop_hub_recovery(hub);
+        self.clear_hub_error(hub);
+        Ok(())
+    }
+
+    pub(in crate::core::daemon) fn purge_hub_state(
+        &mut self,
+        hub: &str,
+        remaining: &Map<String, Value>,
+        default_hub: &str,
+    ) -> Result<(), String> {
+        self.teardown_hub_runtime(hub)?;
+        self.state.db.transaction(|db| {
+            self.state.invalidate_activity_snapshots()?;
+            for table in HUB_TABLES {
+                db.execute(&format!("DELETE FROM {table} WHERE hub=?"), &[json!(hub)])?;
+            }
+            remove_hub_alias_owner(db, hub)?;
+            prune_hub_aliases(db, remaining, default_hub)
+        })?;
+        let token = self.config.state_dir.join(format!("oidc-token-{hub}.json"));
+        let token_cleanup = match fs::remove_file(token) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.to_string()),
+        };
+        self.hubs.remove(hub);
+        token_cleanup
+    }
+
+    pub(super) fn save_hub(
+        &mut self,
+        action: &Value,
+        target: &HubSaveTarget,
+        replay_destination: Option<&str>,
+        before: &Value,
+        trust_choice: Option<&Value>,
+        review: Option<&Value>,
+    ) -> Result<Result<(), String>, String> {
+        let editing = target.original.is_some();
+        let original = target.original.clone().unwrap_or_default();
+        let reset_name = target.reset_name;
+        let mut cfg = action["config"].clone();
+        let source_profile = before["hubs"][&original].clone();
+        let before_profile = self.normalized_hub_profile(before, &original)?;
+        let before_effective = before_profile
+            .as_ref()
+            .and_then(|profile| profile["url"].as_str().map(str::to_owned));
+        let canonical_endpoint =
+            |url: Option<&str>| url.and_then(|url| canonical_hub_endpoint(url).ok());
+        let before_endpoint = canonical_endpoint(before_effective.as_deref());
+        let mut renamed_order = None;
+        let mut saved_config = Value::Null;
+        let mut after = None;
+        let mut publication = None;
+        self.mutate_config(|v| {
+            if before != v {
+                return Err("INVALID_INPUT: Configuration changed during discovery; retry".into());
+            }
+            // Materialize the implicit local Hub before saving/editing a
+            // first explicit Hub, so first-run edits cannot discard it.
+            if v["hubs"].is_null()
+                || (original == "local" && before_profile.is_some() && source_profile.is_null())
+            {
+                v["hubs"]["local"] = json!({"url":"local://"});
+            }
+            let hubs = v["hubs"]
+                .as_object()
+                .ok_or("INVALID_INPUT: Hubs must be an object")?;
+            let source_exists = hubs.get(&original).is_some_and(Value::is_object);
+            let name = target.name.clone();
+            if !crate::core::primitives::validate_hub_name(&name) {
+                return Err("INVALID_INPUT: Invalid hub name".into());
+            }
+            if editing && original == "local" && name != "local" {
+                return Err("INVALID_INPUT: Cannot rename the local hub".into());
+            }
+            if cfg["user"].is_null() {
+                if let Some(m) = cfg.as_object_mut() {
+                    m.remove("user");
+                }
+            }
+            let set_default = action["set_default"]
+                .as_bool()
+                .or_else(|| cfg["set_default"].as_bool())
+                .unwrap_or(false);
+            let enabled = hub_enabled(&cfg);
+            if let Some(m) = cfg.as_object_mut() {
+                if m.remove("disabled").is_some() {
+                    m.insert("enabled".to_string(), json!(enabled));
+                }
+                for k in [
+                    "op",
+                    "name",
+                    "hub",
+                    "set_default",
+                    "edit",
+                    "original_name",
+                    "reset_name",
+                    "name_explicit",
+                    "discovered_name",
+                    "request_id",
+                    "expected_url",
+                    "expected_name",
+                    "trust_url",
+                    "token_url",
+                ] {
+                    m.remove(k);
+                }
+            }
+            let destination = string(&cfg, "url").to_owned();
+            let saved = if editing && source_exists {
+                hubs.get(&original)
+            } else {
+                hubs.get(&name)
+            };
+            cfg["trust"] = json!(resolve_hub_trust(saved, &destination, trust_choice)?.as_str());
+            if editing && !source_exists {
+                let default_matches = !set_default || v["default_hub"] == name;
+                if replay_destination == Some(name.as_str())
+                    && original != name
+                    && hubs
+                        .get(&name)
+                        .is_some_and(|saved| same_effective_hub_config(saved, &cfg))
+                    && default_matches
+                {
+                    // Reject a replay if retained source rows indicate an unresolved move.
+                    for table in HUB_TABLES {
+                        if !self
+                            .state
+                            .db
+                            .query(
+                                &format!("SELECT 1 FROM {table} WHERE hub=? LIMIT 1"),
+                                &[json!(original)],
+                            )?
+                            .is_empty()
+                        {
+                            return Err("INVALID_INPUT: Source Hub rename is not settled".into());
+                        }
+                    }
+                    return Ok(());
+                }
+                return Err("INVALID_INPUT: Unknown hub to edit".into());
+            }
+            if (!editing && name == "local")
+                || hubs.iter().any(|(other, existing)| {
+                    other.eq_ignore_ascii_case(&name)
+                        && if editing {
+                            other != &original
+                        } else {
+                            other != &name
+                                || !same_canonical_hub_endpoint(
+                                    configured_hub_url(existing),
+                                    &destination,
+                                )
+                        }
+                })
+            {
+                return Err("INVALID_INPUT: Hub name already exists".into());
+            }
+            if !enabled {
+                check_last_enabled_hub(v, if editing { &original } else { &name })?;
+            }
+            if editing && original != name {
+                let token = |hub| self.config.state_dir.join(format!("oidc-token-{hub}.json"));
+                match fs::symlink_metadata(token(&name)) {
+                    Ok(destination) => {
+                        let same_token = original.eq_ignore_ascii_case(&name)
+                            && fs::symlink_metadata(token(&original)).is_ok_and(|source| {
+                                source.dev() == destination.dev()
+                                    && source.ino() == destination.ino()
+                            });
+                        if !same_token {
+                            return Err(
+                                "INVALID_INPUT: Destination Hub credentials already exist".into()
+                            );
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.to_string()),
+                }
+                for table in HUB_TABLES {
+                    if !self
+                        .state
+                        .db
+                        .query(
+                            &format!("SELECT 1 FROM {table} WHERE hub=? LIMIT 1"),
+                            &[json!(name)],
+                        )?
+                        .is_empty()
+                    {
+                        return Err(
+                            "INVALID_INPUT: Destination Hub name has retained local data".into(),
+                        );
+                    }
+                }
+                if let Some(h) = v["hubs"].as_object_mut() {
+                    h.remove(&original);
+                }
+                if let Some(order) = v.get_mut("hub_order").and_then(Value::as_array_mut) {
+                    // The destination was not configured, so ignore any stale entry for it.
+                    order.retain(|entry| entry.as_str() != Some(name.as_str()));
+                    for entry in order.iter_mut() {
+                        if entry.as_str() == Some(original.as_str()) {
+                            *entry = json!(name);
+                        }
+                    }
+                    renamed_order = Some(order.clone());
+                }
+                let default = v
+                    .get("default_hub")
+                    .or_else(|| v.get("defaultHub"))
+                    .and_then(Value::as_str);
+                if default == Some(original.as_str()) {
+                    v["default_hub"] = json!(name);
+                    if let Some(m) = v.as_object_mut() {
+                        m.remove("defaultHub");
+                    }
+                }
+            }
+            saved_config = cfg.clone();
+            v["hubs"][&name] = cfg;
+            if set_default {
+                v["default_hub"] = json!(name);
+                if let Some(m) = v.as_object_mut() {
+                    m.remove("defaultHub");
+                }
+            }
+            validate_hub_endpoints(
+                v,
+                self.host_server.as_ref().map(|server| server.address),
+                Some(&name),
+            )?;
+            repair_default_hub(v);
+            if editing {
+                let (default, hubs, _) =
+                    crate::core::config::try_normalize_existing_config(Some(&v.to_string()))?;
+                let after_default_hub = std::env::var("CITO_HUB")
+                    .ok()
+                    .filter(|hub| !hub.trim().is_empty())
+                    .unwrap_or(default);
+                let after_effective = hubs
+                    .get(&name)
+                    .map(|profile| {
+                        let mut after_profile = profile.clone();
+                        apply_hub_url_override(&name, &after_default_hub, &mut after_profile)?;
+                        Ok::<_, String>(after_profile)
+                    })
+                    .transpose()?;
+                after = Some((after_default_hub, hubs, after_effective));
+            }
+            // Endpoint validation can resolve names for any enabled profile. Only
+            // after it finishes, fence the saved account through the atomic write.
+            // The config lock still pins `before`, not the proposed access mode in v.
+            if let Some(intent) = review {
+                let invite = admit_invite_review(intent, before)?;
+                if invite.oidc_target().is_some() {
+                    publication = Some(
+                        crate::core::login::ACCOUNT_PUBLICATION
+                            .lock()
+                            .map_err(|_| "Login lock poisoned")?,
+                    );
+                    invite.check_review(intent, before, &self.config.state_dir)?;
+                }
+            }
+            Ok(())
+        })?;
+        drop(publication);
+        if editing && original != "local" && !source_profile.is_object() {
+            return Ok(Ok(())); // The committed rename was verified above; no runtime work to repeat.
+        }
+        {
+            let name = &target.name;
+            let after_profile = after.as_ref().and_then(|(_, _, profile)| profile.as_ref());
+            let policy_only = name == &original
+                && before_profile
+                    .as_ref()
+                    .zip(after_profile)
+                    .is_some_and(|(old, new)| same_effective_hub_config_ignoring_trust(old, new));
+            if !policy_only {
+                self.cancel_hub_interaction(name);
+            }
+            let after_effective = after_profile.map(configured_hub_url);
+            let after_endpoint = canonical_endpoint(after_effective);
+            let same_effective_endpoint = before_endpoint
+                .as_deref()
+                .is_some_and(|url| Some(url) == after_endpoint.as_deref());
+            if !editing || *name == original {
+                let after_url = configured_hub_url(&saved_config);
+                return Ok(self.state.db.transaction(|db| {
+                    // A spelling-only edit leaves the renamed profile and its replay receipt valid.
+                    if configured_hub_url(&source_profile) == after_url || !same_effective_hub_config(&source_profile, &saved_config) {
+                        db.execute(
+                            "UPDATE local_hub_aliases SET source_config=CASE WHEN route_url='' THEN 'null' END WHERE target_hub=?1",
+                            &[json!(name)],
+                        )?;
+                    }
+                    retire_reused_aliases(db, name, name)?;
+                    if let Some((default, remaining, _)) = &after {
+                        if before_endpoint != after_endpoint {
+                            repoint_hub_aliases(db, name, name, after_url)?;
+                            prune_hub_aliases(db, remaining, default)?;
+                        } else if same_effective_endpoint && before_effective.as_deref() != after_effective {
+                            db.execute(
+                                "INSERT INTO local_hub_aliases(hub_url,alias,route_url) VALUES(?,?,?)
+                                 ON CONFLICT(hub_url,alias) DO UPDATE SET route_url=excluded.route_url
+                                 WHERE local_hub_aliases.target_hub IS NULL",
+                                &[json!(after_url), json!(name), json!(before_effective)],
+                            )?;
+                        }
+                    }
+                    Ok(())
+                }));
+            }
+            let route_url = if same_effective_endpoint {
+                before_effective.as_deref().unwrap_or_default()
+            } else {
+                ""
+            };
+            self.teardown_hub_runtime(&original)?;
+            let old_token = self
+                .config
+                .state_dir
+                .join(format!("oidc-token-{original}.json"));
+            let new_token = self
+                .config
+                .state_dir
+                .join(format!("oidc-token-{name}.json"));
+            let case_only = original.eq_ignore_ascii_case(name);
+            let mut token_moved = false;
+            let migration = self.state.db.transaction(|db| {
+                for table in HUB_TABLES {
+                    db.execute(
+                        &format!("UPDATE {table} SET hub=? WHERE hub=?"),
+                        &[json!(name), json!(original)],
+                    )?;
+                }
+                retire_reused_aliases(db, &original, name)?;
+                if same_effective_endpoint {
+                    db.execute(
+                        "UPDATE local_hub_aliases SET target_hub=?1, source_config=CASE WHEN route_url='' THEN 'null' END WHERE target_hub=?2",
+                        &[json!(name), json!(original)],
+                    )?;
+                } else {
+                    repoint_hub_aliases(db, &original, name, configured_hub_url(&saved_config))?;
+                }
+                // A repoint still has an HTTP replay receipt, but no fallback route lineage.
+                let url = configured_hub_url(&saved_config);
+                if aliases_at_endpoint(db, &original, url)?.iter().any(|row| row["target_hub"].as_str().is_some_and(|owner| owner != name)) {
+                    return Err("INVALID_INPUT: Another Hub owns this historical name at the destination".into());
+                }
+                db.execute(
+                    "INSERT INTO local_hub_aliases(hub_url,alias,route_url,target_hub,source_config) VALUES(?,?,?,?,?)
+                     ON CONFLICT(hub_url,alias) DO UPDATE SET route_url=excluded.route_url,target_hub=excluded.target_hub,source_config=excluded.source_config",
+                    &[json!(url), json!(original), json!(route_url),
+                        json!(name), json!(json!({"profile": source_profile, "reset_name": reset_name}).to_string())],
+                )?;
+                crate::core::state::LocalState::release_renamed_batches(db, name)?;
+                match old_token.symlink_metadata() {
+                    Ok(_) => {
+                        rename_hub_token(&old_token, &new_token, case_only)?;
+                        token_moved = true;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.to_string()),
+                }
+                Ok(())
+            });
+            if let Err(mut error) = migration {
+                if token_moved {
+                    if let Err(recovery) = rename_hub_token(&new_token, &old_token, case_only) {
+                        error = format!(
+                            "Hub rename failed: {error}; credential rollback failed: {recovery}"
+                        );
+                    }
+                }
+                self.mutate_config(|v| {
+                    if v["hubs"][name] != saved_config {
+                        return Err(
+                            "Hub rename rollback conflicts with a newer configuration".into()
+                        );
+                    }
+                    if let Some(hubs) = v["hubs"].as_object_mut() {
+                        hubs.remove(name);
+                        hubs.insert(original.clone(), source_profile.clone());
+                    }
+                    if let Some(order) = v.get_mut("hub_order").and_then(Value::as_array_mut) {
+                        if Some(&*order) == renamed_order.as_ref() {
+                            *order = before["hub_order"].as_array().unwrap().clone();
+                        } else {
+                            // Preserve a concurrent reorder, referring to the restored profile.
+                            for entry in order {
+                                if entry.as_str() == Some(name) {
+                                    *entry = json!(original);
+                                }
+                            }
+                        }
+                    }
+                    if v["default_hub"] == *name {
+                        v["default_hub"] = before
+                            .get("default_hub")
+                            .or_else(|| before.get("defaultHub"))
+                            .cloned()
+                            .unwrap_or(json!("local"));
+                    }
+                    Ok(())
+                })
+                .map_err(|recovery| {
+                    format!("Hub rename failed: {error}; configuration rollback failed: {recovery}")
+                })?;
+                return Err(error);
+            }
+            if let Some(previous) = self
+                .hubs
+                .get_mut(&original)
+                .and_then(|hub| hub.control.take())
+            {
+                self.hub_control_mut(name).discovery_stop = previous.discovery_stop;
+            }
+            if self.activity_hub == original {
+                self.activity_hub.clone_from(name);
+            }
+        }
+        Ok(Ok(()))
+    }
+}

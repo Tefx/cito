@@ -1708,6 +1708,82 @@ fn legacy_hub_bindings_reopen_without_rebinding_distinct_mounts() -> Result<(), 
 }
 
 #[test]
+fn ack_flush_batches_by_node_and_channel_and_fences_replaced_intents() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let client = || HubClient::new("work".into(), json!({"url":url}), "alice", None);
+    service.replace_slot(client());
+    let db = service.state.db.clone();
+    for (at, node, channel, id) in [
+        (1, "a", "host:agent", "one"),
+        (2, "b", "host:agent", "two"),
+        (3, "a", "host:agent", "three"),
+        (4, "a", "host:human", "four"),
+    ] {
+        db.execute("INSERT INTO pending_hub_acks(hub,node_id,signal_id,channel_id,acked_at_ms,hub_url,principal_id) VALUES('work',?,?,?,?,?,'none#alice')", &[json!(node), json!(id), json!(channel), json!(at), json!(url)])?;
+    }
+    let worker = |service: &mut DaemonService| {
+        service.flush_acks();
+        service
+            .workers
+            .remove(&("work".into(), HubWorker::Acks))
+            .unwrap()
+    };
+    let running = worker(&mut service);
+    for (node, channel, ids) in [
+        ("a", "host:agent", json!(["one", "three"])),
+        ("b", "host:agent", json!(["two"])),
+        ("a", "host:human", json!(["four"])),
+    ] {
+        let mut stream = crate::core::http_boundary::accept_test_client(&listener)?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(&stream);
+        let head = crate::core::http_boundary::read_head(&mut reader, 16384).map_err(|(_, e)| e)?;
+        let mut bytes = vec![0; head.length];
+        reader.read_exact(&mut bytes).unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["op"], "signal_ack");
+        assert_eq!(
+            body["params"],
+            json!({"node_id":node,"channel_id":channel,"signal_ids":ids})
+        );
+        if ids[0] == "one" {
+            db.execute(
+                "UPDATE pending_hub_acks SET acked_at_ms=5 WHERE signal_id='three'",
+                &[],
+            )?;
+        }
+        if channel == "host:human" {
+            respond(&mut stream, 503, &json!({"ok":false,"error":"unavailable"}));
+        } else {
+            respond(&mut stream, 200, &json!({"ok":true,"result":{}}));
+        }
+    }
+    running.join().unwrap();
+    assert_eq!(
+        db.query(
+            "SELECT signal_id FROM pending_hub_acks ORDER BY acked_at_ms",
+            &[]
+        )?,
+        [json!({"signal_id":"four"}), json!({"signal_id":"three"})]
+    );
+    assert!(service.ack_backoff.lock().unwrap().contains_key("work"));
+    service.remove_slot("work")?;
+    service.flush_acks();
+    assert!(service.ack_backoff.lock().unwrap().is_empty());
+    service.replace_slot(client());
+    let ok = (200, json!({"ok":true,"result":{}}));
+    let server = serve_responses(listener, [ok.clone(), ok]);
+    worker(&mut service).join().unwrap();
+    server.join().unwrap()?;
+    assert!(db.query("SELECT 1 FROM pending_hub_acks", &[])?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn in_flight_receiver_keeps_its_binding_across_a_spelling_edit() -> Result<(), String> {
     let dir =
         TestDirectory(std::env::temp_dir().join(format!("cito-receiver-{}", random_uuid_v4())));
@@ -3766,7 +3842,9 @@ fn staged_restart_requires_the_attached_generation_and_a_single_use_decision() -
 fn directory_open_refreshes_once_while_queries_search_the_installed_inventory() -> Result<(), String>
 {
     let mut fixture = event_tests::Fixture::new()?;
-    let s = &mut fixture.service;
+    fixture.service.shutdown();
+    let mut daemon = TestService::open(&fixture.service.config, &fixture.service.plugins)?;
+    let s = &mut daemon;
     // Warm the retained cache and its 30-second scan interval first: simply
     // opening the surface (background demand) cannot cause the next scan.
     s.refresh_available()?;
@@ -3786,18 +3864,72 @@ fn directory_open_refreshes_once_while_queries_search_the_installed_inventory() 
     fs::write(root.join("session"), "new-note").unwrap();
     let ui = Arc::new(UiMailbox::default());
     s.set_ui(ui.clone());
-    // Deliver the burst at UI ingress before allowing the Directory worker to
-    // take any request. Only the final Hub query (not the open) can execute.
-    s.queue_directory_request(
-        s.ui_generation,
-        &json!({"op":"open_directory","hub":"local"}),
+    let generation = Some(s.ui_generation);
+    // Block an older search so the burst supersedes even the open request.
+    // Its discovery demand must survive despite never reaching the worker.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    s.replace_slot(HubClient::new(
+        "work".into(),
+        json!({"url":url}),
+        "alice",
+        None,
+    ));
+    let service = Arc::new(Mutex::new(daemon.into_inner()));
+    let _cleanup = ServiceCleanup {
+        service: service.clone(),
+    };
+    http_actions::dispatch_action(
+        &service,
+        &json!({"op":"query_directory","hub":"work","request_id":"older"}),
+        generation,
+    )?;
+    let mut stream = crate::core::http_boundary::accept_test_client(&listener)?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut reader = BufReader::new(&stream);
+    let head = crate::core::http_boundary::read_head(&mut reader, 16384).map_err(|(_, e)| e)?;
+    let mut body = vec![0; head.length];
+    reader.read_exact(&mut body).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["op"],
+        "kv_snapshot"
     );
+    http_actions::dispatch_action(
+        &service,
+        &json!({"op":"open_directory","hub":"local","request_id":"open"}),
+        generation,
+    )?;
     for text in ["new", "new-", "new-note"] {
-        s.queue_directory_request(s.ui_generation, &query(text));
+        let mut action = query(text);
+        action["request_id"] = json!(text);
+        assert_eq!(
+            http_actions::dispatch_action(&service, &action, generation)?["ok"],
+            true
+        );
     }
-    let (_, _, pending) = s.directory_pending.take().unwrap();
-    assert_eq!(pending, query("new-note"));
-    let empty = s.action(&pending)?;
+    let worker = service.lock().unwrap().directory_worker.take().unwrap();
+    respond(
+        &mut stream,
+        200,
+        &json!({"ok":true,"result":{"entries":[]}}),
+    );
+    worker.join().unwrap();
+    let mut pages = Vec::new();
+    while !ui.pending.lock().unwrap().is_empty() {
+        let frame: Value = serde_json::from_slice(&ui.next().unwrap()).unwrap();
+        assert_ne!(frame["op"], "error", "{frame}");
+        if frame["op"] == "directory" {
+            pages.push(frame);
+        }
+    }
+    assert_eq!(pages.len(), 1, "{pages:?}");
+    let empty = &pages[0];
+    assert_eq!(empty["request_id"], "new-note");
+    assert_eq!(empty["query"], "new-note");
+    assert_eq!(empty["hub"], "local");
+    let mut s = service.lock().unwrap();
     assert_eq!(empty["local_candidates"], json!([]));
     assert_eq!(
         scans(),
@@ -8082,7 +8214,7 @@ fn embedded_inbox_projection_uses_current_channels_without_open_settings() -> Re
     install_inventory_channel(&dir, &service.local)?;
     let local = service.slot("local")?;
     local.directory()?;
-    let project = || service.snapshot_from(&service.hub_samples(), false);
+    let project = || service.snapshot_from(&service.hub_samples(false), false);
     let initial = project()?;
     assert_eq!(initial["hubs"][0]["human_control_revision"], 1);
     service.local.rpc(
@@ -8190,7 +8322,7 @@ fn inbox_projection_orders_channel_reads_and_directory_commits_on_the_same_hub(
             light,
             newest.clone(),
             service.settings_for_hub("local"),
-            service.snapshot_from(&service.hub_samples(), false)?,
+            service.snapshot_from(&service.hub_samples(false), false)?,
         ] {
             let row = work(&frame);
             assert_eq!(row["human_paused"], true);
@@ -9432,7 +9564,18 @@ fn human_send_preserves_the_raw_reply_id_after_source_retention() -> Result<(), 
         "INVALID_INPUT: Reply belongs to another Hub"
     );
     args["in_reply_to_is_raw"] = json!(true);
-    let receipt = service.send_from("local", &args, None, SendMode::Publish)?;
+    assert!(service
+        .tool("cito_send", &args, &json!({}))
+        .unwrap_err()
+        .contains("Unknown argument"));
+    args["op"] = json!("send_signal");
+    assert!(service
+        .action(&args)
+        .unwrap_err()
+        .contains("Unknown argument"));
+    args.as_object_mut().unwrap().remove("in_reply_to_is_raw");
+    args["in_reply_to"] = json!(format!("signal/local:{raw}"));
+    let receipt = service.action(&args)?;
     let row = hub.query("SELECT json_extract(CAST(data AS TEXT),'$.in_reply_to') AS source FROM hub_signals WHERE seq=?", &[receipt["seq"].clone()])?;
     assert_eq!(row, [json!({"source":raw})]);
     Ok(())
@@ -9654,8 +9797,14 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let config = test_config(&dir);
         let plugins = test_plugins(vec![]);
-        let mut service = TestService::open(&config, &plugins)?;
+        let shared = Arc::new(Mutex::new(
+            TestService::open(&config, &plugins)?.into_inner(),
+        ));
+        let _cleanup = ServiceCleanup {
+            service: shared.clone(),
+        };
         let result = (|| {
+            let mut service = shared.lock().unwrap();
             let host = json!({"enabled":true,"bind":"127.0.0.1","port":0,"auth_mode":"token","token":"previous-token"});
             let mut committed = json!({"host_hub":host,"other":7}).to_string();
             fs::write(&config.config_path, &committed).map_err(|e| e.to_string())?;
@@ -9832,16 +9981,38 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
             }
 
             // Saving the current port still sends an explicit settings acknowledgement.
-            let settings = service.settings();
             let ui = Arc::new(UiMailbox::default());
             service.ui = Some(ui.clone());
-            service.action(&json!({"op":"set_host_hub","port":address.port()}))?;
-            {
-                let frames = ui.pending.lock().map_err(|e| e.to_string())?;
-                assert!(frames.iter().any(|(_, bytes)| {
-                    let frame: Value = serde_json::from_slice(bytes).unwrap();
-                    frame["op"] == "settings" && frame["settings"] == settings
-                }));
+            for open in [false, true] {
+                if open {
+                    drop(service);
+                    http_actions::dispatch_action(
+                        &shared,
+                        &json!({"op":"open_settings","hub":"local"}),
+                        None,
+                    )?;
+                    service = shared.lock().unwrap();
+                }
+                let mut settings = service.settings();
+                if !open {
+                    let fields = settings.as_object_mut().unwrap();
+                    assert!(fields.remove("channels").is_some());
+                    assert!(fields.remove("channel_inventory_status").is_some());
+                }
+                service.action(
+                    &json!({"op":"set_host_hub","port":address.port(),"request_id":"save-port"}),
+                )?;
+                let mut frames = ui.pending.lock().map_err(|e| e.to_string())?;
+                let receipt = frames
+                    .drain(..)
+                    .find_map(|(_, bytes)| {
+                        let frame: Value = serde_json::from_slice(&bytes).unwrap();
+                        (frame["op"] == "settings" && frame["request_id"] == "save-port")
+                            .then_some(frame)
+                    })
+                    .expect("missing host settings acknowledgement");
+                assert_eq!(receipt["ok"], true);
+                assert_eq!(receipt["settings"], settings);
             }
 
             // Port zero requests a distinct listener while the old socket is still held.
@@ -9859,7 +10030,6 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
             assert!(TcpStream::connect(replacement).is_err());
             Ok(())
         })();
-        service.shutdown();
         result
     })();
     result
@@ -10247,8 +10417,7 @@ fn local_http_enforces_host_origin_content_type_and_framing() -> Result<(), Stri
 #[derive(Default)]
 struct HttpAttributionTrace {
     lookups: usize,
-    requests: Vec<(Option<u64>, usize, usize)>,
-    cache_checks: usize,
+    requests: Vec<(Option<u64>, usize)>,
 }
 
 thread_local! {
@@ -10263,30 +10432,20 @@ pub(super) fn observe_http_peer_lookup() {
     });
 }
 
-#[cfg(target_os = "macos")]
-pub(super) fn observe_http_peer_cache_check() {
-    HTTP_ATTRIBUTION_TRACE.with_borrow_mut(|trace| {
-        if let Some(trace) = trace {
-            trace.cache_checks += 1;
-        }
-    });
-}
-
 pub(super) fn observe_http_attribution(pid: Option<&Value>) {
     HTTP_ATTRIBUTION_TRACE.with_borrow_mut(|trace| {
         if let Some(trace) = trace {
-            trace.requests.push((
-                pid.and_then(Value::as_u64),
-                trace.lookups,
-                trace.cache_checks,
-            ));
+            trace
+                .requests
+                .push((pid.and_then(Value::as_u64), trace.lookups));
         }
     });
 }
 
 #[cfg(target_os = "macos")]
 #[test]
-fn local_http_reuses_verified_pid_only_on_the_same_connection() -> Result<(), String> {
+fn local_http_resolves_each_eligible_request_once_even_on_a_transferred_connection(
+) -> Result<(), String> {
     let (_dir, service) = TestService::local()?;
     let shared = Arc::new(Mutex::new(service.into_inner()));
     let _cleanup = ServiceCleanup {
@@ -10416,8 +10575,7 @@ finally:
             .map(str::parse::<u64>)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-        // Each trace entry includes the attribution and cumulative counts of
-        // subprocess lookups and checks of an unexpired cached PID.
+        // Each entry pairs the attributed PID with the cumulative libproc scan count.
         if scenario.starts_with("fragmented_") {
             assert_eq!(
                 trace.requests.len(),
@@ -10426,16 +10584,16 @@ finally:
             continue;
         }
         let fourth = match (scenario, pids.as_slice()) {
-            ("transfer", [parent, child]) if parent != child => (Some(*child), 2, 3),
-            ("shared", [parent, child]) if parent != child => (None, 2, 3),
-            ("explicit" | "find", [_]) => (None, 1, 2),
+            ("transfer", [parent, child]) if parent != child => (Some(*child), 4),
+            ("shared", [parent, child]) if parent != child => (None, 4),
+            ("explicit" | "find", [_]) => (None, 3),
             _ => return Err(format!("Unexpected fixture PIDs for {scenario}: {pids:?}")),
         };
         let pid = Some(pids[0]);
         assert_ne!(previous_pid, pid);
         assert_eq!(
             trace.requests,
-            [(pid, 1, 0), (pid, 1, 1), (pid, 1, 2), fourth],
+            [(pid, 1), (pid, 2), (pid, 3), fourth],
             "{scenario}"
         );
         previous_pid = pid;
@@ -10493,7 +10651,7 @@ fn snapshot_hub_principal_follows_the_oidc_subject_not_the_username() -> Result<
             json!({"principal_id":principal_id,"owner_user":"alice","sub":sub,"oidc":true});
         service.replace_slot(client);
 
-        let snapshot = service.snapshot_from(&service.hub_samples(), false)?;
+        let snapshot = service.snapshot_from(&service.hub_samples(false), false)?;
         for hubs in [&snapshot["hubs"], &snapshot["settings"]["hubs"]] {
             let work = hubs
                 .as_array()
@@ -10734,7 +10892,7 @@ fn check_remote_scope_projection(mut mode_fields: Value, auth_mode: &str) -> Res
     assert_eq!(hub["supports_workspace_scope"], oidc, "{auth_mode}");
     assert_eq!(hub["human_can_set_scope"], oidc, "{auth_mode}");
     assert_eq!(peer["can_set_scope"], oidc, "{auth_mode}");
-    let samples = service.hub_samples();
+    let samples = service.hub_samples(false);
     let agent = service.peer_dto(
         "work",
         &json!({"listener_id":"c_agent","harness":"fixture","principal_id":client.identity["principal_id"],"scope":"workspace"}),
@@ -10756,7 +10914,7 @@ fn check_remote_scope_projection(mut mode_fields: Value, auth_mode: &str) -> Res
     assert_eq!(hub["attachments"][0]["channel_id"], "remote:human");
     assert_eq!(peer["last_seen_at"], crate::core::identity::iso(1000));
     for current in [true, false] {
-        let samples = service.hub_samples();
+        let samples = service.hub_samples(true);
         if current {
             assert!(client.rpc("human_channels_list", &json!({})).is_err());
         } else {
@@ -10818,7 +10976,7 @@ fn check_remote_scope_projection(mut mode_fields: Value, auth_mode: &str) -> Res
         let peer = &offline["my_remote_listeners"][0];
         assert_eq!(peer["hub"], "work");
         assert_eq!(peer["can_set_scope"], true);
-        let samples = service.hub_samples();
+        let samples = service.hub_samples(false);
         for (principal, owned) in [
             (&client.identity["principal_id"], true),
             (&json!("none#bob"), false),

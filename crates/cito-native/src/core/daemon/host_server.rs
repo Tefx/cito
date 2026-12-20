@@ -11,65 +11,70 @@ use std::{
     sync::Arc,
 };
 
-pub(super) fn prepare_host_hub_server(
-    current: Option<&HubServer>,
-    settings: Option<(IpAddr, u16, Arc<HubAuth>)>,
-) -> Result<Option<PreparedHubServer>, String> {
-    settings
-        .map(|(ip, port, auth)| {
-            PreparedHubServer::prepare(SocketAddr::new(ip, port), auth, current)
-        })
-        .transpose()
+pub(super) struct HostHubConfig {
+    pub(super) address: SocketAddr,
+    auth: HubAuth,
 }
 
-pub(super) fn host_hub_server_config(
-    host: &Value,
-) -> Result<Option<(IpAddr, u16, Arc<HubAuth>)>, String> {
-    if !host.is_null() && !host.is_object() {
-        return Err("INVALID_INPUT: Host hub must be an object".into());
+impl HostHubConfig {
+    pub(super) fn prepare(self, current: Option<&HubServer>) -> Result<PreparedHubServer, String> {
+        PreparedHubServer::prepare(self.address, Arc::new(self.auth), current)
     }
-    if host.get("enabled").is_some_and(|v| !v.is_boolean()) {
-        return Err("INVALID_INPUT: Host hub enabled must be a boolean".into());
+
+    // Read the effective listener without provisioning credentials on reload.
+    pub(super) fn from_value(host: &Value) -> Result<Option<Self>, String> {
+        if !host.is_null() && !host.is_object() {
+            return Err("INVALID_INPUT: Host hub must be an object".into());
+        }
+        if host.get("enabled").is_some_and(|v| !v.is_boolean()) {
+            return Err("INVALID_INPUT: Host hub enabled must be a boolean".into());
+        }
+        if host.get("token").is_some_and(|v| !v.is_string()) {
+            return Err("INVALID_INPUT: Host hub token must be a string".into());
+        }
+        let bind = match host.get("bind") {
+            Some(value) => value
+                .as_str()
+                .filter(|bind| !bind.trim().is_empty())
+                .ok_or("INVALID_INPUT: Host hub bind must be a non-empty string")?,
+            None => "0.0.0.0",
+        };
+        let bind = bind
+            .parse::<IpAddr>()
+            .map_err(|_| "INVALID_INPUT: Invalid host hub bind address")?;
+        let port = match host.get("port") {
+            Some(value) => value
+                .as_u64()
+                .and_then(|p| u16::try_from(p).ok())
+                .ok_or("INVALID_INPUT: Host hub port must be an integer from 0 to 65535")?,
+            None => 4291,
+        };
+        let mode = host_hub_auth_mode(host);
+        if host.get("auth_mode").is_some_and(|v| !v.is_string())
+            || !matches!(mode, "none" | "token")
+        {
+            return Err("INVALID_INPUT: Host hub auth_mode must be none or token".into());
+        }
+        if host["enabled"] != true {
+            return Ok(None);
+        }
+        if mode == "token"
+            && string(host, "token")
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(
+                "INVALID_INPUT: Host hub token cannot contain whitespace or control characters"
+                    .into(),
+            );
+        }
+        let mut auth = HubAuth::new(mode, host["token"].as_str().map(str::to_string), None, None)?;
+        auth.advertise_name(None)?;
+        Ok(Some(Self {
+            address: SocketAddr::new(bind, port),
+            auth,
+        }))
     }
-    if host.get("token").is_some_and(|v| !v.is_string()) {
-        return Err("INVALID_INPUT: Host hub token must be a string".into());
-    }
-    let bind = match host.get("bind") {
-        Some(value) => value
-            .as_str()
-            .filter(|bind| !bind.trim().is_empty())
-            .ok_or("INVALID_INPUT: Host hub bind must be a non-empty string")?,
-        None => "0.0.0.0",
-    };
-    let bind = bind
-        .parse::<IpAddr>()
-        .map_err(|_| "INVALID_INPUT: Invalid host hub bind address")?;
-    let port = match host.get("port") {
-        Some(value) => value
-            .as_u64()
-            .and_then(|p| u16::try_from(p).ok())
-            .ok_or("INVALID_INPUT: Host hub port must be an integer from 0 to 65535")?,
-        None => 4291,
-    };
-    let mode = host_hub_auth_mode(host);
-    if host.get("auth_mode").is_some_and(|v| !v.is_string()) || !matches!(mode, "none" | "token") {
-        return Err("INVALID_INPUT: Host hub auth_mode must be none or token".into());
-    }
-    if host["enabled"] != true {
-        return Ok(None);
-    }
-    if mode == "token"
-        && string(host, "token")
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err(
-            "INVALID_INPUT: Host hub token cannot contain whitespace or control characters".into(),
-        );
-    }
-    let mut auth = HubAuth::new(mode, host["token"].as_str().map(str::to_string), None, None)?;
-    auth.advertise_name(None)?;
-    Ok(Some((bind, port, Arc::new(auth))))
 }
 
 pub(super) fn host_hub_auth_mode(host: &Value) -> &str {
@@ -163,9 +168,11 @@ impl DaemonService {
                 }
             }
         }
-        match host_hub_server_config(host)
-            .and_then(|settings| prepare_host_hub_server(self.host_server.as_ref(), settings))
-        {
+        match HostHubConfig::from_value(host).and_then(|settings| {
+            settings
+                .map(|s| s.prepare(self.host_server.as_ref()))
+                .transpose()
+        }) {
             Ok(prepared) => {
                 self.install_host_server(prepared);
                 self.applied_host_config = Some(host.clone());

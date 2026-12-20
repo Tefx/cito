@@ -1,0 +1,302 @@
+//! Daemon admission, listener loop, UI supervision and shutdown ordering.
+use super::*;
+
+pub fn run_daemon(config: &NativeConfig, plugins: &LoadedPlugins) {
+    if let Err(e) = run_daemon_inner(
+        config,
+        plugins,
+        TcpListener::accept,
+        crate::support::poll_until,
+    ) {
+        eprintln!("cito daemon: {e}");
+        std::process::exit(1);
+    }
+}
+
+pub(super) fn poll_deadline(last_poll: Instant) -> Instant {
+    let due = last_poll + Duration::from_secs(1);
+    let now = Instant::now();
+    if due <= now {
+        now + Duration::from_millis(50)
+    } else {
+        due
+    }
+}
+
+pub(super) fn run_daemon_inner(
+    config: &NativeConfig,
+    plugins: &LoadedPlugins,
+    accept: impl Fn(&TcpListener) -> std::io::Result<(std::net::TcpStream, std::net::SocketAddr)>,
+    wait: impl Fn(&mut [libc::pollfd], Option<Instant>) -> Result<bool, String>,
+) -> Result<(), String> {
+    let crate::plugins::DaemonAdmission::Start(gate) =
+        crate::plugins::handover_stale_daemon(config)?
+    else {
+        return Ok(());
+    };
+    let _lock = crate::setup::acquire_daemon_owner(&config.state_dir)?;
+    fs::set_permissions(&config.state_dir, fs::Permissions::from_mode(0o700))
+        .map_err(|e| e.to_string())?;
+    let listener =
+        TcpListener::bind(("127.0.0.1", config.daemon_port)).map_err(|e| e.to_string())?;
+    // Reusing a published-version permit means this daemon is the replacement,
+    // not the owner of the helper Child. Observe its fence without blocking startup.
+    let handover = match &gate {
+        None => updater::observe_handover(&config.state_dir).map(Some),
+        Some(_) => match updater::take_handover_error(&config.state_dir) {
+            Ok(None) => Ok(None),
+            Ok(Some(error)) | Err(error) => Err(error),
+        },
+    };
+    drop(gate); // Listener and daemon owner now exclude a competing start.
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let mut pipe = [-1; 2];
+    // SAFETY: pipe points at two writable descriptors; flags keep signal writes nonblocking.
+    if unsafe { libc::pipe(pipe.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    let read_pipe = unsafe { std::fs::File::from_raw_fd(pipe[0]) };
+    let write_pipe = unsafe { std::fs::File::from_raw_fd(pipe[1]) };
+    unsafe {
+        libc::fcntl(write_pipe.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK);
+        libc::fcntl(read_pipe.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK);
+        libc::fcntl(write_pipe.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+        libc::fcntl(read_pipe.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+    }
+    let mut service = DaemonService::open(config, plugins)?;
+    match handover {
+        Ok(Some(receipt)) => service.updates.phase = UpdatePhase::Staged(receipt, None),
+        Ok(None) => (),
+        Err(error) => {
+            service.updates.phase = UpdatePhase::Failed(error);
+            service.updates.next_check = Instant::now() + DaemonUpdates::INTERVAL;
+        }
+    }
+    service.record_owner()?;
+    let ui_demand = service.ui_launch.clone();
+    let service = Arc::new(Mutex::new(service));
+    crate::core::signals::start(write_pipe.as_raw_fd());
+    let previous_term = unsafe {
+        libc::signal(
+            libc::SIGTERM,
+            handle_daemon_sig as *const () as libc::sighandler_t,
+        )
+    };
+    let previous_int = unsafe {
+        libc::signal(
+            libc::SIGINT,
+            handle_daemon_sig as *const () as libc::sighandler_t,
+        )
+    };
+    let mut ui: Option<UiChild> = None;
+    let mut ui_launch: Option<thread::JoinHandle<()>> = None;
+    let (ui_ready, ui_result) = std::sync::mpsc::channel();
+    let mut retired_ui: Vec<UiChild> = Vec::new();
+    let health = Arc::new(
+        json!({"ok":true,"pid":std::process::id(),"stateDir":config.state_dir,"version":CITO_VERSION}),
+    );
+    let mut calls: Vec<thread::JoinHandle<()>> = Vec::new();
+    let mut last_poll = Instant::now();
+    let mut poll_requested = true;
+    let mut poll_worker: Option<thread::JoinHandle<()>> = None;
+    let mut ui_backoff = crate::support::RetryBackoff::default();
+    let mut ui_retry = (std::env::var("CITO_DISABLE_UI").as_deref() != Ok("1")).then(Instant::now);
+    let mut ui_started = Instant::now();
+    let serving = 'running: loop {
+        if shutdown_requested() {
+            break Ok(());
+        }
+        loop {
+            match accept(&listener) {
+                Ok((stream, _)) => {
+                    let s = service.clone();
+                    // Reserve framing capacity for health when all 64 work slots
+                    // are occupied. Every connection still has a hard outer bound.
+                    if calls.iter().filter(|call| !call.is_finished()).count() >= 80 {
+                        let mut stream = stream;
+                        respond(
+                            &mut stream,
+                            503,
+                            &json!({"error":"Too many daemon connections"}),
+                        );
+                    } else {
+                        let health = health.clone();
+                        calls.push(thread::spawn(move || handle_http(stream, s, health)));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) => break 'running Err(format!("accept: {e}")),
+            }
+        }
+        if poll_worker.as_ref().is_some_and(|w| w.is_finished()) {
+            if let Some(worker) = poll_worker.take() {
+                let _ = worker.join();
+            }
+        }
+        if (poll_requested || last_poll.elapsed() >= Duration::from_secs(1))
+            && poll_worker.is_none()
+        {
+            let service = Arc::clone(&service);
+            poll_worker = Some(thread::spawn(move || {
+                if let Ok(mut s) = service.lock() {
+                    s.poll_updates();
+                    if let Err(e) = s.poll() {
+                        eprintln!("cito poll: {e}");
+                    }
+                }
+            }));
+            last_poll = Instant::now();
+            poll_requested = false;
+        }
+        let mut pending = Vec::new();
+        for call in calls.drain(..) {
+            if call.is_finished() {
+                let _ = call.join();
+            } else {
+                pending.push(call);
+            }
+        }
+        calls = pending;
+        if ui.as_mut().is_some_and(|u| {
+            if u.mailbox.closed.load(Ordering::SeqCst) {
+                let _ = u.child.kill();
+            }
+            u.child.try_wait().ok().flatten().is_some()
+        }) {
+            let restart = if let Ok(mut s) = service.try_lock() {
+                s.disconnect_ui();
+                !s.closing && !shutdown_requested()
+            } else {
+                false
+            };
+            if restart {
+                if let Some(old) = ui.take() {
+                    retired_ui.push(old);
+                }
+                if ui_started.elapsed() >= Duration::from_secs(30) {
+                    ui_backoff.reset();
+                }
+                ui_retry = Some(Instant::now() + ui_backoff.failed());
+            }
+        }
+        let next_ui = ui_result.try_recv().ok().or_else(|| {
+            // A failed worker must not leave the launch permanently in flight.
+            ui_launch.as_ref().filter(|worker| worker.is_finished())?;
+            Some(ui_result.try_recv().ok().flatten())
+        });
+        if let Some(next) = next_ui {
+            if let Some(worker) = ui_launch.take() {
+                let _ = worker.join();
+            }
+            ui = next;
+            ui_started = Instant::now();
+            ui_retry = ui.is_none().then(|| ui_started + ui_backoff.failed());
+        }
+        let expedite = ui_demand.requested.swap(false, Ordering::AcqRel);
+        if ui_retry.is_some_and(|at| expedite || at <= Instant::now()) {
+            ui_retry = None;
+            let service = service.clone();
+            let ready = ui_ready.clone();
+            // Process creation and waiting to attach the mailbox must not hold
+            // up the accept loop, even if another request owns the service lock.
+            ui_launch = Some(thread::spawn(move || {
+                let _ = ready.send(spawn_ui(service));
+                wake_daemon();
+            }));
+        }
+        let mut pending_ui = Vec::new();
+        for old in retired_ui.drain(..) {
+            if old.reader.is_finished() && old.writer.is_finished() {
+                let _ = old.reader.join();
+                let _ = old.writer.join();
+            } else {
+                pending_ui.push(old);
+            }
+        }
+        retired_ui = pending_ui;
+        let mut fds = [
+            libc::pollfd {
+                fd: listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: read_pipe.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let next = poll_deadline(if poll_worker.is_some() {
+            Instant::now()
+        } else {
+            last_poll
+        });
+        let deadline = ui_retry.unwrap_or(next).min(next);
+        if let Err(error) = wait(&mut fds, Some(deadline)) {
+            break Err(format!("poll: {error}"));
+        }
+        if fds[1].revents != 0 {
+            let mut bytes = [0u8; 256];
+            // SAFETY: the read end is live and nonblocking; coalesced hints are drained together.
+            while unsafe {
+                libc::read(
+                    read_pipe.as_raw_fd(),
+                    bytes.as_mut_ptr().cast(),
+                    bytes.len(),
+                )
+            } > 0
+            {}
+            poll_requested = true;
+        }
+    };
+    request_shutdown();
+    drop(listener);
+    if let Some(worker) = poll_worker {
+        let _ = worker.join();
+    }
+    // Set closing before draining calls, then close the final host server after drain.
+    let directory_worker = service.lock().ok().and_then(|mut s| {
+        s.closing = true;
+        s.ui_launch.attached.notify_all();
+        s.directory_pending = None;
+        s.cancel_logins();
+        s.directory_worker.take()
+    });
+    if let Some(worker) = ui_launch {
+        let _ = worker.join();
+        ui = ui_result.try_recv().ok().flatten();
+    }
+    if let Some(worker) = directory_worker {
+        let _ = worker.join();
+    }
+    for call in calls {
+        let _ = call.join();
+    }
+    let mut session_activity = service.lock().ok().and_then(|mut s| {
+        s.shutdown();
+        s.session_activity.take()
+    });
+    // Plugin workers drain after receivers stop, without retaining the service mutex.
+    if let Some(activity) = session_activity.as_mut() {
+        if let Err(error) = activity.shutdown() {
+            eprintln!("cito badge cleanup: {error}");
+        }
+    }
+    for mut ui in ui.take().into_iter().chain(retired_ui) {
+        if ui.child.try_wait().ok().flatten().is_none() {
+            let _ = ui.child.kill();
+        }
+        let _ = ui.child.wait();
+        let _ = ui.reader.join();
+        let _ = ui.writer.join();
+    }
+    drop(service);
+    unsafe {
+        libc::signal(libc::SIGTERM, previous_term);
+        libc::signal(libc::SIGINT, previous_int);
+    }
+    SIGNAL_PIPE.store(-1, Ordering::SeqCst);
+    drop(write_pipe);
+    drop(read_pipe);
+    serving
+}

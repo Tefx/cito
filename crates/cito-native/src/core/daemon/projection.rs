@@ -270,6 +270,18 @@ impl HubSample {
             .as_deref()
             .map(|row| row["human_paused"].as_bool().unwrap_or(false));
         sample.inbox_override = slot.inbox_override(sequence, prior);
+        // A shared embedded Hub can be paused and resumed by another client
+        // between Directory snapshots. Read only that Node, not every channel.
+        if slot.local.is_some() && sample.inventory.status == InventoryStatus::Unfetched {
+            if let Some(cached) = record.as_deref() {
+                if let Ok(Some((live, _))) = slot.kv_get(string(cached, "listener_id")) {
+                    sample.inbox_override = live["human_paused"].as_bool().filter(|paused| {
+                        Some(*paused) != prior
+                            || live["human_control_revision"] != cached["human_control_revision"]
+                    });
+                }
+            }
+        }
         if let (Some(paused), Some(record)) = (sample.inbox_override, record) {
             record["human_paused"] = json!(paused);
             record["human_control_revision"] = Value::Null;
@@ -295,6 +307,20 @@ impl HubSample {
             capabilities,
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn embedded_inventory_is_only_sampled_for_channel_projections() -> Result<(), String> {
+    let fixture = super::event_tests::Fixture::new()?;
+    for include in [false, true, false] {
+        let samples = fixture.service.hub_samples(include);
+        let inventory = &samples["local"].inventory;
+        assert_eq!(inventory.value["channels"].is_array(), include);
+        assert_eq!(inventory.status == InventoryStatus::Current, include);
+        assert_eq!(inventory.status == InventoryStatus::Unfetched, !include);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -556,19 +582,34 @@ impl DaemonService {
             .collect()
     }
 
-    pub(super) fn hub_samples(&self) -> HashMap<&str, HubSample> {
+    fn hub_sample(&self, slot: &HubClient, include_channels: bool) -> HubSample {
+        let inventory = if slot.local.is_some() && !include_channels {
+            InventorySample::default()
+        } else {
+            self.settings_channel_inventory(&slot.name)
+        };
+        HubSample::observed(slot, inventory, Instant::now())
+    }
+
+    pub(super) fn hub_samples(&self, include_channels: bool) -> HashMap<&str, HubSample> {
         self.slots
             .iter()
-            .map(|(h, s)| {
-                (
-                    h.as_str(),
-                    HubSample::observed(s, self.settings_channel_inventory(h), Instant::now()),
-                )
-            })
+            .map(|(h, s)| (h.as_str(), self.hub_sample(s, include_channels)))
             .collect()
     }
+
+    pub(super) fn ui_settings(&self) -> Value {
+        let include_channels = self.active_settings_hub.is_some();
+        self.settings_snapshot(
+            self.selected_settings_hub(),
+            &self.hub_samples(include_channels),
+            include_channels,
+        )
+        .0
+    }
+
     pub(super) fn settings_for_hub(&self, channel_hub: &str) -> Value {
-        self.settings_snapshot(channel_hub, &self.hub_samples(), true)
+        self.settings_snapshot(channel_hub, &self.hub_samples(true), true)
             .0
     }
 
@@ -917,7 +958,7 @@ impl DaemonService {
         rows: Vec<Value>,
         addresses: &HashMap<&str, Vec<Value>>,
     ) -> Vec<Value> {
-        self.activity_dto_from(rows, addresses, &self.hub_samples())
+        self.activity_dto_from(rows, addresses, &self.hub_samples(false))
     }
 
     fn activity_dto_from(
@@ -1111,7 +1152,7 @@ impl DaemonService {
     }
 
     pub fn snapshot(&self) -> Result<Value, String> {
-        let mut frame = self.snapshot_from(&self.hub_samples(), true)?;
+        let mut frame = self.snapshot_from(&self.hub_samples(true), true)?;
         // Legacy get_snapshot clients read per-candidate commands. Live UI frames
         // and discovery caches carry only the harness-level authority.
         for row in frame["available"].as_array_mut().into_iter().flatten() {
@@ -2011,12 +2052,7 @@ impl DaemonService {
             .slots
             .iter()
             .map(|(name, slot)| {
-                let inventory = if slot.local.is_some() && settings_hub.is_none() {
-                    InventorySample::default()
-                } else {
-                    self.settings_channel_inventory(name)
-                };
-                let sample = HubSample::observed(slot, inventory, Instant::now());
+                let sample = self.hub_sample(slot, settings_hub.is_some());
                 let inventory = sample.inventory;
                 (
                     name,
@@ -2101,7 +2137,7 @@ impl DaemonService {
                 fields.remove(key);
             }
         }
-        let samples = self.hub_samples();
+        let samples = self.hub_samples(false);
         let addresses = self.sample_addresses(&samples);
         let sessions = self.local_sessions(&samples, &addresses)?;
         let inventory = if inspections_changed {
@@ -2222,7 +2258,8 @@ impl DaemonService {
             || self.active_settings_hub.is_some()
             || cached.is_none();
         let result = if full {
-            self.snapshot_from(&self.hub_samples(), self.active_settings_hub.is_some())
+            let include_channels = self.active_settings_hub.is_some();
+            self.snapshot_from(&self.hub_samples(include_channels), include_channels)
         } else {
             self.status_frame(cached.unwrap_or_default(), inspections_changed)
         };

@@ -265,7 +265,7 @@ fn reconnect_refreshes_mcp_before_the_health_ttl_without_replacing_the_slot() ->
 fn surfaces_are_projected_in_app_settings_and_harnesses() -> Result<(), String> {
     let mut f = Fixture::new()?;
     let check = |service: &DaemonService, status| -> Result<(), String> {
-        let snapshot = service.snapshot_from(&service.hub_samples(), false)?;
+        let snapshot = service.snapshot_from(&service.hub_samples(false), false)?;
         for (list, app_settings) in [
             (&snapshot["settings"]["apps"], true),
             (&snapshot["harnesses"], false),
@@ -1566,7 +1566,7 @@ fn hub_projection_reuses_the_captured_authorization_and_human_observation() -> R
         now_ms() + 60_000,
         &Value::Null
     )?);
-    let samples = f.service.hub_samples();
+    let samples = f.service.hub_samples(false);
     let replacement = crate::core::hub::PreparedHubServer::prepare(
         server.address,
         Arc::new(token_auth("second-token")?),
