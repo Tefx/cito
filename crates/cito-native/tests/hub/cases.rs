@@ -4781,6 +4781,36 @@ fn subscriptions_unregister_on_drop_without_waiting_for_an_event() {
     }
 }
 #[test]
+fn full_hub_event_queue_disconnects_only_the_slow_subscriber() {
+    let dir = temp();
+    let hub = test_engine(&dir);
+    let slow = hub.subscribe(None).unwrap();
+    let fast = hub.subscribe(None).unwrap();
+    for sequence in 1..=257 {
+        let write = hub
+            .rpc(
+                "kv_put",
+                &json!({"key":"presence","data":sequence.to_string()}),
+                None,
+            )
+            .unwrap();
+        let event = fast.try_recv().unwrap();
+        assert_eq!(event["type"], "kv");
+        assert_eq!(event["key"], "presence");
+        assert_eq!(event["revision"], write["revision"]);
+        assert_eq!(event["revision"], sequence);
+    }
+    for sequence in 1..=256 {
+        assert_eq!(slow.try_recv().unwrap()["revision"], sequence);
+    }
+    assert!(matches!(
+        slow.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
+    ));
+    assert!(matches!(fast.try_recv(), Err(mpsc::TryRecvError::Empty)));
+}
+
+#[test]
 fn channel_shutdown_kills_descendants_holding_stdout_open() {
     let dir = temp();
     let root = fixture(&dir);
@@ -6536,6 +6566,11 @@ fn http_browser_boundary_and_idle_sse_shutdown() {
         assert!(response.starts_with("HTTP/1.1 413 "), "{response}");
         drop(upload);
 
+        let mut unfinished = TcpStream::connect(&address).unwrap();
+        unfinished
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        write!(unfinished, "POST /v1/rpc HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{{").unwrap();
         let mut clients = Vec::new();
         for _ in 0..3 {
             let mut client = TcpStream::connect(&address).unwrap();
@@ -6565,6 +6600,11 @@ fn http_browser_boundary_and_idle_sse_shutdown() {
             start.elapsed()
         );
         assert!(engine.rpc("account_info", &json!({}), None).is_ok());
+        match unfinished.read(&mut [0]) {
+            Ok(0) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => (),
+            result => panic!("Unfinished request survived Hub shutdown: {result:?}"),
+        }
         drop(clients);
     }
 }

@@ -482,7 +482,7 @@ with open(os.path.join(os.environ['HOME'], 'ui-frames'), 'w') as out:
 }
 
 #[test]
-fn paused_cli_and_mcp_status_discover_sessions_started_after_idle() {
+fn paused_cli_status_reads_cache_while_mcp_status_resolves_the_caller() {
     let f = Fixture::new(json!({"hubs":{"local":{"url":"local://","autoListen":false}}}));
     f.provider("delivered_unconfirmed");
     let provider = f.state.join("plugins/fixture");
@@ -504,14 +504,29 @@ fn paused_cli_and_mcp_status_discover_sessions_started_after_idle() {
         0,
         "A closed daemon with Auto-Listen off starts no background discovery"
     );
-    save("after-idle");
-    let started = std::time::Instant::now();
-    let (ok, output, error) = f.command(NATIVE, &["status", "--json"], "");
-    assert!(ok, "{error}");
-    let snapshot: Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(snapshot["available"][0]["session_id"], "after-idle");
-    assert!(started.elapsed() < std::time::Duration::from_millis(1500));
+    let status = || {
+        let started = std::time::Instant::now();
+        let (ok, output, error) = f.command(NATIVE, &["status", "--json"], "");
+        assert!(ok, "{error}");
+        assert!(started.elapsed() < std::time::Duration::from_millis(1500));
+        serde_json::from_str::<Value>(&output).unwrap()
+    };
+    assert_eq!(status()["available"], json!([]));
+    assert_eq!(calls(), 0, "Cold CLI status must not start discovery");
+    assert_eq!(f.snapshot()["available"][0]["session_id"], "before-idle");
     save("after-cli");
+    let before = calls();
+    let bindings = f.rows("SELECT hub,listener_id,status,listen_mode FROM local_listeners");
+    assert_eq!(status()["available"][0]["session_id"], "before-idle");
+    assert_eq!(
+        calls(),
+        before,
+        "Warm CLI status must not refresh discovery"
+    );
+    assert_eq!(
+        f.rows("SELECT hub,listener_id,status,listen_mode FROM local_listeners"),
+        bindings
+    );
     let before = calls();
     let started = std::time::Instant::now();
     let snapshot = f.tool(
@@ -1928,7 +1943,7 @@ fn setup_inspection_cache_and_hub_rename_migrate_persistent_state() {
         json!({"hub_order":["work","local","blocked"],"hubs":{"local":{"url":"local://"},"work":{"url":"https://hub.example.com","enabled":false}}}),
     );
     f.provider("delivered");
-    f.daemon(&[]);
+    let daemon = f.daemon(&[]);
     assert_initial_fixture_setup(&f, true);
     let count = || {
         fs::read_to_string(f.state.join("plugins/fixture/calls.jsonl"))
@@ -1978,12 +1993,18 @@ fn setup_inspection_cache_and_hub_rename_migrate_persistent_state() {
     );
     db.execute("CREATE TRIGGER reject_rename BEFORE UPDATE ON local_listeners WHEN NEW.hub='blocked' BEGIN SELECT RAISE(ABORT,'injected rename failure'); END",&[]).unwrap();
     let failed = f.action(json!({"op":"setup_save_hub","edit":true,"original_name":"cloud","name":"blocked","url":"https://hub.example.com","enabled":false}));
-    assert_eq!(failed.0, 400);
-    assert!(failed.1.to_string().contains("injected rename failure"));
+    assert_eq!(failed.0, 200, "{failed:?}");
+    assert_eq!(failed.1["committed"], true, "{failed:?}");
+    assert!(failed.1["warning"]
+        .as_str()
+        .unwrap()
+        .contains("injected rename failure"));
     let config: Value = read_json(&f.config);
-    assert!(config["hubs"]["cloud"].is_object());
-    assert!(config["hubs"].get("blocked").is_none());
-    assert_eq!(config["hub_order"], json!(["cloud", "local", "blocked"]));
+    assert!(config["hubs"].get("cloud").is_none());
+    assert_eq!(config["hubs"]["blocked"]["enabled"], false);
+    assert_eq!(config["hub_order"], json!(["blocked", "local"]));
+    assert_eq!(config["pending_hub_rename"]["from"], "cloud");
+    assert_eq!(config["pending_hub_rename"]["to"], "blocked");
     assert!(f.state.join("oidc-token-cloud.json").exists());
     assert!(!f.state.join("oidc-token-blocked.json").exists());
     assert_eq!(
@@ -1991,6 +2012,19 @@ fn setup_inspection_cache_and_hub_rename_migrate_persistent_state() {
             .unwrap()
             .len(),
         1
+    );
+    f.stop(daemon);
+    db.execute("DROP TRIGGER reject_rename", &[]).unwrap();
+    f.daemon(&[]);
+    assert!(read_json(&f.config).get("pending_hub_rename").is_none());
+    assert!(!f.state.join("oidc-token-cloud.json").exists());
+    assert_eq!(
+        fs::read(f.state.join("oidc-token-blocked.json")).unwrap(),
+        b"retained credential"
+    );
+    assert_eq!(
+        f.rows("SELECT hub,message FROM local_signals WHERE signal_id='pending'"),
+        [json!({"hub":"blocked","message":"Keep"})]
     );
 }
 #[test]
@@ -2301,6 +2335,8 @@ fn incomplete_activity_purge_keeps_same_owner_on_fresh_databases() {
     fs::write(f.state.join("activity"), "not a directory").unwrap();
     let (status, receipt) = f.action(json!({"op":"setup_disconnect_all","purge_data":true}));
     assert_eq!(status, 400, "{receipt}");
+    assert_eq!(receipt["ok"], false, "{receipt}");
+    assert_eq!(receipt["committed"], true, "{receipt}");
     assert!(
         receipt.to_string().contains("RESET_INCOMPLETE"),
         "{receipt}"

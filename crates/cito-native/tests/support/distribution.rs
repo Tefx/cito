@@ -446,6 +446,67 @@ fn distribution_versions_native_manifests_and_cask() {
     assert!(v.get("devDependencies").is_none());
 }
 
+#[test]
+fn setup_publishes_private_config_and_cleans_only_owned_sidecars() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let mut f = Fixture::new(json!({}));
+    let external = f.dir.join("profile.json");
+    fs::rename(&f.config, &external).unwrap();
+    f.config = external;
+    f.env
+        .insert("CITO_CONFIG_PATH".into(), f.config.display().to_string());
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    fs::set_permissions(&f.config, fs::Permissions::from_mode(0o644)).unwrap();
+    let backup = f
+        .config
+        .with_extension("json.bak.00000000-0000-4000-8000-000000000001");
+    let ambiguous = f.config.with_extension("json.tmp-01-2-3");
+    let linked = f.config.with_extension("json.tmp-1-2-3");
+    fs::write(&backup, b"stale backup").unwrap();
+    fs::write(&ambiguous, b"unowned").unwrap();
+    symlink(&ambiguous, &linked).unwrap();
+    let setup = |dry| {
+        let mut args = vec!["setup", "--host-name", "desktop", "--json"];
+        if dry {
+            args.push("--dry-run");
+        }
+        let (ok, out, err) = f.command(NATIVE, &args, "");
+        assert!(ok, "{out} {err}");
+    };
+    setup(true);
+    assert_eq!(mode(&f.config), 0o644);
+    assert!(backup.exists());
+    setup(false);
+    assert_eq!(read_json(&f.config)["host_name"], "desktop");
+    assert_eq!(mode(&f.config), 0o600);
+    let generated: Vec<_> = fs::read_dir(&f.dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            *path != backup
+                && path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("profile.json.bak.")
+        })
+        .collect();
+    assert_eq!(generated.len(), 1);
+    assert_eq!(mode(&generated[0]), 0o600);
+    assert!(backup.exists());
+    let (ok, out, err) = f.command(
+        NATIVE,
+        &["setup", "--uninstall", "--purge-data", "--json"],
+        "",
+    );
+    assert!(ok, "{out} {err}");
+    assert!(!f.config.exists());
+    assert!(!backup.exists() && !generated[0].exists());
+    assert_eq!(fs::read(&ambiguous).unwrap(), b"unowned");
+    assert_eq!(fs::read_link(&linked).unwrap(), ambiguous);
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn distribution_signed_ui() {

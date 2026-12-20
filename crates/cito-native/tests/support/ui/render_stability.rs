@@ -1065,6 +1065,57 @@ fn activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply() {
 }
 
 #[test]
+fn activity_reader_preserves_hundreds_of_link_and_rule_blocks() {
+    use std::fmt::Write;
+    use std::time::{Duration, Instant};
+
+    let (f, p) = ui_fixture();
+    send_ui_fixture(&f, p, state());
+    control(&f, p, "open_activity");
+    let mut markdown = String::new();
+    let mut rendered = String::new();
+    for i in 0..320 {
+        let url = format!("https://id.example.com/{i}");
+        write!(markdown, "[{url}]({url})\n\n***\n\n").unwrap();
+        write!(rendered, "{url}\n\n⸻\n\n").unwrap();
+    }
+    markdown.push_str("End of document");
+    rendered.push_str("End of document");
+    let started = Instant::now();
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"activity":[{"hub":"personal","signal_id":"large","listener_id":"inbox","from_user":"alice","from_host_name":"desktop","from_scoped_id":"personal:sender","can_reply":true,"target_harness":"human","target_title":"Inbox","message":markdown,"created_at":"2030-01-01T00:00:00Z","unread":true}],"activity_unread_count":1}),
+    );
+    let snapshot = inspect(&f, p);
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "Reader did not settle well within the oracle deadline: {:?}",
+        started.elapsed()
+    );
+    let reader = snapshot.directory("reader_text");
+    let text = reader["text"]
+        .as_str()
+        .unwrap()
+        .split_once("\n\n")
+        .unwrap_or_else(|| panic!("Reader did not select the message: {}", reader["text"]))
+        .1;
+    assert_eq!(text, rendered);
+    let links: Vec<_> = reader["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|run| run["link"] != "")
+        .collect();
+    assert_eq!(links.len(), 320);
+    for (i, run) in links.into_iter().enumerate() {
+        assert_eq!(run["link"], format!("https://id.example.com/{i}"));
+        assert_eq!(run["text"], run["link"]);
+        assert_eq!(run["attachment"], false);
+    }
+}
+
+#[test]
 fn activity_follows_reader_visibility_without_prefetching_the_compact_list() {
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());

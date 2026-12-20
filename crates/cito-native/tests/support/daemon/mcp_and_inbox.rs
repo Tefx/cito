@@ -3931,13 +3931,13 @@ fn http_early_rejections_deliver_json_with_unread_request_bytes() {
 }
 
 #[test]
-fn health_bypasses_saturated_mcp_worker_slots() {
+fn health_and_shutdown_bypass_saturated_mcp_worker_slots() {
     use std::io::Write;
     use std::net::TcpStream;
     use std::time::{Duration, Instant};
 
     let f = Fixture::new(json!({}));
-    f.daemon(&[]);
+    let process = f.daemon(&[]);
     let ping = json!({"jsonrpc":"2.0","id":1,"method":"ping"});
     // Ping closes the connection. Use a caller-attributed tool call to get
     // a keep-alive receipt, with the next request already queued past idle.
@@ -4002,6 +4002,19 @@ fn health_bypasses_saturated_mcp_worker_slots() {
         assert_eq!(mcp, (503, json!({"error":"Too many daemon requests"})));
         assert_eq!(status, 200, "{health}");
         assert_eq!(health["ok"], true, "{health}");
+        f.signal(process, libc::SIGTERM);
+        // Stop accepting immediately, independently of bounded in-flight frame drain.
+        wait_for(Duration::from_secs(2), || {
+            TcpStream::connect(("127.0.0.1", f.port))
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused)
+        });
+        wait_for(frame_timeout + Duration::from_secs(1), || f.exited(process));
+        for socket in blocked {
+            assert!(
+                !still_blocked(&socket),
+                "Daemon exited without closing a worker socket"
+            );
+        }
         return;
     }
     panic!("Could not confirm all 64 MCP worker slots and probe health within a frame deadline (last confirmed batch: {confirmed})");
@@ -5995,9 +6008,8 @@ fn mcp_and_cli_find_exclude_unjoined_local_candidates() {
     let f = Fixture::new(json!({"hubs":{"local":{"url":"local://","autoListen":false}}}));
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
-    let (ok, out, err) = f.command(NATIVE, &["status", "--json"], "");
-    assert!(ok, "{out} {err}");
-    let snapshot: Value = serde_json::from_str(&out).unwrap();
+    // Populate the cache through the explicit discovery path before checking Find.
+    let snapshot = f.snapshot();
     assert!(
         snapshot["available"]
             .as_array()

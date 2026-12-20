@@ -74,9 +74,11 @@ fn standalone_oidc_rejects_http_loopback_without_explicit_opt_in() {
         "--client-id",
         "fixture",
     ];
-    let rejected = f.spawn(NATIVE, &args, &[]);
-    wait(|| f.exited(rejected));
-    let error = f.output(rejected, true);
+    let (ok, _, error) = f.command(NATIVE, &args, "");
+    assert!(
+        !ok,
+        "The production boundary must reject the insecure issuer"
+    );
     assert!(error.contains("CITO_OIDC_ISSUER must use HTTPS"), "{error}");
     assert!(
         !data.exists(),
@@ -1543,6 +1545,37 @@ fn gui_purge_removes_credentials_idempotency_hub_history_and_personal_profile_da
     assert_eq!(fresh["hubs"][0]["human_control_revision"], 1);
 }
 #[test]
+fn disconnect_and_stop_sharing_preserve_each_others_authority() {
+    let f = Fixture::new(json!({}));
+    let meta = f.provider("delivered");
+    f.daemon(&[]);
+    let port = port();
+    let share = json!({"op":"set_host_hub","enabled":true,"port":port,"bind":"127.0.0.1","auth_mode":"none"});
+    f.action_ok(share);
+    f.tool("cito_listen", json!({"hub":"local","about":"Review"}), meta);
+    let bindings =
+        || f.rows("SELECT listener_id,status FROM local_listeners WHERE harness='fixture'");
+    let active = bindings();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0]["status"], "ACTIVE");
+    assert_eq!(
+        f.action_ok(json!({"op":"set_host_hub","enabled":false}))["committed"],
+        true
+    );
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    assert_eq!(bindings(), active);
+    f.action_ok(json!({"op":"set_host_hub","enabled":true}));
+    assert_eq!(http(port, "/health", None).0, 200);
+    f.action_ok(json!({"op":"setup_disconnect_all"}));
+    assert_eq!(
+        bindings(),
+        [json!({"listener_id":active[0]["listener_id"],"status":"UNLISTENED"})]
+    );
+    assert_eq!(read_json(&f.config)["host_hub"]["enabled"], true);
+    assert_eq!(http(port, "/health", None).0, 200);
+}
+
+#[test]
 fn live_purge_replaces_corrupt_sqlite_and_closes_shared_hub() {
     let f = Fixture::new(json!({}));
     f.provider("delivered");
@@ -2803,6 +2836,29 @@ fn cli_removal_purges_only_removed_hub_across_reload_and_restart() {
             "retained credential"
         );
     }
+}
+
+#[test]
+fn removing_a_hub_preserves_a_case_folded_legacy_credential() {
+    let f =
+        Fixture::new(json!({"hubs":{"work":{"url":"https://hub.example.com","enabled":false}}}));
+    let daemon = f.daemon(&[]);
+    // A legacy file introduced after startup has not yet been migrated.
+    let legacy = f.state.join("oidc-token-Work.json");
+    fs::write(&legacy, b"retained credential").unwrap();
+    assert_eq!(
+        f.action_ok(json!({"op":"setup_remove_hub","hub":"work"}))["committed"],
+        true
+    );
+    assert!(read_json(&f.config)["hubs"].get("work").is_none());
+    assert_eq!(fs::read(&legacy).unwrap(), b"retained credential");
+    f.stop(daemon);
+    f.daemon(&[]);
+    assert!(!legacy.exists());
+    assert_eq!(
+        fs::read(f.state.join("oidc-token-.Work.json")).unwrap(),
+        b"retained credential"
+    );
 }
 
 #[test]
