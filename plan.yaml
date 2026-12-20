@@ -92879,6 +92879,7 @@ phases:
     - packaging/release.py
     depends_on:
     - v119.linux-test-parity-and-consolidate
+    - v119.fix-gate-1
     agent: blind-tester
   - id: v119.gate
     name: 'Phase Gate (FULL): Verify V119 Linux CLI-Only Support (M1..M4, Docs & Guardrails)
@@ -92940,4 +92941,109 @@ phases:
     - site/docs/guide.html
     depends_on:
     - v119.linux-test-parity-and-consolidate
+    - v119.fix-gate-1
     agent: gate-reviewer
+  - id: v119.fix-gate-1
+    name: 'Fix Gate-1 Findings: Login Health Isolation, Caller-Env Browser Launch,
+      Non-macOS Status Guidance & Docs Parity (F1–F3, B1, B3)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      1. [F1 / B1 — Login Request-Validation Health Isolation] `crates/cito-native/src/core/daemon/http_actions/login.rs`,
+      `receipts.rs`: Do not record request-validation login errors (`Hub does not
+      use OIDC sign-in`, disabled Hub rejection) into Hub health/diagnostic state;
+      keep `cito status` `"Connected"` unchanged while returning the request-local
+      error and preserving real OIDC/AppKit Sign In error reporting. Add regression
+      coverage in `daemon/tests.rs` and `tests/hub/login_cases.rs`.
+
+      2. [F2 — Caller-Env Desktop Browser Launch] `crates/cito-native/src/core/cli.rs`,
+      `login.rs`, `daemon/http_actions/login.rs`: With an already-running daemon whose
+      env differs from the CLI caller''s `DISPLAY`/`WAYLAND_DISPLAY`/`CITO_BROWSER_BIN`,
+      ensure desktop `cito login` opens the daemon-generated `authorization_url` using
+      the caller''s own environment (never passing an arbitrary executable path to
+      the daemon over HTTP), keeping the daemon as sole authority for `InteractiveLogin`,
+      `state`/`nonce`/`PKCE S256`, exchange, `0600` cache, and slot adoption (or settling
+      clearly with headless recovery when browser launch fails). Cover in `daemon/tests.rs`,
+      `tests/hub/login_cases.rs`, and `tests/support/daemon/config_and_hubs.rs`.
+
+      3. [F3 / B1 — Non-macOS Status Recovery Copy] `crates/cito-native/src/core/cli.rs`:
+      On Linux/non-macOS, replace unavailable `"Settings → Hubs & Network"` and unconditional
+      macOS companion role-denial guidance in `cito status` with actionable CLI recovery
+      (`cito setup --status` / `cito login --hub <name> [--switch-account]`), preserving
+      macOS guidance on macOS.
+
+      4. [B3 — Public Docs & Architecture Parity] Update `docs/DESIGN.md:137` to list
+      all 12 CLI subcommands (adding `login`), and update `site/docs/architecture.html:229,258,267`
+      `"this Mac"` -> `"this device"` for cross-platform Human attachment commands.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Keep all copy English-only and vendor-/distro-neutral, with zero Pi-specific
+      logic in `crates/cito-native/src/core/`.
+
+      - Audit sibling login/status rejection branches in `http_actions/login.rs`,
+      `receipts.rs`, and `cli.rs` so request-validation failures never pollute Hub
+      diagnostics while real OIDC/AppKit Sign In behavior stays intact.
+
+
+      Boundary:
+
+      - Owner: software-engineer (`implementation`, `modifies_repo`).
+
+      - scope.allowed_paths: ["crates/cito-native/src/core/cli.rs", "crates/cito-native/src/core/login.rs",
+      "crates/cito-native/src/core/daemon/http_actions/login.rs", "crates/cito-native/src/core/daemon/http_actions/receipts.rs",
+      "crates/cito-native/src/core/daemon/tests.rs", "crates/cito-native/tests/hub/login_cases.rs",
+      "crates/cito-native/tests/support/daemon/config_and_hubs.rs", "docs/DESIGN.md",
+      "site/docs/architecture.html"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.lock",
+      "bin/**"]
+
+      - Protected state: `v1..v118` immutable, `version = "0.32.0"` unchanged, zero
+      Git tags/releases/Pages/Homebrew/`/Applications` mutations, `ux/experience-rebuild`
+      only.
+
+      - Rollback class: git revert of worktree commit.
+
+
+      Admit:
+
+      - F1/B1, F2, F3/B1, and B3 verified by targeted unit/integration tests, scoped
+      `rustfmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+      and clean `git diff --check` within `allowed_paths`.
+
+
+      Recovery:
+
+      - If any fix requires a file outside `allowed_paths`, stop and report the exact
+      caller/seam dependency rather than expanding scope silently.'
+    verification: rustfmt --check on touched .rs files; git diff --check; cargo clippy
+      --workspace --all-targets --locked -- -D warnings; targeted cargo test --locked
+      --workspace --lib --bins (login/status/daemon filters) and cargo test --locked
+      --test hub login_cases; verify docs/DESIGN.md:137 lists all 12 CLI subcommands
+      and site/docs/architecture.html:229,258,267 use 'this device'.
+    evidence_template: Commands run + pass counts for rustfmt --check on touched .rs
+      files, git diff --check, clippy, targeted unit & hub login_cases tests; concise
+      proof of F1/F2/F3/B3 fixes and verified docs/DESIGN.md & site/docs/architecture.html
+      lines.
+    refs:
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/login.rs
+    - crates/cito-native/src/core/daemon/http_actions/login.rs
+    - crates/cito-native/src/core/daemon/http_actions/receipts.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/hub/login_cases.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    - docs/DESIGN.md
+    - site/docs/architecture.html
+    depends_on:
+    - v119.linux-test-parity-and-consolidate
+    agent: software-engineer
