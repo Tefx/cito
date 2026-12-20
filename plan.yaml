@@ -92946,7 +92946,7 @@ phases:
   - id: v119.fix-gate-1
     name: 'Fix Gate-1 Findings: Login Health Isolation, Caller-Env Browser Launch,
       Non-macOS Status Guidance & Docs Parity (F1–F3, B1, B3)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -93049,3 +93049,22 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-20T18:54:38.809862Z'
+    done_at: '2026-12-20T19:10:47.814090+00:00'
+    evidence: "- Commit SHA: 65f65ad84c457eb41fc135f46ea795031d04b0a7 (fast-forwarded\
+      \ onto ux/experience-rebuild; worktree and branch removed, RECLAIMED_KB=6412864;\
+      \ CodeGraph synced).\n- git diff --stat 798ffc43..65f65ad8: 8 allowed files\
+      \ changed, 339 insertions, 122 deletions. Version unchanged at 0.32.0.\n- Findings\
+      \ closed:\n  - F1 / blind-verify B1: rejected CLI logins (non-OIDC / disabled)\
+      \ leave Hub status & diagnostics unchanged; AppKit explicit Sign In still enables\
+      \ disabled OIDC Hub.\n  - F2: desktop login opens browser using caller's own\
+      \ env without sending executable path to daemon; daemon remains sole OIDC exchange/cache/adoption\
+      \ authority; opener failure prints authorization URL + SSH forwarding hint for\
+      \ the same session.\n  - F3 / blind-verify B1: non-macOS `cito status` gives\
+      \ CLI recovery copy for unavailable Hubs & role denial; macOS retains companion\
+      \ guidance.\n  - blind-verify B3: docs/DESIGN.md:137 lists all 12 subcommands\
+      \ (incl. login); site/docs/architecture.html:229,258,267 use \"this device\"\
+      \ matching live listen/unlisten help.\n- Verification (software-engineer 4ae44779):\n\
+      \  - macOS: rustfmt --check + git diff --check PASS; Clippy `-D warnings` PASS;\
+      \ 243 unit passed / 1 ignored; 12 targeted native passed.\n  - Linux: 1 status-projection\
+      \ unit + 5 CLI login integration tests passed.\n  - Node (`pi-bridge.mjs` +\
+      \ `site-clipboard.mjs`): 42 passed, 0 failed."
