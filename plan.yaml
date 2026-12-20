@@ -91027,7 +91027,7 @@ phases:
   - id: v115.domain-b-tests-and-consolidation
     name: Add Domain B Integration Tests (B1-13, B1-14, B1-17..B1-19) & Run V115 Consolidation
       Barrier
-    status: claimed
+    status: done
     description: 'step_type: consolidation
 
       repo_change_policy: modifies_repo
@@ -91104,6 +91104,33 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-20T20:10:54.892636Z'
+    done_at: '2026-12-20T20:40:21.280926+00:00'
+    evidence: "## Deliverables & Receipts (v115.domain-b-tests-and-consolidation)\
+      \ — Test Closure Integrated; 2 Production Gaps Routed to v115.fix-consolidation-1\n\
+      - Commit SHA: `ca79fbd3227038bdccb28a864af401e66a60ff2b` (fast-forwarded onto\
+      \ ux/experience-rebuild; worktree and branch removed, RECLAIMED_KB=1856020).\
+      \ 14 files changed, 278 insertions, 22 deletions (tests + staged 0.32.0 release\
+      \ binaries).\n- Domain B integration tests added/updated: interrupted Hub rename\
+      \ recovery across restart; APFS case-safe credential preservation on removal;\
+      \ independent disconnect/stop-sharing; partial purge committed:true; private\
+      \ 0600 config/backup & selective sidecar cleanup; read-only CLI status; shutdown\
+      \ under saturated workers & stalled Hub; subscriber queue overflow isolation;\
+      \ 320 Markdown links/thematic-breaks linear render; LaunchAgent/updater-lock\
+      \ check.\n- Consolidation receipts (software-engineer 16fd0983):\n  - fmt/diff\
+      \ PASS; Clippy `-D warnings` PASS; Swift debug+release `-O -warnings-as-errors`\
+      \ PASS\n  - `cargo test --locked --workspace --lib --bins`: 898 passed, 0 failed,\
+      \ 7 ignored (64.4s)\n  - `cargo nextest run --locked --test native`: 745 passed,\
+      \ 4 failed, 5 skipped (386.6s); focused rerun after 2 fixture fixes: 13 passed,\
+      \ 2 failed (all new tests pass)\n  - `packaging/test_release.py`: 72 passed,\
+      \ 0 failed, 2 skipped; Node: 42 passed, 0 failed\n  - `cargo build --locked\
+      \ --release` (0.32.0): 8/8 strict codesign, isolated smoke PASS, `HeadlessOracle`\
+      \ 0/0, `CITO_UI_RECEIPT_TIMEOUT` 0/0, `CITO_ALLOW_HTTP_OIDC_LOOPBACK` 0/0, `CITO_UI_HEADLESS`\
+      \ **0/1**\n- Gaps blocking v115.gate (routed to v115.fix-consolidation-1):\n\
+      \  1. CLI Hub removal saves removal before calling `setup_remove_hub` on daemon\
+      \ (`core/setup/cli.rs:1215`, `core/daemon/http_actions/prepare.rs:431`), causing\
+      \ `cli_removal_purges_only_removed_hub_across_reload_and_restart` and `dual_default_hub_aliases_allow_cli_removal_and_restart`\
+      \ to fail with `Unknown hub`.\n  2. Release native binary retains `CITO_UI_HEADLESS`\
+      \ (`core/host_hub.rs:106`, `core/setup/relocation.rs:122`)."
   - id: v115.gate
     name: 'Phase Gate (FULL): Verify Domain B Remediation (B1-13, B1-14, B1-17..B1-19)
       & Protected Invariants (no_repo_change)'
