@@ -514,6 +514,8 @@ fn repository_wrappers_dispatch_relocatably_and_test_runner_isolates_environment
 }
 #[test]
 fn relocatable_signed_app_and_installed_shims_work_without_node() {
+    let _desktop = desktop_serial();
+    let _lock = desktop_process_lock();
     fn bundle_bytes(path: &Path) -> u64 {
         let metadata = fs::symlink_metadata(path).unwrap();
         if metadata.is_dir() {
@@ -536,6 +538,7 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
     let mut f = Fixture::new(json!({}));
     f.env
         .insert("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into());
+    f.env.remove("CITO_UI_HEADLESS");
     let caller = f.provider("delivered_unconfirmed");
     let (ok, out, err) = f.command(
         NATIVE,
@@ -624,14 +627,18 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
     fs::write(&obsolete, "retired bundle file").unwrap();
     let obsolete_plugin = f.state.join("runtime/plugins/pi/obsolete");
     fs::write(&obsolete_plugin, "retired staged file").unwrap();
-    let (ok, out, err) = f.command(
-        app.join("Contents/Helpers/cito-native").to_str().unwrap(),
-        &["setup", "--build-app", app.to_str().unwrap(), "--json"],
-        "",
-    );
-    assert!(ok, "In-place app rebuild failed: {out} {err}");
-    check_receipt(&out, app);
-    let moved_pid = check_generation(&f, app, original_pid);
+    let rebuild = |app: &Path, old_pid| {
+        let (ok, out, err) = f.command(
+            app.join("Contents/Helpers/cito-native").to_str().unwrap(),
+            &["setup", "--build-app", app.to_str().unwrap(), "--json"],
+            "",
+        );
+        assert!(ok, "In-place app rebuild failed: {out} {err}");
+        check_receipt(&out, app);
+        wait(|| !cito_native::support::alive(old_pid));
+        check_generation(&f, app, old_pid)
+    };
+    let moved_pid = rebuild(app, original_pid);
     let snapshot = f.snapshot();
     assert_eq!(snapshot["activity_unread_count"], 1);
     assert_eq!(snapshot["composer_reconcile_only"], true);
@@ -702,17 +709,42 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
         fs::read(ui.join("Resources/AppIcon.icns")).unwrap(),
         fs::read(app.join("Contents/Resources/AppIcon.icns")).unwrap()
     );
-    let helper = f.spawn(ui.join("MacOS/cito-ui").to_str().unwrap(), &[], &[]);
-    f.send(helper, json!({"op":"state","hubs":[{"name":"local","status":"connected","auth_mode":"none","user":"alice"}],"listeners":[],"fleet":[],"unread_count":0}));
-    wait(|| f.output(helper, true).contains("state hubs=1 listeners=0"));
-    f.send(helper, json!({"op":"test_inspect_menu"}));
-    // Wait for the real state handler after the unsupported oracle command, so
-    // absence of an inspection response cannot be explained by an unread pipe.
-    f.send(
-        helper,
-        json!({"op":"state","hubs":[],"listeners":[],"fleet":[],"unread_count":0}),
-    );
-    wait(|| f.output(helper, true).contains("state hubs=0 listeners=0"));
+    let binary = ui.join("MacOS/cito-ui");
+    let bytes = fs::read(&binary).unwrap();
+    for excluded in [
+        "HeadlessOracle",
+        "CITO_UI_HEADLESS",
+        "CITO_UI_RECEIPT_TIMEOUT",
+    ] {
+        assert!(
+            !bytes
+                .windows(excluded.len())
+                .any(|w| w == excluded.as_bytes()),
+            "{excluded}"
+        );
+    }
+    let helper = f.spawn(binary.to_str().unwrap(), &["--daemon-stdio"], &[]);
+    // A clean companion confirms staged restart requests on its production pipe.
+    // Distinct decisions bracket the unsupported oracle command on the main run loop.
+    let mut state = snapshot;
+    assert_eq!(state["op"], "state");
+    state["update"]["progress"] = json!("staged");
+    for request in ["before", "after"] {
+        if request == "after" {
+            f.send(helper, json!({"op":"test_inspect_menu"}));
+            state["hubs"] = json!([]);
+        }
+        state["update"]["restart_request"] = json!(request);
+        f.send(helper, state.clone());
+        wait(|| {
+            assert!(!f.exited(helper), "{}", f.output(helper, true));
+            f.frames_for(helper, "confirm_staged_restart").any(|frame| {
+                frame["request_id"] == request
+                    && frame["restart_request"] == request
+                    && frame["confirm"] == true
+            })
+        });
+    }
     assert!(!f.exited(helper), "{}", f.output(helper, true));
     f.eof(helper);
     wait(|| f.exited(helper));
@@ -808,10 +840,13 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
     let (ok, out, err) = f.command(command, &[], "{\"hook_event_name\":\"Stop\"}\n");
     assert!(ok, "{err}");
     assert_eq!(out, "{}\n");
+    let personal = app.with_file_name("Personal.app");
+    fs::rename(app, &personal).unwrap();
+    let personal_pid = rebuild(&personal, moved_pid);
     // Bundle handover launched this daemon outside the fixture's child list.
     // Wait for it to finish shutting down before teardown removes its home.
     f.action_ok(json!({"op":"quit"}));
-    wait(|| unsafe { libc::kill(moved_pid as libc::pid_t, 0) } == -1
+    wait(|| unsafe { libc::kill(personal_pid as libc::pid_t, 0) } == -1
         && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH));
 }
 // The fixture owns only the consent decision and the system Applications root.

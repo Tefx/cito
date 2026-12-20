@@ -428,7 +428,14 @@ fn package_root_for(executable: Option<&Path>) -> PathBuf {
         Path::new(env!("OUT_DIR"))
             .ancestors()
             .nth(3)
-            .is_some_and(|profile| exe.starts_with(profile))
+            .is_some_and(|profile| {
+                exe.starts_with(profile)
+                    || exe
+                        .canonicalize()
+                        .ok()
+                        .zip(profile.canonicalize().ok())
+                        .is_some_and(|(exe, profile)| exe.starts_with(profile))
+            })
     }) {
         return PathBuf::from(DEV_CHECKOUT_ROOT);
     }
@@ -457,9 +464,9 @@ pub(super) fn distribution_override(state: Option<&Path>) -> Option<PathBuf> {
     // Older CLI shims exported a runtime or user root as the built-in directory.
     if state.is_some_and(|s| {
         let user = s.join("plugins");
-        same_plugin_root(&dir, &staged_plugins_dir(s))
+        same_path(&dir, &staged_plugins_dir(s))
             || dir == user
-            || (!user.is_symlink() && same_plugin_root(&dir, &user))
+            || (!user.is_symlink() && same_path(&dir, &user))
     }) {
         return None;
     }
@@ -846,7 +853,7 @@ fn remove_legacy_staged_plugin(
         return false;
     };
     let bundled = bundled.plugin_dir;
-    let alias = same_plugin_root(sub, &bundled);
+    let alias = same_path(sub, &bundled);
     if !alias {
         let Ok(shipped) = read_manifest(&bundled) else {
             return false;
@@ -876,7 +883,7 @@ fn remove_legacy_staged_plugin(
             && !sub
                 .parent()
                 .zip(bundled.parent())
-                .is_some_and(|(a, b)| same_plugin_root(a, b))
+                .is_some_and(|(a, b)| same_path(a, b))
         {
             // Unlink the entry itself, never the plugin directory it points to.
             let _ = fs::remove_file(sub);
@@ -895,7 +902,7 @@ fn remove_legacy_staged_plugin(
     true
 }
 
-pub(super) fn same_plugin_root(left: &Path, right: &Path) -> bool {
+pub(super) fn same_path(left: &Path, right: &Path) -> bool {
     left == right
         || fs::canonicalize(left)
             .ok()
@@ -1003,8 +1010,7 @@ pub(super) fn load_plugins_from_roots(
             .filter(|p| p.is_dir())
             .collect();
         subdirs.sort();
-        let is_user_root =
-            !is_builtin && user_root.is_some_and(|user| same_plugin_root(root, user));
+        let is_user_root = !is_builtin && user_root.is_some_and(|user| same_path(root, user));
         for sub in subdirs {
             if sub.file_name().is_some_and(|name| name == "human") {
                 continue;
@@ -1528,7 +1534,7 @@ fn daemon_health_from_json(config: &NativeConfig, val: &Value) -> Option<DaemonH
         return None;
     }
     let state_dir = obj.get("stateDir").and_then(|v| v.as_str())?;
-    if Path::new(state_dir) != config.state_dir {
+    if !same_path(Path::new(state_dir), &config.state_dir) {
         return None;
     }
     let pid = obj.get("pid").and_then(|v| v.as_i64())?;
@@ -1545,6 +1551,14 @@ fn daemon_health_from_json(config: &NativeConfig, val: &Value) -> Option<DaemonH
     })
 }
 
+// The bundle name is user-selected and survives an in-place exchange under staging.
+pub(super) fn native_app_bundle(executable: &Path) -> Option<&Path> {
+    executable.ancestors().nth(3).filter(|app| {
+        app.extension().is_some_and(|ext| ext == "app")
+            && executable.ends_with("Contents/Helpers/cito-native")
+    })
+}
+
 /// A matching health response alone cannot authorize signaling an arbitrary PID.
 pub fn verify_daemon_process(pid: i32) -> Result<(), String> {
     let invalid = "Cannot verify daemon process ownership and executable";
@@ -1558,9 +1572,13 @@ pub fn verify_daemon_process(pid: i32) -> Result<(), String> {
         return Err(invalid.into());
     }
     let executable = crate::support::process_executable_path(pid).ok_or(invalid)?;
-    let current = env::current_exe().map_err(|_| invalid)?;
-    // A relocation or upgrade may be initiated by another installed bundle.
-    let installed = executable.ends_with("Cito.app/Contents/Helpers/cito-native");
+    // Use the kernel's executable path, not argv[0]. A different installation may
+    // initiate relocation, and current_exe can retain a symlink such as /tmp.
+    if native_app_bundle(&executable).is_none()
+        && !same_path(&executable, &env::current_exe().map_err(|_| invalid)?)
+    {
+        return Err(invalid.into());
+    }
     let command = crate::support::process_command(pid)?;
     let mut args = command.split_terminator('\0');
     let launcher = args.next().map(Path::new).and_then(Path::file_name);
@@ -1569,10 +1587,7 @@ pub fn verify_daemon_process(pid: i32) -> Result<(), String> {
         None => launcher.is_some_and(|name| name == "Cito"),
         _ => false,
     };
-    if !daemon
-        || (executable != current && !installed)
-        || crate::support::process_start(pid).as_ref() != Some(&started)
-    {
+    if !daemon || crate::support::process_start(pid).as_ref() != Some(&started) {
         return Err(invalid.into());
     }
     Ok(())
@@ -2084,6 +2099,16 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn aliased_debug_executable_uses_checkout_resources() {
+        let (root, _) = fixture("/bin/cat");
+        let alias = root.join("launcher");
+        std::os::unix::fs::symlink(env::current_exe().unwrap(), &alias).unwrap();
+        assert_eq!(package_root_for(Some(&alias)), Path::new(DEV_CHECKOUT_ROOT));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2846,6 +2871,12 @@ mod tests {
             &json!({"ok":true,"pid":123,"stateDir":root.join("other")})
         )
         .is_none());
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        assert!(
+            daemon_health_from_json(&config, &json!({"ok":true,"pid":123,"stateDir":alias}))
+                .is_some()
+        );
         let health =
             daemon_health_from_json(&config, &json!({"ok":true,"pid":123,"stateDir":root}))
                 .unwrap();

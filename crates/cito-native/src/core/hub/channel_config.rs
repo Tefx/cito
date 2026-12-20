@@ -19,6 +19,52 @@ pub(super) fn private_identity(plugin: &ChannelPlugin, config: &Value) -> Option
         _ => None,
     }
 }
+
+// Older writers stored identical inbound IDs for manual and redeemed destinations.
+// Upgrade before maintenance expires the receipts; never reconstruct IDs from a destination.
+pub(super) fn migrate_pairing_proofs(c: &Connection, plugin: &ChannelPlugin) -> Result<(), String> {
+    let field = plugin.channel.pairing["privateIdentityField"].as_str();
+    for binding in c.query(
+        "SELECT principal_id,user_config_json FROM hub_human_channels WHERE plugin_id=?
+         AND json_type(user_config_json,'$._paired') IS NOT 'true'
+         AND (json_extract(user_config_json,'$._external_chat_id') IS NOT NULL
+              OR json_extract(user_config_json,'$._external_user_id') IS NOT NULL)",
+        &[json!(plugin.id)],
+    )? {
+        let pid = s(&binding, "principal_id");
+        let mut config = parse(&binding, "user_config_json");
+        let chat = s(&config, "_external_chat_id");
+        let user = s(&config, "_external_user_id");
+        let verified = !chat.is_empty()
+            && !user.is_empty()
+            && field.is_some_and(|key| config[key] == chat)
+            && one(
+                c,
+                "SELECT redemption_json FROM hub_pairing_codes
+                 WHERE plugin_id=? AND principal_id IN (?,?) AND consumed_ms IS NOT NULL
+                   AND redemption_json IS NOT NULL ORDER BY consumed_ms DESC,rowid DESC LIMIT 1",
+                &[
+                    json!(plugin.id),
+                    json!(pid),
+                    json!(alternate_oidc_principal(pid)),
+                ],
+            )?
+            .is_some_and(|row| parse(&row, "redemption_json") == json!([chat, user]));
+        if verified {
+            config["_paired"] = json!(true);
+        } else if let Some(fields) = config.as_object_mut() {
+            fields.remove("_external_chat_id");
+            fields.remove("_external_user_id");
+        }
+        c.execute(
+            "UPDATE hub_human_channels SET user_config_json=?,binding_generation=binding_generation+1
+             WHERE plugin_id=? AND principal_id=?",
+            &[json!(channel_config_json(&config)?), json!(plugin.id), json!(pid)],
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn configured(v: &Value) -> bool {
     match v {
         Value::String(s) => !s.trim().is_empty(),

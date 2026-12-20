@@ -3015,6 +3015,78 @@ fn manual_outbound_destinations_neither_reserve_nor_disclose_inbound_accounts() 
 }
 
 #[test]
+fn legacy_pairing_restart_requires_a_consumed_receipt_for_the_current_binding() -> Result<(), String>
+{
+    for (change, verified) in [
+        ("", true),
+        ("DELETE FROM hub_pairing_codes", false),
+        ("UPDATE hub_pairing_codes SET consumed_ms=NULL", false),
+        ("UPDATE hub_pairing_codes SET principal_id='none#other'", false),
+        ("UPDATE hub_pairing_codes SET plugin_id='other'", false),
+        ("UPDATE hub_pairing_codes SET redemption_json='[\"42\",\"other\"]'", false),
+        ("UPDATE hub_human_channels SET user_config_json=json_set(user_config_json,'$.destination','43')", false),
+    ] {
+        let mut f = Fixture::new();
+        f.hub.set_channels_active(false);
+        let dir = f.dir.join("plugins/sample");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let mut manifest = json!({
+            "id":"sample","kind":"human-channel","displayName":"Sample","command":["/bin/cat"],
+            "pairing":{"supported":true,"privateIdentityField":"destination"},
+            "fields":[{"scope":"user","key":"destination","type":"string","required":true}]
+        });
+        let install = |manifest: &Value| {
+            std::fs::write(dir.join("plugin.json"), manifest.to_string()).map_err(|e| e.to_string())
+        };
+        install(&manifest)?;
+        f.hub.set_plugin_roots(&[f.dir.join("plugins")])?;
+        let pair = |hub: &HubEngine, owner: &str| -> Result<Value, String> {
+            hub.inner.db.execute("INSERT INTO hub_pairing_codes(code,plugin_id,principal_id,owner_user,created_ms,expires_ms) VALUES(?,'sample',?,?,?,?)", &[json!(owner),principal(owner)["principal_id"].clone(),json!(owner),json!(now_ms()),json!(now_ms()+10000)])?;
+            hub.redeem("sample", &json!({"code":owner,"is_private_chat":true,"external_chat_id":"42","external_user_id":"42","user_config_patch":{"destination":"42"}}))
+        };
+        // The pre-upgrade descriptor writes the receipt and inbound IDs but no marker.
+        assert_eq!(pair(&f.hub, "alice")?["ok"], true);
+        let config = |hub: &HubEngine| hub.inner.db.read(|c| {
+            Ok(parse(&channel_binding(c, "sample", "none#alice")?.unwrap(), "user_config_json"))
+        });
+        assert!(config(&f.hub)?.get("_paired").is_none());
+        f.publish(&listener_id("none#alice", "human", "default"), "original")?;
+        f.hub.delivery_result("sample", &json!({"delivery_id":f.reserve("sample")?,"ok":true,"external_msg_id":"part"}))?;
+        if !change.is_empty() {
+            f.hub.inner.db.execute(change, &[])?;
+        }
+        let destination = config(&f.hub)?["destination"].clone();
+        manifest["pairing"]["manualOutboundOnly"] = json!(true);
+        install(&manifest)?;
+        let restart = |f: &mut Fixture| -> Result<(), String> {
+            f.hub.shutdown();
+            f.hub.close_database()?;
+            f.hub = HubEngine::open_with_channels(&f.dir, "none", false)?;
+            Ok(())
+        };
+        restart(&mut f)?;
+        let saved = config(&f.hub)?;
+        assert_eq!(saved["destination"], destination);
+        let reply = |hub: &HubEngine| hub.inbound_reply("sample", &json!({"update_id":"reply","external_chat_id":"42","external_user_id":"42","reply_to_external_msg_id":"part","text":"hello"}));
+        if verified {
+            assert_eq!(saved["_paired"], true);
+            assert_eq!(saved["_external_chat_id"], "42");
+            assert_eq!(saved["_external_user_id"], "42");
+            f.hub.inner.db.execute("DELETE FROM hub_pairing_codes", &[])?;
+            restart(&mut f)?;
+            f.hub.rpc("kv_put", &json!({"key":"sender","data":{"state":"ACTIVE","binding_generation":1}}), None)?;
+            assert!(reply(&f.hub)?["signal_id"].is_string());
+            assert!(pair(&f.hub, "bob").unwrap_err().starts_with("DESTINATION_IN_USE:"));
+        } else {
+            assert_eq!(saved, json!({"destination":destination}), "{change}");
+            assert!(reply(&f.hub).unwrap_err().starts_with("FORBIDDEN:"));
+            assert_eq!(pair(&f.hub, "bob")?["ok"], true);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn authenticated_receipts_precede_fresh_validation_and_bind_intent() -> Result<(), String> {
     let f = Fixture::new();
     let a = principal("alice");

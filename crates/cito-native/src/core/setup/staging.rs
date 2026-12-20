@@ -69,7 +69,7 @@ pub(in crate::core) fn contains_plugin_files(
             }
         }
     }
-    if plugins::same_plugin_root(source, target) {
+    if plugins::same_path(source, target) {
         return true;
     }
     let (Ok(entries), Ok(staged_entries)) = (fs::read_dir(source), fs::read_dir(target)) else {
@@ -140,7 +140,7 @@ pub(super) fn check_staging_paths(state_dir: &Path) -> Result<(), String> {
             Err(error) => return Err(error.to_string()),
         }
     }
-    if plugins::same_plugin_root(&staged_plugins_dir(state_dir), &state_dir.join("plugins")) {
+    if plugins::same_path(&staged_plugins_dir(state_dir), &state_dir.join("plugins")) {
         return Err("Runtime staging cannot share the user plugin directory".into());
     }
     Ok(())
@@ -179,7 +179,7 @@ fn ensure_plugins_staged<'a>(
                 plugin.id
             ));
         }
-        if plugins::same_plugin_root(&source.plugin_dir, &target) {
+        if plugins::same_path(&source.plugin_dir, &target) {
             continue;
         }
         let staged = candidate.join(&plugin.id);

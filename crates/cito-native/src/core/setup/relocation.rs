@@ -126,9 +126,7 @@ pub(super) fn intercept() -> Result<bool, String> {
     let exe = env::current_exe()
         .and_then(fs::canonicalize)
         .map_err(|e| e.to_string())?;
-    let Some(app) = exe.ancestors().nth(3).filter(|p| {
-        p.extension() == Some(OsStr::new("app")) && exe == p.join("Contents/Helpers/cito-native")
-    }) else {
+    let Some(app) = plugins::native_app_bundle(&exe) else {
         return Ok(false);
     };
     handle_bundle_launch(app, Path::new("/Applications"), |mode, detail, topic| {
