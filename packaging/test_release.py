@@ -3,6 +3,7 @@
 import contextlib
 import hashlib
 import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import io
 import json
@@ -10,11 +11,15 @@ import os
 from pathlib import Path
 import plistlib
 import pty
+import select
 import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
+import termios
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -574,6 +579,346 @@ def cask_data(path, appdir="/Applications"):
     return json.loads(result.stdout)
 
 
+def linux_fixture(archive, *, machine=62, changes=None):
+    header = bytearray(64)
+    header[:7] = b"\x7fELF\x02\x01\x01"
+    header[16:20] = b"\x03\x00" + machine.to_bytes(2, "little")
+    pi = "share/cito/plugins/pi"
+    files = {
+        "bin/cito": (header, 0o755),
+        "bin/cito-mcp": (release.MCP_SHIM, 0o755),
+        f"{pi}/bin/cito-plugin-pi": (header, 0o755),
+        f"{pi}/plugin.json": (json.dumps({"version": release.version(), "id": "pi",
+                                          "command": ["./bin/cito-plugin-pi"]}).encode(), 0o644),
+        f"{pi}/package.json": (json.dumps({"version": release.version(),
+                                           "pi": {"extensions": ["./cito-bridge.ts"]}}).encode(), 0o644),
+        f"{pi}/cito-bridge.ts": (b"export {};", 0o644),
+        **(changes or {}),
+    }
+    with tarfile.open(archive, "w:gz") as tar:
+        for name, file in files.items():
+            if file is None:
+                continue
+            data, mode = file
+            entry = tarfile.TarInfo(name)
+            entry.mode = mode
+            if isinstance(data, str):
+                entry.type = tarfile.SYMTYPE
+                entry.linkname = data
+                tar.addfile(entry)
+            else:
+                entry.size = len(data)
+                tar.addfile(entry, io.BytesIO(data))
+    return release.write_checksum(archive)
+
+
+class LinuxTarballTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.archive = self.root / "cito-linux-x86_64.tar.gz"
+
+    def test_both_architectures_validate_checksum_layout_and_extracted_cli(self):
+        for arch, machine in (("x86_64", 62), ("aarch64", 183)):
+            with self.subTest(arch=arch):
+                archive = self.root / f"cito-linux-{arch}.tar.gz"
+                digest = linux_fixture(archive, machine=machine)
+                prefix = self.root / f"{arch} prefix"
+
+                def native(argv, **kwargs):
+                    self.assertEqual(argv, [prefix / "bin/cito", "--version"])
+                    self.assertEqual(argv[0].stat().st_mode & 0o777, 0o755)
+                    self.assertEqual({str(p.relative_to(prefix)) for p in prefix.rglob("*") if p.is_file()}, {
+                        "bin/cito", "bin/cito-mcp", "share/cito/plugins/pi/cito-bridge.ts",
+                        "share/cito/plugins/pi/plugin.json", "share/cito/plugins/pi/package.json",
+                        "share/cito/plugins/pi/bin/cito-plugin-pi",
+                    })
+                    return subprocess.CompletedProcess(argv, 0, f"cito v{release.version()}\n", "")
+
+                with patch.object(release, "run", side_effect=native) as command:
+                    self.assertEqual(release.verify_linux_tarball(archive, prefix=prefix), digest)
+                    command.assert_called_once()
+
+    def test_wrong_architecture_and_non_elf_driver_fail_before_execution(self):
+        for machine, changes in ((183, {}), (62, {"share/cito/plugins/pi/bin/cito-plugin-pi": (b"Darwin binary", 0o755)})):
+            linux_fixture(self.archive, machine=machine, changes=changes)
+            with self.subTest(machine=machine), patch.object(release, "run") as native:
+                with self.assertRaisesRegex(release.ReleaseError, "x86_64 ELF e_machine"):
+                    release.verify_linux_tarball(self.archive)
+                native.assert_not_called()
+
+    def test_rejects_bad_permissions_missing_and_forbidden_members(self):
+        cases = (
+            ("bin/cito-mcp", (release.MCP_SHIM, 0o644), "permissions"),
+            ("share/cito/plugins/pi/package.json", (b"{}", 0o600), "permissions"),
+            ("bin/cito-mcp", (b"#!/bin/sh\n", 0o755), "relocatable cito-mcp shim"),
+            ("bin/cito", ("/bin/sh", 0o755), "Unexpected Linux tarball member"),
+            ("share/cito/plugins/pi/cito-bridge.ts", None, "Missing Linux tarball members"),
+            ("share/cito/plugins/pi/README.md", (b"docs", 0o644), "Unexpected Linux tarball member"),
+            ("share/cito/plugins/claude/plugin.json", (b"{}", 0o644), "Unexpected Linux tarball member"),
+            ("../bin/cito", (b"ELF", 0o755), "Unexpected Linux tarball member"),
+            ("bin", (b"not a directory", 0o755), "Unexpected Linux tarball member"),
+        )
+        for name, file, message in cases:
+            with self.subTest(name=name, message=message), patch.object(release, "run") as native:
+                linux_fixture(self.archive, changes={name: file})
+                with self.assertRaisesRegex(release.ReleaseError, message):
+                    release.verify_linux_tarball(self.archive)
+                native.assert_not_called()
+
+    def test_manifests_cli_and_sidecar_must_match(self):
+        for manifest in ("plugin.json", "package.json"):
+            linux_fixture(self.archive, changes={f"share/cito/plugins/pi/{manifest}": (b'{"version":"0.0.0"}', 0o644)})
+            with self.subTest(manifest=manifest), patch.object(release, "run") as native:
+                with self.assertRaisesRegex(release.ReleaseError, "version does not match"):
+                    release.verify_linux_tarball(self.archive)
+                native.assert_not_called()
+        digest = linux_fixture(self.archive)
+        with patch.object(release, "run", return_value=subprocess.CompletedProcess([], 0, "cito v0.0.0\n", "")):
+            with self.assertRaisesRegex(release.ReleaseError, "CLI version does not match"):
+                release.verify_linux_tarball(self.archive)
+        self.archive.with_suffix(".gz.sha256").write_text(f"{digest}  cito-linux-aarch64.tar.gz\n")
+        with patch.object(release, "run") as native, self.assertRaisesRegex(release.ReleaseError, "checksum.*filename"):
+            release.verify_linux_tarball(self.archive)
+        native.assert_not_called()
+
+    def test_extracted_shell_shim_defaults_and_preserves_endpoint_and_arguments(self):
+        linux_fixture(self.archive)
+        prefix = self.root / "moved prefix"
+        with patch.object(release, "run", return_value=subprocess.CompletedProcess([], 0, f"cito v{release.version()}", "")):
+            release.verify_linux_tarball(self.archive, prefix=prefix)
+        (prefix / "bin/cito").write_text('#!/bin/sh\nprintf "%s\\n" "$CITO_ENDPOINT_PID" "$@"\n')
+        launcher = prefix / "bin/cito-mcp"
+        for endpoint, args, expected in ((None, [], [str(os.getpid()), "mcp-stdio"]),
+                                         ("", [], [str(os.getpid()), "mcp-stdio"]),
+                                         ("1234", ["find", "two words"], ["1234", "find", "two words"])):
+            with self.subTest(endpoint=endpoint, args=args):
+                env = {"PATH": "/usr/bin:/bin"}
+                if endpoint is not None:
+                    env["CITO_ENDPOINT_PID"] = endpoint
+                actual = subprocess.check_output([launcher, *args], env=env, text=True, timeout=5)
+                self.assertEqual(actual.splitlines(), expected)
+
+
+@unittest.skipUnless(sys.platform == "linux" and os.environ.get("CITO_LINUX_TEST_PREFIX"),
+                     "Requires an extracted Linux artifact and the real Pi CLI")
+class LinuxInstalledTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="cito-linux-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.home = self.root / "home"
+        self.pi_home = self.home / ".pi/agent"
+        self.pi_home.mkdir(parents=True)
+        self.state = self.home / "test-profile"
+        self.prefix = Path(os.environ["CITO_LINUX_TEST_PREFIX"])
+        self.cito = self.prefix / "bin/cito"
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            self.port = listener.getsockname()[1]
+        self.env = {**release.isolated_env(self.home), "CITO_STATE_DIR": str(self.state),
+                    "CITO_CONFIG_PATH": str(self.state / "config.json"), "CITO_DAEMON_PORT": str(self.port),
+                    "XDG_CONFIG_HOME": str(self.home / ".config"), "TERM": "xterm-256color", "PI_OFFLINE": "1"}
+
+    def command(self, *argv, stdin=None):
+        result = subprocess.run(argv, env=self.env, cwd=self.root, text=True, input=stdin,
+                                capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def health(self):
+        try:
+            with contextlib.closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=0.5)) as conn:
+                conn.request("GET", "/health")
+                return json.load(conn.getresponse())
+        except (OSError, http.client.HTTPException):
+            return {}
+
+    def ready(self, pid):
+        health = self.health()
+        return (health.get("ok") is True and health.get("stateDir") == str(self.state)
+                and health.get("version") == release.version() and health.get("pid") == pid)
+
+    @contextlib.contextmanager
+    def daemon(self):
+        with (self.root / "daemon.log").open("w+") as log:
+            child = subprocess.Popen([self.cito, "daemon"], cwd=self.root, env=self.env,
+                                     stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+            try:
+                yield child
+            except Exception:
+                log.seek(0)
+                print(log.read(), file=sys.stderr)
+                raise
+            finally:
+                self.stop(child)
+
+    @staticmethod
+    def stop(child):
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
+
+    def test_real_pi_wakes_twice_with_daemon_restart(self):
+        output = json.loads(self.command(self.cito, "setup", "--enable", "pi", "--json"))
+        self.assertTrue(output["ok"], output)
+        staged = self.state / "runtime/plugins/pi"
+        self.assertIn(str(staged), json.loads((self.pi_home / "settings.json").read_text())["packages"])
+        self.assertEqual((staged / "cito-bridge.ts").read_bytes(),
+                         (self.prefix / "share/cito/plugins/pi/cito-bridge.ts").read_bytes())
+
+        model_requests = []
+
+        class Model(BaseHTTPRequestHandler):
+            # Only inference is replaced. Pi, its extension API, and both Cito processes are real.
+            def do_POST(self):
+                if self.path != "/v1/chat/completions":
+                    self.send_error(404)
+                    return
+                model_requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                chunk = {"id": "fixture", "object": "chat.completion.chunk", "created": 1, "model": "smoke",
+                         "choices": [{"index": 0, "finish_reason": "stop",
+                                      "delta": {"role": "assistant", "content": "Smoke response"}}]}
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode())
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), thread.join(timeout=5)))
+        (self.pi_home / "models.json").write_text(json.dumps({"providers": {"fixture": {
+            "baseUrl": f"http://127.0.0.1:{server.server_port}/v1", "api": "openai-completions",
+            "apiKey": "fixture", "models": [{"id": "smoke"}],
+        }}}))
+        sessions = self.root / "sessions"
+        sessions.mkdir()
+        transcript = bytearray()
+        pi = None
+
+        def wait_for(description, predicate):
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                if pi is not None:
+                    if select.select([master], [], [], 0.05)[0]:
+                        try:
+                            transcript.extend(os.read(master, 65536))
+                        except OSError:
+                            if pi.poll() is None:
+                                raise
+                    self.assertIsNone(pi.poll(), transcript[-3000:].decode(errors="replace"))
+                else:
+                    time.sleep(0.05)
+                if value := predicate():
+                    return value
+            self.fail(f"Timed out waiting for {description}. Pi output:\n{transcript[-5000:].decode(errors='replace')}")
+
+        def session_rows():
+            return [json.loads(line) for path in sessions.glob("*.jsonl")
+                    for line in path.read_bytes().splitlines(keepends=True) if line.endswith(b"\n")]
+
+        def online_pi_address():
+            found = json.loads(self.command(self.cito, "find", "--harness", "pi", "--json"))
+            if found["online_count"] == 1:
+                target, = found["listeners"]
+                return target["display_address"]
+            return None
+
+        def wait_for_wake(address, message):
+            sent = json.loads(self.command(self.cito, "send", "--to", address, "--message", message, "--json"))
+            self.assertTrue(sent.get("signal_id"), sent)
+            rows = wait_for(f"persisted notification: {message}", lambda: [row for row in session_rows()
+                if row.get("type") == "custom_message" and row.get("customType") == "cito-notification"
+                and message in str(row.get("content"))])
+            self.assertEqual(len(rows), 1)
+            batch_id = rows[0]["details"]["citoBatchId"]
+            self.assertTrue(batch_id)
+            wait_for(f"Pi wake turn: {message}", lambda: message in json.dumps(model_requests))
+            return batch_id
+
+        with self.daemon() as daemon:
+            wait_for("initial daemon health", lambda: self.ready(daemon.pid))
+            first_pid = daemon.pid
+            init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "fixture", "version": "1"},
+            }}
+            mcp = self.command(self.prefix / "bin/cito-mcp", stdin=json.dumps(init) + "\n")
+            self.assertEqual(json.loads(mcp)["result"]["serverInfo"]["version"], release.version())
+            master, slave = pty.openpty()
+            self.addCleanup(os.close, master)
+            try:
+                termios.tcsetwinsize(slave, (40, 120))
+                pi = subprocess.Popen(["pi", "--model", "fixture/smoke", "--session-dir", sessions, "Initialize smoke session"],
+                                      cwd=self.root, env=self.env, stdin=slave, stdout=slave, stderr=slave,
+                                      start_new_session=True)
+            finally:
+                os.close(slave)
+            self.addCleanup(self.stop, pi)
+            wait_for("staged Pi bridge and initial turn", lambda: (
+                (self.state / "sockets" / f"pi-pid-{pi.pid}.sock").is_socket()
+                and any(row.get("message", {}).get("role") == "assistant"
+                        and "Smoke response" in str(row["message"].get("content")) for row in session_rows())))
+            os.write(master, b"/cito on Release smoke\r")
+            wait_for("/cito on notification", lambda: b"Cito listening as " in transcript or b"Error:" in transcript)
+            self.assertTrue(b"Cito listening as " in transcript, transcript[-3000:].decode(errors="replace"))
+            address = wait_for("online Pi route", online_pi_address)
+            first = wait_for_wake(address, "Inbound smoke signal one")
+
+        with self.daemon() as restarted:
+            self.assertNotEqual(restarted.pid, first_pid)
+            wait_for("restarted daemon health", lambda: self.ready(restarted.pid))
+            self.assertEqual(wait_for("restored online Pi route", online_pi_address), address)
+            second = wait_for_wake(address, "Inbound smoke signal two")
+            self.assertNotEqual(first, second)
+            self.assertEqual([row["details"]["citoBatchId"] for row in session_rows()
+                              if row.get("customType") == "cito-notification"], [first, second])
+
+    def test_login_unit_starts_the_installed_daemon_when_user_bus_exists(self):
+        def systemctl(*args, check=True):
+            return subprocess.run(["systemctl", "--user", "--no-ask-password", *args], check=check,
+                                  text=True, capture_output=True, timeout=15)
+
+        if not shutil.which("systemctl") or systemctl("show-environment", check=False).returncode:
+            self.skipTest("systemd user manager is not reachable")
+        for name in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
+            if name in os.environ:
+                self.env[name] = os.environ[name]
+        setup = json.loads(self.command(self.cito, "setup", "--login-item", "--json"))
+        self.assertTrue(setup["ok"], setup)
+        unit, = (self.home / ".config/systemd/user").glob("cito-daemon-*.service")
+        link = unit.parent / "default.target.wants" / unit.name
+        self.assertEqual(link.resolve(), unit)
+        self.assertNotEqual(systemctl("cat", unit.name, check=False).returncode, 0)
+        try:
+            systemctl("link", "--runtime", unit)
+            systemctl("start", unit.name)
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                pid = int(systemctl("show", "--property=MainPID", "--value", unit.name).stdout)
+                if pid and self.ready(pid):
+                    break
+                time.sleep(0.1)
+            else:
+                self.fail(f"systemd unit did not start the isolated CLI daemon: {self.health()}")
+        finally:
+            release.cleanup_steps(lambda: systemctl("stop", unit.name),
+                                  lambda: systemctl("disable", "--runtime", unit.name),
+                                  lambda: self.command(self.cito, "setup", "--no-login-item", "--json"))
+        self.assertFalse(link.is_symlink())
+        self.assertFalse(unit.exists())
+        self.assertFalse(self.health())
+
+
 class ReleaseAssetTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -587,6 +932,8 @@ class ReleaseAssetTests(unittest.TestCase):
         bundle_fixture(self.app, release.version(), [path.parent.name for path in (release.ROOT / "plugins").glob("*/plugin.json")])
         self.archive.write_bytes(b"opaque DMG fixture")
         release.write_checksum(self.archive)
+        for name, machine in (("cito-linux-x86_64.tar.gz", 62), ("cito-linux-aarch64.tar.gz", 183)):
+            linux_fixture(self.local / name, machine=machine)
         self.remote = {
             path.name: path.read_bytes() for path in self.local.iterdir()
         }
@@ -631,8 +978,11 @@ class ReleaseAssetTests(unittest.TestCase):
             # The next view response models the external publish result.
             return subprocess.CompletedProcess(argv, 0, "", "")
         elif argv[:3] in (["gh", "release", "create"], ["gh", "release", "upload"]):
-            assets = argv[4:6] if argv[2] == "create" else argv[4:5]
-            for asset in assets:
+            if argv[2] == "create":
+                self.assertEqual(argv[4], "--repo")
+                self.assertIn("--draft", argv)
+                self.assertIn("--verify-tag", argv)
+            for asset in argv[4:5] if argv[2] == "upload" else ():
                 self.assertNotIn(asset.name, self.remote)
                 self.remote[asset.name] = asset.read_bytes()
         elif argv[:2] == ["/usr/bin/hdiutil", "attach"]:
@@ -757,7 +1107,8 @@ class ReleaseAssetTests(unittest.TestCase):
                 self.infos = [info]
                 self.commands.clear()
                 destination = self.root / "lookup"
-                with patch.object(sys, "argv", ["release.py", "assets", self.tag, str(destination)]), contextlib.redirect_stdout(io.StringIO()) as stdout:
+                argv = ["release.py", "assets", self.tag, str(destination), "--archive", release.ARCHIVE]
+                with patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()) as stdout:
                     previous = os.umask(0o077)
                     try:
                         self.assertEqual(release.main(), 0)
@@ -782,14 +1133,15 @@ class ReleaseAssetTests(unittest.TestCase):
                     self.assertLess(staple, attach)
 
     def test_publish_retry_reuses_assets_without_emitting_workflow_outputs(self):
-        for draft, names in ((False, None), (True, None), (True, [release.ARCHIVE])):
+        partial = [name for name in self.remote if name not in (release.ARCHIVE + ".sha256", "cito-linux-aarch64.tar.gz", "cito-linux-aarch64.tar.gz.sha256")]
+        for draft, names in ((False, None), (True, None), (True, partial)):
             with self.subTest(draft=draft, names=names):
                 self.commands.clear()
                 info = self.info(draft, names)
                 final = self.info()
                 self.infos = [info, final]
                 if names is not None:
-                    del self.remote[release.ARCHIVE + ".sha256"]
+                    self.remote = {name: payload for name, payload in self.remote.items() if name in names}
                 with contextlib.redirect_stdout(io.StringIO()) as stdout:
                     release.publish(self.tag, self.local)
                 self.assertIn("is published", stdout.getvalue())
@@ -799,7 +1151,7 @@ class ReleaseAssetTests(unittest.TestCase):
                              if argv[:2] == ["gh", "release"] and argv[2] in ("create", "upload", "edit")]
                 expected = ["edit"] if draft else []
                 if names is not None:
-                    expected.insert(0, "upload")
+                    expected[:0] = ["upload"] * 3
                 self.assertEqual(mutations, expected)
                 self.assertEqual(self.infos, [])
 
@@ -836,7 +1188,7 @@ class ReleaseAssetTests(unittest.TestCase):
                         if publishing:
                             release.publish(self.tag, self.local)
                         else:
-                            release.existing_assets(self.tag, self.root / "rejected")
+                            release.existing_assets(self.tag, self.root / "rejected", (release.ARCHIVE,))
                     self.assert_no_mutations()
                     self.assertEqual(self.output.read_text(), "sentinel=yes\n")
                     self.assertEqual(self.infos, [])
@@ -861,14 +1213,47 @@ class ReleaseAssetTests(unittest.TestCase):
                 self.assertFalse(any(argv[0] == "/usr/bin/hdiutil" for argv in self.commands))
                 self.assertEqual(self.output.read_text(), "sentinel=yes\n")
 
-    def test_draft_creation_reads_back_both_assets_before_promotion(self):
+    def test_asset_lookup_recovers_a_partial_draft_without_rebuilding_existing_pairs(self):
+        missing = "cito-linux-aarch64.tar.gz"
+        for name in (missing, missing + ".sha256", "cito-linux-x86_64.tar.gz.sha256"):
+            del self.remote[name]
+        self.infos = [self.info(True)]
+        destination = self.root / "partial"
+        self.assertFalse(release.existing_assets(self.tag, destination))
+        for name in release.asset_names(release.RELEASE_ARCHIVES):
+            recovered = destination / name
+            if name.startswith(missing):
+                self.assertFalse(recovered.exists())
+            else:
+                self.assertEqual(recovered.read_bytes(), (self.local / name).read_bytes())
+        self.assert_no_mutations()
+
+    def test_draft_creation_uploads_and_reads_back_all_six_assets_before_promotion(self):
+        expected = release.asset_names(release.RELEASE_ARCHIVES)
         complete = self.info()
-        self.infos = [None, self.info(True), complete]
+        self.infos = [None, self.info(True, []), complete]
         self.remote.clear()
         with contextlib.redirect_stdout(io.StringIO()):
             release.publish(self.tag, self.local)
-        self.assertEqual([argv[2] for argv in self.commands if argv[:2] == ["gh", "release"]],
-                         ["view", "create", "view", "download", "download", "edit", "view"])
+        commands = [argv for argv in self.commands if argv[:2] == ["gh", "release"]]
+        self.assertEqual([argv[2] for argv in commands],
+                         ["view", "create", "view", *["upload"] * 6, *["download"] * 6, "edit", "view"])
+        self.assertEqual([argv[4].name for argv in commands if argv[2] == "upload"], list(expected))
+        self.assertEqual([argv[argv.index("--pattern") + 1] for argv in commands if argv[2] == "download"], list(expected))
+
+    def test_draft_promotion_requires_every_remote_archive_and_sidecar_to_match(self):
+        for name in (*release.RELEASE_ARCHIVES, "cito-linux-aarch64.tar.gz.sha256"):
+            for partial in (False, True):
+                with self.subTest(name=name, partial=partial):
+                    self.commands.clear()
+                    with patch.dict(self.remote, {name: b"different remote bytes"}):
+                        if partial:
+                            sibling = "x86_64" if "aarch64" in name else "aarch64"
+                            del self.remote[f"cito-linux-{sibling}.tar.gz.sha256"]
+                        self.infos = [self.info(True)]
+                        with self.assertRaisesRegex(release.ReleaseError, "checksum"):
+                            release.publish(self.tag, self.local)
+                    self.assert_no_mutations()
 
     def test_draft_promotion_requires_remote_dmg_bytes_and_matching_sidecar(self):
         checksum = release.ARCHIVE + ".sha256"
@@ -1126,10 +1511,11 @@ class WorkflowAndComposeTests(unittest.TestCase):
         self.assertLess(steps.index(gate), steps.index(upload))
         self.assertLess(steps.index(upload), steps.index(deploy))
 
-    def test_pages_requires_matching_public_dmg_and_checksum(self):
+    def test_pages_requires_matching_public_assets_and_checksums(self):
         expected = release.check_metadata()
         assets = [{"name": name, "state": "uploaded", "size": 1}
-                  for name in (release.ARCHIVE, release.ARCHIVE + ".sha256")]
+                  for archive in ("Cito-macos-arm64.dmg", "cito-linux-x86_64.tar.gz", "cito-linux-aarch64.tar.gz")
+                  for name in (archive, archive + ".sha256")]
         public = {"tag_name": f"v{expected}", "draft": False, "prerelease": False, "assets": assets}
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=release.ROOT, text=True).strip()
         commit = {"type": "commit", "sha": head}
@@ -1166,9 +1552,10 @@ class WorkflowAndComposeTests(unittest.TestCase):
                             {**public, "prerelease": True}, {**public, "assets": None}):
                 with self.subTest(latest=changed), patch.dict(responses, {latest: changed}), self.assertRaises(release.ReleaseError):
                     release.check_pages_release()
-            for asset, sibling in (assets, reversed(assets)):
+            for asset in assets:
+                siblings = [row for row in assets if row != asset]
                 for invalid in ([], [{**asset, "state": "new"}], [{**asset, "size": 0}]):
-                    responses[latest] = {**public, "assets": [sibling, *invalid]}
+                    responses[latest] = {**public, "assets": [*siblings, *invalid]}
                     with self.subTest(missing=asset["name"], invalid=invalid), self.assertRaises(release.ReleaseError):
                         release.check_pages_release()
 
@@ -1178,6 +1565,18 @@ class WorkflowAndComposeTests(unittest.TestCase):
         self.assertNotIn("${{", concurrency["group"])
         self.assertEqual(concurrency["queue"], "max")
         self.assertIs(concurrency.get("cancel-in-progress", False), False)
+
+    def test_release_joins_exact_commit_macos_and_both_linux_builds_before_publish(self):
+        jobs = yaml_data(".github/workflows/release.yml")["jobs"]
+        linux = jobs["linux"]["strategy"]["matrix"]["include"]
+        self.assertEqual({row["arch"] for row in linux}, {"x86_64", "aarch64"})
+        self.assertEqual(set(jobs["release"]["needs"]), {"macos", "linux"})
+        for job in ("macos", "linux", "release"):
+            with self.subTest(job=job):
+                steps = jobs[job]["steps"]
+                checkout, = (step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
+                self.assertEqual(checkout["with"]["ref"], "${{ needs.macos.outputs.sha }}" if job == "release" else "${{ github.sha }}")
+                self.assertEqual(sum("packaging/release.py publish " in step.get("run", "") for step in steps), int(job == "release"))
 
     def test_tap_preflight_rejects_blank_values_before_publish(self):
         steps = yaml_data(".github/workflows/release.yml")["jobs"]["release"]["steps"]

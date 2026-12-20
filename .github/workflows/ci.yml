@@ -1,6 +1,6 @@
 name: CI
 
-on:
+"on":
   push:
     branches: [main]
   pull_request:
@@ -62,3 +62,58 @@ jobs:
           path: build/candidate.zip
           if-no-files-found: error
           retention-days: 14
+
+  linux:
+    name: Check and test Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      RELEASE_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsqlite3-dev ruby
+          npm install --global @earendil-works/pi-coding-agent@1.10.0
+      - name: Cache Cargo downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-downloads-${{ runner.os }}-${{ runner.arch }}-
+      - name: Check release metadata and packaging tests
+        run: |
+          python3 packaging/release.py check
+          python3 -m unittest discover -s packaging -p 'test_*.py' -v
+      - name: Lint and test the Linux workspace
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+      - name: Build the Linux release tarball
+        run: python3 packaging/release.py build-linux "$RELEASE_ARCH" dist
+      - name: Verify the relocated tarball with real Pi and the CLI daemon
+        run: |
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          python3 packaging/release.py verify-linux "dist/cito-linux-$RELEASE_ARCH.tar.gz" --extract-to "$scratch/original"
+          mv "$scratch/original" "$scratch/relocated prefix"
+          CITO_LINUX_TEST_PREFIX="$scratch/relocated prefix" python3 packaging/test_release.py -v LinuxInstalledTests

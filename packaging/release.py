@@ -15,11 +15,31 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 ARCHIVE = "Cito-macos-arm64.dmg"
+LINUX_ARCHIVES = {f"cito-linux-{arch}.tar.gz": (arch, machine)
+                  for arch, machine in (("x86_64", 62), ("aarch64", 183))}
+RELEASE_ARCHIVES = (ARCHIVE, *LINUX_ARCHIVES)
+PI_PREFIX = "share/cito/plugins/pi"
+LINUX_FILES = {
+    "bin/cito": 0o755,
+    "bin/cito-mcp": 0o755,
+    f"{PI_PREFIX}/plugin.json": 0o644,
+    f"{PI_PREFIX}/package.json": 0o644,
+    f"{PI_PREFIX}/cito-bridge.ts": 0o644,
+    f"{PI_PREFIX}/bin/cito-plugin-pi": 0o755,
+}
+MCP_SHIM = b'''#!/bin/sh
+export CITO_ENDPOINT_PID="${CITO_ENDPOINT_PID:-$PPID}"
+if [ "$#" -eq 0 ]; then
+    set -- mcp-stdio
+fi
+exec "$(dirname -- "$0")/cito" "$@"
+'''
 CI_JOB = "Check and build arm64 candidate"
 HOST_MANIFESTS = (
     "claude/.claude-plugin/plugin.json",
@@ -441,13 +461,122 @@ def write_checksum(archive):
 
 
 def verify_checksum(archive, checksum):
+    if archive.name not in RELEASE_ARCHIVES:
+        raise ReleaseError("Unexpected release archive filename.")
     digest = archive_digest(archive)
-    expected = f"{digest}  {ARCHIVE}\n".encode("ascii")
+    expected = f"{digest}  {archive.name}\n".encode("ascii")
     with checksum.open("rb") as stream:
         sidecar = stream.read(len(expected) + 1)
-    if archive.name != ARCHIVE or sidecar[64:] != expected[64:] or sidecar[:64].lower() != expected[:64]:
-        raise ReleaseError("Release checksum does not match the DMG bytes and filename.")
+    if sidecar[64:] != expected[64:] or sidecar[:64].lower() != expected[:64]:
+        raise ReleaseError(f"Release checksum does not match the bytes and filename: {archive.name}.")
     return digest
+
+
+def verify_linux_tarball(archive, *, run_cli=True, prefix=None):
+    if archive.name not in LINUX_ARCHIVES:
+        raise ReleaseError("Unexpected Linux tarball filename.")
+    arch, machine = LINUX_ARCHIVES[archive.name]
+    digest = verify_checksum(archive, archive.with_suffix(".gz.sha256"))
+    expected = version()
+    parents = {str(parent) for name in LINUX_FILES for parent in Path(name).parents} - {"."}
+    with tarfile.open(archive, "r:gz") as tar:
+        files, seen = {}, set()
+        for entry in tar:
+            name = entry.name
+            mode = 0o755 if name in parents and entry.isdir() else LINUX_FILES.get(name)
+            if (mode is None or name in seen or (name in LINUX_FILES
+                    and (entry.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or entry.issparse()))):
+                raise ReleaseError(f"Unexpected Linux tarball member: {name!r}.")
+            if entry.mode != mode:
+                raise ReleaseError(f"Incorrect Linux tarball permissions: {name}.")
+            seen.add(name)
+            if name in LINUX_FILES:
+                files[name] = entry
+        if missing := LINUX_FILES.keys() - files.keys():
+            raise ReleaseError(f"Missing Linux tarball members: {', '.join(sorted(missing))}.")
+        for name in ("bin/cito", f"{PI_PREFIX}/bin/cito-plugin-pi"):
+            with tar.extractfile(files[name]) as stream:
+                header = stream.read(64)
+            if (len(header) != 64 or header[:7] != b"\x7fELF\x02\x01\x01"
+                    or int.from_bytes(header[16:18], "little") not in (2, 3)
+                    or int.from_bytes(header[18:20], "little") != machine):
+                raise ReleaseError(f"Expected {arch} ELF e_machine in {name}.")
+        with tar.extractfile(files["bin/cito-mcp"]) as stream:
+            if stream.read(len(MCP_SHIM) + 1) != MCP_SHIM:
+                raise ReleaseError("Linux tarball requires the relocatable cito-mcp shim.")
+        for manifest in ("plugin.json", "package.json"):
+            with tar.extractfile(files[f"{PI_PREFIX}/{manifest}"]) as stream:
+                data = json.load(stream)
+            if not isinstance(data, dict) or data.get("version") != expected:
+                raise ReleaseError(f"Pi {manifest} version does not match the release version.")
+            if manifest == "plugin.json" and (data.get("id") != "pi"
+                    or data.get("command") != ["./bin/cito-plugin-pi"]):
+                raise ReleaseError("Pi plugin.json does not name the packaged driver.")
+            if manifest == "package.json" and data.get("pi") != {"extensions": ["./cito-bridge.ts"]}:
+                raise ReleaseError("Pi package.json does not declare the packaged extension.")
+        if run_cli:
+            with tempfile.TemporaryDirectory() as directory:
+                home = Path(directory) / "home"
+                home.mkdir()
+                target = prefix if prefix is not None else Path(directory) / "prefix"
+                target.mkdir(parents=True)
+                # Extract only admitted regular files; never restore tar metadata or links.
+                for name, mode in LINUX_FILES.items():
+                    path = target / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    with tar.extractfile(files[name]) as stream, path.open("xb") as output_file:
+                        shutil.copyfileobj(stream, output_file)
+                    path.chmod(mode)
+                actual = run([target / "bin/cito", "--version"], env=isolated_env(home), timeout=15).stdout.strip()
+                if actual != f"cito v{expected}":
+                    raise ReleaseError("Packaged Linux CLI version does not match the release version.")
+    return digest
+
+
+def build_linux(arch, destination):
+    archive = destination / f"cito-linux-{arch}.tar.gz"
+    glibc = os.confstr("CS_GNU_LIBC_VERSION") if sys.platform == "linux" else None
+    if (not glibc or tuple(map(int, glibc.removeprefix("glibc ").split("."))) > (2, 36)
+            or os.uname().machine != arch):
+        raise ReleaseError(f"Build Linux {arch} on a native glibc 2.36 or older runner.")
+    check_metadata()
+    if any(os.path.lexists(path) for path in (archive, archive.with_suffix(".gz.sha256"))):
+        raise ReleaseError("Refusing to overwrite an existing Linux release asset.")
+    target = ROOT / "target"
+    subprocess.run([
+        "cargo", "build", "--release", "--locked", "--target-dir", target, "--bin", "cito-native",
+        "--bin", "cito-plugin-pi",
+    ], cwd=ROOT, env={**os.environ, "RUSTFLAGS": "-D warnings"}, check=True)
+    binary = target / "release/cito-native"
+    dynamic = run(["readelf", "-d", binary]).stdout
+    if not re.search(r"\(NEEDED\).*\[libsqlite3\.so\.0\]", dynamic):
+        raise ReleaseError("Linux CLI must dynamically link libsqlite3.so.0.")
+    destination.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination) as directory:
+        root = Path(directory)
+        shim = root / "cito-mcp"
+        shim.write_bytes(MCP_SHIM)
+        sources = {
+            "bin/cito": binary, "bin/cito-mcp": shim,
+            f"{PI_PREFIX}/bin/cito-plugin-pi": target / "release/cito-plugin-pi",
+        }
+        staged = root / archive.name
+        with tarfile.open(staged, "w:gz") as tar:
+            for name, mode in LINUX_FILES.items():
+                source = sources[name] if name in sources else ROOT / "plugins" / Path(name).relative_to("share/cito/plugins")
+                entry = tar.gettarinfo(str(source), name)
+                if not entry.isfile():
+                    raise ReleaseError(f"Expected a regular build input: {name}.")
+                entry.mode = mode
+                entry.uid = entry.gid = entry.mtime = 0
+                entry.uname = entry.gname = ""
+                with source.open("rb") as stream:
+                    tar.addfile(entry, stream)
+        write_checksum(staged)
+        verify_linux_tarball(staged)
+        staged.replace(archive)
+        staged.with_suffix(".gz.sha256").replace(archive.with_suffix(".gz.sha256"))
+    print(f"Built and verified {archive.name}.")
 
 
 def verify_team_id(artifact):
@@ -584,12 +713,12 @@ def check_pages_release():
             or latest.get("draft") is not False or latest.get("prerelease") is not False):
         raise ReleaseError("Pages metadata must match the latest public stable release.")
     assets = latest.get("assets")
-    if not isinstance(assets, list) or not {ARCHIVE, ARCHIVE + ".sha256"}.issubset(
+    if not isinstance(assets, list) or not set(asset_names(RELEASE_ARCHIVES)).issubset(
         asset.get("name") for asset in assets if isinstance(asset, dict)
         and isinstance(asset.get("name"), str) and asset.get("state") == "uploaded"
         and type(asset.get("size")) is int and asset["size"] > 0
     ):
-        raise ReleaseError("The latest release must serve the DMG and its checksum before Pages deploys.")
+        raise ReleaseError("The latest release must serve every macOS and Linux asset and checksum before Pages deploys.")
 
     # Pages uses a shallow checkout. Resolve the published ref, not target_commitish (often a branch).
     ref = gh(["api", f"repos/{repo}/git/ref/tags/{tag}"])
@@ -676,64 +805,83 @@ def download_asset(tag, directory, name):
     return directory / name
 
 
-def existing_assets(tag, directory):
-    info = release_info(tag)
-    if not info:
-        return False
+def asset_names(archives):
+    return tuple(member for name in archives for member in (name, name + ".sha256"))
+
+
+def admitted_assets(info, archives):
     names = {asset["name"] for asset in info["assets"]}
-    if ARCHIVE not in names:
-        if not info["isDraft"] or names:
-            raise ReleaseError("Existing release assets are incomplete. Reconcile them before retrying.")
+    for name in archives:
+        checksum = name + ".sha256"
+        if name not in names and (checksum in names or not info["isDraft"]):
+            raise ReleaseError(f"Existing release assets are incomplete: missing {name}. Reconcile before retrying.")
+        if checksum not in names and not info["isDraft"]:
+            raise ReleaseError(f"Published release is missing its checksum for {name}; refusing to mutate it.")
+    return names
+
+
+def verify_release_asset(archive, *, run_linux_cli):
+    if archive.name == ARCHIVE:
+        return verify_archive(archive)
+    return verify_linux_tarball(archive, run_cli=run_linux_cli)
+
+
+def existing_assets(tag, directory, archives=RELEASE_ARCHIVES):
+    info = release_info(tag)
+    if info is None:
         return False
-    directory.mkdir(parents=True, exist_ok=True)
-    checksum_name = ARCHIVE + ".sha256"
-    if checksum_name not in names and not info["isDraft"]:
-        raise ReleaseError("Published release is missing its checksum; refusing to mutate it.")
-    archive = download_asset(tag, directory, ARCHIVE)
-    if checksum_name in names:
-        download_asset(tag, directory, checksum_name)
-    else:
-        write_checksum(archive)
-    verify_archive(archive)
-    return True
+    names = admitted_assets(info, archives)
+    for name in archives:
+        if name not in names:
+            continue
+        directory.mkdir(parents=True, exist_ok=True)
+        archive = download_asset(tag, directory, name)
+        if name + ".sha256" in names:
+            download_asset(tag, directory, name + ".sha256")
+        else:
+            write_checksum(archive)
+        # A producer uses one --archive and runs the CLI on its native release runner.
+        verify_release_asset(archive, run_linux_cli=(sys.platform == "linux"
+                             and LINUX_ARCHIVES.get(name, (None,))[0] == os.uname().machine))
+    return all(name in names for name in archives)
 
 
-def verify_remote_assets(tag, digest, *, with_checksum):
+def verify_remote_assets(tag, digests, names):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        archive = download_asset(tag, root, ARCHIVE)
-        if with_checksum:
-            checksum = download_asset(tag, root, ARCHIVE + ".sha256")
-            actual = verify_checksum(archive, checksum)
-        else:
-            actual = archive_digest(archive)
-        if actual != digest:
-            raise ReleaseError("Existing release payload differs; immutable assets will not be replaced.")
+        for name, digest in digests.items():
+            if name not in names:
+                continue
+            archive = download_asset(tag, root, name)
+            checksum_name = name + ".sha256"
+            if checksum_name in names:
+                checksum = download_asset(tag, root, checksum_name)
+                actual = verify_checksum(archive, checksum)
+            else:
+                actual = archive_digest(archive)
+            if actual != digest:
+                raise ReleaseError(f"Existing release payload differs for {name}; immutable assets will not be replaced.")
 
 
 def publish(tag, directory):
-    archive = directory / ARCHIVE
-    checksum = directory / (ARCHIVE + ".sha256")
-    digest = verify_archive(archive)
+    # Native Linux producers have already run the CLI on their own architecture.
+    digests = {name: verify_release_asset(directory / name, run_linux_cli=False) for name in RELEASE_ARCHIVES}
+    expected = asset_names(RELEASE_ARCHIVES)
     info = release_info(tag)
     if info is None:
-        run(["gh", "release", "create", tag, archive, checksum, "--repo", repository(), "--draft", "--verify-tag", "--title", f"Cito {tag}", "--generate-notes"])
+        run(["gh", "release", "create", tag, "--repo", repository(), "--draft", "--verify-tag", "--title", f"Cito {tag}", "--generate-notes"])
         info = release_info(tag)
         if info is None or not info["isDraft"]:
             raise ReleaseError("Created draft could not be read back. Reconcile it before retrying.")
-    names = {asset["name"] for asset in info["assets"]}
-    if archive.name not in names and (names or not info["isDraft"]):
-        raise ReleaseError("Existing release assets are incomplete. Reconcile them before retrying.")
-    if checksum.name not in names and not info["isDraft"]:
-        raise ReleaseError("Published release is missing its checksum; refusing to mutate it.")
-    if archive.name in names and checksum.name not in names:
-        # Check the already uploaded DMG before writing a missing sidecar to a draft.
-        verify_remote_assets(tag, digest, with_checksum=False)
-    for asset in (archive, checksum):
-        if asset.name not in names:
-            run(["gh", "release", "upload", tag, asset, "--repo", repository()])
-    # Read both actual assets back, including after creation or a partial upload.
-    verify_remote_assets(tag, digest, with_checksum=True)
+    names = admitted_assets(info, RELEASE_ARCHIVES)
+    missing = [name for name in expected if name not in names]
+    if missing:
+        # Validate every existing pair (or lone archive) before adding to a partial draft.
+        verify_remote_assets(tag, digests, names)
+        for name in missing:
+            run(["gh", "release", "upload", tag, directory / name, "--repo", repository()])
+    # Read back all payloads and checksums before the single promotion.
+    verify_remote_assets(tag, digests, set(expected))
     if info["isDraft"]:
         pages = gh(["api", "--paginate", "--slurp", f"repos/{repository()}/releases?per_page=100"])
         newer = False
@@ -746,7 +894,7 @@ def publish(tag, directory):
                 continue
         run(["gh", "release", "edit", tag, "--repo", repository(), "--draft=false", f"--latest={str(not newer).lower()}"])
     final = release_info(tag)
-    if final is None or final["isDraft"] or not {ARCHIVE, ARCHIVE + ".sha256"}.issubset({asset["name"] for asset in final["assets"]}):
+    if final is None or final["isDraft"] or not set(expected).issubset({asset["name"] for asset in final["assets"]}):
         raise ReleaseError("Published release could not be verified. Reconcile it before retrying.")
     print(f"Release {tag} is published; existing assets were not overwritten.")
 
@@ -894,6 +1042,13 @@ def main():
     command = commands.add_parser("assets")
     command.add_argument("tag")
     command.add_argument("directory", type=Path)
+    command.add_argument("--archive", choices=RELEASE_ARCHIVES)
+    command = commands.add_parser("build-linux")
+    command.add_argument("arch", choices=[arch for arch, _ in LINUX_ARCHIVES.values()])
+    command.add_argument("directory", type=Path)
+    command = commands.add_parser("verify-linux")
+    command.add_argument("archive", type=Path)
+    command.add_argument("--extract-to", type=Path)
     command = commands.add_parser("sign")
     command.add_argument("app", type=Path)
     command.add_argument("archive", type=Path)
@@ -921,14 +1076,19 @@ def main():
         elif args.command == "candidate":
             candidate(args.sha, args.destination.resolve())
         elif args.command == "assets":
-            output("reused", str(existing_assets(args.tag, args.directory.resolve())).lower())
+            archives = (args.archive,) if args.archive else RELEASE_ARCHIVES
+            output("reused", str(existing_assets(args.tag, args.directory.resolve(), archives)).lower())
+        elif args.command == "build-linux":
+            build_linux(args.arch, args.directory.resolve())
+        elif args.command == "verify-linux":
+            print(verify_linux_tarball(args.archive.absolute(), prefix=args.extract_to))
         elif args.command == "sign":
             notarize(args.app.resolve(), args.archive.absolute())
         elif args.command == "publish":
             publish(args.tag, args.directory.resolve())
         elif args.command == "tap":
             update_tap(args.tag, args.cask.resolve())
-    except (ReleaseError, OSError, ValueError, KeyError) as error:
+    except (ReleaseError, OSError, ValueError, KeyError, tarfile.TarError, EOFError, subprocess.SubprocessError) as error:
         message = str(error) if isinstance(error, ReleaseError) else "Release input or native tool operation failed. No credential values are logged."
         print(f"ERROR: {message}", file=sys.stderr)
         return 1

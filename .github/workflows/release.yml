@@ -1,6 +1,6 @@
 name: Release
 
-on:
+"on":
   push:
     tags: ["v*"]
   workflow_dispatch:
@@ -11,8 +11,7 @@ on:
         type: string
 
 permissions:
-  contents: write
-  actions: read
+  contents: read
 
 concurrency:
   # Serialize publication and tap updates without replacing a pending tag.
@@ -20,14 +19,20 @@ concurrency:
   queue: max
   cancel-in-progress: false
 
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
 jobs:
-  release:
-    name: Sign, notarize, publish, and update Homebrew
+  macos:
+    name: Sign and notarize macOS arm64
     runs-on: macos-15
     timeout-minutes: 60
-    env:
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-      HOMEBREW_TAP_REPOSITORY: Tefx/homebrew-tap
+    permissions:
+      # GitHub hides draft releases without push access, including on readback.
+      contents: write
+      actions: read
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
     steps:
       - name: Require a stable version tag
         run: |
@@ -41,7 +46,7 @@ jobs:
           PY
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -53,21 +58,12 @@ jobs:
           test "$(uname -m)" = arm64
           git fetch origin main
           python3 packaging/release.py validate-tag "$RELEASE_TAG"
-      - name: Require the scoped tap credential before publishing
-        env:
-          HOMEBREW_TAP_SSH_KEY: ${{ secrets.HOMEBREW_TAP_SSH_KEY }}
-        run: |
-          python3 - <<'PY'
-          import os, sys
-          if not os.environ.get('HOMEBREW_TAP_SSH_KEY', '').strip():
-              sys.exit('::error::Configure HOMEBREW_TAP_SSH_KEY with the write-enabled deploy key for the declared tap.')
-          PY
-      - name: Reuse immutable release assets on retry
+      - name: Reuse the immutable macOS release asset on retry
         id: assets
         env:
           GH_TOKEN: ${{ github.token }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: python3 packaging/release.py assets "$RELEASE_TAG" dist
+        run: python3 packaging/release.py assets "$RELEASE_TAG" dist --archive Cito-macos-arm64.dmg
       - name: Locate passing main CI for this exact commit
         if: steps.assets.outputs.reused != 'true'
         id: candidate
@@ -111,12 +107,111 @@ jobs:
         run: |
           ditto -x -k build/candidate.zip build/unsigned
           python3 packaging/release.py sign build/unsigned/Cito.app dist/Cito-macos-arm64.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-arm64
+          path: |
+            dist/Cito-macos-arm64.dmg
+            dist/Cito-macos-arm64.dmg.sha256
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
+  linux:
+    name: Build Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      # Draft readback requires push access. Only the final job mutates releases.
+      contents: write
+    env:
+      RELEASE_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Validate the selected source and metadata
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]]; then
+            echo 'Run the selected tag workflow with --ref matching the tag input.' >&2
+            exit 1
+          fi
+          test "$(uname -m)" = "$RELEASE_ARCH"
+          git fetch origin main
+          python3 packaging/release.py validate-tag "$RELEASE_TAG"
+      - name: Reuse the immutable Linux release asset on retry
+        id: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 packaging/release.py assets "$RELEASE_TAG" dist --archive "cito-linux-$RELEASE_ARCH.tar.gz"
+      - name: Install SQLite build headers
+        if: steps.assets.outputs.reused != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsqlite3-dev
+      - name: Build and verify on the glibc baseline
+        if: steps.assets.outputs.reused != 'true'
+        run: python3 packaging/release.py build-linux "$RELEASE_ARCH" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: |
+            dist/cito-linux-${{ matrix.arch }}.tar.gz
+            dist/cito-linux-${{ matrix.arch }}.tar.gz.sha256
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
+  release:
+    name: Publish the complete release and update Homebrew
+    needs: [macos, linux]
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      HOMEBREW_TAP_REPOSITORY: Tefx/homebrew-tap
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.macos.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Require the scoped tap credential before publishing
+        env:
+          HOMEBREW_TAP_SSH_KEY: ${{ secrets.HOMEBREW_TAP_SSH_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          if not os.environ.get('HOMEBREW_TAP_SSH_KEY', '').strip():
+              sys.exit('::error::Configure HOMEBREW_TAP_SSH_KEY with the write-enabled deploy key for the declared tap.')
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
       - name: Generate the Cask from the final archive checksum
         run: |
           checksum=$(awk '{print $1}' dist/Cito-macos-arm64.dmg.sha256)
           python3 packaging/release.py render-cask --sha256 "$checksum" --output build/cito.rb
           /usr/bin/ruby -c build/cito.rb
-      - name: Publish the verified immutable assets
+      - name: Upload, verify, and promote the complete draft
         env:
           GH_TOKEN: ${{ github.token }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
