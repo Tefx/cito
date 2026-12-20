@@ -91186,6 +91186,7 @@ phases:
     - v115.fix-gate-1-rust
     - v115.fix-gate-1-swift
     - v115.fix-gate-1-stage
+    - v115.fix-gate-2
     agent: gate-reviewer
   - id: v115.fix-consolidation-1
     name: Fix CLI Hub Removal Ordering & Gate CITO_UI_HEADLESS Out of Release 0.32.0
@@ -91549,6 +91550,92 @@ phases:
       \ 4.605s vs 3.0s end-to-end AppKit+IPC+512-run-snapshot bound at `render_stability.rs:1107`;\
       \ previously `> ` took 3.298s at load 17.48 and 2.18s isolated).\n- Spec link:\
       \ v115.fix-gate-1-stage (post-merge release staging for V115-01..V115-05)."
+  - id: v115.fix-gate-2
+    name: Fix V115-03-delta & V115-G3-delta (BlockHTML/Quoted-Rule Linear Batching,
+      Render-Only Scaling Tests & 0.32.0 Re-Stage)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nUpstream Architect Binding Ruling: `local:sig_84c6e22206324783a687b49d06fd25cb`\
+      \ (`PIVOT_PI_DOWN`). Single cohesive Swift + Rust-test + staged-release-binary\
+      \ repair step (zero extra staging hop).\n\nDeliver:\n1. [V115-03-delta] `src/macos/MessageReaderView.swift`\
+      \ — NO lossy literal-degradation ceiling:\n   - Remove the global `.blockHTML`\
+      \ kill switch in `canBatch` (keeping the physical-column guard for `C5` lazy-continuation/elided-title\
+      \ parity intact).\n   - In `batchFences`'s `check.runs` verification loop, enter\
+      \ the fence-marker branch only when `run.inlinePresentationIntent?.contains(.blockHTML)\
+      \ == true && text.contains(fenceToken)` so non-fence `.blockHTML` runs match\
+      \ `baseline[runIndex]` normally.\n   - In `batchFences`'s candidate loop, skip\
+      \ only candidate boundaries directly adjacent to an existing `.blockHTML` run\
+      \ (leaving the remaining dense blocks batched in `O(N)`) while keeping the fail-closed\
+      \ `guard marker == fenceToken` check on mixed coalesced runs.\n   - Unify `standaloneLine`'s\
+      \ `separates` across all `depth >= 0`, unwrapping `tail = afterQuotePrefix(line,\
+      \ depth: depth)` and accepting same-depth `.thematicBreak` neighbors (`tail.drop(while:\
+      \ { $0 == \" \" }).first != \"-\" && ruleMarker(tail)`), preserving CommonMark\
+      \ Setext (`> ---`) safety while allowing `> ***` and `> ___` separators inside\
+      \ quotes at any depth.\n   - Preserve 100% of `C5` parity (exact text/link/attachment/Copy\
+      \ parity + exact `> [one]...` elided-title/lazy-quote fallback witness).\n2.\
+      \ [V115-G3-delta] `crates/cito-native/tests/support/ui/render_stability.rs:1107`:\n\
+      \   - Keep all functional snapshot and semantic link/rule checks in `activity_reader_preserves_hundreds_of_link_and_rule_blocks`,\
+      \ relaxing the host-load-sensitive composite IPC/snapshot deadline (`line 1107`)\
+      \ from `3.0s` to `15s`.\n   - Add a discriminating render-only scalability verification\
+      \ measuring `MessageReaderView.show` directly across `N=128/512/1024` for all\
+      \ 5 families (standalone, quoted, nested quoted, HTML-comment+quoted, quoted+`>\
+      \ ***`) asserting near-linear scaling and all `N` links active.\n3. [Re-stage\
+      \ & Verify]:\n   - Run `cargo fmt --check`, `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`, and both Swift `-O -warnings-as-errors` typechecks (debug\
+      \ `-DCITO_HEADLESS_ORACLE` and release).\n   - Run `cargo build --locked --release`\
+      \ (version `0.32.0`) to stage `bin/cito-native-darwin-arm64`, `bin/cito-ui-darwin-arm64`,\
+      \ and `plugins/*/bin/**`; verify `8/8` strict `codesign --verify --strict`,\
+      \ `0/0` on all 4 release markers (`HeadlessOracle`, `CITO_UI_HEADLESS`, `CITO_UI_RECEIPT_TIMEOUT`,\
+      \ `CITO_ALLOW_HTTP_OIDC_LOOPBACK`), and isolated signed-package `0.32.0` smoke\
+      \ (including both `V115-01` partial-purge probes).\n   - Run complete zero-failure\
+      \ full `cargo nextest run --locked --test native` on the final immutable product-identical\
+      \ candidate commit.\n\nBoundary:\n- Owner: senior-engineer on branch `ux/experience-rebuild`\
+      \ only (version `0.32.0` unchanged; `v1..v114` and other phases strictly untouched;\
+      \ zero tags/releases/Homebrew/Applications mutations).\n- scope.allowed_paths:\
+      \ [\"src/macos/MessageReaderView.swift\", \"crates/cito-native/tests/support/ui/render_stability.rs\"\
+      , \"bin/cito-native-darwin-arm64\", \"bin/cito-ui-darwin-arm64\", \"plugins/*/bin/**\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/Cargo.toml\"\
+      , \"Cargo.toml\", \"packaging/**\"]\n- Rollback class: git revert of worktree\
+      \ commit.\n\nAdmit:\n- `V115-03-delta` and `V115-G3-delta` satisfied with 100%\
+      \ `C5` parity and near-linear `MessageReaderView.show` scaling across `N=128/512/1024`\
+      \ for all 5 families (all `N` links active).\n- `cargo fmt --check`, `cargo\
+      \ clippy --workspace --all-targets -- -D warnings`, both Swift `-O -warnings-as-errors`\
+      \ typechecks, `cargo build --locked --release` (0.32.0), `8/8` strict `codesign\
+      \ --verify --strict`, `0/0` all 4 release markers, isolated signed-package smoke\
+      \ (including both `V115-01` partial-purge probes), full zero-failure `cargo\
+      \ nextest run --locked --test native` on the final immutable candidate commit,\
+      \ and clean `git status --porcelain`.\n\nRecovery:\n- Preserve all `v111` Foundation\
+      \ boundary-fence, elided-title/lazy-quote fallback, and image-ownership contracts;\
+      \ do not introduce any lossy literal-degradation ceiling or mutate files outside\
+      \ `scope.allowed_paths`. Stop and report exact counterexamples if any check\
+      \ fails."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && Swift debug+release -O -warnings-as-errors typechecks && cargo build
+      --locked --release && 8/8 strict codesign && 0/0 release markers (HeadlessOracle,
+      CITO_UI_HEADLESS, CITO_UI_RECEIPT_TIMEOUT, CITO_ALLOW_HTTP_OIDC_LOOPBACK) &&
+      isolated signed-package smoke (incl. both V115-01 partial-purge probes) && cargo
+      nextest run --locked --test native
+    evidence_template: '- Commit SHA & diffstat (allowed_paths only)
+
+      - Render-only MessageReaderView.show N=128/512/1024 timings & active-link counts
+      across all 5 families + C5 parity receipt
+
+      - cargo fmt --check, cargo clippy --workspace --all-targets -- -D warnings,
+      Swift debug+release -O -warnings-as-errors receipts
+
+      - cargo build --locked --release (0.32.0), 8/8 strict codesign, 0/0 all 4 release
+      markers, isolated signed-package smoke (incl. both V115-01 partial-purge probes)
+
+      - Complete zero-failure cargo nextest run --locked --test native receipt on
+      final candidate commit'
+    refs:
+    - src/macos/MessageReaderView.swift
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    - bin/cito-native-darwin-arm64
+    - bin/cito-ui-darwin-arm64
+    depends_on:
+    - v115.fix-gate-1-stage
+    agent: senior-engineer
 - id: v116
   name: 'V116 Domain C Remediation: Channels, Telegram, Webhooks & Built-in Plugins
     (B1-15, B1-16) [REQUIRES_SKILL: dse-closure]'
