@@ -89604,7 +89604,7 @@ phases:
   - id: v114.auth-http-protocol
     name: Harden Auth/OIDC/JWKS, HTTP/MCP Framing, Identity Collisions & Wake Card
       Fence (B1-01 helper, B1-03/04/06/07/08)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-01 shared helper]: Implement OS process ownership\
       \ verification helper in `crates/cito-native/src/core/plugins.rs` (or `core/primitives`)\
@@ -89677,6 +89677,47 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-20T11:10:42.366840Z'
+    done_at: '2026-12-20T11:32:42.132605+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 903eecd2026dfab886a0f7325d58a1f0dc21f7cc (rebased from 018b94c09fc79241f5263d21ecf2ab2b93ad3817
+      onto ux/experience-rebuild HEAD and fast-forwarded; worktree .vectl/worktrees/v114-auth-http-protocol
+      and branch removed, RECLAIMED_KB=2226336).
+
+
+      Changes verified via git diff --stat (10 files strictly within allowed_paths):
+
+      - B1-01 shared helpers: plugins::verify_daemon_process, publish_loopback_secret,
+      read_loopback_secret, LOOPBACK_AUTH_HEADER; stop_daemon enforces process verification;
+      POST helpers attach published secret.
+
+      - B1-03: Cleared saved hub tokens on CITO_HUB_URL/CITO_NATS_URL override mismatch;
+      gated HTTP loopback OIDC strictly behind debug opt-in CITO_ALLOW_HTTP_OIDC_LOOPBACK=1
+      / cfg(test).
+
+      - B1-04: Preserved unexpired JWKS on unparseable refresh and isolated bad JWK;
+      prevented duplicate browser launch; retained rotated refresh token; APFS case-collision-safe
+      login::cache_path + migrate_legacy_cache_names; OAuth loopback header deadline
+      & deduplicated query params.
+
+      - B1-06: identity::match_human_handle + display_address_for; HTTP 403 never
+      falls back to local Hub.
+
+      - B1-08: http_boundary::DeadlineStream::clamped, strict header/Host/Content-Length
+      validation, IPv4-mapped IPv6 normalization, mcp_protocol::validate_mcp_protocol_version,
+      run_mcp_stdio -32600/params:null/trailing newline framing.
+
+
+      Verification (senior-engineer 1afbbff2):
+
+      - cargo fmt --check && git diff --check -> PASS; cargo clippy --workspace --all-targets
+      -- -D warnings -> 0 warnings.
+
+      - Required lib cone -> 143 passed, 0 failed, 2 ignored; primitives/bin tests
+      -> 8 passed; native stdio smoke -> PASS.
+
+      - Production Rust AST SCC census -> 26 layers, 76 files, 129 edges, 0 SCCs >
+      1.'
   - id: v114.sqlite-state-and-wake-fence
     name: Harden SQLite v7 Markers/NULL Extraction/URIs, Retired-Hub State Partitioning
       & Pre-Spawn Wake Retry (B1-07, B1-09 state, B1-12)
