@@ -89984,3 +89984,444 @@ phases:
     depends_on:
     - v115.domain-b-tests-and-consolidation
     agent: gate-reviewer
+- id: v116
+  name: 'V116 Domain C Remediation: Channels, Telegram, Webhooks & Built-in Plugins
+    (B1-15, B1-16) [REQUIRES_SKILL: dse-closure]'
+  status: locked
+  gate: 'All Domain C findings (B1-15, B1-16) closed on ux/experience-rebuild (version
+    0.32.0 unchanged; v1..v115 preserved): Telegram per-chunk POST generation/revocation
+    fence, external_reply no-fallback, bare 408/400 no-duplicate-POST, SQLite transient
+    vs terminal ACK distinction, per-update JSON validation & out-of-order/wrapped
+    batches, local 429 cooldown retry-budget preservation, busy-slot feedback & contact/location
+    guidance, human_rpc binding check before stopping worker, Webhook HTTP 200 oversized-body
+    settlement, 429/410 TTL renewal preservation, post-TLS expiry recheck & 1xx/103
+    skipping (B1-15); atomic_write_checked parent fsync, 30s wake lease renewal &
+    old wake child exit verification, nested Git/Codex cancelable PGID & wake drain
+    before wake.lock deletion, complete Claude/Antigravity/Codex/Pi plugin fixes,
+    and plugin_support/subprocess UDS/bridge/PID/worktree/cache/UTF-8/Node-arg/proc-stat/stdin/NUL/channel-key
+    fixes (B1-16). Full v116 barrier passes and independent gate-reviewer emits PHASE_GATE
+    / FULL PASS (gate.report.v2, 0 exemptions).'
+  context: 'Pinned base_commit: 35299cc271880e3a5a9289a419ac5f48e1eaf9eb on branch
+    ux/experience-rebuild (version 0.32.0). Domain C remediation phase (`depends_on:
+    v115`, transitively `v113`) closing Tier 1 [CONTRACT / WIRE] findings B1-15 (Telegram,
+    human_rpc binding, Webhooks, HTTP 1xx transport) and B1-16 (plugin_support, subprocess,
+    receiver wake leases, and all four built-in agent plugins: Claude, Antigravity,
+    Codex, Pi). Hard Guardrails: ux/experience-rebuild only (main untouched); version
+    0.32.0 unchanged; zero tags/releases/Pages/Homebrew//Applications mutations; zero
+    integration-specific logic in core/ or src/macos/ (all integration specifics live
+    strictly inside plugins/<id>/); preserve unified HubEngine, symmetric Node <->
+    Hub <-> Channels, v110/v111 Inbox contracts, and v112 build/test velocity; English-only/vendor-neutral
+    prose; v1..v115 strictly untouched.'
+  depends_on:
+  - v115
+  steps:
+  - id: v116.plugin-substrate-and-wake-lease
+    name: Harden Plugin Substrate, Subprocess PGID/UDS/Argv Guards & 30s Wake Lease
+      Lifecycle (B1-16 Substrate)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [B1-16 Shared Plugin Substrate, Subprocess & Wake\
+      \ Lease]:\n  1. Fsync parent directory in `atomic_write_checked` (`crates/cito-native/src/plugin_support*`).\n\
+      \  2. Keep wake lease renewal strictly within the 30s lease window and verify\
+      \ old wake child exit before reclaiming after restart (`core/receiver.rs:68,505`,\
+      \ `core/state.rs:554`).\n  3. Keep nested Git / Codex subprocesses inside the\
+      \ parent cancelable PGID (`crates/cito-native/src/support/subprocess.rs:111,136`)\
+      \ and drain any live wake before Disconnect deletes `wake.lock`.\n  4. Harden\
+      \ `plugin_support*` & `support/subprocess.rs`:\n     - Close stale UDS unlink\
+      \ race.\n     - Honor remaining deadline in `deliver_uds`.\n     - Guard scalar\
+      \ bridge frames safely.\n     - Enforce PID hint / PID-reuse identity pairing.\n\
+      \     - Support `git_metadata` `config.worktree`.\n     - Provide read-only\
+      \ cache fallback.\n     - Fail closed on non-UTF-8 path env vars.\n     - Fix\
+      \ Node flag-value argument parsing.\n     - Handle Linux `/proc/stat` truncated\
+      \ UTF-8 safely.\n     - Verify full stdin writes, reject NUL bytes in argv,\
+      \ and reject duplicate/colliding channel field keys.\n- Hard Guardrails: zero\
+      \ integration-specific logic (`claude`/`codex`/`telegram`/`pi`/`antigravity`)\
+      \ inside `core/`; preserve SQLite `PRAGMA user_version = 7` and `v110/v111`\
+      \ `state/activity.rs` contracts.\n\nBoundary:\n- Owner: senior-engineer on branch\
+      \ ux/experience-rebuild only.\n- scope.allowed_paths: [\"crates/cito-native/src/plugin_support.rs\"\
+      , \"crates/cito-native/src/plugin_support/**\", \"crates/cito-native/src/support/subprocess.rs\"\
+      , \"crates/cito-native/src/core/receiver.rs\", \"crates/cito-native/src/core/receiver_tests.rs\"\
+      , \"crates/cito-native/src/core/state.rs\", \"crates/cito-native/src/core/state/**\"\
+      , \"crates/cito-native/src/core/state_tests.rs\"]\n- scope.blocked_paths: [\"\
+      plan.yaml\", \"crates/cito-native/src/core/hub*\", \"crates/cito-native/src/core/transport*\"\
+      , \"crates/cito-native/src/core/daemon/**\", \"plugins/**\", \"src/macos/**\"\
+      , \"crates/cito-native/tests/**\", \"bin/**\"]\n- Rollback class: git revert\
+      \ of worktree commit.\n\nAdmit:\n- Discriminating unit tests verify parent fsync,\
+      \ 30s wake lease renewal & old child exit check, cancelable PGID, UDS unlink\
+      \ race & remaining deadline, scalar bridge guard, PID identity pairing, `config.worktree`,\
+      \ read-only cache fallback, non-UTF-8 env fail-closed, Node arg parsing, `/proc/stat`\
+      \ UTF-8, full stdin write, NUL argv rejection, and duplicate channel field keys;\
+      \ `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,\
+      \ and `cargo test --locked --workspace --lib -- plugin_support support::subprocess\
+      \ core::receiver core::state` pass.\n\nRecovery:\n- Keep `plugin_support` APIs\
+      \ clean for downstream Wave 2 per-plugin consumers (`claude`, `antigravity`,\
+      \ `codex`, `pi`)."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && cargo test --locked --workspace --lib -- plugin_support support::subprocess
+      core::receiver core::state
+    evidence_template: "## Deliverables & Receipts (v116.plugin-substrate-and-wake-lease)\n\
+      - Commit SHA: `<sha>`\n- B1-16 substrate/subprocess/wake-lease invariants closed:\
+      \ `<checklist>`\n- Verification commands & results:\n  - `cargo fmt --check`:\
+      \ `<result>`\n  - `cargo clippy --workspace --all-targets -- -D warnings`: `<result>`\n\
+      \  - `cargo test --locked --workspace --lib -- plugin_support support::subprocess\
+      \ core::receiver core::state`: `<passed/failed>`\n- Gaps / notes: `<none or\
+      \ explicit list>`"
+    refs:
+    - crates/cito-native/src/plugin_support.rs
+    - crates/cito-native/src/support/subprocess.rs
+    - crates/cito-native/src/core/receiver.rs
+    - crates/cito-native/src/core/state.rs
+    agent: senior-engineer
+  - id: v116.telegram-and-webhooks
+    name: Harden Telegram Delivery/Reply/Batching, human_rpc Worker Fencing, Webhooks
+      & HTTP 1xx Skipping (B1-15)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [B1-15 Telegram, Human Channel Worker & Webhooks/Transport]:\n\
+      \  1. `plugins/telegram/native.rs`:\n     - Fence per-chunk Telegram POSTs against\
+      \ binding generation / revocation so revoked bindings stop mid-message cleanly.\n\
+      \     - Stop falling back `external_reply` to the latest sender.\n     - Do\
+      \ not duplicate-POST on bare HTTP `408` / `400`.\n     - Distinguish transient\
+      \ SQLite failure from terminal negative ACK on user replies.\n     - Validate\
+      \ per-update JSON before advancing `update_id` and handle out-of-order / wrapped\
+      \ update batches safely.\n     - Do not burn retry budget on local `429` cooldown.\n\
+      \     - Avoid dropping pairing/reply feedback on busy slots and add clear English\
+      \ guidance for contact/location attachments.\n  2. `crates/cito-native/src/core/hub*`\
+      \ (`:1741,1960,2577,2880`): verify `human_rpc` binding before stopping a live\
+      \ channel worker.\n  3. `crates/cito-native/src/core/hub/event_push.rs:393,485,588`:\
+      \ settle Webhook HTTP `200` regardless of oversized non-challenge response body;\
+      \ preserve in-flight `429` / `410` across TTL renewal; recheck expiry after\
+      \ TLS connect.\n  4. `crates/cito-native/src/core/transport.rs:526,795`: skip\
+      \ `1xx` (`103 Early Hints`, etc.) informational HTTP responses cleanly.\n- Hard\
+      \ Guardrails: zero integration-specific logic inside `core/hub*` or `core/transport.rs`\
+      \ (Telegram rules stay strictly inside `plugins/telegram/**`); preserve unified\
+      \ `HubEngine` and `v114` Telegram pairing identity isolation (`B1-05`).\n\n\
+      Boundary:\n- Owner: senior-engineer on branch ux/experience-rebuild only.\n\
+      - scope.allowed_paths: [\"plugins/telegram/**\", \"crates/cito-native/src/core/hub.rs\"\
+      , \"crates/cito-native/src/core/hub/**\", \"crates/cito-native/src/core/transport.rs\"\
+      , \"crates/cito-native/src/core/transport_tests.rs\"]\n- scope.blocked_paths:\
+      \ [\"plan.yaml\", \"crates/cito-native/src/plugin_support*\", \"crates/cito-native/src/support/subprocess.rs\"\
+      , \"crates/cito-native/src/core/receiver*\", \"crates/cito-native/src/core/state*\"\
+      , \"crates/cito-native/src/core/daemon/**\", \"plugins/claude/**\", \"plugins/antigravity/**\"\
+      , \"plugins/codex/**\", \"plugins/pi/**\", \"src/macos/**\", \"crates/cito-native/tests/**\"\
+      , \"bin/**\"]\n- Rollback class: git revert of worktree commit.\n\nAdmit:\n\
+      - Discriminating unit tests verify every Telegram, `human_rpc`, Webhook `200`/`429`/`410`/post-TLS\
+      \ expiry, and HTTP `1xx` skipping invariant; `cargo fmt --check`, `cargo clippy\
+      \ --workspace --all-targets -- -D warnings`, and `cargo test --locked --workspace\
+      \ --lib -- core::hub core::transport` + `cargo test --locked --bin cito-plugin-telegram`\
+      \ pass.\n\nRecovery:\n- Keep all edits strictly within Telegram plugin, Hub,\
+      \ and Transport paths."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && cargo test --locked --workspace --lib -- core::hub core::transport
+      && cargo test --locked --bin cito-plugin-telegram
+    evidence_template: "## Deliverables & Receipts (v116.telegram-and-webhooks)\n\
+      - Commit SHA: `<sha>`\n- B1-15 invariants closed: `<checklist>`\n- Verification\
+      \ commands & results:\n  - `cargo fmt --check`: `<result>`\n  - `cargo clippy\
+      \ --workspace --all-targets -- -D warnings`: `<result>`\n  - `cargo test --locked\
+      \ --workspace --lib -- core::hub core::transport` & `cargo test --locked --bin\
+      \ cito-plugin-telegram`: `<passed/failed>`\n- Gaps / notes: `<none or explicit\
+      \ list>`"
+    refs:
+    - plugins/telegram/native.rs
+    - plugins/telegram/plugin.json
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/event_push.rs
+    - crates/cito-native/src/core/transport.rs
+    agent: senior-engineer
+  - id: v116.plugin-claude
+    name: 'Harden Built-in Claude Plugin: Profile Hooks, Dual-Config Atomic Commit,
+      Token/ACK/Badge/Title Fixes (B1-16 Claude)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [B1-16 Claude Plugin (`plugins/claude/**`, `bin/cito-claude-hook.rs`,\
+      \ `bin/cito-plugin-claude.rs`)]:\n  1. Bind non-default profile (`CITO_STATE_DIR`\
+      \ / profile selector) in generated hook and MCP commands.\n  2. Perform atomic\
+      \ dual-config commit so Claude config updates never leave split/corrupted settings.\n\
+      \  3. Match strictly Cito-owned hooks only when updating or removing hooks.\n\
+      \  4. Do not overwrite a newer hook token from a stale sidecar.\n  5. Never\
+      \ render `EXPIRED_UNSENT` payloads.\n  6. Do not let a revoked batch block SQLite\
+      \ ACK fallback.\n  7. Bound standalone rows.\n  8. Honor `wake: false`.\n  9.\
+      \ Preserve custom titles in transcripts > 128 KiB.\n  10. Clear badge on session\
+      \ exit.\n- Hard Guardrails: English-only diagnostics with vendor-neutral examples;\
+      \ all Claude-specific logic lives strictly inside `plugins/claude/**` and its\
+      \ plugin binary entrypoints.\n\nBoundary:\n- Owner: software-engineer on branch\
+      \ ux/experience-rebuild only.\n- scope.allowed_paths: [\"plugins/claude/**\"\
+      , \"crates/cito-native/src/bin/cito-claude-hook.rs\", \"crates/cito-native/src/bin/cito-plugin-claude.rs\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/src/core/**\"\
+      , \"plugins/antigravity/**\", \"plugins/codex/**\", \"plugins/pi/**\", \"plugins/telegram/**\"\
+      , \"src/macos/**\", \"crates/cito-native/tests/**\", \"bin/**\"]\n- Rollback\
+      \ class: git revert of worktree commit.\n\nAdmit:\n- Unit tests cover all 10\
+      \ Claude plugin invariants above; `cargo fmt --check`, `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`, and `cargo test --locked --bin cito-plugin-claude\
+      \ --bin cito-claude-hook` pass.\n\nRecovery:\n- Keep edits strictly scoped to\
+      \ Claude plugin paths; rely on Wave 1 `plugin_support` primitives for UDS/atomic-write/PID\
+      \ helpers."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && cargo test --locked --bin cito-plugin-claude --bin cito-claude-hook
+    evidence_template: "## Deliverables & Receipts (v116.plugin-claude)\n- Commit\
+      \ SHA: `<sha>`\n- B1-16 Claude checklist (1..10): `<checklist>`\n- Verification\
+      \ commands & results:\n  - `cargo fmt --check`: `<result>`\n  - `cargo clippy\
+      \ --workspace --all-targets -- -D warnings`: `<result>`\n  - `cargo test --locked\
+      \ --bin cito-plugin-claude --bin cito-claude-hook`: `<passed/failed>`\n- Gaps\
+      \ / notes: `<none or explicit list>`"
+    refs:
+    - plugins/claude/native.rs
+    - plugins/claude/plugin.json
+    - crates/cito-native/src/bin/cito-claude-hook.rs
+    - crates/cito-native/src/bin/cito-plugin-claude.rs
+    depends_on:
+    - v116.plugin-substrate-and-wake-lease
+    agent: software-engineer
+  - id: v116.plugin-antigravity
+    name: 'Harden Built-in Antigravity Plugin: Workspace Attribution, PreInvocation,
+      Jetbox Timeout & user_turn Clock (B1-16 Antigravity)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [B1-16 Antigravity Plugin (`plugins/antigravity/**`, `bin/cito-plugin-antigravity.rs`)]:\n\
+      \  1. Fix `$HOME` and multi-root workspace attribution.\n  2. Perform CLI `PreInvocation`\
+      \ post-check before treating invocation as committed.\n  3. Write offline status\
+      \ cleanly on Jetbox timeout.\n  4. Preserve adjacent MCP directory entries on\
+      \ Disconnect.\n  5. Advance `user_turn` version on equal max clock so concurrent/same-tick\
+      \ turns are never dropped.\n- Hard Guardrails: English-only diagnostics with\
+      \ vendor-neutral examples; all Antigravity-specific logic lives strictly inside\
+      \ `plugins/antigravity/**` and its plugin binary entrypoint.\n\nBoundary:\n\
+      - Owner: software-engineer on branch ux/experience-rebuild only.\n- scope.allowed_paths:\
+      \ [\"plugins/antigravity/**\", \"crates/cito-native/src/bin/cito-plugin-antigravity.rs\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/src/core/**\"\
+      , \"plugins/claude/**\", \"plugins/codex/**\", \"plugins/pi/**\", \"plugins/telegram/**\"\
+      , \"src/macos/**\", \"crates/cito-native/tests/**\", \"bin/**\"]\n- Rollback\
+      \ class: git revert of worktree commit.\n\nAdmit:\n- Unit tests cover all 5\
+      \ Antigravity plugin invariants above; `cargo fmt --check`, `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`, and `cargo test --locked --bin cito-plugin-antigravity`\
+      \ pass.\n\nRecovery:\n- Keep edits strictly scoped to Antigravity plugin paths."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && cargo test --locked --bin cito-plugin-antigravity
+    evidence_template: "## Deliverables & Receipts (v116.plugin-antigravity)\n- Commit\
+      \ SHA: `<sha>`\n- B1-16 Antigravity checklist (1..5): `<checklist>`\n- Verification\
+      \ commands & results:\n  - `cargo fmt --check`: `<result>`\n  - `cargo clippy\
+      \ --workspace --all-targets -- -D warnings`: `<result>`\n  - `cargo test --locked\
+      \ --bin cito-plugin-antigravity`: `<passed/failed>`\n- Gaps / notes: `<none\
+      \ or explicit list>`"
+    refs:
+    - plugins/antigravity/native.rs
+    - plugins/antigravity/plugin.json
+    - crates/cito-native/src/bin/cito-plugin-antigravity.rs
+    depends_on:
+    - v116.plugin-substrate-and-wake-lease
+    agent: software-engineer
+  - id: v116.plugin-codex
+    name: 'Harden Built-in Codex Plugin: URL-Only MCP, Probe Readiness, require_open,
+      Timestamps & Wake-Turn Ordering (B1-16 Codex)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [B1-16 Codex Plugin (`plugins/codex/**`, `bin/cito-plugin-codex.rs`)]:\n\
+      \  1. Preserve external URL-only MCP configurations without clobbering them.\n\
+      \  2. Report marketplace `probe` readiness accurately.\n  3. Enforce `require_open`\
+      \ on inferred threads.\n  4. Normalize seconds vs milliseconds timestamps consistently.\n\
+      \  5. Avoid 257-wake overflow and prevent a same-revision wake from masking\
+      \ a user turn.\n- Hard Guardrails: English-only diagnostics with vendor-neutral\
+      \ examples; preserve the standard WebSocket/SHA-1 codec adopted in `v113.plugin-support-and-codecs`;\
+      \ all Codex-specific logic lives strictly inside `plugins/codex/**` and its\
+      \ plugin binary entrypoint.\n\nBoundary:\n- Owner: software-engineer on branch\
+      \ ux/experience-rebuild only.\n- scope.allowed_paths: [\"plugins/codex/**\"\
+      , \"crates/cito-native/src/bin/cito-plugin-codex.rs\"]\n- scope.blocked_paths:\
+      \ [\"plan.yaml\", \"crates/cito-native/src/core/**\", \"plugins/claude/**\"\
+      , \"plugins/antigravity/**\", \"plugins/pi/**\", \"plugins/telegram/**\", \"\
+      src/macos/**\", \"crates/cito-native/tests/**\", \"bin/**\"]\n- Rollback class:\
+      \ git revert of worktree commit.\n\nAdmit:\n- Unit tests cover all 5 Codex plugin\
+      \ invariants above; `cargo fmt --check`, `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`, and `cargo test --locked --bin cito-plugin-codex` pass.\n\
+      \nRecovery:\n- Keep edits strictly scoped to Codex plugin paths."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && cargo test --locked --bin cito-plugin-codex
+    evidence_template: "## Deliverables & Receipts (v116.plugin-codex)\n- Commit SHA:\
+      \ `<sha>`\n- B1-16 Codex checklist (1..5): `<checklist>`\n- Verification commands\
+      \ & results:\n  - `cargo fmt --check`: `<result>`\n  - `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`: `<result>`\n  - `cargo test --locked --bin\
+      \ cito-plugin-codex`: `<passed/failed>`\n- Gaps / notes: `<none or explicit\
+      \ list>`"
+    refs:
+    - plugins/codex/native.rs
+    - plugins/codex/plugin.json
+    - crates/cito-native/src/bin/cito-plugin-codex.rs
+    depends_on:
+    - v116.plugin-substrate-and-wake-lease
+    agent: software-engineer
+  - id: v116.plugin-pi
+    name: 'Harden Built-in Pi Plugin: Package Spec Matching, Encoded Dirs, Corrupt
+      Cache, Incremental writtenBatch & Disconnect Guard (B1-16 Pi)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [B1-16 Pi Plugin (`plugins/pi/**`, `bin/cito-plugin-pi.rs`)]:\n\
+      \  1. Support object and `~` home-relative package spec matching cleanly.\n\
+      \  2. Use collision-free encoded directories and handle empty-log binding safely.\n\
+      \  3. Keep the live Pi bridge running even when the local cache file is corrupt.\n\
+      \  4. Track incremental `writtenBatch` offset instead of re-reading from byte\
+      \ 0 (`plugins/pi/cito-bridge.ts`).\n  5. Do not rebind the UDS socket on repair\
+      \ after Disconnect.\n- Hard Guardrails: `plugins/pi/cito-bridge.ts` must remain\
+      \ dependency-free Node TypeScript (`erasableSyntaxOnly` compliant, tested via\
+      \ native Node type stripping); preserve `v114` `B1-07` pre-spawn failure handling;\
+      \ all Pi-specific logic lives strictly inside `plugins/pi/**` and its plugin\
+      \ binary entrypoint.\n\nBoundary:\n- Owner: software-engineer on branch ux/experience-rebuild\
+      \ only.\n- scope.allowed_paths: [\"plugins/pi/**\", \"crates/cito-native/src/bin/cito-plugin-pi.rs\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/src/core/**\"\
+      , \"plugins/claude/**\", \"plugins/antigravity/**\", \"plugins/codex/**\", \"\
+      plugins/telegram/**\", \"src/macos/**\", \"crates/cito-native/tests/**\", \"\
+      bin/**\"]\n- Rollback class: git revert of worktree commit.\n\nAdmit:\n- Unit\
+      \ tests and Node type-stripping bridge checks cover all 5 Pi plugin invariants\
+      \ above; `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D\
+      \ warnings`, `cargo test --locked --bin cito-plugin-pi`, and `node --test crates/cito-native/tests/support/pi-bridge.mjs`\
+      \ pass.\n\nRecovery:\n- Keep edits strictly scoped to Pi plugin paths."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && cargo test --locked --bin cito-plugin-pi && node --test crates/cito-native/tests/support/pi-bridge.mjs
+    evidence_template: "## Deliverables & Receipts (v116.plugin-pi)\n- Commit SHA:\
+      \ `<sha>`\n- B1-16 Pi checklist (1..5): `<checklist>`\n- Verification commands\
+      \ & results:\n  - `cargo fmt --check`: `<result>`\n  - `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`: `<result>`\n  - `cargo test --locked --bin\
+      \ cito-plugin-pi`: `<passed/failed>`\n  - `node --test crates/cito-native/tests/support/pi-bridge.mjs`:\
+      \ `<passed/failed>`\n- Gaps / notes: `<none or explicit list>`"
+    refs:
+    - plugins/pi/native.rs
+    - plugins/pi/cito-bridge.ts
+    - plugins/pi/plugin.json
+    - crates/cito-native/src/bin/cito-plugin-pi.rs
+    depends_on:
+    - v116.plugin-substrate-and-wake-lease
+    agent: software-engineer
+  - id: v116.domain-c-tests-and-consolidation
+    name: Add Domain C Integration Tests (B1-15, B1-16) & Run V116 Consolidation Barrier
+    status: pending
+    description: 'step_type: consolidation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [Domain C Integration Test Closure (`B1-15, B1-16`)]: Add end-to-end integration
+      tests across `crates/cito-native/tests/support/plugins/{mod,claude,antigravity,codex}.rs`,
+      `tests/support/pi-bridge.mjs`, `tests/support/daemon/human_and_channels.rs`,
+      and `tests/hub/hub_plugin_cases.rs` verifying Telegram generation/revocation
+      fencing, `external_reply`, `408`/`400`, SQLite vs terminal ACK, out-of-order
+      updates, `429` budget, busy-slot feedback, Webhook `200`/`429`/`410`/post-TLS
+      expiry, HTTP `1xx`, wake lease renewal & child exit, cancelable PGIDs, UDS/bridge/worktree/Node-arg/NUL-argv
+      guards, and all Claude/Antigravity/Codex/Pi fixes.
+
+      - [V116 Consolidation Barrier]: Run `cargo fmt --check`, `git diff --check`,
+      `cargo clippy --workspace --all-targets -- -D warnings`, Swift debug+release
+      `-O -warnings-as-errors` typechecks, `cargo test --locked --workspace --lib
+      --bins`, `cargo nextest run --locked --test native`, `packaging/test_release.py`,
+      `cargo build --locked --release` (at `0.32.0`), `8/8` strict `codesign`, `0/0
+      HeadlessOracle`, and isolated packaged `0.32.0` smoke.
+
+
+      Boundary:
+
+      - Owner: software-engineer on branch ux/experience-rebuild only.
+
+      - scope.allowed_paths: ["crates/cito-native/tests/**", "bin/cito-native-darwin-arm64",
+      "bin/cito-ui-darwin-arm64", "plugins/*/bin/**"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/src/**", "src/macos/**",
+      "plugins/*/*.rs", "plugins/*/*.ts", "plugins/*/*.json", "crates/cito-native/Cargo.toml",
+      "Cargo.toml", "packaging/**"]
+
+      - Rollback class: git revert of worktree commit.
+
+
+      Admit:
+
+      - All Domain C integration tests pass with zero weakened assertions; full consolidation
+      barrier passes with 0 failures/warnings, 8/8 strict codesign, 0/0 HeadlessOracle,
+      and clean `git status --porcelain`.
+
+
+      Recovery:
+
+      - Report exact counterexamples for any exposed Wave 1/2 gap rather than weakening
+      assertions.'
+    verification: cargo fmt --check && git diff --check && cargo clippy --workspace
+      --all-targets -- -D warnings && cargo test --locked --workspace --lib --bins
+      && cargo nextest run --locked --test native && /opt/homebrew/bin/python3.11
+      packaging/test_release.py
+    evidence_template: "## Deliverables & Receipts (v116.domain-c-tests-and-consolidation)\n\
+      - Commit SHA: `<sha>`\n- Domain C integration tests added/updated: `<list>`\n\
+      - Full Consolidation Barrier Receipts:\n  - `cargo fmt --check` & `git diff\
+      \ --check`: `<result>`\n  - `cargo clippy --workspace --all-targets -- -D warnings`:\
+      \ `<result>`\n  - Swift debug & release `-O -warnings-as-errors`: `<result>`\n\
+      \  - `cargo test --locked --workspace --lib --bins`: `<passed/failed, wall>`\n\
+      \  - `cargo nextest run --locked --test native`: `<passed/failed, wall>`\n \
+      \ - `packaging/test_release.py`: `<passed/failed>`\n  - `cargo build --locked\
+      \ --release` + `8/8` strict `codesign` + `0/0 HeadlessOracle` + isolated packaged\
+      \ smoke: `<result>`\n- Gaps / notes: `<none or explicit list>`"
+    refs:
+    - crates/cito-native/tests/support/plugins/mod.rs
+    - crates/cito-native/tests/support/plugins/claude.rs
+    - crates/cito-native/tests/support/plugins/antigravity.rs
+    - crates/cito-native/tests/support/plugins/codex.rs
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    - crates/cito-native/tests/hub/hub_plugin_cases.rs
+    depends_on:
+    - v116.telegram-and-webhooks
+    - v116.plugin-claude
+    - v116.plugin-antigravity
+    - v116.plugin-codex
+    - v116.plugin-pi
+    agent: software-engineer
+  - id: v116.gate
+    name: 'Phase Gate (FULL): Verify Domain C Remediation (B1-15, B1-16) & Protected
+      Invariants (no_repo_change)'
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Independent `PHASE_GATE / FULL` (`gate.report.v2`, 0 exemptions, immutable\
+      \ per-SHA report `/tmp/cito-v116-gate.full-<sha8>.report.json`) auditing all\
+      \ Domain C obligations (`B1-15, B1-16`) on `v115..HEAD`:\n  1. [G1 — Domain\
+      \ C Closure]: Independently verify every sub-item of `B1-15` and `B1-16` across\
+      \ `plugin_support`, `subprocess`, `receiver`, `hub`, `transport`, `telegram`,\
+      \ `claude`, `antigravity`, `codex`, and `pi` with zero `[REPAIR_REGRESSION]`\
+      \ or `[UNCLOSED_ORIGINAL]`.\n  2. [G2 — Protected Invariants]: Verify zero integration-specific\
+      \ logic leaked into `core/` or `src/macos/`, 0-SCC `core/` graph preserved,\
+      \ `v110/v111` Inbox contracts & `v112` velocity intact.\n  3. [G3 — Full Verification\
+      \ Barrier]: Independently verify `cargo fmt --check`, `git diff --check`, `cargo\
+      \ clippy --workspace --all-targets -- -D warnings`, Swift debug+release `-O\
+      \ -warnings-as-errors`, `cargo test --locked --workspace --lib --bins`, `cargo\
+      \ nextest run --locked --test native`, `packaging/test_release.py`, `8/8` strict\
+      \ `codesign`, `0/0 HeadlessOracle`, isolated packaged `0.32.0` smoke, and clean\
+      \ `git status --porcelain`.\n  4. [G4 — Boundaries]: Verify `ux/experience-rebuild`\
+      \ only (`main` untouched), version `0.32.0`, `v1..v115` preserved, zero external\
+      \ release/deploy mutations.\n\nBoundary:\n- Owner: gate-reviewer (`PHASE_GATE\
+      \ / FULL`, strictly `no_repo_change`).\n- scope.allowed_paths: []\n- scope.blocked_paths:\
+      \ [\"plan.yaml\", \"**\"]\n- Rollback class: read-only.\n\nAdmit:\n- Independent\
+      \ `gate.report.v2` `PASS` (`0` exemptions, `0` `[REPAIR_REGRESSION]`) with complete\
+      \ G1..G4 receipts.\n\nRecovery:\n- On FAIL, emit structured finding ledger with\
+      \ exact `path:line` counterexamples without mutating the repo."
+    verification: Independently audit Domain C (B1-15, B1-16) and protected invariants;
+      run cargo fmt --check, git diff --check, cargo clippy --workspace --all-targets
+      -- -D warnings, Swift debug+release typechecks, cargo test --locked --workspace
+      --lib --bins, cargo nextest run --locked --test native, packaging/test_release.py,
+      8/8 strict codesign, 0/0 HeadlessOracle, and isolated packaged 0.32.0 smoke.
+    evidence_template: '## Independent Gate Verdict (v116.gate)
+
+      - Target SHA: `<sha>`
+
+      - Report path: `/tmp/cito-v116-gate.full-<sha8>.report.json`
+
+      - Verdict: `PASS | FAIL` (`0` exemptions)
+
+      - G1..G4 receipts & timings: `<summary>`'
+    refs:
+    - plugins/telegram/native.rs
+    - plugins/claude/native.rs
+    - plugins/antigravity/native.rs
+    - plugins/codex/native.rs
+    - plugins/pi/native.rs
+    - plugins/pi/cito-bridge.ts
+    - crates/cito-native/src/plugin_support.rs
+    - crates/cito-native/src/support/subprocess.rs
+    - crates/cito-native/src/core/hub/event_push.rs
+    depends_on:
+    - v116.domain-c-tests-and-consolidation
+    agent: gate-reviewer
