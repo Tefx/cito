@@ -90424,7 +90424,7 @@ phases:
   - id: v114.fix-gate-2
     name: 'Fix V114 Delta Gate Findings: Daemon Executable Provenance (V114-G1-01-R1)
       & Stale Pairing Receipt Resurrection (V114-G1-02-R1)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- Close BOTH remaining validated findings from `/tmp/cito-v114-gate.delta-40036091.report.json`\
       \ (`PHASE_GATE / DELTA`, `CONTRADICTION`, `target_ref: git:40036091ba1157b2d8b4c647be833048dd6a261f`;\
@@ -90540,6 +90540,8 @@ phases:
     depends_on:
     - v114.fix-gate-1
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-20T15:16:14.488541Z'
 - id: v115
   name: 'V115 Domain B Remediation: Config, Setup, Updater, Liveness & Resource Bounds
     (B1-13, B1-14, B1-17..B1-19) [REQUIRES_SKILL: dse-closure]'
