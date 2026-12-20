@@ -90267,7 +90267,7 @@ phases:
   - id: v114.fix-gate-1
     name: 'Fix V114 Gate Findings: Executable/Symlink Handover (V114-G1-01), Pre-Upgrade
       Pairing Continuity (V114-G1-02) & Release Companion Distribution Test (V114-G3-01)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- Close ALL 3 validated findings from `/tmp/cito-v114-gate.full-1cc0be99.report.json`\
       \ (`PHASE_GATE / FULL`, `CONTRADICTION`, `target_ref: git:1cc0be99281eb8b0036f7d2a98bbb819d09e2ed8`)\
@@ -90390,6 +90390,36 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-20T14:27:16.507745Z'
+    done_at: '2026-12-20T14:52:02.494705+00:00'
+    evidence: "- Commit SHA: cf8d4686d65dd40841dd7d848e21865f782a8c95 (fast-forwarded\
+      \ onto ux/experience-rebuild; worktree .vectl/worktrees/v114-fix-gate-1, branch,\
+      \ and /private/tmp/v114.es21gS removed, RECLAIMED_KB=2954952; CodeGraph synced).\n\
+      - git diff --stat 8af59db3..cf8d4686: 15 files (225 insertions, 45 deletions),\
+      \ strictly within scope.allowed_paths (7 Rust source/test files + 8 staged 0.32.0\
+      \ release binaries).\n- V114-G1-01 receipt: Shared native bundle recognition\
+      \ accepts custom .app names; executable, profile, and debug resource resolution\
+      \ handle symlink aliases; UID, daemon role, and process generation checks retained.\
+      \ /tmp and /private/tmp probes passed 35 tests (1 ignored) each. Default Cito.app\
+      \ (PID 45691->45710) and custom Personal.app (PID 45729->45744) in-place rebuild\
+      \ exchanges passed with inode change, valid 0.32.0 health/snapshot, and authenticated\
+      \ shutdown. Refused python3 daemon, /bin/sleep, and native hub role.\n- V114-G1-02\
+      \ receipt: Startup upgrades matching consumed redemption_json proof to durable\
+      \ _paired provenance; missing/unconsumed/wrong-principal/wrong-plugin/mismatched\
+      \ cases stripped without losing outbound Chat ID or blocking pairing. Real 3b34fe6d\
+      \ (v113) Hub + Telegram plugin paired via loopback /start -> candidate retained\
+      \ both inbound IDs, persisted _paired, and published a real reply.\n- V114-G3-01\
+      \ receipt: distribution::relocatable_signed_app_and_installed_shims_work_without_node\
+      \ passed on --daemon-stdio, real snapshot, two correlated restart confirmations,\
+      \ marker exclusion, and clean EOF shutdown (also passed against restaged release\
+      \ UI, 8.956s).\n- Full verification receipts (senior-engineer 2997fc12):\n \
+      \ - cargo fmt --check && git diff --check: PASS\n  - cargo clippy --workspace\
+      \ --all-targets -- -D warnings: PASS, 0 warnings (121.841s)\n  - cargo test\
+      \ --locked --workspace --lib --bins: 852 passed, 0 failed, 7 ignored (42.411s)\n\
+      \  - cargo nextest run --locked --test native: 739 passed, 0 failed, 5 skipped,\
+      \ exit 0 (356.991s wall, 351.694s exec)\n  - cargo build --locked --release\
+      \ (0.32.0): PASS (142.549s); 8/8 strict codesign, 0/0 HeadlessOracle/CITO_UI_HEADLESS/CITO_UI_RECEIPT_TIMEOUT,\
+      \ 0/0 CITO_ALLOW_HTTP_OIDC_LOOPBACK; both assembled bundles passed codesign\
+      \ --verify --deep --strict."
 - id: v115
   name: 'V115 Domain B Remediation: Config, Setup, Updater, Liveness & Resource Bounds
     (B1-13, B1-14, B1-17..B1-19) [REQUIRES_SKILL: dse-closure]'
