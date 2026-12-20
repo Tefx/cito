@@ -91286,7 +91286,7 @@ phases:
   - id: v115.fix-gate-1-rust
     name: Fix Gate Findings V115-01/02/04/05 (CLI Partial-Purge Receipt, Dead LaunchAgent
       Helper, Updater Fallible Thread & Test Races)
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -91365,10 +91365,12 @@ phases:
     depends_on:
     - v115.fix-consolidation-1
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-20T21:30:41.850909Z'
   - id: v115.fix-gate-1-swift
     name: Fix Gate Finding V115-03 (Linear O(N) Quoted Link Paragraphs in MessageReaderView
       & Render Stability Coverage)
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -91425,6 +91427,8 @@ phases:
     depends_on:
     - v115.fix-consolidation-1
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-20T21:30:41.851337Z'
   - id: v115.fix-gate-1-stage
     name: Re-Stage 0.32.0 Release Binaries Post-Merge & Run Codesign, Marker, Smoke
       & Full Native Suite Verification
