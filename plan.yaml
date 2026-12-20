@@ -90117,7 +90117,7 @@ phases:
       tests/support/mod.rs secret header update goes to v114.domain-a-tests-and-consolidation.'
   - id: v114.domain-a-tests-and-consolidation
     name: Add Domain A Integration Tests (B1-01..B1-12) & Run V114 Consolidation Barrier
-    status: claimed
+    status: done
     description: "step_type: consolidation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [Domain A Integration Test Closure (`B1-01..B1-12`)]:\n\
       \  1. Update test harness helpers (`crates/cito-native/tests/support/**`) to\
@@ -90178,6 +90178,36 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-20T12:08:34.380301Z'
+    done_at: '2026-12-20T14:01:07.966992+00:00'
+    evidence: "## Deliverables & Receipts (v114.domain-a-tests-and-consolidation)\n\
+      - Commit SHA: beed00d27ab2407fd791e1fd83d8cac2d5b0a056 (fast-forwarded onto\
+      \ ux/experience-rebuild; worktree .vectl/worktrees/v114-domain-a-tests-and-consolidation\
+      \ and branch removed, RECLAIMED_KB=3745396; CodeGraph synced).\n- B1-01..B1-12\
+      \ integration tests added/updated: 15 test files under crates/cito-native/tests/**\
+      \ (hub/{auth_cases,cases,login_cases}.rs, support/{mod,distribution}.rs, support/daemon/{config_and_hubs,discovery_and_setup,human_and_channels,mcp_and_inbox}.rs,\
+      \ support/plugins/{mod,claude}.rs, support/ui/{directory,settings_channels,settings_hubs,settlement}.rs)\
+      \ plus 8 staged release binaries under bin/ and plugins/*/bin/**. All 15 legacy\
+      \ Hub fixtures, 6x -32602 checks, Claude proxy secret forwarding, Python PID\
+      \ refusal, and B1-11 occupied-port Hub expectations updated cleanly; all 4 production\
+      \ defects caught during consolidation were fixed in upstream Tier 1 commits\
+      \ (574d1b14, 87942820, 977466d0) plus receiver fixture (8f4b0e1d).\n- Full Consolidation\
+      \ Barrier Receipts (software-engineer afa0ccf1):\n  - cargo fmt --check && git\
+      \ diff --check: PASS (2.61s)\n  - cargo clippy --workspace --all-targets --\
+      \ -D warnings: PASS, 0 warnings (6.78s)\n  - Swift -O -warnings-as-errors -typecheck:\
+      \ oracle PASS (17.05s) & release PASS (14.96s), 0 warnings\n  - cargo test --locked\
+      \ --workspace --lib --bins: 850 passed, 0 failed, 7 ignored (45.26s) [ran after\
+      \ 8f4b0e1d]\n  - cargo nextest run --locked --test native: 739 passed, 0 failed,\
+      \ 5 skipped (381.93s)\n  - /opt/homebrew/bin/python3.11 packaging/test_release.py:\
+      \ 64 passed, 0 failed (19.33s)\n  - cargo build --locked --release (0.32.0):\
+      \ PASS (142.49s); 8/8 strict codesign, 0/0 HeadlessOracle (nm/strings), 0/0\
+      \ CITO_UI_HEADLESS & CITO_UI_RECEIPT_TIMEOUT (0.18s)\n  - Isolated packaged\
+      \ 0.32.0 smoke (temp CITO_STATE_DIR): PASS (0.46s) — public /health, unauth\
+      \ 401, 0600 secret, auth snapshot, MCP stdio handshake, clean exit.\n- Gaps\
+      \ / notes: Partial-200 socket write verified by path inspection + expired-frame\
+      \ tests rather than synthetic mid-write TCP abort; max_age verified via cutoff/claim\
+      \ tests + shared call-site inspection; native suite and release build preceded\
+      \ only unit-test-only receiver_tests.rs fix (8f4b0e1d), after which full lib/bin\
+      \ suite passed."
   - id: v114.gate
     name: 'Phase Gate (FULL): Verify Domain A Remediation (B1-01..B1-12) & Protected
       Invariants (no_repo_change)'
