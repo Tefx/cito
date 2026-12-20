@@ -89301,7 +89301,7 @@ phases:
     agent: gate-reviewer
   - id: v113.fix-swift-draft
     name: Fix Swift hasUnsavedDrafts Delivery-Mode Draft Guard (SurfaceStates.swift)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -89355,6 +89355,27 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-20T10:05:20.407522Z'
+    done_at: '2026-12-20T10:09:36.830893+00:00'
+    evidence: 'Artifact:
+
+      - Commit: f01c5d44a91c1f9edc7d90917ec2399b894d0ed6 (fast-forwarded onto ux/experience-rebuild;
+      worktree .vectl/worktrees/v113-fix-swift-draft and branch removed, RECLAIMED_KB=1249384).
+
+
+      Changes verified via git diff 631c2a9d..f01c5d44:
+
+      - src/macos/SurfaceStates.swift:264: updated hasUnsavedDrafts to check `(!$0.drafts.isEmpty
+      || $0.deliveryModeDraft != nil)` so unsaved delivery-mode drafts block automatic
+      confirm_staged_restart during staged update prompts; verified sibling manualEntry
+      is UI disclosure only.
+
+
+      Verification (frontend-engineer c04700ec):
+
+      - Debug & release swiftc -O -warnings-as-errors -typecheck -> exit 0, 0 warnings.
+
+      - cargo test --locked --test native -- update_recovery_retries_the_failed_operation_and_delivery_mode_requires_restart_approval
+      -> 3/3 runs passed (1 passed, 0 failed each).'
 - id: v114
   name: 'V114 Domain A Remediation: Security, Auth, Identity, Hub, SQLite & Protocol
     Boundaries (B1-01..B1-12) [REQUIRES_SKILL: dse-closure]'
