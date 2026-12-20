@@ -848,9 +848,28 @@ fn terminal_claim_loss_and_expiry_drop_retries_without_dropping_unread_survivors
 fn losing_channel_stays_unread_until_fallback_then_can_recover_without_business_ack(
 ) -> Result<(), String> {
     let f = Fixture::seeded(&["s"])?;
-    f.client.rpc("signal_claim_dispatch", &json!({"node_id":f.row["listener_id"],"signal_ids":["s"],"channel_id":"sibling:fixture","lease_ms":30_000}))?;
+    let sibling_state = LocalState::open(&f.dir.join("sibling"))?;
+    register_endpoint(
+        &sibling_state,
+        &f.client,
+        "sibling",
+        &json!({"about":"Sibling receiver"}),
+        &f.row,
+    )?;
+    let sibling = sibling_state
+        .listener("local", f.listener_id())?
+        .ok_or("Missing sibling listener")?;
+    let claim = f.client.rpc(
+        "signal_claim_dispatch",
+        &json!({
+            "node_id":f.listener_id(),"signal_ids":["s"],"channel_id":"sibling:fixture",
+            "lease_ms":30_000,"owner_token":sibling["owner_token"],
+            "binding_generation":sibling["binding_generation"]
+        }),
+    )?;
+    assert_eq!(claim["claimed"], true);
     let start = now_ms();
-    let plugin = f.plugin(DELIVER);
+    let plugin = f.plugin("print(json.dumps({'ok':True,'outcome':'delivered_unconfirmed'}))");
     f.dispatch(&plugin)?;
     assert!(f.requests()?.is_empty());
     assert_eq!(f.rows()?[0]["state"], "STORED_PASSIVE");
@@ -862,6 +881,7 @@ fn losing_channel_stays_unread_until_fallback_then_can_recover_without_business_
     poll_listener(&f.state, &f.client, &f.row, Some(&plugin), &f.dir, |_| {})?;
     assert!(f.requests()?.is_empty());
     assert_eq!(f.rows()?[0]["state"], "STORED_PASSIVE");
+    assert!(f.rows()?[0]["acknowledged_at_ms"].is_null());
     // Advance persisted deadlines instead of spending 30 seconds of wall time.
     f.hub_db()?
         .execute("UPDATE hub_signals SET claim_until_ms=1", &[])?;
@@ -871,6 +891,7 @@ fn losing_channel_stays_unread_until_fallback_then_can_recover_without_business_
     poll_listener(&f.state, &f.client, &f.row, Some(&plugin), &f.dir, |_| {})?;
     assert_eq!(f.requests()?.len(), 1);
     assert_eq!(f.rows()?[0]["state"], "DISPATCHED");
+    assert!(f.rows()?[0]["acknowledged_at_ms"].is_null());
     Ok(())
 }
 
