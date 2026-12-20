@@ -92210,7 +92210,7 @@ phases:
   - id: v119.headless-daemon-and-login-item
     name: 'M1 & M3: Headless Daemon, Platform Login Item (launchd/systemd), Setup
       Admission & Local Attribution'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -92325,6 +92325,31 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-20T16:45:42.532157Z'
+    done_at: '2026-12-20T17:18:27.315678+00:00'
+    evidence: "- Commit SHA: 2172fd5b533d3527d1a8479e20e42ab01d182d1b (rebased cleanly\
+      \ with zero conflicts as 93454a375ef37458d8bad2ae2db985bc16067d98; worktree\
+      \ and branch removed, RECLAIMED_KB=8054052; CodeGraph synced).\n- git diff --stat\
+      \ 7f648068..93454a37: 24 files changed, 1000 insertions, 120 deletions (incl.\
+      \ approved disjoint expansions core/cli.rs, core/daemon/http_actions/{receipts,prepare}.rs,\
+      \ core/daemon/{mod,projection}.rs). Version unchanged at 0.32.0; zero Pi hardcoding\
+      \ in core/ or setup.rs.\n- Delivered M1-01..M1-06 & M3-01:\n  - Non-macOS headless\
+      \ daemon (ui_retry=None, fast-fail reopen_ui), non-macOS rejection of --build-app/--open-app\
+      \ (incl. combined/dry-run/status forms).\n  - Supervisor-agnostic setsid()+/health\
+      \ SemVer handover (v114 provenance intact).\n  - Platform login-item abstraction\
+      \ (`core/setup/systemd.rs` + `launch_agent.rs`): Linux profile-scoped systemd\
+      \ user unit/hash/env/symlink/bus-absent degradation + linger hint; macOS plist\
+      \ & v115 rollback preserved; config-first ordering; safe uninstall & live purge\
+      \ retaining daemon PID.\n  - Setup help & headless `this host` copy; macOS-only\
+      \ HTTP peer_pid attribution returning None on non-macOS (endpoint hints stay\
+      \ hints only).\n- Verification (software-engineer b1139170):\n  - macOS fmt/diff\
+      \ PASS (2.50s); Clippy `-D warnings` PASS (6.61s)\n  - macOS setup + daemon\
+      \ unit tests: 237 passed, 1 ignored (18.86s)\n  - macOS requested native filters:\
+      \ 74 passed, 3 failed (48.23s — all 3 reproduced identically on pristine 401aa997:\
+      \ bundled_plugin_sources_survive_user_root_and_child_symlinks, setup_invite_preview_admits_input_without_network_or_writes,\
+      \ setup_offline_retirement_is_atomic_and_isolates_driver_failures)\n  - macOS\
+      \ handover/provenance/invite/profile tests: 4 passed (3.00s)\n  - Linux ARM64\
+      \ Rust 1.93.1 `-D warnings`: 4 unit + 5 native passed (28.04s). Live systemd\
+      \ user-manager reload unrun."
   - id: v119.packaging-release-and-ci
     name: 'M4: Linux Tarball Packaging, Parameterized release.py, Atomic Multi-Platform
       release.yml & Linux CI'
