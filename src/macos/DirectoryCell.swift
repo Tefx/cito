@@ -85,17 +85,26 @@ class DirectoryResultCellView: NSTableCellView {
 final class DirectoryCandidateCellView: DirectoryResultCellView {
     private let titleLabel = textLabel("", .zero, size: CitoMetrics.rowText, weight: .semibold)
     private let detailLabel = textLabel("", .zero, size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
-    private let action: MenuControl?
-    private let recovery: HubReadiness.Recovery?
+    private enum Action {
+        case listen(MenuControl)
+        case copyReload(MenuControl)
+        case recover(MenuControl, HubReadiness.Recovery, signingIn: Bool)
+
+        var control: MenuControl {
+            switch self {
+            case .listen(let control), .copyReload(let control), .recover(let control, _, _): return control
+            }
+        }
+    }
+    private var action: Action?
 
     init(_ candidate: DirectoryCandidate, visual: HarnessVisual, width: CGFloat, blockedRoute: HubReadiness?,
          recoveryControl: MenuControl?, onListen: @escaping () -> Void,
          onCopy: @escaping (String, MenuControl) -> Void) {
         let session = "\(candidate.hub):\(candidate.harness):\(candidate.session_id)"
         let id = candidate.endpoint_pid.map { "\(session)@\($0)" } ?? session
-        recovery = blockedRoute.map { $0.recovery ?? .hubSettings }
-        if blockedRoute != nil {
-            action = recoveryControl
+        if let blockedRoute {
+            action = recoveryControl.map { .recover($0, blockedRoute.recovery ?? .hubSettings, signingIn: false) }
         } else if candidate.needs_reload, let command = candidate.reload_command, !command.isEmpty {
             let pill = MenuControl(command, frame: .zero, leadingSymbol: "doc.on.doc")
             pill.identifier = NSUserInterfaceItemIdentifier("copy_reload:\(id)")
@@ -105,13 +114,13 @@ final class DirectoryCandidateCellView: DirectoryResultCellView {
             pill.toolTip = "Copy \(command)"
             pill.setAccessibilityLabel("Copy \(command)")
             pill.pressed = { [weak pill] in if let pill { onCopy(command, pill) } }
-            action = pill
+            action = .copyReload(pill)
         } else if candidate.canListen {
             let button = MenuControl("+ Listen", frame: .zero)
             button.identifier = NSUserInterfaceItemIdentifier("listen_directory:\(id)")
             button.toolTip = "Listen to this session"
             button.pressed = onListen
-            action = button
+            action = .listen(button)
         } else {
             action = nil
         }
@@ -145,9 +154,9 @@ final class DirectoryCandidateCellView: DirectoryResultCellView {
         detailLabel.toolTip = detailLabel.stringValue
         addSubview(titleLabel)
         addSubview(detailLabel)
-        if let action {
-            addSubview(action)
-            addSubview(DirectoryActionHitView([action], frame: bounds))
+        if let control = action?.control {
+            addSubview(control)
+            addSubview(DirectoryActionHitView([control], frame: bounds))
         }
         layoutRowContents()
     }
@@ -155,22 +164,23 @@ final class DirectoryCandidateCellView: DirectoryResultCellView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     func updateActionAvailability(current: Bool, canListen: Bool, signingIn: Bool) {
-        guard let action else { return }
-        if recovery?.hubAction != nil { updateRecoveryPending(signingIn) }
-        action.isEnabled = action.identifier?.rawValue.hasPrefix("listen_directory:") == true ? canListen :
-            current && !(recovery?.hubAction != nil && signingIn)
-    }
-
-    private func updateRecoveryPending(_ pending: Bool) {
-        guard let recovery, let action, action.label.stringValue != (pending ? "Signing In…" : recovery.title) else { return }
-        if pending {
-            action.setPending("Signing In…")
-        } else {
-            action.clearFeedback(title: recovery.title, accessibilityLabel: recovery.title)
-            action.toolTip = recovery.title
-            action.isEnabled = true
+        switch action {
+        case .listen(let control): control.isEnabled = canListen
+        case .copyReload(let control): control.isEnabled = current
+        case .recover(let control, let recovery, let wasSigningIn):
+            let pending = recovery.hubAction != nil && signingIn
+            if pending != wasSigningIn {
+                if pending { control.setPending("Signing In…") }
+                else {
+                    control.clearFeedback(title: recovery.title, accessibilityLabel: recovery.title)
+                    control.toolTip = recovery.title
+                }
+                action = .recover(control, recovery, signingIn: pending)
+                layoutRowContents()
+            }
+            control.isEnabled = current && !pending
+        case nil: break
         }
-        layoutRowContents()
     }
 
     override func resizeSubviews(withOldSize oldSize: NSSize) {
@@ -180,7 +190,7 @@ final class DirectoryCandidateCellView: DirectoryResultCellView {
 
     private func layoutRowContents() {
         var right = bounds.width - CitoMetrics.sectionGap
-        if let action {
+        if let action = action?.control {
             let width = action.reservedWidth
             action.frame = NSRect(x: right - width, y: floor((bounds.height - 22) / 2), width: width, height: 22)
             action.layoutContents()

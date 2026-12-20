@@ -1153,6 +1153,7 @@ struct ChannelUiState: Equatable {
     var editingPersonal = false
     var manualEntry = false
     var drafts: [String: String] = [:]
+    var deliveryModeDraft: ChannelDeliveryMode?
     struct Pairing: Equatable {
         enum Origin: Equatable {
             case requested(String), displayed(String), inventory
@@ -1171,40 +1172,37 @@ struct ChannelUiState: Equatable {
     }
     var pairing: Pairing?
     var waitingForPairCode: Bool { if case .requested = pairing?.origin { return true }; return false }
-    // The inventory reconciliation in SettingsChannelsTab still updates these individually.
-    var pairingInstruction: String {
-        get { pairing?.instruction ?? "" }
-        set { pairing = pairing ?? .init(origin: .inventory); pairing?.instruction = newValue }
-    }
-    var pairingCommand: String? {
-        get { pairing?.command }
-        set { pairing?.command = newValue }
-    }
-    var pairingURL: String? {
-        get { pairing?.url }
-        set { pairing?.url = newValue }
-    }
+    var pairingInstruction: String { pairing?.instruction ?? "" }
     struct TestResult: Equatable {
         enum Tone { case success, advisory, failure }
         let tone: Tone
         let detail: String
         let requestID: String?
     }
-    var testResult: TestResult?
-    var testResultIsLatest = false
+    enum TestEvidence: Equatable {
+        case latest(TestResult), previous(TestResult)
+
+        func visible(overWarning: Bool) -> TestResult? {
+            switch self {
+            case .latest(let result): return result
+            case .previous(let result): return overWarning ? nil : result
+            }
+        }
+    }
+    var testEvidence: TestEvidence?
+
+    mutating func beginTest() {
+        if case .latest(let result) = testEvidence { testEvidence = .previous(result) }
+    }
 
     mutating func resetPersonal(preservePendingPair: Bool = false) {
         editingPersonal = false
         manualEntry = false
-        if !preservePendingPair { pairing = nil }
-        clearPairingInstructions()
+        if preservePendingPair { clearPairingInstructions() }
+        else { pairing = nil }
     }
     mutating func clearPairingInstructions() {
         if let origin = pairing?.origin, waitingForPairCode { pairing = .init(origin: origin) }
         else { pairing = nil }
-    }
-    mutating func resetGateway() {
-        editingGateway = false
-
     }
 }

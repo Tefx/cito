@@ -105,6 +105,7 @@ final class UpdateSurface: NSView {
     var isConfirmingInstall: Bool { confirmation != nil }
     private var rendered: Presentation?
     private weak var primary: MenuControl?
+    private weak var detailsScroll: NSScrollView?
     private var layoutContent: (() -> Void)?
 
     override func resizeSubviews(withOldSize oldSize: NSSize) {
@@ -175,6 +176,16 @@ final class UpdateSurface: NSView {
         return url
     }
 
+    private func distanceFromTop(of scroll: NSScrollView) -> CGFloat {
+        max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height - scroll.contentView.bounds.minY)
+    }
+
+    private func restoreScroll(_ scroll: NSScrollView, distanceFromTop: CGFloat) {
+        let maxY = max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, maxY - distanceFromTop)))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
     func refresh() {
         guard let companion, !bounds.isEmpty else { return }
         let state = companion.updateState
@@ -183,8 +194,12 @@ final class UpdateSurface: NSView {
         let view = Presentation(update: state, pending: companion.pendingUpdateProgress,
                                 error: companion.updateOperationError ?? state?.error, confirmation: confirmation,
                                 restart: companion.draftRestartRequest, retryInstall: companion.updateInstallFailed)
-        guard rendered != view else { layoutContent?(); return }
+        guard rendered != view else {
+            if let style = companion.testScrollerStyleOverride, detailsScroll?.scrollerStyle != style { layoutContent?() }
+            return
+        }
         rendered = view
+        let priorTop = detailsScroll.map(distanceFromTop(of:)) ?? 0
         let priorFocus = (window?.firstResponder as? MenuControl).flatMap { $0.isDescendant(of: self) ? $0.identifier?.rawValue : nil }
         MenuControl.clearHoverWhere { $0.isDescendant(of: self) }
         subviews.forEach { $0.removeFromSuperview() }
@@ -197,6 +212,7 @@ final class UpdateSurface: NSView {
         scroll.drawsBackground = false
         let document = NSView(frame: .zero)
         scroll.documentView = document
+        detailsScroll = scroll
         addSubview(scroll)
         var rows: [(gap: CGFloat, views: [NSView])] = []
         func addRow(_ views: [NSView], gap: CGFloat = CitoMetrics.relatedGap) {
@@ -362,7 +378,7 @@ final class UpdateSurface: NSView {
             let headerHeight = 2 * CitoMetrics.majorSectionGap
             layoutBar(in: self, insetLeft: inset, insetRight: inset, y: bounds.height - 38,
                       height: CitoMetrics.majorSectionGap, flexible: title, trailing: [back])
-            let oldTop = max(0, document.frame.height - scroll.contentSize.height - scroll.contentView.bounds.minY)
+            let oldTop = distanceFromTop(of: scroll)
             if let style = companion?.testScrollerStyleOverride, scroll.scrollerStyle != style { scroll.scrollerStyle = style }
             let scrollInset = CitoMetrics.relatedGap
             let documentInset = inset - scrollInset
@@ -390,16 +406,15 @@ final class UpdateSurface: NSView {
                               spacing: CitoMetrics.relatedGap, leading: row.views)
                 }
             }
-            let maxY = max(0, document.frame.height - scroll.contentSize.height)
-            scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, maxY - oldTop)))
-            scroll.reflectScrolledClipView(scroll.contentView)
+            restoreScroll(scroll, distanceFromTop: oldTop)
         }
         layoutContent?()
         window?.recalculateKeyViewLoop()
         if let priorFocus {
             if let same: MenuControl = companion.findView(in: self, id: priorFocus), same.canBecomeKeyView {
                 window?.makeFirstResponder(same)
-            } else { focusPrimary() }
+            } else if let primary { window?.makeFirstResponder(primary) }
         }
+        restoreScroll(scroll, distanceFromTop: priorTop)
     }
 }

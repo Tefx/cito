@@ -1,0 +1,366 @@
+import AppKit
+
+extension Companion {
+    func changedHubAuthorities(from old: [Hub], to new: [Hub], live: Bool = false) -> Set<String> {
+        Set(old.compactMap { hub in
+            guard let replacement = new.first(where: { $0.name == hub.name }) else { return hub.name }
+            if hub.enabled && !replacement.enabled { return hub.name }
+            if live && hub.action_authority == nil && replacement.action_authority == nil &&
+               hub.authority_epoch == replacement.authority_epoch && (hub.url.isEmpty || replacement.url.isEmpty) {
+                // Legacy live summaries don't identify the endpoint. Configured
+                // Settings rows still fence edits; readiness alone cannot do so.
+                return nil
+            }
+            return hub.sharesChannelAuthority(with: replacement) ? nil : hub.name
+        })
+    }
+
+    func invalidateHubAuthority(_ hub: String, replacement: Hub?) {
+        let obsolete = pendingControls.filter { _, pending in
+            pending.hub == hub && !permitsSignInTransition(pending, to: replacement)
+        }
+        for (request, pending) in obsolete {
+            pendingControls.removeValue(forKey: request)
+            receiptTimers.removeValue(forKey: request)?.invalidate()
+            if listenAndCompose?.request == request { listenAndCompose = nil }
+            if hubForm.draft.pendingSave?.requestId == request { hubForm.draft.pendingSave = nil }
+            if pending.op == "listen_session" { updateDirectoryActionAvailability() }
+        }
+        banners.removeControls { $0.owner?.control?.hub == hub }
+        if let initial = hubForm.initialHub, initial.name == hub, hubForm.draft.pendingSave == nil {
+            // Never let AppKit commit an old account's secure field on teardown.
+            let token = settingsFieldControls["settings_hub_token"]
+            if let editor = token?.currentEditor() as? NSTextView {
+                editor.unmarkText()
+                editor.string = ""
+                editor.undoManager?.removeAllActions()
+                settingsPanel?.makeFirstResponder(nil)
+            }
+            token?.stringValue = ""
+            hubForm.token = ""
+            if let replacement, !initial.matches(url: replacement.url, endpoint: replacement.endpoint) {
+                hubForm.error = .init("Hub URL changed while editing. Cancel and reopen the Hub to review its new address.")
+            } else {
+                hubForm.error = nil
+            }
+        }
+        if let join = hubForm.join, join.config.review?.rejoin == true,
+           join.config.name == hub {
+            hubForm.invalidateJoinReview()
+            if !hubForm.isInviteDraft { hubForm.parseRequest = "" }
+            hubForm.error = .init("Hub account changed. Review the invite again before joining.")
+        }
+        if let request = composerAttempts.invalidate(hub: hub) {
+            receiptTimers.removeValue(forKey: request)?.invalidate()
+            updateComposerPendingPresentation()
+        }
+        invalidateMenuAuthority(hub)
+        invalidateDirectoryAuthority(hub)
+        fleet.removeAll { $0.hub == hub }
+        for target in feedback.deadlines(for: .menuCopy).keys {
+            feedback.expire(.init(.menuCopy, target, authority: hub))
+        }
+        if banners.menuBanner?.owner?.hub == hub || banners.menuBanner?.owner?.scope.hub == hub { banners.menuBanner = nil }
+        if case .settings(.channels, _) = banners.settingsBanner?.owner?.scope,
+           banners.settingsBanner?.owner?.hub == hub || banners.settingsBanner?.owner?.scope.hub == hub { banners.settingsBanner = nil }
+        if settingsChannels.subscribedHub == hub { endChannelSettingsSubscription() }
+        for channel in settingsChannels.inventory.removeValue(forKey: hub) ?? [] {
+            feedback.expire(channelSaveFeedbackKey(channelEditorKey(hub: hub, channel: channel.id), scope: "hub"))
+        }
+        if let mounted = mountedChannelsSettings, mounted.hub == hub, let scroll = mounted.enclosingScrollView {
+            channelsAuthorityInvalidated = true
+            if activeSettingsTab == .channels {
+                let editor = settingsPanel?.firstResponder as? NSTextView
+                if let editor, let field = editor.delegate as? NSTextField, field.isDescendant(of: mounted) {
+                    editor.unmarkText()
+                    editor.string = ""
+                    editor.undoManager?.removeAllActions()
+                }
+                settingsPanel?.makeFirstResponder(nil)
+            }
+            let top = max(0, mounted.frame.height - scroll.contentSize.height)
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: top))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+        for key in settingsChannels.editors.keys.filter({ $0.hasPrefix(hub + "|") }) {
+            settingsChannels.editors.removeValue(forKey: key)
+            feedback.expire(.init(.channelPair, key))
+            feedback.expire(channelSaveFeedbackKey(key, scope: "user"))
+        }
+        settingsChannels.errors.removeValue(forKey: hub)
+        settingsChannels.inventoryStatus.removeValue(forKey: hub)
+        settingsScrollOffsets.removeValue(forKey: "\(SettingsTab.channels.scrollId):\(hub)")
+    }
+
+    static let channelResetOps = ["channel_cancel_pair", "channel_unpair", "disconnect_human_channel"]
+    static let channelSaveOps = ["channel_save", "save_hub_service"]
+    static let channelControlOps = channelResetOps + channelSaveOps + ["channel_pair", "channel_test", "channel_toggle"]
+    private static let hubBoundOps: Set<String> = ["listen_session", "unlisten_session", "unlisten_all", "set_auto_listen", "set_listen_mode", "set_human_device", "human_inbox_update", "set_scope"]
+    static let hubOrderOps = ["setup_reorder_hub", "setup_set_default_hub"]
+    static let hubSignInActions = ["login", "sign_in", "switch_account"]
+    static let sessionControlOps = ["listen_session", "unlisten_session", "rename_session", "set_scope", "set_listen_mode"]
+    static let updateOps = ["check_for_updates", "install_update"]
+    static let trackedOps = channelControlOps + hubOrderOps + updateOps + ["set_host_hub", "set_human_device", "human_inbox_update", "unlisten_all", "setup_apply", "setup_remove_app", "setup_remove_hub", "set_scope", "set_auto_listen", "unlisten_session", "set_listen_mode", "rename_session", "hub_action", "setup_toggle_hub", "set_launch_at_login", "setup_disconnect_all", "listen_session", "setup_save_hub", "paste_hub_invite", "set_global_shortcut"]
+
+    func awaitsReceipt(_ request: String) -> Bool {
+        if case .pending(let owner, _) = hostNameEditor.settlement, owner.requestID == request { return true }
+        if case .pending(_, let pendingRequest) = activityBody, pendingRequest == request { return true }
+        if pendingActivityDeletions[request] != nil { return true }
+        return directoryQueryState.attempt.isPending(request) || pendingControls[request] != nil || pendingComposer?.requestId == request ||
+            latestDirectoryActionRequestId == request || pendingBulkActivityRequest == request || pendingMessageCopy?.requestId == request ||
+            hubForm.draft.pendingSave?.requestId == request || hostPort.submission?.requestId == request ||
+            hubForm.parseRequest == request || settingsChannels.subscription?.request == request
+    }
+
+    func scheduleReceiptExpiry(request: String, operation: String) {
+        receiptTimers.removeValue(forKey: request)?.invalidate()
+        let deadline = Date().addingTimeInterval(receiptTimeout)
+        let timer = Timer(fire: deadline, interval: 0, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.receiptTimers.removeValue(forKey: request)
+            guard self.awaitsReceipt(request) else { return }
+            if operation == "send_signal", self.advanceComposer(.timeout(request: request, deadline: deadline)) { return }
+            let message = "No confirmation was received. Refresh before retrying."
+            if self.pendingActivityDeletions[request] != nil {
+                _ = self.settleDirectoryAction(request: request, operation: operation, outcome: .timedOut, message: message)
+                return
+            }
+            var frame = ReceiptEnvelope(op: "error", request_id: request, source_op: operation, error: message)
+            if operation == "open_settings" { frame.hub = self.settingsChannels.subscribedHub }
+            self.receive(frame) { nil }
+        }
+        receiptTimers[request] = timer
+        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: .eventTracking)
+    }
+    func isPending(_ op: String, hub: String = "", target: String = "") -> Bool {
+        pendingControls.values.contains { $0.op == op && $0.hub == hub && $0.target == target }
+    }
+    func hubSignInPending(_ hub: String) -> Bool {
+        pendingControls.values.contains { $0.hub == hub && $0.bannerOwner.control?.object == .signIn }
+    }
+
+    func controlHub(_ name: String) -> Hub? {
+        settings?.hubs.first { $0.name == name } ?? hubs.first { $0.name == name }
+    }
+
+    private func permitsSignInTransition(_ pending: PendingControl, to replacement: Hub?) -> Bool {
+        guard pending.bannerOwner.control?.object == .signIn, let replacement, replacement.enabled,
+              let from = pending.bannerOwner.control?.authority else { return false }
+        let to = ControlAuthority(replacement)
+        guard to.endpoint == from.endpoint || to.endpoint.isEmpty || from.endpoint.isEmpty,
+              to.authMode == from.authMode else { return false }
+        if to.principal == nil { return from.principal == nil }
+        return from.principal == nil || to.principal == from.principal || pending.submitted.action == "switch_account"
+    }
+
+    func controlTarget(_ op: String, hub: String, target: String, submitted: ReceiptTarget) -> ControlTarget {
+        let object: ControlTarget.Object
+        if let channel = submitted.channel_id { object = .channel(channel) }
+        else if op == "hub_action", let action = submitted.action {
+            object = Self.hubSignInActions.contains(action) ? .signIn : (action == "reconnect" ? .reconnect : .action(action))
+        } else if let harness = submitted.harness, let session = submitted.session_id {
+            object = .session(harness: harness, id: Data(session.utf8))
+        } else if let listener = submitted.listener_id { object = .listener(listener) }
+        else { object = target.isEmpty ? .hub : .action(target) }
+        return .init(hub: hub, authority: controlHub(hub).map(ControlAuthority.init), op: op, object: object)
+    }
+
+    // Only the displayed control owns its stamps. Never rebind to a newer projection.
+    private func canSubmitControl(_ action: [String: Any], operation: String, surface: ActionSurface) -> Bool {
+        let channel = Self.channelControlOps.contains(operation)
+        guard channel || Self.hubBoundOps.contains(operation) else { return true }
+        guard let hub = action["hub"] as? String ?? (channel ? effectiveChannelHub : nil), !hub.isEmpty else { return true }
+        if channel, let id = action["channel_id"] as? String,
+           let row = settingsChannels.inventory[hub]?.first(where: { $0.id == id }) {
+            if operation == "channel_save", action["scope"] as? String == "user",
+               let label = action["display_label"] as? String, let service = action["expected_service_identity"] as? String,
+               (row.channel_binding_revision != nil || action["expected_reuse_source"] != nil) {
+                guard let reuse = row.reusable_binding, let source = reuse.source_authority,
+                      label == reuse.display_label, service == row.service_identity,
+                      action["values"] as? [String: String] == reuse.values,
+                      channelHubReadiness(reuse.source_hub) == .connected,
+                      hubs.first(where: { $0.name == reuse.source_hub })?.action_authority.map({ $0 == source }) != false else {
+                    showStandaloneBanner("The suggested channel binding changed. Review the current channel before linking.", surface: surface, op: operation, hub: hub)
+                    rebuildSettingsPanel(tabs: [.channels])
+                    return false
+                }
+            }
+        } else if operation == "set_human_device" {
+            // Attach and detach require an explicit displayed binding, including
+            // a JSON null when no record exists. Do not infer it from Inbox state.
+            return action["expected_authority"] != nil && action["expected_binding"] != nil
+        }
+        return true
+    }
+
+    func emit(_ action: [String: Any], userInitiated: Bool = true, appCheck: Bool = false, from origin: ActionSurface? = nil,
+              deletion: ActivityDeletionTarget? = nil) {
+        guard quitState == .running else { return }
+        let operation = action["op"] as? String ?? ""
+        if operation == "quit" { NSApp.terminate(nil); return }
+        if operation == "hub_action", let hub = action["hub"] as? String,
+           let intent = action["action"] as? String, Self.hubSignInActions.contains(intent), hubSignInPending(hub) { return }
+        let surface = origin ?? actionSurface(for: operation)
+        if userInitiated && surface == .menu && banners.menuBanner?.owner?.op == "" &&
+            !["query_directory", "refresh_available", "close_settings", "close_directory"].contains(operation) {
+            banners.menuBanner = nil; rebuild(preservingEditor: true)
+        }
+        var outgoing = action
+        guard canSubmitControl(action, operation: operation, surface: surface) else { return }
+        // Titles are display projections. Only rename_session authors a title.
+        if operation == "listen_session" { outgoing.removeValue(forKey: "title") }
+        let isParsePreview = operation == "paste_hub_invite" && (action["parse_only"] as? Bool == true)
+        let tracked = Self.trackedOps
+        if tracked.contains(operation) || directoryActionOps.contains(operation) || operation == "open_settings" {
+            outgoing["request_id"] = (action["request_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: outgoing, options: [.sortedKeys]), data.count <= 1_048_576 else {
+            let message = "This action is too large to send. Shorten the input and try again."
+            if deletion != nil {
+                showDirectoryActionError(message)
+                loadVisibleActivityBody()
+            } else if operation == "setup_save_hub" { hubForm.failSave(message) }
+            else if operation == "set_host_hub", hostPort.pending, action["request_id"] as? String == hostPort.submission?.requestId {
+                hostPort.submission = nil; hostPort.error = .init(message)
+            }
+            else if operation == "set_host_name", let request = action["request_id"] as? String {
+                settleHostName(.init(op: "error", request_id: request, source_op: operation, error: message))
+            }
+            else if operation == "paste_hub_invite" {
+                if isParsePreview {
+                    hubForm.parseRequest = ""
+                    hubForm.error = .init(message)
+                } else {
+                    let owner = bannerOwner(surface: surface, op: operation)
+                    updateActionBanner(message, owner: owner)
+                }
+            }
+            else if operation == "send_signal" { pendingComposer = nil; setComposerStatus(message) }
+            else if surface == .settings { settingsBannerError = message }
+            else { menuBannerError = message }
+            rebuild(preservingEditor: true); if settingsPanel != nil { rebuildSettingsPanel(preservingEditor: true) }
+            return
+        }
+        if tracked.contains(operation) && !isParsePreview, let request = outgoing["request_id"] as? String {
+            let channel = outgoing["channel_id"] as? String
+            let formHub = operation == "setup_save_hub" ? (outgoing["original_name"] ?? outgoing["name"]) as? String : nil
+            let hub = outgoing["hub"] as? String ?? formHub ?? (channel == nil ? "" : effectiveChannelHub)
+            let session = (outgoing["session_id"] as? String).map { "\(outgoing["harness"] as? String ?? ""):\($0)" }
+            let hostTarget = action["trust"] != nil ? "trust" : action["auth_mode"] != nil ? "access"
+                : request == hostPort.submission?.requestId ? "port" : "sharing"
+            let inboxTarget = action["paused"] != nil ? "paused" : (action["ack_on_delivery"] != nil ? "ack_on_delivery" : "scope")
+            let localTarget = operation == "set_host_hub" ? hostTarget : (operation == "human_inbox_update" ? inboxTarget : "")
+            let target = channel ?? session ?? outgoing["harness"] as? String ?? localTarget
+            let bannerTarget = outgoing["listener_id"] as? String ?? outgoing["action"] as? String ?? target
+            let inlineTarget: InlineTarget = operation == "set_host_hub" && hostTarget == "port" ? .hostPort
+                : operation == "setup_save_hub" ? .hubForm : .banner
+            var submitted = ReceiptTarget(action: outgoing)
+            if !hub.isEmpty { submitted.hub = hub }
+            let objectSpelling = operation == "setup_save_hub" && hub.isEmpty ? hubForm.effectiveURL : bannerTarget
+            let targetIdentity = controlTarget(operation, hub: hub, target: objectSpelling, submitted: submitted)
+            guard !pendingControls.values.contains(where: { $0.bannerOwner.control == targetIdentity ||
+                (targetIdentity.object == .signIn && $0.hub == hub && $0.bannerOwner.control?.object == .signIn) }) else {
+                if hubForm.draft.pendingSave?.requestId == request {
+                    hubForm.draft.pendingSave = nil
+                    hubForm.error = .init("A save for this Hub is already pending.")
+                    refreshMountedHubFormFeedback()
+                }
+                return
+            }
+            var owner = bannerOwner(surface: surface, op: operation, hub: hub, target: bannerTarget,
+                                    requestID: request, inlineTarget: inlineTarget)
+            owner.control = targetIdentity
+            if Self.updateOps.contains(operation) { banners.updateFailure = nil }
+            else { clearBannerForRetry(owner) }
+            let editor = channel.map { channelEditorKey(hub: hub, channel: $0) }
+            var pending = PendingControl(op: operation, hub: hub, target: target, appCheck: appCheck, bannerOwner: owner,
+                                         channelEditor: editor, submitted: submitted)
+            if let authority = outgoing["expected_authority"],
+               let data = try? JSONSerialization.data(withJSONObject: authority) {
+                pending.expectedAuthority = try? JSONDecoder().decode(ChannelAuthority.self, from: data)
+            }
+            pending.purgesData = operation == "setup_disconnect_all" && action["purge_data"] as? Bool == true
+            if let key = editor {
+                if operation == "channel_pair" {
+                    var pairing = settingsChannels.editors[key]?.pairing ?? .init(origin: .requested(request))
+                    pairing.origin = .requested(request)
+                    settingsChannels.editors[key, default: ChannelUiState()].pairing = pairing
+                }
+                if operation == "channel_test" { settingsChannels.editors[key, default: ChannelUiState()].beginTest() }
+                if Self.channelSaveOps.contains(operation), let values = outgoing["values"] as? [String: Any] {
+                    let scope = outgoing["scope"] as? String ?? (operation == "save_hub_service" ? "hub" : "user")
+                    let submitted = values.compactMapValues { value in
+                        (value as? String) ?? (value as? Bool).map(String.init)
+                    }
+                    let mode = (outgoing["inbound_mode"] as? String).flatMap(ChannelDeliveryMode.init(rawValue:))
+                    pending.channelSave = .init(scope: scope, values: submitted, deliveryMode: mode)
+                }
+                if Self.channelResetOps.contains(operation) {
+                    let resetHub = outgoing["reset_hub"] as? Bool == true
+                    let resetUser = outgoing["reset_user"] as? Bool == true
+                    var submitted = settingsChannels.editors[key] ?? ChannelUiState()
+                    submitted.testEvidence = nil
+                    pending.channelReset = (hub: resetHub, user: resetUser, submitted: submitted)
+                }
+            }
+            pendingControls[request] = pending
+            if directoryVisible, activeDirectoryMode == .directory, operation == "hub_action",
+               Self.hubSignInActions.contains(bannerTarget) {
+                updateDirectoryEmptyState()
+            }
+        }
+        if directoryActionOps.contains(operation), let request = outgoing["request_id"] as? String {
+            if let deletion { pendingActivityDeletions[request] = .init(target: deletion) }
+            if operation == ActivityBulkIntent.markRead.operation || operation == ActivityBulkIntent.clearHistory.operation {
+                pendingBulkActivityRequest = request
+            }
+            directoryActionOwner = bannerOwner(surface: .directory, op: operation, hub: action["hub"] as? String ?? directoryHub,
+                                               requestID: request, inlineTarget: .directoryAction)
+            clearDirectoryActionError()
+        }
+        if Self.channelControlOps.contains(operation), let id = outgoing["channel_id"] as? String {
+            let key = channelEditorKey(hub: outgoing["hub"] as? String ?? effectiveChannelHub, channel: id)
+            var removedTestResult = false
+            if operation != "channel_test" {
+                removedTestResult = settingsChannels.editors[key]?.testEvidence != nil
+                settingsChannels.editors[key, default: ChannelUiState()].testEvidence = nil
+            }
+            let saveControl = operation == "channel_save" ? "save_channel" : "save_hub_service"
+            if !removedTestResult && Self.channelSaveOps.contains(operation),
+               outgoing["inbound_mode"] == nil, outgoing["display_label"] == nil,
+               let root = mountedChannelsSettings, root.hub == (outgoing["hub"] as? String ?? effectiveChannelHub),
+               let save: MenuControl = findView(in:root,id:"\(saveControl):\(id)") {
+                // Pending feedback changes no fields; retain the editor's undo stack.
+                save.setPending("Saving…")
+            } else if settingsPanel != nil, hubMatchesMountedChannels(outgoing) { rebuildSettingsPanel(tabs: [.channels]) }
+        }
+        if (Self.hubOrderOps + ["set_host_hub", "hub_action", "setup_toggle_hub", "setup_remove_hub", "set_human_device", "human_inbox_update", "unlisten_all", "setup_apply", "setup_remove_app", "setup_disconnect_all"] + Self.sessionControlOps).contains(operation) {
+            rebuild(preservingEditor: true)
+            if settingsPanel != nil, let tab = SettingsTab.affected(by: operation),
+               tab != .channels || hubMatchesMountedChannels(outgoing) {
+                let tabs: Set<SettingsTab> = operation == "hub_action" && activeSettingsTab == .channels ? [tab, .channels] : [tab]
+                rebuildSettingsPanel(preservingEditor: true, tabs: tabs)
+            }
+        }
+        if Self.updateOps.contains(operation) {
+            rebuild(preservingEditor: true)
+            mountedUpdates?.refresh()
+        }
+        if operation == "open_settings", let hub = outgoing["hub"] as? String, let request = outgoing["request_id"] as? String {
+            let previousError = settingsChannels.subscribedHub == hub ? settingsChannels.subscription?.error : nil
+            endChannelSettingsSubscription()
+            settingsChannels.subscription = .init(hub: hub, phase: .waiting(request, previousError: previousError))
+            if activeSettingsTab == .channels { scheduleReceiptExpiry(request: request, operation: operation) }
+        }
+        if let request = outgoing["request_id"] as? String, Self.directoryQueryOps.contains(operation) {
+            directoryQueryState.attempt.start(request, in: workspaceNavigation)
+            scheduleReceiptExpiry(request: request, operation: operation)
+        }
+        if let request = outgoing["request_id"] as? String,
+           (tracked.contains(operation) && !isParsePreview) || directoryActionOps.contains(operation) || ["send_signal", "set_host_name", "paste_hub_invite"].contains(operation) {
+            scheduleReceiptExpiry(request: request, operation: operation)
+        }
+        writeFrame(data + Data([10]), directoryRequest: directoryActionOps.contains(operation) ? outgoing["request_id"] as? String : nil)
+    }
+}

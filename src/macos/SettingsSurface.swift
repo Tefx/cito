@@ -90,6 +90,7 @@ struct SettingsPresentation {
     var harnesses: [HarnessMeta]
     var activeAppSessions: [String: Int]
     var appChecks: [String: Date]
+    var shortcut: GlobalHotKeyState.Presentation
     var hostName: HostNameSettings?
     var hostNameEditor: Companion.HostNameEditor
     var hubRows: [Hub]
@@ -100,7 +101,6 @@ struct SettingsPresentation {
     var hostPortFeedback: Date?
     var channels: ChannelsPresentation
     var mountedChannels: ChannelsPresentation?
-    var thisMacHuman: ThisMacHuman?
     var pending: [SettingsTab: Set<String>]
     var banner: Companion.Diagnostic?
     var launchAtLogin: Bool
@@ -109,7 +109,7 @@ struct SettingsPresentation {
     func changedTabs(from old: Self) -> Set<SettingsTab> {
         var tabs: Set<SettingsTab> = []
         if apps != old.apps || harnesses != old.harnesses || activeAppSessions != old.activeAppSessions ||
-            appChecks != old.appChecks || firstSignal != old.firstSignal {
+            appChecks != old.appChecks || shortcut != old.shortcut || firstSignal != old.firstSignal {
             tabs.insert(.apps)
         }
         if hostName != old.hostName || hostNameEditor != old.hostNameEditor ||
@@ -118,7 +118,7 @@ struct SettingsPresentation {
             hostPortFeedback != old.hostPortFeedback {
             tabs.insert(.hubs)
         }
-        if channels != old.channels || mountedChannels != old.mountedChannels || thisMacHuman != old.thisMacHuman { tabs.insert(.channels) }
+        if channels != old.channels || mountedChannels != old.mountedChannels { tabs.insert(.channels) }
         for tab in SettingsTab.allCases where pending[tab] != old.pending[tab] { tabs.insert(tab) }
         return tabs
     }
@@ -143,10 +143,10 @@ extension Companion {
             pending[tab, default: []].insert(id)
         }
         return SettingsPresentation(apps: resolvedSettingsApps, harnesses: harnesses, activeAppSessions: activeAppSessionCounts,
-            appChecks: feedback.deadlines(for: .appCheck), hostName: hostNameSettings,
+            appChecks: feedback.deadlines(for: .appCheck), shortcut: globalShortcutPresentation, hostName: hostNameSettings,
             hostNameEditor: hostNameEditor, hubRows: resolvedSettingsHubs, host: settings?.host_hub, hostNotice: hostError, hubForm: hubForm,
             hostPort: hostPort, hostPortFeedback: feedback.deadline(.init(.hostPort)),
-            channels: channel, mountedChannels: mounted, thisMacHuman: thisMacHumanHub(channel.hub)?.this_mac_human,
+            channels: channel, mountedChannels: mounted,
             pending: pending, banner: visibleSettingsBanner,
             launchAtLogin: settings?.launch_at_login == true, firstSignal: firstSignalStep)
     }
@@ -305,7 +305,7 @@ extension Companion {
         if let testCommand {
             let command = textLabel(testCommand, NSRect(x: inset, y: 34, width: textWidth, height: commandHeight))
             command.font = commandFont
-            command.identifier = NSUserInterfaceItemIdentifier("first_signal_test_command")
+            command.identifier = NSUserInterfaceItemIdentifier("first_signal_send_command")
             command.isSelectable = true
             command.maximumNumberOfLines = 0
             command.lineBreakMode = .byWordWrapping
@@ -391,7 +391,7 @@ extension Companion {
             settingsVisible = true
             rebuildSettingsPanel(tabs: hubChanged ? [.channels] : [])
         } else if let root = settingsRoot {
-            _ = updateSettingsChrome(in: root)
+            if updateSettingsChrome(in: root) { layoutSettingsChrome(in: root) }
         }
         if opening { emit(["op": "open_settings", "hub": effectiveChannelHub]) }
         else if activeSettingsTab == .channels { refreshChannelSettingsIfNeeded(explicitly: true) }
@@ -866,7 +866,6 @@ extension Companion {
         if updatesChanged, let updates {
             updates.clearFeedback(title: updatesTitle, accessibilityLabel: updatesTitle)
             updates.toolTip = approval ? "An update is waiting for restart approval." : nil
-            layoutSettingsChrome(in: root)
         }
         let existing = root.subviews.first { $0.identifier?.rawValue == "settings_error_banner" }
         let notice = mountedUpdates == nil ? visibleSettingsBanner : nil
@@ -896,7 +895,6 @@ extension Companion {
             banner.addSubview(dismiss)
             root.addSubview(banner)
         }
-        layoutSettingsChrome(in: root)
         return true
     }
 

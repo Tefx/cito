@@ -1,7 +1,5 @@
 import AppKit
 
-enum DirectorySessionMode { case standard, quickSelect }
-
 struct WorkspaceNavigation {
     struct Scope: Equatable {
         var activeDirectoryMode: DirectoryMode = .directory
@@ -258,7 +256,7 @@ extension Companion {
         if activeDirectoryMode == .activity {
             return directoryHub.isEmpty ? .all : .scoped([directoryHub], nil)
         }
-        guard matchesDirectoryProjection, let coverage = directoryCoverage, coverage.scope.all_hubs != true else { return .all }
+        guard matchesDirectoryProjection, let coverage = directoryQueryState.coverage, coverage.scope.all_hubs != true else { return .all }
         return .scoped(coverage.scope.hubs, coverage.membership)
     }
 
@@ -283,7 +281,7 @@ extension Companion {
         let changedHub = next.scope.directoryHub != workspaceNavigation.scope.directoryHub
         let changedMode = next.scope.activeDirectoryMode != workspaceNavigation.scope.activeDirectoryMode
         workspaceNavigation = next
-        directoryCoverage = nil
+        directoryQueryState.coverage = nil
         if changedHub {
             endDirectoryVisit()
             directoryDirty = true
@@ -521,7 +519,7 @@ extension Companion {
         // Even a byte-identical page can confirm that a timed-out target survived.
         var resumed = false
         for (request, deletion) in pendingActivityDeletions {
-            guard case .awaitingRefresh(let minimum) = deletion.phase, directoryQueryAttempt.querySeq >= minimum,
+            guard case .awaitingRefresh(let minimum) = deletion.phase, directoryQueryState.attempt.querySeq >= minimum,
                   serverActivityHub.isEmpty || serverActivityHub == deletion.target.hub else { continue }
             pendingActivityDeletions.removeValue(forKey: request)
             if request == pendingBulkActivityRequest { pendingBulkActivityRequest = nil }

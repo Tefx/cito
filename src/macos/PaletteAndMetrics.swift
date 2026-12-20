@@ -168,18 +168,6 @@ func normalizedSessionTitle(_ title: String, displayTitle: String?, useAppTitle:
     useAppTitle == true ? appName : displayTitle ?? title
 }
 
-func compactSessionPath(_ shortCwd: String, branchSuffix: String, maxWidth: CGFloat,
-                        font: NSFont = .systemFont(ofSize: 10.5)) -> String {
-    let full = shortCwd + branchSuffix
-    guard measureTextWidth(full, font: font) > maxWidth else { return full }
-    let segments = shortCwd.split(separator: "/")
-    guard segments.count >= 3, let leaf = segments.last else { return full }
-    let prefix = shortCwd.hasPrefix("~") ? "~/…/" : "/…/"
-    let parentAndLeaf = prefix + segments.suffix(2).joined(separator: "/") + branchSuffix
-    if measureTextWidth(parentAndLeaf, font: font) <= maxWidth { return parentAndLeaf }
-    return prefix + leaf + branchSuffix
-}
-
 func measureWrappedHeight(_ text: String, width: CGFloat, font: NSFont,
                           lineBreakMode: NSLineBreakMode = .byWordWrapping) -> CGFloat {
     let label = NSTextField(wrappingLabelWithString: text)
