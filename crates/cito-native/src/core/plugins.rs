@@ -1553,6 +1553,10 @@ pub fn verify_daemon_process(pid: i32) -> Result<(), String> {
     }
     let pid = pid as u32;
     let started = crate::support::process_start(pid).ok_or(invalid)?;
+    // Detached daemons need not descend from the caller's discovery root.
+    if !crate::support::same_user_process(pid) {
+        return Err(invalid.into());
+    }
     let executable = crate::support::process_executable_path(pid).ok_or(invalid)?;
     let current = env::current_exe().map_err(|_| invalid)?;
     // A relocation or upgrade may be initiated by another installed bundle.
@@ -1567,7 +1571,6 @@ pub fn verify_daemon_process(pid: i32) -> Result<(), String> {
     };
     if !daemon
         || (executable != current && !installed)
-        || !crate::support::user_processes()?.contains(&pid)
         || crate::support::process_start(pid).as_ref() != Some(&started)
     {
         return Err(invalid.into());
@@ -2609,6 +2612,7 @@ mod tests {
     #[test]
     #[ignore = "owned process for daemon shutdown tests"]
     fn daemon_owner() {
+        println!("ready");
         thread::park_timeout(Duration::from_secs(20));
     }
 

@@ -2304,6 +2304,49 @@ fn saving_remote_hub_observes_mcp_without_persisting_discovery() -> Result<(), S
 }
 
 #[test]
+fn failed_oidc_recovery_keeps_signed_out_mcp_advertisement() -> Result<(), String> {
+    let dir = TestDirectory(std::env::temp_dir().join(random_uuid_v4()));
+    let engine = TestEngine(HubEngine::open(&dir.join("remote"))?);
+    let issuer = "http://127.0.0.1:1";
+    let auth = HubAuth::new("oidc", None, Some(issuer.into()), Some("client".into()))?;
+    let remote = engine.start_server("127.0.0.1", 0, auth)?;
+    let config = profile_config(
+        &dir,
+        json!({"hubs":{"work":{"url":format!("http://{}", remote.address),
+            "authMode":"oidc","issuer":issuer,"clientId":"client"}}}),
+    );
+    let mut service = TestService::open(&config, &test_plugins(vec![]))?;
+    let slot = service.slot("work")?.clone();
+    service
+        .workers
+        .remove(&("work".into(), HubWorker::McpHealth))
+        .unwrap()
+        .join()
+        .unwrap();
+    service.refresh_hub_mcp_health();
+    let check = |rows: &Value| {
+        let work = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "work")
+            .unwrap();
+        assert_eq!(work["status"], "auth_required");
+        assert_eq!(work["mcp_enabled"], false);
+        assert_eq!(work.get("mcp_url"), Some(&Value::Null));
+    };
+    check(&service.settings()["hubs"]);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while service.hub_control("work").unwrap().recovery.is_some() {
+        assert!(Instant::now() < deadline);
+        service.reload_slots()?;
+    }
+    assert!(Arc::ptr_eq(&slot.closed, &service.slot("work")?.closed));
+    check(&service.snapshot()?["hubs"]);
+    Ok(())
+}
+
+#[test]
 fn open_settings_discards_mcp_health_from_a_replaced_slot() -> Result<(), String> {
     use crate::core::{
         auth::HubAuth,

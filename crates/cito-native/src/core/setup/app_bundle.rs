@@ -6,7 +6,7 @@ use crate::plugins::{
     distribution_roots, expand_home_dir, load_plugins_from_roots, resolve_package_root,
     valid_plugin_command, LoadedPlugins,
 };
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -38,7 +38,9 @@ pub fn build_mac_app_bundle_native(
     state_dir: &Path,
     plugins: &LoadedPlugins,
 ) -> Result<(PathBuf, u64), String> {
-    build_mac_app_bundle_from_root(dest_dir, state_dir, plugins, &resolve_package_root())
+    let (app, bytes, _previous) =
+        build_mac_app_bundle_from_root(dest_dir, state_dir, plugins, &resolve_package_root())?;
+    Ok((app, bytes))
 }
 
 pub(super) struct BundleInputs {
@@ -120,22 +122,29 @@ pub(super) fn build_mac_app_bundle_from_root(
     state_dir: &Path,
     plugins: &LoadedPlugins,
     pkg_root: &Path,
-) -> Result<(PathBuf, u64), String> {
+) -> Result<(PathBuf, u64, Candidate), String> {
     let BundleInputs {
         destination,
         ui,
         icon,
         shipped,
     } = bundle_inputs(dest_dir, state_dir, pkg_root)?;
-    let app_path =
-        destination.with_file_name(format!(".Cito-{}.app", crate::plugins::random_hex(8)));
-    let _candidate = Candidate(app_path.clone());
+    // Keep the bundle name intact across exchange: proc_pidpath follows the
+    // displaced daemon into staging and loses its executable on unlink.
+    let parent = destination.parent().ok_or("Missing application parent")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let stage = parent.join(format!(".Cito-{}", crate::plugins::try_random_hex(12)?));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&stage)
+        .map_err(|e| e.to_string())?;
+    let previous = Candidate(stage);
+    let app_path = previous.0.join(destination.file_name().unwrap());
     let contents_dir = app_path.join("Contents");
     let macos_dir = contents_dir.join("MacOS");
     let helpers_dir = contents_dir.join("Helpers");
     let resources_dir = contents_dir.join("Resources");
 
-    let _ = fs::remove_dir_all(&app_path);
     fs::create_dir_all(&macos_dir).map_err(|e| e.to_string())?;
     fs::create_dir_all(&helpers_dir).map_err(|e| e.to_string())?;
     fs::create_dir_all(&resources_dir).map_err(|e| e.to_string())?;
@@ -298,8 +307,7 @@ exec "$APP_CONTENTS/Helpers/cito-native" "$@"
     publish_directory(&app_path, &destination)?;
     ensure_cli_shims_native(state_dir, plugins)
         .map_err(|e| format!("Application published; CLI shim update incomplete: {e}"))?;
-    // The candidate guard removes the exchanged previous generation non-fatally.
-    Ok((destination, bytes))
+    Ok((destination, bytes, previous))
 }
 
 pub(super) fn resolve_app_bundle_path(

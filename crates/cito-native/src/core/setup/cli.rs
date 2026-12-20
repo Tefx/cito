@@ -1,5 +1,5 @@
 use super::action::SetupAction;
-use super::app_bundle::{self, build_mac_app_bundle_native};
+use super::app_bundle;
 use super::config_write::mutate_file;
 use super::integration::{
     apply_plugin_setup, inspect_setup_json, plugin_setup_actions, should_setup_harness,
@@ -673,8 +673,13 @@ pub fn run_setup_cli(args: &[String]) {
             Ok(())
         };
         if build_app {
-            let (app_path, bytes) =
-                build_mac_app_bundle_native(build_app_dest.as_deref(), &state_dir, &plugins)?;
+            // Keep the displaced helper verifiable until the old daemon exits.
+            let (app_path, bytes, _previous) = app_bundle::build_mac_app_bundle_from_root(
+                build_app_dest.as_deref(),
+                &state_dir,
+                &plugins,
+                &resolve_package_root(),
+            )?;
             reconcile(Some(&app_path))
                 .map_err(|e| format!("Application built; daemon update incomplete: {e}"))?;
             if json_output {

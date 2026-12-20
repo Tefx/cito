@@ -416,6 +416,74 @@ fn app_bundle_permissions_are_public_under_private_umask() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn moved_bundle_daemon_remains_verifiable_through_rebuild() {
+    use crate::plugins::verify_daemon_process;
+    const TEST: &str = "core::setup::tests::moved_bundle_daemon_remains_verifiable_through_rebuild";
+    if let Ok(pid) = env::var("TEST_BUNDLE_OWNER_PID") {
+        let pid = pid.parse().unwrap();
+        assert!(!crate::support::user_processes().unwrap().contains(&pid));
+        verify_daemon_process(pid as i32).unwrap();
+        return;
+    }
+    let (root, plugins) = fixture();
+    let _cleanup = Candidate(root.clone());
+    let (app, _) = build_mac_app_bundle_native(None, &root, &plugins).unwrap();
+    let helper = app.join("Contents/Helpers/cito-native");
+    let owner = |role: &[&str]| {
+        use std::io::{BufRead, BufReader};
+        let mut child = Command::new(&helper)
+            .args(role)
+            .args([
+                "--ignored",
+                "--exact",
+                "core::plugins::tests::daemon_owner",
+                "--nocapture",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Wait for dyld to finish loading the helper before moving its bundle.
+        let ready = BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .any(|line| line.unwrap().ends_with("ready"));
+        assert!(ready, "helper exited: {:?}", child.wait());
+        child
+    };
+    let mut other = owner(&[]);
+    let rejected = verify_daemon_process(other.id() as i32);
+    let _ = other.kill();
+    other.wait().unwrap();
+    assert!(rejected.is_err());
+
+    let mut daemon = owner(&["daemon"]);
+    let moved = root.join("Cito.app");
+    let verify = || -> Result<_, String> {
+        fs::rename(&app, &moved).map_err(|e| e.to_string())?;
+        verify_daemon_process(daemon.id() as i32)?;
+        let (_, _, _previous) = build_mac_app_bundle_from_root(
+            moved.to_str(),
+            &root,
+            &plugins,
+            &crate::plugins::resolve_package_root(),
+        )?;
+        // Like a daemon reparented to launchd, this sibling is outside discovery.
+        Command::new(env::current_exe().unwrap())
+            .args(["--exact", TEST])
+            .env("TEST_BUNDLE_OWNER_PID", daemon.id().to_string())
+            .env("CITO_PROCESS_DISCOVERY_ROOT_PID", daemon.id().to_string())
+            .output()
+            .map_err(|e| e.to_string())
+    };
+    let result = verify();
+    let _ = daemon.kill();
+    daemon.wait().unwrap();
+    let output = result.unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}
+
 #[test]
 fn app_bundle_rejects_invalid_signing_identity() {
     let (root, _) = fixture();

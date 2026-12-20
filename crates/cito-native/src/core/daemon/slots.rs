@@ -590,6 +590,16 @@ impl DaemonService {
                         ) {
                             client.identity = identity;
                         }
+                        // A retry with the same signed-out identity is not a
+                        // slot change. Keep its public health probe and result.
+                        if previous.as_ref().is_some_and(|old| {
+                            same_config(old)
+                                && !old.closed.load(Ordering::Acquire)
+                                && !old.has_bearer()
+                                && old.identity == client.identity
+                        }) {
+                            continue;
+                        }
                     }
                 }
             }

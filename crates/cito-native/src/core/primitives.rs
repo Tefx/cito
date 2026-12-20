@@ -156,9 +156,15 @@ pub fn same_canonical_hub_endpoint(a: &str, b: &str) -> bool {
 
 /// Validate OIDC issuer or resource URLs without changing their canonical bytes.
 pub fn validate_oidc_url(raw: &str, issuer: bool) -> Result<url::Url, String> {
-    let allow_loopback = cfg!(test)
-        || (cfg!(debug_assertions)
-            && std::env::var("CITO_ALLOW_HTTP_OIDC_LOOPBACK").as_deref() == Ok("1"));
+    // Only debug integration binaries need a runtime switch. Unit tests and
+    // production builds have fixed policies, independent of the environment.
+    #[cfg(all(debug_assertions, not(test)))]
+    let allow_loopback = {
+        const TEST_OPT_IN: &str = "CITO_ALLOW_HTTP_OIDC_LOOPBACK";
+        std::env::var(TEST_OPT_IN).as_deref() == Ok("1")
+    };
+    #[cfg(any(test, not(debug_assertions)))]
+    let allow_loopback = cfg!(test);
     oidc_url(raw, issuer, allow_loopback)
 }
 
