@@ -93071,7 +93071,7 @@ phases:
       \ `site-clipboard.mjs`): 42 passed, 0 failed."
   - id: v119.fix-gate-2
     name: Fix Gate-2 Linux CLI Status Test Expectation in mcp_and_inbox.rs (v119)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -93137,3 +93137,14 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-20T19:21:39.342834Z'
+    done_at: '2026-12-20T19:27:15.978275+00:00'
+    evidence: "- Artifact: 16353f5755324d0c4b6c63046ff9513e7993140e (fast-forwarded\
+      \ onto ux/experience-rebuild; worktree and branch removed, RECLAIMED_KB=1176672).\
+      \ 1 file changed: crates/cito-native/tests/support/daemon/mcp_and_inbox.rs (+9/-0).\
+      \ Zero production/CLI/packaging/doc bytes changed.\n- Verification (software-engineer\
+      \ 2f4ccdc1):\n  - rustfmt --check + git diff --check: PASS\n  - macOS: mcp_status_distinguishes_hub_auth_reasons_and_disabled_local\
+      \ -> 1 passed, 0 failed (2.47s)\n  - Linux ARM64 Docker (Rust 1.93.1, glibc\
+      \ 2.36): mcp_status_distinguishes_hub_auth_reasons_and_disabled_local -> 1 passed,\
+      \ 0 failed (0.58s)\n- Spec link: v119.gate DELTA 6456c50e finding (G3 stale\
+      \ Linux expectation at mcp_and_inbox.rs:5256); MCP, companion, and macOS CLI\
+      \ assertions unchanged."
