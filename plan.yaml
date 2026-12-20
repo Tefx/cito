@@ -90873,3 +90873,168 @@ phases:
     depends_on:
     - v117.domain-d-tests-and-consolidation
     agent: gate-reviewer
+- id: v118
+  name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
+    / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
+  status: locked
+  gate: 'Cumulative 35299cc271880e3a5a9289a419ac5f48e1eaf9eb..HEAD MILESTONE_GATE
+    / FULL and COMPLETION_REVIEW PASS (gate.report.v2, 0 exemptions, immutable per-SHA
+    /tmp/cito-v118-milestone-gate.full-<sha8>.report.json): all 31 authoritative ledger
+    items (B2-01..B2-06, B1-25, B1-01..B1-24) proven closed with zero [REPAIR_REGRESSION]
+    and zero [UNCLOSED_ORIGINAL]; 0-SCC core/ production graph, 11 monoliths cleanly
+    split, 0 test_* hooks in production Swift, zero integration-specific logic in
+    core/ or src/macos/, unified SQLite WAL HubEngine, symmetric Node <-> Hub <->
+    Channels, v110/v111 Inbox & Foundation Markdown contracts/shims preserved, v112
+    build/test velocity preserved (cargo nextest run --locked --test native clean
+    & parallel, scoped discovery_serial/desktop_serial only, build.rs -O/-warnings-as-errors,
+    [profile.dev.package."*"] opt-level = 2, Python >=3.11 resolution); full cumulative
+    executable barrier passes (cargo fmt --check, git diff --check, cargo clippy --workspace
+    --all-targets -- -D warnings, Swift debug+release -O -warnings-as-errors, cargo
+    test --locked --workspace --lib --bins, cargo nextest run --locked --test native,
+    packaging/test_release.py, cargo build --locked --release @ 0.32.0, 8/8 strict
+    codesign, 0/0 HeadlessOracle in bin/cito-ui-darwin-arm64, isolated packaged 0.32.0
+    daemon <-> AppKit smoke, clean git status --porcelain); branch strictly ux/experience-rebuild
+    (main untouched), version 0.32.0 unchanged, v1..v112 history strictly preserved
+    (including v110.gate skipped), zero Git tags/releases/Pages/Homebrew//Applications
+    mutations, English-only & vendor-neutral across all code/UI/docs.'
+  context: 'Pinned base_commit: 35299cc271880e3a5a9289a419ac5f48e1eaf9eb on branch
+    ux/experience-rebuild (version 0.32.0). Final milestone consolidation and independent
+    cumulative FULL MILESTONE_GATE / COMPLETION_REVIEW (`depends_on: v117`) spanning
+    v113..v117 (all 31 ledger items: B2-01..B2-06, B1-25, B1-01..B1-24). Hard Guardrails:
+    ux/experience-rebuild only (main untouched); version 0.32.0 unchanged; zero Git
+    tags, releases, Pages, /Applications/Cito.app, or Homebrew Cask changes; zero
+    integration-specific logic in core/ or src/macos/; preserve unified HubEngine,
+    symmetric Node <-> Hub <-> Channels, v110/v111 Inbox contracts/shims, and v112
+    build/test velocity; English-only UI/code/docs with vendor-neutral examples; v1..v112
+    DONE history strictly preserved.'
+  depends_on:
+  - v117
+  steps:
+  - id: v118.milestone-consolidation
+    name: Cumulative 35299cc2..HEAD Cross-Domain Consolidation, Release Staging &
+      Full Verification Barrier
+    status: pending
+    description: "step_type: consolidation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [Cross-Domain Parity & Architecture Hygiene Check\
+      \ (`35299cc2..HEAD`)]:\n  1. Verify all 31 ledger items (`B2-01..B2-06`, `B1-25`,\
+      \ `B1-01..B1-24`) remain cleanly closed across cumulative `35299cc271880e3a5a9289a419ac5f48e1eaf9eb..HEAD`\
+      \ with zero regressions introduced by later phases.\n  2. Verify architectural\
+      \ invariants via automated checks: 0-SCC `core/` module graph, 0 `test_*` hooks\
+      \ in production `src/macos/*.swift`, 0 integration-specific references (`claude`/`codex`/`telegram`/`pi`/`antigravity`)\
+      \ in `crates/cito-native/src/core/` or `src/macos/`, English-only & vendor-neutral\
+      \ examples, and sync any operator/design documentation under `docs/` if contract\
+      \ details (such as loopback daemon auth or code-fence rules) warrant an explicit\
+      \ note.\n  3. Rebuild final shipping binaries at unchanged version `0.32.0`\
+      \ (`cargo build --locked --release`) and run the complete cumulative verification\
+      \ barrier:\n     - `cargo fmt --check` & `git diff --check`\n     - `cargo clippy\
+      \ --workspace --all-targets -- -D warnings`\n     - Swift `-O -warnings-as-errors`\
+      \ typechecks (both debug `-DCITO_HEADLESS_ORACLE` and release without it)\n\
+      \     - `cargo test --locked --workspace --lib --bins`\n     - `cargo nextest\
+      \ run --locked --test native` (confirming `v112` parallel velocity preserved)\n\
+      \     - `packaging/test_release.py` (Python >=3.11)\n     - `8/8` strict `codesign\
+      \ --verify --deep --strict`\n     - `0/0 HeadlessOracle` symbols in `bin/cito-ui-darwin-arm64`\n\
+      \     - Isolated packaged `0.32.0` `daemon <-> AppKit` smoke test.\n\nBoundary:\n\
+      - Owner: software-engineer on branch ux/experience-rebuild only (`main` untouched,\
+      \ `0.32.0` unchanged, zero tags/releases/Pages/Homebrew/`/Applications` mutations).\n\
+      - scope.allowed_paths: [\"bin/cito-native-darwin-arm64\", \"bin/cito-ui-darwin-arm64\"\
+      , \"plugins/*/bin/**\", \"docs/**\"]\n- scope.blocked_paths: [\"plan.yaml\"\
+      , \"crates/cito-native/Cargo.toml\", \"Cargo.toml\", \"Cargo.lock\", \"crates/cito-native/src/**\"\
+      , \"src/macos/**\", \"plugins/*/*.rs\", \"plugins/*/*.ts\", \"plugins/*/*.json\"\
+      , \"packaging/**\"]\n- Rollback class: git revert of worktree commit.\n\nAdmit:\n\
+      - Every check in the cumulative barrier passes with 0 failures/warnings, 8/8\
+      \ strict codesign, 0/0 HeadlessOracle, isolated packaged 0.32.0 smoke pass,\
+      \ and clean `git status --porcelain`.\n\nRecovery:\n- If any cross-domain regression\
+      \ is discovered during cumulative consolidation, report exact file:line counterexamples\
+      \ rather than modifying blocked source files inside this consolidation step."
+    verification: cargo fmt --check && git diff --check && cargo clippy --workspace
+      --all-targets -- -D warnings && cargo test --locked --workspace --lib --bins
+      && cargo nextest run --locked --test native && /opt/homebrew/bin/python3.11
+      packaging/test_release.py
+    evidence_template: "## Deliverables & Receipts (v118.milestone-consolidation)\n\
+      - Commit SHA: `<sha>`\n- Architecture hygiene checks (0-SCC core/, 0 test_*\
+      \ hooks in prod Swift, 0 integration logic in core/macos): `<outputs>`\n- Cumulative\
+      \ Verification Barrier Receipts:\n  - `cargo fmt --check` & `git diff --check`:\
+      \ `<result>`\n  - `cargo clippy --workspace --all-targets -- -D warnings`: `<result>`\n\
+      \  - Swift debug & release `-O -warnings-as-errors`: `<result>`\n  - `cargo\
+      \ test --locked --workspace --lib --bins`: `<passed/failed, wall>`\n  - `cargo\
+      \ nextest run --locked --test native`: `<passed/failed, wall>`\n  - `packaging/test_release.py`:\
+      \ `<passed/failed>`\n  - `cargo build --locked --release` + `8/8` strict `codesign`\
+      \ + `0/0 HeadlessOracle` + isolated packaged `0.32.0` smoke: `<result>`\n- Gaps\
+      \ / notes: `<none or explicit list>`"
+    refs:
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    - crates/cito-native/Cargo.toml
+    - packaging/test_release.py
+    - bin/cito-test-runner
+    agent: software-engineer
+  - id: v118.milestone-gate
+    name: Independent FULL MILESTONE_GATE & COMPLETION_REVIEW (Cumulative 35299cc2..HEAD,
+      no_repo_change)
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Independent `MILESTONE_GATE / FULL` + `COMPLETION_REVIEW` (`gate.report.v2`,\
+      \ `0` exemptions, immutable per-SHA report `/tmp/cito-v118-milestone-gate.full-<sha8>.report.json`)\
+      \ over cumulative `35299cc271880e3a5a9289a419ac5f48e1eaf9eb..HEAD` anchored\
+      \ to all prior phase gate reports (`v113.gate..v117.gate`):\n  1. [M1 — Complete\
+      \ 31-Item Authoritative Ledger Closure]: Independently verify closure of every\
+      \ item across Prerequisite (`B2-01..B2-06`, `B1-25`) and Domains A–D (`B1-01..B1-24`)\
+      \ with zero `[REPAIR_REGRESSION]` and zero `[UNCLOSED_ORIGINAL]`.\n  2. [M2\
+      \ — Hard Guardrails & Protected Invariants]: Independently verify:\n     - Branch\
+      \ strictly `ux/experience-rebuild` (`main` untouched), `crates/cito-native/Cargo.toml`\
+      \ version `0.32.0` unchanged, zero Git tags/releases/Pages/Homebrew/`/Applications/Cito.app`\
+      \ mutations, `v1..v112` DONE history (including `v110.gate` skipped) strictly\
+      \ preserved.\n     - Zero integration-specific logic (`claude`/`codex`/`telegram`/`pi`/`antigravity`)\
+      \ in `crates/cito-native/src/core/` or `src/macos/`.\n     - 0-SCC acyclic `core/`\
+      \ graph, all 11 monoliths cleanly split, 0 `test_*` hooks in production Swift.\n\
+      \     - Unified SQLite WAL `HubEngine`, symmetric `Node <-> Hub <-> Channels`,\
+      \ `v110/v111` Inbox & Foundation Markdown contracts/shims (`ProtectedActivityBulk.supported`,\
+      \ `PendingComposerSend.ReplyAck`, legacy `ack_signals(ack_all:true)`, `clear_activity_history(bulk:true)`),\
+      \ and `v112` build/test velocity (`nextest`, scoped `discovery_serial()`/`desktop_serial()`\
+      \ only, `build.rs` `-O`/`-warnings-as-errors`, `0/0 HeadlessOracle` in release,\
+      \ `[profile.dev.package.\"*\"] opt-level = 2`, Python >=3.11 resolution, zero\
+      \ artificial `CARGO_BUILD_JOBS=3` or `--test-threads=1`).\n     - English-only\
+      \ UI/code/docs with vendor-neutral examples.\n  3. [M3 — Full Executable Certification]:\
+      \ Independently run and verify on exact `HEAD`: `cargo fmt --check`, `git diff\
+      \ --check`, `cargo clippy --workspace --all-targets -- -D warnings`, Swift debug+release\
+      \ `-O -warnings-as-errors` typechecks, `cargo test --locked --workspace --lib\
+      \ --bins`, `cargo nextest run --locked --test native`, `packaging/test_release.py`,\
+      \ `8/8` strict `codesign --verify --deep --strict`, `0/0 HeadlessOracle` in\
+      \ `bin/cito-ui-darwin-arm64`, isolated packaged `0.32.0` `daemon <-> AppKit`\
+      \ smoke, and clean `git status --porcelain`.\n\nBoundary:\n- Owner: gate-reviewer\
+      \ (`MILESTONE_GATE / FULL` + `COMPLETION_REVIEW`, strictly `no_repo_change`).\n\
+      - scope.allowed_paths: []\n- scope.blocked_paths: [\"plan.yaml\", \"**\"]\n\
+      - Rollback class: read-only.\n\nAdmit:\n- Independent `gate.report.v2` `PASS`\
+      \ (`0` exemptions, `0` `[REPAIR_REGRESSION]`, `31/31` ledger items PROVEN, M1..M3\
+      \ PROVEN).\n\nRecovery:\n- On FAIL, emit structured finding ledger with exact\
+      \ `path:line` counterexamples and immutable report path without modifying the\
+      \ repository so Orchestrator/Planner can schedule targeted remediation."
+    verification: Independently audit cumulative 35299cc2..HEAD across all 31 ledger
+      items (B2-01..B2-06, B1-25, B1-01..B1-24) and all protected invariants; execute
+      cargo fmt --check, git diff --check, cargo clippy --workspace --all-targets
+      -- -D warnings, Swift debug+release -O -warnings-as-errors, cargo test --locked
+      --workspace --lib --bins, cargo nextest run --locked --test native, packaging/test_release.py,
+      8/8 strict codesign, 0/0 HeadlessOracle, and isolated packaged 0.32.0 smoke.
+    evidence_template: '## Independent Milestone Gate & Completion Review Verdict
+      (v118.milestone-gate)
+
+      - Target SHA: `<sha>` (cumulative `35299cc2..HEAD`)
+
+      - Report path: `/tmp/cito-v118-milestone-gate.full-<sha8>.report.json`
+
+      - Verdict: `PASS | FAIL` (`0` exemptions)
+
+      - 31/31 Ledger Coverage (B2-01..B2-06, B1-25, B1-01..B1-24): `<summary>`
+
+      - M1..M3 receipts & timings: `<summary>`'
+    refs:
+    - crates/cito-native/Cargo.toml
+    - crates/cito-native/build.rs
+    - AGENTS.md
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    - packaging/test_release.py
+    - bin/cito-test-runner
+    depends_on:
+    - v118.milestone-consolidation
+    agent: gate-reviewer
