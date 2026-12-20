@@ -700,6 +700,11 @@ fn cli_rejects_conflicting_setup_operations_before_writes() {
         &["--no-share-hub", "--share-hub"],
         &["--enable=sample", "--disable=sample"],
         &["--remove-hub=work", "--enable-hub=work"],
+        &[
+            "--remove-hub=work",
+            "--hub=work",
+            "--url=http://127.0.0.1:1",
+        ],
     ] {
         let output = cli_child(&root, &state, args);
         assert!(!output.status.success(), "{args:?}");

@@ -12074,6 +12074,61 @@ fn remove_hub_never_unlinks_a_case_folded_legacy_credential() -> Result<(), Stri
 }
 
 #[test]
+fn cli_removal_reconciles_cold_state_only_for_an_absent_previously_configured_hub(
+) -> Result<(), String> {
+    let (dir, service) = TestService::local()?;
+    let config = test_config(&dir);
+    let work = json!({"url":"https://hub.example.com","enabled":false});
+    service.mutate_config(|raw| {
+        raw["hubs"]["work"] = work.clone();
+        Ok(())
+    })?;
+    for hub in ["work", "Work"] {
+        service.state.db.execute(
+            "INSERT INTO wake_retries VALUES(?,'node',?)",
+            &[json!(hub), json!(u64::MAX / 2)],
+        )?;
+    }
+    drop(service);
+    let saved = crate::setup::mutate_file("cito", &config.config_path, false, Some(0o600), |_| {
+        Ok((
+            "updated".into(),
+            Some(json!({"hubs":{"local":{"url":"local://"}}}).to_string()),
+            "Removed work".into(),
+        ))
+    })?;
+    let mut service = TestService::open(&config, &test_plugins(vec![]))?;
+    let legacy = config.state_dir.join("oidc-token-Work.json");
+    fs::write(&legacy, "legacy").unwrap();
+    let action =
+        |hub: &str| json!({"op":"setup_remove_hub","hub":hub,"removed_from":saved.backup_path});
+    assert!(service
+        .action(&action("Work"))
+        .unwrap_err()
+        .starts_with("NOT_FOUND:"));
+    assert_eq!(service.action(&action("work"))?["committed"], true);
+    assert_eq!(
+        service
+            .state
+            .db
+            .query("SELECT hub FROM wake_retries", &[])?,
+        vec![json!({"hub":"Work"})]
+    );
+    assert_eq!(fs::read(&legacy).unwrap(), b"legacy");
+    fs::remove_file(legacy).unwrap();
+    service.mutate_config(|raw| {
+        raw["hubs"]["work"] = work;
+        Ok(())
+    })?;
+    let token = config.state_dir.join("oidc-token-work.json");
+    fs::write(&token, "replacement").unwrap();
+    assert!(service.action(&action("work"))?["warning"].is_string());
+    assert!(service.raw_config()?["hubs"]["work"].is_object());
+    assert_eq!(fs::read(token).unwrap(), b"replacement");
+    Ok(())
+}
+
+#[test]
 fn setup_remove_hub_requires_explicit_hub_and_retires_runtime_on_credential_warning(
 ) -> Result<(), String> {
     let dir =

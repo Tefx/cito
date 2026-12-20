@@ -102,10 +102,11 @@ pub(super) fn tailscale_advertised_host() -> Option<String> {
         }
     }
     // Unit tests use the pure JSON projection; integration fixtures are headless.
-    if cfg!(test)
-        || std::env::var("CITO_UI_HEADLESS").as_deref() == Ok("1")
-        || std::env::var("CITO_DISABLE_TAILSCALE_PROBE").as_deref() == Ok("1")
-    {
+    #[cfg(any(test, debug_assertions))]
+    if cfg!(test) || std::env::var("CITO_UI_HEADLESS").as_deref() == Ok("1") {
+        return None;
+    }
+    if std::env::var("CITO_DISABLE_TAILSCALE_PROBE").as_deref() == Ok("1") {
         return None;
     }
     // Snapshots and endpoint validation can run under DaemonService. They

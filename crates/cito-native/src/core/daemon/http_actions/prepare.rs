@@ -234,7 +234,12 @@ impl DaemonService {
         if op == "get_snapshot" && action["read_only"] == true {
             return self.snapshot().map(ToolCall::Ready);
         }
-        if !recover {
+        // Reconcile a CLI commit before reload consumes the runtime pre-image
+        // (and turns a credential cleanup warning into an admission failure).
+        let removed_from = action
+            .get("removed_from")
+            .filter(|_| op == "setup_remove_hub");
+        if !recover && removed_from.is_none() {
             self.reload_current()?;
         }
         self.validate_action_authority(action)?;
@@ -433,29 +438,65 @@ impl DaemonService {
                 if hub == "local" {
                     return Err("INVALID_INPUT: Cannot remove the local hub".into());
                 }
-                let (mut after_default, mut remaining) = (String::new(), Map::new());
-                self.mutate_config(|v| {
-                    if v["hubs"].get(&hub).is_none() {
+                let target = crate::support::publication_target(&self.config.config_path)?;
+                if let Some(backup) = removed_from {
+                    let backup = backup
+                        .as_str()
+                        .filter(|path| {
+                            target
+                                .to_str()
+                                .and_then(|p| path.strip_prefix(p))
+                                .is_some_and(|suffix| {
+                                    suffix.starts_with(".bak.")
+                                        && crate::support::owned_sidecar(suffix)
+                                })
+                        })
+                        .ok_or("INVALID_INPUT: Invalid Hub removal backup")?;
+                    let backup = Path::new(backup);
+                    if backup.is_symlink()
+                        || !configured_hubs(&ConfigSnapshot::read(backup)?)?.contains_key(&hub)
+                    {
                         return Err("NOT_FOUND: Unknown hub".into());
                     }
-                    check_last_enabled_hub(v, &hub)?;
-                    if let Some(h) = v["hubs"].as_object_mut() {
-                        h.remove(&hub);
+                } else {
+                    self.mutate_config(|v| {
+                        if v["hubs"].get(&hub).is_none() {
+                            return Err("NOT_FOUND: Unknown hub".into());
+                        }
+                        check_last_enabled_hub(v, &hub)?;
+                        if let Some(h) = v["hubs"].as_object_mut() {
+                            h.remove(&hub);
+                        }
+                        if let Some(order) = v.get_mut("hub_order").and_then(Value::as_array_mut) {
+                            order.retain(|entry| entry.as_str() != Some(hub.as_str()));
+                        }
+                        repair_default_hub(v);
+                        Ok(())
+                    })?;
+                }
+                // A later setup may have reused the name. Pin the current file
+                // through teardown, never deleting the replacement or its token.
+                let purge = crate::core::config::with_config_lock(&target, || {
+                    if crate::support::publication_target(&self.config.config_path)? != target {
+                        return Err(
+                            "STALE_GENERATION: Configuration target changed after removal".into(),
+                        );
                     }
-                    if let Some(order) = v.get_mut("hub_order").and_then(Value::as_array_mut) {
-                        order.retain(|entry| entry.as_str() != Some(hub.as_str()));
+                    let raw = self.raw_config()?;
+                    let (default, remaining, _) =
+                        crate::core::config::try_normalize_existing_config(Some(&raw.to_string()))?;
+                    if !raw["hubs"].is_object()
+                        || raw["hubs"].get(&hub).is_some()
+                        || raw["pending_hub_rename"]["from"] == hub
+                    {
+                        return Err("STALE_GENERATION: Hub changed after removal".into());
                     }
-                    repair_default_hub(v);
-                    let (default, hubs, _) =
-                        crate::core::config::try_normalize_existing_config(Some(&v.to_string()))?;
-                    after_default = std::env::var("CITO_HUB")
+                    let after_default = std::env::var("CITO_HUB")
                         .ok()
                         .filter(|h| !h.trim().is_empty())
                         .unwrap_or(default);
-                    remaining = hubs;
-                    Ok(())
-                })?;
-                let purge = self.purge_hub_state(&hub, &remaining, &after_default);
+                    self.purge_hub_state(&hub, &remaining, &after_default)
+                });
                 let reload = self.reload_current();
                 let projection = match (purge, reload) {
                     (Ok(()), Ok(())) => Ok(()),

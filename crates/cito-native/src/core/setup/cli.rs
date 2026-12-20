@@ -967,6 +967,9 @@ pub fn run_setup_cli(args: &[String]) {
                     config::HubNameUse::Fresh,
                 )
             });
+            if remove_hubs.contains(&name) {
+                return Err("Conflicting setup operations for the same target".into());
+            }
             let base = existing_hubs.get(&name).unwrap_or(&Value::Null);
             let mut entry = config::merge_hub_config(base, &patch)?;
             if disable_hubs.contains(&name) || enable_hubs.contains(&name) || base.is_null() {
@@ -1193,31 +1196,50 @@ pub fn run_setup_cli(args: &[String]) {
             )
         };
 
+        // The config commit already removed every target. Its backup proves
+        // membership even to a daemon started after the commit.
+        let removed_from = config_action.backup_path.clone();
         let mut actions = vec![config_action];
+        let mut failures = Vec::new();
         match login_item {
             Ok(update) => actions.extend(update),
-            Err(error) => {
-                let error = format!("Configuration saved; login item update failed: {error}");
-                emit_setup_result(
-                    &config_path,
-                    &resolved_default_hub,
-                    false,
-                    &actions,
-                    json_output,
-                    Err(&error),
-                );
-                return Err(error);
-            }
+            Err(error) => failures.push(format!(
+                "Configuration saved; login item update failed: {error}"
+            )),
         }
         if !dry_run && !remove_hubs.is_empty() {
-            let (config, _) = crate::plugins::load_native_config().map_err(&saved_error)?;
-            crate::plugins::ensure_daemon(&config).map_err(&saved_error)?;
-            for hub in &remove_hubs {
-                let result =
-                    cli::control_request(&config, &json!({"op":"setup_remove_hub","hub":hub}))
-                        .map_err(&saved_error)?;
-                actions.push(removal_action(hub, &config_path, &result, "Removed hub"));
+            let daemon = crate::plugins::load_native_config_only()
+                .and_then(|config| crate::plugins::ensure_daemon(&config).map(|()| config));
+            match daemon {
+                Err(error) => failures.push(saved_error(error)),
+                Ok(config) => {
+                    for hub in &remove_hubs {
+                        let request =
+                            json!({"op":"setup_remove_hub","hub":hub,"removed_from":removed_from});
+                        match cli::control_request(&config, &request) {
+                            Ok(result) => actions.push(removal_action(
+                                hub,
+                                &config_path,
+                                &result,
+                                "Removed hub",
+                            )),
+                            Err(error) => failures.push(saved_error(error)),
+                        }
+                    }
+                }
             }
+        }
+        if !failures.is_empty() {
+            let error = failures.join("; ");
+            emit_setup_result(
+                &config_path,
+                &resolved_default_hub,
+                false,
+                &actions,
+                json_output,
+                Err(&error),
+            );
+            return Err(error);
         }
 
         let bare_setup = enable_harnesses.is_empty()

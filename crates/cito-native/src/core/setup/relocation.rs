@@ -118,9 +118,11 @@ fn unmount_after_exit(mount: &Path, id: (u64, u64)) {
 }
 
 pub(super) fn intercept() -> Result<bool, String> {
-    if env::var("CITO_DISABLE_UI").as_deref() == Ok("1")
-        || env::var("CITO_UI_HEADLESS").as_deref() == Ok("1")
-    {
+    if env::var("CITO_DISABLE_UI").as_deref() == Ok("1") {
+        return Ok(false);
+    }
+    #[cfg(any(test, debug_assertions))]
+    if env::var("CITO_UI_HEADLESS").as_deref() == Ok("1") {
         return Ok(false);
     }
     let exe = env::current_exe()
