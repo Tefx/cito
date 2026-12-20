@@ -1236,7 +1236,9 @@ fn oversized_single_card_stays_readable_without_retrying_or_blocking_its_peer() 
     assert_eq!(page[0]["message"], large["message"]);
     assert_eq!(page[0]["state"], "STORED_PASSIVE");
     assert_eq!(page[0]["held_reason"], "card_oversize");
-    assert!(page[0]["dispatcher_token"].is_null() && page[0]["batch_id"].is_null());
+    let stored = &f.rows()?[0];
+    assert_eq!(stored["signal_id"], "large");
+    assert!(stored["dispatcher_token"].is_null() && stored["batch_id"].is_null());
     Ok(())
 }
 
@@ -1330,6 +1332,7 @@ fn hidden_activity_keeps_agent_dispatch_checkpoints_and_full_search_fields() -> 
         "work",
         "hub:work",
         "hub:work alice-smith/fixture#abcd",
+        "HUB:Work alice-smith/fixture#abcd hub:work",
     ] {
         let ActivityPage {
             rows,
@@ -1340,6 +1343,12 @@ fn hidden_activity_keeps_agent_dispatch_checkpoints_and_full_search_fields() -> 
         assert_eq!((rows.len(), total, unread), (1, 1, 0), "{query}");
     }
     assert_eq!(f.state.query_activity("all", "work", "hub:local")?.total, 0);
+    assert_eq!(
+        f.state
+            .query_activity("all", "", "hub:work hub:local")?
+            .total,
+        0
+    );
     assert_eq!(f.state.query_activity("all", "local", "work")?.total, 0);
     f.state.db.execute(
         "UPDATE local_listeners SET hub='local'; UPDATE local_signals SET hub='local'",
@@ -1496,6 +1505,25 @@ fn activity_filters_before_paging_and_counts_full_matching_set() -> Result<(), S
     assert!(!rows.iter().any(|row| row["signal_id"] == "old-match"));
     assert_eq!(f.state.activity_counts()?, (101, 1));
     assert_eq!(f.state.query_activity("all", "", "you")?.total, 101);
+    // A facet-only search must not read off-page bodies; neither search nor
+    // display should materialize the wake checkpoint.
+    f.state.db.execute(
+        "ALTER TABLE local_signals RENAME COLUMN message TO stored_body;
+         ALTER TABLE local_signals ADD COLUMN message AS
+             (CASE WHEN signal_id='old-match' THEN abs(-9223372036854775808) ELSE stored_body END);
+         ALTER TABLE local_signals ADD COLUMN unused_checkpoint AS (abs(-9223372036854775808));",
+        &[],
+    )?;
+    let facet = f.state.query_activity("all", "", "hub:LOCAL")?;
+    assert_eq!((facet.rows.len(), facet.total, facet.unread), (80, 101, 1));
+    assert_eq!(
+        f.state.query_activity("all", "", "hub:work needle")?.total,
+        0
+    );
+    assert!(f
+        .state
+        .query_activity("all", "", "hub:local needle")
+        .is_err_and(|err| err.contains("integer overflow")));
     Ok(())
 }
 

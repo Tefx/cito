@@ -1,0 +1,717 @@
+//! Hub RPC admission, transaction dispatch and post-commit notification.
+use super::*;
+
+impl HubEngine {
+    pub fn rpc(
+        &self,
+        op: &str,
+        params: &Value,
+        principal: Option<&Value>,
+    ) -> Result<Value, String> {
+        self.rpc_with_caller(
+            op,
+            params,
+            Caller {
+                principal,
+                remote_ingress: Some(false),
+            },
+        )
+    }
+
+    pub(super) fn rpc_with_caller(
+        &self,
+        op: &str,
+        params: &Value,
+        context: Caller<'_>,
+    ) -> Result<Value, String> {
+        let principal = context.principal;
+        if self.inner.closed.load(Ordering::SeqCst) {
+            return Err("UNAVAILABLE: Hub is closing".into());
+        }
+        if op.starts_with("human_channel") {
+            return self.human_rpc(op, params, context);
+        }
+        if op == "sent_receipt" {
+            let id = required(params, "signal_id")?;
+            if id.len() > 128 {
+                return Err("INVALID_INPUT: signal_id exceeds 128 bytes".into());
+            }
+            return self.inner.db.read(|c| {
+                let row = one(c, "SELECT signal_id,seq,sender_principal_id FROM hub_signals WHERE signal_id=? ORDER BY seq LIMIT 1", &[json!(id)])?;
+                Ok(row.filter(|r| owns_principal(s(r, "sender_principal_id"), principal))
+                    .map(|r| json!({"signal_id":r["signal_id"],"seq":r["seq"]}))
+                    .unwrap_or(Value::Null))
+            });
+        }
+        let mut events = Vec::new();
+        let (result, ack_request) = self
+            .inner
+            .db
+            .transaction(|c| self.rpc_conn(c, op, params, context, &mut events))?;
+        for event in events {
+            self.emit(event)
+        }
+        if result["control_revision_conflict"] == true {
+            return Err(format!("CONTROL_REVISION_CONFLICT: {}", result));
+        }
+        if op == "signal_ack" {
+            if let Err(error) = self.notify_ack(params) {
+                eprintln!("Post-commit acknowledgment notification failed: {error}");
+            }
+        }
+        if let Some(request) = ack_request {
+            if let Err(error) = self.notify_ack(&request) {
+                eprintln!("Post-commit acknowledgment notification failed: {error}");
+            }
+        }
+        Ok(result)
+    }
+    fn rpc_conn(
+        &self,
+        c: &Connection,
+        op: &str,
+        p: &Value,
+        context: Caller<'_>,
+        events: &mut Vec<Value>,
+    ) -> Result<(Value, Option<Value>), String> {
+        let caller = context.principal;
+        maintain(c)?;
+        if matches!(
+            op,
+            "consumer_add"
+                | "consumer_next"
+                | "consumer_backlog"
+                | "consumer_ack"
+                | "consumer_delete"
+        ) && p.get("stream").is_some_and(|stream| stream != SIGNALS)
+        {
+            return Err("INVALID_INPUT: Unsupported consumer stream".into());
+        }
+        let result = match op {
+            "human_device_attach"
+            | "human_device_heartbeat"
+            | "human_device_detach"
+            | "human_inbox_update" => {
+                human_operation(c, op, p, context, self.inner.default_human_scope, events)
+            }
+            "mcp_set_scope" => {
+                let caller = caller.ok_or("FORBIDDEN: Authenticated principal required")?;
+                let key = required(p, "key")?;
+                let scope = required(p, "scope")?;
+                if !matches!(scope, "self" | "workspace") {
+                    return Err("INVALID_INPUT: Invalid scope".into());
+                }
+                let row =
+                    kv_row(c, key)?.ok_or("LISTENER_NOT_FOUND: Session is no longer listening")?;
+                let mut reg = parse(&row, "value");
+                if reg["harness"] != "mcp" {
+                    return Err("FORBIDDEN: Expected a Hub MCP listener".into());
+                }
+                if !owns_principal(s(&row, "principal_id"), Some(caller))
+                    || !owns_principal(s(&reg, "principal_id"), Some(caller))
+                {
+                    return Err("FORBIDDEN: Listener belongs to another principal".into());
+                }
+                if row["revision"]
+                    .as_u64()
+                    .is_none_or(|revision| p["revision"].as_u64() != Some(revision))
+                {
+                    return Err(format!(
+                        "{}: wrong last sequence",
+                        crate::core::http_boundary::ErrorCode::KvRevisionConflict.wire()
+                    ));
+                }
+                let visibility_drop = reg["scope"] == "workspace" && scope == "self";
+                reg["scope"] = json!(scope);
+                reg["scope_explicit"] = json!(true);
+                let event = write_kv(
+                    c,
+                    key,
+                    now_ms(),
+                    reg.to_string().as_bytes(),
+                    &reg["principal_id"],
+                    &reg["scope"],
+                )?;
+                let revision = event["revision"].clone();
+                audit(
+                    c,
+                    principal_id(Some(caller)),
+                    op,
+                    key,
+                    &json!({"revision":revision,"scope":scope}),
+                )?;
+                events.push(event);
+                if visibility_drop {
+                    events.push(json!({"type":"kv"}));
+                }
+                Ok(json!({"ok":true,"revision":revision,"scope":scope}))
+            }
+            "stream_info" => stream_info(c, required(p, "stream")?),
+            "stream_add" | "stream_update" => {
+                admin(caller)?;
+                let (name, patch) = if op == "stream_add" {
+                    (required(&p["config"], "name")?, &p["config"])
+                } else {
+                    (required(p, "stream")?, &p["patch"])
+                };
+                if name.len() > MAX_STREAM_IDENTIFIER_BYTES {
+                    return Err("INVALID_INPUT: stream name exceeds 256 bytes".into());
+                }
+                if let Some(subjects) = patch.get("subjects") {
+                    let subjects = subjects
+                        .as_array()
+                        .ok_or("INVALID_INPUT: subjects must be an array")?;
+                    if !subjects.iter().all(|s| {
+                        s.as_str()
+                            .is_some_and(|s| s.len() <= MAX_STREAM_IDENTIFIER_BYTES)
+                    }) {
+                        return Err(
+                            "INVALID_INPUT: subjects must be strings of at most 256 bytes".into(),
+                        );
+                    }
+                }
+                if !patch.is_object() {
+                    return Err("INVALID_INPUT: Stream config must be an object".into());
+                }
+                for key in ["max_age", "duplicate_window"] {
+                    if patch
+                        .get(key)
+                        .is_some_and(|v| v.as_i64().is_none_or(|n| n < 0))
+                    {
+                        return Err(format!(
+                            "INVALID_INPUT: {key} must be a nonnegative integer"
+                        ));
+                    }
+                }
+                if patch.to_string().len() > MAX_STREAM_CONFIG_BYTES {
+                    return Err("INVALID_INPUT: stream config exceeds 64 KiB".into());
+                }
+                let row = one(
+                    c,
+                    "SELECT json_val FROM hub_meta WHERE key=?",
+                    &[json!(format!("stream:{name}"))],
+                )?;
+                let mut cfg = row
+                    .as_ref()
+                    .map(|r| parse(r, "json_val"))
+                    .unwrap_or_else(|| default_stream(name));
+                if op == "stream_update" || row.is_none() {
+                    merge(&mut cfg, patch);
+                    cfg["name"] = json!(name);
+                    let config_json = cfg.to_string();
+                    if config_json.len() > MAX_STREAM_CONFIG_BYTES {
+                        return Err("INVALID_INPUT: stream config exceeds 64 KiB".into());
+                    }
+                    c.execute("INSERT INTO hub_meta(key,json_val) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET json_val=excluded.json_val",&[json!(format!("stream:{name}")),json!(config_json)])?;
+                }
+                stream_info(c, name)
+            }
+            "stream_get_message" => {
+                if s(p, "stream") != SIGNALS {
+                    return Err("10037: no message found".into());
+                }
+                if let Some(seqs) = p.get("seqs") {
+                    let seqs = seqs
+                        .as_array()
+                        .filter(|s| !s.is_empty() && s.len() <= 128 && s.iter().all(valid_seq))
+                        .ok_or("INVALID_INPUT: seqs must contain 1..128 sequence numbers")?;
+                    let placeholders = vec!["?"; seqs.len()].join(",");
+                    let mut messages = Vec::new();
+                    let mut bytes = PAGE_OVERHEAD;
+                    c.query_while(
+                        &format!("SELECT seq,subject,signal_id,acked_at_ms,sender_principal_id FROM hub_signals WHERE seq IN ({placeholders}) ORDER BY seq"),
+                        seqs, |row| {
+                        if !signal_readable(c, &row, caller)? {
+                            return Err("FORBIDDEN: signal is private".into());
+                        }
+                        let receipt = json!({"seq":row["seq"],"signal_id":row["signal_id"],"acked_at_ms":row["acked_at_ms"]});
+                        bytes += receipt.to_string().len() + 1;
+                        if bytes > MAX_RPC_BYTES {
+                            return Err("INVALID_INPUT: Receipt batch exceeds response budget; request fewer sequences".into());
+                        }
+                        messages.push(receipt);
+                        Ok(true)
+                    })?;
+                    return Ok((json!({"messages":messages}), None));
+                }
+                if !valid_seq(&p["seq"]) {
+                    return Err("INVALID_INPUT: seq must be a positive integer".into());
+                }
+                let row = one(
+                    c,
+                    &format!("{SIGNAL_SELECT} WHERE seq=?"),
+                    &[p["seq"].clone()],
+                )?
+                .ok_or("10037: no message found")?;
+                if !signal_readable(c, &row, caller)? {
+                    return Err("FORBIDDEN: signal is private".into());
+                }
+                let mut result = signal_wire(&row)?;
+                result["received"] = json!(one(
+                    c,
+                    "SELECT 1 AS received FROM hub_consumer_acks WHERE seq=? LIMIT 1",
+                    &[p["seq"].clone()]
+                )?
+                .is_some());
+                if PAGE_OVERHEAD + result.to_string().len() > MAX_RPC_BYTES {
+                    return Err("INVALID_INPUT: Signal exceeds response frame budget".into());
+                }
+                Ok(result)
+            }
+            "kv_get" => {
+                let Some(row) = kv_row(c, required(p, "key")?)? else {
+                    return Ok((Value::Null, None));
+                };
+                if !visible(&row, caller) {
+                    return Ok((json!({"forbidden_scope":true}), None));
+                }
+                let row = reconcile_directory_row(c, row, self.inner.default_human_scope, events)?;
+                let mut wire = kv_wire(&row)?;
+                wire["server_now_ms"] = json!(now_ms());
+                Ok(wire)
+            }
+            "kv_keys" | "kv_snapshot" => {
+                let limit = p["limit"]
+                    .as_u64()
+                    .unwrap_or(if op == "kv_keys" { 1024 } else { 256 })
+                    .clamp(1, 1024) as usize;
+                let params = [json!(s(p, "after_key"))];
+                if op == "kv_keys" {
+                    let mut keys = Vec::new();
+                    let mut bytes = PAGE_OVERHEAD;
+                    let mut cursor = None;
+                    c.query_while(
+                        "SELECT key,principal_id,scope FROM hub_kv WHERE key>? ORDER BY key",
+                        &params,
+                        |row| {
+                            if visible(&row, caller) && matches(s(&row, "key"), s(p, "key")) {
+                                let key = &row["key"];
+                                let size = key.to_string().len();
+                                if keys.len() == limit || bytes + size * 2 + 1 > MAX_RPC_BYTES {
+                                    cursor = Some(
+                                        keys.last()
+                                            .cloned()
+                                            .ok_or("INVALID_INPUT: Key exceeds response budget")?,
+                                    );
+                                    return Ok(false);
+                                }
+                                bytes += size + 1;
+                                keys.push(key.clone());
+                            }
+                            Ok(true)
+                        },
+                    )?;
+                    Ok(json!({"keys":keys,"next_cursor":cursor}))
+                } else {
+                    let sql = format!("{KV_SELECT} WHERE key>? ORDER BY key");
+                    let mut rows = Vec::new();
+                    let mut bytes = PAGE_OVERHEAD;
+                    let mut more = false;
+                    c.query_while(&sql, &params, |row| {
+                        if !visible(&row, caller) || !matches(s(&row, "key"), s(p, "key")) {
+                            return Ok(true);
+                        }
+                        let size = serde_json::to_vec(&kv_wire(&row)?)
+                            .map_err(|e| e.to_string())?
+                            .len()
+                            + 1;
+                        if rows.len() >= limit
+                            || bytes + size + row["key"].to_string().len() > MAX_SNAPSHOT_BYTES
+                        {
+                            more = true;
+                            return Ok(false);
+                        }
+                        bytes += size;
+                        rows.push(row);
+                        Ok(true)
+                    })?;
+                    // Reconciliation may write hub_kv. The SELECT cursor must be
+                    // dropped before any connection re-entry or mutation.
+                    let mut entries = Vec::new();
+                    bytes = PAGE_OVERHEAD;
+                    for row in rows {
+                        let wire = kv_wire(&reconcile_directory_row(
+                            c,
+                            row,
+                            self.inner.default_human_scope,
+                            events,
+                        )?)?;
+                        let size = serde_json::to_vec(&wire).map_err(|e| e.to_string())?.len() + 1;
+                        if bytes + size + wire["key"].to_string().len() > MAX_SNAPSHOT_BYTES {
+                            more = true;
+                            break;
+                        }
+                        bytes += size;
+                        entries.push(wire);
+                    }
+                    if more && entries.is_empty() {
+                        return Err(
+                            "INVALID_INPUT: Registration exceeds snapshot page budget".into()
+                        );
+                    }
+                    let next_cursor = if more {
+                        entries.last().map(|entry: &Value| entry["key"].clone())
+                    } else {
+                        None
+                    };
+                    Ok(
+                        json!({"entries":entries,"next_cursor":next_cursor,"server_now_ms":now_ms()}),
+                    )
+                }
+            }
+            "kv_create" | "kv_update" | "kv_put" | "kv_delete" => {
+                let key = required(p, "key")?;
+                if crate::core::lease::is_hub_mcp_channel(key) {
+                    return Err("FORBIDDEN: Reserved Hub channel".into());
+                }
+                if op != "kv_delete" && key.len() > 1024 {
+                    return Err("INVALID_INPUT: Registration key exceeds 1024 bytes".into());
+                }
+                let existing = kv_row(c, key)?;
+                if oidc(caller)
+                    && existing.as_ref().is_some_and(|r| {
+                        !s(r, "principal_id").is_empty()
+                            && !owns_principal(s(r, "principal_id"), caller)
+                    })
+                {
+                    return Err(
+                        "PERMISSIONS_VIOLATION: registration belongs to another principal".into(),
+                    );
+                }
+                if op == "kv_create" && existing.is_some()
+                    || op == "kv_update"
+                        && existing
+                            .as_ref()
+                            .is_none_or(|r| n(r, "revision") != n(p, "revision"))
+                {
+                    return Err("10071: wrong last sequence".into());
+                }
+                let mut raw = if op == "kv_delete" {
+                    Vec::new()
+                } else {
+                    decode_payload(p)?
+                };
+                let mut data = payload_metadata(&raw);
+                if data
+                    .get("scope")
+                    .is_some_and(|scope| !matches!(scope.as_str(), Some("self" | "workspace")))
+                {
+                    return Err(
+                        "INVALID_INPUT: Registration scope must be self or workspace".into(),
+                    );
+                }
+                let previous = existing
+                    .as_ref()
+                    .map(|row| parse(row, "value"))
+                    .unwrap_or(Value::Null);
+                if [&data, &previous].iter().any(|reg| {
+                    reg["harness"] == "mcp"
+                        || reg["channels"].as_object().is_some_and(|channels| {
+                            channels
+                                .keys()
+                                .any(|id| crate::core::lease::is_hub_mcp_channel(id))
+                        })
+                }) {
+                    return Err(
+                        "FORBIDDEN: Hub MCP registrations require Hub MCP operations".into(),
+                    );
+                }
+                if data["harness"] == "human" || previous["harness"] == "human" {
+                    return Err(
+                        "FORBIDDEN: Human records require explicit Human RPC operations".into(),
+                    );
+                }
+                if op != "kv_delete" {
+                    if ["principal_id", "harness", "session_id"]
+                        .iter()
+                        .all(|key| !s(&previous, key).is_empty())
+                        && (!principal_ids_equal(
+                            s(&previous, "principal_id"),
+                            s(&data, "principal_id"),
+                        ) || previous["harness"] != data["harness"]
+                            || previous["session_id"] != data["session_id"])
+                    {
+                        return Err("PERMISSIONS_VIOLATION: listener_id tuple collision".into());
+                    }
+                    if oidc(caller)
+                        && data["principal_id"]
+                            .as_str()
+                            .is_some_and(|pid| !owns_principal(pid, caller))
+                    {
+                        return Err("PERMISSIONS_VIOLATION: registration principal mismatch".into());
+                    }
+                }
+                let now = now_ms();
+                // Only changed attachments renew. Unmodified siblings retain their leases.
+                let mut renewed = false;
+                if let Some(channels) = data.get_mut("channels").and_then(Value::as_object_mut) {
+                    for (id, channel) in channels {
+                        if let Some(fields) = channel.as_object_mut() {
+                            fields.remove("remote_ingress");
+                        }
+                        if channel["state"] == "ACTIVE" && *channel != previous["channels"][id] {
+                            channel["updated_at_ms"] = json!(now);
+                            renewed = true;
+                        }
+                    }
+                }
+                if renewed {
+                    if data["updated_at_ms"] != previous["updated_at_ms"] {
+                        data["updated_at_ms"] = json!(now);
+                    }
+                    crate::core::lease::reconcile_registration_state(&mut data, now.max(0) as u64);
+                }
+                // Non-registration KV blobs retain their opaque wire representation.
+                if [
+                    "harness",
+                    "listener_id",
+                    "channels",
+                    "state",
+                    "remote_ingress",
+                ]
+                .iter()
+                .any(|k| data.get(k).is_some())
+                {
+                    data["remote_ingress"] = json!(context.remote_ingress);
+                    raw = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
+                }
+                let owner = if op == "kv_delete" {
+                    existing
+                        .as_ref()
+                        .and_then(|r| r["principal_id"].as_str())
+                        .map(str::to_owned)
+                } else {
+                    data["principal_id"]
+                        .as_str()
+                        .or_else(|| caller.and_then(|p| p["principal_id"].as_str()))
+                        .map(str::to_owned)
+                };
+                let event = if op == "kv_delete" {
+                    let revision = next_revision(c)?;
+                    c.execute("DELETE FROM hub_kv WHERE key=?", &[json!(key)])?;
+                    json!({"type":"kv","key":key,"revision":revision,"created_ms":now,"value_b64":"","operation":"DEL","principal_id":owner,"scope":existing.as_ref().map(|r| &r["scope"])})
+                } else {
+                    write_kv(c, key, now, &raw, &json!(owner), &data["scope"])?
+                };
+                audit(
+                    c,
+                    principal_id(caller),
+                    if op == "kv_delete" || data["state"] == "UNLISTENED" {
+                        "unlisten"
+                    } else {
+                        "register"
+                    },
+                    key,
+                    &json!({"revision":event["revision"]}),
+                )?;
+                let revision = event["revision"].clone();
+                events.push(event);
+                if previous["scope"] == "workspace" && data["scope"] == "self" {
+                    events.push(json!({"type":"kv"}));
+                }
+                Ok(if op == "kv_delete" {
+                    json!({"deleted":true})
+                } else {
+                    json!({"revision":revision})
+                })
+            }
+            "js_publish" | "stream_publish" | "nc_publish" => {
+                let subject = required(p, "subject")?;
+                check_subject(subject, false)?;
+                let mut msg_id = None;
+                for (object, key) in [(&p["opts"], "msgID"), (&p["opts"], "msg_id"), (p, "msg_id")]
+                {
+                    if let Some(value) = object.get(key) {
+                        let id = value
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .ok_or("INVALID_INPUT: message ID must be a non-empty string")?;
+                        if id.starts_with("mcp-idem:") {
+                            return Err("FORBIDDEN: Reserved Hub MCP message ID".into());
+                        }
+                        msg_id.get_or_insert(id);
+                    }
+                }
+                let raw = decode_payload(p)?;
+                if subject.starts_with("cito.ack.") {
+                    own(c, subject_target(subject).unwrap_or(""), caller)?;
+                    events.push(json!({"type":"nc","subject":subject,"data_b64":B64.encode(&raw)}));
+                    return Ok((
+                        if op == "nc_publish" {
+                            json!({"ok":true})
+                        } else {
+                            json!({"seq":0,"duplicate":false,"stream":""})
+                        },
+                        None,
+                    ));
+                }
+                let data = payload_metadata(&raw);
+                let result =
+                    publish_payload(c, subject, &data, Some(&raw), msg_id, context, events)?;
+                Ok(if op == "nc_publish" {
+                    json!({"ok":true})
+                } else {
+                    result
+                })
+            }
+            "nc_subscribe_check" => {
+                let subject = required(p, "subject")?;
+                check_subject(subject, true)?;
+                if oidc(caller) {
+                    if subject.contains('*') || subject.contains('>') {
+                        return Err("FORBIDDEN: wildcard subscription denied".into());
+                    }
+                    own(c, subject_target(subject).unwrap_or(""), caller)?;
+                }
+                Ok(json!({"ok":true}))
+            }
+            "consumer_add" => {
+                let cfg = &p["config"];
+                for key in ["name", "durable_name", "filter_subject"] {
+                    if s(cfg, key).len() > MAX_STREAM_IDENTIFIER_BYTES {
+                        return Err(format!("INVALID_INPUT: {key} exceeds 256 bytes"));
+                    }
+                }
+                if cfg.to_string().len() > MAX_STREAM_CONFIG_BYTES {
+                    return Err("INVALID_INPUT: consumer config exceeds 64 KiB".into());
+                }
+                let name = cfg["durable_name"]
+                    .as_str()
+                    .or_else(|| cfg["name"].as_str())
+                    .map(String::from)
+                    .unwrap_or(random_id("consumer_")?);
+                let filter = cfg
+                    .get("filter_subject")
+                    .map(|v| {
+                        v.as_str()
+                            .ok_or("INVALID_INPUT: filter_subject must be a string")
+                    })
+                    .transpose()?
+                    .unwrap_or("");
+                if !filter.is_empty() {
+                    check_subject(filter, true)?;
+                    if !filter.contains('*') && !filter.contains('>') {
+                        own(c, subject_target(filter).unwrap_or(""), caller)?;
+                    }
+                }
+                if let Some(row) = one(
+                    c,
+                    "SELECT principal_id,stream FROM hub_consumers WHERE name=?",
+                    &[json!(name)],
+                )? {
+                    consumer_owner(&row, caller)?;
+                }
+                let start = if cfg["deliver_policy"] == "by_start_sequence" {
+                    n(cfg, "opt_start_seq").max(1)
+                } else {
+                    1
+                };
+                let stream = SIGNALS;
+                c.execute("INSERT INTO hub_consumers(name,stream,filter_subject,start_seq,cursor_seq,principal_id) VALUES(?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET stream=excluded.stream,filter_subject=excluded.filter_subject,start_seq=excluded.start_seq,cursor_seq=excluded.cursor_seq",&[json!(name),json!(stream),json!(filter),json!(start),json!(start),caller.map(|p|p["principal_id"].clone()).unwrap_or(Value::Null)])?;
+                let row = consumer(c, &name, caller)?;
+                let mut result = json!({"name":name,"stream_name":stream,"config":cfg,"backlog":[],"server_now_ms":now_ms()});
+                let budget = MAX_RPC_BYTES - PAGE_OVERHEAD - result.to_string().len();
+                let mut backlog =
+                    backlog_from(c, &row, caller, n(&row, "start_seq"), budget, usize::MAX)?;
+                result["backlog"] = backlog["backlog"].take();
+                result["server_now_ms"] = backlog["server_now_ms"].take();
+                Ok(result)
+            }
+            "consumer_backlog" => {
+                let row = consumer(c, required(p, "name")?, caller)?;
+                backlog_from(
+                    c,
+                    &row,
+                    caller,
+                    n(&row, "start_seq"),
+                    MAX_RPC_BYTES,
+                    usize::MAX,
+                )
+            }
+            "consumer_next" => {
+                let name = required(p, "name")?;
+                let row = consumer(c, name, caller)?;
+                let mut rows = backlog_from(
+                    c,
+                    &row,
+                    caller,
+                    n(&row, "start_seq").max(n(&row, "cursor_seq")),
+                    MAX_RPC_BYTES,
+                    1,
+                )?;
+                let item = rows["backlog"]
+                    .as_array_mut()
+                    .and_then(Vec::pop)
+                    .unwrap_or(Value::Null);
+                if !item.is_null() {
+                    c.execute(
+                        "UPDATE hub_consumers SET cursor_seq=? WHERE name=?",
+                        &[json!(n(&item, "seq") + 1), json!(name)],
+                    )?;
+                }
+                Ok(item)
+            }
+            "consumer_ack" | "consumer_delete" => {
+                let name = required(p, "name")?;
+                let row = consumer(c, name, caller)?;
+                if op == "consumer_delete" {
+                    c.execute("DELETE FROM hub_consumers WHERE name=?", &[json!(name)])?;
+                    c.execute("DELETE FROM hub_consumer_acks WHERE name=?", &[json!(name)])?;
+                    Ok(json!({"deleted":true}))
+                } else {
+                    if !valid_seq(&p["seq"]) {
+                        return Err("INVALID_INPUT: seq must be a positive integer".into());
+                    }
+                    let sig = one(
+                        c,
+                        "SELECT subject FROM hub_signals WHERE seq=?",
+                        &[p["seq"].clone()],
+                    )?
+                    .ok_or("NOT_FOUND: signal not found")?;
+                    if !matches(s(&sig, "subject"), s(&row, "filter_subject"))
+                        || !can_consume(
+                            c,
+                            subject_target(s(&sig, "subject")).unwrap_or(""),
+                            caller,
+                        )?
+                    {
+                        return Err("FORBIDDEN: signal outside consumer authority".into());
+                    }
+                    let inserted = c.execute(
+                        "INSERT OR IGNORE INTO hub_consumer_acks(name,seq) VALUES(?,?)",
+                        &[json!(name), p["seq"].clone()],
+                    )?;
+                    if inserted > 0 {
+                        events.push(json!({"type":"receipt","seq":p["seq"]}));
+                    }
+                    Ok(json!({"acked":true}))
+                }
+            }
+            "send_reply_from_human" => {
+                return publish_human_reply(c, context, "human", p, events);
+            }
+            "signal_claim_dispatch" => claim(c, p, caller),
+            "signal_ack" => ack(c, p, caller, events),
+            "account_info" => {
+                let consumers =
+                    one(c, "SELECT COUNT(*) AS n FROM hub_consumers", &[])?.unwrap_or(Value::Null);
+                let streams = one(
+                    c,
+                    "SELECT COUNT(*) AS n FROM hub_meta WHERE key LIKE 'stream:%'",
+                    &[],
+                )?
+                .unwrap_or(Value::Null);
+                let mut info = json!({"streams":streams["n"],"consumers":consumers["n"],"memory":0,"storage":0});
+                if let Some(p) = caller {
+                    merge(
+                        &mut info,
+                        &crate::core::auth::account_status(p, admin(caller).is_ok()),
+                    );
+                }
+                Ok(info)
+            }
+            _ => Err(format!("INVALID_INPUT: Unknown hub RPC op: {op}")),
+        }?;
+        Ok((result, None))
+    }
+}

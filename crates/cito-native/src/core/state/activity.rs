@@ -1,7 +1,7 @@
 //! Activity persistence transitions; HTTP/UI callers only select operations and project results.
 use super::*;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 pub(in crate::core) struct ActivityPage {
     pub rows: Vec<Value>,
@@ -93,6 +93,26 @@ impl ActivityScope {
     }
 }
 
+// The normalized query itself stays in the snapshot. Only the SQL selector and
+// literal text search use this split; conflicting Hub facets admit no rows.
+fn activity_search(query: &str) -> Option<(Option<&str>, Cow<'_, str>)> {
+    let mut hubs = query
+        .split_whitespace()
+        .filter_map(|term| term.strip_prefix("hub:"));
+    let Some(hub) = hubs.next() else {
+        return Some((None, query.into()));
+    };
+    if hubs.any(|other| other != hub) {
+        return None;
+    }
+    let text = query
+        .split_whitespace()
+        .filter(|term| !term.starts_with("hub:"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some((Some(hub), text.into()))
+}
+
 fn visit_activity(
     scope: &ActivityScope,
     c: &Connection,
@@ -101,21 +121,47 @@ fn visit_activity(
     signal_id: &str,
     mut visit: impl FnMut(Value) -> Result<(), String>,
 ) -> Result<(), String> {
+    let Some((facet, query)) = activity_search(query) else {
+        return Ok(());
+    };
     let search = if query.is_empty() {
         ""
     } else {
-        ACTIVITY_SEARCH
+        ",s.message,s.from_user,s.from_title,s.from_host_name,s.from_listener_id,s.from_harness,l.owner_user AS target_user,l.title AS target_title"
     };
     let sent_search = if query.is_empty() {
         ""
     } else {
         ",message,from_user,'You',from_host_name,'','human',target_user,target_title"
     };
-    c.query_while(&format!("SELECT s.hub,s.signal_id,s.listener_id,s.seq,s.acknowledged_at_ms,l.harness AS target_harness,{ACTIVITY_ORIGIN},s.created_at,0 AS outbound,s.rowid AS activity_row_id{search} FROM local_signals s JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.activity_hidden=0 AND (?1!='me' OR l.harness='human') AND (?1!='unread' OR (l.harness='human' AND s.acknowledged_at_ms IS NULL)) AND (?2='' OR s.hub=?2) AND s.rowid<=?3 AND (?4='' OR s.signal_id=?4)
-        UNION ALL SELECT hub,signal_id,listener_id,NULL,NULL,target_harness,hub_url,principal_id,NULL,NULL,NULL,created_at,1,id{sent_search} FROM local_outbound_activity WHERE ?1 NOT IN ('me','unread') AND (?2='' OR hub=?2) AND id<=?5 AND (?4='' OR signal_id=?4)
-        ORDER BY created_at DESC,signal_id ASC,hub ASC"), &[json!(filter),json!(hub),json!(ceiling.0),json!(signal_id),json!(ceiling.1)], |row| {
-        let current = if row["outbound"] == 1 { scope.row_authority_is_current(&row) } else { joined_signal_is_current(&row) };
-        if current && (query.is_empty() || matches_activity(&row, query)) {
+    // Hub names are ASCII. Keep the picker exact and the search facet case-insensitive.
+    let sql = format!("SELECT s.hub,s.signal_id,s.listener_id,s.seq,s.acknowledged_at_ms,l.harness AS target_harness,
+            {ACTIVITY_ORIGIN},s.created_at,0 AS outbound,s.rowid AS activity_row_id{search}
+        FROM local_signals s JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id
+        WHERE s.activity_hidden=0 AND (?1!='me' OR l.harness='human')
+          AND (?1!='unread' OR (l.harness='human' AND s.acknowledged_at_ms IS NULL))
+          AND (?2='' OR s.hub=?2) AND s.rowid<=?3 AND (?4='' OR s.signal_id=?4)
+          AND (?6 IS NULL OR s.hub=?6 COLLATE NOCASE)
+        UNION ALL SELECT hub,signal_id,listener_id,NULL,NULL,target_harness,hub_url,principal_id,NULL,NULL,NULL,created_at,1,id{sent_search}
+        FROM local_outbound_activity WHERE ?1 NOT IN ('me','unread')
+          AND (?2='' OR hub=?2) AND id<=?5 AND (?4='' OR signal_id=?4)
+          AND (?6 IS NULL OR hub=?6 COLLATE NOCASE)
+        ORDER BY created_at DESC,signal_id ASC,hub ASC");
+    let args = [
+        json!(filter),
+        json!(hub),
+        json!(ceiling.0),
+        json!(signal_id),
+        json!(ceiling.1),
+        json!(facet),
+    ];
+    c.query_while(&sql, &args, |row| {
+        let current = if row["outbound"] == 1 {
+            scope.row_authority_is_current(&row)
+        } else {
+            joined_signal_is_current(&row)
+        };
+        if current && (query.is_empty() || matches_activity(&row, &query)) {
             visit(row)?;
         }
         Ok(true)
@@ -237,8 +283,16 @@ impl LocalState {
                 if rows.len() < 80 {
                     // The outer statement pins the read snapshot while we fetch this page row.
                     rows.extend(c.query(
-                        if row["outbound"] == 1 { "SELECT *,1 AS outbound FROM local_outbound_activity WHERE hub=? AND signal_id=?" } else { "SELECT * FROM local_signals WHERE hub=? AND signal_id=?" },
-                        &[row["hub"].clone(), row["signal_id"].clone()],
+                        if row["outbound"] == 1 {
+                            "SELECT hub,signal_id,listener_id,hub_url,principal_id,from_user,from_host_name,
+                                    target_public_id,target_harness,target_user,target_title,message,in_reply_to,created_at,1 AS outbound
+                             FROM local_outbound_activity WHERE id=?"
+                        } else {
+                            "SELECT hub,signal_id,listener_id,hub_url,principal_id,from_user,from_host_name,
+                                    from_harness,from_listener_id,from_title,from_about,message,in_reply_to,created_at,
+                                    state,held_reason,acknowledged_at_ms FROM local_signals WHERE rowid=?"
+                        },
+                        std::slice::from_ref(&row["activity_row_id"]),
                     )?);
                 }
                 Ok(())
@@ -448,23 +502,26 @@ impl LocalState {
         } else {
             String::new()
         };
-        // Only a text search needs the payload. Finish the selection before
-        // modifying any indexed unread state.
-        let search = if query.is_empty() {
-            ""
-        } else {
-            ACTIVITY_SEARCH
-        };
+        // Legacy actions have no snapshot ceiling, but select the same unread rows.
         self.db.transaction(|c| {
             let mut changes = ActivityChanges::default();
-            c.query_each(&format!("SELECT s.hub,s.listener_id,s.signal_id,s.seq,l.harness AS target_harness,{ACTIVITY_ORIGIN}{search} FROM local_signals s JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id WHERE s.activity_hidden=0 AND s.acknowledged_at_ms IS NULL AND l.harness='human' AND (?1='' OR s.hub=?1)"), &[json!(hub)], |row| {
-                let hub = string(&row,"hub");
-                let id = string(&row,"signal_id");
-                if (bulk || exact.contains(&(hub,id))) && joined_signal_is_current(&row) && (query.is_empty() || matches_activity(&row,&query)) {
-                    changes.add(&row, true);
-                }
-            })?;
-            changes.apply(c, host_id, ActivityBulk::MarkRead).map(|_| ())
+            let scope = self.activity_scope()?;
+            visit_activity(
+                &scope,
+                c,
+                ("unread", hub, &query),
+                (i64::MAX, i64::MAX),
+                "",
+                |row| {
+                    if bulk || exact.contains(&(string(&row, "hub"), string(&row, "signal_id"))) {
+                        changes.add(&row, true);
+                    }
+                    Ok(())
+                },
+            )?;
+            changes
+                .apply(c, host_id, ActivityBulk::MarkRead)
+                .map(|_| ())
         })
     }
     pub(in crate::core) fn activity_message(
@@ -480,13 +537,13 @@ impl LocalState {
             }
             let key = [json!(hub), signal_id.clone()];
             let received = db.query(
-                "SELECT s.*,l.hub_url AS target_hub_url,l.principal_id AS target_principal_id,l.status AS target_status FROM local_signals s LEFT JOIN local_listeners l ON s.hub=l.hub AND s.listener_id=l.listener_id WHERE s.hub=? AND s.signal_id=? AND s.activity_hidden=0",
+                &format!("SELECT s.message,{ACTIVITY_ORIGIN} FROM local_signals s LEFT JOIN local_listeners l ON s.hub=l.hub AND s.listener_id=l.listener_id WHERE s.hub=? AND s.signal_id=? AND s.activity_hidden=0"),
                 &key,
             )?.pop().filter(joined_signal_is_current);
             if let Some(row) = received {
                 return Ok(row);
             }
-            db.query("SELECT *,1 AS outbound FROM local_outbound_activity WHERE hub=? AND signal_id=?", &key)?
+            db.query("SELECT hub,hub_url,principal_id,message FROM local_outbound_activity WHERE hub=? AND signal_id=?", &key)?
                 .pop()
                 .filter(|row| scope.row_authority_is_current(row))
                 .ok_or_else(|| "LISTENER_NOT_FOUND: Message no longer available".into())

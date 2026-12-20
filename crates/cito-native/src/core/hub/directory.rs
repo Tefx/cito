@@ -1,0 +1,394 @@
+//! Registration storage, directory reconciliation and Human attachment ownership.
+use super::*;
+
+pub(super) fn kv_wire(row: &Value) -> Result<Value, String> {
+    Ok(kv_entry(
+        s(row, "key"),
+        n(row, "revision"),
+        n(row, "created_ms"),
+        &stored_bytes(row, "value")?,
+    ))
+}
+fn kv_entry(key: &str, revision: i64, now: i64, raw: &[u8]) -> Value {
+    json!({"key":key,"revision":revision,"created_ms":now,"value_b64":B64.encode(raw),"operation":"PUT"})
+}
+pub(super) fn write_kv(
+    c: &Connection,
+    key: &str,
+    now: i64,
+    raw: &[u8],
+    owner: &Value,
+    scope: &Value,
+) -> Result<Value, String> {
+    let revision = next_revision(c)?;
+    let mut entry = kv_entry(key, revision, now, raw);
+    if PAGE_OVERHEAD + entry.to_string().len() + 1 + entry["key"].to_string().len()
+        > MAX_SNAPSHOT_BYTES
+    {
+        return Err("INVALID_INPUT: Registration exceeds snapshot page budget".into());
+    }
+    c.execute(&format!("INSERT INTO hub_kv(key,revision,created_ms,value,principal_id,scope) VALUES(?,?,?,{},?,?) ON CONFLICT(key) DO UPDATE SET revision=excluded.revision,created_ms=excluded.created_ms,value=excluded.value,principal_id=excluded.principal_id,scope=excluded.scope",blob_literal(raw)),&[json!(key),json!(revision),json!(now),owner.clone(),json!(scope.as_str())])?;
+    entry["type"] = json!("kv");
+    entry["principal_id"] = owner.clone();
+    entry["scope"] = scope.clone();
+    Ok(entry)
+}
+pub(super) fn kv_row(c: &Connection, key: &str) -> Result<Option<Value>, String> {
+    one(c, &format!("{KV_SELECT} WHERE key=?"), &[json!(key)])
+}
+pub(super) fn next_revision(c: &Connection) -> Result<i64, String> {
+    c.execute(
+        "UPDATE hub_meta SET int_val=int_val+1 WHERE key='kv_seq'",
+        &[],
+    )?;
+    Ok(
+        one(c, "SELECT int_val FROM hub_meta WHERE key='kv_seq'", &[])?
+            .map(|v| n(&v, "int_val"))
+            .unwrap_or(1),
+    )
+}
+// Reconcile and publish the same registration image under the caller's transaction.
+// The row key is authoritative even for legacy registrations with a different listener_id.
+pub(super) fn save_registration(
+    c: &Connection,
+    id: &str,
+    reg: &mut Value,
+    now: i64,
+) -> Result<Value, String> {
+    crate::core::lease::reconcile_registration_state(reg, now.max(0) as u64);
+    write_kv(
+        c,
+        id,
+        now,
+        reg.to_string().as_bytes(),
+        &reg["principal_id"],
+        &reg["scope"],
+    )
+}
+
+pub(super) fn reconcile_directory_row(
+    c: &Connection,
+    row: Value,
+    default_scope: &str,
+    events: &mut Vec<Value>,
+) -> Result<Value, String> {
+    let mut reg = parse(&row, "value");
+    let key = s(&row, "key");
+    if reg["harness"] != "human" {
+        let now = now_ms();
+        if default_scope == "workspace"
+            && row["scope"] == "self"
+            && reg["scope"] == "self"
+            && reg["scope_explicit"] != true
+            && !s(&reg, "harness").is_empty()
+            && !oidc(Some(&reg))
+            && !oidc(Some(&row))
+            && authoritative_lease(&mut reg, now.max(0) as u64) == "ACTIVE"
+        {
+            reg["scope"] = json!(default_scope);
+            events.push(write_kv(
+                c,
+                key,
+                now,
+                reg.to_string().as_bytes(),
+                &row["principal_id"],
+                &reg["scope"],
+            )?);
+            return kv_row(c, key)?.ok_or_else(|| "STATE_ERROR: Agent record disappeared".into());
+        }
+        return Ok(row);
+    }
+    // Opaque or malformed legacy records remain readable, without a Human write-back.
+    if validate_human(&row, &reg, &row).is_err() {
+        return Ok(row);
+    }
+    let before = reg.clone();
+    if reg["human_control_revision"].is_null() {
+        reg["human_control_revision"] = json!(1);
+    }
+    let now = now_ms();
+    crate::core::lease::reconcile_registration_state(&mut reg, now.max(0) as u64);
+    if reg != before {
+        events.push(save_registration(c, key, &mut reg, now)?);
+        return kv_row(c, s(&row, "key"))?
+            .ok_or_else(|| "STATE_ERROR: Human record disappeared".into());
+    }
+    Ok(row)
+}
+
+/// Each operation owns one explicit write set under the Hub database transaction.
+pub(super) fn human_operation(
+    c: &Connection,
+    op: &str,
+    p: &Value,
+    context: Caller<'_>,
+    default_scope: &'static str,
+    events: &mut Vec<Value>,
+) -> Result<Value, String> {
+    let caller = context
+        .principal
+        .ok_or("FORBIDDEN: Authenticated principal required")?;
+    let pid = required(caller, "principal_id")?;
+    let (id, existing) = find_human(c, caller)?;
+    if p.get("node_id").is_some_and(|node| node != &id) {
+        return Err("FORBIDDEN: Human operation belongs to another principal".into());
+    }
+    let mut reg = if let Some(old) = existing {
+        old
+    } else {
+        if !matches!(op, "human_device_attach" | "human_inbox_update") {
+            return Err("LISTENER_NOT_FOUND: Human inbox not found".into());
+        }
+        json!({"listener_id":id,"public_id":crate::core::identity::public_listener_id(s(caller,"owner_user"),&id),"principal_id":pid,"owner_user":caller["owner_user"],"harness":"human","session_id":"default","title":"Human","about":"Human","scope":default_scope,"human_paused":false,"human_ack_on_delivery":true,"human_control_revision":1,"binding_generation":1,"channels":{}})
+    };
+    let (machine, display, legacy) = if matches!(
+        op,
+        "human_device_attach" | "human_device_heartbeat"
+    ) {
+        let (machine, display, legacy) = (
+            p.get("os_host_name"),
+            p.get("display_host_name"),
+            p.get("host_name"),
+        );
+        if [machine, display, legacy]
+            .into_iter()
+            .flatten()
+            .any(|name| !name.is_string())
+        {
+            return Err("INVALID_INPUT: Device host names must be strings".into());
+        }
+        if machine.is_some_and(|name| {
+            crate::core::lease::raw_machine_name(name).is_none() || display.or(legacy).is_none()
+        }) {
+            return Err("INVALID_INPUT: A raw OS host name must be non-blank and accompanied by a display host name".into());
+        }
+        if op == "human_device_attach"
+            && machine.is_none()
+            && display.is_none()
+            && legacy
+                .and_then(crate::core::lease::raw_machine_name)
+                .is_none()
+        {
+            return Err("INVALID_INPUT: Device attachment requires a raw host name".into());
+        }
+        (machine, display, legacy)
+    } else {
+        (None, None, None)
+    };
+    if reg["human_control_revision"].is_null() {
+        reg["human_control_revision"] = json!(1);
+    }
+    let now = now_ms();
+    let previous_scope = reg["scope"].clone();
+    crate::core::lease::reconcile_registration_state(&mut reg, now.max(0) as u64);
+    if op == "human_inbox_update" {
+        let fields = [
+            ("paused", "human_paused"),
+            ("ack_on_delivery", "human_ack_on_delivery"),
+            ("scope", "scope"),
+            ("about", "about"),
+        ]
+        .into_iter()
+        .filter_map(|(input, field)| p.get(input).map(|value| (input, field, value)));
+        for (input, _, value) in fields.clone() {
+            let valid = match input {
+                "paused" | "ack_on_delivery" => value.is_boolean(),
+                "scope" => matches!(value.as_str(), Some("self" | "workspace")),
+                _ => value
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 500),
+            };
+            if !valid {
+                return Err(format!("INVALID_INPUT: Invalid {input}"));
+            }
+        }
+        let revision = reg["human_control_revision"]
+            .as_u64()
+            .ok_or("STATE_ERROR: Invalid Human control revision")?;
+        if p["expected_control_revision"].as_u64() != Some(revision) {
+            // Initialize legacy revisions even when the requested update conflicts.
+            // The current state travels with the error; callers must ask the user again.
+            events.push(save_registration(c, &id, &mut reg, now)?);
+            return Ok(json!({"control_revision_conflict":true,"record":reg,"server_now_ms":now}));
+        }
+        for (_, field, value) in fields {
+            reg[field] = value.clone();
+        }
+        reg["human_control_revision"] = json!(revision
+            .checked_add(1)
+            .filter(|n| *n <= i64::MAX as u64)
+            .ok_or("STATE_ERROR: Human revision exhausted")?);
+    } else {
+        let channel = required(p, "channel_id")?;
+        if crate::core::lease::is_hub_mcp_channel(channel) {
+            return Err("FORBIDDEN: Reserved Hub channel".into());
+        }
+        let generation = p["binding_generation"]
+            .as_u64()
+            .filter(|n| *n > 0 && *n <= i64::MAX as u64)
+            .ok_or("INVALID_INPUT: binding_generation required")?;
+        let token = required(p, "owner_token")?;
+        let existing = &reg["channels"][channel];
+        let same = existing["binding_generation"] == generation && existing["owner_token"] == token;
+        let attach_host = if op == "human_device_attach" {
+            let host = required(p, "host_id")?;
+            if host == "hub" || channel != format!("{host}:human") {
+                return Err("INVALID_INPUT: Device channel must match host_id".into());
+            }
+            if generation
+                <= reg["device_generation_fences"][channel]
+                    .as_u64()
+                    .unwrap_or(0)
+                || (same && existing["state"] != "ACTIVE")
+                || (!existing.is_null()
+                    && !same
+                    && generation <= existing["binding_generation"].as_u64().unwrap_or(0))
+            {
+                return Err("STALE_GENERATION: Human device attachment superseded".into());
+            }
+            Some(host)
+        } else {
+            if !same {
+                return Err("STALE_GENERATION: Human device attachment superseded".into());
+            }
+            if op == "human_device_heartbeat" && existing["state"] != "ACTIVE" {
+                return Err("STALE_GENERATION: Human device attachment is inactive".into());
+            }
+            None
+        };
+        let display_only = display.is_some() && machine.is_none();
+        if display_only
+            && (!same || crate::core::lease::raw_machine_name(&existing["os_host_name"]).is_none())
+        {
+            return Err("INVALID_INPUT: Display host name requires a raw OS host name".into());
+        }
+        if let Some(host) = attach_host {
+            let mut attachment = json!({"channel_id":channel,"host_id":host,"kind":"human","delivery_mode":"notify_fanout","priority":100,"state":"ACTIVE","updated_at_ms":now,"binding_generation":generation,"owner_token":token});
+            if display_only {
+                attachment["os_host_name"] = existing["os_host_name"].clone();
+            }
+            if !reg["channels"].is_object() {
+                reg["channels"] = json!({});
+            }
+            attachment["remote_ingress"] = json!(context.remote_ingress);
+            reg["remote_ingress"] = json!(context.remote_ingress);
+            reg["channels"][channel] = attachment;
+        } else if op == "human_device_heartbeat" {
+            reg["channels"][channel]["updated_at_ms"] = json!(now);
+        } else {
+            reg["channels"][channel]["state"] = json!("UNLISTENED");
+        }
+        let attachment = &mut reg["channels"][channel];
+        if let Some(machine) = machine {
+            attachment["os_host_name"] = machine.clone();
+        }
+        // Legacy heartbeats with no modern metadata only renew the lease.
+        let label = if op == "human_device_attach" || machine.is_some() {
+            display.or(legacy)
+        } else {
+            display
+        };
+        if let Some(label) = label {
+            attachment["host_name"] = label.clone();
+        }
+    }
+    events.push(save_registration(c, &id, &mut reg, now)?);
+    if previous_scope == "workspace" && reg["scope"] == "self" {
+        events.push(json!({"type":"kv"}));
+    }
+    audit(
+        c,
+        pid,
+        op,
+        &id,
+        &json!({"human_control_revision":reg["human_control_revision"]}),
+    )?;
+    Ok(json!({"record":reg,"server_now_ms":now}))
+}
+
+fn validate_human(row: &Value, reg: &Value, principal: &Value) -> Result<(), String> {
+    if !reg.is_object() {
+        return Err("INVALID_INPUT: Listener must be an object".into());
+    }
+    if reg["harness"] != "human"
+        || reg["session_id"] != "default"
+        || !principal_matches(s(row, "principal_id"), principal)
+        || !principal_matches(s(reg, "principal_id"), principal)
+    {
+        return Err("FORBIDDEN: Human registration identity mismatch".into());
+    }
+    Ok(())
+}
+pub(super) fn find_human(
+    c: &Connection,
+    principal: &Value,
+) -> Result<(String, Option<Value>), String> {
+    let id = listener_id(required(principal, "principal_id")?, "human", "default");
+    let mut principals = Vec::new();
+    for key in ["principal_id", "legacy_principal_id"] {
+        let value = s(principal, key);
+        if value.is_empty() {
+            continue;
+        }
+        principals.push(json!(value));
+        if let Some(alias) = crate::core::identity::alternate_oidc_principal(value) {
+            principals.push(json!(alias));
+        }
+    }
+    let placeholders = vec!["?"; principals.len()].join(",");
+    let mut found = None;
+    c.query_while(
+        &format!("SELECT key,principal_id,CAST(value AS TEXT) AS value FROM hub_kv WHERE principal_id IN ({placeholders}) ORDER BY revision DESC"),
+        &principals, |row| {
+            let reg = parse(&row,"value");
+            if reg["harness"] == "human" && validate_human(&row,&reg,principal).is_ok() {
+                found = Some((s(&row,"key").into(),Some(reg)));
+                return Ok(false);
+            }
+            Ok(true)
+        })?;
+    if let Some(found) = found {
+        return Ok(found);
+    }
+    if let Some(row) = kv_row(c, &id)? {
+        let reg = parse(&row, "value");
+        validate_human(&row, &reg, principal)?;
+        return Ok((id, Some(reg)));
+    }
+    Ok((id, None))
+}
+pub(super) fn resolve_registration(c: &Connection, id: &str) -> Result<Option<Value>, String> {
+    if let Some(row) = kv_row(c, id)? {
+        return Ok(Some(row));
+    }
+    for row in c.query(KV_SELECT, &[])? {
+        let v = parse(&row, "value");
+        if s(&v, "public_id") == id {
+            return Ok(Some(row));
+        }
+    }
+    Ok(None)
+}
+pub(super) fn attach(
+    c: &Connection,
+    b: &Value,
+    enabled: bool,
+    default_scope: &str,
+    plugin: Option<&ChannelPlugin>,
+) -> Result<(), String> {
+    let pid = required(b, "principal_id")?;
+    let (id, existing) = find_human(c, b)?;
+    let mut reg=existing.unwrap_or_else(||json!({"listener_id":id,"public_id":crate::core::identity::public_listener_id(s(b,"owner_user"), &id),"principal_id":pid,"owner_user":b["owner_user"],"host_id":"hub","host_name":"Hub","harness":"human","session_id":"default","cwd":"","repo":null,"branch":null,"title":"Human","about":"Human","human_paused":false,"human_ack_on_delivery":true,"human_control_revision":1,"scope":default_scope,"state":"ACTIVE","binding_generation":1,"owner_token":"hub","channels":{}}));
+    if !reg["channels"].is_object() {
+        reg["channels"] = json!({})
+    }
+    if reg["human_control_revision"].is_null() {
+        reg["human_control_revision"] = json!(1);
+    }
+    let now = now_ms();
+    let channel = format!("hub:{}", s(b, "plugin_id"));
+    reg["channels"][&channel] = json!({"channel_id":channel,"kind":"human","host_id":"hub","host_name":"Hub","display_name":plugin.map(|p|json!(p.display_name)).unwrap_or_else(||b["plugin_id"].clone()),"display_label":b["display_label"],"remote_ingress":stored_remote_ingress(b),"delivery_mode":"notify_fanout","priority":100,"state":if enabled{"ACTIVE"}else{"UNLISTENED"},"updated_at_ms":now});
+    reg["updated_at_ms"] = json!(now);
+    save_registration(c, &id, &mut reg, now)?;
+    Ok(())
+}

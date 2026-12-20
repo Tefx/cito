@@ -1,0 +1,194 @@
+//! Hub schema, transactional upgrades, reset and periodic retention.
+use super::*;
+
+const DELIVERY_MSG_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS hub_channel_delivery_msgs(plugin_id TEXT NOT NULL,principal_id TEXT NOT NULL,external_msg_id TEXT NOT NULL,signal_id TEXT NOT NULL,from_listener_id TEXT NOT NULL,PRIMARY KEY(plugin_id,principal_id,external_msg_id,signal_id))";
+pub(super) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS hub_meta(key TEXT PRIMARY KEY,int_val INTEGER NOT NULL DEFAULT 0,json_val TEXT);
+CREATE TABLE IF NOT EXISTS hub_kv(key TEXT PRIMARY KEY,revision INTEGER NOT NULL,created_ms INTEGER NOT NULL,value BLOB NOT NULL,principal_id TEXT,scope TEXT);
+CREATE TABLE IF NOT EXISTS hub_signals(seq INTEGER PRIMARY KEY AUTOINCREMENT,subject TEXT NOT NULL,msg_id TEXT UNIQUE,signal_id TEXT,created_ms INTEGER NOT NULL,sender_principal_id TEXT,data BLOB NOT NULL,claimed_by_channel TEXT,claim_until_ms INTEGER,acked_at_ms INTEGER,remote_ingress INTEGER DEFAULT NULL);
+CREATE TABLE IF NOT EXISTS hub_plugin_services(plugin_id TEXT PRIMARY KEY,config_json TEXT NOT NULL DEFAULT '{}',service_state_json TEXT NOT NULL DEFAULT '{}',updated_ms INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS hub_human_channels(principal_id TEXT NOT NULL,plugin_id TEXT NOT NULL,owner_user TEXT NOT NULL DEFAULT 'local',enabled INTEGER NOT NULL DEFAULT 1,user_config_json TEXT NOT NULL DEFAULT '{}',display_label TEXT,last_delivered_seq INTEGER NOT NULL DEFAULT 0,updated_ms INTEGER NOT NULL DEFAULT 0,remote_ingress INTEGER DEFAULT NULL,PRIMARY KEY(principal_id,plugin_id));
+CREATE TABLE IF NOT EXISTS hub_channel_deliveries(plugin_id TEXT NOT NULL,principal_id TEXT NOT NULL,signal_id TEXT NOT NULL,seq INTEGER NOT NULL,status TEXT NOT NULL,external_msg_id TEXT,from_listener_id TEXT,delivered_ms INTEGER NOT NULL,PRIMARY KEY(plugin_id,principal_id,signal_id));
+CREATE TABLE IF NOT EXISTS hub_pairing_codes(code TEXT PRIMARY KEY,plugin_id TEXT NOT NULL,principal_id TEXT NOT NULL,owner_user TEXT NOT NULL,instruction TEXT,created_ms INTEGER NOT NULL,expires_ms INTEGER NOT NULL,consumed_ms INTEGER,remote_ingress INTEGER DEFAULT NULL);
+CREATE TABLE IF NOT EXISTS hub_audit_log(id INTEGER PRIMARY KEY AUTOINCREMENT,ts_ms INTEGER NOT NULL,principal_id TEXT NOT NULL,action TEXT NOT NULL,target_id TEXT NOT NULL,detail_json TEXT);
+CREATE TABLE IF NOT EXISTS hub_processed_replies(plugin_id TEXT NOT NULL,update_id TEXT NOT NULL,processed_at_ms INTEGER NOT NULL,PRIMARY KEY(plugin_id,update_id));
+CREATE TABLE IF NOT EXISTS hub_consumers(name TEXT PRIMARY KEY,stream TEXT NOT NULL,filter_subject TEXT,start_seq INTEGER NOT NULL,cursor_seq INTEGER NOT NULL,principal_id TEXT);
+CREATE TABLE IF NOT EXISTS hub_event_subscriptions(subscription_id TEXT PRIMARY KEY,principal_id TEXT NOT NULL,node_id TEXT NOT NULL,binding_generation INTEGER NOT NULL,callback_url TEXT NOT NULL,event_name TEXT NOT NULL,arguments_json TEXT NOT NULL,secret_b64 TEXT NOT NULL,delivery_mode TEXT NOT NULL,status TEXT NOT NULL,expires_at_ms INTEGER NOT NULL,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_event_node ON hub_event_subscriptions(node_id,binding_generation);
+CREATE INDEX IF NOT EXISTS idx_event_principal ON hub_event_subscriptions(principal_id);
+CREATE TABLE IF NOT EXISTS hub_event_deliveries(subscription_id TEXT NOT NULL REFERENCES hub_event_subscriptions(subscription_id) ON DELETE CASCADE,signal_id TEXT NOT NULL,event_id TEXT NOT NULL UNIQUE,status TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,next_retry_ms INTEGER NOT NULL DEFAULT 0,last_status INTEGER,last_error TEXT,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL,PRIMARY KEY(subscription_id,signal_id));
+CREATE INDEX IF NOT EXISTS idx_event_due ON hub_event_deliveries(next_retry_ms) WHERE status IN ('pending','in_flight');
+CREATE TABLE IF NOT EXISTS hub_consumer_acks(name TEXT NOT NULL,seq INTEGER NOT NULL,PRIMARY KEY(name,seq));
+";
+
+impl HubEngine {
+    pub(super) fn clear_tables(db: &Database) -> Result<(), String> {
+        db.transaction(|db| {
+            for table in [
+                "hub_event_deliveries",
+                "hub_event_subscriptions",
+                "hub_channel_delivery_msgs",
+                "hub_channel_deliveries",
+                "hub_consumer_acks",
+                "hub_consumers",
+                "hub_signals",
+                "hub_processed_replies",
+                "hub_audit_log",
+                "hub_pairing_codes",
+                "hub_human_channels",
+                "hub_plugin_services",
+                "hub_kv",
+            ] {
+                db.execute(&format!("DELETE FROM {table}"), &[])?;
+            }
+            Ok(())
+        })
+    }
+    pub(super) fn open_database(data_dir: &Path) -> Result<Database, String> {
+        std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
+        std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+        let path = data_dir.join("hub.sqlite");
+        let db = Database::open(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+        db.transaction(|c|{
+            let migrate_events = c.query("PRAGMA table_info(hub_event_subscriptions)", &[])?.iter().any(|r| r["name"] == "canonical_key");
+            if migrate_events {
+                // Keep foreign keys enabled. Move the referencing table with its parent,
+                // then recreate both from the same definitions used for a fresh Hub.
+                c.execute("ALTER TABLE hub_event_subscriptions RENAME TO old_subscriptions;
+                    ALTER TABLE hub_event_deliveries RENAME TO old_deliveries;
+                    DROP INDEX IF EXISTS idx_event_node; DROP INDEX IF EXISTS idx_event_principal; DROP INDEX IF EXISTS idx_event_due", &[])?;
+            }
+            c.execute(SCHEMA, &[])?;
+            if migrate_events {
+                c.execute("INSERT INTO hub_event_subscriptions SELECT subscription_id,principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms FROM old_subscriptions;
+                    INSERT INTO hub_event_deliveries SELECT * FROM old_deliveries;
+                    DROP TABLE old_deliveries; DROP TABLE old_subscriptions", &[])?;
+            }
+            // Keep the legacy initial_human_scope column for rollback writers. New
+            // pairings use the active Hub's default at redemption, not a saved scope.
+            for(table,column,ty)in [("hub_signals","remote_ingress","INTEGER DEFAULT NULL"),("hub_human_channels","remote_ingress","INTEGER DEFAULT NULL"),("hub_pairing_codes","remote_ingress","INTEGER DEFAULT NULL"),("hub_signals","signal_id","TEXT"),("hub_signals","claimed_by_channel","TEXT"),("hub_signals","claim_until_ms","INTEGER"),("hub_signals","acked_at_ms","INTEGER"),("hub_pairing_codes","initial_human_scope","TEXT NOT NULL DEFAULT 'self'"),("hub_pairing_codes","instruction","TEXT"),("hub_pairing_codes","pairing_command","TEXT"),("hub_pairing_codes","pairing_url","TEXT"),("hub_pairing_codes","bot_username","TEXT"),("hub_pairing_codes","redemption_json","TEXT"),("hub_human_channels","delivery_verified_ms","INTEGER"),("hub_human_channels","binding_generation","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","reservation_id","TEXT"),("hub_channel_deliveries","attempts","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","next_retry_ms","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","last_error","TEXT")]{let columns=c.query(&format!("PRAGMA table_info({table})"),&[])?;if !columns.iter().any(|v|s(v,"name")==column){c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"),&[])?;}}
+            for sql in ["CREATE INDEX IF NOT EXISTS idx_hub_signals_subject_seq ON hub_signals(subject,seq)","CREATE INDEX IF NOT EXISTS idx_hub_signals_signal_id ON hub_signals(signal_id)","CREATE INDEX IF NOT EXISTS idx_hub_channel_deliveries_recent ON hub_channel_deliveries(plugin_id,principal_id,delivered_ms DESC)"]{c.execute(sql,&[])?;}
+            c.execute("CREATE INDEX IF NOT EXISTS idx_hub_kv_principal ON hub_kv(principal_id)", &[])?;
+            c.execute("INSERT OR IGNORE INTO hub_meta(key,int_val) VALUES('kv_seq',0)",&[])?;
+            c.execute("DROP INDEX IF EXISTS idx_hub_channel_deliveries_ext_msg", &[])?;
+            let delivery_columns = c.query("PRAGMA table_info(hub_channel_deliveries)", &[])?;
+            if !delivery_columns.iter().any(|col| col["name"] == "outcome_ms") {
+                c.execute("ALTER TABLE hub_channel_deliveries ADD COLUMN outcome_ms INTEGER", &[])?;
+                // Record the predecessor's outcome time, never the upgrade time.
+                c.execute("UPDATE hub_channel_deliveries SET outcome_ms=delivered_ms WHERE status IN ('delivered','failed','failed_permanent','effect_unknown')", &[])?;
+            }
+            c.execute("CREATE INDEX IF NOT EXISTS idx_channel_settled ON hub_channel_deliveries(plugin_id,principal_id,outcome_ms DESC) WHERE status='delivered'", &[])?;
+            let legacy_parts = c.query("PRAGMA table_info(hub_channel_delivery_msgs)", &[])?
+                .iter().any(|col| col["name"] == "signal_id" && col["pk"] == 0);
+            if legacy_parts {
+                c.execute("ALTER TABLE hub_channel_delivery_msgs RENAME TO old_delivery_msgs", &[])?;
+            }
+            c.execute(DELIVERY_MSG_SCHEMA, &[])?;
+            if legacy_parts {
+                // Keep confirmed prefixes in insertion order across the upgrade.
+                c.execute("INSERT INTO hub_channel_delivery_msgs(rowid,plugin_id,principal_id,external_msg_id,signal_id,from_listener_id)
+                           SELECT rowid,plugin_id,principal_id,external_msg_id,signal_id,from_listener_id FROM old_delivery_msgs;
+                           DROP TABLE old_delivery_msgs", &[])?;
+            }
+            c.execute("CREATE INDEX IF NOT EXISTS idx_channel_delivery_parts ON hub_channel_delivery_msgs(plugin_id,principal_id,signal_id)", &[])?;
+            // Existing single-message deliveries retain reply and acknowledgment mappings.
+            c.execute("INSERT OR IGNORE INTO hub_channel_delivery_msgs(plugin_id,principal_id,external_msg_id,signal_id,from_listener_id) SELECT plugin_id,principal_id,external_msg_id,signal_id,COALESCE(from_listener_id,'') FROM hub_channel_deliveries WHERE external_msg_id IS NOT NULL",&[])?;
+            // Materialize the sender once, rather than fetching payload bytes for every receipt.
+            let signal_columns = c.query("PRAGMA table_info(hub_signals)", &[])?;
+            if !signal_columns.iter().any(|r| r["name"] == "sender_principal_id") {
+                c.execute("ALTER TABLE hub_signals ADD COLUMN sender_principal_id TEXT", &[])?;
+                let mut after = 0;
+                while let Some(row) = one(c, "SELECT seq,CAST(data AS TEXT) AS data FROM hub_signals WHERE seq>? ORDER BY seq LIMIT 1", &[json!(after)])? {
+                    after = n(&row, "seq");
+                    let data = parse(&row,"data");
+                    if let Some(sender) = data["from"]["principal_id"].as_str() {
+                        c.execute("UPDATE hub_signals SET sender_principal_id=? WHERE seq=?", &[json!(sender),json!(after)])?;
+                    }
+                }
+                // Older versions stored arbitrary payloads and registration credentials here.
+                c.execute("UPDATE hub_audit_log SET detail_json=NULL WHERE action IN ('send','register','unlisten','ack')", &[])?;
+                for row in c.query("SELECT plugin_id,service_state_json,updated_ms FROM hub_plugin_services", &[])? {
+                    let mut state = parse(&row, "service_state_json");
+                    if state["cursor"].as_u64().is_some() && state["cursor_last_update_ms"].is_null() {
+                        state["cursor_last_update_ms"] = row["updated_ms"].clone();
+                        write_service_state(c, s(&row,"plugin_id"), &state)?;
+                    }
+                }
+            }
+            // Backfill the additive ID column without changing legacy payload bytes.
+            for row in c.query("SELECT seq,CAST(data AS TEXT) AS data FROM hub_signals WHERE signal_id IS NULL",&[])?{let data=parse(&row,"data");if let Some(id)=data["signal_id"].as_str(){c.execute("UPDATE hub_signals SET signal_id=? WHERE seq=?",&[json!(id),row["seq"].clone()])?;}}
+            Ok(())
+        })?;
+        Ok(db)
+    }
+}
+
+// Policy-only and idle Hubs still bound retained history. The database clock
+// also amortizes maintenance across RPCs and the channel-independent worker.
+pub(super) fn maintain(c: &Connection) -> Result<(), String> {
+    let now = now_ms();
+    let last = one(
+        c,
+        "SELECT int_val FROM hub_meta WHERE key='last_maintenance_ms'",
+        &[],
+    )?
+    .map(|row| n(&row, "int_val"))
+    .unwrap_or(0);
+    if now >= last && now - last < 60_000 {
+        return Ok(());
+    }
+    prune(c)?;
+    c.execute("INSERT INTO hub_meta(key,int_val) VALUES('last_maintenance_ms',?) ON CONFLICT(key) DO UPDATE SET int_val=excluded.int_val", &[json!(now)])?;
+    Ok(())
+}
+pub(super) fn prune(c: &Connection) -> Result<(), String> {
+    let cfg = stream_config(c, SIGNALS)?;
+    let now = now_ms();
+    let cutoff = signal_cutoff(&cfg, now);
+    if cutoff != i64::MIN {
+        c.execute(
+            "DELETE FROM hub_signals WHERE created_ms<?",
+            &[json!(cutoff)],
+        )?;
+    }
+    c.execute(
+        "UPDATE hub_signals SET msg_id=NULL WHERE created_ms<?",
+        &[json!(duplicate_cutoff(&cfg, now))],
+    )?;
+    c.execute(
+        "DELETE FROM hub_processed_replies WHERE processed_at_ms<?",
+        &[json!(now - 604_800_000)],
+    )?;
+    c.execute(
+        "DELETE FROM hub_channel_deliveries WHERE COALESCE(outcome_ms,delivered_ms)<? AND NOT EXISTS(SELECT 1 FROM hub_signals s WHERE s.signal_id=hub_channel_deliveries.signal_id)",
+        &[json!(now - REPLY_WINDOW_MS)],
+    )?;
+    // Do not turn an ambiguous quote into a reply to its surviving sibling when
+    // maintenance removes only one of the owning deliveries.
+    c.execute("DELETE FROM hub_channel_delivery_msgs AS m WHERE NOT EXISTS (
+                   SELECT 1 FROM hub_channel_deliveries d
+                   WHERE d.plugin_id=m.plugin_id AND d.principal_id=m.principal_id AND d.signal_id=m.signal_id
+               ) AND NOT EXISTS (
+                   SELECT 1 FROM hub_channel_delivery_msgs other JOIN hub_channel_deliveries d
+                   USING (plugin_id,principal_id,signal_id)
+                   WHERE other.plugin_id=m.plugin_id AND other.principal_id=m.principal_id AND other.external_msg_id=m.external_msg_id
+               )", &[])?;
+    c.execute(
+        "DELETE FROM hub_event_subscriptions WHERE expires_at_ms<=?",
+        &[json!(now)],
+    )?;
+    c.execute("DELETE FROM hub_event_deliveries WHERE NOT EXISTS(SELECT 1 FROM hub_signals s WHERE s.signal_id=hub_event_deliveries.signal_id)", &[])?;
+    c.execute("DELETE FROM hub_consumer_acks WHERE NOT EXISTS(SELECT 1 FROM hub_signals s WHERE s.seq=hub_consumer_acks.seq)",&[])?;
+    c.execute(
+        "DELETE FROM hub_audit_log WHERE ts_ms<?",
+        &[json!(now - 604_800_000)],
+    )?;
+    c.execute(
+        "DELETE FROM hub_pairing_codes WHERE expires_ms<?",
+        &[json!(now - 86_400_000)],
+    )?;
+    Ok(())
+}

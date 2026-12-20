@@ -1,4 +1,5 @@
 use super::*;
+use crate::core::http_boundary::{accept_test_client, read_head, DeadlineStream};
 use crate::core::http_client::{
     http_request, public_egress_ip, read_response, socket_ready, SocketIo,
 };
@@ -8,10 +9,15 @@ use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::mpsc;
 
+fn bounded_io(stream: &TcpStream) -> DeadlineStream<'_> {
+    DeadlineStream {
+        stream,
+        until: Instant::now() + Duration::from_secs(3),
+    }
+}
+
 #[test]
 fn rpc_and_sse_use_canonical_hub_request_paths() {
-    use crate::core::http_boundary::{accept_test_client, read_head};
-
     for (base, prefix) in [
         ("/team", "/team"),
         ("/team/", "/team"),
@@ -74,7 +80,6 @@ fn rpc_and_sse_use_canonical_hub_request_paths() {
 
 #[test]
 fn silent_established_sse_reconnects_without_peer_eof() {
-    use std::os::fd::AsRawFd;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = HubClient::new(
         "work".into(),
@@ -85,26 +90,15 @@ fn silent_established_sse_reconnects_without_peer_eof() {
     let worker = client
         .start_events_with(Duration::from_millis(150), HTTP_TLS.clone())
         .unwrap();
-    let accept = || {
-        let mut fds = [libc::pollfd {
-            fd: listener.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        }];
-        crate::support::poll_until(&mut fds, Some(Instant::now() + Duration::from_secs(3)))
-            .unwrap();
-        assert_ne!(fds[0].revents, 0, "No SSE connection");
-        listener.accept().unwrap().0
-    };
-    let mut first = accept();
+    let first = accept_test_client(&listener).unwrap();
     let initial = client.event_revision();
     // A slow handshake may outlast the established-stream cancellation budget.
     thread::sleep(Duration::from_millis(120));
-    first.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: first\n\n").unwrap();
+    bounded_io(&first).write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: first\n\n").unwrap();
     client.wait_for_event(initial, Instant::now() + Duration::from_secs(1));
     assert!(client.event_revision() > initial);
-    let mut second = accept();
-    crate::core::http_boundary::read_head(&mut BufReader::new(&second), 16_384).unwrap();
+    let mut second = accept_test_client(&listener).unwrap();
+    read_head(&mut BufReader::new(bounded_io(&second)), 16_384).unwrap();
     assert!(!client.stream_live.load(Ordering::SeqCst));
     // Close through the renewed authority while the original reader awaits headers.
     let mut renewed = HubClient::new("work".into(), client.config.clone(), "alice", None);
@@ -123,15 +117,10 @@ fn oversized_sse_hints_drain_without_reconnect_and_keep_following_events() {
     let address = listener.local_addr().unwrap();
     let (closed, eof) = std::sync::mpsc::channel();
     let server = thread::spawn(move || {
-        let (mut socket, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(socket.try_clone().unwrap());
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" {
-                break;
-            }
-        }
+        let peer = accept_test_client(&listener).unwrap();
+        let mut socket = bounded_io(&peer);
+        let head = read_head(&mut BufReader::new(&mut socket), 16_384).unwrap();
+        assert_eq!(head.target, "/v1/events");
         socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\nda\r\n4;ext=1\r\nta: \r\n").unwrap();
         // A maximum-codepoint signal expands beyond the bounded line buffer on the wire.
         let chunk = "x".repeat(8191);
@@ -141,9 +130,6 @@ fn oversized_sse_hints_drain_without_reconnect_and_keep_following_events() {
         let tail = "\n\ndata: following\n\n";
         write!(socket, "{:x}\r\n{tail}\r\n", tail.len()).unwrap();
         socket.flush().unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
         assert_eq!(socket.read(&mut [0; 1]).unwrap(), 0);
         closed.send(()).unwrap();
     });
@@ -262,21 +248,18 @@ fn sse_failures_back_off_and_auth_failures_wait_for_reconfiguration() {
                     revents: 0,
                 },
             ];
-            crate::support::poll_until(&mut fds, None).unwrap();
+            assert!(
+                crate::support::poll_until(&mut fds, Some(Instant::now() + Duration::from_secs(5)))
+                    .unwrap(),
+                "Missing SSE attempt or stop signal"
+            );
             if fds[1].revents != 0 {
                 break;
             }
-            let (mut socket, _) = listener.accept().unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(1)))
-                .unwrap();
-            let mut reader = BufReader::new(socket.try_clone().unwrap());
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                    break;
-                }
-            }
+            let (peer, _) = listener.accept().unwrap();
+            let mut socket = bounded_io(&peer);
+            let head = read_head(&mut BufReader::new(&mut socket), 16_384).unwrap();
+            assert_eq!(head.target, "/v1/events");
             let body = if role_denial {
                 // v0.24 Hub envelope has no separate denial reason field.
                 r#"{"ok":false,"error":{"code":"FORBIDDEN","message":"FORBIDDEN: Account lacks required OIDC role"}}"#
@@ -410,38 +393,43 @@ fn rpc_stream_and_observation_capabilities_do_not_overwrite_each_other() {
         "alice",
         None,
     );
+    let (fixture, _) = fixture("127.0.0.1", false);
+    let identity = client.identity.clone();
+    let params = json!({"expected_control_revision":1,"paused":true});
+    let update = params.clone();
     let server = thread::spawn(move || {
-        serve_rpc(
-            &listener,
-            "human_get",
-            &json!({}),
-            200,
-            &json!({"ok":true,"result":{"record":{"listener_id":"human"}}}),
-        );
-        serve_rpc(
-            &listener,
-            "kv_snapshot",
-            &json!({"after_key":null}),
-            200,
-            &json!({"ok":true,"result":{"entries":[]}}),
-        );
-        let (mut stream, _) = listener.accept().unwrap();
+        // Only simulate the split outage: the listener closes while SSE stays live.
+        for (op, params) in [
+            ("human_inbox_update", update),
+            ("kv_snapshot", json!({"after_key":null})),
+        ] {
+            let result = fixture.engine.rpc(op, &params, Some(&identity)).unwrap();
+            serve_rpc(
+                &listener,
+                op,
+                &params,
+                200,
+                &json!({"ok":true,"result":result}),
+            );
+        }
+        let peer = accept_test_client(&listener).unwrap();
         drop(listener);
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-        let head =
-            crate::core::http_boundary::read_head(&mut BufReader::new(&stream), 16_384).unwrap();
+        let mut stream = bounded_io(&peer);
+        let head = read_head(&mut BufReader::new(&mut stream), 16_384).unwrap();
         assert!(!head.headers.contains_key("authorization"));
         stream
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: ready\n\n")
             .unwrap();
         assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0);
     });
-    client.human_request("human_get", &json!({})).unwrap();
+    let updated = client.human_request("human_inbox_update", &params).unwrap();
+    assert_eq!(updated["record"]["human_paused"], true);
     assert!(client.human_observation_current(Instant::now()));
     assert_eq!(client.capabilities()["observation_current"], false);
-    client.directory().unwrap();
+    assert_eq!(
+        client.directory().unwrap()[0]["listener_id"],
+        updated["record"]["listener_id"]
+    );
     assert_eq!(client.connection_status(), "connected");
     assert_eq!(client.capabilities()["observation_current"], true);
     let revision = client.event_revision();
@@ -468,13 +456,14 @@ fn rpc_stream_and_observation_capabilities_do_not_overwrite_each_other() {
 
 #[test]
 fn human_cache_projection_uses_monotonic_hub_time_without_waiting_for_network_writers() {
-    let client = HubClient::new(
-        "work".into(),
-        json!({"url":"http://127.0.0.1:1"}),
-        "alice",
-        None,
+    let (_fixture, client) = fixture("127.0.0.1", false);
+    let attached = client.human_request("human_device_attach", &json!({
+        "host_id":"laptop","host_name":"Laptop","channel_id":"laptop:human","binding_generation":1,"owner_token":"owner"
+    })).unwrap();
+    assert_eq!(
+        client.cached_directory()[0]["listener_id"],
+        attached["record"]["listener_id"]
     );
-    client.cache_human(&json!({"server_now_ms":1000,"record":{"listener_id":"c_fixture","harness":"human","human_paused":false,"channels":{"laptop:human":{"host_id":"laptop","state":"ACTIVE","updated_at_ms":1000}}}}));
     let before = client.server_now();
     client.observe_server_clock(&json!({"server_now_ms":1}));
     assert!(
@@ -504,13 +493,18 @@ struct Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        if let Some((stop, worker)) = self.tls.take() {
+        let joined = self.tls.take().map(|(stop, worker)| {
             stop.store(true, Ordering::SeqCst);
-            let _ = worker.join();
-        }
+            worker.join()
+        });
         self.server.shutdown();
         self.engine.shutdown();
         std::fs::remove_dir_all(&self.dir).unwrap();
+        if let Some(Err(panic)) = joined {
+            if !thread::panicking() {
+                std::panic::resume_unwind(panic);
+            }
+        }
     }
 }
 fn loopback_tls() -> (Arc<rustls::ServerConfig>, Arc<rustls::ClientConfig>) {
@@ -642,7 +636,6 @@ fn egress_validates_all_candidates_before_opening_any_socket() {
 
 #[test]
 fn egress_posts_to_pinned_socket_with_original_sni_and_never_redirects() {
-    use crate::core::http_boundary::{accept_test_client, read_head};
     let (config, tls) = loopback_tls();
     let client = EgressClient::for_loopback_tests(tls);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -935,36 +928,14 @@ fn fixture(bind: &str, https: bool) -> (Fixture, HubClient) {
                     Err(e) => panic!("{e}"),
                 };
                 socket.set_nonblocking(false).unwrap();
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(3)))
-                    .unwrap();
-                socket
-                    .set_write_timeout(Some(Duration::from_secs(3)))
-                    .unwrap();
                 let mut tls = rustls::StreamOwned::new(
                     rustls::ServerConnection::new(config.clone()).unwrap(),
-                    socket,
+                    bounded_io(&socket),
                 );
-                let mut headers = String::new();
-                let mut length = 0;
                 let mut reader = BufReader::new(&mut tls);
-                loop {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).unwrap();
-                    if line.to_ascii_lowercase().starts_with("content-length:") {
-                        length = line.split(':').nth(1).unwrap().trim().parse().unwrap();
-                    }
-                    // The TLS terminator forwards to a different destination authority.
-                    if line.to_ascii_lowercase().starts_with("host:") {
-                        headers.push_str(&format!("Host: {target}\r\n"));
-                    } else {
-                        headers.push_str(&line);
-                    }
-                    if line == "\r\n" {
-                        break;
-                    }
-                }
-                let mut body = vec![0; length];
+                let mut head = read_head(&mut reader, 65_536).unwrap();
+                assert!(head.length as u64 <= RPC_BODY_LIMIT);
+                let mut body = vec![0; head.length];
                 reader.read_exact(&mut body).unwrap();
                 drop(reader);
                 let input: Value = serde_json::from_slice(&body).unwrap();
@@ -1008,11 +979,14 @@ fn fixture(bind: &str, https: bool) -> (Fixture, HubClient) {
                     tls.flush().unwrap();
                     continue;
                 }
-                let mut upstream = TcpStream::connect(target).unwrap();
-                upstream
-                    .set_read_timeout(Some(Duration::from_secs(3)))
-                    .unwrap();
-                upstream.write_all(headers.as_bytes()).unwrap();
+                let peer = TcpStream::connect_timeout(&target, Duration::from_secs(2)).unwrap();
+                let mut upstream = bounded_io(&peer);
+                write!(upstream, "{} {} HTTP/1.1\r\n", head.method, head.target).unwrap();
+                head.headers.insert("host".into(), target.to_string());
+                for (name, value) in head.headers {
+                    write!(upstream, "{name}: {value}\r\n").unwrap();
+                }
+                upstream.write_all(b"\r\n").unwrap();
                 upstream.write_all(&body).unwrap();
                 let mut response = Vec::new();
                 upstream.read_to_end(&mut response).unwrap();
@@ -1042,7 +1016,7 @@ fn slot_close_fences_http_write_on_an_already_connected_socket() {
         Ok(vec![listener.local_addr()?])
     })
     .unwrap();
-    let (mut server, _) = listener.accept().unwrap();
+    let mut server = accept_test_client(&listener).unwrap();
     server
         .set_read_timeout(Some(Duration::from_secs(1)))
         .unwrap();
@@ -1239,10 +1213,8 @@ fn serve_rpc(listener: &TcpListener, op: &str, params: &Value, status: u16, resp
     }];
     crate::support::poll_until(&mut fds, Some(Instant::now() + Duration::from_secs(3))).unwrap();
     assert_ne!(fds[0].revents, 0, "Missing {op} request");
-    let (mut socket, _) = listener.accept().unwrap();
-    socket
-        .set_read_timeout(Some(Duration::from_secs(3)))
-        .unwrap();
+    let (peer, _) = listener.accept().unwrap();
+    let mut socket = bounded_io(&peer);
     let mut reader = BufReader::new(&mut socket);
     let head = crate::core::http_boundary::read_head(&mut reader, 16_384).unwrap();
     assert!(!head.headers.contains_key("authorization"));
@@ -1697,53 +1669,35 @@ fn large_backlog_pages_round_trip_over_http_and_https() {
 
 #[test]
 fn directory_ignores_server_now_ms_churn_while_advancing_clock() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let client = HubClient::new(
-        "work".into(),
-        json!({"url":format!("http://{}",listener.local_addr().unwrap())}),
-        "alice",
-        None,
-    );
-    let page = |id: &str, clock: u64| {
-        json!({
-            "server_now_ms": clock,
-            "entries": [{"value_b64": STANDARD.encode(json!({"listener_id": id}).to_string())}],
-            "next_cursor": Value::Null
-        })
-    };
-    let fetch = |clock: u64, id: &str| {
-        thread::scope(|scope| {
-            let server = scope.spawn(|| {
-                serve_rpc(
-                    &listener,
-                    "kv_snapshot",
-                    &json!({"after_key": null}),
-                    200,
-                    &json!({"ok": true, "result": page(id, clock)}),
-                );
-            });
-            let rows = client.directory().unwrap();
-            server.join().unwrap();
-            rows
-        })
-    };
-    let first = fetch(1_000, "node-a");
+    let (_fixture, client) = fixture("127.0.0.1", false);
+    let mut registration = json!({"listener_id":"node-a","title":"First"});
+    let saved = client.kv_save("node-a", &registration, None).unwrap();
+    let first = client.directory().unwrap();
     let rev1 = client.directory_revision();
     assert_eq!(rev1, 1);
-    assert_eq!(first[0]["server_now_ms"], 1_000);
-
-    let second = fetch(5_000, "node-a");
+    let initial = first[0]["server_now_ms"].as_u64().unwrap();
+    thread::sleep(Duration::from_millis(2)); // Cross the Hub clock's millisecond resolution.
+    let second = client.directory().unwrap();
+    let observed = second[0]["server_now_ms"].as_u64().unwrap();
+    assert!(observed > initial);
     assert_eq!(client.directory_revision(), rev1);
-    assert_eq!(second[0]["server_now_ms"], 5_000);
-    assert!(client.server_now() >= 5_000);
+    assert!(client.server_now() >= observed);
     assert!(
         client.cached_directory()[0]["server_now_ms"]
             .as_u64()
             .unwrap()
-            >= 5_000
+            >= observed
     );
-
-    fetch(6_000, "node-b");
+    registration["title"] = json!("Revised");
+    client
+        .kv_save(
+            "node-a",
+            &registration,
+            Some(saved["revision"].as_u64().unwrap()),
+        )
+        .unwrap();
+    assert_eq!(client.directory().unwrap()[0]["title"], "Revised");
+    assert_eq!(client.cached_directory()[0]["title"], "Revised");
     assert_eq!(client.directory_revision(), rev1 + 1);
 }
 
@@ -1821,7 +1775,7 @@ fn replacement_sse_and_local_subscriptions_bump_event_revision_when_live() {
     let (second_live_tx, second_live_rx) = mpsc::channel();
     let server = thread::spawn(move || {
         let mut first = crate::core::http_boundary::accept_test_client(&listener).unwrap();
-        crate::core::http_boundary::read_head(&mut BufReader::new(&first), 16_384).unwrap();
+        read_head(&mut BufReader::new(bounded_io(&first)), 16_384).unwrap();
         first
             .write_all(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
@@ -1830,7 +1784,7 @@ fn replacement_sse_and_local_subscriptions_bump_event_revision_when_live() {
         drop(first);
 
         let mut second = crate::core::http_boundary::accept_test_client(&listener).unwrap();
-        crate::core::http_boundary::read_head(&mut BufReader::new(&second), 16_384).unwrap();
+        read_head(&mut BufReader::new(bounded_io(&second)), 16_384).unwrap();
         second
             .write_all(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
@@ -1838,8 +1792,7 @@ fn replacement_sse_and_local_subscriptions_bump_event_revision_when_live() {
             .unwrap();
         second.flush().unwrap();
         second_live_tx.send(()).unwrap();
-        let _ = second.set_read_timeout(Some(Duration::from_secs(2)));
-        let _ = second.read(&mut [0; 1]);
+        assert_eq!(bounded_io(&second).read(&mut [0; 1]).unwrap(), 0);
     });
     let initial = client.event_revision();
     let worker = client.start_events().unwrap();

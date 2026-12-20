@@ -221,18 +221,6 @@ fn signed_post(
         cancelled,
     )
 }
-fn save_reg(c: &Connection, reg: &mut Value) -> Result<Value, String> {
-    let now = now_ms();
-    crate::core::lease::reconcile_registration_state(reg, now as u64);
-    write_kv(
-        c,
-        s(reg, "listener_id"),
-        now,
-        reg.to_string().as_bytes(),
-        &reg["principal_id"],
-        &reg["scope"],
-    )
-}
 fn detach(c: &Connection, row: &Value) -> Result<Option<Value>, String> {
     let Some(node) = kv_row(c, s(row, "node_id"))? else {
         return Ok(None);
@@ -251,7 +239,7 @@ fn detach(c: &Connection, row: &Value) -> Result<Option<Value>, String> {
     {
         return Ok(None);
     }
-    save_reg(c, &mut reg).map(Some)
+    save_registration(c, s(row, "node_id"), &mut reg, now_ms()).map(Some)
 }
 struct Delivery<'a> {
     mode: &'a str,
@@ -393,7 +381,7 @@ fn subscribe(
         c.execute("INSERT INTO hub_event_subscriptions(subscription_id,principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,'active',?,?,?) ON CONFLICT(subscription_id) DO UPDATE SET status='active',secret_b64=excluded.secret_b64,expires_at_ms=excluded.expires_at_ms,updated_at_ms=excluded.updated_at_ms", &[json!(key.id),json!(key.pid),json!(key.node),generation.clone(),json!(key.url.as_str()),json!(EVENT),json!(key.args.to_string()),json!(stored),json!(mode),json!(expires),json!(now),json!(version)])?;
         let channel=format!("hub:push:{}",key.id);
         reg["channels"][&channel]=json!({"channel_id":channel,"host_id":"hub","kind":"mcp","display_name":"Event push","state":"ACTIVE","remote_ingress":true,"delivery_mode":"push","lease_until_ms":expires,"updated_at_ms":now,"binding_generation":generation});
-        let frame=save_reg(c,&mut reg)?;
+        let frame=save_registration(c,&key.node,&mut reg,now)?;
         let date=one(c,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ',?/1000.0,'unixepoch') AS time", &[json!(expires)])?.unwrap();
         Ok(Ok((json!({"resultType":"complete","id":key.id,"refreshBefore":date["time"],"cursor":null,"truncated":truncated}),frame)))
     })?

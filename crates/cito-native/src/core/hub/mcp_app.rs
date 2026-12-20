@@ -63,6 +63,19 @@ const el = id => document.getElementById(id);
 let nextId = 0, origin = '*', timer, host = {kind:'starting'}, copySeq = 0, copyItem;
 let binding = {kind:'none'}, items = new Map(), draftAttempt;
 const pending = new Map(), decks = new Map();
+// Keep cards for the current and previous session, plus an outstanding draft.
+// Older sessions need only draft receipts, never DOM nodes or message bodies.
+function trimDecks() {
+  let recent = 0;
+  for (const [id,deck] of [...decks].reverse()) {
+    if (++recent <= 2 || draftAttempt?.deck === deck) continue;
+    for (const [ref,item] of deck.items) {
+      if (item.delivery === 'unread') deck.items.delete(ref);
+      else if (item.card) deck.items.set(ref,{seq:item.seq,delivery:item.delivery});
+    }
+    if (!deck.items.size) decks.delete(id);
+  }
+}
 const renewWithinMs = 5 * 60 * 1000;
 const promptGuard = trust => trust === 'trusted' ? 'Prompt Guard: Trusted (Unfenced)' : 'Prompt Guard: Protected (Fenced)';
 function post(frame) { window.parent.postMessage({jsonrpc:'2.0', ...frame}, origin); }
@@ -99,6 +112,7 @@ const deliveryText = {
   unknown:'Draft outcome unknown. Check chat before trying again or pasting the prompt.',
 };
 function updateDelivery(item) {
+  if (!item.card) return;
   const text = deliveryText[item.delivery];
   if (item.state.textContent !== text) item.state.textContent = text;
   item.deliver.textContent = {staged:'Prepare Draft Again',refused:'Try preparing again',unknown:'I checked chat — try again'}[item.delivery] || 'Prepare chat draft';
@@ -111,13 +125,13 @@ function retire(ref) {
   const item = items.get(ref);
   if (!item) return false;
   if (copyItem === item) clearCopy();
-  item.card.remove(); items.delete(ref);
+  item.card?.remove(); items.delete(ref);
   return true;
 }
 function showSignal(signal) {
   const ref = signal.signal_ref;
   const previous = items.get(ref);
-  if (previous?.seq === signal.seq) return;
+  if (previous?.card && previous.seq === signal.seq) return;
   if (previous) retire(ref);
   const card = element('article','',el('signals'));
   element('h2',signal.from?.title || signal.from?.user || 'Incoming signal',card);
@@ -130,7 +144,8 @@ function showSignal(signal) {
   if (signal.from?.listener_id) element('p','Sender ID: '+signal.from.listener_id,details);
   if (signal.created_at_ms) element('p','Received: '+new Date(signal.created_at_ms).toLocaleString(),details);
   const actions = element('div','',card); actions.className = 'actions';
-  const item = {card,state,seq:signal.seq,delivery:'unread'}; items.set(ref,item);
+  const delivery = previous?.seq === signal.seq ? previous.delivery : 'unread';
+  const item = {card,state,seq:signal.seq,delivery}; items.set(ref,item);
   item.deliver = button('',actions,async () => {
     if (items.get(ref) !== item || item.deliver.disabled) return;
     const attemptId = binding.target.scoped_id;
@@ -146,6 +161,7 @@ function showSignal(signal) {
     if (draftAttempt !== attempt) return;
     draftAttempt = undefined;
     if (decks.get(attemptId) === attempt.deck && attempt.deck.items.get(ref) === attempt.item) attempt.item.delivery = delivery;
+    trimDecks();
     items.forEach(updateDelivery);
   });
   item.copyPrompt = button('Copy Prompt for Chat',actions,() => { if (items.get(ref) === item && !item.copyPrompt.disabled) return copy(signal.wake_prompt,item); });
@@ -185,7 +201,7 @@ async function refresh() {
     current.connection = 'online';
     showAddress(target);
     if (el('signals').hidden) {
-      el('signals').replaceChildren(...Array.from(items.values(), item => item.card));
+      el('signals').replaceChildren(...Array.from(items.values(), item => item.card).filter(Boolean));
       el('signals').hidden = false;
     }
     for (const ref of p.acked_signal_ids) if (retire(ref)) notify('Signal acknowledged');
@@ -218,7 +234,11 @@ function select(target) {
   let deck = decks.get(target?.scoped_id);
   if (target && (!deck || deck.generation !== target.binding_generation)) {
     deck = {generation:target.binding_generation,items:new Map()};
+  }
+  if (target) {
+    decks.delete(target.scoped_id);
     decks.set(target.scoped_id,deck);
+    trimDecks();
   }
   items = deck?.items ?? new Map();
   binding = target ? {kind:'selected',target,connection:'checking'} : {kind:'none'};

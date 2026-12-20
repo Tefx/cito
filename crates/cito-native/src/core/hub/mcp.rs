@@ -304,7 +304,7 @@ fn tool_call(
         };
         tool_result(payload)
     };
-    let result = if poll {
+    let result = if poll || matches!(name, "cito_status" | "cito_find") {
         engine.inner.db.read(run)
     } else {
         engine.inner.db.transaction(|c| {
@@ -416,15 +416,7 @@ fn update_node(
             "updated_at_ms": now, "binding_generation": reg["binding_generation"]
         });
     }
-    crate::core::lease::reconcile_registration_state(&mut reg, now as u64);
-    events.push(write_kv(
-        c,
-        &id,
-        now,
-        reg.to_string().as_bytes(),
-        &reg["principal_id"],
-        &reg["scope"],
-    )?);
+    events.push(save_registration(c, &id, &mut reg, now)?);
     if former_scope == "workspace" && reg["scope"] == "self" {
         events.push(json!({"type":"kv"}));
     }

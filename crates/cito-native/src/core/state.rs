@@ -56,7 +56,6 @@ const LISTENER_LIFECYCLE_COLUMNS: &[(&str, &str)] = &[
     ("last_activity_revision", "TEXT"),
 ];
 const ACTIVITY_ORIGIN: &str = "s.hub_url,s.principal_id,l.hub_url AS target_hub_url,l.principal_id AS target_principal_id,l.status AS target_status";
-const ACTIVITY_SEARCH: &str = ",s.message,s.from_user,s.from_title,s.from_host_name,s.from_listener_id,s.from_harness,l.owner_user AS target_user,l.title AS target_title";
 
 /// The inbox embeds serialized JSON inside an MCP text string. Budget for both
 /// escapes, fully qualified IDs and the longest subsequent wake disposition.
@@ -1048,18 +1047,6 @@ fn matches_activity(row: &Value, normalized_query: &str) -> bool {
         string(row, "listener_id"),
     );
     let hub = string(row, "hub").to_lowercase();
-    let mut text = Vec::new();
-    let mut has_hub_token = false;
-    for term in normalized_query.split_whitespace() {
-        if let Some(name) = term.strip_prefix("hub:") {
-            if name != hub {
-                return false;
-            }
-            has_hub_token = true;
-        } else {
-            text.push(term);
-        }
-    }
     let mut searchable = format!(
         "{hub} {hub}:{source} {hub}:{target} @{} @{}",
         string(row, "from_user"),
@@ -1083,12 +1070,7 @@ fn matches_activity(row: &Value, normalized_query: &str) -> bool {
     if row["target_harness"] == "human" {
         searchable.push_str(" you");
     }
-    let searchable = searchable.to_lowercase();
-    if has_hub_token {
-        searchable.contains(&text.join(" "))
-    } else {
-        searchable.contains(normalized_query)
-    }
+    searchable.to_lowercase().contains(normalized_query)
 }
 
 pub(super) fn mark_signal_acknowledged(

@@ -314,14 +314,28 @@ fn poll_settles_over_budget_delivery_and_admits_the_following_signal() -> Result
 
 #[test]
 fn poll_drains_one_backlog_page_from_consumer_add() -> Result<(), String> {
-    use std::io::{BufRead, BufReader, Read, Write};
+    use crate::core::http_boundary::{accept_test_client, read_head, DeadlineStream};
+    use std::io::{BufReader, Read, Write};
     use std::net::TcpListener;
     let f = Fixture::new()?;
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let address = listener.local_addr().map_err(|e| e.to_string())?;
-    let id = f.row["listener_id"].clone();
-    let generation = f.row["binding_generation"].clone();
-    let remote = f.client.kv_get(string(&f.row, "listener_id"))?.unwrap().0;
+    f.client.rpc(
+        "stream_update",
+        &json!({"stream":"CITO_SIGNALS","patch":{"max_age":45_000_000_000u64}}),
+    )?;
+    let subject = format!("cito.signal.{}", f.listener_id());
+    for data in [
+        json!("damaged in transit"),
+        json!("not JSON"),
+        json!({"to":"c_0000000000000000"}),
+    ] {
+        f.client
+            .rpc("js_publish", &json!({"subject":subject,"data":data}))?;
+    }
+    let (signal, seq) = f.publish("expiring")?;
+    let hub = f.engine.clone();
+    let identity = f.client.identity.clone();
     let server = thread::spawn(move || {
         for (index, expected) in [
             "consumer_add",
@@ -336,45 +350,35 @@ fn poll_drains_one_backlog_page_from_consumer_add() -> Result<(), String> {
         .into_iter()
         .enumerate()
         {
-            let mut stream = crate::core::http_boundary::accept_test_client(&listener).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            let mut length = 0;
-            loop {
-                line.clear();
-                assert_ne!(
-                    reader.read_line(&mut line).unwrap(),
-                    0,
-                    "Truncated fixture request"
-                );
-                if line == "\r\n" {
-                    break;
-                }
-                if let Some((key, value)) = line.split_once(':') {
-                    if key.eq_ignore_ascii_case("content-length") {
-                        length = value.trim().parse().unwrap();
-                    }
-                }
-            }
-            let mut bytes = vec![0; length];
+            let peer = accept_test_client(&listener).unwrap();
+            let mut stream = DeadlineStream {
+                stream: &peer,
+                until: Instant::now() + Duration::from_secs(2),
+            };
+            let mut reader = BufReader::new(&mut stream);
+            let head = read_head(&mut reader, 16_384).unwrap();
+            assert_eq!(head.target, "/v1/rpc");
+            let mut bytes = vec![0; head.length];
             reader.read_exact(&mut bytes).unwrap();
             let request: Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(request["op"], expected);
-            let now = 10_000_000u64; // Deliberately unrelated to the local wall clock.
-            let body = if expected == "consumer_add" {
-                let signal = json!({"signal_id":"expiring","to":id,"target_generation":generation,"from":{"principal_id":"none#alice","user":"alice","host_name":"desktop"},"message":"near expiry"});
-                json!({"ok":true,"result":{"server_now_ms":now,"backlog":[{}, {"seq":1,"data_b64":"!"},{"seq":2,"data_b64":STANDARD.encode(b"not JSON")},{"seq":3,"data_b64":STANDARD.encode(json!({"to":"c_0000000000000000"}).to_string())},{"seq":4,"created_ms":now-45_000+30_000,"data_b64":STANDARD.encode(signal.to_string())}]}})
-            } else if expected == "kv_get" {
-                json!({"ok":true,"result":{"revision":1,"value_b64":STANDARD.encode(remote.to_string())}})
-            } else if expected == "stream_info" {
-                json!({"ok":true,"result":{"config":{"max_age":45_000_000_000u64}}})
-            } else {
-                if expected == "consumer_ack" { assert_eq!(request["params"]["seq"], index - 1 - usize::from(index > 5)); }
-                json!({"ok":true,"result":{}})
-            }.to_string();
+            let mut result = hub
+                .rpc(expected, &request["params"], Some(&identity))
+                .unwrap();
+            if expected == "consumer_add" {
+                // Inject only transport damage and clock skew into the real backlog.
+                let now = 10_000_000u64;
+                result["server_now_ms"] = json!(now);
+                let backlog = result["backlog"].as_array_mut().unwrap();
+                assert_eq!(backlog.len(), 4);
+                backlog[0]["data_b64"] = json!("!");
+                backlog[3]["created_ms"] = json!(now - 15_000);
+                backlog.insert(0, json!({}));
+            } else if expected == "consumer_ack" {
+                assert_eq!(request["params"]["seq"], index - 1 - usize::from(index > 5));
+                assert_eq!(result["acked"], true);
+            }
+            let body = json!({"ok":true,"result":result}).to_string();
             write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
         }
     });
@@ -397,6 +401,15 @@ fn poll_drains_one_backlog_page_from_consumer_add() -> Result<(), String> {
     server.join().map_err(|_| "Clock server panicked")?;
     let rows = f.rows()?;
     assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["message"], signal["message"]);
+    assert_eq!(rows[0]["seq"], seq);
+    let receipts = f
+        .hub_db()?
+        .query("SELECT seq FROM hub_consumer_acks ORDER BY seq", &[])?;
+    assert_eq!(
+        receipts,
+        (1..=seq).map(|seq| json!({"seq":seq})).collect::<Vec<_>>()
+    );
     // Use the clock carried by the same page, not the local wall clock.
     let created = rows[0]["created_at"].as_str().unwrap();
     assert!(created.contains("1970"), "{rows:?}");

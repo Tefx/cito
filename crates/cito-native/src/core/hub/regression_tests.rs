@@ -721,6 +721,10 @@ fn mcp_app_poll_is_read_only_and_only_reports_acks_for_the_selected_inbox() -> R
     )?;
     db.execute("PRAGMA query_only=ON", &[])?;
     let before = version()?;
+    let status = call(&alice, "cito_status", json!({}));
+    assert_eq!(status["nodes"][0]["listener_id"], node["listener_id"]);
+    let found = call(&alice, "cito_find", json!({"harness":"mcp"}));
+    assert_eq!(found["listeners"].as_array().unwrap().len(), 2);
     let state = poll(&alice, json!({"watched_signal_ids":[id,expired]}));
     assert_eq!(state["total_unread_count"], 2, "{state}");
     assert_eq!(state["lease_until_ms"], lease);
@@ -2188,6 +2192,38 @@ fn hosted_hub_trace_preserves_agent_and_human_parent_references() -> Result<(), 
 }
 
 #[test]
+fn consumer_next_stops_at_the_first_authorized_match() -> Result<(), String> {
+    let f = Fixture::new();
+    let owner = json!({"principal_id":"oidc:https://id.example.com|alice","owner_user":"alice"});
+    f.hub
+        .rpc("kv_put", &json!({"key":"mine","data":owner}), Some(&owner))?;
+    f.publish("other", "private")?;
+    f.publish("mine", "first")?;
+    f.publish("mine", "later")?;
+    let consumer = json!({"name":"inbox"});
+    let page = f.hub.rpc(
+        "consumer_add",
+        &json!({"config":{"durable_name":"inbox","filter_subject":"cito.signal.*"}}),
+        Some(&owner),
+    )?;
+    assert_eq!(page["backlog"].as_array().unwrap().len(), 2);
+    // Reading the following payload is observable even if the caller discards it.
+    f.hub.inner.db.execute(
+        "CREATE TEMP VIEW hub_signals AS SELECT seq,subject,signal_id,created_ms,
+        CASE WHEN signal_id='later' THEN abs(-9223372036854775808) ELSE data END AS data,
+        acked_at_ms,sender_principal_id,remote_ingress FROM main.hub_signals",
+        &[],
+    )?;
+    let next = || f.hub.rpc("consumer_next", &consumer, Some(&owner));
+    assert_eq!(next()?, page["backlog"][0]);
+    assert!(next().unwrap_err().contains("integer overflow"));
+    f.hub.inner.db.execute("DROP VIEW temp.hub_signals", &[])?;
+    assert_eq!(next()?, page["backlog"][1]);
+    assert_eq!(next()?, Value::Null);
+    Ok(())
+}
+
+#[test]
 fn auto_ack_uses_legacy_defaults_and_control_revision_cas() -> Result<(), String> {
     let f = Fixture::new();
     let owner = principal("alice");
@@ -2260,6 +2296,9 @@ fn auto_ack_commits_and_notifies_in_both_inbound_modes() -> Result<(), String> {
         let sub = f.hub.subscribe(None)?;
         let progress = json!({"delivery_id":settled["delivery_id"],"progress":true,"acknowledge_settlement":true,"external_msg_ids":["part-1"]});
         assert_eq!(f.hub.delivery_result("sample", &progress)?, Value::Null);
+        assert!(f.acked_at(&node, "message")?.is_null());
+        assert!(matches!(sub.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(f.ack_frames("sample", &process)?.is_empty());
         assert_eq!(
             f.hub.delivery_result("sample", &settled)?,
             json!({"op":"delivery_settled","delivery_id":settled["delivery_id"],"principal_id":owner["principal_id"],"signal_id":"message","status":"delivered"})
@@ -2274,7 +2313,7 @@ fn auto_ack_commits_and_notifies_in_both_inbound_modes() -> Result<(), String> {
             json!({"type":"node_ack","node_id":node,"signal_ids":["message"],"acked_at_ms":acked_at,"channel_id":"hub:sample"})
         );
         assert_eq!(f.hub.delivery_result("sample", &settled)?, Value::Null);
-        assert!(sub.try_recv().is_err());
+        assert!(matches!(sub.try_recv(), Err(mpsc::TryRecvError::Empty)));
         let acks = f.ack_frames("sample", &process)?;
         assert_eq!(acks.len(), 1);
         assert_eq!(acks[0]["signal_ids"], json!(["message"]));
@@ -2458,7 +2497,15 @@ fn assert_no_retroactive_ack(retrying: bool) -> Result<(), String> {
                 .unwrap();
             assert_eq!(binding["delivery_enabled"], delivery_enabled, "{change}");
         }
-        assert!(std::iter::from_fn(|| sub.try_recv().ok()).all(|frame| frame["type"] != "nc"));
+        let events: Vec<_> = sub.try_iter().map(|frame| frame["type"].clone()).collect();
+        // Each committed configuration emits a directory invalidation, never an ACK.
+        let saves = if patch["reset_hub"] == true {
+            1
+        } else {
+            recipients.len()
+        };
+        let updates = if retrying { 0 } else { recipients.len() };
+        assert_eq!(events, vec![json!("kv"); saves + updates], "{change}");
         for (owner, node, user, _) in &recipients {
             let result = f.hub.rpc(
                 "signal_ack",

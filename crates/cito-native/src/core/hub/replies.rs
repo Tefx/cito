@@ -1,0 +1,423 @@
+//! Inbound channel pairing and replies, return addresses and reply publication.
+use super::*;
+
+impl HubEngine {
+    pub(super) fn redeem(&self, id: &str, f: &Value) -> Result<Value, String> {
+        let plugin = self.plugin(id)?;
+        let mut events = Vec::new();
+        let mut ack_frames = Vec::new();
+        let (mut result, changed) = self.inner.db.transaction(|c| {
+            if f["is_private_chat"] != true {
+                return Err("FORBIDDEN: pairing requires a private conversation".into());
+            }
+            let chat = required(f, "external_chat_id")?;
+            let user = required(f, "external_user_id")?;
+            let code = required(f, "code")?.trim();
+            let row = one(c, "SELECT * FROM hub_pairing_codes WHERE code=? AND plugin_id=?",
+                &[json!(code), json!(id)])?.ok_or("INVALID_INPUT: expired or consumed pairing code")?;
+            if parse(&row, "redemption_json") == json!([chat, user]) {
+                return Ok((json!({"op":"pair_ack","code":code,"ok":true,"duplicate":true,"owner_user":row["owner_user"],"error":null}), false));
+            }
+            if !row["consumed_ms"].is_null() || n(&row, "expires_ms") <= now_ms() {
+                return Err("INVALID_INPUT: expired or consumed pairing code".into());
+            }
+            validate_config(&plugin, &f["user_config_patch"], "user")?;
+            let pid = s(&row,"principal_id");
+            let old = channel_binding(c,id,pid)?;
+            let binding_pid = old.as_ref().map_or(pid, |b| s(b,"principal_id"));
+            let mut config = old.as_ref().map(|b| parse(b, "user_config_json")).unwrap_or(json!({}));
+            merge_channel_config(&plugin, "user", &mut config, &f["user_config_patch"], false);
+            config["_external_chat_id"] = json!(chat);
+            config["_external_user_id"] = json!(user);
+            let updated_ms = retire_channel_warnings(c, id, binding_pid, None)?;
+            let (service_cfg, _) = service(c, id)?;
+            let active = ready(&plugin, &service_cfg, "hub") && ready(&plugin, &config, "user");
+            let boundary = if let Some(old) = old.as_ref().filter(|old| n(old,"enabled") != 0) { n(old,"last_delivered_seq") } else { max_seq(c)? };
+            c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,enabled,user_config_json,display_label,last_delivered_seq,updated_ms,remote_ingress) VALUES(?,?,?,1,?,?,?,?,?) ON CONFLICT(principal_id,plugin_id) DO UPDATE SET binding_generation=binding_generation+1,remote_ingress=excluded.remote_ingress,enabled=1,user_config_json=excluded.user_config_json,display_label=excluded.display_label,last_delivered_seq=excluded.last_delivered_seq,updated_ms=MAX(updated_ms,excluded.updated_ms)",
+                &[json!(binding_pid), json!(id), row["owner_user"].clone(), json!(channel_config_json(&config)?), f["display_label"].clone(), json!(boundary), json!(updated_ms),row["remote_ingress"].clone()])?;
+            let candidates = replace_destination(c, &plugin, binding_pid, old.as_ref().map(|b|parse(b,"user_config_json")).as_ref(), &config)?;
+            c.execute("UPDATE hub_channel_deliveries SET status='failed',attempts=0,next_retry_ms=0,last_error=NULL WHERE plugin_id=? AND principal_id IN (?,?) AND status='failed_permanent'", &[json!(id),json!(binding_pid),json!(alternate_oidc_principal(binding_pid))])?;
+            verify_delivery(c, id, binding_pid, updated_ms)?;
+            c.execute("UPDATE hub_pairing_codes SET consumed_ms=?,redemption_json=? WHERE code=?", &[json!(now_ms()), json!(json!([chat,user]).to_string()), json!(code)])?;
+            let binding = one(c, "SELECT * FROM hub_human_channels WHERE principal_id=? AND plugin_id=?",
+                &[json!(binding_pid), json!(id)])?.ok_or("Binding missing")?;
+            attach(c, &binding, active, self.inner.default_human_scope, Some(&plugin))?;
+            self.settle_fanout_acks(c, id, &candidates, &mut events, &mut ack_frames)?;
+            Ok((json!({"op":"pair_ack","code":code,"ok":true,"owner_user":row["owner_user"],"error":null}), true))
+        })?;
+        self.publish_post_commit(events, ack_frames);
+        if !changed {
+            return Ok(result);
+        }
+        self.emit(json!({"type":"kv"}));
+        // The callback runs on the child's reader thread; configure is a one-way write.
+        let process = self
+            .inner
+            .processes
+            .lock()
+            .ok()
+            .and_then(|p| p.get(id).cloned());
+        if let Some(p) = process {
+            if let Err(error) = self.configure_process(id, &p) {
+                result["maintenance_warning"] = json!(error);
+            }
+        }
+        Ok(result)
+    }
+    pub(super) fn chat_started(&self, id: &str, frame: &Value) -> Result<Value, String> {
+        let update = required(frame, "update_id")?;
+        let plugin = self.plugin(id)?;
+        let (duplicate, matched) = self.inner.db.transaction(|c| {
+            let (_, state) = service(c, id)?;
+            if reply_already_processed(c, id, update, &state)? {
+                return Ok((true, false));
+            }
+            let mut matched = false;
+            if inbound_mode(&state) != "outbound_only" {
+                let chat = required(frame, "external_chat_id")?;
+                let user = required(frame, "external_user_id")?;
+                for binding in c.query(
+                    "SELECT principal_id,user_config_json FROM hub_human_channels WHERE plugin_id=?",
+                    &[json!(id)],
+                )? {
+                    let cfg = parse(&binding, "user_config_json");
+                    if (s(&cfg, "_external_chat_id") == chat && s(&cfg, "_external_user_id") == user)
+                        || (cfg.get("_external_chat_id").is_none() && cfg.get("_external_user_id").is_none()
+                            && chat == user && private_identity(&plugin, &cfg).as_deref() == Some(chat))
+                    {
+                        let pid = s(&binding, "principal_id");
+                        verify_delivery(c, id, pid, next_outcome_ms(c, id, pid)?)?;
+                        retire_channel_warnings(c, id, pid, None)?;
+                        matched = true;
+                    }
+                }
+            }
+            record_processed_reply(c, id, update)?;
+            Ok((false, matched))
+        })?;
+        if matched {
+            self.emit(json!({"type":"kv"}));
+        }
+        Ok(
+            json!({"op":"reply_ack","update_id":update,"ok":true,"duplicate":duplicate,"error":null}),
+        )
+    }
+    pub(super) fn inbound_reply(&self, id: &str, f: &Value) -> Result<Value, String> {
+        let mut events = Vec::new();
+        let mut ack_frames = Vec::new();
+        let thread = f
+            .get("reply_to_external_msg_id")
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                v.as_str()
+                    .filter(|_| valid_external_message_id(v))
+                    .ok_or("INVALID_INPUT: reply_to_external_msg_id must be a non-empty string")
+            })
+            .transpose()?;
+        let result=self.inner.db.transaction(|c|{
+        let update=required(f,"update_id")?;
+        let (_,state) = service(c,id)?;
+        if inbound_mode(&state) == "outbound_only" { return Err("INVALID_INPUT: Replies are disabled for this channel".into()); }
+        if reply_already_processed(c, id, update, &state)? {
+            return Ok(json!({"op":"reply_ack","update_id":update,"ok":true,"duplicate":true,"error":null}));
+        }
+        let chat=required(f,"external_chat_id")?;
+        let user=required(f,"external_user_id")?;
+        let (binding, target) = channel_return(c, id, chat, user, thread, now_ms())?;
+        let request=json!({"to":required(&target,"from_listener_id")?,"message":required(f,"text")?,"in_reply_to":target["signal_id"],"in_reply_to_is_raw":true,"pruned_parent_receipt":true});
+        let context = Caller { principal: Some(&binding), remote_ingress: stored_remote_ingress(&binding) };
+        let (reply, request)=publish_human_reply(c,context,id,&request,&mut events)?;
+        if let Some(request)=request { ack_frames=Self::ack_frames(c,&request)?; }
+        record_processed_reply(c, id, update)?;
+        Ok(json!({"op":"reply_ack","update_id":update,"ok":true,"signal_id":reply["signal_id"],"error":null}))
+        })?;
+        self.publish_post_commit(events, ack_frames);
+        Ok(result)
+    }
+}
+
+pub(super) fn channel_return(
+    c: &Connection,
+    plugin: &str,
+    chat: &str,
+    user: &str,
+    quote: Option<&str>,
+    now: i64,
+) -> Result<(Value, Value), String> {
+    let mut bindings = c.query(
+        "SELECT * FROM hub_human_channels WHERE plugin_id=?",
+        &[json!(plugin)],
+    )?;
+    bindings.retain(|binding| {
+        let config = parse(binding, "user_config_json");
+        s(&config, "_external_chat_id") == chat && s(&config, "_external_user_id") == user
+    });
+    if bindings.is_empty() {
+        return Err("FORBIDDEN: external account is not bound".into());
+    }
+    let cutoff = now - REPLY_WINDOW_MS;
+    if let Some(ext) = quote {
+        const INVALID_QUOTE: &str =
+            "LISTENER_NOT_FOUND: Message reference expired; reply to a recent message";
+        let mut mapped = None;
+        for binding in bindings {
+            // A stale or broken mapping must not select a different delivery.
+            let parts = c.query(
+                "SELECT m.signal_id,m.from_listener_id,d.from_listener_id AS delivery_sender,
+                        d.status,d.outcome_ms
+                 FROM hub_channel_delivery_msgs m LEFT JOIN hub_channel_deliveries d
+                 USING (plugin_id,principal_id,signal_id)
+                 WHERE m.plugin_id=? AND m.principal_id=? AND m.external_msg_id=? LIMIT 2",
+                &[json!(plugin), binding["principal_id"].clone(), json!(ext)],
+            )?;
+            if parts.len() > 1 || mapped.is_some() && !parts.is_empty() {
+                return Err("AMBIGUOUS_REPLY: This quote identifies multiple deliveries".into());
+            }
+            if let Some(part) = parts.into_iter().next() {
+                mapped = Some((binding, part));
+            }
+        }
+        let (binding, part) = mapped.ok_or(INVALID_QUOTE)?;
+        if n(&binding, "enabled") != 1 {
+            return Err("FORBIDDEN: external account is paused".into());
+        }
+        let eligible = part["outcome_ms"]
+            .as_i64()
+            .map_or(part["status"] == "in_flight", |ms| ms >= cutoff);
+        if !eligible
+            || s(&part, "from_listener_id").is_empty()
+            || part["from_listener_id"] != part["delivery_sender"]
+        {
+            return Err(INVALID_QUOTE.into());
+        }
+        return Ok((binding, part));
+    }
+    let [binding] = bindings.as_slice() else {
+        return Err("AMBIGUOUS_REPLY: External account has duplicate bindings; reply to the specific message to choose its sender".into());
+    };
+    if n(binding, "enabled") != 1 {
+        return Err("FORBIDDEN: external account is paused".into());
+    }
+    let latest = one(
+        c,
+        "SELECT signal_id,from_listener_id FROM hub_channel_deliveries
+         WHERE plugin_id=? AND principal_id=? AND status='delivered' AND outcome_ms>=?
+         ORDER BY outcome_ms DESC,rowid DESC LIMIT 1",
+        &[
+            json!(plugin),
+            binding["principal_id"].clone(),
+            json!(cutoff),
+        ],
+    )?
+    .ok_or("LISTENER_NOT_FOUND: No recent sender; reply to a specific message")?;
+    if s(&latest, "from_listener_id").is_empty() {
+        return Err("LISTENER_NOT_FOUND: Latest notification has no return address; reply to a specific message".into());
+    }
+    Ok((binding.clone(), latest))
+}
+
+pub(super) fn publish_human_reply(
+    c: &Connection,
+    context: Caller<'_>,
+    channel: &str,
+    p: &Value,
+    events: &mut Vec<Value>,
+) -> Result<(Value, Option<Value>), String> {
+    let sender = context
+        .principal
+        .ok_or("FORBIDDEN: Human identity required")?;
+    let target = p["to_listener_id"]
+        .as_str()
+        .or_else(|| p["to"].as_str())
+        .ok_or("INVALID_INPUT: to_listener_id is required")?;
+    let text = p["message"]
+        .as_str()
+        .or_else(|| p["text"].as_str())
+        .ok_or("INVALID_INPUT: message is required")?;
+    let in_reply_to = p
+        .get("in_reply_to")
+        .filter(|v| !v.is_null())
+        .or_else(|| p.get("signal_id").filter(|v| !v.is_null()))
+        .map(|v| {
+            v.as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("INVALID_INPUT: in_reply_to must be a non-empty string")
+        })
+        .transpose()?;
+    let pid = required(sender, "principal_id")?;
+    let owner = required(sender, "owner_user")?;
+    let destination = ReferenceClass::Listener.split_qualified(target);
+    let source = if p["in_reply_to_is_raw"] == true {
+        None
+    } else {
+        match in_reply_to.and_then(crate::core::identity::parse_marked_signal_reference) {
+            Some(parsed) => Some(parsed?),
+            // An exact stored key takes precedence only over legacy qualification.
+            None => match in_reply_to.and_then(|id| ReferenceClass::Signal.split_qualified(id)) {
+                Some(prefix)
+                    if one(
+                        c,
+                        "SELECT 1 FROM hub_signals WHERE signal_id=?",
+                        &[json!(in_reply_to)],
+                    )?
+                    .is_none() =>
+                {
+                    Some(prefix)
+                }
+                _ => None,
+            },
+        }
+    };
+    if destination
+        .zip(source)
+        .is_some_and(|((a, _), (b, _))| a != b)
+    {
+        return Err("INVALID_INPUT: Reply target and source refer to different Hubs".into());
+    }
+    let raw_target = destination.map_or(target, |(_, id)| id);
+    // The daemon and channel delivery mappings already supply the raw source ID.
+    let in_reply_to = source.map(|(_, id)| id).or(in_reply_to);
+    let target_row =
+        resolve_registration(c, raw_target)?.ok_or("LISTENER_NOT_FOUND: reply target not found")?;
+    if s(&target_row, "scope") == "self"
+        && !principal_matches(s(&target_row, "principal_id"), sender)
+    {
+        return Err("FORBIDDEN_TARGET_SCOPE: reply target is private".into());
+    }
+    let mut registration = parse(&target_row, "value");
+    if !matches!(
+        authoritative_lease(&mut registration, now_ms() as u64),
+        "ACTIVE" | "DISCONNECTED_RETAINED"
+    ) {
+        return Err("LISTENER_NOT_FOUND: reply target is inactive or expired".into());
+    }
+    let text = crate::core::identity::sanitize_message(text)?;
+    let (human, _) = find_human(c, sender)?;
+    let target_id = s(&target_row, "key");
+    if human == target_id {
+        return Err("SELF_SEND_FORBIDDEN: cannot reply to the same node".into());
+    }
+    let source_retained = if let Some(source) = in_reply_to {
+        if let Some(row) = one(
+            c,
+            "SELECT subject,CAST(data AS TEXT) AS data FROM hub_signals WHERE signal_id=?",
+            &[json!(source)],
+        )? {
+            let data = parse(&row, "data");
+            let from = s(&data["from"], "listener_id");
+            let from = ReferenceClass::Listener
+                .split_qualified(from)
+                .map_or(from, |(_, id)| id);
+            if s(&row, "subject") != format!("cito.signal.{human}")
+                || !(crate::core::identity::same_node_id(from, target_id) || from == raw_target)
+            {
+                return Err("FORBIDDEN: Reply target must be the source signal sender".into());
+            }
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    // The daemon reserves the reply ID durably before its first publication attempt.
+    let sig = match p.get("reply_signal_id").filter(|v| !v.is_null()) {
+        Some(id) => id
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("INVALID_INPUT: reply_signal_id must be a non-empty string")?
+            .to_owned(),
+        None => random_id("sig_")?,
+    };
+    let host_id = p["host_id"].as_str().unwrap_or("hub");
+    let host_name = p["host_name"].as_str().unwrap_or(channel);
+    if sig.starts_with("mcp-idem:") {
+        return Err("FORBIDDEN: Reserved Hub MCP message ID".into());
+    }
+    let msg_id = p["msg_id"]
+        .as_str()
+        .map(|key| hash(&json!([pid, host_id, "human", target_id, key]).to_string()));
+    let payload = json!({"signal_id":sig,"to":target_id,"target_generation":registration["binding_generation"],"sender_endpoint_key":format!("{pid}|{host_id}|human|default"),"from":{"principal_id":pid,"user":owner,"host_id":host_id,"host_name":host_name,"harness":"human","listener_id":crate::core::identity::public_listener_id(owner, &human),"title":"Human","about":"Human channel"},"message":text,"in_reply_to":in_reply_to});
+    let published = publish_payload(
+        c,
+        &format!("cito.signal.{target_id}"),
+        &payload,
+        None,
+        msg_id.as_deref().or(Some(&sig)),
+        context,
+        events,
+    )?;
+    // A retry must return the committed signal ID, not the newly generated candidate.
+    let signal_id = if published["duplicate"] == true {
+        let row = one(
+            c,
+            "SELECT signal_id, CAST(data AS TEXT) AS data FROM hub_signals WHERE seq=?",
+            &[published["seq"].clone()],
+        )?
+        .ok_or("Published reply missing")?;
+        if msg_id.is_some() {
+            let stored = parse(&row, "data");
+            if stored["message"] != payload["message"]
+                || stored["in_reply_to"] != payload["in_reply_to"]
+            {
+                return Err("IDEMPOTENCY_CONFLICT: reply payload differs".into());
+            }
+        }
+        row["signal_id"].clone()
+    } else {
+        json!(sig)
+    };
+    let (ack_request, acked_at_ms) = if let Some(source) = in_reply_to {
+        let request = json!({"node_id":human,"signal_ids":[source],"channel_id":format!("{host_id}:{channel}")});
+        if source_retained {
+            // The retained source was already checked against this human inbox and target.
+            let acked = ack_with_audit(c, &request, None, pid, events)?;
+            (Some(request), acked["acked_at_ms"].clone())
+        } else {
+            (None, Value::Null)
+        }
+    } else {
+        (None, Value::Null)
+    };
+    let mut receipt = json!({"ok":true,"seq":published["seq"],"signal_id":signal_id,"acked_at_ms":acked_at_ms,"error":null});
+    if in_reply_to.is_some() && !source_retained {
+        // Both wire formats let a matching local copy converge. The legacy
+        // field is a compatibility timestamp, not a Hub ACK for a missing row.
+        let field = if p["pruned_parent_receipt"] == true {
+            "parent_pruned_at_ms"
+        } else {
+            "acked_at_ms"
+        };
+        receipt[field] = json!(now_ms());
+    }
+    Ok((receipt, ack_request))
+}
+
+fn reply_already_processed(
+    c: &Connection,
+    id: &str,
+    update: &str,
+    state: &Value,
+) -> Result<bool, String> {
+    if update
+        .parse::<u64>()
+        .ok()
+        .is_some_and(|n| n < state["reply_floor"].as_u64().unwrap_or(0))
+    {
+        return Ok(true);
+    }
+    Ok(one(
+        c,
+        "SELECT 1 FROM hub_processed_replies WHERE plugin_id=? AND update_id=?",
+        &[json!(id), json!(update)],
+    )?
+    .is_some())
+}
+
+fn record_processed_reply(c: &Connection, id: &str, update: &str) -> Result<(), String> {
+    c.execute(
+        "INSERT INTO hub_processed_replies(plugin_id,update_id,processed_at_ms) VALUES(?,?,?)",
+        &[json!(id), json!(update), json!(now_ms())],
+    )?;
+    Ok(())
+}
