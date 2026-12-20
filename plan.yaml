@@ -92841,7 +92841,7 @@ phases:
   - id: v119.blind-verify
     name: 'Black-Box Verification (Mode A): Public CLI, Packaging & Docs Contract
       (no_repo_change)'
-    status: claimed
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Black-box Mode A public-surface verification (`no_repo_change`,\
       \ without reading `crates/cito-native/src/**`):\n  1. [B1 — Public CLI Surface]:\
@@ -92883,6 +92883,29 @@ phases:
     agent: blind-tester
     claimed_by: blind-tester
     claimed_at: '2026-12-20T19:27:26.963583Z'
+    done_at: '2026-12-20T19:33:13.996065+00:00'
+    evidence: '## Black-Box Verification Verdict (v119.blind-verify) — PROVEN
+
+      - Target SHA: `6456c50ec67eacf6c18e5dc0bbaadbb479ede76f` (directly reused for
+      `b8b540f39780200206b0e8b3dadcbb4490f1218b`; `git diff 6456c50e..b8b540f3` modifies
+      only `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`, zero production/CLI/packaging/doc
+      byte changes).
+
+      - Report path: `/tmp/cito-v119-blind-verify-6456c50e.report.json` (validator:
+      `valid:true`, `binding_checked:true`, `kind:verifier`, `schema_version:verifier.report.v2`,
+      `evidence_disposition:POSITIVE_EVIDENCE`, `errors:[]`).
+
+      - Prior report: `/tmp/cito-v119-blind-verify-e01f1b71.report.json` (`B2: PROVEN`,
+      18/18 malformed synthetic tarballs + native Linux ELF version mismatch rejected).
+
+      - Requirement outcomes: `B1: PROVEN`, `B2: PROVEN`, `B3: PROVEN`; `src_implementation_read:
+      false`; `findings: []` (1 non-blocking wording note on `docs/DESIGN.md:143`
+      `"this Mac"`).
+
+      - Real native Linux aarch64 CLI + daemon + Hub + loopback OIDC + distinct caller/daemon
+      `CITO_BROWSER_BIN` verified; rejected local login exited 1 with identical pre/post
+      status; offline status recommends Hub URL/network + `cito setup --status`; role-denied
+      login/status recommend `cito login --hub work --switch-account`.'
   - id: v119.gate
     name: 'Phase Gate (FULL): Verify V119 Linux CLI-Only Support (M1..M4, Docs & Guardrails)
       (no_repo_change)'
