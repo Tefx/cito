@@ -131,6 +131,213 @@ fn distinct_hub_url_override_does_not_reuse_saved_bearer_token() {
 }
 
 #[test]
+fn login_cli_rejects_disabled_non_oidc_and_callback_argv_without_saving() {
+    let config = json!({"default_hub":"local","hubs":{"local":{"url":"local://"},
+        "work":{"url":"https://hub.example.com","enabled":false,"authMode":"oidc",
+        "issuer":"https://id.example.com","clientId":"client"}}});
+    let f = Fixture::new(config.clone());
+    f.daemon(&[]);
+    for (args, diagnostic) in [
+        (vec!["login", "--headless"], "Hub does not use OIDC sign-in"),
+        (
+            vec!["login", "--hub", "work", "--headless"],
+            "Hub is disabled",
+        ),
+        (
+            vec!["login", "--callback-url=private-value"],
+            "Invalid login option",
+        ),
+    ] {
+        let (ok, out, err) = f.command(NATIVE, &args, "");
+        assert!(
+            !ok && out.is_empty() && err.contains(diagnostic),
+            "{out} {err}"
+        );
+        assert!(!err.contains("private-value"));
+        assert_eq!(read_json(&f.config), config);
+        assert!(!f.state.join("oidc-token-work.json").exists());
+    }
+}
+
+#[test]
+fn login_cli_headless_loopback_reports_saved_adopted_and_authorized() {
+    use std::io::{Read, Write};
+    let f = Fixture::new(json!({}));
+    let (_, issuer) = spawn_oidc_role_denied_provider(&f, false);
+    let remote_port = port();
+    let remote_port_arg = remote_port.to_string();
+    let remote_dir = f.dir.join("remote");
+    let remote = f.spawn(
+        NATIVE,
+        &[
+            "hub",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &remote_port_arg,
+            "--data-dir",
+            remote_dir.to_str().unwrap(),
+            "--auth",
+            "oidc",
+            "--issuer",
+            &issuer,
+            "--client-id",
+            "client",
+        ],
+        &[],
+    );
+    wait(|| {
+        assert!(!f.exited(remote), "{}", f.output(remote, true));
+        try_http(remote_port, "/health", None).is_ok_and(|(status, _)| status == 200)
+    });
+    let config = json!({"default_hub":"work","hubs":{"local":{"url":"local://"},
+        "work":{"url":format!("http://127.0.0.1:{remote_port}"),"authMode":"oidc",
+        "issuer":issuer,"clientId":"client","redirectPort":0,"autoListen":false}}});
+    fs::write(&f.config, config.to_string()).unwrap();
+    let opener = f.dir.join("browser");
+    script(
+        &opener,
+        "#!/bin/sh\ntouch \"$HOME/browser-was-launched\"\nexit 1\n",
+    );
+    f.daemon(&[("CITO_BROWSER_BIN", opener.to_str().unwrap())]);
+    let cli = f.spawn(NATIVE, &["login", "--switch-account", "--headless"], &[]);
+    wait(|| {
+        assert!(!f.exited(cli), "{}", f.output(cli, true));
+        f.output(cli, false).contains("ssh -L ")
+    });
+    let out = f.output(cli, false);
+    let authorization = url::Url::parse(out.lines().nth(1).unwrap()).unwrap();
+    let params: std::collections::HashMap<_, _> =
+        authorization.query_pairs().into_owned().collect();
+    assert_eq!(params["prompt"], "select_account");
+    assert_eq!(params["code_challenge_method"], "S256");
+    let mut callback = url::Url::parse(&params["redirect_uri"]).unwrap();
+    let callback_port = callback.port().unwrap();
+    assert!(out.contains(&format!(
+        "ssh -L {callback_port}:127.0.0.1:{callback_port} <host>"
+    )));
+    callback
+        .query_pairs_mut()
+        .append_pair("state", &params["state"])
+        .append_pair("code", &params["nonce"]);
+    let mut browser = std::net::TcpStream::connect(("127.0.0.1", callback_port)).unwrap();
+    browser
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    write!(
+        browser,
+        "GET /callback?{} HTTP/1.1\r\n\r\n",
+        callback.query().unwrap()
+    )
+    .unwrap();
+    browser.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut http = String::new();
+    browser.read_to_string(&mut http).unwrap();
+    assert!(http.starts_with("HTTP/1.1 200"), "{http}");
+    wait(|| f.exited(cli));
+    let out = f.output(cli, false);
+    assert!(
+        out.contains("Credential saved: Yes\nDaemon adopted: Yes\nHub authorization: Authorized"),
+        "{out} {}",
+        f.output(cli, true)
+    );
+    assert!(!f.home.join("browser-was-launched").exists());
+    assert!(f.state.join("oidc-token-work.json").exists());
+    assert_eq!(read_json(&f.config), config);
+}
+
+#[test]
+fn login_cli_desktop_reports_role_denial_without_erasing_saved_credential() {
+    let f = Fixture::new(json!({}));
+    let (_, issuer) = spawn_oidc_role_denied_provider(&f, false);
+    fs::write(
+        &f.config,
+        json!({"default_hub":"work","hubs":{"work":{"url":issuer,
+        "authMode":"oidc","issuer":issuer,"clientId":"client","redirectPort":0}}})
+        .to_string(),
+    )
+    .unwrap();
+    let opener = f.dir.join("browser");
+    script(
+        &opener,
+        r#"#!/usr/bin/env python3
+import sys, urllib.parse as u, urllib.request as r
+p = u.parse_qs(u.urlparse(sys.argv[1]).query)
+assert p['prompt'] == ['select_account']
+r.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p['nonce'][0]}), timeout=5).read()
+"#,
+    );
+    let browser = [("CITO_BROWSER_BIN", opener.to_str().unwrap())];
+    f.daemon(&browser);
+    let cli = f.spawn(
+        NATIVE,
+        &["login", "--hub", "work", "--switch-account"],
+        &browser,
+    );
+    wait(|| f.exited(cli));
+    let out = f.output(cli, false);
+    assert!(out.contains("Credential saved: Yes\nDaemon adopted: Yes\nHub authorization: Denied: account lacks the required Hub role. Run cito login --hub work --switch-account."), "{out} {}", f.output(cli, true));
+    assert!(f.output(cli, true).contains("Hub access was not confirmed"));
+    assert!(f.state.join("oidc-token-work.json").exists());
+}
+
+#[test]
+fn login_cli_headless_restores_terminal_echo_after_paste_and_sigint() {
+    let f = Fixture::new(json!({}));
+    let (_, issuer) = spawn_oidc_role_denied_provider(&f, false);
+    fs::write(
+        &f.config,
+        json!({"default_hub":"work","hubs":{"work":{"url":issuer,
+        "authMode":"oidc","issuer":issuer,"clientId":"client","redirectPort":0}}})
+        .to_string(),
+    )
+    .unwrap();
+    f.daemon(&[]);
+    for cancel in ["interrupt", "terminate", "paste"] {
+        let pty = f.spawn("python3", &["-u", "-c", r#"
+import os, pty, signal, subprocess, sys, termios, urllib.parse as url
+master, slave = pty.openpty()
+before = termios.tcgetattr(slave)
+assert before[3] & termios.ECHO
+with subprocess.Popen([sys.argv[1], 'login', '--headless'], stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as proc:
+    try:
+        for line in proc.stdout:
+            if line.startswith('http://'):
+                fields = url.parse_qs(url.urlsplit(line.strip()).query)
+            if 'input is hidden' in line:
+                break
+        else:
+            raise AssertionError('Cito never offered TTY paste')
+        assert not termios.tcgetattr(slave)[3] & (termios.ECHO | termios.ECHONL)
+        if sys.argv[2] in ('interrupt', 'terminate'):
+            proc.send_signal(signal.SIGINT if sys.argv[2] == 'interrupt' else signal.SIGTERM)
+            expected = 'Sign-in interrupted'
+        else:
+            # Longer than common canonical TTY limits; state and error must survive.
+            redirect = fields['redirect_uri'][0] + '?' + url.urlencode({'ignored':'x' * 4600, 'state':fields['state'][0], 'error':'access_denied'})
+            os.write(master, (redirect + '\n').encode())
+            expected = 'access denied'
+        out, _ = proc.communicate(timeout=8)
+        assert proc.returncode == 1 and expected in out, (proc.returncode, out)
+        assert termios.tcgetattr(slave) == before, 'Original terminal settings were not restored'
+        print('Terminal settings restored')
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+os.close(slave)
+os.close(master)
+"#, NATIVE, cancel], &[]);
+        wait(|| f.exited(pty));
+        assert!(
+            f.output(pty, false).contains("Terminal settings restored"),
+            "{}",
+            f.output(pty, true)
+        );
+        assert!(!f.state.join("oidc-token-work.json").exists());
+    }
+}
+
+#[test]
 fn sigterm_wakes_an_active_oidc_callback_after_browser_exit() {
     use std::io::Write;
     let f = Fixture::new(json!({}));
@@ -805,7 +1012,7 @@ fn cli_stop_and_human_controls_keep_their_hub_and_device_scopes() {
 
     let bulk = run(&["unlisten", "--all", "--hub", "work"]);
     assert!(
-        bulk.contains("this Mac's agent listeners on work")
+        bulk.contains("this host's agent listeners on work")
             && bulk.contains("Auto-Listen turned off"),
         "{bulk}"
     );

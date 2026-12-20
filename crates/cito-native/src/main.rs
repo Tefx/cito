@@ -557,6 +557,11 @@ fn main() {
             }
         }
         Some("setup") => setup::run_setup_cli(&args[2..]),
+        Some("login") => {
+            if let Err(error) = cli::run_login(&args[2..]) {
+                cli::exit_cli_error("cito login", &error);
+            }
+        }
         Some("hub") => hub::run_hub_cli(&args[2..]),
         Some("daemon") => {
             let (config, plugins) =

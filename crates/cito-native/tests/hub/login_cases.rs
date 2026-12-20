@@ -417,6 +417,156 @@ fn login_worker() {
 }
 
 #[test]
+fn headless_login_races_callbacks_and_still_checks_pkce_and_nonce() {
+    for (paste, deny, bad_nonce) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let dir = Temp::new();
+        let provider = Provider::new();
+        provider.state.lock().unwrap().bad_nonce = bad_nonce;
+        let callback = HeadlessCallback::new().unwrap();
+        let settings = Settings::new(&provider.config()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(4);
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                super::recover_inner(
+                    &dir.0,
+                    "work",
+                    &settings,
+                    None,
+                    LoginMode::Headless(&callback),
+                    true,
+                    (
+                        &Deadline {
+                            at: deadline,
+                            cancelled: &|| false,
+                            cancellation_fd: None,
+                        },
+                        &dir.0.join("config.json"),
+                    ),
+                )
+            });
+            let authorization = loop {
+                if let Some(url) = callback.status().unwrap()["authorization_url"].as_str() {
+                    break url.to_owned();
+                }
+                assert!(Instant::now() < deadline, "Callback never became ready");
+                std::thread::sleep(Duration::from_millis(2));
+            };
+            // Follow discovery's actual authorization URL but do not follow
+            // the redirect, so either ingress can submit the same response.
+            let response = ureq::AgentBuilder::new()
+                .redirects(0)
+                .timeout(Duration::from_secs(2))
+                .build()
+                .get(&authorization)
+                .call()
+                .unwrap();
+            let mut url = url::Url::parse(response.header("Location").unwrap()).unwrap();
+            let addr = url.socket_addrs(|| None).unwrap()[0];
+            let state = url
+                .query_pairs()
+                .find(|(name, _)| name == "state")
+                .unwrap()
+                .1
+                .into_owned();
+            for query in [
+                "state=wrong&code=no".into(),
+                format!("state={state}&code=x&error=access_denied"),
+                format!("state={state}&state={state}&code=x"),
+                format!("state={state}&code=%zz"),
+            ] {
+                let mut noise = url.clone();
+                noise.set_query(Some(&query));
+                assert!(!callback.paste(noise.as_str()).unwrap());
+                let mut noise_peer = TcpStream::connect(addr).unwrap();
+                noise_peer
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                write!(noise_peer, "GET /callback?{query} HTTP/1.1\r\n\r\n").unwrap();
+                noise_peer.shutdown(std::net::Shutdown::Write).unwrap();
+                assert_eq!(
+                    crate::plugins::read_http_response(&mut noise_peer)
+                        .unwrap()
+                        .status,
+                    400
+                );
+            }
+            if deny {
+                url.query_pairs_mut()
+                    .clear()
+                    .append_pair("state", &state)
+                    .append_pair("error", "access_denied");
+            }
+            if paste {
+                let mut slow = TcpStream::connect(addr).unwrap();
+                slow.set_read_timeout(Some(Duration::from_millis(400)))
+                    .unwrap();
+                slow.write_all(b"GET /callback HTTP/1.1\r\nX-Slow: ")
+                    .unwrap();
+                assert!(callback.paste(url.as_str()).unwrap());
+                assert!(!callback.paste(url.as_str()).unwrap());
+                // The daemon must retire a stalled HTTP peer without waiting
+                // for the full 500 ms header deadline once paste wins.
+                match slow.read(&mut [0]) {
+                    Ok(0) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+                    other => panic!("Slow peer delayed paste settlement: {other:?}"),
+                }
+                if deny {
+                    assert!(worker
+                        .join()
+                        .unwrap()
+                        .unwrap_err()
+                        .contains("access denied"));
+                } else if bad_nonce {
+                    assert!(worker
+                        .join()
+                        .unwrap()
+                        .unwrap_err()
+                        .contains("nonce mismatch"));
+                } else {
+                    worker.join().unwrap().unwrap();
+                }
+            } else {
+                let mut peer = TcpStream::connect(addr).unwrap();
+                peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+                write!(
+                    peer,
+                    "GET /callback?{} HTTP/1.1\r\n\r\n",
+                    url.query().unwrap()
+                )
+                .unwrap();
+                peer.shutdown(std::net::Shutdown::Write).unwrap();
+                assert_eq!(
+                    crate::plugins::read_http_response(&mut peer)
+                        .unwrap()
+                        .status,
+                    200
+                );
+                assert!(!callback.paste(url.as_str()).unwrap());
+                worker.join().unwrap().unwrap();
+            }
+        });
+        let cache = cache_path(&dir.0, "work").unwrap();
+        if deny || bad_nonce {
+            assert!(!cache.exists());
+        } else {
+            assert_eq!(
+                cache.metadata().unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let observed = provider.state.lock().unwrap();
+        assert_eq!(observed.requested_prompts, ["select_account"]);
+        assert_eq!(observed.code_requests, usize::from(!deny));
+    }
+}
+
+#[test]
 fn switch_account_bypasses_fresh_cache_and_refresh_and_requests_account_picker() {
     for expires in [0, crate::plugins::now_ms() / 1000 + 600] {
         let dir = Temp::new();
@@ -484,7 +634,7 @@ fn interactive_login_replaces_unreadable_cache() {
     let path = cache_path(&dir.0, "work").unwrap();
     fs::write(&path, b"unreadable").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-    if File::open(&path).is_err_and(|err| err.kind() == std::io::ErrorKind::PermissionDenied) {
+    if fs::File::open(&path).is_err_and(|err| err.kind() == std::io::ErrorKind::PermissionDenied) {
         assert!(refresh(&dir.0, &config, None)
             .unwrap_err()
             .contains("Cannot read OIDC cache"));
@@ -953,7 +1103,11 @@ fn callback_drains_browser_headers_and_delivers_each_status_card_to_eof() {
         let server = std::thread::spawn(move || {
             let outcome = callback(
                 &mut stream,
-                "expected",
+                &CallbackTarget {
+                    redirect: url::Url::parse("http://127.0.0.1/callback").unwrap(),
+                    state: "expected".into(),
+                },
+                None,
                 &Deadline {
                     at: Instant::now() + Duration::from_secs(2),
                     cancelled: &|| false,
@@ -1027,9 +1181,6 @@ fn callback_drains_browser_headers_and_delivers_each_status_card_to_eof() {
                     outcome.unwrap_err(),
                     "AUTH_UNAVAILABLE: The identity provider could not complete sign-in"
                 );
-            }
-            _ if query.starts_with("state=expected") => {
-                assert!(outcome.unwrap_err().starts_with("INVALID_INPUT:"))
             }
             _ => assert_eq!(outcome.unwrap(), None),
         }

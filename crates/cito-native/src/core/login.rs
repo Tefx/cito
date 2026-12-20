@@ -2,7 +2,6 @@
 use super::{
     auth::OidcVerifier,
     config::{with_config_lock, OidcSettings as Settings},
-    http_boundary::finish_http,
     http_client::{http_request, HttpDeadline, HttpResponse, HTTP_TLS},
     identity::hash,
 };
@@ -10,16 +9,18 @@ use crate::support::FileLock;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::fs::File;
+use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
-const LOGIN_TIMEOUT: Duration = Duration::from_secs(45);
+pub(super) const LOGIN_TIMEOUT: Duration = Duration::from_secs(45);
+pub(super) const HEADLESS_LOGIN_TIMEOUT: Duration = Duration::from_secs(180);
+pub(super) const MAX_CALLBACK_URL: usize = 8192;
 pub struct Cancellation {
     flag: std::sync::atomic::AtomicBool,
     wake: Result<crate::support::WakePipe, String>,
@@ -211,12 +212,17 @@ pub fn migrate_legacy_cache_names(dir: &Path) -> Result<(), String> {
 }
 
 fn read_cache(path: &Path, settings: &Settings) -> std::io::Result<Option<Value>> {
-    let file = match File::open(path) {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+    {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    if file.metadata()?.permissions().mode() & 0o777 != 0o600 {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o777 != 0o600 {
         return Ok(None);
     }
     let mut raw = Vec::new();
@@ -281,9 +287,13 @@ fn verify_cache(
     Ok((token.to_owned(), identity))
 }
 
-pub fn offline_identity(dir: &Path, hub: &str, config: &Value) -> Option<Value> {
+pub(super) fn configured_cache(dir: &Path, hub: &str, config: &Value) -> Option<Value> {
     let settings = Settings::new(config).ok()?;
-    let cache = read_cache(&cache_path(dir, hub).ok()?, &settings).ok()??;
+    read_cache(&cache_path(dir, hub).ok()?, &settings).ok()?
+}
+
+pub fn offline_identity(dir: &Path, hub: &str, config: &Value) -> Option<Value> {
+    let cache = configured_cache(dir, hub, config)?;
     Some(
         json!({"principal_id":cache["verified_principal_id"],"owner_user":cache["verified_user"],"oidc":true}),
     )
@@ -436,8 +446,44 @@ pub fn recover_cancellable(
     force_account_select: bool,
     (cancelled, cancellation_fd): (&dyn Fn() -> bool, Option<i32>),
 ) -> Result<LoginResult, String> {
+    recover(
+        (dir, config_path),
+        hub,
+        config,
+        rejected_hash,
+        if interactive {
+            LoginMode::Browser
+        } else {
+            LoginMode::Background
+        },
+        force_account_select,
+        (cancelled, cancellation_fd),
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum LoginMode<'a> {
+    Background,
+    Browser,
+    Headless(&'a HeadlessCallback),
+}
+
+pub(super) fn recover(
+    (dir, config_path): (&Path, &Path),
+    hub: &str,
+    config: &Value,
+    rejected_hash: Option<&str>,
+    mode: LoginMode<'_>,
+    force_account_select: bool,
+    (cancelled, cancellation_fd): (&dyn Fn() -> bool, Option<i32>),
+) -> Result<LoginResult, String> {
     let deadline = Deadline {
-        at: Instant::now() + LOGIN_TIMEOUT,
+        at: Instant::now()
+            + if matches!(mode, LoginMode::Headless(_)) {
+                HEADLESS_LOGIN_TIMEOUT
+            } else {
+                LOGIN_TIMEOUT
+            },
         cancelled,
         cancellation_fd,
     };
@@ -446,11 +492,12 @@ pub fn recover_cancellable(
         hub,
         &Settings::new(config)?,
         rejected_hash,
-        interactive,
+        mode,
         force_account_select,
         (&deadline, config_path),
     )
 }
+
 fn authorization_url(
     raw: &str,
     params: &[(&str, &str)],
@@ -479,11 +526,17 @@ fn recover_inner(
     hub: &str,
     settings: &Settings,
     rejected: Option<&str>,
-    interactive: bool,
+    mode: LoginMode<'_>,
     force_account_select: bool,
     (deadline, config_path): (&Deadline<'_>, &Path),
 ) -> Result<LoginResult, String> {
     deadline.remaining()?;
+    let interactive = !matches!(mode, LoginMode::Background);
+    let headless = match mode {
+        LoginMode::Headless(callback) => Some(callback),
+        _ => None,
+    };
+    let reuse_credentials = !force_account_select && headless.is_none();
     let path = cache_path(dir, hub)?;
     let lock_path = path.with_extension("json.lock");
     let read = || match read_cache(&path, settings) {
@@ -496,7 +549,7 @@ fn recover_inner(
         deadline.remaining()?;
         let old = read()?;
         if let Some(cache) = old.as_ref().filter(|cache| {
-            !force_account_select
+            reuse_credentials
                 && fresh(cache, interactive)
                 && cache["token_sha256"].as_str() != rejected
         }) {
@@ -542,7 +595,7 @@ fn recover_inner(
     let token_url = endpoint(&discovery, "token_endpoint")?;
     let verifier = OidcVerifier::new(&settings.issuer, &settings.client)?
         .with_jwks_uri(endpoint(&discovery, "jwks_uri")?);
-    let refreshed = if let Some(cache) = old.as_mut().filter(|_| !force_account_select) {
+    let refreshed = if let Some(cache) = old.as_mut().filter(|_| reuse_credentials) {
         if let Some(refresh) = cache["refresh_token"].as_str().filter(|s| !s.is_empty()) {
             let response = deadline.request(
                 &token_url,
@@ -630,55 +683,34 @@ fn recover_inner(
             ],
             force_account_select,
         )?;
-        let opener = std::env::var("CITO_BROWSER_BIN").unwrap_or_else(|_| {
-            if cfg!(target_os = "macos") {
-                "/usr/bin/open".into()
-            } else {
-                "xdg-open".into()
-            }
-        });
-        deadline.remaining()?;
-        let mut browser = BrowserGuard(
-            std::process::Command::new(opener)
-                .arg(url.as_str())
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("AUTH_UNAVAILABLE: Cannot open browser: {e}"))?,
-        );
-        let mut browser_exit = crate::support::child_exit_fd(browser.0.id()).ok();
-        let code = loop {
-            deadline.remaining()?;
-            browser.check()?;
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    if let Some(code) = callback(&mut stream, &state, deadline)? {
-                        break code;
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    let mut fds = vec![libc::pollfd {
-                        fd: listener.as_raw_fd(),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    }];
-                    if let Some(exit) = &browser_exit {
-                        fds.push(libc::pollfd {
-                            fd: exit.as_raw_fd(),
-                            events: libc::POLLIN,
-                            revents: 0,
-                        });
-                    }
-                    deadline.wait(&mut fds, deadline.at)?;
-                    if browser_exit.is_some() && fds[1].revents != 0 {
-                        browser.check()?;
-                        browser_exit = None;
-                    }
-                }
-                Err(error) => return Err(format!("AUTH_UNAVAILABLE: OIDC callback: {error}")),
-            }
+        let redirect_url = url::Url::parse(&redirect).map_err(|e| e.to_string())?;
+        let challenge = CallbackTarget {
+            redirect: redirect_url,
+            state,
         };
+        let mut browser = None;
+        deadline.remaining()?;
+        if let Some(headless) = headless {
+            headless.start(&url, &challenge)?;
+        } else {
+            let opener = std::env::var_os("CITO_BROWSER_BIN").unwrap_or_else(|| {
+                if cfg!(target_os = "macos") {
+                    "/usr/bin/open".into()
+                } else {
+                    "xdg-open".into()
+                }
+            });
+            browser = Some(BrowserGuard(
+                std::process::Command::new(opener)
+                    .arg(url.as_str())
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|e| format!("AUTH_UNAVAILABLE: Cannot open browser: {e}"))?,
+            ));
+        }
+        let code = wait_for_callback(&listener, &challenge, headless, browser.as_mut(), deadline)?;
         drop(listener);
         let response = deadline.request(
             &token_url,
@@ -765,82 +797,270 @@ main { box-sizing:border-box; width:min(100%,420px); padding:32px; border-radius
 h1 { font-size:1.4rem; margin:12px 0 8px } p { margin:0 } p + p { margin-top:12px }
 "#;
 
+#[derive(Clone)]
+struct CallbackTarget {
+    redirect: url::Url,
+    state: String,
+}
+
+enum Callback {
+    Noise,
+    Denied,
+    ProviderError,
+    Code(String),
+}
+
+impl Callback {
+    fn result(&self) -> Option<Result<String, String>> {
+        Some(match self {
+            Self::Noise => return None,
+            Self::Code(code) => Ok(code.clone()),
+            Self::Denied => Err("UNAUTHORIZED: OIDC login cancelled (access denied)".into()),
+            Self::ProviderError => {
+                Err("AUTH_UNAVAILABLE: The identity provider could not complete sign-in".into())
+            }
+        })
+    }
+}
+
+impl CallbackTarget {
+    fn parse(&self, raw: &str, relative: bool) -> Callback {
+        if raw.len() > MAX_CALLBACK_URL
+            || raw
+                .bytes()
+                .any(|b| b.is_ascii_whitespace() || b.is_ascii_control() || b == b'\\')
+            || raw.match_indices('%').any(|(i, _)| {
+                !raw.as_bytes()
+                    .get(i + 1..i + 3)
+                    .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+            })
+        {
+            return Callback::Noise;
+        }
+        let parsed = if relative {
+            // Only origin-form HTTP targets for the exact callback path.
+            if raw.split('?').next() != Some("/callback") {
+                return Callback::Noise;
+            }
+            self.redirect.join(raw)
+        } else {
+            if raw.split('?').next() != Some(self.redirect.as_str()) {
+                return Callback::Noise;
+            }
+            url::Url::parse(raw)
+        };
+        let Ok(mut url) = parsed else {
+            return Callback::Noise;
+        };
+        let fields: Vec<_> = url.query_pairs().into_owned().collect();
+        url.set_query(None);
+        if url != self.redirect {
+            return Callback::Noise;
+        }
+        let values = |name: &str| {
+            fields
+                .iter()
+                .filter(|(key, _)| key == name)
+                .map(|(_, v)| v.as_str())
+                .collect::<Vec<_>>()
+        };
+        // A stray request or duplicate/OAuth-ambiguous field cannot settle the race.
+        if values("state").as_slice() != [self.state.as_str()] {
+            return Callback::Noise;
+        }
+        let valid = |value: &str| {
+            !value.trim().is_empty() && value.bytes().all(|b| b == b' ' || b.is_ascii_graphic())
+        };
+        match (values("code").as_slice(), values("error").as_slice()) {
+            ([code], []) if valid(code) => Callback::Code(code.to_string()),
+            ([], ["access_denied"]) => Callback::Denied,
+            ([], [error]) if valid(error) => Callback::ProviderError,
+            _ => Callback::Noise,
+        }
+    }
+}
+
+enum PasteState {
+    Preparing,
+    Waiting { url: String, target: CallbackTarget },
+    Claimed(Option<Result<String, String>>),
+}
+
+pub(super) struct HeadlessCallback {
+    state: std::sync::Mutex<PasteState>,
+    wake: crate::support::WakePipe,
+}
+
+impl HeadlessCallback {
+    pub(super) fn new() -> Result<Self, String> {
+        Ok(Self {
+            state: std::sync::Mutex::new(PasteState::Preparing),
+            wake: crate::support::WakePipe::new()?,
+        })
+    }
+
+    fn start(&self, url: &url::Url, target: &CallbackTarget) -> Result<(), String> {
+        *self.state.lock().map_err(|_| "Callback lock poisoned")? = PasteState::Waiting {
+            url: url.to_string(),
+            target: target.clone(),
+        };
+        Ok(())
+    }
+
+    pub(super) fn status(&self) -> Result<Value, String> {
+        let state = self.state.lock().map_err(|_| "Callback lock poisoned")?;
+        Ok(match &*state {
+            PasteState::Waiting { url, target } => json!({"ok":true,"active":true,
+                "authorization_url":url,"redirect_port":target.redirect.port_or_known_default()}),
+            _ => json!({"ok":true,"active":true}),
+        })
+    }
+
+    pub(super) fn paste(&self, raw: &str) -> Result<bool, String> {
+        let mut state = self.state.lock().map_err(|_| "Callback lock poisoned")?;
+        if let PasteState::Waiting { target, .. } = &*state {
+            if let Some(result) = target.parse(raw, false).result() {
+                *state = PasteState::Claimed(Some(result));
+                self.wake.notify();
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn take(&self) -> Result<Option<Result<String, String>>, String> {
+        let mut state = self.state.lock().map_err(|_| "Callback lock poisoned")?;
+        Ok(match &mut *state {
+            PasteState::Claimed(outcome) => outcome.take(),
+            _ => None,
+        })
+    }
+
+    fn claim_http(&self) -> Result<bool, String> {
+        let mut state = self.state.lock().map_err(|_| "Callback lock poisoned")?;
+        if matches!(*state, PasteState::Waiting { .. }) {
+            *state = PasteState::Claimed(None);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
+fn readable(fd: i32) -> libc::pollfd {
+    libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    }
+}
+
+fn wait_for_callback(
+    listener: &TcpListener,
+    target: &CallbackTarget,
+    headless: Option<&HeadlessCallback>,
+    mut browser: Option<&mut BrowserGuard>,
+    deadline: &Deadline<'_>,
+) -> Result<String, String> {
+    let mut browser_exit = browser
+        .as_ref()
+        .and_then(|browser| crate::support::child_exit_fd(browser.0.id()).ok());
+    loop {
+        deadline.remaining()?;
+        if let Some(browser) = browser.as_mut() {
+            browser.check()?;
+        }
+        if let Some(headless) = headless {
+            if let Some(result) = headless.take()? {
+                return result;
+            }
+        }
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                if let Some(code) = callback(&mut stream, target, headless, deadline)? {
+                    return Ok(code);
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                let mut fds = vec![readable(listener.as_raw_fd())];
+                if let Some(exit) = &browser_exit {
+                    fds.push(readable(exit.as_raw_fd()));
+                }
+                if let Some(headless) = headless {
+                    fds.push(readable(headless.wake.read_fd()));
+                }
+                deadline.wait(&mut fds, deadline.at)?;
+                if browser_exit.is_some() && fds[1].revents != 0 {
+                    browser_exit = None;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("AUTH_UNAVAILABLE: OIDC callback: {error}")),
+        }
+    }
+}
+
 fn callback(
     stream: &mut TcpStream,
-    state: &str,
+    target: &CallbackTarget,
+    headless: Option<&HeadlessCallback>,
     deadline: &Deadline<'_>,
 ) -> Result<Option<String>, String> {
-    // Darwin can inherit O_NONBLOCK from the accepting listener; timeouts need blocking I/O.
-    stream
-        .set_nonblocking(false)
-        .map_err(|error| error.to_string())?;
+    // Poll the paste and cancellation descriptors even during a slow HTTP read.
+    if stream.set_nonblocking(true).is_err() {
+        return Ok(None);
+    }
     let until = Instant::now() + Duration::from_millis(500);
     let mut headers = Vec::new();
     let mut chunk = [0; 1024];
     let line = loop {
         let room = (16 * 1024 - headers.len()).min(chunk.len());
-        if room == 0 {
+        deadline.remaining()?;
+        if room == 0 || Instant::now() >= until {
             break None;
         }
-        let remaining = deadline
-            .remaining()?
-            .min(until.saturating_duration_since(Instant::now()));
-        if remaining.is_zero() {
-            return Ok(None);
-        }
-        stream
-            .set_read_timeout(Some(remaining.min(Duration::from_millis(100))))
-            .map_err(|e| e.to_string())?;
         let count = match stream.read(&mut chunk[..room]) {
-            Ok(0) | Err(_) if headers.is_empty() => return Ok(None),
-            Ok(0) | Err(_) => break None,
+            Ok(0) => return Ok(None),
             Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                let mut fds = vec![readable(stream.as_raw_fd())];
+                if let Some(headless) = headless {
+                    fds.push(readable(headless.wake.read_fd()));
+                }
+                deadline.wait(&mut fds, until)?;
+                if headless.is_some() && fds[1].revents != 0 {
+                    return Ok(None);
+                }
+                continue;
+            }
+            Err(_) => return Ok(None),
         };
         let start = headers.len().saturating_sub(3);
         headers.extend_from_slice(&chunk[..count]);
         let tail = &headers[start..];
         if tail.windows(4).any(|w| w == b"\r\n\r\n") || tail.windows(2).any(|w| w == b"\n\n") {
-            break headers
-                .split_inclusive(|b| *b == b'\n')
-                .next()
-                .filter(|line| line.len() <= 8192);
+            break headers.split(|b| *b == b'\n').next();
         }
     };
-    let parsed = line
+    let outcome = line
         .and_then(|line| std::str::from_utf8(line).ok())
         .and_then(|line| {
-            let mut words = line.split_whitespace();
-            if words.next()? != "GET" {
-                return None;
+            let mut words = line.split_ascii_whitespace();
+            match (words.next(), words.next(), words.next(), words.next()) {
+                (Some("GET"), Some(raw), Some("HTTP/1.1" | "HTTP/1.0"), None) => {
+                    Some(target.parse(raw, true))
+                }
+                _ => None,
             }
-            let target = words.next()?.strip_prefix('/')?;
-            url::Url::parse(&format!("http://127.0.0.1/{target}")).ok()
-        });
-    enum Callback {
-        Unrelated,
-        Malformed,
-        Denied,
-        ProviderError,
-        Code(String),
+        })
+        .unwrap_or(Callback::Noise);
+    if !matches!(outcome, Callback::Noise) {
+        if let Some(headless) = headless {
+            if !headless.claim_http()? {
+                return Ok(None);
+            }
+        }
     }
-    let outcome = parsed.as_ref().map_or(Callback::Unrelated, |url| {
-        let values = |name: &str| {
-            url.query_pairs()
-                .filter(|(key, _)| key == name)
-                .map(|(_, value)| value)
-                .collect::<Vec<_>>()
-        };
-        // A stray browser request must not be able to end someone else's login.
-        if url.path() != "/callback" || values("state").as_slice() != [state] {
-            return Callback::Unrelated;
-        }
-        match (values("code").as_slice(), values("error").as_slice()) {
-            ([code], []) if !code.trim().is_empty() => Callback::Code(code.to_string()),
-            ([], [error]) if error == "access_denied" => Callback::Denied,
-            ([], [error]) if !error.trim().is_empty() => Callback::ProviderError,
-            _ => Callback::Malformed,
-        }
-    });
     let (status, title, heading, message, icon, light_accent, dark_accent) = match &outcome {
         Callback::Code(_) => (
             "200 OK",
@@ -869,7 +1089,7 @@ fn callback(
             "#BD1A24",
             "#FF706B",
         ),
-        Callback::Unrelated | Callback::Malformed => (
+        Callback::Noise => (
             "400 Bad Request",
             "Invalid Callback",
             "Sign-in link is no longer valid",
@@ -888,27 +1108,15 @@ fn callback(
 svg {{ color:var(--accent) }}
 </style></head><body><main><svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3"><circle cx="22" cy="22" r="20"/><path d="{icon}" stroke-linecap="round" stroke-linejoin="round"/></svg><h1>{heading}</h1><p>{message}</p></main></body></html>"#
     );
-    stream
-        .set_write_timeout(Some(deadline.remaining()?.min(Duration::from_millis(100))))
-        .map_err(|e| e.to_string())?;
+    deadline.remaining()?;
     let _ = write!(
         stream,
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
-    finish_http(stream);
+    super::http_boundary::finish_http(stream);
     deadline.remaining()?;
-    match outcome {
-        Callback::Code(code) => Ok(Some(code)),
-        Callback::Unrelated => Ok(None),
-        Callback::Denied => Err("UNAUTHORIZED: OIDC login cancelled".into()),
-        Callback::ProviderError => {
-            Err("AUTH_UNAVAILABLE: The identity provider could not complete sign-in".into())
-        }
-        Callback::Malformed => {
-            Err("INVALID_INPUT: Invalid sign-in callback. Start a new sign-in from Cito.".into())
-        }
-    }
+    outcome.result().transpose()
 }
 
 #[cfg(test)]
@@ -950,7 +1158,11 @@ mod tests {
             hub,
             settings,
             rejected,
-            interactive,
+            if interactive {
+                LoginMode::Browser
+            } else {
+                LoginMode::Background
+            },
             select,
             (deadline, &dir.join("config.json")),
         )
@@ -1123,6 +1335,56 @@ mod tests {
     }
 
     #[test]
+    fn pasted_callback_interrupts_an_in_progress_http_header_read() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut slow = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        slow.write_all(b"GET /callback HTTP/1.1\r\nX-Slow: ")
+            .unwrap();
+        let target = CallbackTarget {
+            redirect: url::Url::parse(&format!(
+                "http://{}/callback",
+                listener.local_addr().unwrap()
+            ))
+            .unwrap(),
+            state: "fresh".into(),
+        };
+        let headless = HeadlessCallback::new().unwrap();
+        headless
+            .start(
+                &url::Url::parse("https://id.example.com/authorize").unwrap(),
+                &target,
+            )
+            .unwrap();
+        let (settled, result) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let deadline = Deadline {
+                    at: Instant::now() + Duration::from_secs(2),
+                    cancelled: &|| false,
+                    cancellation_fd: None,
+                };
+                settled
+                    .send(callback(&mut stream, &target, Some(&headless), &deadline))
+                    .unwrap();
+            });
+            assert!(headless
+                .paste(&format!("{}?state=fresh&code=pasted", target.redirect))
+                .unwrap());
+            // The peer never closes or finishes its headers. The same callback
+            // read must finish well before its 500 ms header deadline.
+            assert_eq!(
+                result
+                    .recv_timeout(Duration::from_millis(400))
+                    .unwrap()
+                    .unwrap(),
+                None
+            );
+            assert_eq!(headless.take().unwrap().unwrap().unwrap(), "pasted");
+        });
+    }
+
+    #[test]
     fn progressing_callback_headers_cannot_consume_the_login_deadline() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -1144,7 +1406,15 @@ mod tests {
             cancelled: &|| false,
             cancellation_fd: None,
         };
-        assert_eq!(callback(&mut peer, "ok", &deadline).unwrap(), None);
+        let target = CallbackTarget {
+            redirect: url::Url::parse(&format!(
+                "http://{}/callback",
+                listener.local_addr().unwrap()
+            ))
+            .unwrap(),
+            state: "ok".into(),
+        };
+        assert_eq!(callback(&mut peer, &target, None, &deadline).unwrap(), None);
         drop(peer);
         slow.join().unwrap();
         let mut good = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -1152,7 +1422,7 @@ mod tests {
             .unwrap();
         good.shutdown(std::net::Shutdown::Write).unwrap();
         assert_eq!(
-            callback(&mut listener.accept().unwrap().0, "ok", &deadline)
+            callback(&mut listener.accept().unwrap().0, &target, None, &deadline)
                 .unwrap()
                 .as_deref(),
             Some("fast")

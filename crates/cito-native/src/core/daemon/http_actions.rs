@@ -37,7 +37,7 @@ mod receipts;
 mod registration;
 use directory::run_directory_action;
 pub(super) use login::{login_authority_current, InteractiveLogin, LoginRequest};
-use login::{login_profile, run_login};
+use login::{login_profile, login_session, run_login};
 use profiles::{
     check_last_enabled_hub, edited_hub, preview_hub_invite, save_hub_base, set_profile_enabled,
     HubSaveTarget,
@@ -182,6 +182,9 @@ pub(super) fn dispatch_action(
             }));
         }
         return Ok(json!({"ok":true}));
+    }
+    if action["op"] == "hub_login_session" {
+        return login_session(service, action, ui_generation);
     }
     if interactive_login(action) {
         let path = service

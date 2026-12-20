@@ -195,7 +195,14 @@ impl DaemonService {
     }
 
     pub fn reload_slots(&mut self) -> Result<(), String> {
-        let result = self.reload_slot_authorities();
+        self.reload_slots_with_login(None)
+    }
+
+    pub(super) fn reload_slots_with_login(
+        &mut self,
+        login: Option<(&str, &Value, (String, Value))>,
+    ) -> Result<(), String> {
+        let result = self.reload_slot_authorities(login);
         // A failed reload may still have published or retired some slots.
         self.sync_activity_authorities()?;
         if result.is_ok() && !self.closing {
@@ -246,7 +253,10 @@ impl DaemonService {
         Ok(())
     }
 
-    fn reload_slot_authorities(&mut self) -> Result<(), String> {
+    fn reload_slot_authorities(
+        &mut self,
+        mut login: Option<(&str, &Value, (String, Value))>,
+    ) -> Result<(), String> {
         if self.purging {
             return Err("STATE_ERROR: Local data reset in progress".into());
         }
@@ -412,7 +422,17 @@ impl DaemonService {
             let access = &self.access;
             let old_slot = access.slots.get(&name);
             let same_config = |old: &HubClient| same_effective_hub_config(&old.config, &hub);
-            if control.login.is_some() && old_slot.is_some_and(same_config) {
+            let published_login = if login.as_ref().is_some_and(|(target, profile, _)| {
+                *target == name && same_profile_authority(profile, &hub)
+            }) {
+                login.take().map(|(_, _, credentials)| Ok(credentials))
+            } else {
+                None
+            };
+            if published_login.is_none()
+                && control.login.is_some()
+                && old_slot.is_none_or(same_config)
+            {
                 keep.insert(name);
                 continue;
             }
@@ -429,9 +449,10 @@ impl DaemonService {
                 .filter(|old| same_config(old))
                 .and_then(HubClient::rejection);
             let rejected_hash = rejection.as_ref().map(|r| r.hash.clone());
-            let mut recovered = None;
+            let mut recovered = published_login;
             if let Some(pending) = control.recovery.take() {
-                if !same_effective_hub_config(&pending.config, &hub)
+                if recovered.is_some()
+                    || !same_effective_hub_config(&pending.config, &hub)
                     || pending.rejected != rejected_hash
                 {
                     pending.cancelled.store(true, Ordering::SeqCst);
@@ -518,7 +539,7 @@ impl DaemonService {
                 )?);
             }
             if auth == "oidc" {
-                if recovered.is_none() && control.recovery.is_none() {
+                if recovered.is_none() && control.recovery.is_none() && control.login.is_none() {
                     let dir = self.access.config.state_dir.clone();
                     let hub_name = name.clone();
                     let config_path = self.access.config.config_path.clone();

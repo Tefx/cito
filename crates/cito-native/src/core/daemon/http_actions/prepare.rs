@@ -60,12 +60,14 @@ impl DaemonService {
             return Err("INVALID_INPUT: Action must be an object".into());
         }
         let op = string(action, "op");
+        // Interactive sign-in must enter through the daemon's single-flight
+        // dispatcher; it is not the reconnect/enable mutation below.
+        if interactive_login(action) {
+            return Err("INVALID_INPUT: Sign-in requires the daemon login dispatcher".into());
+        }
         match op {
             "hub_action"
-                if !matches!(
-                    action["action"].as_str(),
-                    Some("login" | "switch_account" | "disconnect" | "reconnect")
-                ) =>
+                if !matches!(action["action"].as_str(), Some("disconnect" | "reconnect")) =>
             {
                 return Err("INVALID_INPUT: Unknown hub action".into())
             }

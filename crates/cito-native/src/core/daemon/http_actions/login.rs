@@ -1,5 +1,6 @@
 //! Interactive sign-in, profile capture, cancellation and credential publication.
 use super::*;
+use crate::core::login::{self, HeadlessCallback, LoginMode, MAX_CALLBACK_URL};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LoginIntent {
@@ -11,6 +12,7 @@ pub(super) enum LoginIntent {
 pub(in crate::core::daemon) struct InteractiveLogin {
     pub(in crate::core::daemon) cancelled: crate::core::login::Cancellation,
     profile: Value,
+    headless: Option<(String, HeadlessCallback)>,
     pub(super) published: Mutex<Option<LoginIntent>>,
 }
 
@@ -71,6 +73,58 @@ pub(in crate::core::daemon) fn login_authority_current(
         .is_ok_and(|current| hub_enabled(&current) && same_profile_authority(profile, &current))
 }
 
+fn session_id(action: &Value) -> Result<&str, String> {
+    action["session"]
+        .as_str()
+        .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| "INVALID_INPUT: Invalid login session".into())
+}
+
+pub(super) fn login_session(
+    service: &Arc<Mutex<DaemonService>>,
+    action: &Value,
+    ui_generation: Option<u64>,
+) -> Result<Value, String> {
+    let id = session_id(action)?;
+    let attempt = {
+        let s = service.lock().map_err(|_| "Daemon lock poisoned")?;
+        s.check_action(ui_generation)?;
+        s.hub_control(action_hub(action)?)
+            .and_then(|c| c.login.as_ref())
+            .filter(|attempt| !attempt.cancelled.load(Ordering::Acquire))
+            .cloned()
+    };
+    let session = attempt
+        .as_ref()
+        .and_then(|a| a.headless.as_ref())
+        .filter(|(current, _)| current == id)
+        .map(|(_, session)| session);
+    match action["action"].as_str() {
+        Some("status") => session.map_or_else(
+            || Ok(json!({"ok":true,"active":false})),
+            HeadlessCallback::status,
+        ),
+        Some("paste") => {
+            let raw = action["redirect_url"]
+                .as_str()
+                .filter(|url| url.len() <= MAX_CALLBACK_URL)
+                .ok_or("INVALID_INPUT: Invalid callback URL")?;
+            let accepted = session
+                .map(|session| session.paste(raw))
+                .transpose()?
+                .unwrap_or(false);
+            Ok(json!({"ok":true,"active":session.is_some(),"accepted":accepted}))
+        }
+        Some("cancel") => {
+            if let Some(attempt) = attempt.as_ref().filter(|_| session.is_some()) {
+                attempt.cancelled.store(true, Ordering::SeqCst);
+            }
+            Ok(json!({"ok":true,"active":session.is_some()}))
+        }
+        _ => Err("INVALID_INPUT: Unknown login session action".into()),
+    }
+}
+
 pub(super) fn run_login(
     service: &Arc<Mutex<DaemonService>>,
     action: &Value,
@@ -81,6 +135,12 @@ pub(super) fn run_login(
         intent,
     }: &LoginRequest,
 ) -> Result<Value, String> {
+    let (cli, headless_id) = match action.get("login_mode") {
+        None => (false, None),
+        Some(mode) if mode == "desktop" => (true, None),
+        Some(mode) if mode == "headless" => (true, Some(session_id(action)?)),
+        Some(_) => return Err("INVALID_INPUT: Unknown login mode".into()),
+    };
     let (hub, config_path, state_dir, attempt, force_account_select, recovery) = {
         let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
         s.check_action(ui_generation)?;
@@ -102,32 +162,19 @@ pub(super) fn run_login(
         let force_account_select = s.slot(&hub).is_ok_and(|slot| {
             same_profile_authority(config, &slot.config) && slot.rejection().is_some()
         });
-        s.mutate_config(|v| {
-            if !same_effective_hub_config_ignoring_trust(
-                config,
-                &login_profile(&config_path, &hub)?,
-            ) {
-                return Err("STALE_GENERATION: Hub changed during login".into());
-            }
-            if !v["hubs"].is_object() || !v["hubs"][&hub].is_object() {
-                return Err("INVALID_INPUT: Unknown hub".into());
-            }
-            set_profile_enabled(
-                v,
-                &hub,
-                true,
-                s.host_server.as_ref().map(|server| server.address),
-            )
-        })?;
+        if !same_effective_hub_config_ignoring_trust(config, &login_profile(&config_path, &hub)?) {
+            return Err("STALE_GENERATION: Hub changed during login".into());
+        }
+        if !hub_enabled(config) {
+            return Err(
+                "HUB_DISABLED: Hub is disabled. Enable it explicitly before signing in.".into(),
+            );
+        }
         s.reload_slots()?;
         if !same_profile_authority(config, &s.slot(&hub)?.config) {
             return Err("STALE_GENERATION: Hub changed during login".into());
         }
         let control = s.hub_control_mut(&hub);
-        let recovery = control.recovery.take();
-        if let Some(recovery) = &recovery {
-            recovery.cancelled.store(true, Ordering::SeqCst);
-        }
         if let Some(retired) = control
             .login
             .as_ref()
@@ -136,16 +183,28 @@ pub(super) fn run_login(
             retired.cancelled.store(true, Ordering::SeqCst);
             control.login = None;
         }
-        let attempt = control
-            .login
-            .get_or_insert_with(|| {
-                Arc::new(InteractiveLogin {
-                    profile: config.clone(),
-                    cancelled: Default::default(),
-                    published: Mutex::new(None),
-                })
-            })
-            .clone();
+        let attempt = if let Some(attempt) = &control.login {
+            if headless_id.is_some() || attempt.headless.is_some() {
+                return Err("CONFLICT: Sign-in is already running for this Hub".into());
+            }
+            attempt.clone()
+        } else {
+            let headless = headless_id
+                .map(|id| Ok::<_, String>((id.to_owned(), HeadlessCallback::new()?)))
+                .transpose()?;
+            let attempt = Arc::new(InteractiveLogin {
+                profile: config.clone(),
+                cancelled: Default::default(),
+                published: Mutex::new(None),
+                headless,
+            });
+            control.login = Some(attempt.clone());
+            attempt
+        };
+        let recovery = control.recovery.take();
+        if let Some(recovery) = &recovery {
+            recovery.cancelled.store(true, Ordering::SeqCst);
+        }
         (
             hub,
             config_path,
@@ -164,28 +223,31 @@ pub(super) fn run_login(
         .published
         .lock()
         .map_err(|_| "Login lock poisoned")?;
-    let result = (|| {
+    let result = {
         if let Some(recovery) = recovery {
             let _ = recovery.worker.join();
         }
-        let path = crate::core::login::cache_path(&state_dir, &hub)?;
-        let cache: Option<Value> = published
+        let cache = published
             .is_none()
-            .then(|| fs::File::open(path).ok())
-            .flatten()
-            .and_then(|file| serde_json::from_reader(file).ok());
+            .then(|| login::configured_cache(&state_dir, &hub, config))
+            .flatten();
         let rejected = cache
             .as_ref()
             .and_then(|cache| cache["token_sha256"].as_str());
         let mut select =
             force_account_select || *intent.lock().unwrap() == Some(LoginIntent::SelectAccount);
         let recover = |select| {
-            crate::core::login::recover_cancellable(
+            login::recover(
                 (&state_dir, &config_path),
                 &hub,
                 config,
                 rejected,
-                true,
+                attempt
+                    .headless
+                    .as_ref()
+                    .map_or(LoginMode::Browser, |(_, callback)| {
+                        LoginMode::Headless(callback)
+                    }),
                 select && *published != Some(LoginIntent::SelectAccount),
                 (
                     // Checked again immediately before atomic publication.
@@ -213,7 +275,7 @@ pub(super) fn run_login(
             });
         }
         result
-    })();
+    };
     // Release per-Hub publication before re-entering the service mutex. Purge
     // may hold service while cancelling and waiting for this publication lock.
     drop(published);
@@ -227,61 +289,89 @@ pub(super) fn run_login(
                 .login
                 .as_ref()
                 .is_some_and(|login| Arc::ptr_eq(login, &attempt));
-            if current && Arc::strong_count(&attempt) == 2 {
+            if current && (attempt.headless.is_some() || Arc::strong_count(&attempt) == 2) {
                 control.login = None;
             }
             current
         });
-    if !current || attempt.cancelled.load(Ordering::SeqCst) || s.closing || shutdown_requested() {
-        return Err("OIDC_LOGIN_TIMEOUT: OIDC login cancelled".into());
-    }
-    let reload = s.reload_slots();
-    if !authority_current() {
-        return Err("OIDC_LOGIN_TIMEOUT: Hub changed during login".into());
-    }
-    let (token, identity) = result?;
-    // The credential cache has been published. Local reconciliation can fail
-    // without turning a completed sign-in into a second login attempt.
-    let maintenance = reload.and_then(|()| {
-        if !s
-            .slots
-            .get(&hub)
-            .is_some_and(|slot| same_profile_authority(config, &slot.config))
-        {
-            return Err("Hub authority changed after sign-in".into());
+    let cancelled =
+        !current || attempt.cancelled.load(Ordering::SeqCst) || s.closing || shutdown_requested();
+    let (token, identity) = match result {
+        Ok(credentials) => credentials,
+        Err(error) => {
+            let _ = s.reload_slots();
+            return Err(if !authority_current() {
+                "OIDC_LOGIN_TIMEOUT: Hub changed during login".into()
+            } else if cancelled {
+                "OIDC_LOGIN_TIMEOUT: OIDC login cancelled".into()
+            } else {
+                error
+            });
         }
-        let fenced = s.remove_slot(&hub).and_then(|()| {
-            for row in s.state.active()?.into_iter().filter(|row| {
-                row["hub"] == hub
-                    && !crate::core::auth::principal_ids_equal(
-                        string(row, "principal_id"),
-                        string(&identity, "principal_id"),
-                    )
-            }) {
-                s.state.fence_listener_for(&row, "fenced_before_dispatch")?;
-            }
-            Ok(())
-        });
-        let reload = s.reload_slots();
-        fenced.and(reload)
-    });
-    let receipt = committed_projection(
-        json!({"ok":true,"user":identity["owner_user"],"authenticated":!token.is_empty()}),
+    };
+    // A post-commit cancellation/config change cannot undo the cache write.
+    let maintenance = (|| {
+        if cancelled
+            || !authority_current()
+            || !login::configured_cache(&state_dir, &hub, config)
+                .is_some_and(|cache| cache["id_token"] == token)
+        {
+            return Err("Hub authority or credential changed after sign-in".into());
+        }
+        // Close old writers before their persisted rows are fenced. The normal
+        // slot admission path fences stale rows before publishing new writers.
+        s.remove_slot(&hub)?;
+        s.reload_slots_with_login(Some((&hub, config, (token, identity.clone()))))?;
+        if !s.slots.get(&hub).is_some_and(|slot| {
+            same_profile_authority(config, &slot.config)
+                && slot.identity["principal_id"] == identity["principal_id"]
+        }) {
+            return Err(s.hub_error(&hub).map_or(
+                "Daemon did not adopt the saved credential".into(),
+                |(error, _)| error.clone(),
+            ));
+        }
+        Ok(())
+    })();
+    let adopted = maintenance.is_ok();
+    let mut receipt = committed_projection(
+        json!({"ok":true,"user":identity["owner_user"],"authenticated":true,
+            "credential_saved":true,"daemon_adopted":adopted,"hub_authorization":"unconfirmed"}),
         maintenance,
     );
     let mut frame = json!({"op":"state","ok":true,"committed":true,"source_op":action["op"],"request_id":action["request_id"],"warning":receipt["warning"]});
-    // A committed login can outlive a failed reload. Only stamp a slot that
-    // actually represents the published account and profile.
-    let authority = s
-        .slots
-        .get(&hub)
-        .filter(|slot| {
-            same_profile_authority(config, &slot.config)
-                && slot.identity["principal_id"] == identity["principal_id"]
-        })
+    let slot = s.slots.get(&hub).filter(|_| adopted).cloned();
+    let authority = slot
+        .as_ref()
         .map_or(Value::Null, |slot| s.hub_authority(slot));
     correlate_receipt(&mut frame, action, Some(&hub), authority);
     s.push_ui_receipt(Some(frame), true);
+    // Probe with the actual adopted credential, outside the global mutex.
+    drop(s);
+    if let Some(slot) = slot.filter(|_| cli) {
+        let probe = slot.rpc("account_info", &json!({}));
+        if authority_current() {
+            // The event stream or RPC can receive a rejection and trigger slot
+            // retirement before this receipt. The rejected bearer still proves
+            // denial; a closed slot cannot prove current access.
+            receipt["hub_authorization"] = json!(if slot.capability_state().role_denied() {
+                "role_denied"
+            } else if slot.rejection().is_some() {
+                "denied"
+            } else if !slot.closed.load(Ordering::Acquire)
+                && probe.is_ok_and(|account| {
+                    crate::core::auth::principal_ids_equal(
+                        string(&account, "principal_id"),
+                        string(&identity, "principal_id"),
+                    )
+                })
+            {
+                "authorized"
+            } else {
+                "unconfirmed"
+            });
+        }
+    }
     Ok(receipt)
 }
 
