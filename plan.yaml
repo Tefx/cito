@@ -89271,45 +89271,66 @@ phases:
       \ `cito v0.32.0`, `/health` ok, packaged AppKit consumed `hubs=1 listeners=1`\
       \ frame, clean daemon exit)."
   - id: v113.gate
-    name: 'Phase Gate (FULL): Verify V113 Structural Remediation (B2-01..B2-06, B1-25)
-      & Protected Invariants (no_repo_change)'
+    name: 'Phase Gate (FULL / DELTA): Verify V113 Structural Remediation (B2-01..B2-06,
+      B1-25) & Protected Invariants (no_repo_change)'
     status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
-      - Independent `PHASE_GATE / FULL` (`gate.report.v2`, 0 exemptions, immutable\
-      \ per-SHA report `/tmp/cito-v113-gate.full-<sha8>.report.json`) auditing cumulative\
-      \ `35299cc271880e3a5a9289a419ac5f48e1eaf9eb..HEAD` across `B2-01..B2-06` and\
-      \ `B1-25`:\n  1. [G1 — Structural Closure]: Verify 0 circular SCCs in `core/`\
-      \ production modules (`B2-01`), all 11 Rust/Swift monoliths split cleanly with\
-      \ 0 `test_*` hooks in production Swift (`B2-02`), all shared primitive consolidations\
-      \ & bespoke stack deletions (`B2-03`), Swift/Rust flag soup & dead code removal\
-      \ (`B2-04`), hot-path/no-op fixes (`B2-05`), shadow fixture & Gate 1/3 test-harness\
-      \ repairs (`B2-06`, `B1-25`).\n  2. [G2 — Protected Invariants]: Verify zero\
-      \ integration-specific logic in `core/` or `src/macos/`, unified SQLite WAL\
-      \ `HubEngine`, symmetric `Node <-> Hub <-> Channels`, `v110/v111` Inbox contracts\
-      \ & shims intact, `v112` parallel test velocity & `build.rs` `-O`/`-warnings-as-errors`\
-      \ preserved, English-only/vendor-neutral prose.\n  3. [G3 — Executable Verification\
-      \ Barrier]: Independently verify `cargo fmt --check`, `git diff --check`, `cargo\
-      \ clippy --workspace --all-targets -- -D warnings`, Swift debug+release `-O\
-      \ -warnings-as-errors`, `cargo test --locked --workspace --lib --bins`, `cargo\
-      \ nextest run --locked --test native`, `packaging/test_release.py`, `8/8` strict\
-      \ `codesign`, `0/0 HeadlessOracle` in `bin/cito-ui-darwin-arm64`, isolated packaged\
-      \ `0.32.0` smoke, and clean `git status --porcelain`.\n  4. [G4 — Branch & Release\
-      \ Boundaries]: Verify branch `ux/experience-rebuild` only (`main` untouched),\
-      \ version `0.32.0` unchanged, `v1..v112` preserved (`v110.gate` skipped), zero\
-      \ tags/releases/Pages/Homebrew/`/Applications` mutations.\n\nBoundary:\n- Owner:\
-      \ gate-reviewer (`PHASE_GATE / FULL`, strictly `no_repo_change`).\n- scope.allowed_paths:\
+      - Independent `PHASE_GATE / FULL` or `PHASE_GATE / DELTA` (`gate.report.v2`,\
+      \ 0 exemptions, immutable per-SHA report `/tmp/cito-v113-gate.<full|delta>-<sha8>.report.json`)\
+      \ auditing cumulative `35299cc271880e3a5a9289a419ac5f48e1eaf9eb..HEAD` across\
+      \ `B2-01..B2-06` and `B1-25`:\n  - **`DELTA` Re-Check Compatibility (`2b3a4058..HEAD`)**:\
+      \ Because `PHASE_GATE / FULL` at `2b3a4058` (`/tmp/cito-v113-gate.full-2b3a4058.report.json`)\
+      \ already proved **G2, G3, and G4 PROVEN** (732/732 nextest in 349.953s <= 360s,\
+      \ 809/809 workspace unit/bin, 64/64 packaging, 0 clippy/Swift warnings, 8/8\
+      \ strict codesign, 0/0 HeadlessOracle, packaged smoke PASS) with only 2 G1 findings\
+      \ (`V113-G1-01`, `V113-G1-02`), this gate supports a `PHASE_GATE / DELTA` re-check\
+      \ against `2b3a4058..HEAD` reusing unchanged G2/G3/G4 receipts from `/tmp/cito-v113-gate.full-2b3a4058.report.json`\
+      \ where Swift, packaging, and plugin inputs are untouched, while freshly verifying:\n\
+      \    - `V113-G1-01` (`B2-03` shared Host Hub parser in `core/config.rs`) and\
+      \ `V113-G1-02` (`B2-06` removal of `discover_hub_config` re-export and `tests::preview`\
+      \ shadow pipeline) closures,\n    - `0` circular SCCs in `core/` production\
+      \ modules (`B2-01`),\n    - `cargo fmt --check`, `git diff --check`, and `cargo\
+      \ clippy --workspace --all-targets -- -D warnings`,\n    - affected Rust unit/integration\
+      \ tests (`core::config`, `core::daemon`, `core::setup`, `hub::auth_cases`, targeted\
+      \ native `host_hub` / `setup_save_hub` / `reloading_disabled_defaults` checks),\n\
+      \    - refreshed release binaries (`8/8` strict `codesign --verify --deep --strict`\
+      \ + `0/0 HeadlessOracle` in `bin/cito-ui-darwin-arm64`), and\n    - isolated\
+      \ packaged `0.32.0` `daemon <-> AppKit` smoke.\n  1. [G1 — Structural Closure]:\
+      \ Verify 0 circular SCCs in `core/` production modules (`B2-01`), all 11 Rust/Swift\
+      \ monoliths split cleanly with 0 `test_*` hooks in production Swift (`B2-02`),\
+      \ all shared primitive consolidations & bespoke stack deletions (`B2-03`, including\
+      \ `V113-G1-01`), Swift/Rust flag soup & dead code removal (`B2-04`), hot-path/no-op\
+      \ fixes (`B2-05`), shadow fixture & Gate 1/3 test-harness repairs (`B2-06` including\
+      \ `V113-G1-02`, `B1-25`).\n  2. [G2 — Protected Invariants]: Verify zero integration-specific\
+      \ logic in `core/` or `src/macos/`, unified SQLite WAL `HubEngine`, symmetric\
+      \ `Node <-> Hub <-> Channels`, `v110/v111` Inbox contracts & shims intact, `v112`\
+      \ parallel test velocity & `build.rs` `-O`/`-warnings-as-errors` preserved,\
+      \ English-only/vendor-neutral prose (reusable from `2b3a4058` FULL report where\
+      \ untouched).\n  3. [G3 — Executable Verification Barrier]: Independently verify\
+      \ `cargo fmt --check`, `git diff --check`, `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`, affected Rust/integration tests (or full Swift debug+release,\
+      \ workspace unit/bin, nextest native, and `packaging/test_release.py` if any\
+      \ untouched input changed since `2b3a4058`), `8/8` strict `codesign`, `0/0 HeadlessOracle`\
+      \ in `bin/cito-ui-darwin-arm64`, isolated packaged `0.32.0` smoke, and clean\
+      \ `git status --porcelain`.\n  4. [G4 — Branch & Release Boundaries]: Verify\
+      \ branch `ux/experience-rebuild` only (`main` untouched), version `0.32.0` unchanged,\
+      \ `v1..v112` preserved (`v110.gate` skipped), zero tags/releases/Pages/Homebrew/`/Applications`\
+      \ mutations.\n\nBoundary:\n- Owner: gate-reviewer (`PHASE_GATE / FULL` or `PHASE_GATE\
+      \ / DELTA` against `2b3a4058..HEAD`, strictly `no_repo_change`).\n- scope.allowed_paths:\
       \ []\n- scope.blocked_paths: [\"plan.yaml\", \"**\"]\n- Rollback class: read-only.\n\
       \nAdmit:\n- Independent `gate.report.v2` `PASS` (`0` exemptions, `0` `[REPAIR_REGRESSION]`)\
-      \ with fresh executable receipts for G1..G4.\n\nRecovery:\n- On FAIL, emit structured\
-      \ finding ledger with exact `path:line` counterexamples without mutating the\
-      \ repository so Orchestrator can schedule a targeted repair step before starting\
-      \ `v114`."
-    verification: Independently audit 35299cc2..HEAD against B2-01..B2-06 + B1-25
-      and protected invariants; run cargo fmt --check, git diff --check, cargo clippy
-      --workspace --all-targets -- -D warnings, Swift debug+release typechecks, cargo
-      test --locked --workspace --lib --bins, cargo nextest run --locked --test native,
-      packaging/test_release.py, 8/8 strict codesign, 0/0 HeadlessOracle, and isolated
-      packaged 0.32.0 smoke.
+      \ with fresh executable receipts for `2b3a4058..HEAD` (and cited unchanged receipts\
+      \ from `/tmp/cito-v113-gate.full-2b3a4058.report.json` in `DELTA` mode).\n\n\
+      Recovery:\n- On FAIL, emit structured finding ledger with exact `path:line`\
+      \ counterexamples without mutating the repository so Orchestrator can schedule\
+      \ a targeted repair step before starting `v114`."
+    verification: 'Audit 2b3a4058..HEAD (DELTA mode reusing unchanged G2/G3/G4 receipts
+      from /tmp/cito-v113-gate.full-2b3a4058.report.json where Swift/packaging/plugin
+      inputs are untouched) or full 35299cc2..HEAD: freshly verify V113-G1-01 & V113-G1-02
+      closures, 0 core/ production SCCs, cargo fmt --check, git diff --check, cargo
+      clippy --workspace --all-targets -- -D warnings, affected Rust/integration tests,
+      refreshed release binaries (8/8 strict codesign + 0/0 HeadlessOracle), and isolated
+      packaged 0.32.0 smoke.'
     evidence_template: '## Independent Gate Verdict (v113.gate)
 
       - Target SHA: `<sha>`
@@ -89329,8 +89350,11 @@ phases:
     - src/macos/HeadlessOracle.swift
     - crates/cito-native/tests/support/mod.rs
     - crates/cito-native/tests/support/ui/mod.rs
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/daemon/host_server.rs
+    - crates/cito-native/tests/hub/auth_cases.rs
     depends_on:
-    - v113.test-harness-and-consolidation
+    - v113.fix-gate-g1
     agent: gate-reviewer
   - id: v113.fix-swift-draft
     name: Fix Swift hasUnsavedDrafts Delivery-Mode Draft Guard (SurfaceStates.swift)
@@ -89409,6 +89433,68 @@ phases:
 
       - cargo test --locked --test native -- update_recovery_retries_the_failed_operation_and_delivery_mode_requires_restart_approval
       -> 3/3 runs passed (1 passed, 0 failed each).'
+  - id: v113.fix-gate-g1
+    name: 'Fix V113 Gate G1 Findings: Shared HostHubConfig Parser (B2-03) & Remove
+      discover_hub_config Shadow Pipeline (B2-06)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- Close the 2 G1 `UNCLOSED_ORIGINAL` findings reported\
+      \ by `v113.gate` (`PHASE_GATE / FULL` at `2b3a4058`, `/tmp/cito-v113-gate.full-2b3a4058.report.json`):\n\
+      \  1. **`V113-G1-01` (`B2-03`) — Shared Host Hub Config Parser**: Define ONE\
+      \ shared persisted Host Hub field parser/schema in `crates/cito-native/src/core/config.rs`\
+      \ (e.g. `HostHubConfig::from_value` / shared parsed struct in `config.rs`, strictly\
+      \ acyclic with `0` SCCs > 1) used by both CLI/UI writes (`apply_host_hub_patch`,\
+      \ `crates/cito-native/src/core/setup/cli.rs:1024-1034`, `crates/cito-native/src/core/daemon/http_actions/prepare.rs:530-570`)\
+      \ and daemon reload (`crates/cito-native/src/core/daemon/host_server.rs:24-88`).\
+      \ Keep credential provisioning strictly on listener writes only, preserving:\n\
+      \     - legacy enabled/tokenless reload (`auth=none` without provisioning credentials\
+      \ on reload),\n     - trust-only patch (`auth=none`),\n     - same-port listener\
+      \ patch (provisions 64-char token + `token` auth), and\n     - rejected invalid\
+      \ bind/port keeping the old listener healthy.\n  2. **`V113-G1-02` (`B2-06`)\
+      \ — Delete `discover_hub_config` Test Re-Export & `tests::preview` Shadow Pipeline**:\
+      \ Delete `#[cfg(test)] pub(crate) use tests::preview as discover_hub_config;`\
+      \ (`crates/cito-native/src/core/config.rs:1262-1267`) and the `tests::preview`\
+      \ shadow `validate -> probe -> apply` pipeline (`config.rs:1515-1519`), and\
+      \ update `crates/cito-native/tests/hub/auth_cases.rs:921-947` and `core/config.rs`\
+      \ unit tests to exercise production admission/preview entrypoints (or the directly\
+      \ applicable production primitive, e.g. `validate_hub_draft` / `apply_hub_auth`\
+      \ / `probe_hub_health` / real admission pipeline) with zero weakened assertions.\n\
+      \  3. **Refresh Release-Staged Binaries**: Run `cargo build --locked --release`\
+      \ (at unchanged `0.32.0`) since production `config.rs` / `host_server.rs` change,\
+      \ and verify `8/8` strict `codesign --verify --deep --strict` and `0/0 HeadlessOracle`\
+      \ symbols in `bin/cito-ui-darwin-arm64`.\n\nBoundary:\n- Owner: senior-engineer\
+      \ on branch `ux/experience-rebuild` only.\n- scope.allowed_paths: [\"crates/cito-native/src/core/config.rs\"\
+      , \"crates/cito-native/src/core/daemon/host_server.rs\", \"crates/cito-native/src/core/daemon/http_actions/prepare.rs\"\
+      , \"crates/cito-native/src/core/setup/cli.rs\", \"crates/cito-native/src/core/daemon/tests.rs\"\
+      , \"crates/cito-native/tests/hub/auth_cases.rs\", \"bin/cito-native-darwin-arm64\"\
+      , \"bin/cito-ui-darwin-arm64\", \"plugins/*/bin/**\"]\n- scope.blocked_paths:\
+      \ [\"plan.yaml\", \"src/macos/**\", \"crates/cito-native/Cargo.toml\", \"Cargo.toml\"\
+      , \"Cargo.lock\", \"docs/**\", \"site/**\", \"packaging/**\"]\n- Rollback class:\
+      \ git revert of worktree commit.\n\nAdmit:\n- Zero duplicated Host Hub field\
+      \ validation between `core/config.rs` and `core/daemon/host_server.rs` (single\
+      \ shared parser in `core/config.rs` with `0` production `core/` SCCs > 1); `discover_hub_config`\
+      \ re-export and `tests::preview` shadow pipeline fully removed with zero weakened\
+      \ assertions; all verification commands, `8/8` strict `codesign`, and `0/0 HeadlessOracle`\
+      \ pass with clean `git status --porcelain`.\n\nRecovery:\n- If consolidating\
+      \ the parser or updating `auth_cases.rs` exposes a module-cycle edge or caller\
+      \ outside `scope.allowed_paths`, report the exact `path:line` counterexample\
+      \ without touching blocked paths."
+    verification: 'cargo fmt --check && git diff --check && cargo clippy --workspace
+      --all-targets -- -D warnings && <AST production core/ SCC check: 0 SCCs > 1>
+      && cargo test --locked --workspace --lib -- core::config core::daemon core::setup
+      hub::auth_cases && <targeted native host_hub / setup_save_hub / reloading_disabled_defaults
+      checks> && cargo build --locked --release && <8/8 strict codesign --verify --deep
+      --strict & 0/0 HeadlessOracle check>'
+    refs:
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/daemon/host_server.rs
+    - crates/cito-native/src/core/daemon/http_actions/prepare.rs
+    - crates/cito-native/src/core/setup/cli.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/hub/auth_cases.rs
+    depends_on:
+    - v113.test-harness-and-consolidation
+    agent: senior-engineer
 - id: v114
   name: 'V114 Domain A Remediation: Security, Auth, Identity, Hub, SQLite & Protocol
     Boundaries (B1-01..B1-12) [REQUIRES_SKILL: dse-closure]'
