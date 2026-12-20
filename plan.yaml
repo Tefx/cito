@@ -91471,7 +91471,7 @@ phases:
   - id: v115.fix-gate-1-stage
     name: Re-Stage 0.32.0 Release Binaries Post-Merge & Run Codesign, Marker, Smoke
       & Full Native Suite Verification
-    status: claimed
+    status: done
     description: 'step_type: consolidation
 
       repo_change_policy: modifies_repo
@@ -91531,6 +91531,24 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-20T21:49:37.055661Z'
+    done_at: '2026-12-20T22:08:31.996275+00:00'
+    evidence: "- Artifact: d05f9ecb32f2aef02691cfc152e431da9b33a2a1 (fast-forwarded\
+      \ onto ux/experience-rebuild; worktree and branch removed, RECLAIMED_KB=1488056).\
+      \ 8 binary files changed (`bin/cito-native-darwin-arm64`, `bin/cito-ui-darwin-arm64`,\
+      \ `plugins/*/bin/**`).\n- Verification (software-engineer 1f735d5c):\n  - `cargo\
+      \ build --locked --release` (0.32.0): PASS (144.02s)\n  - `codesign --verify\
+      \ --strict`: 8/8 PASS (~1s)\n  - Release marker scan (`nm`/`strings`): `HeadlessOracle`\
+      \ 0/0, `CITO_UI_HEADLESS` 0/0, `CITO_UI_RECEIPT_TIMEOUT` 0/0, `CITO_ALLOW_HTTP_OIDC_LOOPBACK`\
+      \ 0/0 (0.36s)\n  - Isolated signed-package `0.32.0` smoke: PASS (1.82s; launcher\
+      \ `cito v0.32.0`, `/health` 200, `cito status --json` exit 0; both offline and\
+      \ live V115-01 partial-purge probes exited 1 with `ok:false, committed:true,\
+      \ RESET_INCOMPLETE` retaining `oidc-token-blocked.json: Operation not permitted`,\
+      \ live daemon kept same PID).\n  - Full `cargo nextest run --locked --test native\
+      \ --no-fail-fast`: 750 passed, 1 failed, 5 skipped (368.55s wall). Sole failure:\
+      \ `activity_reader_preserves_hundreds_of_link_and_rule_blocks` (`>> ` case took\
+      \ 4.605s vs 3.0s end-to-end AppKit+IPC+512-run-snapshot bound at `render_stability.rs:1107`;\
+      \ previously `> ` took 3.298s at load 17.48 and 2.18s isolated).\n- Spec link:\
+      \ v115.fix-gate-1-stage (post-merge release staging for V115-01..V115-05)."
 - id: v116
   name: 'V116 Domain C Remediation: Channels, Telegram, Webhooks & Built-in Plugins
     (B1-15, B1-16) [REQUIRES_SKILL: dse-closure]'
