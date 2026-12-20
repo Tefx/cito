@@ -89165,7 +89165,7 @@ phases:
   - id: v113.test-harness-and-consolidation
     name: Fix Gate 1/3 Test-Harness Defects, Rewrite Shadow Fixtures & Run V113 Consolidation
       Barrier (B1-25, B2-06)
-    status: claimed
+    status: done
     description: "step_type: consolidation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-25 REWRITE_TEST — Blocking Gate 1/3 Integration\
       \ Test Fixes]:\n  1. `Fixture::drop` (`crates/cito-native/tests/support/mod.rs:737`):\
@@ -89239,6 +89239,37 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-20T10:09:44.687106Z'
+    done_at: '2026-12-20T10:23:59.088923+00:00'
+    evidence: "## Deliverables & Receipts (v113.test-harness-and-consolidation)\n\
+      - Commit SHA: `95f1d3ebcaaf08c71ae3fbd6f0c66725da1b7c72` (rebased onto `v113.fix-swift-draft`\
+      \ `f01c5d44`, fast-forwarded onto `ux/experience-rebuild`; worktree and branch\
+      \ removed, `RECLAIMED_KB=3158096`).\n- B1-25 & B2-06 test fixes verified:\n\
+      \  - `Fixture::drop` (`tests/support/mod.rs:922`) escalates standalone daemon\
+      \ cleanup from `SIGTERM` to `SIGKILL` after 3s (verified by `fixture_teardown_escalates_for_a_detached_daemon_that_ignores_term`).\n\
+      \  - `tests/hub/cases.rs` ACK assertions require exact signal, principal, and\
+      \ external message IDs.\n  - `tests/hub/login_cases.rs` fixed-port test verifies\
+      \ socket freedom while second login remains blocked.\n  - `tests/support/ui/oidc_settlement.rs`\
+      \ handles EOF `Ok(0)` + bounded deadline.\n  - `send_ui_fixture` (`tests/support/ui/mod.rs:605`)\
+      \ routes through real `project_companion_frame` + `project_fleet_device` (deleted\
+      \ `fixture_fleet_route`) and `ClosedLoop::until` uses exponential backoff (`15ms..100ms`).\n\
+      \  - Strengthened `mcp-app.mjs` origin/CSP, `pi-bridge.mjs` host-state preservation,\
+      \ `distribution.rs` non-modal relocation & website split-file tracing, Telegram\
+      \ cooldown-after-`configure` test (`tests/support/plugins/mod.rs`), and `tests/hub/auth_cases.rs`\
+      \ production admission.\n- Full Consolidation Barrier Receipts:\n  - `cargo\
+      \ fmt --check` & `git diff --check`: PASS.\n  - `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`: PASS (0 warnings, 105.21s).\n  - Swift debug & release `-O\
+      \ -warnings-as-errors`: debug with oracle PASS (16.13s); release without `HeadlessOracle.swift`\
+      \ PASS (15.04s).\n  - `cargo test --locked --workspace --lib --bins`: 809 passed,\
+      \ 0 failed, 6 ignored (42.36s wall, retained on unchanged Rust inputs from pre-rebase\
+      \ `63074e60`).\n  - `cargo nextest run --locked --test native --no-fail-fast`:\
+      \ **732 passed, 0 failed, 5 skipped** at default concurrency (353.47s test run\
+      \ <= 360s recalibrated `v112` ceiling, 455.60s wall with rebuild).\n  - `/opt/homebrew/bin/python3.11\
+      \ packaging/test_release.py`: 64 passed, 0 failed (19.03s, retained on unchanged\
+      \ Python inputs).\n  - `cargo build --locked --release` (at unchanged `0.32.0`,\
+      \ 111.09s): 8/8 strict `codesign`, 0/0 `HeadlessOracle` in `nm`/`strings`, all\
+      \ 8 refreshed binaries committed.\n  - Isolated packaged smoke: PASS (2.35s;\
+      \ `cito v0.32.0`, `/health` ok, packaged AppKit consumed `hubs=1 listeners=1`\
+      \ frame, clean daemon exit)."
   - id: v113.gate
     name: 'Phase Gate (FULL): Verify V113 Structural Remediation (B2-01..B2-06, B1-25)
       & Protected Invariants (no_repo_change)'
