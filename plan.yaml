@@ -89165,7 +89165,7 @@ phases:
   - id: v113.test-harness-and-consolidation
     name: Fix Gate 1/3 Test-Harness Defects, Rewrite Shadow Fixtures & Run V113 Consolidation
       Barrier (B1-25, B2-06)
-    status: claimed
+    status: pending
     description: "step_type: consolidation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-25 REWRITE_TEST — Blocking Gate 1/3 Integration\
       \ Test Fixes]:\n  1. `Fixture::drop` (`crates/cito-native/tests/support/mod.rs:737`):\
@@ -89236,8 +89236,6 @@ phases:
     - v113.rust-setup-login-activity
     - v113.plugin-support-and-codecs
     agent: software-engineer
-    claimed_by: software-engineer
-    claimed_at: '2026-12-20T09:09:20.683576Z'
   - id: v113.gate
     name: 'Phase Gate (FULL): Verify V113 Structural Remediation (B2-01..B2-06, B1-25)
       & Protected Invariants (no_repo_change)'
