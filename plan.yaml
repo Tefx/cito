@@ -88791,7 +88791,7 @@ phases:
   - id: v113.rust-hub-and-state
     name: Split core/hub.rs Monolith, Unify KV Writes, Optimize Hub/Activity Hot-Paths
       & Fix Core Unit Test Gates (B2-02..B2-06, B1-25 Hub/State)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B2-02 DECOUPLE — Hub Monolith]: Split `crates/cito-native/src/core/hub.rs`\
       \ mixed-lifecycle monolith into cohesive submodules under `crates/cito-native/src/core/hub/`\
@@ -88849,6 +88849,41 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-20T08:39:15.662023Z'
+    done_at: '2026-12-20T09:05:09.058420+00:00'
+    evidence: 'Artifact:
+
+      - Commit: edc53511 (rebased from c579e2abf8aef3a778270c876c62b33ab5241d3e onto
+      ux/experience-rebuild HEAD and fast-forwarded; worktree .vectl/worktrees/v113-rust-hub-and-state
+      and branch removed).
+
+
+      Changes verified via git diff --stat (21 files strictly under core/hub*, core/state*,
+      transport_tests.rs, receiver_tests.rs):
+
+      - B2-02: Split core/hub.rs (4,784 lines) into hub/{channel_config,channels,cli,delivery,directory,replies,rpc,storage,streams,worker}.rs
+      and resilience_tests.rs.
+
+      - B2-03 / B2-04 / B2-05: Unified save_human/save_reg/update_node transactional
+      KV helper; removed unused initial_human_scope write; read-only transactions
+      without maintenance for cito_status/cito_find; consumer_next limit=1; narrow-column
+      query_activity hub: filtering before body fetch; bounded inactive mcp_app DOM
+      stacking.
+
+      - B2-06 / B1-25: Strengthened transport_tests/receiver_tests to drive real HubEngine
+      with EOF Ok(0) + explicit deadlines; fixed vacuously-passing ACK assertion in
+      core/hub/regression_tests.rs.
+
+
+      Verification (senior-engineer 4e932d37):
+
+      - Production SCC scan: 0 SCCs > 1 (26 modules, 52 files, 128 edges).
+
+      - cargo fmt --check -> PASS; cargo clippy --workspace --all-targets -- -D warnings
+      -> PASS (0 warnings).
+
+      - core::hub/state unit tests: 225 passed, 0 failed, 3 ignored; core::transport/receiver/daemon
+      activity targeted: 86 passed, 0 failed; native listener_app_fences: 1 passed;
+      24-session Node probe: PASS.'
   - id: v113.rust-daemon-monoliths
     name: Split Daemon Monoliths, Consolidate libproc peer_pid/HostHubConfig/Batched
       signal_ack & Tighten Daemon Hot-Paths (B2-02..B2-06 Daemon)
