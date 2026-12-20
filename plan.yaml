@@ -91152,12 +91152,17 @@ phases:
       \ `codesign`, `0/0 HeadlessOracle`, isolated packaged `0.32.0` smoke, and clean\
       \ `git status --porcelain`.\n  4. [G4 — Boundaries]: Verify `ux/experience-rebuild`\
       \ only (`main` untouched), version `0.32.0`, `v1..v114` preserved, zero external\
-      \ deploy/tag/Homebrew/Applications mutations.\n\nBoundary:\n- Owner: gate-reviewer\
-      \ (`PHASE_GATE / FULL`, strictly `no_repo_change`).\n- scope.allowed_paths:\
-      \ []\n- scope.blocked_paths: [\"plan.yaml\", \"**\"]\n- Rollback class: read-only.\n\
-      \nAdmit:\n- Independent `gate.report.v2` `PASS` (`0` exemptions, `0` `[REPAIR_REGRESSION]`)\
-      \ with complete G1..G4 receipts.\n\nRecovery:\n- On FAIL, emit structured finding\
-      \ ledger with exact `path:line` counterexamples without mutating the repo."
+      \ deploy/tag/Homebrew/Applications mutations.\n\nExplicit `SCOPE_BOUNDARY_CLOSE`\
+      \ exclusion floor (Upstream Architect Binding Ruling `local:sig_0fe81d3a19834cc6a963b17dbcb3739d`):\n\
+      - Do not enter a 4th repair wave for synthetic adversarial inputs engineered\
+      \ to contain `O(N)` genuinely unbatchable/ambiguous CommonMark constructs exceeding\
+      \ `maxProbes = 32` (explicitly excluded as out-of-envelope for real chat messages).\n\
+      \nBoundary:\n- Owner: gate-reviewer (`PHASE_GATE / FULL`, strictly `no_repo_change`).\n\
+      - scope.allowed_paths: []\n- scope.blocked_paths: [\"plan.yaml\", \"**\"]\n\
+      - Rollback class: read-only.\n\nAdmit:\n- Independent `gate.report.v2` `PASS`\
+      \ (`0` exemptions, `0` `[REPAIR_REGRESSION]`) with complete G1..G4 receipts.\n\
+      \nRecovery:\n- On FAIL, emit structured finding ledger with exact `path:line`\
+      \ counterexamples without mutating the repo."
     verification: Independently audit Domain B (B1-13, B1-14, B1-17..B1-19) and protected
       invariants; run cargo fmt --check, git diff --check, cargo clippy --workspace
       --all-targets -- -D warnings, Swift debug+release typechecks, cargo test --locked
@@ -91187,6 +91192,7 @@ phases:
     - v115.fix-gate-1-swift
     - v115.fix-gate-1-stage
     - v115.fix-gate-2
+    - v115.fix-gate-3
     agent: gate-reviewer
   - id: v115.fix-consolidation-1
     name: Fix CLI Hub Removal Ordering & Gate CITO_UI_HEADLESS Out of Release 0.32.0
@@ -91672,6 +91678,94 @@ phases:
       \ zero-failure `cargo nextest run --locked --test native`: **752 passed, 0 failed,\
       \ 5 skipped** (366.354s suite, 366.91s wall).\n- Spec link: Upstream Architect\
       \ Binding Ruling `local:sig_84c6e22206324783a687b49d06fd25cb` (`PIVOT_PI_DOWN`)."
+  - id: v115.fix-gate-3
+    name: Universal Self-Certifying Batch & Bounded Bisection in MessageReaderView
+      (PIVOT_PI_DOWN) & 0.32.0 Re-Stage
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nUpstream Architect Binding Ruling: `local:sig_0fe81d3a19834cc6a963b17dbcb3739d`\
+      \ (`PIVOT_PI_DOWN` — Universal Self-Certifying Batch + Bounded Bisection). Single\
+      \ cohesive Swift + Rust-test + staged-release-binary repair step (zero extra\
+      \ staging hop).\n\nDeliver:\n1. **DELETE `standaloneLine`, `afterQuotePrefix`,\
+      \ and the `.blockHTML`-neighbor skip** in `src/macos/MessageReaderView.swift`.\
+      \ Keep `canBatch`'s physical-column guard intact for `C5` elided-multiline-title\
+      \ parity.\n2. **Uniform candidate collection** in `src/macos/MessageReaderView.swift`:\n\
+      \   - Collect candidate fences `Fence(line, block, depth)` uniformly for every\
+      \ `.paragraph` and `.header` block whose outer containers are `0..k` `.blockQuote`s\
+      \ (single-line AND multi-line, using `openLine`/`closeLine` incl. Setext underline)\
+      \ entering the `switch` (`span.contains(\"[\") || link || image`, skipping `imageURL\
+      \ != nil` blocks if needed) and needing a boundary check (`closeLine < lines.count`,\
+      \ plus `openLine - 1` when `runs[first].markdownSourcePosition == nil && openLine\
+      \ > 1`).\n   - Deduplicate identical entries; omit only colliding same-`line`\
+      \ entries with different `(block, depth)`.\n   - Key `provenBatchFences` by\
+      \ `Fence(line, block, depth)` (no `openLine == closeLine` restriction).\n3.\
+      \ **Native `.blockHTML` handling in batch verifier (`check.runs`)**:\n   - When\
+      \ `run.inlinePresentationIntent?.contains(.blockHTML) == true && text.contains(fenceToken)`,\
+      \ iterate lines of `text`, matching each `fenceToken` line against `fences[fenceIndex].block\
+      \ == ordinal` and verifying any coalesced original non-`fenceToken` HTML lines\
+      \ against `baseline[runIndex]` (failing closed on whitespace/framing mismatch).\n\
+      \   - Non-`fenceToken` `.blockHTML` runs match `baseline[runIndex]` directly.\n\
+      4. **Bounded divide-and-conquer (`maxProbes = 32`)**:\n   - Verify the full\
+      \ candidate list `[0..<M]` in 1 Foundation parse.\n   - Only if it fails and\
+      \ `count > 1` and `probes < 32`, bisect `[lo..mid]` and `[mid..hi]` recursively\
+      \ and union all passing sub-batches into `provenBatchFences`.\n   - Remaining\
+      \ uncertified boundaries fall back to existing `preservesBlock`.\n5. **Tests\
+      \ & Re-Stage**:\n   - Extend `activity_reader_scales_across_html_and_quoted_rule_boundaries`\
+      \ in `crates/cito-native/tests/support/ui/render_stability.rs` to cover ALL\
+      \ previous 7 families **plus** `> - - -` (with quote blank `>`), interleaved\
+      \ `\\n\\n<!-- note -->\\n\\n` (both depth-0 and depth-1), and interleaved `#\
+      \ Heading` / multi-line quoted links at `N=128/512/1024`, asserting `<8x`/`<16x`\
+      \ thread-CPU scaling, exact text, `N` active links, zero attachments, correct\
+      \ rule counts, and exact Copy.\n   - Verify `C5` differential parity (`299+`\
+      \ cases incl. exact `> [one]...` witness and genuine `> ---` Setext safety!).\n\
+      \   - Run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D\
+      \ warnings`, both Swift `-O -warnings-as-errors` typechecks (debug `-DCITO_HEADLESS_ORACLE`\
+      \ and release), `cargo build --locked --release` (0.32.0), `8/8` strict `codesign\
+      \ --verify --strict`, `0/0` all 4 release markers (`HeadlessOracle`, `CITO_UI_HEADLESS`,\
+      \ `CITO_UI_RECEIPT_TIMEOUT`, `CITO_ALLOW_HTTP_OIDC_LOOPBACK`) + `CITO_UI_READER_TRACE`,\
+      \ isolated signed-package smoke (incl. both `V115-01` partial-purge probes),\
+      \ and complete zero-failure `cargo nextest run --locked --test native`.\n\n\
+      Boundary:\n- Owner: senior-engineer on branch `ux/experience-rebuild` only (version\
+      \ `0.32.0` unchanged; `v1..v114` and other phases strictly untouched; zero tags/releases/Homebrew/Applications\
+      \ mutations).\n- scope.allowed_paths: [\"src/macos/MessageReaderView.swift\"\
+      , \"crates/cito-native/tests/support/ui/render_stability.rs\", \"bin/cito-native-darwin-arm64\"\
+      , \"bin/cito-ui-darwin-arm64\", \"plugins/*/bin/**\"]\n- scope.blocked_paths:\
+      \ [\"plan.yaml\", \"crates/cito-native/Cargo.toml\", \"Cargo.toml\", \"packaging/**\"\
+      ]\n- Rollback class: git revert of worktree commit.\n\nAdmit:\n- `standaloneLine`,\
+      \ `afterQuotePrefix`, and `.blockHTML`-neighbor skip deleted; uniform `Fence(line,\
+      \ block, depth)` candidate collection, native `.blockHTML` batch verification,\
+      \ and bounded `maxProbes = 32` divide-and-conquer implemented with 100% `C5`\
+      \ differential parity (`299+` cases incl. exact `> [one]...` witness and genuine\
+      \ `> ---` Setext safety).\n- `activity_reader_scales_across_html_and_quoted_rule_boundaries`\
+      \ passes across all 7 previous families plus `> - - -` (with quote blank `>`),\
+      \ interleaved `\\n\\n<!-- note -->\\n\\n` (depth-0 and depth-1), and interleaved\
+      \ `# Heading` / multi-line quoted links at `N=128/512/1024` (`<8x`/`<16x` thread-CPU\
+      \ scaling, exact text, `N` active links, zero attachments, correct rule counts,\
+      \ exact Copy).\n- `cargo fmt --check`, `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`, both Swift `-O -warnings-as-errors` typechecks, `cargo build\
+      \ --locked --release` (0.32.0), `8/8` strict `codesign --verify --strict`, `0/0`\
+      \ all 4 release markers + `CITO_UI_READER_TRACE`, isolated signed-package smoke\
+      \ (incl. both `V115-01` probes), complete zero-failure `cargo nextest run --locked\
+      \ --test native` on the final immutable candidate commit, and clean `git status\
+      \ --porcelain`.\n\nRecovery:\n- Preserve all `v111` Foundation boundary-fence,\
+      \ elided-title/lazy-quote fallback, and image-ownership contracts; do not introduce\
+      \ any lossy literal-degradation ceiling or mutate files outside `scope.allowed_paths`.\
+      \ Stop and report exact counterexamples if any check fails."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && Swift debug+release -O -warnings-as-errors typechecks && C5 differential
+      parity (299+ cases incl. > [one]... witness & genuine > --- Setext safety) &&
+      cargo build --locked --release && 8/8 strict codesign && 0/0 release markers
+      (HeadlessOracle, CITO_UI_HEADLESS, CITO_UI_RECEIPT_TIMEOUT, CITO_ALLOW_HTTP_OIDC_LOOPBACK)
+      + CITO_UI_READER_TRACE && isolated signed-package smoke (incl. both V115-01
+      probes) && cargo nextest run --locked --test native
+    refs:
+    - src/macos/MessageReaderView.swift
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    - bin/cito-native-darwin-arm64
+    - bin/cito-ui-darwin-arm64
+    depends_on:
+    - v115.fix-gate-2
+    agent: senior-engineer
 - id: v116
   name: 'V116 Domain C Remediation: Channels, Telegram, Webhooks & Built-in Plugins
     (B1-15, B1-16) [REQUIRES_SKILL: dse-closure]'
