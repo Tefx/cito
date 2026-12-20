@@ -97,44 +97,38 @@ impl ChannelProcess {
         callback: Arc<dyn Fn(Value) -> Option<Value> + Send + Sync>,
     ) -> Result<Self, String> {
         let shutdown_wake = Arc::new(crate::support::WakePipe::new()?);
-        let mut child = plugin_command(plugin)?
+        let child = plugin_command(plugin)?
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .process_group(0)
             .spawn()
             .map_err(|e| format!("PLUGIN_EXEC_FAILED: {}: {e}", plugin.id))?;
-        let input = child
-            .stdin
-            .take()
-            .ok_or("PLUGIN_EXEC_FAILED: missing stdin")?;
-        // SAFETY: input owns a live pipe descriptor. Nonblocking writes bound shutdown latency.
-        unsafe {
-            let fd = input.as_raw_fd();
-            let flags = libc::fcntl(fd, libc::F_GETFL);
-            if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
-                let error = std::io::Error::last_os_error();
-                let _ = crate::support::teardown_child_group(&mut child);
-                return Err(error.to_string());
+        Self::attach(child, shutdown_wake, callback, thread::Builder::new())
+    }
+    fn attach(
+        mut child: Child,
+        shutdown_wake: Arc<crate::support::WakePipe>,
+        callback: Arc<dyn Fn(Value) -> Option<Value> + Send + Sync>,
+        builder: thread::Builder,
+    ) -> Result<Self, String> {
+        let (Some(input), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = crate::support::teardown_child_group(&mut child);
+            return Err("PLUGIN_EXEC_FAILED: missing channel pipes".into());
+        };
+        for fd in [input.as_raw_fd(), stdout.as_raw_fd()] {
+            // SAFETY: both pipes are exclusively owned here. Nonblocking I/O
+            // lets the shared wake interrupt a stalled read or write.
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFL);
+                if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+                    let error = std::io::Error::last_os_error();
+                    let _ = crate::support::teardown_child_group(&mut child);
+                    return Err(error.to_string());
+                }
             }
         }
         let stdin = Arc::new(Mutex::new(Some(input)));
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or("PLUGIN_EXEC_FAILED: missing stdout")?;
-        // SAFETY: stdout owns the pipe; nonblocking reads preserve partial lines
-        // while the wake pipe can interrupt an inherited-but-idle stdout.
-        unsafe {
-            let flags = libc::fcntl(stdout.as_raw_fd(), libc::F_GETFL);
-            if flags < 0
-                || libc::fcntl(stdout.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) < 0
-            {
-                let error = std::io::Error::last_os_error();
-                let _ = crate::support::teardown_child_group(&mut child);
-                return Err(error.to_string());
-            }
-        }
         let exited = match crate::support::child_exit_fd(child.id()) {
             Ok(fd) => Some(fd),
             Err(_) if matches!(super::plugins::peek_plugin_exit(child.id()), Ok(Some(_))) => None,
@@ -152,10 +146,11 @@ impl ChannelProcess {
         }));
         let (si, p, reader_state) = (stdin.clone(), pending.clone(), state.clone());
         let started = Instant::now();
-        let reader = thread::spawn(move || {
+        let reader = builder.name("cito-channel".into()).spawn(move || {
             let mut reader = BufReader::new(stdout);
             let mut line = Vec::new();
             let mut drain = None;
+            let mut partial_until = None;
             loop {
                 match reader_state.load(Ordering::SeqCst) {
                     RUNNING => {}
@@ -202,7 +197,8 @@ impl ChannelProcess {
                                 revents: 0,
                             },
                         ];
-                        if crate::support::poll_until(&mut fds, None).is_err() {
+                        if !line.is_empty() { partial_until.get_or_insert_with(|| Instant::now() + Duration::from_secs(2)); }
+                        if partial_until.is_some_and(|end| Instant::now() >= end) || !matches!(crate::support::poll_until(&mut fds, partial_until), Ok(true)) {
                             break;
                         }
                         if fds[2].revents != 0 {
@@ -213,6 +209,7 @@ impl ChannelProcess {
                     Ok(_) if line.ends_with(b"\n") => {}
                     Ok(_) | Err(_) => break,
                 }
+                partial_until = None;
                 let parsed = serde_json::from_slice::<Value>(&line);
                 line.clear();
                 let Ok(frame) = parsed else {
@@ -229,7 +226,7 @@ impl ChannelProcess {
                 } else if reader_state.load(Ordering::SeqCst) < CANCELLING {
                     if let Some(reply) = callback(frame) {
                         if reader_state.load(Ordering::SeqCst) == RUNNING
-                            && send_line(&si, &reply).is_err()
+                            && send_line(&si, &reply, &reader_wake, &reader_state).is_err()
                         {
                             reader_state.fetch_max(DRAINING, Ordering::SeqCst);
                         }
@@ -253,7 +250,10 @@ impl ChannelProcess {
                     json!({"op":"process_exit","error":"Plugin subprocess exited","retry_ms":retry.as_millis() as u64}),
                 );
             }
-        });
+        }).map_err(|e| {
+            let _ = crate::support::teardown_child_group(&mut child);
+            format!("PLUGIN_EXEC_FAILED: Cannot start channel reader: {e}")
+        })?;
         Ok(Self {
             child: Mutex::new(child),
             stdin,
@@ -278,15 +278,7 @@ impl ChannelProcess {
         if !self.alive() {
             return Err((false, "PLUGIN_EXEC_FAILED: Plugin subprocess exited".into()));
         }
-        let result = send_line(&self.stdin, value);
-        if result.is_err() {
-            self.state.fetch_max(DRAINING, Ordering::SeqCst);
-            self.shutdown_wake.notify();
-            if let Ok(mut input) = self.stdin.lock() {
-                input.take();
-            }
-        }
-        result
+        send_line(&self.stdin, value, &self.shutdown_wake, &self.state)
     }
     pub fn request(&self, value: Value) -> Result<Value, String> {
         self.request_after_send(value, || {})
@@ -329,6 +321,7 @@ impl ChannelProcess {
     }
     pub(super) fn cancel_requests(&self) {
         self.state.fetch_max(CANCELLING, Ordering::SeqCst);
+        self.shutdown_wake.notify();
         if let Ok(mut pending) = self.pending.lock() {
             for (_, tx) in pending.drain() {
                 let _ = tx.send(Err("UNAVAILABLE: Channel process is stopping".into()));
@@ -352,12 +345,14 @@ impl ChannelProcess {
         if !draining {
             let previous = self.state.swap(STOPPING, Ordering::SeqCst);
             self.cancel_requests();
-            if matches!(previous, RUNNING | CANCELLING) {
-                let _ = send_line(&self.stdin, &json!({"op":"shutdown"}));
-            }
-            // Closing stdin also triggers the protocol's plugin-side EOF lifecycle.
+            // Best-effort atomic shutdown frame; never wait for pipe space on teardown.
             if let Ok(mut stdin) = self.stdin.lock() {
-                stdin.take();
+                if let Some(mut input) = stdin
+                    .take()
+                    .filter(|_| matches!(previous, RUNNING | CANCELLING))
+                {
+                    let _ = input.write(b"{\"op\":\"shutdown\"}\n");
+                }
             }
         }
         self.shutdown_wake.notify();
@@ -380,15 +375,46 @@ impl ChannelProcess {
         }
     }
 }
+#[cfg(all(test, target_pointer_width = "64"))]
+#[test]
+fn reader_spawn_failure_reaps_the_already_started_child() {
+    let wake = Arc::new(crate::support::WakePipe::new().unwrap());
+    let child = std::process::Command::new("/bin/sh")
+        .args(["-c", "exec sleep 30"])
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    // An unaddressable stack fails this pthread_create without changing any
+    // process-wide resource limit or disturbing concurrent tests.
+    let result = ChannelProcess::attach(
+        child,
+        wake,
+        Arc::new(|_| None),
+        thread::Builder::new().stack_size(1usize << 60),
+    );
+    assert!(result.is_err_and(|e| e.contains("Cannot start channel reader")));
+    assert!(super::plugins::peek_plugin_exit(pid).is_err());
+}
 impl Drop for ChannelProcess {
     fn drop(&mut self) {
         self.shutdown();
     }
 }
-fn send_line(stdin: &Mutex<Option<ChildStdin>>, value: &Value) -> Result<(), (bool, String)> {
+fn send_line(
+    stdin: &Mutex<Option<ChildStdin>>,
+    value: &Value,
+    wake: &crate::support::WakePipe,
+    state: &AtomicU8,
+) -> Result<(), (bool, String)> {
     let mut offset = 0;
+    let mut guard = stdin
+        .lock()
+        .map_err(|_| (false, "Plugin stdin lock poisoned".to_string()))?;
     let result = (|| -> Result<(), String> {
-        let mut guard = stdin.lock().map_err(|_| "Plugin stdin lock poisoned")?;
         let stdin = guard
             .as_mut()
             .ok_or("PLUGIN_EXEC_FAILED: Plugin subprocess exited")?;
@@ -396,21 +422,31 @@ fn send_line(stdin: &Mutex<Option<ChildStdin>>, value: &Value) -> Result<(), (bo
         bytes.push(b'\n');
         let until = Instant::now() + Duration::from_secs(2);
         while offset < bytes.len() {
+            if state.load(Ordering::Acquire) != RUNNING {
+                return Err("UNAVAILABLE: Channel process is stopping".into());
+            }
+            if Instant::now() >= until {
+                return Err("PLUGIN_EXEC_FAILED: channel input timed out".into());
+            }
             match stdin.write(&bytes[offset..]) {
                 Ok(0) => return Err("PLUGIN_EXEC_FAILED: closed stdin".into()),
                 Ok(n) => offset += n,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until => {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     crate::support::poll_until(
-                        &mut [libc::pollfd {
-                            fd: stdin.as_raw_fd(),
-                            events: libc::POLLOUT,
-                            revents: 0,
-                        }],
+                        &mut [
+                            libc::pollfd {
+                                fd: stdin.as_raw_fd(),
+                                events: libc::POLLOUT,
+                                revents: 0,
+                            },
+                            libc::pollfd {
+                                fd: wake.read_fd(),
+                                events: libc::POLLIN,
+                                revents: 0,
+                            },
+                        ],
                         Some(until),
                     )?;
-                    if Instant::now() >= until {
-                        return Err("PLUGIN_EXEC_FAILED: channel input timed out".into());
-                    }
                 }
                 Err(e) => return Err(format!("PLUGIN_EXEC_FAILED: {e}")),
             }
@@ -419,5 +455,12 @@ fn send_line(stdin: &Mutex<Option<ChildStdin>>, value: &Value) -> Result<(), (bo
             .flush()
             .map_err(|e| format!("PLUGIN_EXEC_FAILED: {e}"))
     })();
-    result.map_err(|e| (offset != 0, e))
+    result.map_err(|e| {
+        // Retire a partial frame before releasing the writer lock. A sibling must
+        // never append its request (or even a shutdown newline) to this prefix.
+        guard.take();
+        state.fetch_max(DRAINING, Ordering::SeqCst);
+        wake.notify();
+        (offset != 0, e)
+    })
 }

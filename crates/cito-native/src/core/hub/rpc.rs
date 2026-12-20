@@ -1,6 +1,9 @@
 //! Hub RPC admission, transaction dispatch and post-commit notification.
 use super::*;
 
+pub(super) const MAX_CONSUMERS: usize = 16_384;
+const MAX_PRINCIPAL_CONSUMERS: usize = 1024;
+
 impl HubEngine {
     pub fn rpc(
         &self,
@@ -613,11 +616,21 @@ impl HubEngine {
                 if cfg.to_string().len() > MAX_STREAM_CONFIG_BYTES {
                     return Err("INVALID_INPUT: consumer config exceeds 64 KiB".into());
                 }
-                let name = cfg["durable_name"]
+                for key in ["name", "durable_name"] {
+                    if cfg
+                        .get(key)
+                        .is_some_and(|v| v.as_str().is_none_or(|s| s.trim().is_empty()))
+                    {
+                        return Err(format!("INVALID_INPUT: {key} must be a nonempty string"));
+                    }
+                }
+                let name = match cfg["durable_name"]
                     .as_str()
                     .or_else(|| cfg["name"].as_str())
-                    .map(String::from)
-                    .unwrap_or(random_id("consumer_")?);
+                {
+                    Some(name) => name.to_owned(),
+                    None => random_id("consumer_")?,
+                };
                 let filter = cfg
                     .get("filter_subject")
                     .map(|v| {
@@ -638,6 +651,14 @@ impl HubEngine {
                     &[json!(name)],
                 )? {
                     consumer_owner(&row, caller)?;
+                } else {
+                    let pid = principal_id(caller);
+                    let counts = one(c, "SELECT COUNT(*) AS total, COUNT(CASE WHEN principal_id IN (?,?) THEN 1 END) AS owned FROM hub_consumers", &[json!(pid),json!(alternate_oidc_principal(pid))])?.ok_or("Missing consumer count")?;
+                    if n(&counts, "total") >= MAX_CONSUMERS as i64
+                        || (oidc(caller) && n(&counts, "owned") >= MAX_PRINCIPAL_CONSUMERS as i64)
+                    {
+                        return Err("UNAVAILABLE: Durable consumer limit reached".into());
+                    }
                 }
                 let start = if cfg["deliver_policy"] == "by_start_sequence" {
                     n(cfg, "opt_start_seq").max(1)

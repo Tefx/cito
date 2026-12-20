@@ -809,6 +809,37 @@ const SUMMARY_QUERY: &str = "SELECT s.conversation_id, s.title, s.preview, s.ste
     (SELECT f.archived FROM conversations_fts f WHERE f.conversation_id = s.conversation_id \
     AND f.chunk_index = -1 LIMIT 1) AS archived FROM conversation_summaries s";
 
+// Bound both surfaces independently, including targeted lookups. Keep the
+// aggregate and projection on one read snapshot so a concurrent write cannot
+// enlarge a result after admission. Never return a truncated inventory.
+fn summary_rows(db: &ReadOnlySqlite, sid: Option<&str>) -> Result<Vec<Value>> {
+    const MAX_ROWS: usize = 16_384;
+    let query = if sid.is_some() {
+        format!("{SUMMARY_QUERY} WHERE s.conversation_id = ?")
+    } else {
+        SUMMARY_QUERY.into()
+    };
+    let params = sid.as_slice();
+    db.rows("BEGIN")?;
+    let budget = db.rows_params(&format!("SELECT count(*) AS n, total(
+        coalesce(length(CAST(conversation_id AS BLOB)),0)+coalesce(length(CAST(title AS BLOB)),0)+
+        coalesce(length(CAST(preview AS BLOB)),0)+coalesce(length(CAST(step_count AS BLOB)),0)+
+        coalesce(length(CAST(last_modified_time AS BLOB)),0)+coalesce(length(CAST(workspace_uris AS BLOB)),0)+
+        coalesce(length(CAST(status AS BLOB)),0)+coalesce(length(CAST(parent_conversation_id AS BLOB)),0)+
+        coalesce(length(CAST(nesting_depth AS BLOB)),0)+coalesce(length(CAST(killed AS BLOB)),0)+
+        coalesce(length(CAST(last_user_input_time AS BLOB)),0)+coalesce(length(CAST(archived AS BLOB)),0)) AS bytes
+        FROM ({query} LIMIT {})", MAX_ROWS + 1), params)?;
+    if integer(&budget[0]["n"]).is_none_or(|n| n > MAX_ROWS as i64)
+        || budget[0]["bytes"]
+            .as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+            .is_none_or(|n| n > (4 * MAX_FRAME) as f64)
+    {
+        return Err("Session database discovery budget exceeded".into());
+    }
+    db.rows_params(&query, params)
+}
+
 fn summaries(
     req: &Value,
     sid: Option<&str>,
@@ -829,13 +860,7 @@ fn summaries(
                     let timeout =
                         remaining(deadline).ok_or("Session database deadline exceeded")?;
                     let db = ReadOnlySqlite::open(&path, timeout.min(Duration::from_millis(500)))?;
-                    match sid {
-                        Some(sid) => db.rows_params(
-                            &format!("{SUMMARY_QUERY} WHERE s.conversation_id = ?"),
-                            &[sid],
-                        ),
-                        None => db.rows(SUMMARY_QUERY),
-                    }
+                    summary_rows(&db, sid)
                 })
             })
             .map(|worker| {
@@ -1795,6 +1820,19 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn summary_budget_rejects_oversize_results_without_hiding_a_targeted_session() -> Result<()> {
+        let scratch = Scratch::new();
+        let file = scratch.0.join("summary.db");
+        let db = cito_native::database::Database::open(&file)?;
+        db.execute("CREATE TABLE conversation_summaries(conversation_id,title,preview,step_count,last_modified_time,workspace_uris,status,parent_conversation_id,nesting_depth,killed,last_user_input_time); CREATE TABLE conversations_fts(conversation_id,chunk_index,archived); INSERT INTO conversation_summaries(conversation_id,title) VALUES('small','hello'),('large',zeroblob(16777217))", &[])?;
+        let read = |id| summary_rows(&ReadOnlySqlite::open(&file, QUERY_BUDGET)?, id);
+        assert!(read(None).unwrap_err().contains("budget"));
+        assert!(read(Some("large")).unwrap_err().contains("budget"));
+        assert_eq!(read(Some("small"))?[0]["title"], "hello");
+        Ok(())
     }
 
     #[test]

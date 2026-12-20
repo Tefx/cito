@@ -179,7 +179,8 @@ impl<'a> SubscriptionKey<'a> {
         if old.as_ref().is_some_and(|r| r["delivery_mode"] != mode) {
             return Err(Error::Forbidden);
         }
-        let count=one(c,"SELECT COUNT(*) AS total,COUNT(CASE WHEN node_id=? THEN 1 END) AS node FROM hub_event_subscriptions WHERE principal_id=? AND status='active' AND expires_at_ms>? AND subscription_id!=?", &[json!(self.node),json!(self.pid),json!(now_ms()),json!(self.id)])?.ok_or(Error::Internal)?;
+        // A 410 detaches delivery but retains its credentials and receipts until removal/expiry.
+        let count=one(c,"SELECT COUNT(*) AS total,COUNT(CASE WHEN node_id=? THEN 1 END) AS node FROM hub_event_subscriptions WHERE principal_id=? AND expires_at_ms>? AND subscription_id!=?", &[json!(self.node),json!(self.pid),json!(now_ms()),json!(self.id)])?.ok_or(Error::Internal)?;
         if n(&count, "node") >= 8 || n(&count, "total") >= 32 {
             return Err(Error::Limit);
         }
@@ -502,6 +503,9 @@ impl Push {
         let rows=hub.inner.db.transaction(|c|{
             let now=now_ms(); let cutoff=signal_cutoff(&stream_config(c,SIGNALS)?,now);
             let rows=c.query(&format!("SELECT s.subscription_id,s.node_id,s.binding_generation,d.event_id,d.attempts {DUE} AND d.next_retry_ms<=? ORDER BY d.next_retry_ms LIMIT ?"), &[json!(now),json!(cutoff),json!(now),json!(slots)])?;
+            if !rows.is_empty() && pool.is_none() {
+                *pool = Some(Pool::start(hub)?);
+            }
             let mut reserved=Vec::new();
             for mut r in rows {
                 if n(&r,"attempts")>=5 {c.execute("UPDATE hub_event_deliveries SET status='failed' WHERE event_id=?", &[r["event_id"].clone()])?;continue;}
@@ -513,35 +517,51 @@ impl Push {
         if rows.is_empty() {
             return Ok(());
         }
-        let pool = pool.get_or_insert_with(|| {
-            let (send, recv) = mpsc::sync_channel::<Value>(WORKERS);
-            let recv = Arc::new(Mutex::new(recv));
-            let threads = (0..WORKERS)
-                .map(|_| {
-                    let owner = Arc::downgrade(&hub.inner);
-                    let recv = recv.clone();
-                    thread::spawn(move || loop {
-                        let item = recv.lock().unwrap().recv();
-                        let (Ok(job), Some(inner)) = (item, owner.upgrade()) else {
-                            break;
-                        };
-                        let hub = HubEngine { inner };
-                        if !hub.inner.closed.load(Ordering::Acquire) && deliver(&hub, &job).is_err()
-                        {
-                            eprintln!("cito hub: event delivery settlement failed");
-                        }
-                        hub.inner.push.busy.fetch_sub(1, Ordering::AcqRel);
-                        hub.wake_worker();
-                    })
-                })
-                .collect();
-            Pool { send, threads }
-        });
+        let pool = pool.as_ref().ok_or("Push worker unavailable")?;
         for r in rows {
             self.busy.fetch_add(1, Ordering::AcqRel);
-            pool.send.send(r).map_err(|_| "Push worker stopped")?;
+            pool.send.send(r).map_err(|_| {
+                self.busy.fetch_sub(1, Ordering::AcqRel);
+                "Push worker stopped"
+            })?;
         }
         Ok(())
+    }
+}
+
+impl Pool {
+    fn start(hub: &HubEngine) -> Result<Self, String> {
+        let (send, recv) = mpsc::sync_channel::<Value>(WORKERS);
+        let recv = Arc::new(Mutex::new(recv));
+        let mut threads = Vec::with_capacity(WORKERS);
+        for _ in 0..WORKERS {
+            let owner = Arc::downgrade(&hub.inner);
+            let recv = recv.clone();
+            match thread::Builder::new()
+                .name("cito-push".into())
+                .spawn(move || loop {
+                    let item = recv.lock().unwrap().recv();
+                    let (Ok(job), Some(inner)) = (item, owner.upgrade()) else {
+                        break;
+                    };
+                    let hub = HubEngine { inner };
+                    if !hub.inner.closed.load(Ordering::Acquire) && deliver(&hub, &job).is_err() {
+                        eprintln!("cito hub: event delivery settlement failed");
+                    }
+                    hub.inner.push.busy.fetch_sub(1, Ordering::AcqRel);
+                    hub.wake_worker();
+                }) {
+                Ok(thread) => threads.push(thread),
+                Err(error) => {
+                    drop(send);
+                    for thread in threads {
+                        let _ = thread.join();
+                    }
+                    return Err(format!("Cannot start push worker: {error}"));
+                }
+            }
+        }
+        Ok(Self { send, threads })
     }
 }
 

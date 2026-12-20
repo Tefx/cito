@@ -238,30 +238,6 @@ fn connect(address: SocketAddr, deadline: HttpDeadline<'_>) -> io::Result<TcpStr
     Ok(socket)
 }
 
-fn connect_http<'a>(
-    deadline: HttpDeadline<'a>,
-    lookup: impl FnOnce(HttpDeadline<'a>) -> io::Result<Vec<SocketAddr>>,
-) -> io::Result<TcpStream> {
-    let addresses = lookup(deadline)?;
-    let attempt = Duration::from_millis(if addresses.len() == 1 { 1500 } else { 500 });
-    let mut error = io::Error::new(io::ErrorKind::NotConnected, "HTTP address unavailable");
-    for address in addresses {
-        deadline.check()?;
-        match connect(
-            address,
-            HttpDeadline {
-                at: deadline.at.min(Instant::now() + attempt),
-                ..deadline
-            },
-        ) {
-            Ok(socket) => return Ok(socket),
-            Err(e) => error = e,
-        }
-    }
-    deadline.check()?;
-    Err(error)
-}
-
 pub(super) static HTTP_TLS: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
     Arc::new(
         rustls::ClientConfig::builder()
@@ -276,7 +252,7 @@ pub(super) struct SocketIo<'a> {
     socket: TcpStream,
     deadline: HttpDeadline<'a>,
     write_gate: Option<&'a Mutex<()>>,
-    streaming: bool,
+    streaming: Option<(Arc<crate::support::WakePipe>, Duration)>,
 }
 
 impl<'a> SocketIo<'a> {
@@ -284,17 +260,63 @@ impl<'a> SocketIo<'a> {
         deadline: HttpDeadline<'a>,
         write_gate: Option<&'a Mutex<()>>,
         lookup: impl FnOnce(HttpDeadline<'a>) -> io::Result<Vec<SocketAddr>>,
-    ) -> io::Result<Self> {
-        Ok(Self {
-            socket: connect_http(deadline.connecting(), lookup)?,
-            deadline,
-            write_gate,
-            streaming: false,
-        })
+        tls: Option<(
+            &Arc<rustls::ClientConfig>,
+            rustls::pki_types::ServerName<'static>,
+        )>,
+    ) -> io::Result<Box<dyn HttpIo + 'a>> {
+        let connecting = deadline.connecting();
+        let mut addresses = lookup(connecting)?.into_iter();
+        let mut error = io::Error::new(io::ErrorKind::NotConnected, "HTTP address unavailable");
+        let mut handshake_error = None;
+        // Fail over only before writing any HTTP bytes, never replay a request.
+        while let Some(address) = addresses.next() {
+            connecting.check()?;
+            let last = addresses.len() == 0;
+            let attempt = Duration::from_millis(if last { 1500 } else { 500 });
+            let socket = match connect(
+                address,
+                HttpDeadline {
+                    at: connecting.at.min(Instant::now() + attempt),
+                    ..connecting
+                },
+            ) {
+                Ok(socket) => socket,
+                Err(e) => {
+                    error = e;
+                    continue;
+                }
+            };
+            let mut io = Self {
+                socket,
+                deadline,
+                write_gate,
+                streaming: None,
+            };
+            let Some((config, name)) = &tls else {
+                return Ok(Box::new(io));
+            };
+            let mut connection = rustls::ClientConnection::new((*config).clone(), name.clone())
+                .map_err(io::Error::other)?;
+            io.deadline = connecting;
+            if !last {
+                io.deadline.at = connecting
+                    .at
+                    .min(Instant::now() + Duration::from_millis(1500));
+            }
+            if let Err(e) = connection.complete_io(&mut io).and_then(|_| io.check()) {
+                handshake_error = Some(e);
+                continue;
+            }
+            io.deadline = deadline;
+            return Ok(Box::new(rustls::StreamOwned::new(connection, io)));
+        }
+        connecting.check()?;
+        Err(handshake_error.unwrap_or(error))
     }
 
     fn check(&self) -> io::Result<()> {
-        if self.streaming {
+        if self.streaming.is_some() {
             check_cancelled(self.deadline.cancelled)
         } else {
             self.deadline.check()
@@ -302,19 +324,35 @@ impl<'a> SocketIo<'a> {
     }
 
     fn wait(&self, events: i16) -> io::Result<()> {
-        let slice = Instant::now() + IO_SLICE;
-        let until = if self.streaming {
-            slice
+        if let Some((wake, idle)) = &self.streaming {
+            let mut fds = [
+                libc::pollfd {
+                    fd: self.socket.as_raw_fd(),
+                    events,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: wake.read_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            if !crate::support::poll_until(&mut fds, Some(Instant::now() + *idle))
+                .map_err(io::Error::other)?
+            {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            if fds[1].revents != 0 {
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
         } else {
-            slice.min(self.deadline.at)
-        };
-        let ready = socket_ready(self.socket.as_raw_fd(), events, until)?;
-        self.check()?;
-        if self.streaming && !ready {
-            // Let the SSE consumer apply its own idle policy after the bounded prelude.
-            return Err(io::ErrorKind::TimedOut.into());
+            socket_ready(
+                self.socket.as_raw_fd(),
+                events,
+                self.deadline.at.min(Instant::now() + IO_SLICE),
+            )?;
         }
-        Ok(())
+        self.check()
     }
 }
 
@@ -358,16 +396,16 @@ impl Write for SocketIo<'_> {
 }
 
 pub(super) trait HttpIo: Read + Write {
-    fn start_streaming(&mut self);
+    fn start_streaming(&mut self, wake: Arc<crate::support::WakePipe>, idle: Duration);
 }
 impl HttpIo for SocketIo<'_> {
-    fn start_streaming(&mut self) {
-        self.streaming = true;
+    fn start_streaming(&mut self, wake: Arc<crate::support::WakePipe>, idle: Duration) {
+        self.streaming = Some((wake, idle));
     }
 }
 impl HttpIo for rustls::StreamOwned<rustls::ClientConnection, SocketIo<'_>> {
-    fn start_streaming(&mut self) {
-        self.sock.streaming = true;
+    fn start_streaming(&mut self, wake: Arc<crate::support::WakePipe>, idle: Duration) {
+        self.sock.start_streaming(wake, idle);
     }
 }
 
@@ -379,14 +417,18 @@ pub(super) struct HttpResponse<R> {
 }
 
 impl HttpResponse<Box<dyn HttpIo + '_>> {
-    pub(super) fn start_event_stream(&mut self) -> io::Result<()> {
+    pub(super) fn start_event_stream(
+        &mut self,
+        wake: Arc<crate::support::WakePipe>,
+        idle: Duration,
+    ) -> io::Result<()> {
         if !self.event_stream {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Invalid event stream media type",
             ));
         }
-        self.body.reader.get_mut().start_streaming();
+        self.body.reader.get_mut().start_streaming(wake, idle);
         Ok(())
     }
 }
@@ -593,8 +635,8 @@ pub(super) fn exchange<'a>(
     tls: &Arc<rustls::ClientConfig>,
     write_gate: Option<&'a Mutex<()>>,
 ) -> io::Result<HttpResponse<Box<dyn HttpIo + 'a>>> {
-    exchange_via(url, method, headers, body, tls, || {
-        SocketIo::open(deadline, write_gate, |d| resolve(url, d))
+    exchange_via(url, method, headers, body, deadline, tls, |tls| {
+        SocketIo::open(deadline, write_gate, |d| resolve(url, d), tls)
     })
 }
 
@@ -603,8 +645,14 @@ fn exchange_via<'a>(
     method: &str,
     headers: &[(&str, &str)],
     body: Option<&[u8]>,
+    deadline: HttpDeadline<'a>,
     tls: &Arc<rustls::ClientConfig>,
-    open: impl FnOnce() -> io::Result<SocketIo<'a>>,
+    open: impl FnOnce(
+        Option<(
+            &Arc<rustls::ClientConfig>,
+            rustls::pki_types::ServerName<'static>,
+        )>,
+    ) -> io::Result<Box<dyn HttpIo + 'a>>,
 ) -> io::Result<HttpResponse<Box<dyn HttpIo + 'a>>> {
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
@@ -632,9 +680,7 @@ fn exchange_via<'a>(
         let _ = write!(request, "Content-Length: {}\r\n", body.len());
     }
     request.push_str("\r\n");
-    let mut socket = open()?;
-    let deadline = socket.deadline;
-    let mut stream: Box<dyn HttpIo> = if url.scheme() == "https" {
+    let mut stream = if url.scheme() == "https" {
         // URL hosts bracket IPv6 literals; rustls expects the unbracketed IP.
         let host = url
             .host_str()
@@ -642,15 +688,9 @@ fn exchange_via<'a>(
             .trim_matches(['[', ']']);
         let name =
             rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(io::Error::other)?;
-        let mut connection =
-            rustls::ClientConnection::new(tls.clone(), name).map_err(io::Error::other)?;
-        socket.deadline = deadline.connecting();
-        connection.complete_io(&mut socket)?;
-        socket.check()?;
-        socket.deadline = deadline;
-        Box::new(rustls::StreamOwned::new(connection, socket))
+        open(Some((tls, name)))?
     } else {
-        Box::new(socket)
+        open(None)?
     };
     deadline.check()?;
     stream.write_all(request.as_bytes())?;
@@ -790,24 +830,37 @@ impl EgressClient {
         if url.scheme() != "https" || url.port() == Some(0) || url.fragment().is_some() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let response = exchange_via(url, "POST", headers, Some(body), &self.tls, || {
-            SocketIo::open(deadline, None, |d| {
-                let addresses = lookup(d)?;
-                for addr in &addresses {
-                    #[cfg(test)]
-                    if self.allow_loopback && addr.ip().to_canonical().is_loopback() {
-                        continue;
-                    }
-                    if !public_egress_ip(addr.ip()) {
-                        return Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            "Blocked egress address",
-                        ));
-                    }
-                }
-                Ok(addresses)
-            })
-        })?;
+        let response = exchange_via(
+            url,
+            "POST",
+            headers,
+            Some(body),
+            deadline,
+            &self.tls,
+            |tls| {
+                SocketIo::open(
+                    deadline,
+                    None,
+                    |d| {
+                        let addresses = lookup(d)?;
+                        for addr in &addresses {
+                            #[cfg(test)]
+                            if self.allow_loopback && addr.ip().to_canonical().is_loopback() {
+                                continue;
+                            }
+                            if !public_egress_ip(addr.ip()) {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::PermissionDenied,
+                                    "Blocked egress address",
+                                ));
+                            }
+                        }
+                        Ok(addresses)
+                    },
+                    tls,
+                )
+            },
+        )?;
         let outcome = if (200..300).contains(&response.status) {
             EgressResponse::Success(response.read_body(64 * 1024)?)
         } else {

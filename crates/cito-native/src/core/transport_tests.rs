@@ -43,7 +43,7 @@ fn rpc_and_sse_use_canonical_hub_request_paths() {
                 released
             );
         }
-        let server = thread::spawn(move || {
+        let server = thread::Builder::new().spawn(move || {
             for (method, path, content_type, body) in [
                 (
                     "POST",
@@ -65,7 +65,7 @@ fn rpc_and_sse_use_canonical_hub_request_paths() {
                 reader.read_exact(&mut request).unwrap();
                 write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
             }
-        });
+        }).unwrap();
         assert_eq!(
             client.rpc("fixture", &json!({})).unwrap(),
             json!({"seen":true})
@@ -116,7 +116,7 @@ fn oversized_sse_hints_drain_without_reconnect_and_keep_following_events() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let (closed, eof) = std::sync::mpsc::channel();
-    let server = thread::spawn(move || {
+    let server = thread::Builder::new().spawn(move || {
         let peer = accept_test_client(&listener).unwrap();
         let mut socket = bounded_io(&peer);
         let head = read_head(&mut BufReader::new(&mut socket), 16_384).unwrap();
@@ -132,7 +132,7 @@ fn oversized_sse_hints_drain_without_reconnect_and_keep_following_events() {
         socket.flush().unwrap();
         assert_eq!(socket.read(&mut [0; 1]).unwrap(), 0);
         closed.send(()).unwrap();
-    });
+    }).unwrap();
     let client = HubClient::new(
         "work".into(),
         json!({"url":format!("http://{address}")}),
@@ -225,6 +225,7 @@ fn sse_failures_back_off_and_auth_failures_wait_for_reconfiguration() {
     use std::os::fd::AsRawFd;
     for (status, token, role_denial) in [
         (503, Some("first"), false),
+        (409, Some("first"), false),
         (401, Some("first"), false),
         (403, Some("first"), false),
         (403, Some("first"), true),
@@ -235,7 +236,7 @@ fn sse_failures_back_off_and_auth_failures_wait_for_reconfiguration() {
         let stop = Arc::new(crate::support::WakePipe::new().unwrap());
         let stopped = stop.clone();
         let (sent, calls) = std::sync::mpsc::channel();
-        let server = thread::spawn(move || loop {
+        let server = thread::Builder::new().spawn(move || loop {
             let mut fds = [
                 libc::pollfd {
                     fd: listener.as_raw_fd(),
@@ -272,7 +273,7 @@ fn sse_failures_back_off_and_auth_failures_wait_for_reconfiguration() {
                 body.len()
             );
             sent.send(Instant::now()).unwrap();
-        });
+        }).unwrap();
         let mode = if role_denial {
             "oidc"
         } else if token.is_some() {
@@ -284,7 +285,7 @@ fn sse_failures_back_off_and_auth_failures_wait_for_reconfiguration() {
         let client = HubClient::new("work".into(), config.clone(), "alice", None);
         let worker = client.start_events().unwrap();
         let first = calls.recv_timeout(Duration::from_secs(2)).unwrap();
-        if matches!(status, 503 | 403) && !role_denial {
+        if matches!(status, 503 | 403 | 409) && !role_denial {
             let second = calls.recv_timeout(Duration::from_secs(2)).unwrap();
             let third = calls.recv_timeout(Duration::from_secs(2)).unwrap();
             assert!(second.duration_since(first) >= Duration::from_millis(200));
@@ -342,28 +343,30 @@ fn renewal_shares_authority_observations_and_updates_existing_rpc_clients() {
         renewed.auth_valid(),
         "A delayed rejection cannot reject new credentials"
     );
-    let server = thread::spawn(move || {
-        let mut socket = crate::core::http_boundary::accept_test_client(&listener).unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(2)))
+    let server = thread::Builder::new()
+        .spawn(move || {
+            let mut socket = crate::core::http_boundary::accept_test_client(&listener).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let head = crate::core::http_boundary::read_head(&mut reader, 65_536).unwrap();
+            assert_eq!(head.headers["authorization"], format!("Bearer {token}"));
+            let mut request = vec![0; head.length];
+            reader.read_exact(&mut request).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&request).unwrap(),
+                json!({"op":"fixture","params":{}})
+            );
+            let body = r#"{"ok":true,"result":{}}"#;
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
             .unwrap();
-        let mut reader = BufReader::new(&mut socket);
-        let head = crate::core::http_boundary::read_head(&mut reader, 65_536).unwrap();
-        assert_eq!(head.headers["authorization"], format!("Bearer {token}"));
-        let mut request = vec![0; head.length];
-        reader.read_exact(&mut request).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Value>(&request).unwrap(),
-            json!({"op":"fixture","params":{}})
-        );
-        let body = r#"{"ok":true,"result":{}}"#;
-        write!(
-            socket,
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        )
+        })
         .unwrap();
-    });
     old.rpc("fixture", &json!({})).unwrap();
     server.join().unwrap();
     renewed.reject_request(renewed.bearer().as_deref(), false);
@@ -380,7 +383,7 @@ fn renewal_shares_authority_observations_and_updates_existing_rpc_clients() {
         .starts_with("INVALID_INPUT:"));
     let url = url::Url::parse(old.config["url"].as_str().unwrap()).unwrap();
     assert!(
-        matches!(old.open_events(&url, renewed.bearer().as_deref(), &HTTP_TLS, &|| false), Err(e) if e.kind() == io::ErrorKind::InvalidInput)
+        matches!(old.open_events(&url, renewed.bearer().as_deref(), &HTTP_TLS, &|| false, Duration::from_secs(1)), Err(e) if e.kind() == io::ErrorKind::InvalidInput)
     );
 }
 
@@ -397,7 +400,7 @@ fn rpc_stream_and_observation_capabilities_do_not_overwrite_each_other() {
     let identity = client.identity.clone();
     let params = json!({"expected_control_revision":1,"paused":true});
     let update = params.clone();
-    let server = thread::spawn(move || {
+    let server = thread::Builder::new().spawn(move || {
         // Only simulate the split outage: the listener closes while SSE stays live.
         for (op, params) in [
             ("human_inbox_update", update),
@@ -421,7 +424,7 @@ fn rpc_stream_and_observation_capabilities_do_not_overwrite_each_other() {
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: ready\n\n")
             .unwrap();
         assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0);
-    });
+    }).unwrap();
     let updated = client.human_request("human_inbox_update", &params).unwrap();
     assert_eq!(updated["record"]["human_paused"], true);
     assert!(client.human_observation_current(Instant::now()));
@@ -649,56 +652,67 @@ fn egress_posts_to_pinned_socket_with_original_sni_and_never_redirects() {
     // cannot reach this server. The fixture certificate covers localhost, not its IP.
     let authority = format!("localhost:{}", redirect.local_addr().unwrap().port());
     let url = url::Url::parse(&format!("https://{authority}/path?key=example")).unwrap();
-    let server = thread::spawn(move || {
-        for status in [200, 307, 429, 201] {
-            let socket = accept_test_client(&listener).unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            let mut tls = rustls::StreamOwned::new(
-                rustls::ServerConnection::new(config.clone()).unwrap(),
-                socket,
-            );
-            let mut reader = BufReader::new(&mut tls);
-            let head = read_head(&mut reader, 4096).unwrap();
-            assert_eq!(head.method, "POST");
-            assert_eq!(head.target, "/path?key=example");
-            assert_eq!(head.headers["host"], authority);
-            assert_eq!(head.headers["content-type"], "application/json");
-            let mut body = vec![0; head.length];
-            reader.read_exact(&mut body).unwrap();
-            assert_eq!(body, b"{}");
-            assert_eq!(tls.conn.server_name(), Some("localhost"));
-            match status {
-                307 => write!(
+    let rejected = TcpListener::bind("127.0.0.1:0").unwrap();
+    let rejected_addr = rejected.local_addr().unwrap();
+    let server = thread::Builder::new()
+        .spawn(move || {
+            for status in [200, 307, 429, 201] {
+                // TCP succeeds on the first address but TLS fails before the POST.
+                let mut first = accept_test_client(&rejected).unwrap();
+                let mut hello = [0; 5];
+                bounded_io(&first).read_exact(&mut hello).unwrap();
+                assert_eq!(hello[0], 22);
+                first.write_all(b"not TLS").unwrap();
+                drop(first);
+                let socket = accept_test_client(&listener).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut tls = rustls::StreamOwned::new(
+                    rustls::ServerConnection::new(config.clone()).unwrap(),
+                    socket,
+                );
+                let mut reader = BufReader::new(&mut tls);
+                let head = read_head(&mut reader, 4096).unwrap();
+                assert_eq!(head.method, "POST");
+                assert_eq!(head.target, "/path?key=example");
+                assert_eq!(head.headers["host"], authority);
+                assert_eq!(head.headers["content-type"], "application/json");
+                let mut body = vec![0; head.length];
+                reader.read_exact(&mut body).unwrap();
+                assert_eq!(body, b"{}");
+                assert_eq!(tls.conn.server_name(), Some("localhost"));
+                match status {
+                    307 => write!(
                     tls,
                     "HTTP/1.1 307 Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n"
                 )
-                .unwrap(),
-                429 => tls
-                    .write_all(
-                        b"HTTP/1.1 429 Limited\r\nRetry-After: 2\r\nContent-Length: 0\r\n\r\n",
-                    )
                     .unwrap(),
-                _ => {
-                    // Chunked framing tests the decoded byte cap, not just Content-Length.
-                    write!(
-                        tls,
-                        "HTTP/1.1 {status} OK\r\nTransfer-Encoding: chunked\r\n\r\n10000\r\n"
-                    )
-                    .unwrap();
-                    tls.write_all(&[b'x'; 65_536]).unwrap();
-                    tls.write_all(if status == 200 {
-                        b"\r\n0\r\n\r\n"
-                    } else {
-                        b"\r\n1\r\ny\r\n0\r\n\r\n"
-                    })
-                    .unwrap();
+                    429 => tls
+                        .write_all(
+                            b"HTTP/1.1 429 Limited\r\nRetry-After: 2\r\nContent-Length: 0\r\n\r\n",
+                        )
+                        .unwrap(),
+                    _ => {
+                        // Chunked framing tests the decoded byte cap, not just Content-Length.
+                        write!(
+                            tls,
+                            "HTTP/1.1 {status} OK\r\nTransfer-Encoding: chunked\r\n\r\n10000\r\n"
+                        )
+                        .unwrap();
+                        tls.write_all(&[b'x'; 65_536]).unwrap();
+                        tls.write_all(if status == 200 {
+                            b"\r\n0\r\n\r\n"
+                        } else {
+                            b"\r\n1\r\ny\r\n0\r\n\r\n"
+                        })
+                        .unwrap();
+                    }
                 }
+                tls.flush().unwrap();
             }
-            tls.flush().unwrap();
-        }
-    });
+        })
+        .unwrap();
     let post = || {
         client.post_with_lookup(
             &url,
@@ -706,7 +720,7 @@ fn egress_posts_to_pinned_socket_with_original_sni_and_never_redirects() {
             b"{}",
             |deadline| {
                 assert!(deadline.at <= Instant::now() + Duration::from_secs(5));
-                Ok(vec![address])
+                Ok(vec![rejected_addr, address])
             },
         )
     };
@@ -778,21 +792,31 @@ fn https_events_require_a_trusted_certificate_for_the_requested_host() {
         ))
         .unwrap();
         let config = server_config.clone();
-        let server = thread::spawn(move || {
-            let socket = crate::core::http_boundary::accept_test_client(&listener).unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            let mut tls =
-                rustls::StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), socket);
-            assert!(
-                !matches!(tls.read(&mut [0]), Ok(1)),
-                "Received application data before authentication"
-            );
-        });
+        let server = thread::Builder::new()
+            .spawn(move || {
+                let socket = crate::core::http_boundary::accept_test_client(&listener).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut tls = rustls::StreamOwned::new(
+                    rustls::ServerConnection::new(config).unwrap(),
+                    socket,
+                );
+                assert!(
+                    !matches!(tls.read(&mut [0]), Ok(1)),
+                    "Received application data before authentication"
+                );
+            })
+            .unwrap();
         let client = HubClient::new("work".into(), json!({}), "alice", None);
         let error = client
-            .open_events(&url, Some("private"), trust, &|| false)
+            .open_events(
+                &url,
+                Some("private"),
+                trust,
+                &|| false,
+                Duration::from_secs(1),
+            )
             .err()
             .expect("TLS peer must be rejected");
         client.close();
@@ -819,7 +843,7 @@ fn https_events_resume_a_chunk_size_split_across_a_read_timeout() {
     ))
     .unwrap();
     let (resume, timed_out) = std::sync::mpsc::channel();
-    let server = thread::spawn(move || {
+    let server = thread::Builder::new().spawn(move || {
         let socket = crate::core::http_boundary::accept_test_client(&listener).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(2)))
@@ -834,12 +858,17 @@ fn https_events_resume_a_chunk_size_split_across_a_read_timeout() {
         tls.write_all(b"0\r\ndata: received\n\n\r\n0\r\n\r\n")
             .unwrap();
         tls.flush().unwrap();
-    });
+    }).unwrap();
     let client = HubClient::new("work".into(), json!({}), "alice", None);
-    let response = client.open_events(&url, None, &tls, &|| false).unwrap();
+    let idle = Duration::from_millis(180);
+    let response = client
+        .open_events(&url, None, &tls, &|| false, idle)
+        .unwrap();
     assert_eq!(response.status, 200);
     let mut body = response.body;
+    let start = Instant::now();
     let error = body.read(&mut [0; 64]).unwrap_err();
+    assert!(start.elapsed() >= idle, "no periodic idle wakeups");
     assert!(matches!(
         error.kind(),
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
@@ -852,13 +881,14 @@ fn https_events_resume_a_chunk_size_split_across_a_read_timeout() {
 }
 #[test]
 fn close_releases_quiet_https_subscription_within_budget() {
-    let (config, tls_config) = loopback_tls();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!(
-        "https://localhost:{}",
-        listener.local_addr().unwrap().port()
-    );
-    let server = thread::spawn(move || {
+    for wake_only in [false, true] {
+        let (config, tls_config) = loopback_tls();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "https://localhost:{}",
+            listener.local_addr().unwrap().port()
+        );
+        let server = thread::Builder::new().spawn(move || {
         let socket = crate::core::http_boundary::accept_test_client(&listener).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(2)))
@@ -872,19 +902,27 @@ fn close_releases_quiet_https_subscription_within_budget() {
         tls.flush().unwrap();
         // close() shuts down the underlying TCP socket even during a quiet TLS read.
         assert_eq!(tls.sock.read(&mut [0; 1]).unwrap(), 0);
-    });
-    let client = HubClient::new("work".into(), json!({"url":url}), "alice", None);
-    let revision = client.event_revision();
-    let worker = client
-        .start_events_with(Duration::from_secs(90), tls_config)
-        .unwrap();
-    client.wait_for_event(revision, Instant::now() + Duration::from_secs(2));
-    assert!(client.event_revision() > revision);
-    let start = Instant::now();
-    client.close();
-    worker.join().unwrap();
-    server.join().unwrap();
-    assert!(start.elapsed() < Duration::from_millis(200));
+    }).unwrap();
+        let client = HubClient::new("work".into(), json!({"url":url}), "alice", None);
+        let revision = client.event_revision();
+        let worker = client
+            .start_events_with(Duration::from_secs(90), tls_config)
+            .unwrap();
+        client.wait_for_event(revision, Instant::now() + Duration::from_secs(2));
+        assert!(client.event_revision() > revision);
+        let start = Instant::now();
+        // Wake the stream without setting closed: only the pipe can break this
+        // quiet read before its 90-second idle deadline.
+        if wake_only {
+            client.event_wake.lock().unwrap().as_ref().unwrap().notify();
+        } else {
+            client.close();
+        }
+        server.join().unwrap();
+        client.close();
+        worker.join().unwrap();
+        assert!(start.elapsed() < Duration::from_millis(200));
+    }
 }
 fn fixture(bind: &str, https: bool) -> (Fixture, HubClient) {
     let dir =
@@ -917,7 +955,7 @@ fn fixture(bind: &str, https: bool) -> (Fixture, HubClient) {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let target = f.server.address;
-        let worker = thread::spawn(move || {
+        let worker = thread::Builder::new().spawn(move || {
             while !stopped.load(Ordering::SeqCst) {
                 let socket = match listener.accept() {
                     Ok((socket, _)) => socket,
@@ -994,7 +1032,7 @@ fn fixture(bind: &str, https: bool) -> (Fixture, HubClient) {
                 tls.conn.send_close_notify();
                 tls.flush().unwrap();
             }
-        });
+        }).unwrap();
         f.tls = Some((stop, worker));
     }
     let mut client = HubClient::new("work".into(), json!({"url":url}), "alice", None);
@@ -1012,9 +1050,12 @@ fn slot_close_fences_http_write_on_an_already_connected_socket() {
         connect_at: None,
         cancelled: Some(&cancelled),
     };
-    let mut transport = SocketIo::open(deadline, Some(&client.event_wait.0), |_| {
-        Ok(vec![listener.local_addr()?])
-    })
+    let mut transport = SocketIo::open(
+        deadline,
+        Some(&client.event_wait.0),
+        |_| Ok(vec![listener.local_addr()?]),
+        None,
+    )
     .unwrap();
     let mut server = accept_test_client(&listener).unwrap();
     server
@@ -1045,7 +1086,9 @@ fn slot_close_cancels_https_rpc_during_handshake_before_request_write() {
     client.tls = tls;
     let (sent, received) = mpsc::channel();
     let worker = client.clone();
-    let thread = thread::spawn(move || sent.send(worker.rpc("fixture", &json!({}))).unwrap());
+    let thread = thread::Builder::new()
+        .spawn(move || sent.send(worker.rpc("fixture", &json!({}))).unwrap())
+        .unwrap();
     let mut peer = crate::core::http_boundary::accept_test_client(&listener).unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
     let mut record = [0; 5];
@@ -1101,20 +1144,22 @@ fn progressing_http_and_https_headers_cannot_extend_the_prelude_deadline() {
             listener.local_addr().unwrap().port()
         ))
         .unwrap();
-        let server = thread::spawn(move || {
-            let socket = crate::core::http_boundary::accept_test_client(&listener).unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            if https {
-                drip(rustls::StreamOwned::new(
-                    rustls::ServerConnection::new(server_tls).unwrap(),
-                    socket,
-                ));
-            } else {
-                drip(socket);
-            }
-        });
+        let server = thread::Builder::new()
+            .spawn(move || {
+                let socket = crate::core::http_boundary::accept_test_client(&listener).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                if https {
+                    drip(rustls::StreamOwned::new(
+                        rustls::ServerConnection::new(server_tls).unwrap(),
+                        socket,
+                    ));
+                } else {
+                    drip(socket);
+                }
+            })
+            .unwrap();
         let start = Instant::now();
         let result = exchange(
             &url,
@@ -1335,8 +1380,9 @@ fn http_rpc_response_status_and_error_envelopes() {
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let server =
-            thread::spawn(move || serve_rpc(&listener, "fixture", &json!({}), status, &body));
+        let server = thread::Builder::new()
+            .spawn(move || serve_rpc(&listener, "fixture", &json!({}), status, &body))
+            .unwrap();
         let client = HubClient::new(
             "work".into(),
             json!({"url":format!("http://{address}")}),
@@ -1357,16 +1403,18 @@ fn http_rpc_response_status_and_error_envelopes() {
 fn truncated_forbidden_directory_is_not_an_outage() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let server = thread::spawn(move || {
-        let peer = accept_test_client(&listener).unwrap();
-        let mut socket = bounded_io(&peer);
-        let mut reader = BufReader::new(&mut socket);
-        let head = read_head(&mut reader, 16384).unwrap();
-        reader.read_exact(&mut vec![0; head.length]).unwrap();
-        socket
-            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 42\r\n\r\n{")
-            .unwrap();
-    });
+    let server = thread::Builder::new()
+        .spawn(move || {
+            let peer = accept_test_client(&listener).unwrap();
+            let mut socket = bounded_io(&peer);
+            let mut reader = BufReader::new(&mut socket);
+            let head = read_head(&mut reader, 16384).unwrap();
+            reader.read_exact(&mut vec![0; head.length]).unwrap();
+            socket
+                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 42\r\n\r\n{")
+                .unwrap();
+        })
+        .unwrap();
     let client = HubClient::new(
         "work".into(),
         json!({"url":format!("http://{address}")}),
@@ -1597,6 +1645,24 @@ fn malformed_snapshot_pages_preserve_the_last_complete_observation() {
             assert_eq!(observe(), before);
         }
     }
+    // Ignored KV records still consume the aggregate budget, not just the
+    // current page or successfully decoded rows.
+    let ignored = vec![json!({"value_b64":""}); 16_385];
+    assert_eq!(
+        fetch(vec![
+            (
+                Value::Null,
+                json!({"entries":ignored,"next_cursor":"middle"})
+            ),
+            (
+                json!("middle"),
+                json!({"entries":ignored,"server_now_ms":999_999})
+            )
+        ])
+        .unwrap_err(),
+        "HUB_UNAVAILABLE: Directory snapshot budget exceeded"
+    );
+    assert_eq!(observe(), before);
     let mut first = page("first", 10_000, json!("middle"));
     first["entries"].as_array_mut().unwrap().extend(
         [json!([1]), json!({"title":"metadata"}), json!(null)]
@@ -1815,27 +1881,29 @@ fn replacement_sse_and_local_subscriptions_bump_event_revision_when_live() {
         None,
     );
     let (second_live_tx, second_live_rx) = mpsc::channel();
-    let server = thread::spawn(move || {
-        let mut first = crate::core::http_boundary::accept_test_client(&listener).unwrap();
-        read_head(&mut BufReader::new(bounded_io(&first)), 16_384).unwrap();
-        first
+    let server = thread::Builder::new()
+        .spawn(move || {
+            let mut first = crate::core::http_boundary::accept_test_client(&listener).unwrap();
+            read_head(&mut BufReader::new(bounded_io(&first)), 16_384).unwrap();
+            first
             .write_all(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
             )
             .unwrap();
-        drop(first);
+            drop(first);
 
-        let mut second = crate::core::http_boundary::accept_test_client(&listener).unwrap();
-        read_head(&mut BufReader::new(bounded_io(&second)), 16_384).unwrap();
-        second
+            let mut second = crate::core::http_boundary::accept_test_client(&listener).unwrap();
+            read_head(&mut BufReader::new(bounded_io(&second)), 16_384).unwrap();
+            second
             .write_all(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
             )
             .unwrap();
-        second.flush().unwrap();
-        second_live_tx.send(()).unwrap();
-        assert_eq!(bounded_io(&second).read(&mut [0; 1]).unwrap(), 0);
-    });
+            second.flush().unwrap();
+            second_live_tx.send(()).unwrap();
+            assert_eq!(bounded_io(&second).read(&mut [0; 1]).unwrap(), 0);
+        })
+        .unwrap();
     let initial = client.event_revision();
     let worker = client.start_events().unwrap();
     second_live_rx.recv_timeout(Duration::from_secs(2)).unwrap();

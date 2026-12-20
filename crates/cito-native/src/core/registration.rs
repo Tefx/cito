@@ -1148,7 +1148,7 @@ mod tests {
             let writer = super::super::database::Database::open(&root.join("state/state.sqlite"))?;
             let replacement = std::thread::scope(|scope| -> Result<Value, String> {
                 let pending=writer.transaction(|connection| {
-                    let pending=scope.spawn(||register_endpoint(&reopened,&client,"host",&json!({"about":"Concurrent refresh"}),&caller));
+                    let pending=std::thread::Builder::new().spawn_scoped(scope, ||register_endpoint(&reopened,&client,"host",&json!({"about":"Concurrent refresh"}),&caller)).map_err(|e| e.to_string())?;
                     let deadline=std::time::Instant::now()+std::time::Duration::from_secs(3);
                     loop {
                         if client.kv_get(&id)?.is_some_and(|(remote,_)|remote["about"]=="Concurrent refresh") { break; }

@@ -61,37 +61,52 @@ impl HubEngine {
         self.inner.db.transaction(|c| Self::reserve(c, plugin, 32))
     }
     fn reserve(c: &Connection, plugin: &ChannelPlugin, limit: usize) -> Result<Vec<Value>, String> {
-        let bindings = c.query(
-            "SELECT * FROM hub_human_channels WHERE plugin_id=? AND enabled=1",
-            &[json!(plugin.id)],
-        )?;
         let (service_cfg, _) = service(c, &plugin.id)?;
+        if !ready(plugin, &service_cfg, "hub") {
+            return Ok(Vec::new());
+        }
+        let mut remaining = MAX_RPC_BYTES;
         let now = now_ms();
         let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now);
         let mut sends = Vec::new();
         let in_flight=one(c,"SELECT COUNT(*) AS count FROM hub_channel_deliveries WHERE plugin_id=? AND status='in_flight' AND delivered_ms>?",&[json!(plugin.id),json!(now-60_000)])?.map(|row|n(&row,"count")).unwrap_or(0);
         let capacity = 32usize.saturating_sub(in_flight.max(0) as usize).min(limit);
-        for b in bindings {
-            if sends.len() >= capacity {
-                break;
-            }
-            if !ready(plugin, &service_cfg, "hub")
-                || !ready(plugin, &parse(&b, "user_config_json"), "user")
-            {
-                continue;
-            }
+        if capacity == 0 {
+            return Ok(sends);
+        }
+        c.query_while("SELECT principal_id,owner_user,user_config_json,last_delivered_seq FROM hub_human_channels WHERE plugin_id=? AND enabled=1", &[json!(plugin.id)], |b| {
+            let config = parse(&b, "user_config_json");
+            if !ready(plugin, &config, "user") { return Ok(true); }
             let (node, reg) = find_human(c, &b)?;
             if reg
                 .as_ref()
                 .is_some_and(|reg| reg["human_paused"] == true || reg["state"] == "UNLISTENED")
             {
-                continue;
+                return Ok(true);
             }
             let private = reg.as_ref().is_some_and(|reg| reg["scope"] == "self");
-            let rows=c.query(&format!("{SIGNAL_SELECT} WHERE created_ms>=?1 AND subject=?2 AND seq>?3 AND acked_at_ms IS NULL AND signal_id<>'' AND (NOT ?4 OR sender_principal_id IN (?5,?6)) AND NOT EXISTS(SELECT 1 FROM hub_channel_deliveries d WHERE d.plugin_id=?7 AND d.principal_id IN (?5,?6) AND d.seq=hub_signals.seq AND d.signal_id=hub_signals.signal_id AND (d.status IN ('delivered','failed_permanent','effect_unknown') OR d.status='in_flight' AND d.delivered_ms>?8 OR d.status='failed' AND d.next_retry_ms>?9)) ORDER BY seq LIMIT ?10"),&[json!(cutoff),json!(format!("cito.signal.{node}")),b["last_delivered_seq"].clone(),json!(private),b["principal_id"].clone(),json!(alternate_oidc_principal(s(&b,"principal_id"))),json!(plugin.id),json!(now-60_000),json!(now),json!(capacity-sends.len())])?;
+            // Fetch only metadata until the payload fits. Never materialize the entire
+            // payload page, or the hex projection used by the opaque stream API.
+            let rows=c.query("SELECT seq,signal_id,created_ms,length(CAST(data AS BLOB)) AS bytes FROM hub_signals WHERE created_ms>=?1 AND subject=?2 AND seq>?3 AND acked_at_ms IS NULL AND signal_id<>'' AND (NOT ?4 OR sender_principal_id IN (?5,?6)) AND NOT EXISTS(SELECT 1 FROM hub_channel_deliveries d WHERE d.plugin_id=?7 AND d.principal_id IN (?5,?6) AND d.seq=hub_signals.seq AND d.signal_id=hub_signals.signal_id AND (d.status IN ('delivered','failed_permanent','effect_unknown') OR d.status='in_flight' AND d.delivered_ms>?8 OR d.status='failed' AND d.next_retry_ms>?9)) ORDER BY seq LIMIT ?10",&[json!(cutoff),json!(format!("cito.signal.{node}")),b["last_delivered_seq"].clone(),json!(private),b["principal_id"].clone(),json!(alternate_oidc_principal(s(&b,"principal_id"))),json!(plugin.id),json!(now-60_000),json!(now),json!(capacity-sends.len())])?;
             for row in rows {
                 let id = s(&row, "signal_id");
-                let data = parse(&row, "data");
+                let size = n(&row,"bytes") as usize + s(&b,"user_config_json").len();
+                if size > remaining && !sends.is_empty() { return Ok(false); }
+                remaining = remaining.checked_sub(size).ok_or("Delivery exceeds reservation budget")?;
+                let mut already_sent_ids = Vec::new();
+                let mut fits = true;
+                c.query_while("SELECT external_msg_id FROM hub_channel_delivery_msgs WHERE plugin_id=? AND principal_id=? AND seq=? AND signal_id=? ORDER BY rowid", &[json!(plugin.id),b["principal_id"].clone(),row["seq"].clone(),json!(id)], |mut part| {
+                    let bytes = s(&part,"external_msg_id").len() + 1;
+                    fits = bytes <= remaining && already_sent_ids.len() < 8192;
+                    if fits { remaining -= bytes; already_sent_ids.push(part["external_msg_id"].take()); }
+                    Ok(fits)
+                })?;
+                if !fits {
+                    if sends.is_empty() { return Err("Delivery receipts exceed reservation budget".into()); }
+                    return Ok(false);
+                }
+                let raw = one(c, "SELECT CAST(data AS TEXT) AS data FROM hub_signals WHERE seq=?", &[row["seq"].clone()])?.ok_or("Missing delivery payload")?;
+                let data = parse(&raw, "data");
                 let token = random_id("delivery_")?;
                 let reserved_ms = now_ms();
                 let prior = one(c,
@@ -121,11 +136,10 @@ impl HubEngine {
                  RETURNING attempts",
                 &[json!(plugin.id),b["principal_id"].clone(),json!(id),row["seq"].clone(),data["from"]["listener_id"].clone(),json!(reserved_ms),json!(token),b["principal_id"].clone(),json!(alternate_oidc_principal(s(&b,"principal_id")))],
             )?.ok_or("Delivery reservation was not persisted")?;
-                let already_sent_ids=c.query("SELECT external_msg_id FROM hub_channel_delivery_msgs WHERE plugin_id=? AND principal_id=? AND seq=? AND signal_id=? ORDER BY rowid",&[json!(plugin.id),b["principal_id"].clone(),row["seq"].clone(),json!(id)])?.into_iter().map(|r|r["external_msg_id"].clone()).collect::<Vec<_>>();
                 let mut payload = data;
                 payload["created_at_ms"] = row["created_ms"].clone();
                 payload["to"] = json!({"listener_id":node});
-                let mut frame = json!({"op":"deliver","seq":row["seq"],"claim_until_ms":reserved_ms+60_000,"already_sent_ids":already_sent_ids,"delivery_id":token,"principal_id":b["principal_id"],"user":b["owner_user"],"config":parse(&b,"user_config_json"),"signal":payload});
+                let mut frame = json!({"op":"deliver","seq":row["seq"],"claim_until_ms":reserved_ms+60_000,"already_sent_ids":already_sent_ids,"delivery_id":token,"principal_id":b["principal_id"],"user":b["owner_user"],"config":config,"signal":payload});
                 match prior.as_ref().map(|row| s(row, "status")) {
                     Some("failed") => frame["retry_safe"] = json!(true),
                     Some("in_flight") => frame["unsettled_retry"] = json!(true),
@@ -136,7 +150,8 @@ impl HubEngine {
                 }
                 sends.push(frame);
             }
-        }
+            Ok(sends.len() < capacity)
+        })?;
         Ok(sends)
     }
     pub(super) fn delivery_result(&self, id: &str, f: &Value) -> Result<Value, String> {

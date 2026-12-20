@@ -1328,6 +1328,14 @@ mod event_push_tests {
         assert!(reg()["channels"]
             .get(format!("hub:push:{}", id.as_str().unwrap()))
             .is_none());
+        // Vacating a 410 endpoint must not create unbounded inactive history.
+        db.execute("WITH RECURSIVE ns(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ns WHERE n<7) INSERT INTO hub_event_subscriptions SELECT 'inactive-'||n, principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms FROM hub_event_subscriptions, ns WHERE subscription_id=?", std::slice::from_ref(&id)).unwrap();
+        let mut different = p.clone();
+        different["delivery"]["url"] = json!(format!("{}/other", s(&p["delivery"], "url")));
+        assert_eq!(
+            e.req("alice", "events/subscribe", different)["error"]["code"],
+            -32025
+        );
         assert_eq!(e.subscribe(p.clone(), true)["result"]["id"], id);
         e.send(&node, "old generation");
         let mut stale = e.peer.accept();
@@ -1797,6 +1805,49 @@ fn label_only_health_preserves_poll_error_and_notifies_on_changes() {
         json!({"service_label":"@sample"})
     );
     assert_eq!(sub.try_recv().unwrap(), json!({"type":"kv"}));
+}
+
+#[test]
+fn consumer_capacity_allows_reuse_and_deletion_but_not_blank_names() -> Result<(), String> {
+    let f = Fixture::new();
+    let add = |config| f.hub.rpc("consumer_add", &json!({"config":config}), None);
+    for key in ["name", "durable_name"] {
+        for name in [json!(""), json!("  "), json!(true)] {
+            assert!(add(json!({key:name})).is_err());
+        }
+    }
+    let first = add(json!({"name":"first"}))?;
+    f.hub.inner.db.execute("WITH RECURSIVE ns(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ns WHERE n+1<?) INSERT INTO hub_consumers(name,stream,start_seq,cursor_seq) SELECT n,'CITO_SIGNALS',1,1 FROM ns", &[json!(rpc::MAX_CONSUMERS)])?;
+    assert!(add(json!({})).unwrap_err().contains("limit"));
+    assert_eq!(add(json!({"durable_name":"first"}))?["name"], first["name"]);
+    f.hub
+        .rpc("consumer_delete", &json!({"name":"first"}), None)?;
+    assert!(add(json!({}))?["name"].is_string());
+    Ok(())
+}
+
+#[test]
+fn reservation_payload_budget_does_not_commit_an_unfetched_tail() -> Result<(), String> {
+    let f = Fixture::new();
+    let plugin = f.plugin();
+    let db = &f.hub.inner.db;
+    db.transaction(|c| {
+        let binding = json!({"principal_id":"none#alice","owner_user":"alice","plugin_id":"sample"});
+        attach(c,&binding,true,"workspace",Some(&plugin))?;
+        let (node,_) = find_human(c,&binding)?;
+        c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id) VALUES('none#alice','sample')", &[])?;
+        for id in ["first","second"] {
+            let payload = json!({"signal_id":id,"message":"x".repeat(MAX_RPC_BYTES/2)});
+            c.execute("INSERT INTO hub_signals(subject,signal_id,created_ms,data) VALUES(?,?,?,CAST(? AS BLOB))", &[json!(format!("cito.signal.{node}")),json!(id),json!(now_ms()),json!(payload.to_string())])?;
+        }
+        Ok(())
+    })?;
+    for id in ["first", "second"] {
+        let sends = f.hub.reserve_deliveries(&plugin)?;
+        assert_eq!(sends.len(), 1);
+        assert_eq!(sends[0]["signal"]["signal_id"], id);
+    }
+    Ok(())
 }
 
 #[test]

@@ -351,17 +351,37 @@ impl OidcVerifier {
     }
 
     pub fn verify(&self, token: &str) -> Result<Value, String> {
-        self.verify_inner(token, None, None)
-            .map(|(identity, _)| identity)
+        self.verify_request(token, false, &super::signals::shutdown_requested)
     }
 
     /// The audience set comes exclusively from operator configuration.
     pub fn verify_mcp(&self, token: &str) -> Result<Value, String> {
-        if self.mcp_audiences.is_empty() {
+        self.verify_request(token, true, &super::signals::shutdown_requested)
+    }
+
+    fn verify_request(
+        &self,
+        token: &str,
+        mcp: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value, String> {
+        if mcp && self.mcp_audiences.is_empty() {
             return Err("AUTH_UNAVAILABLE: MCP requires CITO_HUB_PUBLIC_URL in oidc mode".into());
         }
-        self.verify_inner(token, None, Some(&self.mcp_audiences))
-            .map(|(identity, _)| identity)
+        let deadline = HttpDeadline {
+            at: Instant::now() + Duration::from_secs(10),
+            connect_at: None,
+            cancelled: Some(cancelled),
+        };
+        let result = self.verify_inner(
+            token,
+            Some(deadline),
+            mcp.then_some(self.mcp_audiences.as_slice()),
+        );
+        deadline
+            .check()
+            .map_err(|_| "AUTH_UNAVAILABLE: OIDC verification interrupted")?;
+        result.map(|(identity, _)| identity)
     }
 
     pub(super) fn verify_with_deadline(
@@ -568,6 +588,54 @@ mod owner_tests {
 #[cfg(test)]
 mod tests {
     include!("../../tests/hub/auth_cases.rs");
+
+    #[test]
+    fn listener_shutdown_interrupts_an_inflight_jwks_fetch() {
+        use std::{
+            io::{Read, Write},
+            net::{TcpListener, TcpStream},
+        };
+        let keys = TcpListener::bind("127.0.0.1:0").unwrap();
+        let issuer = format!("http://{}", keys.local_addr().unwrap());
+        let mut auth =
+            HubAuth::new("oidc", None, Some(issuer.clone()), Some("client".into())).unwrap();
+        auth.verifier = Some(
+            auth.verifier
+                .take()
+                .unwrap()
+                .with_jwks_uri(format!("{issuer}/keys")),
+        );
+        let dir = std::env::temp_dir().join(crate::plugins::random_uuid_v4());
+        let hub = crate::hub::HubEngine::open(&dir).unwrap();
+        let server = hub.start_server("127.0.0.1", 0, auth).unwrap();
+        let (_, signer) = key_material(Algorithm::RS256);
+        let token = encode(
+            &Header::new(Algorithm::RS256),
+            &json!({"sub":"alice"}),
+            &signer,
+        )
+        .unwrap();
+        let mut request = TcpStream::connect(server.address).unwrap();
+        write!(
+            request,
+            "GET /v1/events HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\r\n",
+            server.address
+        )
+        .unwrap();
+        let mut blocked = crate::core::http_boundary::accept_test_client(&keys).unwrap();
+        blocked
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut bytes = [0; 10];
+        blocked.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"GET /keys ");
+        let start = Instant::now();
+        server.shutdown();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        blocked.read_to_end(&mut Vec::new()).unwrap();
+        hub.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn unreadable_jwks_preserves_verified_cache_and_rotation_recovers() {
@@ -836,6 +904,13 @@ impl HubAuth {
         health
     }
     pub fn authenticate(&self, headers: &HashMap<String, String>) -> Result<Value, String> {
+        self.authenticate_cancellable(headers, &super::signals::shutdown_requested)
+    }
+    pub(super) fn authenticate_cancellable(
+        &self,
+        headers: &HashMap<String, String>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value, String> {
         let user = headers
             .get("x-cito-user")
             .filter(|s| crate::core::primitives::validate_user(s))
@@ -849,7 +924,7 @@ impl HubAuth {
             .or_else(|| headers.get("x-cito-token").map(String::as_str))
             .ok_or("AUTHORIZATION_VIOLATION: bearer token required")?;
         if let Some(verifier) = &self.verifier {
-            return verifier.verify(bearer);
+            return verifier.verify_request(bearer, false, cancelled);
         }
         self.verify_static_token(bearer)?;
         let mut principal = super::identity::principal(&user);
@@ -866,11 +941,22 @@ impl HubAuth {
     }
 
     pub fn authenticate_mcp(&self, headers: &HashMap<String, String>) -> Result<Value, String> {
+        self.authenticate_mcp_cancellable(headers, &super::signals::shutdown_requested)
+    }
+    pub(super) fn authenticate_mcp_cancellable(
+        &self,
+        headers: &HashMap<String, String>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value, String> {
         if self.mode == "none" {
             return Ok(super::identity::principal("local"));
         }
         if let Some(verifier) = &self.verifier {
-            return verifier.verify_mcp(Self::bearer(headers).unwrap_or_default());
+            return verifier.verify_request(
+                Self::bearer(headers).unwrap_or_default(),
+                true,
+                cancelled,
+            );
         }
         self.verify_static_token(
             Self::bearer(headers).ok_or("AUTHORIZATION_VIOLATION: bearer token required")?,

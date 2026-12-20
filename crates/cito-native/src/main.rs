@@ -5,12 +5,14 @@ use plugins::{
 };
 use serde_json::{json, Value};
 use std::env;
-use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
+use std::io::{IsTerminal, Write};
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
+use std::time::Instant;
 
 fn merge(target: &mut Value, patch: &Value) {
     if let (Some(t), Some(p)) = (target.as_object_mut(), patch.as_object()) {
@@ -23,24 +25,93 @@ fn merge(target: &mut Value, patch: &Value) {
         }
     }
 }
-fn output(lock: &Mutex<()>, v: &Value) -> Result<(), String> {
-    let _guard = lock.lock().map_err(|_| "Output lock poisoned")?;
-    let mut out = std::io::stdout().lock();
-    writeln!(out, "{v}")
-        .and_then(|_| out.flush())
-        .map_err(|e| e.to_string())
+fn write_frame(
+    out: &mut (impl Write + AsRawFd),
+    value: &Value,
+    wake: &cito_native::support::WakePipe,
+    deadline: Instant,
+) -> Result<(), String> {
+    let fd = out.as_raw_fd();
+    // SAFETY: out owns the descriptor throughout the write. Restore the original
+    // flags because stdout can share an open file description with the launcher.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    let result = (|| {
+        let frame = format!("{value}\n");
+        let mut bytes = frame.as_bytes();
+        while !bytes.is_empty() {
+            if STDIO_STOP.load(Ordering::Acquire) || Instant::now() >= deadline {
+                return Err("MCP write cancelled or timed out".into());
+            }
+            match out.write(bytes) {
+                Ok(0) => return Err("MCP pipe closed".into()),
+                Ok(n) => bytes = &bytes[n..],
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    let mut fds = [
+                        libc::pollfd {
+                            fd,
+                            events: libc::POLLOUT,
+                            revents: 0,
+                        },
+                        libc::pollfd {
+                            fd: wake.read_fd(),
+                            events: libc::POLLIN,
+                            revents: 0,
+                        },
+                    ];
+                    if !cito_native::support::poll_until(&mut fds, Some(deadline))?
+                        || fds[1].revents != 0
+                    {
+                        return Err("MCP write cancelled or timed out".into());
+                    }
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(())
+    })();
+    // SAFETY: same live borrowed descriptor as above.
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags) } < 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    result
+}
+fn output(lock: &Mutex<std::fs::File>, v: &Value) -> Result<(), String> {
+    let mut out = lock.lock().map_err(|_| "Output lock poisoned")?;
+    let wake = STDIO_WAKE.get().ok_or("MCP transport unavailable")?;
+    write_frame(&mut *out, v, wake, Instant::now() + Duration::from_secs(10))
+        .inspect_err(|_| stdio_signal(0))
+}
+fn sidecar_env(keys: &[String], get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Value {
+    Value::Object(
+        keys.iter()
+            .filter_map(|key| {
+                let value = get(key)?.into_string().ok()?;
+                (!value.trim().is_empty()).then(|| (key.clone(), Value::String(value)))
+            })
+            .collect(),
+    )
 }
 struct Sidecar {
     child: Child,
     input: Arc<Mutex<Option<ChildStdin>>>,
+    stop: Arc<cito_native::support::WakePipe>,
+    reader: Option<std::thread::JoinHandle<()>>,
 }
 impl Drop for Sidecar {
     fn drop(&mut self) {
+        self.stop.notify();
         if let Ok(mut input) = self.input.lock() {
             input.take();
         }
         let _ = cito_native::support::wait_child_exit(&self.child, Duration::from_millis(100));
         let _ = cito_native::support::teardown_child_group(&mut self.child);
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
     }
 }
 static STDIO_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -66,23 +137,6 @@ fn pop_stdio_line(pending: &mut Vec<u8>) -> Result<Option<String>, String> {
         return Err("MCP line exceeds 1 MiB".into());
     }
     Ok(None)
-}
-fn read_sidecar_line(reader: &mut impl BufRead) -> std::io::Result<Option<String>> {
-    let mut line = String::new();
-    let n = reader.take(1_048_577).read_line(&mut line)?;
-    if n > 1_048_576 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "Sidecar line exceeds 1 MiB",
-        ));
-    }
-    if n > 0 && !line.ends_with('\n') {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::UnexpectedEof,
-            "Sidecar closed before newline",
-        ));
-    }
-    Ok((n > 0).then_some(line))
 }
 fn read_stdio_line(
     pending: &mut Vec<u8>,
@@ -125,6 +179,9 @@ fn read_stdio_line(
             .any(|fd| fd.revents & (libc::POLLERR | libc::POLLNVAL) != 0)
         {
             return Err("MCP input poll failed".into());
+        }
+        if fds[1].revents != 0 {
+            return Ok(None);
         }
         let mut bytes = [0u8; 8192];
         // SAFETY: the writable buffer spans exactly the length passed to read.
@@ -215,11 +272,18 @@ fn run_mcp_stdio() -> Result<(), String> {
         // SAFETY: getppid only reads the process parent.
         unsafe { libc::getppid() as u32 },
     );
-    let lock = Arc::new(Mutex::new(()));
+    let stdout = std::io::stdout()
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(|e| e.to_string())?;
+    let lock = Arc::new(Mutex::new(std::fs::File::from(stdout)));
     let initialized = Arc::new(AtomicBool::new(false));
     let mut capabilities = json!({});
     let mut sidecars = vec![];
     for plugin in plugins.agent_plugins() {
+        if STDIO_STOP.load(Ordering::Acquire) {
+            break;
+        }
         if !plugin
             .channel_env
             .as_ref()
@@ -230,7 +294,8 @@ fn run_mcp_stdio() -> Result<(), String> {
             continue;
         }
         let result = (|| -> Result<(Sidecar, Value), String> {
-            use std::os::{fd::AsRawFd, unix::process::CommandExt};
+            use std::os::unix::process::CommandExt;
+            let stop = Arc::new(cito_native::support::WakePipe::new()?);
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
             let mut cmd = plugins::plugin_command(plugin)?;
             let mut child = cmd
@@ -243,6 +308,8 @@ fn run_mcp_stdio() -> Result<(), String> {
             let input = child.stdin.take();
             let mut sidecar = Sidecar {
                 input: Arc::new(Mutex::new(None)),
+                stop: stop.clone(),
+                reader: None,
                 child,
             };
             let stdout = sidecar
@@ -250,45 +317,9 @@ fn run_mcp_stdio() -> Result<(), String> {
                 .stdout
                 .take()
                 .ok_or("Plugin stdout unavailable")?;
-            let request = json!({"op":"stdio_sidecar","endpoint_pid":endpoint,"cwd":env::current_dir().ok(),"state_dir":config.state_dir,"env":env::vars().collect::<std::collections::BTreeMap<_,_>>()});
+            let request = json!({"op":"stdio_sidecar","endpoint_pid":endpoint,"cwd":env::current_dir().ok(),"state_dir":config.state_dir,"env":sidecar_env(&plugin.caller_env, |key| env::var_os(key))});
             let mut input = input.ok_or("Plugin stdin unavailable")?;
-            let fd = input.as_raw_fd();
-            // SAFETY: input owns this live descriptor for the entire bounded write.
-            unsafe {
-                let flags = libc::fcntl(fd, libc::F_GETFL);
-                if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
-                    return Err(std::io::Error::last_os_error().to_string());
-                }
-            }
-            let bytes = format!("{request}\n").into_bytes();
-            let mut offset = 0;
-            while offset < bytes.len() {
-                if STDIO_STOP.load(std::sync::atomic::Ordering::Relaxed)
-                    || std::time::Instant::now() >= deadline
-                {
-                    return Err("Plugin startup cancelled or timed out".into());
-                }
-                match input.write(&bytes[offset..]) {
-                    Ok(0) => return Err("Plugin stdin closed".into()),
-                    Ok(n) => offset += n,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        let mut fds = [
-                            libc::pollfd {
-                                fd,
-                                events: libc::POLLOUT,
-                                revents: 0,
-                            },
-                            libc::pollfd {
-                                fd: wake.read_fd(),
-                                events: libc::POLLIN,
-                                revents: 0,
-                            },
-                        ];
-                        cito_native::support::poll_until(&mut fds, Some(deadline))?;
-                    }
-                    Err(error) => return Err(error.to_string()),
-                }
-            }
+            write_frame(&mut input, &request, wake, deadline)?;
             *sidecar
                 .input
                 .lock()
@@ -300,55 +331,69 @@ fn run_mcp_stdio() -> Result<(), String> {
             let ready_notice = ready_wake.clone();
             let out = lock.clone();
             let failures = failures.clone();
-            std::thread::spawn(move || {
-                let mut reader = BufReader::new(stdout);
-                let ready = read_sidecar_line(&mut reader)
-                    .map_err(|e| e.to_string())
-                    .and_then(|line| line.ok_or_else(|| "Plugin exited before ready".to_owned()))
-                    .and_then(|line| {
-                        serde_json::from_str::<Value>(&line).map_err(|e| e.to_string())
-                    });
-                let active = ready.as_ref().is_ok_and(|v| v["op"] == "ready");
-                let sent = tx.send(ready);
-                ready_notice.notify();
-                if !active || sent.is_err() {
-                    return;
-                }
-                loop {
-                    let frame = match read_sidecar_line(&mut reader) {
-                        Ok(Some(line)) => {
-                            serde_json::from_str::<Value>(&line).map_err(|error| error.to_string())
+            sidecar.reader = Some(
+                std::thread::Builder::new()
+                    .name("cito-sidecar".into())
+                    .spawn(move || {
+                        let mut pending = Vec::new();
+                        let mut next = || {
+                            let line =
+                                read_stdio_line(&mut pending, stdout.as_raw_fd(), stop.read_fd())?;
+                            if line.as_ref().is_some_and(|s| s.len() > 1_048_576) {
+                                return Err("Sidecar line exceeds 1 MiB".to_string());
+                            }
+                            Ok(line)
+                        };
+                        let ready = next()
+                            .map_err(|e| e.to_string())
+                            .and_then(|line| {
+                                line.ok_or_else(|| "Plugin exited before ready".to_owned())
+                            })
+                            .and_then(|line| {
+                                serde_json::from_str::<Value>(&line).map_err(|e| e.to_string())
+                            });
+                        let active = ready.as_ref().is_ok_and(|v| v["op"] == "ready");
+                        let sent = tx.send(ready);
+                        ready_notice.notify();
+                        if !active || sent.is_err() {
+                            return;
                         }
-                        Ok(None) => break,
-                        Err(error) => Err(error.to_string()),
-                    };
-                    let v = match frame {
-                        Ok(v) => v,
-                        Err(error) => {
-                            eprintln!("cito-mcp sidecar framing: {error}");
-                            break;
+                        loop {
+                            let frame = match next() {
+                                Ok(Some(line)) => serde_json::from_str::<Value>(&line)
+                                    .map_err(|error| error.to_string()),
+                                Ok(None) => break,
+                                Err(error) => Err(error.to_string()),
+                            };
+                            let v = match frame {
+                                Ok(v) => v,
+                                Err(error) => {
+                                    eprintln!("cito-mcp sidecar framing: {error}");
+                                    break;
+                                }
+                            };
+                            let Some(method) = v["method"].as_str() else {
+                                continue;
+                            };
+                            if v["jsonrpc"] != "2.0"
+                                || (method.starts_with("notifications/")
+                                    && !initialized.load(Ordering::Acquire))
+                            {
+                                continue;
+                            }
+                            if let Err(error) = output(&out, &v) {
+                                let _ = failures.send(format!("MCP stdout write failed: {error}"));
+                                STDIO_STOP.store(true, Ordering::Relaxed);
+                                wake.notify();
+                                break;
+                            }
                         }
-                    };
-                    let Some(method) = v["method"].as_str() else {
-                        continue;
-                    };
-                    if v["jsonrpc"] != "2.0"
-                        || (method.starts_with("notifications/")
-                            && !initialized.load(Ordering::Acquire))
-                    {
-                        continue;
-                    }
-                    if let Err(error) = output(&out, &v) {
-                        let _ = failures.send(format!("MCP stdout write failed: {error}"));
-                        STDIO_STOP.store(true, Ordering::Relaxed);
-                        wake.notify();
-                        break;
-                    }
-                }
-                if let Ok(mut input) = input.lock() {
-                    input.take();
-                }
-            });
+                        if let Ok(mut input) = input.lock() {
+                            input.take();
+                        }
+                    })
+                    .map_err(|e| format!("Cannot start sidecar reader: {e}"))?,
+            );
             let mut fds = [
                 libc::pollfd {
                     fd: ready_wake.read_fd(),
@@ -382,6 +427,14 @@ fn run_mcp_stdio() -> Result<(), String> {
     }
     let stdio_meta = json!({"endpoint_pid":endpoint,"caller_env":plugins.capture_caller_env()});
     let mut pending = Vec::new();
+    // Interrupt sidecar output before any error or EOF path joins the readers.
+    struct StopOutput;
+    impl Drop for StopOutput {
+        fn drop(&mut self) {
+            stdio_signal(0);
+        }
+    }
+    let stop_output = StopOutput;
     while let Some(line) = read_stdio_line(&mut pending, libc::STDIN_FILENO, wake.read_fd())? {
         let mut req = match cito_native::core::mcp_protocol::parse_json_rpc(line.as_bytes()) {
             Ok(req) => req,
@@ -416,12 +469,16 @@ fn run_mcp_stdio() -> Result<(), String> {
             if STDIO_STOP.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err("MCP transport stopped".into());
             }
+            // v115 Wave 2 wires core::plugins::http_post_mcp_cancellable
             http_post_mcp(
                 current.daemon_port,
                 &req.to_string(),
                 Duration::from_secs(60),
             )
         });
+        if STDIO_STOP.load(Ordering::Acquire) {
+            break;
+        }
         // Notifications are forwarded too; only an absent id suppresses stdout.
         if let Some(id) = req.get("id") {
             match result.and_then(|r| daemon_rpc_response(&r.body, r.status, id)) {
@@ -441,6 +498,7 @@ fn run_mcp_stdio() -> Result<(), String> {
             }?
         }
     }
+    drop(stop_output);
     drop(sidecars);
     failure.try_recv().map_or(Ok(()), Err)
 }
@@ -470,7 +528,12 @@ fn requested_usage(
 }
 
 fn main() {
-    let args: Vec<String> = env::args().collect();
+    let args: Vec<String> = env::args_os()
+        .map(|arg| {
+            arg.into_string()
+                .unwrap_or_else(|_| cli::exit_cli_error("cito", "Arguments must be UTF-8"))
+        })
+        .collect();
     let argv0 = args
         .first()
         .and_then(|s| Path::new(s).file_name())
@@ -600,16 +663,51 @@ mod framing_tests {
     }
     #[test]
     fn sidecar_lines_stop_at_the_budget() {
-        let mut reader = std::io::Cursor::new(b"{}\n{}\n");
-        assert_eq!(
-            read_sidecar_line(&mut reader).unwrap().as_deref(),
-            Some("{}\n")
-        );
-        assert_eq!(
-            read_sidecar_line(&mut reader).unwrap().as_deref(),
-            Some("{}\n")
-        );
-        assert!(read_sidecar_line(&mut reader).unwrap().is_none());
-        assert!(read_sidecar_line(&mut std::io::Cursor::new(vec![b'x'; 1_048_577])).is_err());
+        let (reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let wake = cito_native::support::WakePipe::new().unwrap();
+        writer.write_all(b"{}\n{}\n").unwrap();
+        drop(writer);
+        let mut pending = Vec::new();
+        for expected in [Some("{}\n"), Some("{}\n"), None] {
+            assert_eq!(
+                read_stdio_line(&mut pending, reader.as_raw_fd(), wake.read_fd())
+                    .unwrap()
+                    .as_deref(),
+                expected
+            );
+        }
+        assert!(read_stdio_line(
+            &mut vec![b'x'; 1_048_577],
+            reader.as_raw_fd(),
+            wake.read_fd()
+        )
+        .is_err());
+    }
+    #[test]
+    fn sidecar_env_omits_non_unicode_and_undeclared_hints() {
+        use std::os::unix::ffi::OsStringExt;
+        let values = sidecar_env(&["GOOD".into(), "BAD".into()], |key| {
+            Some(match key {
+                "GOOD" => "value".into(),
+                "BAD" => std::ffi::OsString::from_vec(vec![255]),
+                _ => panic!("Not allowlisted"),
+            })
+        });
+        assert_eq!(values, json!({"GOOD":"value"}));
+    }
+    #[test]
+    fn blocked_output_is_interrupted_by_wake() {
+        let (_reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let wake = cito_native::support::WakePipe::new().unwrap();
+        wake.notify();
+        let started = Instant::now();
+        assert!(write_frame(
+            &mut writer,
+            &json!("x".repeat(2_000_000)),
+            &wake,
+            started + Duration::from_secs(5)
+        )
+        .is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

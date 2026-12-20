@@ -222,7 +222,7 @@ pub struct HubClient {
     credential_revision: Arc<AtomicU64>,
     event_revision: Arc<AtomicU64>,
     event_wait: Arc<(Mutex<()>, std::sync::Condvar)>,
-    local_event_wake: Arc<Mutex<Option<Arc<crate::support::WakePipe>>>>,
+    event_wake: Arc<Mutex<Option<Arc<crate::support::WakePipe>>>>,
     directory_observed_at: Arc<Mutex<Option<Instant>>>,
     human_observed_at: Arc<Mutex<Option<Instant>>>,
     credentials: Arc<Mutex<ActiveCredential>>,
@@ -307,7 +307,7 @@ impl HubClient {
             credential_revision: Arc::default(),
             event_revision: Arc::new(AtomicU64::new(1)),
             event_wait: Arc::new((Mutex::new(()), std::sync::Condvar::new())),
-            local_event_wake: Arc::new(Mutex::new(None)),
+            event_wake: Arc::new(Mutex::new(None)),
             directory_observed_at: Arc::new(Mutex::new(None)),
             human_observed_at: Arc::new(Mutex::new(None)),
             closed: Arc::new(AtomicBool::new(false)),
@@ -350,6 +350,9 @@ impl HubClient {
     }
 
     fn rpc_inner(&self, op: &str, params: &Value) -> Result<Value, RpcError> {
+        self.rpc_until(op, params, Instant::now() + Duration::from_secs(10))
+    }
+    fn rpc_until(&self, op: &str, params: &Value, until: Instant) -> Result<Value, RpcError> {
         if self.closed.load(Ordering::SeqCst) {
             return Err("HUB_UNAVAILABLE: Hub disconnected".to_owned().into());
         }
@@ -378,7 +381,9 @@ impl HubClient {
         }
         let cancelled = || self.request_cancelled();
         let deadline = HttpDeadline {
-            at: Instant::now() + Duration::from_secs(if url.scheme() == "http" { 10 } else { 5 }),
+            at: until.min(
+                Instant::now() + Duration::from_secs(if url.scheme() == "http" { 10 } else { 5 }),
+            ),
             connect_at: None,
             cancelled: Some(&cancelled),
         };
@@ -609,7 +614,7 @@ impl HubClient {
         self.credential_revision = old.credential_revision.clone();
         self.event_revision = old.event_revision.clone();
         self.event_wait = old.event_wait.clone();
-        self.local_event_wake = old.local_event_wake.clone();
+        self.event_wake = old.event_wake.clone();
         self.directory_observed_at = old.directory_observed_at.clone();
         self.human_observed_at = old.human_observed_at.clone();
         self.closed = old.closed.clone();
@@ -871,7 +876,7 @@ impl HubClient {
         if let Ok(_guard) = self.event_wait.0.lock() {
             self.closed.store(true, Ordering::SeqCst);
             self.event_wait.1.notify_all();
-            if let Ok(wake) = self.local_event_wake.lock() {
+            if let Ok(wake) = self.event_wake.lock() {
                 if let Some(wake) = &*wake {
                     wake.notify();
                 }
@@ -884,6 +889,7 @@ impl HubClient {
         bearer: Option<&str>,
         tls: &Arc<rustls::ClientConfig>,
         cancelled: &'a dyn Fn() -> bool,
+        idle_timeout: Duration,
     ) -> io::Result<HttpResponse<Box<dyn HttpIo + 'a>>> {
         let auth = authorization(bearer)?;
         let mut headers = vec![
@@ -909,7 +915,16 @@ impl HubClient {
         )?;
         if response.status == 200 {
             deadline.check()?;
-            response.start_event_stream()?;
+            let mut wake = self
+                .event_wake
+                .lock()
+                .map_err(|_| io::Error::other("Event wake lock poisoned"))?;
+            if wake.is_none() {
+                *wake = Some(Arc::new(
+                    crate::support::WakePipe::new().map_err(io::Error::other)?,
+                ));
+            }
+            response.start_event_stream(wake.as_ref().unwrap().clone(), idle_timeout)?;
         }
         Ok(response)
     }
@@ -923,200 +938,214 @@ impl HubClient {
     ) -> Option<thread::JoinHandle<()>> {
         if let Some(local) = &self.local {
             let mut subscription = local.subscribe(Some(self.identity.clone())).ok()?;
-            if let Ok(mut wake) = self.local_event_wake.lock() {
-                *wake = Some(subscription.wake.clone());
-            }
             let client = self.clone();
-            client.stream_live.store(true, Ordering::SeqCst);
-            return Some(thread::spawn(move || {
-                while !client.closed.load(Ordering::SeqCst) {
-                    let mut fds = [libc::pollfd {
-                        fd: subscription.wake.read_fd(),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    }];
-                    let _ = crate::support::poll_until(&mut fds, None);
-                    subscription.wake.drain();
-                    let mut changed = false;
-                    let disconnected = loop {
-                        match subscription.try_recv() {
-                            Ok(_) => changed = true,
-                            Err(std::sync::mpsc::TryRecvError::Empty) => break false,
-                            Err(std::sync::mpsc::TryRecvError::Disconnected) => break true,
-                        }
-                    };
-                    if changed {
-                        client.mutation();
-                    }
-                    if disconnected && !client.closed.load(Ordering::SeqCst) {
-                        let Some(local) = &client.local else {
-                            client.mutation();
-                            break;
-                        };
-                        let Ok(next) = local.subscribe(Some(client.identity.clone())) else {
-                            client.mutation();
-                            break;
-                        };
-                        client
-                            .channel_connection_revision
-                            .fetch_add(1, Ordering::Release);
-                        subscription = next;
-                        if let Ok(mut wake) = client.local_event_wake.lock() {
-                            *wake = Some(subscription.wake.clone());
-                            if client.closed.load(Ordering::SeqCst) {
-                                subscription.wake.notify();
+            return thread::Builder::new()
+                .name("cito-local-events".into())
+                .spawn(move || {
+                    *client.event_wake.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(subscription.wake.clone());
+                    client.stream_live.store(true, Ordering::SeqCst);
+                    while !client.closed.load(Ordering::SeqCst) {
+                        let mut fds = [libc::pollfd {
+                            fd: subscription.wake.read_fd(),
+                            events: libc::POLLIN,
+                            revents: 0,
+                        }];
+                        let _ = crate::support::poll_until(&mut fds, None);
+                        subscription.wake.drain();
+                        let mut changed = false;
+                        let disconnected = loop {
+                            match subscription.try_recv() {
+                                Ok(_) => changed = true,
+                                Err(std::sync::mpsc::TryRecvError::Empty) => break false,
+                                Err(std::sync::mpsc::TryRecvError::Disconnected) => break true,
                             }
+                        };
+                        if changed {
+                            client.mutation();
                         }
-                        client.mutation();
+                        if disconnected && !client.closed.load(Ordering::SeqCst) {
+                            let Some(local) = &client.local else {
+                                client.mutation();
+                                break;
+                            };
+                            let Ok(next) = local.subscribe(Some(client.identity.clone())) else {
+                                client.mutation();
+                                break;
+                            };
+                            client
+                                .channel_connection_revision
+                                .fetch_add(1, Ordering::Release);
+                            subscription = next;
+                            if let Ok(mut wake) = client.event_wake.lock() {
+                                *wake = Some(subscription.wake.clone());
+                                if client.closed.load(Ordering::SeqCst) {
+                                    subscription.wake.notify();
+                                }
+                            }
+                            client.mutation();
+                        }
                     }
-                }
-                client.stream_live.store(false, Ordering::SeqCst);
-            }));
+                    client.stream_live.store(false, Ordering::SeqCst);
+                    client
+                        .event_wake
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take();
+                })
+                .map_err(|e| eprintln!("Cannot start local event worker: {e}"))
+                .ok();
         }
         let url =
             crate::core::primitives::hub_endpoint_url(string(&self.config, "url"), "/v1/events")
                 .ok()?;
         let client = self.clone();
-        Some(thread::spawn(move || {
-            let mut backoff = crate::support::RetryBackoff::default();
-            let mut reconnect = false;
-            let cancelled = || client.request_cancelled();
-            while !client.request_cancelled() {
-                let bearer = {
-                    let guard = client
-                        .event_wait
-                        .0
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    let _guard = client
-                        .event_wait
-                        .1
-                        .wait_while(guard, |_| {
-                            !cancelled()
-                                && client.credentials.lock().is_ok_and(|credential| {
-                                    client.admit_credentials(&credential).is_err()
-                                })
-                        })
-                        .unwrap_or_else(|e| e.into_inner());
-                    if cancelled() {
-                        break;
-                    }
-                    let Ok(credential) = client.credentials.lock() else {
-                        break;
-                    };
-                    if client.admit_credentials(&credential).is_err() {
-                        continue;
-                    }
-                    credential.bearer.clone()
-                };
-                let response = client.open_events(&url, bearer.as_deref(), &tls, &cancelled);
-                let status = response.as_ref().ok().map(|response| response.status);
-                if status == Some(401) {
-                    client.reject_request(bearer.as_deref(), false);
-                }
-                let body = match response {
-                    Ok(response) if response.status == 200 => Some(response.body),
-                    Ok(response)
-                        if response.status == 403 && client.config["authMode"] == "oidc" =>
-                    {
-                        if response
-                            .read_body(64 * 1024)
-                            .ok()
-                            .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
-                            .is_some_and(|value| oidc_role_denied(403, &value["error"]))
-                        {
-                            client.reject_request(bearer.as_deref(), true);
-                            reconnect = true;
+        thread::Builder::new()
+            .name("cito-remote-events".into())
+            .spawn(move || {
+                let mut backoff = crate::support::RetryBackoff::default();
+                let mut reconnect = false;
+                let cancelled = || client.request_cancelled();
+                while !client.request_cancelled() {
+                    let bearer = {
+                        let guard = client
+                            .event_wait
+                            .0
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let _guard = client
+                            .event_wait
+                            .1
+                            .wait_while(guard, |_| {
+                                !cancelled()
+                                    && client.credentials.lock().is_ok_and(|credential| {
+                                        client.admit_credentials(&credential).is_err()
+                                    })
+                            })
+                            .unwrap_or_else(|e| e.into_inner());
+                        if cancelled() {
+                            break;
+                        }
+                        let Ok(credential) = client.credentials.lock() else {
+                            break;
+                        };
+                        if client.admit_credentials(&credential).is_err() {
                             continue;
                         }
-                        None
+                        credential.bearer.clone()
+                    };
+                    let response =
+                        client.open_events(&url, bearer.as_deref(), &tls, &cancelled, idle_timeout);
+                    let status = response.as_ref().ok().map(|response| response.status);
+                    if status == Some(401) {
+                        client.reject_request(bearer.as_deref(), false);
                     }
-                    _ => None,
-                };
-                if let Some(body) = body {
-                    client.stream_live.store(true, Ordering::SeqCst);
-                    client.accept_static_token(&bearer);
-                    if reconnect {
-                        client.reconnect_revision.fetch_add(1, Ordering::Release);
-                        client
-                            .channel_connection_revision
-                            .fetch_add(1, Ordering::Release);
-                        client.mutation();
-                    }
-                    let mut reader = BufReader::new(body);
-                    let connected = Instant::now();
-                    let mut last_input = connected;
-                    // Only the SSE field name matters. Consume each fragment before
-                    // checking cancellation, even for an unterminated data line.
-                    let mut prefix = Vec::with_capacity(5);
-                    while !client.closed.load(Ordering::SeqCst)
-                        && last_input.elapsed() < idle_timeout
-                    {
-                        let bytes = match reader.fill_buf() {
-                            Ok([]) => break,
-                            Ok(bytes) => bytes,
-                            Err(e)
-                                if matches!(
-                                    e.kind(),
-                                    io::ErrorKind::TimedOut
-                                        | io::ErrorKind::WouldBlock
-                                        | io::ErrorKind::Interrupted
-                                ) =>
+                    let body = match response {
+                        Ok(response) if response.status == 200 => Some(response.body),
+                        Ok(response)
+                            if response.status == 403 && client.config["authMode"] == "oidc" =>
+                        {
+                            if response
+                                .read_body(64 * 1024)
+                                .ok()
+                                .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
+                                .is_some_and(|value| oidc_role_denied(403, &value["error"]))
                             {
-                                continue
+                                client.reject_request(bearer.as_deref(), true);
+                                reconnect = true;
+                                continue;
                             }
-                            Err(_) => break,
-                        };
-                        last_input = Instant::now();
-                        let newline = bytes.iter().position(|b| *b == b'\n');
-                        let n = newline.map_or(bytes.len(), |i| i + 1);
-                        prefix.extend_from_slice(&bytes[..n.min(5 - prefix.len())]);
-                        reader.consume(n);
-                        if newline.is_some() {
-                            if prefix == b"data:" {
-                                backoff.reset();
-                                client.mutation();
-                            } else if connected.elapsed() >= Duration::from_secs(30) {
-                                backoff.reset();
+                            None
+                        }
+                        _ => None,
+                    };
+                    if let Some(body) = body {
+                        client.stream_live.store(true, Ordering::SeqCst);
+                        client.accept_static_token(&bearer);
+                        if reconnect {
+                            client.reconnect_revision.fetch_add(1, Ordering::Release);
+                            client
+                                .channel_connection_revision
+                                .fetch_add(1, Ordering::Release);
+                            client.mutation();
+                        }
+                        let mut reader = BufReader::new(body);
+                        let connected = Instant::now();
+                        let mut last_input = connected;
+                        // Only the SSE field name matters. Consume each fragment before
+                        // checking cancellation, even for an unterminated data line.
+                        let mut prefix = Vec::with_capacity(5);
+                        while !client.closed.load(Ordering::SeqCst)
+                            && last_input.elapsed() < idle_timeout
+                        {
+                            let bytes = match reader.fill_buf() {
+                                Ok([]) => break,
+                                Ok(bytes) => bytes,
+                                Err(e)
+                                    if matches!(
+                                        e.kind(),
+                                        io::ErrorKind::TimedOut
+                                            | io::ErrorKind::WouldBlock
+                                            | io::ErrorKind::Interrupted
+                                    ) =>
+                                {
+                                    continue
+                                }
+                                Err(_) => break,
+                            };
+                            last_input = Instant::now();
+                            let newline = bytes.iter().position(|b| *b == b'\n');
+                            let n = newline.map_or(bytes.len(), |i| i + 1);
+                            prefix.extend_from_slice(&bytes[..n.min(5 - prefix.len())]);
+                            reader.consume(n);
+                            if newline.is_some() {
+                                if prefix == b"data:" {
+                                    backoff.reset();
+                                    client.mutation();
+                                } else if connected.elapsed() >= Duration::from_secs(30) {
+                                    backoff.reset();
+                                }
+                                prefix.clear();
                             }
-                            prefix.clear();
                         }
                     }
+                    client.stream_live.store(false, Ordering::SeqCst);
+                    reconnect = true;
+                    if status == Some(401) {
+                        let guard = client
+                            .event_wait
+                            .0
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let _guard = client
+                            .event_wait
+                            .1
+                            .wait_while(guard, |_| {
+                                !client.closed.load(Ordering::SeqCst)
+                                    && client.credentials.lock().is_ok_and(|credential| {
+                                        credential.bearer == bearer
+                                            && credential.rejection.is_some()
+                                    })
+                            })
+                            .unwrap_or_else(|e| e.into_inner());
+                        continue;
+                    }
+                    if client.closed.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if let Ok(guard) = client.event_wait.0.lock() {
+                        let _ =
+                            client
+                                .event_wait
+                                .1
+                                .wait_timeout_while(guard, backoff.failed(), |_| {
+                                    !client.closed.load(Ordering::SeqCst)
+                                });
+                    }
                 }
-                client.stream_live.store(false, Ordering::SeqCst);
-                reconnect = true;
-                if matches!(status, Some(401 | 409)) {
-                    let guard = client
-                        .event_wait
-                        .0
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    let _guard = client
-                        .event_wait
-                        .1
-                        .wait_while(guard, |_| {
-                            !client.closed.load(Ordering::SeqCst)
-                                && client.credentials.lock().is_ok_and(|credential| {
-                                    credential.bearer == bearer
-                                        && (status != Some(401) || credential.rejection.is_some())
-                                })
-                        })
-                        .unwrap_or_else(|e| e.into_inner());
-                    continue;
-                }
-                if client.closed.load(Ordering::SeqCst) {
-                    break;
-                }
-                if let Ok(guard) = client.event_wait.0.lock() {
-                    let _ = client
-                        .event_wait
-                        .1
-                        .wait_timeout_while(guard, backoff.failed(), |_| {
-                            !client.closed.load(Ordering::SeqCst)
-                        });
-                }
-            }
-        }))
+            })
+            .map_err(|e| eprintln!("Cannot start remote event worker: {e}"))
+            .ok()
     }
     pub fn human_request(&self, op: &str, params: &Value) -> Result<Value, String> {
         let _update = self
@@ -1213,8 +1242,23 @@ impl HubClient {
             .map_err(|_| "STATE_ERROR: Directory update lock poisoned")?;
         let mut cursor: Option<String> = None;
         let mut rows = Vec::new();
+        // Charge the entire wire page, including ignored KV records and advancing empty pages.
+        let mut remaining = 32 * 1024 * 1024usize;
+        let mut pages = 0;
+        let mut records = 32_768usize;
+        let until = Instant::now() + Duration::from_secs(30);
+        let exhausted = "HUB_UNAVAILABLE: Directory snapshot budget exceeded";
         let server_now = loop {
-            let raw = self.rpc("kv_snapshot", &json!({"after_key":cursor}))?;
+            if pages >= 128 || Instant::now() >= until {
+                return Err(exhausted.into());
+            }
+            let raw = self
+                .rpc_until("kv_snapshot", &json!({"after_key":cursor}), until)
+                .map_err(|error| error.message)?;
+            pages += 1;
+            remaining = remaining
+                .checked_sub(raw.to_string().len())
+                .ok_or(exhausted)?;
             if !raw["next_cursor"].is_null() && !raw["next_cursor"].is_string() {
                 return Err("HUB_UNAVAILABLE: Invalid snapshot cursor".into());
             }
@@ -1222,6 +1266,7 @@ impl HubClient {
                 .as_array()
                 .or_else(|| raw["entries"].as_array())
                 .ok_or("HUB_UNAVAILABLE: Missing directory entries")?;
+            records = records.checked_sub(items.len()).ok_or(exhausted)?;
             for item in items {
                 if let Some(id) = item["listener_id"].as_str() {
                     if !id.is_empty() {

@@ -189,6 +189,9 @@ fn plugin_request_owned(
     })
 }
 
+const ACK_PAGE: &str = "SELECT hub,listener_id,seq,signal_id,hub_url,principal_id FROM local_signals
+    WHERE hub=? AND listener_id=? AND acknowledged_at_ms IS NULL AND seq BETWEEN ? AND ? ORDER BY seq DESC";
+
 pub fn poll_listener(
     local: &LocalState,
     client: &HubClient,
@@ -313,10 +316,23 @@ pub fn poll_listener(
             }
         }
         // Transport settlement also consumes malformed or misaddressed payloads.
-        client.rpc(
+        if let Err(error) = client.rpc(
             "consumer_ack",
             &json!({"stream":"CITO_SIGNALS","name":name,"seq":seq}),
-        )?;
+        ) {
+            // NOT_FOUND can also mean a deleted consumer. Continue only if
+            // the Hub confirms retention removed this row since the fetch.
+            if ErrorCode::from_wire(coded_error(&error).0) != Some(ErrorCode::NotFound)
+                || !client.rpc(
+                    "stream_get_message",
+                    &json!({"stream":"CITO_SIGNALS","seqs":[seq]}),
+                )?["messages"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+            {
+                return Err(error);
+            }
+        }
     }
     // Business acknowledgments can arrive after transport cursor advancement. Reconcile
     // unread rows from durable stream metadata even when no new backlog item is emitted.
@@ -326,10 +342,22 @@ pub fn poll_listener(
         let listener = current_listener(db, hub, id)?;
         check_listener(&listener, row)?;
         let mut page = Vec::new();
-        db.query_while("SELECT hub,listener_id,seq,signal_id,hub_url,principal_id FROM local_signals WHERE hub=? AND listener_id=? AND acknowledged_at_ms IS NULL ORDER BY seq>=?,seq DESC", &[json!(hub),json!(id),listener["ack_scan_seq"].clone()], |s| {
-            if super::state::signal_matches_listener(&s, &listener) { page.push(s); }
-            Ok(page.len() < 128)
-        })?;
+        let cursor = listener["ack_scan_seq"].as_i64().unwrap_or(0);
+        for (low, high) in [(1, cursor.saturating_sub(1)), (cursor.max(1), i64::MAX)] {
+            if low > high || page.len() == 128 {
+                continue;
+            }
+            db.query_while(
+                ACK_PAGE,
+                &[json!(hub), json!(id), json!(low), json!(high)],
+                |s| {
+                    if super::state::signal_matches_listener(&s, &listener) {
+                        page.push(s);
+                    }
+                    Ok(page.len() < 128)
+                },
+            )?;
+        }
         Ok(page)
     })?;
     if !pending.is_empty() {
@@ -456,6 +484,9 @@ fn dispatch_listener(
     let batch = client
         .with_current(|| local.claim_wake_batch_for(hub, row, qualify, client.route_trust()))?;
     if batch.is_empty() {
+        // A competing dispatcher can leave a due retry behind. Defer only that
+        // due work, never shorten an already scheduled passive fallback.
+        client.with_current(|| local.db.execute("UPDATE wake_retries SET retry_at_ms=?1+1500 WHERE hub=?2 AND listener_id=?3 AND retry_at_ms<=?1 AND EXISTS(SELECT 1 FROM local_listeners WHERE hub=?2 AND listener_id=?3 AND binding_generation=?4 AND owner_token=?5 AND dispatcher_token IS NOT NULL AND lease_until_ms>?1)", &[json!(now_ms()),json!(hub),json!(id),row["binding_generation"].clone(),row["owner_token"].clone()]))?;
         return Ok(());
     }
     let first = &batch[0];

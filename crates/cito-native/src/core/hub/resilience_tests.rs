@@ -133,12 +133,53 @@ fn failed_worker_boundary(blocked_input: bool) -> (HubEngine, PathBuf, mpsc::Sen
 }
 
 #[test]
+fn partial_channel_frames_retire_the_process_and_fence_later_writes() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(crate::plugins::random_uuid_v4());
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let start = |command: &str| {
+        let plugin = hub_plugins::test_descriptor(
+            &dir,
+            "sample",
+            vec!["/bin/sh".into(), "-c".into(), command.into()],
+            json!({}),
+        );
+        let (tx, rx) = mpsc::channel();
+        let process = ChannelProcess::spawn(
+            &plugin,
+            Arc::new(move |frame| {
+                let _ = tx.send(frame);
+                None
+            }),
+        )?;
+        Ok::<_, String>((process, rx))
+    };
+    let (output, exited) = start("printf '{'; exec sleep 30")?;
+    let (input, _) = start("exec sleep 30")?;
+    let (started, error) = input
+        .send_tracked(&json!({"value":"x".repeat(512*1024)}))
+        .unwrap_err();
+    assert!(started && error.contains("timed out"), "{error}");
+    assert_eq!(
+        exited.recv_timeout(Duration::from_secs(2)).unwrap()["op"],
+        "process_exit"
+    );
+    for process in [input, output] {
+        assert!(!process.alive());
+        assert!(!process.send_tracked(&json!({"op":"test"})).unwrap_err().0);
+        process.shutdown();
+    }
+    std::fs::remove_dir_all(dir).map_err(|e| e.to_string())
+}
+
+#[test]
 fn shutdown_at_failed_tick_wait_boundary_is_prompt() {
     for blocked_input in [false, true] {
         let (hub, dir, resume) = failed_worker_boundary(blocked_input);
         let closing = hub.clone();
         let started = std::time::Instant::now();
-        let shutdown = thread::spawn(move || closing.shutdown());
+        let shutdown = thread::Builder::new()
+            .spawn(move || closing.shutdown())
+            .unwrap();
         while !hub.inner.closed.load(Ordering::SeqCst) {
             assert!(started.elapsed() < Duration::from_secs(1));
             thread::yield_now();

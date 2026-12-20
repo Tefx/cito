@@ -190,16 +190,20 @@ impl Fixture {
         );
         let worker = Worker {
             release: self.dir.join("release"),
-            thread: Some(thread::spawn(move || {
-                dispatch_listener(
-                    &state,
-                    &client,
-                    &row,
-                    &plugin,
-                    &dir,
-                    Duration::from_millis(150),
-                )
-            })),
+            thread: Some(
+                thread::Builder::new()
+                    .spawn(move || {
+                        dispatch_listener(
+                            &state,
+                            &client,
+                            &row,
+                            &plugin,
+                            &dir,
+                            Duration::from_millis(150),
+                        )
+                    })
+                    .map_err(|e| e.to_string())?,
+            ),
         };
         wait_until(|| self.dir.join("entered").exists(), Duration::from_secs(3)).map_err(|e| {
             format!(
@@ -336,7 +340,7 @@ fn poll_drains_one_backlog_page_from_consumer_add() -> Result<(), String> {
     let (signal, seq) = f.publish("expiring")?;
     let hub = f.engine.clone();
     let identity = f.client.identity.clone();
-    let server = thread::spawn(move || {
+    let server = thread::Builder::new().spawn(move || {
         for (index, expected) in [
             "consumer_add",
             "kv_get",
@@ -381,7 +385,7 @@ fn poll_drains_one_backlog_page_from_consumer_add() -> Result<(), String> {
             let body = json!({"ok":true,"result":result}).to_string();
             write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
         }
-    });
+    }).map_err(|e| e.to_string())?;
     let client = HubClient::new(
         "local".into(),
         json!({"url":format!("http://{address}")}),
@@ -1850,6 +1854,89 @@ fn poll_ignores_payload_ack_and_observes_only_the_hub_receipt() -> Result<(), St
         .db
         .query("SELECT 1 FROM pending_hub_acks", &[])?
         .is_empty());
+    Ok(())
+}
+
+#[test]
+fn retention_during_transport_ack_does_not_strand_fresh_work() -> Result<(), String> {
+    let f = Fixture::new()?;
+    let (_, seq) = f.publish("expired")?;
+    f.publish("fresh")?;
+    let db = f.hub_db()?;
+    let mut admitted = Vec::new();
+    poll_listener(&f.state, &f.client, &f.row, None, &f.dir, |s| {
+        admitted.push(s["signal_id"].clone());
+        if s["signal_id"] == "expired" {
+            db.execute(
+                "UPDATE hub_signals SET created_ms=0 WHERE seq=?",
+                &[json!(seq)],
+            )
+            .unwrap();
+        }
+    })?;
+    assert_eq!(admitted, [json!("expired"), json!("fresh")]);
+    assert_eq!(
+        db.query("SELECT seq FROM hub_consumer_acks", &[])?,
+        [json!({"seq":seq+1})]
+    );
+    Ok(())
+}
+
+#[test]
+fn missing_consumer_is_not_mistaken_for_expired_signal() -> Result<(), String> {
+    let f = Fixture::new()?;
+    f.publish("retained")?;
+    let db = f.hub_db()?;
+    let error = poll_listener(&f.state, &f.client, &f.row, None, &f.dir, |_| {
+        db.execute("DELETE FROM hub_consumers", &[]).unwrap();
+    })
+    .unwrap_err();
+    assert!(error.starts_with("NOT_FOUND:"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn dispatch_contention_defers_due_work_without_shortening_backoff() -> Result<(), String> {
+    let f = Fixture::seeded(&["held"])?;
+    f.state
+        .claim_wake_batch_for("local", &f.row, false, f.client.route_trust())?;
+    f.state.schedule_wake_retry_for(&f.row, 0)?;
+    let before = now_ms();
+    f.dispatch(&f.plugin(DELIVER))?;
+    assert!(f.retries()?[0]["retry_at_ms"].as_u64().unwrap() >= before + 1500);
+    f.state.schedule_wake_retry_for(&f.row, 30_500)?;
+    let scheduled = f.retries()?;
+    f.dispatch(&f.plugin(DELIVER))?;
+    assert_eq!(f.retries()?, scheduled);
+    assert!(f.requests()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn ack_page_uses_a_partial_range_index_even_after_v7_upgrade() -> Result<(), String> {
+    let f = Fixture::seeded(&["current"])?;
+    f.state.db.execute("DROP INDEX signals_ack_page", &[])?;
+    let state = LocalState::open(&f.dir)?;
+    assert_eq!(
+        state.db.query("PRAGMA user_version", &[])?[0]["user_version"],
+        7
+    );
+    let plan = state.db.query(
+        &format!("EXPLAIN QUERY PLAN {ACK_PAGE}"),
+        &[json!("local"), json!(f.listener_id()), json!(1), json!(10)],
+    )?;
+    assert!(
+        plan.iter()
+            .any(|r| string(r, "detail").contains("signals_ack_page")
+                && string(r, "detail").contains("seq>")),
+        "{plan:?}"
+    );
+    assert!(
+        !plan
+            .iter()
+            .any(|r| string(r, "detail").contains("TEMP B-TREE")),
+        "{plan:?}"
+    );
     Ok(())
 }
 

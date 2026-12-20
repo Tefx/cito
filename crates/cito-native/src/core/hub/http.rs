@@ -107,10 +107,10 @@ impl HubEngine {
 /// Own the bound port and wake pipe before committing a configuration change.
 /// No connections are served with candidate credentials until `start`.
 pub(in crate::core) struct PreparedHubServer {
-    listener: Arc<TcpListener>,
     pub(in crate::core) address: SocketAddr,
-    auth: Arc<HubAuth>,
-    wake: Arc<crate::support::WakePipe>,
+    // Drop the sender before joining the parked listener if preparation is abandoned.
+    activate: mpsc::Sender<HubEngine>,
+    server: HubServer,
 }
 impl PreparedHubServer {
     pub(in crate::core) fn prepare(
@@ -140,133 +140,133 @@ impl PreparedHubServer {
     fn new(listener: Arc<TcpListener>, auth: Arc<HubAuth>) -> Result<Self, String> {
         let address = listener.local_addr().map_err(|e| e.to_string())?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-        Ok(Self {
-            listener,
-            address,
-            auth,
-            wake: Arc::new(crate::support::WakePipe::new()?),
-        })
-    }
-    pub(in crate::core) fn start(self, engine: &HubEngine) -> HubServer {
-        let Self {
-            listener,
-            address,
-            auth,
-            wake,
-        } = self;
+        let wake = Arc::new(crate::support::WakePipe::new()?);
+        let (activate, start) = mpsc::channel::<HubEngine>();
         let bound = Arc::downgrade(&listener);
         let running = Arc::new(AtomicBool::new(true));
         let sockets = Arc::new(Mutex::new(HashMap::<u64, TcpStream>::new()));
-        let (engine, lifetime, ss) = (
-            engine.clone(),
+        let (lifetime, ss) = (
             ListenerLifetime(running.clone(), wake.clone()),
             sockets.clone(),
         );
-        let handle = thread::spawn(move || {
-            let mut workers = Vec::new();
-            let sse_workers = SseWorkers::default();
-            let mut next_socket = 0u64;
-            while lifetime.0.load(Ordering::Acquire) {
-                let mut ready = [
-                    libc::pollfd {
-                        fd: listener.as_raw_fd(),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    },
-                    libc::pollfd {
-                        fd: lifetime.1.read_fd(),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    },
-                ];
-                if crate::support::poll_until(&mut ready, None).is_err()
-                    || !lifetime.0.load(Ordering::Acquire)
-                {
-                    break;
-                }
-                reap_finished(&mut workers);
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        if !lifetime.0.load(Ordering::Acquire) {
-                            let _ = stream.shutdown(Shutdown::Both);
-                            break;
-                        }
-                        if workers.len() >= MAX_RPC_WORKERS {
-                            let mut stream = stream;
-                            write_error(
-                                &mut stream,
-                                ErrorCode::Unavailable,
-                                "Too many connections",
-                                None,
-                            );
-                            continue;
-                        }
-                        next_socket += 1;
-                        let socket_id = next_socket;
-                        let Ok(clone) = stream.try_clone() else {
-                            continue;
-                        };
-                        let Ok(mut list) = ss.lock() else {
-                            break;
-                        };
-                        list.insert(socket_id, clone);
-                        drop(list);
-                        let (e, a, s) = (engine.clone(), auth.clone(), lifetime.0.clone());
-                        let shutdown_wake = lifetime.1.clone();
-                        let sse = sse_workers.clone();
-                        let connection = ConnectionSlot {
-                            id: socket_id,
-                            sockets: ss.clone(),
-                        };
-                        match thread::Builder::new()
-                            .name("cito-hub-rpc".into())
-                            .spawn(move || {
-                                handle_http(
-                                    stream,
-                                    e,
-                                    a,
-                                    s,
-                                    address,
-                                    (shutdown_wake, &sse, connection),
-                                );
-                            }) {
-                            Ok(worker) => workers.push(worker),
-                            Err(error) => {
-                                eprintln!("cito hub: cannot start request worker: {error}")
-                            }
-                        }
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                    Err(e) => {
-                        eprintln!("cito hub: accept: {e}");
+        let handle = thread::Builder::new()
+            .name("cito-hub-listener".into())
+            .spawn(move || {
+                let Ok(engine) = start.recv() else { return };
+                let mut workers = Vec::new();
+                let sse_workers = SseWorkers::default();
+                let mut next_socket = 0u64;
+                while lifetime.0.load(Ordering::Acquire) {
+                    let mut ready = [
+                        libc::pollfd {
+                            fd: listener.as_raw_fd(),
+                            events: libc::POLLIN,
+                            revents: 0,
+                        },
+                        libc::pollfd {
+                            fd: lifetime.1.read_fd(),
+                            events: libc::POLLIN,
+                            revents: 0,
+                        },
+                    ];
+                    if crate::support::poll_until(&mut ready, None).is_err()
+                        || !lifetime.0.load(Ordering::Acquire)
+                    {
                         break;
                     }
+                    reap_finished(&mut workers);
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            if !lifetime.0.load(Ordering::Acquire) {
+                                let _ = stream.shutdown(Shutdown::Both);
+                                break;
+                            }
+                            if workers.len() >= MAX_RPC_WORKERS {
+                                let mut stream = stream;
+                                write_error(
+                                    &mut stream,
+                                    ErrorCode::Unavailable,
+                                    "Too many connections",
+                                    None,
+                                );
+                                continue;
+                            }
+                            next_socket += 1;
+                            let socket_id = next_socket;
+                            let Ok(clone) = stream.try_clone() else {
+                                continue;
+                            };
+                            let Ok(mut list) = ss.lock() else {
+                                break;
+                            };
+                            list.insert(socket_id, clone);
+                            drop(list);
+                            let (e, a, s) = (engine.clone(), auth.clone(), lifetime.0.clone());
+                            let shutdown_wake = lifetime.1.clone();
+                            let sse = sse_workers.clone();
+                            let connection = ConnectionSlot {
+                                id: socket_id,
+                                sockets: ss.clone(),
+                            };
+                            match thread::Builder::new().name("cito-hub-rpc".into()).spawn(
+                                move || {
+                                    handle_http(
+                                        stream,
+                                        e,
+                                        a,
+                                        s,
+                                        address,
+                                        (shutdown_wake, &sse, connection),
+                                    );
+                                },
+                            ) {
+                                Ok(worker) => workers.push(worker),
+                                Err(error) => {
+                                    eprintln!("cito hub: cannot start request worker: {error}")
+                                }
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                        Err(e) => {
+                            eprintln!("cito hub: accept: {e}");
+                            break;
+                        }
+                    }
                 }
-            }
-            drop(lifetime);
-            if let Ok(sockets) = ss.lock() {
-                for socket in sockets.values() {
-                    let _ = socket.shutdown(Shutdown::Both);
+                drop(lifetime);
+                if let Ok(sockets) = ss.lock() {
+                    for socket in sockets.values() {
+                        let _ = socket.shutdown(Shutdown::Both);
+                    }
                 }
-            }
-            for worker in workers {
-                let _ = worker.join();
-            }
-            // No RPC worker can hand off another stream after this point.
-            let streams =
-                std::mem::take(&mut *sse_workers.lock().unwrap_or_else(|e| e.into_inner()));
-            for worker in streams {
-                let _ = worker.join();
-            }
-        });
-        HubServer {
+                for worker in workers {
+                    let _ = worker.join();
+                }
+                // No RPC worker can hand off another stream after this point.
+                let streams =
+                    std::mem::take(&mut *sse_workers.lock().unwrap_or_else(|e| e.into_inner()));
+                for worker in streams {
+                    let _ = worker.join();
+                }
+            })
+            .map_err(|e| format!("Cannot start Hub listener: {e}"))?;
+        let server = HubServer {
             address,
             listener: bound,
             running,
             wake,
             sockets,
             thread: Mutex::new(Some(handle)),
-        }
+        };
+        Ok(Self {
+            address,
+            activate,
+            server,
+        })
+    }
+    pub(in crate::core) fn start(self, engine: &HubEngine) -> HubServer {
+        let _ = self.activate.send(engine.clone());
+        self.server
     }
 }
 // A response write is terminal. A short write closes the socket; never append a second status line.
@@ -329,6 +329,7 @@ fn serve_mcp(
     auth: &HubAuth,
     head: &RequestHead,
     path: &str,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<(), String> {
     let boundary = auth.validate_mcp_request(
         stream.local_addr().map_err(|e| e.to_string())?,
@@ -368,7 +369,7 @@ fn serve_mcp(
     if head.method == "OPTIONS" {
         return empty(stream, "204 No Content", "Allow: POST, OPTIONS\r\n");
     }
-    let principal = match auth.authenticate_mcp(&head.headers) {
+    let principal = match auth.authenticate_mcp_cancellable(&head.headers, cancelled) {
         Ok(principal) => principal,
         Err(err)
             if crate::core::http_boundary::legacy_hub_error(&err).0
@@ -438,12 +439,25 @@ fn handle_http(
             Err((status, message)) => return invalid(&mut stream, status, message),
         };
         let path = head.target.split('?').next().unwrap_or("/");
+        let cancelled = || {
+            !running.load(Ordering::Acquire)
+                || engine.inner.closed.load(Ordering::Acquire)
+                || crate::core::signals::shutdown_requested()
+        };
         if path == "/mcp"
             || auth.mcp_url().is_some_and(|url| path == url.path())
             || path == "/.well-known/oauth-protected-resource"
             || path.starts_with("/.well-known/oauth-protected-resource/")
         {
-            return serve_mcp(&mut stream, &mut reader, &engine, &auth, &head, path);
+            return serve_mcp(
+                &mut stream,
+                &mut reader,
+                &engine,
+                &auth,
+                &head,
+                path,
+                &cancelled,
+            );
         }
         let method = head.method;
         let headers = head.headers;
@@ -486,7 +500,7 @@ fn handle_http(
             http_json(&mut stream, 200, &auth.health());
             return Ok(());
         }
-        let principal = auth.authenticate(&headers)?;
+        let principal = auth.authenticate_cancellable(&headers, &cancelled)?;
         if path == "/v1/events" && method == "GET" {
             let mut workers = sse_workers.lock().map_err(|_| "SSE worker lock poisoned")?;
             reap_finished(&mut workers);

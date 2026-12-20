@@ -212,7 +212,7 @@ impl LocalState {
             let signals = c.query("PRAGMA table_info(local_signals)", &[])?;
             Ok(has_columns(&listeners, ADDED_LISTENER_COLUMNS)
                 && has_columns(&signals, ADDED_SIGNAL_COLUMNS)
-                && c.query("SELECT 1 FROM sqlite_master WHERE type='index' AND name IN ('signals_activity_page','pending_hub_acks_binding')", &[])?.len() == 2
+                && c.query("SELECT 1 FROM sqlite_master WHERE type='index' AND name IN ('signals_activity_page','pending_hub_acks_binding','signals_ack_page')", &[])?.len() == 3
                 && c.query("PRAGMA table_info(local_sent_idempotency)", &[])?
                     .iter()
                     .any(|r| r["name"] == "fallback_key")
@@ -268,6 +268,7 @@ impl LocalState {
                 batch_id TEXT, batch_expires_at_ms INTEGER, dispatcher_token TEXT, queue_written INTEGER NOT NULL DEFAULT 0,
                 acknowledged_at_ms INTEGER, batch_card TEXT, PRIMARY KEY(hub,signal_id));
                 CREATE INDEX IF NOT EXISTS signals_listener ON local_signals(hub,listener_id,state,seq);
+                CREATE INDEX IF NOT EXISTS signals_ack_page ON local_signals(hub,listener_id,seq) WHERE acknowledged_at_ms IS NULL;
                 CREATE INDEX IF NOT EXISTS signals_batch ON local_signals(hub,batch_id);
                 CREATE TABLE IF NOT EXISTS local_sent_idempotency (
                 hub TEXT NOT NULL DEFAULT 'default', dedup_id TEXT NOT NULL, request_hash TEXT NOT NULL,

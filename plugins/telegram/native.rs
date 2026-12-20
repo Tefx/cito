@@ -259,17 +259,66 @@ impl From<&str> for ApiFailure {
         message.to_owned().into()
     }
 }
-fn agent(poll: bool) -> &'static ureq::Agent {
-    static SEND: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+fn resolve(address: &str, timeout: Duration) -> io::Result<Vec<std::net::SocketAddr>> {
+    use std::net::ToSocketAddrs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    if timeout.is_zero() {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    if let Ok(socket) = address.parse() {
+        return Ok(vec![socket]);
+    }
+    // getaddrinfo cannot be cancelled. Timed-out lookups retain their own
+    // slot until the OS returns, including when all outbound lanes are busy.
+    static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+    struct Slot;
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            ACTIVE.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    ACTIVE
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            (n < 4).then_some(n + 1)
+        })
+        .map_err(|_| io::Error::other("Resolver busy"))?;
+    let slot = Slot;
+    let address = address.to_owned();
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("telegram-dns".into())
+        .spawn(move || {
+            let _slot = slot;
+            let _ = tx.send(address.to_socket_addrs().map(Iterator::collect));
+        })?;
+    rx.recv_timeout(timeout.min(Duration::from_secs(3)))
+        .map_err(|_| io::ErrorKind::TimedOut)?
+}
+fn agent(poll: bool, timeout: Duration) -> ureq::Agent {
     static POLL: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
-    (if poll { &POLL } else { &SEND }).get_or_init(|| {
+    let build = || {
         ureq::AgentBuilder::new()
+            .resolver(move |address: &str| {
+                resolve(
+                    address,
+                    if poll {
+                        Duration::from_secs(2)
+                    } else {
+                        timeout
+                    },
+                )
+            })
             .redirects(0)
             .max_idle_connections(if poll { 1 } else { 0 })
             .timeout_connect(Duration::from_secs(3))
             .timeout_read(Duration::from_secs(if poll { 35 } else { 25 }))
             .build()
-    })
+    };
+    if poll {
+        POLL.get_or_init(build).clone()
+    } else {
+        build()
+    }
 }
 fn transport_failure(
     method: &str,
@@ -326,7 +375,7 @@ fn api_with_timeout(
     let base = str_at(config, "apiBaseUrl")
         .unwrap_or("https://api.telegram.org")
         .trim_end_matches('/');
-    let response = match agent(method == "getUpdates")
+    let response = match agent(method == "getUpdates", timeout)
         .post(&format!("{base}/bot{token}/{method}"))
         .timeout(timeout)
         .send_json(body.clone())
@@ -501,7 +550,7 @@ enum EntityKind {
     Code,
     Pre { language: Option<String> },
     Blockquote,
-    TextLink { url: String },
+    TextLink { url: Arc<str> },
 }
 
 impl EntityKind {
@@ -540,7 +589,7 @@ impl MessageEntity {
             EntityKind::Pre {
                 language: Some(language),
             } => value["language"] = json!(language),
-            EntityKind::TextLink { url } => value["url"] = json!(url),
+            EntityKind::TextLink { url } => value["url"] = json!(url.as_ref()),
             _ => {}
         }
         value
@@ -553,7 +602,7 @@ fn sort_entities(entities: &mut Vec<MessageEntity>) {
     entities.retain(|e| e.length > 0 && seen.insert((e.kind.name(), e.offset, e.length)));
 }
 
-fn exclusive_entities(entities: Vec<MessageEntity>) -> Vec<MessageEntity> {
+fn exclusive_entities(entities: Vec<MessageEntity>) -> Option<Vec<MessageEntity>> {
     let (mut exclusive, rest): (Vec<_>, Vec<_>) =
         entities.into_iter().partition(|e| e.kind.exclusive());
     exclusive.sort_by_key(|e| (e.offset, Reverse(e.length)));
@@ -576,6 +625,9 @@ fn exclusive_entities(entities: Vec<MessageEntity>) -> Vec<MessageEntity> {
             if cut.offset >= end {
                 break;
             }
+            if projected.len() >= 65_536 {
+                return None;
+            }
             if cut.offset > start {
                 projected.push(MessageEntity {
                     kind: e.kind.clone(),
@@ -595,7 +647,7 @@ fn exclusive_entities(entities: Vec<MessageEntity>) -> Vec<MessageEntity> {
     }
     projected.extend(exclusive);
     sort_entities(&mut projected);
-    projected
+    Some(projected)
 }
 
 fn text_chunks(mut rest: &str, prefer_lines: bool) -> impl Iterator<Item = (&str, usize)> {
@@ -670,6 +722,7 @@ struct Markdown {
     spans: Vec<(usize, Option<EntityKind>)>,
     lists: Vec<Option<u64>>,
     quote_depth: usize,
+    link_bytes: usize,
 }
 
 impl Markdown {
@@ -742,11 +795,16 @@ impl Markdown {
             Tag::Emphasis => self.open(Some(Italic)),
             Tag::Strikethrough => self.open(Some(Strikethrough)),
             Tag::Link { dest_url, .. } => {
-                self.open(url::Url::parse(&dest_url).ok().and_then(|url| {
-                    matches!(url.scheme(), "http" | "https" | "tg" | "mailto").then(|| TextLink {
-                        url: dest_url.into_string(),
-                    })
-                }))
+                // A single reference definition can be expanded many times.
+                self.link_bytes = self.link_bytes.saturating_add(dest_url.len());
+                let link = (dest_url.len() <= 4096 && self.link_bytes <= 256 * 1024)
+                    .then(|| url::Url::parse(&dest_url).ok())
+                    .flatten()
+                    .filter(|url| matches!(url.scheme(), "http" | "https" | "tg" | "mailto"))
+                    .map(|_| TextLink {
+                        url: Arc::from(dest_url.as_ref()),
+                    });
+                self.open(link)
             }
             Tag::CodeBlock(kind) => {
                 self.separate(2);
@@ -779,7 +837,7 @@ impl Markdown {
             Tag::Item => {
                 self.separate(1);
                 self.flush_breaks();
-                let depth = self.lists.len().saturating_sub(1);
+                let depth = self.lists.len().saturating_sub(1).min(64);
                 self.append(&"  ".repeat(depth));
                 if let Some(Some(number)) = self.lists.last_mut() {
                     let marker = format!("{number}. ");
@@ -820,7 +878,9 @@ impl Markdown {
     }
 }
 
-fn monospace_table(alignments: &[Alignment], events: &mut Parser<'_>) -> String {
+const RENDER_LIMIT: usize = 8 * 1024 * 1024;
+fn monospace_table(alignments: &[Alignment], events: &mut Parser<'_>) -> Option<String> {
+    let mut cells = 0;
     let mut widths = vec![0; alignments.len()];
     let mut rows = Vec::new();
     let mut row = Vec::new();
@@ -832,6 +892,10 @@ fn monospace_table(alignments: &[Alignment], events: &mut Parser<'_>) -> String 
                 rows.push(std::mem::take(&mut row))
             }
             MdEvent::End(TagEnd::TableCell) => {
+                cells += 1;
+                if cells > 65_536 {
+                    return None;
+                }
                 let text = std::mem::take(&mut cell);
                 if let Some(width) = widths.get_mut(row.len()) {
                     let columns = text.width();
@@ -869,6 +933,9 @@ fn monospace_table(alignments: &[Alignment], events: &mut Parser<'_>) -> String 
                 table.push_str(" | ");
             }
             let pad = width - columns;
+            if table.len() + cell.len() + pad > RENDER_LIMIT {
+                return None;
+            }
             let left = match alignment {
                 Alignment::Right => pad,
                 Alignment::Center => pad / 2,
@@ -879,10 +946,14 @@ fn monospace_table(alignments: &[Alignment], events: &mut Parser<'_>) -> String 
             table.push_str(&" ".repeat(pad - left));
         }
     }
-    table
+    Some(table)
 }
 
+#[cfg(test)]
 fn render_message(header: &str, body: &str) -> (String, Vec<MessageEntity>) {
+    render_bounded(header, body).unwrap()
+}
+fn render_bounded(header: &str, body: &str) -> Option<(String, Vec<MessageEntity>)> {
     let mut out = Markdown::default();
     out.styled(header, EntityKind::Bold);
     out.append("\n\n");
@@ -893,7 +964,7 @@ fn render_message(header: &str, body: &str) -> (String, Vec<MessageEntity>) {
             MdEvent::Start(Tag::Table(alignments)) => {
                 out.separate(2);
                 out.styled(
-                    &monospace_table(&alignments, &mut events),
+                    &monospace_table(&alignments, &mut events)?,
                     EntityKind::Pre { language: None },
                 );
                 out.separate(2);
@@ -929,8 +1000,11 @@ fn render_message(header: &str, body: &str) -> (String, Vec<MessageEntity>) {
             }
             _ => {}
         }
+        if out.text.len() > RENDER_LIMIT || out.entities.len() > 65_536 {
+            return None;
+        }
     }
-    (out.text, exclusive_entities(out.entities))
+    Some((out.text, exclusive_entities(out.entities)?))
 }
 fn math_symbol(command: &str) -> &str {
     match command {
@@ -1456,13 +1530,22 @@ fn delivery_with_emit(
         if claim_until.is_none() {
             return Err("Delivery reservation deadline is required".into());
         }
+        if budget_ms() == 0 {
+            return Err(retry("Delivery reservation expired before send"));
+        }
         let from = &signal["from"];
         let legacy_header = format!("Cito · {}", sender_line(from, None));
         let legacy_units = legacy_header.encode_utf16().count();
         let body = signal["message"].as_str().unwrap_or("");
         // The Hub stores only confirmed message IDs. Partition exactly once,
         // with the v0.32.0 header, before changing any visible sender context.
-        let (text, entities) = render_message(&legacy_header, body);
+        let (text, entities) = render_bounded(&legacy_header, body).ok_or_else(|| {
+            if ids.is_empty() {
+                ApiFailure::from("Telegram message formatting exceeds budget")
+            } else {
+                unknown("Telegram message partition exceeds formatting budget")
+            }
+        })?;
         let mut chunks = message_chunks(&text, &entities).peekable();
         for _ in 0..hub_prefix_len {
             if chunks.next().is_none() {
@@ -1772,24 +1855,14 @@ struct Outbound {
 }
 impl Outbound {
     fn new(state: OutboundState) -> Self {
-        Self::with_emit(state, try_emit)
-    }
-
-    fn with_emit(
-        state: OutboundState,
-        emit_frame: impl FnMut(&Value) -> io::Result<()> + Clone + Send + 'static,
-    ) -> Self {
         let state = Arc::new(Mutex::new(state));
-        fn worker(
-            state: Arc<Mutex<OutboundState>>,
-            mut emit_frame: impl FnMut(&Value) -> io::Result<()> + Send + 'static,
-        ) -> mpsc::SyncSender<OutboundRequest> {
+        fn worker(state: Arc<Mutex<OutboundState>>) -> mpsc::SyncSender<OutboundRequest> {
             let (tx, rx) = mpsc::sync_channel::<OutboundRequest>(OUTBOUND_QUEUE_CAPACITY);
-            std::thread::spawn(move || {
+            if let Err(error) = std::thread::Builder::new().spawn(move || {
                 while let Ok((config, request)) = rx.recv() {
                     match str_at(&request, "op").unwrap_or("") {
                         "deliver" => {
-                            delivery_with_emit(&config, &request, Some(&state), &mut emit_frame);
+                            delivery_with_emit(&config, &request, Some(&state), try_emit);
                         }
                         "delivery_settled" => {
                             if let Ok(mut state) = state.lock() {
@@ -1813,16 +1886,19 @@ impl Outbound {
                             }
                         }
                         _ => {
-                            let _ = emit_frame(&rpc(&config, &request, Some(&state)));
+                            let _ = try_emit(&rpc(&config, &request, Some(&state)));
                         }
                     }
                 }
-            });
+            }) {
+                // The receiver is dropped: submissions fail immediately as backpressure.
+                eprintln!("Cannot start Telegram outbound worker: {error}");
+            }
             tx
         }
         Self {
-            deliveries: worker(Arc::clone(&state), emit_frame.clone()),
-            control: worker(Arc::clone(&state), emit_frame),
+            deliveries: worker(Arc::clone(&state)),
+            control: worker(Arc::clone(&state)),
             state,
         }
     }
@@ -2365,14 +2441,17 @@ pub fn main() {
             label_pending = true;
             let config = runtime.config.clone();
             let tx = tx.clone();
-            std::thread::spawn(move || {
+            if let Err(error) = std::thread::Builder::new().spawn(move || {
                 let label = api_with_timeout(&config, "getMe", json!({}), Duration::from_secs(8))
                     .and_then(|me| {
                         bot_username(&me, &config)
                             .ok_or_else(|| "Bot username is unavailable".into())
                     });
                 let _ = tx.send(Event::ServiceLabel(config, label));
-            });
+            }) {
+                eprintln!("Cannot start Telegram identity lookup: {error}");
+                return;
+            }
         }
         if !polling && !paused && runtime.can_poll() && std::time::Instant::now() >= next_poll {
             polling = true;
@@ -2384,10 +2463,13 @@ pub fn main() {
                 params["offset"] = json!(runtime.cursor);
             }
             let tx = tx.clone();
-            std::thread::spawn(move || {
+            if let Err(error) = std::thread::Builder::new().spawn(move || {
                 let r = api(&config, "getUpdates", params);
                 let _ = tx.send(Event::Poll(generation, rollover_probe, r));
-            });
+            }) {
+                eprintln!("Cannot start Telegram polling: {error}");
+                return;
+            }
             next_poll = std::time::Instant::now() + Duration::from_millis(100);
         }
     }
@@ -2421,6 +2503,34 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn expired_claim_precedes_table_rendering_and_reference_links_have_a_budget() {
+        let body = format!(
+            "| a | b |\n|---|---|\n|{}|b|\n{}",
+            "x".repeat(65536),
+            "|c|d|\n".repeat(150)
+        );
+        assert!(render_bounded("sender", &body).is_none());
+        let mut req = mock_delivery(&body);
+        req["claim_until_ms"] = json!(0);
+        assert_eq!(
+            delivery(&json!({}), &req, None)["error"],
+            "Delivery reservation expired before send"
+        );
+        let body = format!(
+            "{}\n\n[x]: https://example.com/{}",
+            "[text][x] ".repeat(128),
+            "a".repeat(3000)
+        );
+        let (text, entities) = render_message("sender", &body);
+        assert_eq!(text.matches("text").count(), 128);
+        assert!(entities.len() > 1 && entities.len() < 100);
+        assert_eq!(
+            resolve("localhost:443", Duration::ZERO).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
     }
 
     #[test]
@@ -3475,20 +3585,22 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let config = json!({"botToken":"test-token","apiBaseUrl":format!("http://{}",listener.local_addr().unwrap())});
-        let client = std::thread::spawn(move || {
-            for (method, expected) in [
-                ("sendMessage", json!({"message_id":42})),
-                ("getUpdates", json!([])),
-            ] {
-                for _ in 0..2 {
-                    assert_eq!(
-                        api_with_timeout(&config, method, json!({}), Duration::from_secs(2))
-                            .unwrap(),
-                        expected
-                    );
+        let client = std::thread::Builder::new()
+            .spawn(move || {
+                for (method, expected) in [
+                    ("sendMessage", json!({"message_id":42})),
+                    ("getUpdates", json!([])),
+                ] {
+                    for _ in 0..2 {
+                        assert_eq!(
+                            api_with_timeout(&config, method, json!({}), Duration::from_secs(2))
+                                .unwrap(),
+                            expected
+                        );
+                    }
                 }
-            }
-        });
+            })
+            .unwrap();
         let accept = || {
             assert!(crate::support::poll_until(
                 &mut [libc::pollfd {
@@ -3618,7 +3730,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let calls_srv = Arc::clone(&calls);
         let config = json!({"botToken":"111:test","apiBaseUrl":format!("http://{}",listener.local_addr().unwrap())});
-        let worker = std::thread::spawn(move || {
+        let worker = std::thread::Builder::new().spawn(move || {
             for i in 0..2 {
                 let (mut stream, _) = listener.accept().unwrap();
                 calls_srv.fetch_add(1, Ordering::SeqCst);
@@ -3653,7 +3765,7 @@ mod tests {
                     );
                 }
             }
-        });
+        }).unwrap();
         let state = Arc::new(Mutex::new(OutboundState::default()));
         let first = delivery(
             &config,

@@ -449,42 +449,45 @@ impl HubEngine {
         })?;
         let weak = Arc::downgrade(&engine.inner);
         let changed = engine.inner.changed.clone();
-        let worker = thread::spawn(move || loop {
-            let observed = match changed.0.lock() {
-                Ok(v) => *v,
-                Err(_) => break,
-            };
-            let Some(inner) = weak.upgrade() else { break };
-            if inner.closed.load(Ordering::SeqCst) {
-                break;
-            }
-            let e = HubEngine { inner };
-            let failed = e
-                .tick()
-                .map_err(|err| eprintln!("cito hub: {err}"))
-                .is_err();
-            if e.inner.closed.load(Ordering::Acquire) {
-                break;
-            }
-            let delay = e.worker_delay().unwrap_or(CHANNEL_RETRY_DELAY);
-            #[cfg(test)]
-            if failed {
-                if let Some(hook) = e.inner.before_worker_wait.lock().unwrap().take() {
-                    hook();
+        let worker = thread::Builder::new()
+            .name("cito-hub".into())
+            .spawn(move || loop {
+                let observed = match changed.0.lock() {
+                    Ok(v) => *v,
+                    Err(_) => break,
+                };
+                let Some(inner) = weak.upgrade() else { break };
+                if inner.closed.load(Ordering::SeqCst) {
+                    break;
                 }
-            }
-            let Ok(version) = changed.0.lock() else { break };
-            if e.inner.closed.load(Ordering::SeqCst) {
-                break;
-            }
-            // Keep work committed during tick pending. Diagnostic-only transactions
-            // do not advance this generation, so persistent failures still back off.
-            let _ = changed.1.wait_timeout_while(
-                version,
-                if failed { CHANNEL_RETRY_DELAY } else { delay },
-                |v| *v == observed && !e.inner.closed.load(Ordering::SeqCst),
-            );
-        });
+                let e = HubEngine { inner };
+                let failed = e
+                    .tick()
+                    .map_err(|err| eprintln!("cito hub: {err}"))
+                    .is_err();
+                if e.inner.closed.load(Ordering::Acquire) {
+                    break;
+                }
+                let delay = e.worker_delay().unwrap_or(CHANNEL_RETRY_DELAY);
+                #[cfg(test)]
+                if failed {
+                    if let Some(hook) = e.inner.before_worker_wait.lock().unwrap().take() {
+                        hook();
+                    }
+                }
+                let Ok(version) = changed.0.lock() else { break };
+                if e.inner.closed.load(Ordering::SeqCst) {
+                    break;
+                }
+                // Keep work committed during tick pending. Diagnostic-only transactions
+                // do not advance this generation, so persistent failures still back off.
+                let _ = changed.1.wait_timeout_while(
+                    version,
+                    if failed { CHANNEL_RETRY_DELAY } else { delay },
+                    |v| *v == observed && !e.inner.closed.load(Ordering::SeqCst),
+                );
+            })
+            .map_err(|e| format!("Cannot start Hub worker: {e}"))?;
         *engine
             .inner
             .worker

@@ -24,6 +24,7 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 const BADGE_TIMEOUT: Duration = Duration::from_millis(1500);
 const BADGE_RETRY: Duration = Duration::from_millis(250);
 const MAX_WORKERS: usize = 4;
+const HISTORICAL_BADGES: usize = 64;
 const INACTIVE_FAILURE_LIMIT: u32 = 7;
 fn badge_retry(failures: u32) -> Duration {
     (BADGE_RETRY * (1u32 << failures.saturating_sub(1).min(6))).min(Duration::from_secs(15))
@@ -379,13 +380,24 @@ impl SessionActivity {
             provider.refreshed_at = 0;
         }
     }
+    fn discovery_due(&self, p: &Discovery, now: Instant) -> bool {
+        p.flight.worker.is_none()
+            && p.due <= now
+            && self
+                .configured
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&p.plugin.id))
+            && (self.background_discovery || p.requested_generation != p.flight.started_generation)
+    }
     pub fn discovery_status(&self) -> Vec<Value> {
         self.discovery
             .iter()
             .map(|p| {
                 let status = if p.error.is_some() {
                     "error"
-                } else if p.flight.worker.is_some() && p.refreshed_at == 0 {
+                } else if p.refreshed_at == 0
+                    && (p.flight.worker.is_some() || self.discovery_due(p, Instant::now()))
+                {
                     "scanning"
                 } else {
                     "ready"
@@ -419,6 +431,7 @@ impl SessionActivity {
             .iter()
             .filter(|provider| {
                 !provider.stale
+                    && provider.requested_generation == provider.flight.started_generation
                     && provider.flight.worker.is_none()
                     && provider.revision.as_ref().is_none_or(|revision| {
                         revision.load(Ordering::SeqCst) == provider.refreshed_revision
@@ -709,27 +722,24 @@ impl SessionActivity {
         self.reap_badges();
         let changed = self.reap_discovery();
         self.reconcile_badges(state, live_active)?;
-        let mut capacity = MAX_WORKERS.saturating_sub(
+        let capacity = MAX_WORKERS.saturating_sub(
             self.discovery
                 .iter()
                 .filter(|p| p.flight.worker.is_some())
                 .count(),
         );
-        for provider in &mut self.discovery {
-            if capacity == 0 {
-                break;
-            }
-            if provider.flight.worker.is_some()
-                || provider.due > Instant::now()
-                || self
-                    .configured
-                    .as_ref()
-                    .is_some_and(|ids| !ids.contains(&provider.plugin.id))
-                || (!self.background_discovery
-                    && provider.requested_generation == provider.flight.started_generation)
-            {
-                continue;
-            }
+        let now = Instant::now();
+        // Oldest due first: repeated refreshes must not starve queued cold scans.
+        let mut queue: Vec<_> = self
+            .discovery
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| self.discovery_due(p, now))
+            .map(|(i, p)| (p.due, i))
+            .collect();
+        queue.sort_unstable();
+        for (_, index) in queue.into_iter().take(capacity) {
+            let provider = &mut self.discovery[index];
             let started_revision = provider
                 .revision
                 .as_ref()
@@ -816,7 +826,6 @@ impl SessionActivity {
                 worker,
                 complete,
             };
-            capacity -= 1;
         }
         Ok(changed)
     }
@@ -846,7 +855,12 @@ impl SessionActivity {
                             || at.elapsed() >= self.refresh_interval
                     })
             {
-                let desired = desired_badges(state, live_active, |id| providers.contains_key(id))?;
+                let desired = desired_badges(
+                    state,
+                    live_active,
+                    providers.values().any(|p| !p.badges_initialized),
+                    |id| providers.contains_key(id),
+                )?;
                 self.badge_inputs = Some((revision, live_active.to_vec(), Instant::now()));
                 for (target, badge) in &mut self.badges {
                     if !desired.contains_key(target) && badge.desired.badge.is_some() {
@@ -1007,7 +1021,9 @@ impl SessionActivity {
     fn start_badges(&mut self) -> Result<(), String> {
         let mut capacity =
             MAX_WORKERS.saturating_sub(self.badges.values().filter(|b| b.worker.is_some()).count());
-        for badge in self.badges.values_mut() {
+        let mut queued: Vec<_> = self.badges.values_mut().collect();
+        queued.sort_by_key(|b| b.desired.badge.is_none());
+        for badge in queued {
             if capacity == 0 {
                 break;
             }
@@ -1020,7 +1036,6 @@ impl SessionActivity {
             }
             let plugin = badge.plugin.clone();
             let intent = badge.desired.clone();
-            badge.attempted = Some(intent.clone());
             let request = badge_request(&self.state_dir, &self.env, &intent);
             let stopping = self.stopping.clone();
             let cancelled = badge.cancelled.clone();
@@ -1035,13 +1050,14 @@ impl SessionActivity {
                     })
                     .map_err(|e| format!("Cannot start badge worker: {e}"))?,
             );
+            badge.attempted = Some(badge.desired.clone());
             capacity -= 1;
         }
         Ok(())
     }
 
-    /// Cancel and join every in-flight request, then clear each known endpoint
-    /// once with bounded requests. Call after stopping receivers, outside the
+    /// Cancel and join every in-flight request, then clear possibly applied badges
+    /// under one deadline without replaying historical cleanup. Call after stopping receivers, outside the
     /// service lock; no DB access is needed. Idempotent; Drop provides a fallback.
     pub fn shutdown(&mut self) -> Result<(), String> {
         if self.closed {
@@ -1066,7 +1082,12 @@ impl SessionActivity {
         let clears: Vec<_> = self
             .badges
             .values()
-            .filter(|badge| badge.plugin.supports_badges())
+            .filter(|badge| {
+                badge.plugin.supports_badges()
+                    && (badge.desired.badge.is_some()
+                        || badge.sent.as_ref().is_some_and(|i| i.badge.is_some())
+                        || badge.attempted.as_ref().is_some_and(|i| i.badge.is_some()))
+            })
             .filter_map(|badge| {
                 let mut intent = badge.desired.clone();
                 intent.badge = None;
@@ -1079,14 +1100,26 @@ impl SessionActivity {
             })
             .collect();
         let mut errors = Vec::new();
+        let deadline = Instant::now() + BADGE_TIMEOUT;
         for chunk in clears.chunks(MAX_WORKERS) {
+            if Instant::now() >= deadline {
+                errors.push("Badge shutdown deadline exceeded".into());
+                break;
+            }
             thread::scope(|scope| {
                 let mut workers = Vec::new();
                 for (plugin, request) in chunk {
                     match thread::Builder::new()
                         .name("cito-badge-clear".into())
-                        .spawn_scoped(scope, move || send_badge(plugin, request, |_| Ok(())))
-                    {
+                        .spawn_scoped(scope, move || {
+                            send_badge(plugin, request, |_| {
+                                if Instant::now() >= deadline {
+                                    Err("Badge shutdown deadline exceeded".into())
+                                } else {
+                                    Ok(())
+                                }
+                            })
+                        }) {
                         Ok(worker) => workers.push(worker),
                         Err(error) => {
                             errors.push(format!("Cannot start badge clear worker: {error}"))
@@ -1148,14 +1181,23 @@ fn send_badge(
 fn desired_badges(
     state: &LocalState,
     live_active: &[Value],
+    include_history: bool,
     supports_badges: impl Fn(&str) -> bool,
 ) -> Result<BTreeMap<Target, Intent>, String> {
+    // Probe every live key independently of the bounded, one-time startup sweep.
+    let keys: Vec<_> = live_active
+        .iter()
+        .map(|r| [&r["hub"], &r["listener_id"]])
+        .collect();
     let rows = state.db.query(
         "SELECT l.*, EXISTS(SELECT 1 FROM session_custom_titles t
             WHERE t.harness=l.harness AND t.session_id=l.session_id) AS custom_title
-         FROM local_listeners l WHERE harness != 'human'
+         FROM local_listeners l WHERE harness != 'human' AND l.rowid IN (
+             SELECT rowid FROM (SELECT rowid FROM local_listeners WHERE harness!='human' ORDER BY rowid DESC LIMIT ?)
+             UNION SELECT a.rowid FROM json_each(?) k CROSS JOIN local_listeners a
+             WHERE a.hub=json_extract(k.value,'$[0]') AND a.listener_id=json_extract(k.value,'$[1]'))
          ORDER BY (status='ACTIVE') DESC,binding_generation DESC,hub ASC,listener_id ASC",
-        &[],
+        &[json!(if include_history { HISTORICAL_BADGES } else { 0 }),json!(json!(keys).to_string())],
     )?;
     let is_live = |row: &Value| {
         row["status"] == "ACTIVE"
@@ -2014,6 +2056,10 @@ print(json.dumps(response), flush=True)
                 .count(),
             MAX_WORKERS
         );
+        assert!(activity
+            .discovery_status()
+            .iter()
+            .all(|s| s["status"] == "scanning"));
         assert!(activity.discovery[4..]
             .iter()
             .all(|p| p.flight.worker.is_none()));
@@ -2561,7 +2607,7 @@ print(json.dumps(response), flush=True)
         let fenced = f.listener("old", "previous", None, 1)?;
         f.state.fence_listener_for(&fenced, "disconnected")?;
         let live = [agent.clone(), human];
-        let desired = desired_badges(&f.state, &live, |_| true)?;
+        let desired = desired_badges(&f.state, &live, true, |_| true)?;
         assert_eq!(
             desired[&Target::of(&agent)].badge_text(),
             Some("Cito · abcdefghijk (2)")
@@ -2572,10 +2618,27 @@ print(json.dumps(response), flush=True)
         f.state
             .db
             .execute("ALTER TABLE local_signals RENAME TO hidden_signals", &[])?;
-        let desired = desired_badges(&f.state, &live, |_| true)?;
+        let desired = desired_badges(&f.state, &live, true, |_| true)?;
         assert_eq!(desired[&Target::of(&agent)].badge, None);
         assert_eq!(desired[&Target::of(&fenced)].badge, None);
         assert!(!desired.contains_key(&Target::of(&live[1])));
+        Ok(())
+    }
+
+    #[test]
+    fn startup_history_is_bounded_without_evicting_an_older_live_endpoint() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        f.provider("agent", json!({}))?;
+        let live = [f.listener("first", "live", None, 1)?];
+        for i in 0..HISTORICAL_BADGES + 2 {
+            f.listener(&format!("h{i}"), &format!("s{i}"), None, 1)?;
+        }
+        let mut activity = SessionActivity::new(&f.config, &f.plugins);
+        activity.tick(&f.state, &live)?;
+        assert_eq!(activity.badges.len(), HISTORICAL_BADGES + 1);
+        assert!(activity.badges[&Target::of(&live[0])].worker.is_some());
+        activity.shutdown()?;
+        assert!(f.calls("agent", "update_badge").len() <= MAX_WORKERS + 1);
         Ok(())
     }
 
@@ -2601,13 +2664,13 @@ print(json.dumps(response), flush=True)
         )?;
         let mut stale = row.clone();
         stale["owner_token"] = json!("previous");
-        let desired = desired_badges(&f.state, &[stale, second.clone()], |_| true)?;
+        let desired = desired_badges(&f.state, &[stale, second.clone()], true, |_| true)?;
         assert_eq!(desired[&Target::of(&row)].badge, None);
         assert_eq!(
             desired[&Target::of(&second)].badge_text(),
             Some("Cito · abcdefghijk (1)")
         );
-        let desired = desired_badges(&f.state, &[row.clone(), second], |_| true)?;
+        let desired = desired_badges(&f.state, &[row.clone(), second], true, |_| true)?;
         assert_eq!(
             desired[&Target::of(&row)].badge_text(),
             Some("Cito · abcdefghijk (1)")
@@ -2785,7 +2848,8 @@ print(json.dumps(response), flush=True)
                 .listener("work", "c_abcdefghijkl")?
                 .ok_or("Missing listener")?;
             Ok(
-                desired_badges(&f.state, std::slice::from_ref(&row), |_| true)?[&Target::of(&row)]
+                desired_badges(&f.state, std::slice::from_ref(&row), true, |_| true)?
+                    [&Target::of(&row)]
                     .badge_text()
                     .map(str::to_owned),
             )
