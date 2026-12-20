@@ -97,26 +97,31 @@ pub(crate) fn purge_locked(dir: &Path) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use core_foundation::{
+        array::CFArray,
+        base::{CFRange, CFType, TCFType},
+        data::CFData,
+        dictionary::CFDictionary,
+        propertylist::{create_with_data, kCFPropertyListImmutable},
+        string::{kCFStringEncodingUTF8, CFString, CFStringGetBytes},
+        ConcreteCFType,
+    };
     use std::{
         fs, io,
         os::unix::fs::MetadataExt,
         path::Path,
         process::{Command, Stdio},
-        time::Duration,
+        time::{Duration, Instant},
     };
-    fn disk_command(
-        mut cmd: Command,
-        input: Option<&[u8]>,
-        deadline: std::time::Instant,
-    ) -> Result<Vec<u8>, String> {
+    fn disk_command(mut cmd: Command, deadline: Instant) -> Result<Vec<u8>, String> {
         let remaining = deadline
-            .checked_duration_since(std::time::Instant::now())
+            .checked_duration_since(Instant::now())
             .ok_or("Disk image command timed out")?;
-        cmd.stdin(Stdio::piped())
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let out =
-            crate::support::run_piped_command(cmd, input, remaining, [4 << 20, 64 << 10], None)?
+            crate::support::run_piped_command(cmd, None, remaining, [4 << 20, 64 << 10], None)?
                 .ok_or("Disk image command timed out")?;
         if out.status.success() {
             Ok(out.stdout)
@@ -136,90 +141,81 @@ mod mac {
         }
     }
 
-    // plutil has already parsed and serialized the plist. Unwrap only its root value.
-    fn plist_root(xml: &[u8]) -> Option<&str> {
-        let (_, plist) = std::str::from_utf8(xml).ok()?.split_once("<plist")?;
-        let (_, root) = plist.split_once('>')?;
-        Some(root.trim_end().strip_suffix("</plist>")?.trim())
+    fn plist_field<T: ConcreteCFType>(record: &CFDictionary, key: &CFString) -> Option<T> {
+        let value = record.find(key.as_CFTypeRef())?;
+        // SAFETY: an immutable property list dictionary retains its CF values.
+        unsafe { CFType::wrap_under_get_rule(*value) }.downcast_into()
     }
 
-    fn plist_string(xml: &[u8]) -> Option<String> {
-        let root = plist_root(xml)?;
-        if root == "<string/>" {
-            return Some(String::new());
+    fn plist_records(array: &CFArray) -> impl Iterator<Item = CFDictionary> + '_ {
+        array.iter().filter_map(|value| {
+            // SAFETY: each immutable plist array retains its CF elements.
+            unsafe { CFType::wrap_under_get_rule(*value) }.downcast_into()
+        })
+    }
+
+    fn plist_path(path: CFString) -> Option<String> {
+        // Use a length-delimited conversion: a C-string view could silently
+        // truncate a binary plist path containing NUL before canonicalization.
+        let len = path.char_len();
+        let mut bytes = vec![0; usize::try_from(len).ok()?.checked_mul(3)?];
+        let mut used = 0;
+        // SAFETY: path and the initialized output buffer are live; the range
+        // covers the whole string and at most bytes.len() bytes can be written.
+        let converted = unsafe {
+            CFStringGetBytes(
+                path.as_concrete_TypeRef(),
+                CFRange {
+                    location: 0,
+                    length: len,
+                },
+                kCFStringEncodingUTF8,
+                0,
+                0,
+                bytes.as_mut_ptr(),
+                bytes.len().try_into().ok()?,
+                &mut used,
+            )
+        };
+        if converted != len || bytes.get(..used as usize)?.contains(&0) {
+            return None;
         }
-        let mut rest = root.strip_prefix("<string>")?.strip_suffix("</string>")?;
-        let mut decoded = String::with_capacity(rest.len());
-        // Read references from the original text, never from the decoded output.
-        while let Some((text, reference)) = rest.split_once('&') {
-            decoded.push_str(text);
-            let (entity, tail) = reference.split_once(';')?;
-            decoded.push(match entity {
-                "amp" => '&',
-                "lt" => '<',
-                "gt" => '>',
-                "apos" => '\'',
-                "quot" => '"',
-                _ => {
-                    let number = entity.strip_prefix('#')?;
-                    let (digits, radix) =
-                        number.strip_prefix('x').map_or((number, 10), |n| (n, 16));
-                    if !digits.chars().all(|c| c.is_digit(radix)) {
-                        return None;
-                    }
-                    char::from_u32(u32::from_str_radix(digits, radix).ok()?)?
-                }
-            });
-            rest = tail;
-        }
-        decoded.push_str(rest);
-        Some(decoded)
+        bytes.truncate(used as usize);
+        String::from_utf8(bytes).ok()
     }
 
     fn image_owns_mount(
-        plist: &[u8],
+        bytes: &[u8],
         source: &Path,
         target: &Path,
-        deadline: std::time::Instant,
+        deadline: Instant,
     ) -> Result<bool, String> {
-        // xml1 supports both collections and strings on older macOS versions.
-        let extract = |key: &str| {
-            let mut cmd = Command::new("/usr/bin/plutil");
-            cmd.args(["-extract", key, "xml1", "-o", "-", "-"]);
-            disk_command(cmd, Some(plist), deadline)
-        };
-        let images = extract("images")?;
-        if !plist_root(&images)
-            .is_some_and(|root| root.starts_with("<array>") || root == "<array/>")
-        {
-            return Err("Invalid disk image inventory".into());
-        }
-        let extract_optional = |key: &str| match extract(key) {
-            Ok(value) => Ok(Some(value)),
-            Err(e) if e.contains("No value at that key path") => Ok(None),
-            Err(e) => Err(e),
-        };
-        let path_matches = |key: &str, expected: &Path| -> Result<bool, String> {
-            let path = extract_optional(key)?.as_deref().and_then(plist_string);
-            Ok(path.is_some_and(|path| {
-                fs::canonicalize(Path::new(&path)).is_ok_and(|p| p == expected)
-            }))
-        };
-        // The shared command deadline bounds the scan even for large inventories.
-        for i in 0.. {
-            let image = format!("images.{i}");
-            if extract_optional(&image)?.is_none() {
-                break;
+        let (raw, _) = create_with_data(CFData::from_buffer(bytes), kCFPropertyListImmutable)
+            .map_err(|e| format!("Invalid disk image inventory: {e}"))?;
+        // SAFETY: create_with_data returns an owned, non-null CF property list.
+        let root = unsafe { CFType::wrap_under_create_rule(raw) }
+            .downcast_into::<CFDictionary>()
+            .ok_or("Invalid disk image inventory")?;
+        let [images_key, image_path, system_entities, mount_point] =
+            ["images", "image-path", "system-entities", "mount-point"].map(CFString::new);
+        let images: CFArray =
+            plist_field(&root, &images_key).ok_or("Invalid disk image inventory")?;
+        let path_matches = |record: &CFDictionary, key: &CFString, expected: &Path| {
+            if Instant::now() >= deadline {
+                return Err("Disk image command timed out");
             }
-            if !path_matches(&format!("{image}.image-path"), source)? {
+            let path = plist_field::<CFString>(record, key).and_then(plist_path);
+            Ok(path.is_some_and(|p| fs::canonicalize(p).is_ok_and(|p| p == expected)))
+        };
+        for image in plist_records(&images) {
+            if !path_matches(&image, &image_path, source)? {
                 continue;
             }
-            for j in 0.. {
-                let entity = format!("{image}.system-entities.{j}");
-                if extract_optional(&entity)?.is_none() {
-                    break;
-                }
-                if path_matches(&format!("{entity}.mount-point"), target)? {
+            let Some(entities) = plist_field::<CFArray>(&image, &system_entities) else {
+                continue;
+            };
+            for entity in plist_records(&entities) {
+                if path_matches(&entity, &mount_point, target)? {
                     return Ok(true);
                 }
             }
@@ -247,10 +243,10 @@ mod mac {
         }
         // An active filesystem at the expected path is not necessarily our image.
         let inspect_and_detach = || -> Result<(), String> {
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(10);
             let mut info = Command::new("/usr/bin/hdiutil");
             info.args(["info", "-plist"]);
-            let plist = disk_command(info, None, deadline)?;
+            let plist = disk_command(info, deadline)?;
             if !fs::symlink_metadata(image).is_ok_and(|m| m.is_file()) {
                 return Err("Missing staging disk image".into());
             }
@@ -261,7 +257,7 @@ mod mac {
             }
             let mut detach = Command::new("/usr/bin/hdiutil");
             detach.arg("detach").arg(mount);
-            disk_command(detach, None, deadline)?;
+            disk_command(detach, deadline)?;
             Ok(())
         };
         let detach = inspect_and_detach();
@@ -285,7 +281,7 @@ mod mac {
         use crate::core::updater::tests::sandbox;
         #[test]
         fn disk_command_reports_stdout_when_stderr_is_blank() {
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + Duration::from_secs(5);
             for (stderr, expected) in [(" \n", "stdout detail"), ("stderr detail", "stderr detail")]
             {
                 let mut cmd = Command::new("/bin/sh");
@@ -296,28 +292,9 @@ mod mac {
                     stderr,
                 ]);
                 assert_eq!(
-                    disk_command(cmd, None, deadline).unwrap_err(),
+                    disk_command(cmd, deadline).unwrap_err(),
                     format!("exit status: 1: {expected}")
                 );
-            }
-        }
-
-        #[test]
-        fn plist_string_decodes_references_once_and_preserves_path_whitespace() {
-            let decode = |root: &str| {
-                plist_string(format!("<plist version=\"1.0\">\n{root}\n</plist>\n").as_bytes())
-            };
-            assert_eq!(
-                decode("<string> &amp;lt;&lt;&gt;&apos;&quot;&#38;&#x1f600; </string>").as_deref(),
-                Some(" &lt;<>'\"&😀 ")
-            );
-            assert_eq!(decode("<string/>").as_deref(), Some(""));
-            for root in [
-                "<array/>",
-                "<string>&bogus;</string>",
-                "<string>&#xD800;</string>",
-            ] {
-                assert_eq!(decode(root), None);
             }
         }
 
@@ -342,19 +319,44 @@ mod mac {
             let record = |image: &Path, mount: &Path| {
                 format!("<dict><key>image-alias</key><data>YQ==</data><key>image-path</key><string>{}</string><key>system-entities</key><array><dict/><dict><key>mount-point</key><data>YQ==</data></dict><dict><key>mount-point</key><string>{}</string></dict></array></dict>", escape(image), escape(mount))
             };
+            let inventory = |images: &str| {
+                format!("<plist version=\"1.0\"><dict><key>images</key>{images}</dict></plist>")
+            };
             let owns_mount = |images: &str| {
-                let plist = format!(
-                    "<plist version=\"1.0\"><dict><key>images</key>{images}</dict></plist>"
-                );
-                let deadline = std::time::Instant::now() + Duration::from_secs(5);
-                image_owns_mount(plist.as_bytes(), ours, target, deadline)
+                let deadline = Instant::now() + Duration::from_secs(5);
+                image_owns_mount(inventory(images).as_bytes(), ours, target, deadline)
             };
             assert!(!owns_mount("<array/>").unwrap());
             assert_eq!(
                 owns_mount("<dict><key>nested</key><array/></dict>").unwrap_err(),
                 "Invalid disk image inventory"
             );
-            assert!(owns_mount(&format!("<array>{}</array>", record(ours, target))).unwrap());
+            let matching = format!("<array>{}</array>", record(ours, target));
+            assert!(owns_mount(&matching).unwrap());
+            let numeric_refs = matching
+                .replace("&amp;", "&#x26;")
+                .replace("&apos;", "&#39;");
+            assert!(owns_mount(&numeric_refs).unwrap());
+            assert!(owns_mount(&matching.replace("&amp;", "&bogus;")).is_err());
+            use core_foundation::propertylist::{create_data, kCFPropertyListBinaryFormat_v1_0};
+            let xml = inventory(&matching);
+            let (raw, _) = create_with_data(
+                CFData::from_buffer(xml.as_bytes()),
+                kCFPropertyListImmutable,
+            )
+            .unwrap();
+            // SAFETY: the returned property list is owned and non-null.
+            let decoded = unsafe { CFType::wrap_under_create_rule(raw) };
+            let binary =
+                create_data(decoded.as_CFTypeRef(), kCFPropertyListBinaryFormat_v1_0).unwrap();
+            assert!(image_owns_mount(
+                binary.bytes(),
+                ours,
+                target,
+                Instant::now() + Duration::from_secs(5)
+            )
+            .unwrap());
+            assert_eq!(plist_path(CFString::new("prefix\0suffix")), None);
             assert!(owns_mount(&format!(
                 "<array><dict/><dict><key>image-path</key><data>YQ==</data></dict><dict><key>image-path</key><string>{}</string></dict>{}</array>",
                 escape(ours),

@@ -3,7 +3,7 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event as MdEvent, Options, Parser
 use serde_json::{json, Value};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{self, stdout, Read, Write};
+use std::io::{self, Read};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthStr;
@@ -1344,14 +1344,6 @@ fn unstarted_chat_error(error: &ApiFailure) -> bool {
     .iter()
     .any(|needle| lower.contains(needle))
 }
-fn try_emit(v: &Value) -> io::Result<()> {
-    let out = stdout();
-    let mut lock = out.lock();
-    writeln!(lock, "{v}")?;
-    lock.flush()?;
-    Ok(())
-}
-
 #[cfg(test)]
 fn delivery(config: &Value, req: &Value, state: Option<&Arc<Mutex<OutboundState>>>) -> Value {
     delivery_with_emit(config, req, state, |_| Ok(()))

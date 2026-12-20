@@ -1,0 +1,436 @@
+use super::{alive, poll_until, process_command, state, Result};
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{BufRead, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+pub fn error(code: &str, message: impl ToString) -> Value {
+    json!({"ok":false,"error_code":code,"message":message.to_string()})
+}
+pub fn try_emit(v: &Value) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{v}")?;
+    out.flush()
+}
+
+pub fn emit(v: &Value) {
+    let _ = try_emit(v);
+}
+pub fn one_shot(handler: fn(&Value) -> Result<Value>) {
+    let mut line = String::new();
+    let result = std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())
+        .and_then(|_| serde_json::from_str(&line).map_err(|e| e.to_string()))
+        .and_then(|r| handler(&r));
+    emit(&result.unwrap_or_else(|e| error("PLUGIN_EXEC_FAILED", e)));
+}
+
+fn socket_io_error(error: std::io::Error) -> String {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+    ) {
+        "Socket request timed out".into()
+    } else {
+        error.to_string()
+    }
+}
+
+/// Share bridge-clear settlement while each plugin supplies its process identity policy.
+pub fn update_badge(
+    req: &Value,
+    path: &Path,
+    pid: u32,
+    session: &str,
+    matches: impl Fn(&str) -> bool,
+) -> Result<Value> {
+    let clearing = req["badge"].is_null();
+    if clearing && !path.exists() {
+        return Ok(json!({"ok":true}));
+    }
+    let mut frame = json!({"op":"status","session_id":session,"badge":req["badge"]});
+    if let Some(count) = req.get("unread_count") {
+        frame["unread_count"] = count.clone();
+    }
+    match socket_call(path, &frame) {
+        Ok(reply) if clearing && reply["error"] == "SESSION_MISMATCH" => Ok(json!({"ok":true})),
+        Err(_) if clearing && !process_command(pid).is_ok_and(|command| matches(&command)) => {
+            let _ = fs::remove_file(path);
+            Ok(json!({"ok":true}))
+        }
+        reply => reply,
+    }
+}
+
+pub fn live_bridge(req: &Value, harness: &str, pid: u32) -> bool {
+    let path = state(req).join(format!("sockets/{harness}-pid-{pid}.sock"));
+    path.exists()
+        && socket_call(&path, &json!({"op":"ping"})).is_ok_and(|reply| reply["ok"] == true)
+}
+pub fn socket_call(path: &Path, req: &Value) -> Result<Value> {
+    socket_call_observe_connect(path, req, |_| {})
+}
+
+/// Use one timeout budget for connect, write, and reply.
+pub fn socket_call_with_timeout(path: &Path, req: &Value, timeout: Duration) -> Result<Value> {
+    socket_call_observe_connect_with_timeout(path, req, timeout, |_| {})
+}
+
+/// Report connect failures separately from protocol failures or timeouts after connecting.
+pub fn socket_call_observe_connect(
+    path: &Path,
+    req: &Value,
+    connect_failed: impl FnMut(std::io::ErrorKind),
+) -> Result<Value> {
+    socket_call_observe_connect_with_timeout(path, req, Duration::from_millis(750), connect_failed)
+}
+
+/// Report connect failures while sharing one budget across connect, write, and reply.
+pub fn socket_call_observe_connect_with_timeout(
+    path: &Path,
+    req: &Value,
+    timeout: Duration,
+    mut connect_failed: impl FnMut(std::io::ErrorKind),
+) -> Result<Value> {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let deadline = Instant::now() + timeout;
+    // SAFETY: sockaddr_un contains only integer fields. Reserve the trailing NUL.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    let bytes = path.as_os_str().as_bytes();
+    if bytes.is_empty() || bytes.contains(&0) || bytes.len() >= addr.sun_path.len() {
+        return Err("Invalid Unix socket path".into());
+    }
+    addr.sun_family = libc::AF_UNIX as _;
+    for (dst, &src) in addr.sun_path.iter_mut().zip(bytes) {
+        *dst = src as _;
+    }
+    let len =
+        (std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len() + 1) as libc::socklen_t;
+    #[cfg(target_os = "macos")]
+    {
+        addr.sun_len = len as _;
+    }
+    // SAFETY: a successful socket call returns a new owned descriptor. Transfer
+    // it immediately to UnixStream so every early return closes it.
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    let mut s = unsafe { UnixStream::from_raw_fd(fd) };
+    // SAFETY: fd is live until s drops. No inherited bridge connection is needed.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    s.set_nonblocking(true).map_err(socket_io_error)?;
+    let ready = |events| bridge_ready(fd, events, deadline);
+    // SAFETY: addr holds len initialized bytes and a terminated pathname.
+    if unsafe { libc::connect(fd, (&addr as *const libc::sockaddr_un).cast(), len) } < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EINPROGRESS) {
+            connect_failed(error.kind());
+            return Err(socket_io_error(error));
+        }
+        ready(libc::POLLOUT)?;
+        if let Some(error) = s.take_error().map_err(socket_io_error)? {
+            connect_failed(error.kind());
+            return Err(socket_io_error(error));
+        }
+    }
+    let mut frame = serde_json::to_vec(req).map_err(|e| e.to_string())?;
+    frame.push(b'\n');
+    let mut rest = frame.as_slice();
+    while !rest.is_empty() {
+        ready(libc::POLLOUT)?;
+        match s.write(rest) {
+            Ok(0) => return Err("Socket closed before write".into()),
+            Ok(n) => rest = &rest[n..],
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                continue
+            }
+            Err(e) => return Err(socket_io_error(e)),
+        }
+    }
+    drop(frame);
+    read_bridge_frame(&mut s, deadline)
+}
+
+fn bridge_ready(fd: std::os::fd::RawFd, events: libc::c_short, deadline: Instant) -> Result<()> {
+    if Instant::now() < deadline
+        && poll_until(
+            &mut [libc::pollfd {
+                fd,
+                events,
+                revents: 0,
+            }],
+            Some(deadline),
+        )?
+    {
+        Ok(())
+    } else {
+        Err("Socket request timed out".into())
+    }
+}
+
+/// Read a single newline-terminated JSON frame from a nonblocking bridge stream.
+pub fn read_bridge_frame(stream: &mut UnixStream, deadline: Instant) -> Result<Value> {
+    const FRAME_LIMIT: usize = 4 * 1024 * 1024;
+    let mut frame = Vec::new();
+    let mut chunk = [0; 8192];
+    while frame.len() < FRAME_LIMIT {
+        // A hangup can accompany readable data; let read drain it before declaring EOF.
+        bridge_ready(stream.as_raw_fd(), libc::POLLIN, deadline)?;
+        let cap = chunk.len().min(FRAME_LIMIT - frame.len());
+        match stream.read(&mut chunk[..cap]) {
+            Ok(0) => return Err("Socket closed before newline".into()),
+            Ok(n) => {
+                if let Some(end) = chunk[..n].iter().position(|&b| b == b'\n') {
+                    frame.extend_from_slice(&chunk[..end]);
+                    return serde_json::from_slice(&frame).map_err(|e| e.to_string());
+                }
+                frame.extend_from_slice(&chunk[..n]);
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                continue
+            }
+            Err(e) => return Err(socket_io_error(e)),
+        }
+    }
+    Err("Socket frame exceeds 4 MiB".into())
+}
+// Inspect sibling bridges with at most eight workers sharing a dynamic queue.
+// Return completed results in PID order within the provider's discovery budget;
+// unfinished socket calls may finish independently, but cannot hold up siblings.
+pub fn inspect_socket_endpoints<T: Send + 'static>(
+    req: &Value,
+    prefix: &str,
+    inspect: impl Fn(u32, &Path) -> Option<T> + Send + Sync + 'static,
+) -> Result<Vec<(u32, T)>> {
+    use std::sync::{atomic::AtomicUsize, atomic::Ordering, mpsc, Arc};
+    let deadline = std::time::Instant::now() + Duration::from_millis(1100);
+    let entries = match fs::read_dir(state(req).join("sockets")) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut endpoints = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix(prefix))
+            .and_then(|name| name.strip_suffix(".sock"))
+            .and_then(|pid| pid.parse::<u32>().ok())
+        {
+            endpoints.push((pid, entry.path()));
+        }
+    }
+    endpoints.sort_by_key(|(pid, _)| *pid);
+    let endpoints = Arc::new(endpoints);
+    let next = Arc::new(AtomicUsize::new(0));
+    let inspect = Arc::new(inspect);
+    let (tx, rx) = mpsc::channel();
+    for _ in 0..endpoints.len().min(8) {
+        let endpoints = endpoints.clone();
+        let next = next.clone();
+        let inspect = inspect.clone();
+        let tx = tx.clone();
+        std::thread::Builder::new()
+            .name("endpoint-inspection".into())
+            .spawn(move || {
+                while std::time::Instant::now() < deadline {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((pid, path)) = endpoints.get(index) else {
+                        break;
+                    };
+                    if tx.send((*pid, inspect(*pid, path))).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| format!("Cannot start endpoint inspection worker: {e}"))?;
+    }
+    drop(tx);
+    let mut results = Vec::new();
+    while let Ok((pid, value)) =
+        rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+    {
+        if let Some(value) = value {
+            results.push((pid, value));
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+    }
+    results.sort_by_key(|(pid, _)| *pid);
+    Ok(results)
+}
+
+/// Only a live, timed-out endpoint admits a caller-validated cached response.
+pub fn socket_response_or_cached(
+    response: Result<Value>,
+    pid: u32,
+    cached: impl FnOnce() -> Result<Value>,
+) -> Result<Value> {
+    match response {
+        Err(error) if error == "Socket request timed out" && alive(pid) => cached(),
+        other => other,
+    }
+}
+
+// Persistent plugins keep stdin independent of blocking network work. EOF kills all owned threads.
+pub fn stdin_events<T: Send + 'static>(tx: std::sync::mpsc::Sender<T>, wrap: fn(Value) -> T) {
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            match line {
+                Ok(s) => match serde_json::from_str(&s) {
+                    Ok(v) => {
+                        if tx.send(wrap(v)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => eprintln!("Invalid plugin request: {e}"),
+                },
+                Err(_) => break,
+            }
+        }
+        std::process::exit(0);
+    });
+}
+
+/// Extract a bounded protocol diagnostic without exposing the JSON envelope.
+pub fn response_diagnostic(response: &Value, fallback: &str) -> String {
+    let error = &response["error"];
+    let code = response["error_code"]
+        .as_str()
+        .or_else(|| error["code"].as_str())
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        });
+    let message = response["message"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| error.as_str())
+        .or_else(|| error["message"].as_str())
+        .unwrap_or(fallback);
+    let message = bounded_diagnostic(message, fallback);
+    code.map(|c| format!("{c}: {message}")).unwrap_or(message)
+}
+pub fn bounded_diagnostic(message: &str, fallback: &str) -> String {
+    let message = message.trim();
+    if message.starts_with('{') || message.starts_with('[') {
+        return fallback.into();
+    }
+    let text: String = message
+        .chars()
+        .filter(|c| !c.is_control() || c.is_whitespace())
+        .take(512)
+        .collect();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        fallback.into()
+    } else {
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn structured_diagnostics_bound_envelopes_and_control_characters() {
+        assert_eq!(
+            response_diagnostic(
+                &json!({"ok":false,"error_code":"OFFLINE","message":"Retry\n later"}),
+                "Failed"
+            ),
+            "OFFLINE: Retry later"
+        );
+        assert_eq!(
+            response_diagnostic(
+                &json!({"error":{"code":"UNAVAILABLE","message":"Unavailable"}}),
+                "Failed"
+            ),
+            "UNAVAILABLE: Unavailable"
+        );
+        assert_eq!(
+            response_diagnostic(&json!({"error":{"unexpected":[1,2]}}), "Failed"),
+            "Failed"
+        );
+        assert_eq!(bounded_diagnostic(&"x".repeat(10000), "Failed").len(), 512);
+    }
+
+    #[test]
+    fn endpoint_inspection_budget_preserves_healthy_siblings_in_pid_order() {
+        use std::sync::{mpsc, Arc, Condvar, Mutex};
+        use std::time::Instant;
+        let root = std::env::temp_dir().join(format!(
+            "cito-endpoints-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(root.join("sockets")).unwrap();
+        for pid in (1..=9).rev() {
+            fs::write(root.join(format!("sockets/fixture-{pid}.sock")), "").unwrap();
+        }
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let blocked = gate.clone();
+        let (finished_tx, finished_rx) = mpsc::channel();
+        let started = Instant::now();
+        let result = inspect_socket_endpoints(
+            &json!({"env":{"CITO_STATE_DIR":root}}),
+            "fixture-",
+            move |pid, _| {
+                if pid <= 3 {
+                    let (lock, wake) = &*blocked;
+                    let _guard = wake
+                        .wait_timeout_while(
+                            lock.lock().unwrap(),
+                            Duration::from_secs(2),
+                            |released| !*released,
+                        )
+                        .unwrap();
+                    finished_tx.send(()).unwrap();
+                }
+                Some(json!(pid))
+            },
+        );
+        let elapsed = started.elapsed();
+        // Release and observe every pending callback before assertions or cleanup.
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        for _ in 0..3 {
+            finished_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
+        assert!(elapsed < Duration::from_millis(1500), "{elapsed:?}");
+        assert_eq!(
+            result.unwrap(),
+            (4..=9).map(|pid| (pid, json!(pid))).collect::<Vec<_>>()
+        );
+    }
+}

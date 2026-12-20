@@ -409,15 +409,14 @@ fn source_activity(req: &Value, row: &Value) -> Result<Value> {
         .map_err(|_| "Cannot save session activity")?;
     let _lock = FileLock::acquire(&path.with_extension("lock"))?;
     let mut ledger = read_json(&path)?;
-    let previous_ledger = ledger.clone();
     let Some((source_revision, recency)) = activity_at(row) else {
         return Ok(Value::Null);
     };
-    // Migrate the legacy cursor on the first successful checkpoint. Once present,
-    // the embedded cursor and effect consumption share a single atomic rename.
-    let mut cached = match ledger.get("cursor") {
-        Some(cursor) => cursor.clone(),
-        None => read_json(&path.with_extension("source.json"))?,
+    // Migrate the legacy cursor on the first successful checkpoint. Take the
+    // embedded cursor so its potentially large consumed map is never cloned.
+    let (mut cached, mut changed) = match ledger.as_object_mut().unwrap().remove("cursor") {
+        Some(cursor) => (cursor, false),
+        None => (read_json(&path.with_extension("source.json"))?, true),
     };
     // Retain the maximum observed source integer, never a refresh counter. This
     // also prevents a source timestamp rollback from decreasing the revision.
@@ -435,6 +434,7 @@ fn source_activity(req: &Value, row: &Value) -> Result<Value> {
         // The writer exited without publishing its receipt. Fence the observed revision
         // once; a later DB advance can qualify genuine work even without a transcript.
         settle_effects(&mut ledger, source_revision, recency);
+        changed = true;
     }
     let mut scanned_activity = None;
     let mut user_activity = cached["user_activity"].clone();
@@ -462,10 +462,15 @@ fn source_activity(req: &Value, row: &Value) -> Result<Value> {
                 // Replay consumed *records*, not just message text. A subsequent real
                 // turn with the same text must still qualify. Drop records absent from
                 // the replacement after the rescan.
-                let mut consumed: std::collections::BTreeMap<String, usize> =
-                    serde_json::from_value(cached["consumed"].take()).unwrap_or_default();
+                let mut consumed = match cached.as_object_mut().and_then(|c| c.remove("consumed")) {
+                    Some(Value::Object(counts)) if counts.values().all(Value::is_u64) => counts,
+                    _ => {
+                        changed = true;
+                        serde_json::Map::new()
+                    }
+                };
                 let mut replay = if same_source {
-                    Default::default()
+                    serde_json::Map::new()
                 } else {
                     std::mem::take(&mut consumed)
                 };
@@ -529,13 +534,12 @@ fn source_activity(req: &Value, row: &Value) -> Result<Value> {
                     let fingerprint =
                         || format!("{:x}", Sha256::digest(event.to_string().as_bytes()));
                     let replayed = !replay.is_empty()
-                        && replay.get_mut(&fingerprint()).is_some_and(|n| {
-                            if *n == 0 {
-                                false
-                            } else {
-                                *n -= 1;
-                                true
-                            }
+                        && replay.get_mut(&fingerprint()).is_some_and(|count| {
+                            let Some(left) = count.as_u64().and_then(|n| n.checked_sub(1)) else {
+                                return false;
+                            };
+                            *count = json!(left);
+                            true
                         });
                     let prefix = ledger["unscanned_prefix"].as_u64();
                     let effect = if replayed {
@@ -555,14 +559,14 @@ fn source_activity(req: &Value, row: &Value) -> Result<Value> {
                         if prefix.is_some()
                             && ledger["effects"].as_array().is_some_and(Vec::is_empty)
                         {
-                            ledger
-                                .as_object_mut()
-                                .map(|fields| fields.remove("unscanned_prefix"));
+                            ledger.as_object_mut().unwrap().remove("unscanned_prefix");
                         }
                         matched || prefix.is_some()
                     };
                     if effect {
-                        *consumed.entry(fingerprint()).or_default() += 1;
+                        let count = consumed.entry(fingerprint()).or_insert(json!(0));
+                        *count = json!(count.as_u64().unwrap().saturating_add(1));
+                        changed = true;
                         saw_effect = true;
                     } else if let Some(at) = event["timestamp"].as_str().and_then(parse_rfc3339_ms)
                     {
@@ -582,7 +586,10 @@ fn source_activity(req: &Value, row: &Value) -> Result<Value> {
                         user_activity = json!({"revision":revision,"at_ms":at,"kind":"user_turn"});
                     }
                 }
-                cached = json!({"device":metadata.dev(),"inode":metadata.ino(),"offset":offset,"user_at_ms":latest,"user_activity":user_activity,"saw_effect":saw_effect,"revision":revision,"carrier":carrier,"consumed":consumed});
+                let next = json!({"device":metadata.dev(),"inode":metadata.ino(),"offset":offset,"user_at_ms":latest,"user_activity":user_activity,"saw_effect":saw_effect,"revision":revision,"carrier":carrier});
+                changed |= cached != next;
+                cached = next;
+                cached["consumed"] = Value::Object(consumed);
                 scanned_activity = Some(if saw_effect {
                     json!({"revision":revision,"at_ms":recency,"kind":"cito_effect"})
                 } else {
@@ -593,9 +600,9 @@ fn source_activity(req: &Value, row: &Value) -> Result<Value> {
             Err(_) => return Err("Cannot read session activity".into()),
         }
     }
-    cached["revision"] = json!(revision);
-    ledger["cursor"] = cached;
-    if ledger != previous_ledger {
+    if changed || cached["revision"] != revision {
+        cached["revision"] = json!(revision);
+        ledger["cursor"] = cached;
         atomic_write(&path, ledger.to_string().as_bytes())?;
     }
     if !user_activity.is_null() {
@@ -855,6 +862,7 @@ fn wake_command(req: &Value, program: impl AsRef<std::ffi::OsStr>) -> Command {
 struct ProxyIo {
     stream: UnixStream,
     deadline: Instant,
+    upgrade_budget: Option<usize>,
 }
 impl ProxyIo {
     fn remaining(&self) -> io::Result<Duration> {
@@ -869,7 +877,19 @@ impl ProxyIo {
 impl Read for ProxyIo {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.stream.set_read_timeout(Some(self.remaining()?))?;
-        self.stream.read(buf)
+        let Some(budget) = &mut self.upgrade_budget else {
+            return self.stream.read(buf);
+        };
+        if *budget == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "WebSocket upgrade exceeds 8 KiB",
+            ));
+        }
+        let limit = buf.len().min(*budget);
+        let read = self.stream.read(&mut buf[..limit])?;
+        *budget -= read;
+        Ok(read)
     }
 }
 impl Write for ProxyIo {
@@ -882,178 +902,13 @@ impl Write for ProxyIo {
     }
 }
 
-fn websocket_accept(key: &[u8; 24]) -> [u8; 20] {
-    // RFC 6455 requires SHA-1 solely to confirm the upgrade (not authentication).
-    // The fixed 60-byte key + GUID input always occupies exactly two blocks.
-    let mut input = [0u8; 128];
-    input[..24].copy_from_slice(key);
-    input[24..60].copy_from_slice(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-    input[60] = 0x80;
-    input[126..].copy_from_slice(&480u16.to_be_bytes());
-    let mut state = [
-        0x67452301u32,
-        0xefcdab89,
-        0x98badcfe,
-        0x10325476,
-        0xc3d2e1f0,
-    ];
-    for block in input.chunks_exact(64) {
-        let mut words = [0u32; 80];
-        for (word, bytes) in words.iter_mut().zip(block.chunks_exact(4)) {
-            *word = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-        }
-        for i in 16..80 {
-            words[i] = (words[i - 3] ^ words[i - 8] ^ words[i - 14] ^ words[i - 16]).rotate_left(1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e] = state;
-        for (i, word) in words.into_iter().enumerate() {
-            let (f, k) = match i {
-                0..=19 => ((b & c) | (!b & d), 0x5a827999),
-                20..=39 => (b ^ c ^ d, 0x6ed9eba1),
-                40..=59 => ((b & c) | (b & d) | (c & d), 0x8f1bbcdc),
-                _ => (b ^ c ^ d, 0xca62c1d6),
-            };
-            let next = a
-                .rotate_left(5)
-                .wrapping_add(f)
-                .wrapping_add(e)
-                .wrapping_add(k)
-                .wrapping_add(word);
-            [a, b, c, d, e] = [next, a, b.rotate_left(30), c, d];
-        }
-        for (value, delta) in state.iter_mut().zip([a, b, c, d, e]) {
-            *value = value.wrapping_add(delta);
-        }
-    }
-    let mut digest = [0; 20];
-    for (chunk, word) in digest.chunks_exact_mut(4).zip(state) {
-        chunk.copy_from_slice(&word.to_be_bytes());
-    }
-    digest
-}
-
-fn websocket_upgrade(stream: &mut BufReader<ProxyIo>) -> Result<()> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    let mut nonce = [0; 16];
-    getrandom::getrandom(&mut nonce).map_err(|e| e.to_string())?;
-    let key = STANDARD.encode(nonce);
-    let expected = STANDARD.encode(websocket_accept(
-        key.as_bytes()
-            .try_into()
-            .map_err(|_| "Invalid WebSocket key")?,
-    ));
-    write!(stream.get_mut(), "GET /rpc HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n").map_err(|e| e.to_string())?;
-    let mut headers = stream.take(8192).lines();
-    let status = headers.next().transpose().map_err(|e| e.to_string())?;
-    if status
-        .as_deref()
-        .and_then(|line| line.split_whitespace().nth(1))
-        != Some("101")
-    {
-        return Err("Codex queue proxy did not upgrade to WebSocket".into());
-    }
-    let (mut accept, mut upgrade, mut connection) = (false, false, false);
-    for line in headers {
-        let line = line.map_err(|e| e.to_string())?;
-        if line.is_empty() {
-            if accept && upgrade && connection {
-                return Ok(());
-            }
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':') {
-            if name.eq_ignore_ascii_case("Sec-WebSocket-Accept") {
-                accept = value.trim() == expected;
-            } else if name.eq_ignore_ascii_case("Upgrade") {
-                upgrade = value.trim().eq_ignore_ascii_case("websocket");
-            } else if name.eq_ignore_ascii_case("Connection") {
-                connection = value
-                    .split(',')
-                    .any(|part| part.trim().eq_ignore_ascii_case("upgrade"));
-            }
-        }
-    }
-    Err("Invalid Codex queue proxy upgrade response".into())
-}
-
-fn write_websocket(stream: &mut ProxyIo, opcode: u8, mut payload: Vec<u8>) -> Result<()> {
-    let mut frame = vec![0x80 | opcode];
-    match payload.len() {
-        len @ 0..=125 => frame.push(0x80 | len as u8),
-        len @ 126..=65_535 => {
-            frame.push(0x80 | 126);
-            frame.extend_from_slice(&(len as u16).to_be_bytes());
-        }
-        len => {
-            frame.push(0x80 | 127);
-            frame.extend_from_slice(&(len as u64).to_be_bytes());
-        }
-    }
-    let mut mask = [0; 4];
-    getrandom::getrandom(&mut mask).map_err(|e| e.to_string())?;
-    frame.extend_from_slice(&mask);
-    for (i, byte) in payload.iter_mut().enumerate() {
-        *byte ^= mask[i % mask.len()];
-    }
-    stream
-        .write_all(&frame)
-        .and_then(|_| stream.write_all(&payload))
-        .map_err(|e| e.to_string())
-}
-
-fn read_websocket(stream: &mut BufReader<ProxyIo>) -> Result<Value> {
-    const MAX_MESSAGE: u64 = 2 * 1024 * 1024;
-    let mut message = Vec::new();
-    let mut fragmented = false;
-    loop {
-        let mut read = |bytes: &mut [u8]| stream.read_exact(bytes).map_err(|e| e.to_string());
-        let mut header = [0; 2];
-        read(&mut header)?;
-        let (fin, opcode) = (header[0] & 0x80 != 0, header[0] & 0x0f);
-        if header[0] & 0x70 != 0 || header[1] & 0x80 != 0 {
-            return Err("Invalid Codex queue WebSocket frame".into());
-        }
-        let size = match header[1] {
-            126 => {
-                let mut raw = [0; 2];
-                read(&mut raw)?;
-                u64::from(u16::from_be_bytes(raw))
-            }
-            127 => {
-                let mut raw = [0; 8];
-                read(&mut raw)?;
-                u64::from_be_bytes(raw)
-            }
-            n => u64::from(n),
-        };
-        match opcode {
-            0 | 1 if (opcode == 0) == fragmented && size <= MAX_MESSAGE - message.len() as u64 => {
-                let start = message.len();
-                message.resize(start + size as usize, 0);
-                read(&mut message[start..])?;
-                if fin {
-                    return serde_json::from_slice(&message).map_err(|e| e.to_string());
-                }
-                fragmented = true;
-            }
-            9 | 10 if fin && size <= 125 => {
-                let mut payload = vec![0; size as usize];
-                read(&mut payload)?;
-                if opcode == 9 {
-                    write_websocket(stream.get_mut(), 10, payload)?;
-                }
-            }
-            8 => return Err("Codex queue proxy closed the WebSocket".into()),
-            _ => return Err("Invalid Codex queue WebSocket message".into()),
-        }
-    }
-}
-
 // The queue CLI only accepts --message in argv. Stream large cards to the
 // running app server without starting a second queue authority.
 fn queue_over_stdio(req: &Value, bin: &Path, sid: &str, text: &str) -> Result<Option<bool>> {
     use std::os::fd::OwnedFd;
     use std::os::unix::process::CommandExt;
+    use tungstenite::{client::client_with_config, protocol::WebSocketConfig, Message};
+    const MAX_MESSAGE: usize = 2 * 1024 * 1024;
     let deadline = Instant::now() + Duration::from_secs(10);
     let (stream, remote) = UnixStream::pair().map_err(|error| error.to_string())?;
     let input = remote.try_clone().map_err(|error| error.to_string())?;
@@ -1065,19 +920,40 @@ fn queue_over_stdio(req: &Value, bin: &Path, sid: &str, text: &str) -> Result<Op
         .spawn()
         .map_err(|error| error.to_string())?;
     let result = (|| -> Result<Option<bool>> {
-        let mut stream = BufReader::new(ProxyIo { stream, deadline });
-        websocket_upgrade(&mut stream)?;
+        let io = ProxyIo {
+            stream,
+            deadline,
+            upgrade_budget: Some(8192),
+        };
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(MAX_MESSAGE))
+            .max_frame_size(Some(MAX_MESSAGE));
+        let (mut socket, _) = client_with_config("ws://localhost/rpc", io, Some(config))
+            .map_err(|e| e.to_string())?;
+        socket.get_mut().upgrade_budget = None;
         let mut exchange = |id: u64, method: &str, params: Value| -> Result<Value> {
             let mut request = json!({"method":method,"params":params});
             if id != 0 {
                 request["id"] = json!(id);
             }
-            write_websocket(stream.get_mut(), 1, request.to_string().into_bytes())?;
+            socket
+                .send(Message::text(request.to_string()))
+                .map_err(|e| e.to_string())?;
             if id == 0 {
                 return Ok(Value::Null);
             }
             loop {
-                let response = read_websocket(&mut stream)?;
+                let text = match socket.read().map_err(|e| e.to_string())? {
+                    Message::Text(text) => text,
+                    // Tungstenite queues the pong; the next read flushes it.
+                    Message::Ping(_) | Message::Pong(_) => continue,
+                    Message::Close(_) => {
+                        return Err("Codex queue proxy closed the WebSocket".into())
+                    }
+                    _ => return Err("Invalid Codex queue WebSocket message".into()),
+                };
+                let response: Value =
+                    serde_json::from_str(text.as_str()).map_err(|e| e.to_string())?;
                 if response.get("method").is_none() && response["id"] == id {
                     return Ok(response);
                 }
