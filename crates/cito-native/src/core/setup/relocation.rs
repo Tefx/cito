@@ -36,10 +36,10 @@ fn classify(app: &Path, home: &Path, readonly: bool, mount: &Path, volumes: &Pat
             && fs::read_link(mount.join("Applications"))
                 .is_ok_and(|link| link.as_os_str() == "/Applications");
         Origin::ReadOnlyOrTranslocatedMount(installer.then(|| mount.to_owned()))
-    } else if ["Downloads", "Desktop"]
-        .iter()
-        .any(|dir| app.starts_with(home.join(dir)))
-    {
+    } else if ["Downloads", "Desktop"].iter().any(|dir| {
+        let path = home.join(dir);
+        app.starts_with(&path) || path.canonicalize().is_ok_and(|p| app.starts_with(p))
+    }) {
         Origin::WritableTransientFolder
     } else {
         Origin::InstalledOrBypass
@@ -157,6 +157,7 @@ pub fn handle_bundle_launch(
         Origin::WritableTransientFolder => "writable",
         Origin::ReadOnlyOrTranslocatedMount(_) => "readonly",
     };
+    super::staging::check_staging_paths(&state)?;
     let path = state.join(RELOCATION_LOCK);
     let lock = FileLock::try_acquire_exclusive(&path)?;
     let (dev, ino) = identity(&path).map_err(|e| e.to_string())?;
@@ -197,6 +198,11 @@ pub fn handle_bundle_launch(
         // An existing system installation cannot fall back to the user's Applications folder.
         writable(&parent).map_err(destination_error)?;
         let destination_lock = lock_destination(&parent)?;
+        super::bundle_install::managed_target(&app)?;
+        if super::bundle_install::managed_target(&target)? != selected {
+            return Err("Application destination changed before staging".into());
+        }
+        super::bundle_install::clean_interrupted_stages(&parent)?;
         let stage = stage_app(&parent, &app, TrustPolicy::LocalRelocation)?;
         let config = daemon_control_config(&state, &config_path, &home, None)?;
         if let Some(daemon) = plugins::probe_daemon_health(&config) {
@@ -326,6 +332,13 @@ mod tests {
                 }
             );
         }
+        let home = dir.0.join("user");
+        fs::create_dir(&home).unwrap();
+        symlink(dir.0.join("Downloads"), home.join("Downloads")).unwrap();
+        assert_eq!(
+            origin(&dir.0.join("Downloads/nested/Cito.app"), &home).unwrap(),
+            Origin::WritableTransientFolder
+        );
         assert_eq!(
             classify(
                 Path::new("/Applications/Cito.app"),

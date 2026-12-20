@@ -3,8 +3,25 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// The stable parent inode serializes publication even across different profiles.
+pub(crate) struct DestinationLock(fs::File);
+
+pub(crate) fn lock_destination(parent: &Path) -> Result<DestinationLock, String> {
+    let dir = fs::File::open(parent).map_err(|e| e.to_string())?;
+    dir.try_lock()
+        .map_err(|e| format!("Cannot lock {} for publication: {e}", parent.display()))?;
+    Ok(DestinationLock(dir))
+}
+
+impl Drop for DestinationLock {
+    fn drop(&mut self) {
+        // Closing alone can leave a concurrent fork holding our lock until exec.
+        let _ = self.0.unlock();
+    }
+}
+
 #[derive(Debug)]
-pub(crate) struct Candidate(pub(super) PathBuf);
+pub(crate) struct Candidate(pub(in crate::core) PathBuf);
 impl Drop for Candidate {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -31,8 +48,10 @@ pub(super) fn copy_dir_recursive(
                 .map_err(|e| e.to_string())?;
         } else if kind.is_dir() {
             copy_dir_recursive(&path, &target, skip)?;
-        } else {
+        } else if kind.is_file() {
             fs::copy(&path, &target).map_err(|e| e.to_string())?;
+        } else {
+            return Err(format!("Not a regular file: {}", path.display()));
         }
     }
     Ok(())

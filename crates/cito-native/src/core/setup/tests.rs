@@ -151,6 +151,26 @@ fn validated_plugin_and_shim_generations_preserve_working_files_on_failure() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn bin_plugin_is_staged_separately_from_the_cli_shims() {
+    let (root, mut plugins) = fixture();
+    let _cleanup = Candidate(root.clone());
+    let dir = root.join("plugins/bin");
+    fs::rename(root.join("plugins/sample"), &dir).unwrap();
+    fs::write(
+        dir.join("plugin.json"),
+        json!({"id":"bin","displayName":"Tools","command":["./bin/sample"],"version":CITO_VERSION})
+            .to_string(),
+    )
+    .unwrap();
+    plugins.plugins[0] = crate::plugins::parse_manifest_dir(&dir, true).unwrap();
+    ensure_cli_shims_native(&root, &plugins).unwrap();
+    assert!(root.join("bin/cito").is_file());
+    assert!(!root.join("bin/plugin.json").exists());
+    assert!(root.join("runtime/plugins/bin/bin/sample").is_file());
+    assert!(!root.join("runtime/plugins/bin/cito").exists());
+}
+
+#[test]
 fn current_shims_preserve_bin_generation_until_repair_is_needed() {
     use std::os::unix::fs::MetadataExt;
 
@@ -628,6 +648,20 @@ fn cli_dry_run_guards_build_uninstall_and_disable() {
         files
     }
     let before = snapshot(&root);
+    let status = cli_child(
+        &root,
+        &root,
+        &[
+            "--json",
+            "--dry-run",
+            "--status",
+            "--build-app",
+            "unreachable.app",
+        ],
+    );
+    assert!(status.status.success());
+    let text = String::from_utf8(status.stdout).unwrap();
+    assert!(text.contains("configExists") && !text.contains("unreachable.app"));
     for args in [
         vec!["--dry-run", "--build-app"],
         vec!["--dry-run", "--uninstall", "--purge-data"],
@@ -702,6 +736,10 @@ fn cli_build_app_matches_dry_run_with_separate_home_and_state() {
             home.join("directory/Cito.app"),
         ),
         (Some("~/Custom.app".to_string()), home.join("Custom.app")),
+        (
+            Some("~/Trailing.app/".to_string()),
+            home.join("Trailing.app"),
+        ),
     ] {
         let mut args = vec!["--json", "--build-app"];
         if let Some(dest) = destination.as_deref() {
@@ -739,7 +777,10 @@ fn cli_uninstall_covers_state_and_home_bundles_without_duplicate_actions() {
                 let external_config = root.join("settings/config.json");
                 fs::create_dir_all(external_config.parent().unwrap()).unwrap();
                 fs::write(&external_config, "{}").unwrap();
-                let backup = external_config.with_file_name("config.json.bak.fixture");
+                let backup = external_config.with_file_name(format!(
+                    "config.json.bak.{}",
+                    crate::plugins::random_uuid_v4()
+                ));
                 let lock = external_config.with_file_name("config.json.lock");
                 fs::write(&backup, "private backup").unwrap();
                 fs::write(&lock, "").unwrap();
@@ -757,8 +798,16 @@ fn cli_uninstall_covers_state_and_home_bundles_without_duplicate_actions() {
                     if symlink {
                         std::os::unix::fs::symlink(&outside, target).unwrap();
                     } else {
-                        fs::create_dir_all(target).unwrap();
-                        fs::write(target.join("sentinel"), "local bundle").unwrap();
+                        // Purge requires a real, signed Cito bundle rather than just the name.
+                        build_mac_app_bundle_native(
+                            target.to_str(),
+                            &state,
+                            &LoadedPlugins {
+                                plugins: vec![],
+                                rejected_ids: Default::default(),
+                            },
+                        )
+                        .unwrap();
                     }
                 }
                 let mut args = vec!["--json", "--uninstall"];
@@ -1514,6 +1563,60 @@ fn uninstall_uses_configured_port_unlistens_and_waits_before_removal() {
         "Keep the stable lock inode across cleanup"
     );
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn launch_agent_profiles_do_not_clobber_each_other_or_follow_links() {
+    let (root, plugins) = fixture();
+    let _cleanup = Candidate(root.clone());
+    let first = root.join("personal");
+    let second = root.join("work");
+    let set = |state: &Path, enabled| set_launch_at_login(enabled, state, &root, &plugins);
+    let a = set(&first, true).unwrap();
+    let contents = fs::read(&a).unwrap();
+    let b = set(&second, true).unwrap();
+    assert_ne!(a, b);
+    let failed = with_launch_at_login(false, &first, &root, &plugins, || {
+        assert!(!a.exists());
+        assert!(set(&second, false).is_err());
+        Err::<(), _>("failed".into())
+    });
+    assert_eq!(failed.unwrap_err(), "failed");
+    assert_eq!(fs::read(&a).unwrap(), contents);
+    set(&first, false).unwrap();
+    assert!(b.exists());
+    set(&second, false).unwrap();
+    assert!(!b.exists());
+    let sentinel = root.join("sentinel");
+    fs::write(&sentinel, "untouched").unwrap();
+    std::os::unix::fs::symlink(&sentinel, &a).unwrap();
+    for enabled in [true, false] {
+        assert!(set(&first, enabled).is_err());
+    }
+    assert_eq!(fs::read_to_string(sentinel).unwrap(), "untouched");
+}
+
+#[test]
+fn staging_and_purge_protect_profile_identity_and_foreign_bundles() {
+    let (root, mut plugins) = fixture();
+    let _cleanup = Candidate(root.clone());
+    let state = root.join("state");
+    fs::create_dir(&state).unwrap();
+    let profile = state.join("config.json");
+    let app = state.join("Applications/Cito.app");
+    fs::create_dir_all(&app).unwrap();
+    fs::write(app.join("sentinel"), "foreign").unwrap();
+    assert!(build_mac_app_bundle_native(None, &state, &plugins).is_err());
+    std::os::unix::fs::symlink(&state, state.join("runtime")).unwrap();
+    assert!(uninstall_setup_native(&state, &profile, &root, &plugins, true).is_err());
+    assert!(!state.join("relocate.lock").exists());
+    fs::remove_file(state.join("runtime")).unwrap();
+    let id = crate::plugins::ensure_host_id(&state).unwrap();
+    plugins.plugins[0].id = "host-id".into();
+    uninstall_setup_native(&state, &profile, &root, &plugins, false).unwrap();
+    assert_eq!(fs::read_to_string(state.join("host-id")).unwrap(), id);
+    uninstall_setup_native(&state, &profile, &root, &plugins, true).unwrap();
+    assert_eq!(fs::read_to_string(app.join("sentinel")).unwrap(), "foreign");
 }
 
 #[test]

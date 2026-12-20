@@ -1,7 +1,7 @@
 use super::{env_value, expand, now_ms, random_uuid_v4, state, Result};
 use serde_json::{json, Value};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -254,17 +254,44 @@ impl FileLock {
     }
 }
 
+pub(crate) fn owned_sidecar(suffix: &str) -> bool {
+    if let Some(uuid) = suffix.strip_prefix(".bak.") {
+        return uuid.len() == 36
+            && uuid.as_bytes()[14] == b'4'
+            && matches!(uuid.as_bytes()[19], b'8' | b'9' | b'a' | b'b')
+            && uuid.bytes().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_hexdigit() && !b.is_ascii_uppercase()
+                }
+            });
+    }
+    let Some(tmp) = suffix.strip_prefix(".tmp-") else {
+        return false;
+    };
+    let mut parts = tmp.split('-');
+    (0..3).all(|_| {
+        parts
+            .next()
+            .is_some_and(|v| v.parse::<u64>().is_ok_and(|n| n.to_string() == v))
+    }) && parts.next().is_none()
+}
+
 fn clean_sidecars(path: &Path) {
     let Some(parent) = path.parent() else { return };
     let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
         return;
     };
-    let bak_prefix = format!("{name}.bak.");
-    let tmp_prefix = format!("{name}.tmp-");
     if let Ok(entries) = fs::read_dir(parent) {
         for entry in entries.flatten() {
-            let fname = entry.file_name().to_string_lossy().into_owned();
-            if fname.starts_with(&bak_prefix) || fname.starts_with(&tmp_prefix) {
+            if entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.strip_prefix(name))
+                .is_some_and(owned_sidecar)
+                && entry.file_type().is_ok_and(|t| t.is_file())
+            {
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -310,8 +337,16 @@ pub fn atomic_write_checked(
     mode: Option<u32>,
     before_rename: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    let target = publication_target(path)?;
-    let path = target.as_path();
+    atomic_write_target(&publication_target(path)?, bytes, mode, before_rename)
+}
+
+/// The caller already resolved and locked this publication target. Do not follow a new leaf link.
+pub(crate) fn atomic_write_target(
+    path: &Path,
+    bytes: &[u8],
+    mode: Option<u32>,
+    before_rename: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     if let Some(p) = path.parent() {
         fs::create_dir_all(p).map_err(|e| e.to_string())?;
     }
@@ -326,7 +361,7 @@ pub fn atomic_write_checked(
     let tmp = PathBuf::from(tmp_name);
     let permissions = mode
         .map(fs::Permissions::from_mode)
-        .or_else(|| fs::metadata(path).ok().map(|m| m.permissions()))
+        .or_else(|| fs::symlink_metadata(path).ok().map(|m| m.permissions()))
         .unwrap_or_else(|| fs::Permissions::from_mode(0o600));
     let mut f = OpenOptions::new()
         .create_new(true)
@@ -346,15 +381,34 @@ pub fn atomic_write_checked(
     }
     r
 }
+/// Validate the open descriptor, not a pathname which can be replaced before open.
+pub(crate) fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("Not a regular file: {}", path.display()),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 pub fn read_optional(path: &Path) -> Result<Option<String>> {
-    match fs::read_to_string(path) {
+    match read_regular(path).and_then(|b| {
+        String::from_utf8(b).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    }) {
         Ok(s) => Ok(Some(s)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
     }
 }
 pub fn read_optional_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
-    match fs::read(path) {
+    match read_regular(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
@@ -402,10 +456,19 @@ pub fn mutate_with_mode(
     mode: Option<u32>,
     transform: impl FnOnce(Option<&str>) -> Result<Option<String>>,
 ) -> Result<Value> {
+    mutate_target(req, id, &publication_target(path)?, mode, transform)
+}
+
+/// The outer config lock, when present, is held on this exact target.
+pub(crate) fn mutate_target(
+    req: &Value,
+    id: &str,
+    path: &Path,
+    mode: Option<u32>,
+    transform: impl FnOnce(Option<&str>) -> Result<Option<String>>,
+) -> Result<Value> {
     let dry = req["dry_run"] == true;
     let remove = req["op"] == "setup_remove";
-    let canonical = publication_target(path)?;
-    let path = canonical.as_path();
     if remove && !path.try_exists().map_err(|e| e.to_string())? {
         return Ok(
             json!({"target":id,"path":path,"status":"unchanged","backupPath":null,"detail":"Configuration checked"}),
@@ -422,6 +485,9 @@ pub fn mutate_with_mode(
         } else {
             Some(FileLock::acquire(&lock_path)?)
         };
+        if path.is_symlink() {
+            return Err("Publication target changed before mutation".into());
+        }
         let old = read_optional(path)?;
         let next = match transform(old.as_deref()) {
             Err(error) if error == MCP_CONFLICT => {
@@ -431,7 +497,15 @@ pub fn mutate_with_mode(
             }
             result => result?,
         };
-        let changed = next.as_deref() != old.as_deref();
+        let content_changed = next != old;
+        let changed = content_changed
+            || (next.is_some()
+                && mode.is_some_and(|m| {
+                    fs::symlink_metadata(path).is_ok_and(|p| p.mode() & 0o7777 != m)
+                }));
+        if !dry && path.is_symlink() {
+            return Err("Publication target changed during mutation".into());
+        }
         let status = if !changed {
             "unchanged"
         } else if old.is_none() && next.is_some() {
@@ -441,7 +515,7 @@ pub fn mutate_with_mode(
         };
         let mut backup = None;
         if changed && !dry {
-            if !remove {
+            if !remove && content_changed {
                 if let Some(ref content) = old {
                     let mut backup_name = path.as_os_str().to_os_string();
                     backup_name.push(format!(".bak.{}", random_uuid_v4()));
@@ -459,7 +533,7 @@ pub fn mutate_with_mode(
                 }
             }
             match next {
-                Some(ref s) => atomic_write_with_mode(path, s.as_bytes(), mode)?,
+                Some(ref s) => atomic_write_target(path, s.as_bytes(), mode, || Ok(()))?,
                 None => {
                     if path.exists() {
                         fs::remove_file(path).map_err(|e| e.to_string())?
@@ -665,6 +739,50 @@ mod tests {
             fs::read_to_string(root.join("new/parent/settings")).unwrap(),
             "created through link"
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mode_repair_and_cleanup_respect_target_and_sidecar_ownership() {
+        let root = std::env::temp_dir().join(random_uuid_v4());
+        fs::create_dir(&root).unwrap();
+        let path = root.join("settings");
+        fs::write(&path, "same").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        for dry in [true, false] {
+            let result = mutate_with_mode(
+                &json!({"dry_run":dry}),
+                "sample",
+                &path,
+                Some(0o600),
+                |old| Ok(old.map(str::to_string)),
+            )
+            .unwrap();
+            assert_eq!(result["status"], "updated");
+            assert_eq!(
+                fs::metadata(&path).unwrap().mode() & 0o777,
+                if dry { 0o644 } else { 0o600 }
+            );
+        }
+        for suffix in [".tmp-1-2-3", ".tmp-personal", ".bak.manual"] {
+            fs::write(root.join(format!("settings{suffix}")), "keep").unwrap();
+        }
+        mutate(&json!({"op":"setup_remove"}), "sample", &path, |_| Ok(None)).unwrap();
+        assert!(!root.join("settings.tmp-1-2-3").exists());
+        assert!(root.join("settings.tmp-personal").exists());
+        let manual = root.join("settings.bak.manual");
+        assert!(mutate(&json!({}), "sample", &path, |_| {
+            std::os::unix::fs::symlink(&manual, &path).unwrap();
+            Ok(Some("other".into()))
+        })
+        .is_err());
+        assert!(
+            mutate_target(&json!({}), "sample", &path, Some(0o600), |_| Ok(Some(
+                "other".into()
+            )))
+            .is_err()
+        );
+        assert_eq!(fs::read_to_string(manual).unwrap(), "keep");
         fs::remove_dir_all(root).unwrap();
     }
 

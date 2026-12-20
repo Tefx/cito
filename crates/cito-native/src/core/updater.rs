@@ -120,7 +120,7 @@ fn discover(dir: &Path, latest: &Url, now: u64) -> Result<(Release, Duration), S
     if path.is_symlink() {
         return Err("Release cache must not be a symlink".into());
     }
-    let cache = fs::read(&path)
+    let cache = crate::support::read_regular(&path)
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
     let saved = cache.as_ref().and_then(|v| {
@@ -224,15 +224,31 @@ pub(super) fn track_staged(
     let mut reader = BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
     let input = child.stdin.take().expect("piped update helper stdin");
-    let ack = reader.read_line(&mut line).and_then(|_| {
+    // Before acknowledgement the detached helper owns the entire download and
+    // verification process group (including hdiutil). After restart approval
+    // it must instead outlive this daemon to complete the handover.
+    let ack = (|| {
+        read_stage_line(
+            &mut reader,
+            &mut line,
+            crate::core::signals::shutdown_requested,
+        )?;
         if line.trim_end() == "verifying" {
             verifying();
             line.clear();
-            reader.read_line(&mut line)?;
+            read_stage_line(
+                &mut reader,
+                &mut line,
+                crate::core::signals::shutdown_requested,
+            )?;
         }
-        Ok(())
-    });
-    let staged = ack.is_ok() && line.trim_end() == "staged";
+        Ok::<(), String>(())
+    })();
+    if let Err(error) = ack {
+        let _ = crate::support::teardown_child_group(&mut child);
+        return Err(error);
+    }
+    let staged = line.trim_end() == "staged";
     let dir = dir.to_owned();
     let reaper = std::thread::spawn(move || {
         // After staging, startup admission can still fail before the helper has
@@ -254,12 +270,54 @@ pub(super) fn track_staged(
             }))
         }
     });
-    ack.map_err(|e| e.to_string())?;
     if staged {
         Ok((input, reaper))
     } else {
         Err(format!("Update was not staged: {}", line.trim_end()))
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn read_stage_line(
+    reader: &mut std::io::BufReader<std::process::ChildStdout>,
+    line: &mut String,
+    cancelled: impl Fn() -> bool,
+) -> Result<(), String> {
+    use std::{io::BufRead, os::fd::AsRawFd, time::Instant};
+    let mut fd = [libc::pollfd {
+        fd: reader.get_ref().as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    }];
+    let mut bytes = Vec::new();
+    loop {
+        if cancelled() {
+            return Err("Update cancelled during shutdown".into());
+        }
+        if reader.buffer().is_empty()
+            && !crate::support::poll_until(
+                &mut fd,
+                Some(Instant::now() + Duration::from_millis(50)),
+            )?
+        {
+            continue;
+        }
+        let buf = reader.fill_buf().map_err(|e| e.to_string())?;
+        if buf.is_empty() {
+            break;
+        }
+        let len = buf
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(buf.len(), |i| i + 1);
+        bytes.extend_from_slice(&buf[..len]);
+        reader.consume(len);
+        if bytes.ends_with(b"\n") {
+            break;
+        }
+    }
+    *line = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// A replacement daemon has no Child for the outgoing helper. Its start permit
@@ -351,40 +409,7 @@ mod mac {
     }
 
     fn ownership(app: &Path, home: &Path, casks: &[&Path], writable: bool) -> InstallOwnership {
-        // A Homebrew app artifact is moved to --appdir; its versioned Caskroom
-        // symlink (or the installed binary artifact receipt) identifies the destination.
-        let owns = |cask: &&Path| {
-            if app.starts_with(cask) {
-                return true;
-            }
-            let executable = app.join("Contents/MacOS/Cito");
-            fs::read_dir(cask)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .any(|version| {
-                    version
-                        .path()
-                        .join("Cito.app")
-                        .canonicalize()
-                        .is_ok_and(|path| path == app)
-                })
-                || crate::support::read_json(&cask.join(".metadata/INSTALL_RECEIPT.json"))
-                    .ok()
-                    .is_some_and(|receipt| {
-                        receipt["uninstall_artifacts"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|artifact| artifact["binary"][0].as_str())
-                            .any(|path| {
-                                Path::new(path)
-                                    .canonicalize()
-                                    .is_ok_and(|p| p == executable)
-                            })
-                    })
-        };
-        if casks.iter().any(owns) {
+        if bundle_install::cask_owned(app, casks) {
             return InstallOwnership::HomebrewManaged;
         }
         if app != Path::new("/Applications/Cito.app") && app != home.join("Applications/Cito.app") {
@@ -422,15 +447,7 @@ mod mac {
         let writable = unsafe { libc::access(parent.as_ptr(), libc::W_OK | libc::X_OK) } == 0;
         let home = PathBuf::from(env::var_os("HOME")?).canonicalize().ok()?;
         Some((
-            ownership(
-                app,
-                &home,
-                &[
-                    Path::new("/opt/homebrew/Caskroom/cito"),
-                    Path::new("/usr/local/Caskroom/cito"),
-                ],
-                writable,
-            ),
+            ownership(app, &home, &bundle_install::CASKS.map(Path::new), writable),
             app.to_owned(),
             team.into(),
         ))
@@ -564,24 +581,21 @@ mod mac {
     /// EOF (including daemon exit or UI cancellation) drops it without touching the live app.
     fn ready_to_publish(
         staged: Candidate,
-        confirmation: Option<impl io::BufRead>,
+        mut confirmation: impl io::BufRead,
     ) -> io::Result<Option<Candidate>> {
         writeln!(io::stdout().lock(), "staged")?;
-        if let Some(mut input) = confirmation {
-            let mut decision = String::new();
-            input.read_line(&mut decision)?;
-            if decision != "restart\n" {
-                return Ok(None);
-            }
+        let mut decision = String::new();
+        confirmation.read_line(&mut decision)?;
+        if decision != "restart\n" {
+            return Ok(None);
         }
         Ok(Some(staged))
     }
 
     pub(super) fn run(args: &[String]) -> Result<(), String> {
-        let (confirm_restart, args) = match args.split_first() {
-            Some((flag, rest)) if flag == "--confirm-handover-stdin" => (true, rest),
-            _ => (false, args),
-        };
+        let args = args
+            .strip_prefix(&[String::from("--confirm-handover-stdin")])
+            .ok_or("Update requires daemon restart approval")?;
         let (version, confirmed) = match args {
             [v] => (v, false),
             [v, c] if c == "--confirm-major" => (v, true),
@@ -599,17 +613,31 @@ mod mac {
             let _destination = bundle_install::lock_destination(parent)?;
             let selected =
                 bundle_install::directory_generation(&app)?.ok_or("Missing running bundle")?;
+            let requester = crate::support::process_parent(std::process::id())
+                .ok_or("Missing requesting daemon")?;
+            let started =
+                crate::support::process_start(requester).ok_or("Missing requesting daemon")?;
+            let executable = app.join("Contents/Helpers/cito-native");
+            let generation = bundle_install::identity(&executable)?;
+            if crate::support::process_executable_path(requester).as_ref() != Some(&executable) {
+                return Err("Unexpected update requester".into());
+            }
+            plugins::verify_daemon_process(requester as i32)?;
+            bundle_install::clean_interrupted_stages(parent)?;
             let latest = endpoint()?;
             let (release, _) = discover(&dir, &latest, now_ms())?;
             let release =
                 state(InstallOwnership::StandaloneManaged, release)?.admit(version, confirmed)?;
             let staged = stage(&dir, parent, &latest, &release, &team)?;
-            let Some(staged) =
-                ready_to_publish(staged, confirm_restart.then(|| io::stdin().lock()))?
-            else {
+            let candidate = staged.0.join("Cito.app");
+            let staged_exe = candidate.join("Contents/Helpers/cito-native");
+            let installed_generation = bundle_install::identity(&staged_exe)?;
+            let Some(staged) = ready_to_publish(staged, io::stdin().lock())? else {
                 return Ok(());
             };
             if bundle_install::directory_generation(&app)? != Some(selected)
+                || bundle_install::identity(&executable)? != generation
+                || bundle_install::identity(&staged_exe)? != installed_generation
                 || install_ownership() != InstallOwnership::StandaloneManaged
             {
                 return Err("Running installation changed while staging".into());
@@ -619,44 +647,44 @@ mod mac {
             gate.try_lock()
                 .map_err(|e| format!("Daemon startup in progress: {e}"))?;
             let work = dir.join(WORK);
-            let old = plugins::probe_daemon_health(&config);
-            if old.as_ref().is_some_and(|h| {
-                h.version.as_deref() != Some(CITO_VERSION)
-                    || crate::support::process_executable_path(h.pid as u32).as_deref()
-                        != Some(app.join("Contents/Helpers/cito-native").as_path())
-            }) {
-                return Err("Running daemon does not belong to this release".into());
-            }
-            if old.is_none() {
-                // A foreign or unresponsive listener is not a vacant endpoint.
-                std::net::TcpListener::bind(("127.0.0.1", config.daemon_port))?;
+            let old = matching_daemon(&config, &executable, CITO_VERSION, generation)?;
+            if old.pid as u32 != requester
+                || crate::support::process_start(requester).as_ref() != Some(&started)
+            {
+                return Err("Restart approval belongs to a different daemon".into());
             }
             fs::DirBuilder::new().mode(0o700).create(&work)?;
             // The requesting daemon may no longer exist to receive a terminal failure.
             let handover = || -> Result<(), Error> {
-                if let Some(old) = &old {
-                    plugins::stop_daemon(&config, old)?;
-                }
+                plugins::stop_daemon(&config, &old)?;
                 let handover = publish_and_start(staged, &app, selected, version, &dir, start);
                 let (_displaced, mut child) = match handover {
                     Ok(pair) => pair,
                     Err(error) => {
-                        if old.is_some()
-                            && bundle_install::directory_generation(&app)? == Some(selected)
-                        {
+                        let recover = || -> Result<(), Error> {
+                            if bundle_install::directory_generation(&app)? != Some(selected)
+                                || bundle_install::identity(&executable)? != generation
+                            {
+                                return Err("Original installation not restored".into());
+                            }
                             fs::write(work.join(START_VERSION), CITO_VERSION)?;
-                            let _ = start(&app).and_then(|mut c| c.wait());
+                            if !start(&app)?.wait()?.success() {
+                                return Err("Original launcher failed".into());
+                            }
+                            matching_daemon(&config, &executable, CITO_VERSION, generation)?;
+                            Ok(())
+                        };
+                        if let Err(recovery) = recover() {
+                            return Err(
+                                format!("{error}; old daemon recovery failed: {recovery}").into()
+                            );
                         }
                         return Err(error);
                     }
                 };
                 // Once setup has executed, SQLite migration may have begun. Never downgrade that state.
                 if !child.wait()?.success()
-                    || !plugins::probe_daemon_health(&config).is_some_and(|h| {
-                        h.version.as_deref() == Some(version)
-                            && crate::support::process_executable_path(h.pid as u32)
-                                == Some(app.join("Contents/Helpers/cito-native"))
-                    })
+                    || matching_daemon(&config, &executable, version, installed_generation).is_err()
                 {
                     return Err("Installed update; new daemon health not confirmed".into());
                 }
@@ -679,6 +707,23 @@ mod mac {
             settled
         };
         run().map_err(|e| e.to_string())
+    }
+
+    fn matching_daemon(
+        config: &plugins::NativeConfig,
+        exe: &Path,
+        version: &str,
+        generation: bundle_install::Generation,
+    ) -> Result<plugins::DaemonHealth, Error> {
+        let health = plugins::probe_daemon_health(config).ok_or("Daemon did not become healthy")?;
+        if health.version.as_deref() != Some(version)
+            || crate::support::process_executable_path(health.pid as u32).as_deref() != Some(exe)
+            || bundle_install::identity(exe)? != generation
+        {
+            return Err("Running daemon does not belong to this release".into());
+        }
+        plugins::verify_daemon_process(health.pid)?;
+        Ok(health)
     }
 
     fn start(app: &Path) -> io::Result<std::process::Child> {
@@ -926,9 +971,7 @@ mod mac {
             fence.try_lock().unwrap();
             fs::create_dir(root.join(WORK)).unwrap();
             assert!(admit_start(&root, CITO_VERSION).is_err());
-            assert!(ready_to_publish(stage(), Some(io::empty()))
-                .unwrap()
-                .is_none());
+            assert!(ready_to_publish(stage(), io::empty()).unwrap().is_none());
             assert!(!fs::read_dir(&root).unwrap().any(|e| e
                 .unwrap()
                 .file_name()
@@ -938,7 +981,7 @@ mod mac {
                 bundle_install::directory_generation(&target).unwrap(),
                 Some(gen)
             );
-            let staged = ready_to_publish(stage(), Some(&b"restart\n"[..]))
+            let staged = ready_to_publish(stage(), &b"restart\n"[..])
                 .unwrap()
                 .unwrap();
             let error = publish_and_start(staged, &target, gen, "1.2.3", &root, start).unwrap_err();
@@ -1051,6 +1094,29 @@ pub(super) mod tests {
             );
             assert!(!work.join(HANDOVER_ERROR).exists());
         }
+    }
+
+    #[test]
+    fn cancelled_stage_interrupts_a_partial_progress_line() {
+        use std::{
+            io::BufReader,
+            os::unix::process::CommandExt,
+            process::{Command, Stdio},
+        };
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "printf partial; read decision"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let deadline = std::time::Instant::now() + Duration::from_millis(100);
+        let result = read_stage_line(&mut reader, &mut String::new(), || {
+            std::time::Instant::now() >= deadline
+        });
+        crate::support::teardown_child_group(&mut child).unwrap();
+        assert!(result.unwrap_err().contains("cancelled"));
     }
 
     #[test]

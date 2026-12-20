@@ -26,7 +26,9 @@ pub use integration::{
     apply_plugin_setup, inspect_setup_json, remove_plugin_setup, should_setup_harness,
     try_inspect_plugin_setup,
 };
-pub use launch_agent::{inspect_launch_at_login, launch_agent_plist_path, set_launch_at_login};
+pub use launch_agent::{
+    inspect_launch_at_login, launch_agent_plist_path, set_launch_at_login, with_launch_at_login,
+};
 #[cfg(target_os = "macos")]
 pub(crate) use publication::Candidate;
 #[cfg(target_os = "macos")]

@@ -1,5 +1,5 @@
 //! Application bundle assembly with symlink-preserving resource copying.
-use super::publication::{copy_dir_recursive, publish_directory, Candidate};
+use super::publication::{copy_dir_recursive, publish_directory_generation, Candidate};
 use super::staging::{ensure_cli_shims_native, plugin_source_only};
 use crate::core::primitives::CITO_VERSION;
 use crate::plugins::{
@@ -45,6 +45,8 @@ pub fn build_mac_app_bundle_native(
 
 pub(super) struct BundleInputs {
     pub(super) destination: PathBuf,
+    #[cfg(target_os = "macos")]
+    selected: Option<super::bundle_install::Generation>,
     ui: PathBuf,
     icon: PathBuf,
     shipped: Vec<crate::plugins::PluginDescriptor>,
@@ -68,6 +70,8 @@ pub(super) fn bundle_inputs(
             Err(error) => return Err(format!("{}: {error}", path.display())),
         }
     }
+    #[cfg(target_os = "macos")]
+    let selected = super::bundle_install::managed_target(&destination)?;
     let ui_relative = "Cito.app/Contents/MacOS/cito-ui";
     let ui = [
         pkg_root.join("bin/cito-ui-darwin-arm64"),
@@ -111,6 +115,8 @@ pub(super) fn bundle_inputs(
     }
     Ok(BundleInputs {
         destination,
+        #[cfg(target_os = "macos")]
+        selected,
         ui,
         icon,
         shipped,
@@ -125,6 +131,8 @@ pub(super) fn build_mac_app_bundle_from_root(
 ) -> Result<(PathBuf, u64, Candidate), String> {
     let BundleInputs {
         destination,
+        #[cfg(target_os = "macos")]
+        selected,
         ui,
         icon,
         shipped,
@@ -304,7 +312,16 @@ exec "$APP_CONTENTS/Helpers/cito-native" "$@"
     }
 
     let bytes = finalize_bundle(&app_path).map_err(|e| e.to_string())?;
-    publish_directory(&app_path, &destination)?;
+    #[cfg(target_os = "macos")]
+    {
+        let _lock = super::bundle_install::lock_destination(parent)?;
+        if super::bundle_install::managed_target(&destination)? != selected {
+            return Err("Destination changed during application build".into());
+        }
+        publish_directory_generation(&app_path, &destination, selected.is_some())?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    publish_directory_generation(&app_path, &destination, false)?;
     ensure_cli_shims_native(state_dir, plugins)
         .map_err(|e| format!("Application published; CLI shim update incomplete: {e}"))?;
     Ok((destination, bytes, previous))
@@ -318,8 +335,8 @@ pub(super) fn resolve_app_bundle_path(
         Some(dest) => expand_home_dir(dest, "destDir", None)?,
         None => state_dir.join("Applications"),
     };
-    Ok(if base_dest.to_string_lossy().ends_with(".app") {
-        base_dest
+    Ok(if base_dest.extension().is_some_and(|ext| ext == "app") {
+        base_dest.components().collect()
     } else {
         base_dest.join("Cito.app")
     })

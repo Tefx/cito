@@ -5,7 +5,6 @@ use crate::plugins::{
     try_random_hex, valid_plugin_command, LoadedPlugins, PluginDescriptor,
 };
 use crate::support::shell_quote;
-use serde_json::Value;
 use std::{
     env, fs,
     os::unix::fs::PermissionsExt,
@@ -42,9 +41,8 @@ fn is_plugin_dir_intact(
         return false;
     }
     !plugin.is_builtin
-        || (fs::read(dir.join("plugin.json"))
+        || (plugins::read_manifest(dir)
             .ok()
-            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
             .is_some_and(|manifest| manifest["version"].as_str() == Some(CITO_VERSION))
             && source.is_some_and(|p| contains_plugin_files(&p.plugin_dir, dir, compare_contents)))
 }
@@ -130,8 +128,12 @@ pub fn ensure_single_plugin_staged(
 }
 
 pub(super) fn check_staging_paths(state_dir: &Path) -> Result<(), String> {
-    for path in [state_dir.join("runtime"), state_dir.join("bin")] {
-        match fs::metadata(&path) {
+    for path in [
+        state_dir.join("runtime"),
+        state_dir.join("bin"),
+        staged_plugins_dir(state_dir),
+    ] {
+        match fs::symlink_metadata(&path) {
             Ok(meta) if !meta.is_dir() => {
                 return Err(format!("Not a directory: {}", path.display()))
             }
@@ -150,6 +152,7 @@ fn ensure_plugins_staged<'a>(
     state_dir: &Path,
     plugins: impl Iterator<Item = &'a PluginDescriptor>,
 ) -> Result<Vec<PathBuf>, String> {
+    check_staging_paths(state_dir)?;
     let runtime = state_dir.join("runtime");
     fs::create_dir_all(&runtime).map_err(|e| e.to_string())?;
     let _lock = crate::support::FileLock::acquire(&runtime.join("staging.lock"))?;
@@ -182,7 +185,7 @@ fn ensure_plugins_staged<'a>(
         if plugins::same_path(&source.plugin_dir, &target) {
             continue;
         }
-        let staged = candidate.join(&plugin.id);
+        let staged = candidate.join("plugins").join(&plugin.id);
         copy_dir_recursive(&source.plugin_dir, &staged, plugin_source_only)?;
         let parsed = plugins::parse_manifest_dir(&staged, true)?;
         if !valid_plugin_command(&staged, &parsed.command[0]) {

@@ -1,7 +1,7 @@
 use super::action::{cleanup_warning, SetupAction};
 use super::app_bundle::resolve_app_bundle_path;
 use super::integration::IntegrationRemoval;
-use super::launch_agent::{launch_agent_plist_path, set_launch_at_login};
+use super::launch_agent::{inspect_profile, set_launch_at_login, with_launch_at_login};
 use crate::core::{
     cli,
     config::{read_normalized_config, ConfigSnapshot},
@@ -211,8 +211,9 @@ pub(super) fn disconnect_offline(
         };
         actions.extend(IntegrationRemoval::preflight(&plugins).apply());
         if purge {
-            set_launch_at_login(false, dir, &config.home_dir, &plugins)?;
-            before.reset_hubs_locked(&config.config_path, target)?;
+            with_launch_at_login(false, dir, &config.home_dir, &plugins, || {
+                before.reset_hubs_locked(&config.config_path, target)
+            })?;
             finish_data_purge(dir, purge_database_files(dir)).map_err(|e| {
                 format!(
                     "RESET_INCOMPLETE: Configuration reset committed; local data purge failed: {e}"
@@ -240,6 +241,7 @@ pub fn uninstall_setup_native(
     plugins: &LoadedPlugins,
     purge_data: bool,
 ) -> Result<(String, Vec<SetupAction>), String> {
+    super::staging::check_staging_paths(state_dir)?;
     let resolved_config = crate::support::publication_target(config_path)?;
     let _relocating =
         crate::support::FileLock::try_acquire_exclusive(&state_dir.join(RELOCATION_LOCK))?
@@ -340,7 +342,6 @@ pub fn uninstall_setup_native(
         }
         actions.extend(IntegrationRemoval::preflight(plugins).apply());
 
-        let plist_path = launch_agent_plist_path(home_dir);
         // Keep paths use physical parent directories, but retain symlink leaves.
         let physical_leaf = |p: &Path| -> Result<PathBuf, String> {
             Ok(
@@ -349,8 +350,8 @@ pub fn uninstall_setup_native(
                     .join(p.file_name().ok_or("Missing filename")?),
             )
         };
-        if plist_path.exists() && !keep.contains(&physical_leaf(&plist_path)?) {
-            fs::remove_file(&plist_path).map_err(|e| e.to_string())?;
+        if inspect_profile(state_dir, home_dir) {
+            let plist_path = set_launch_at_login(false, state_dir, home_dir, plugins)?;
             actions.push(SetupAction {
                 target: "cito".to_string(),
                 path: plist_path.to_string_lossy().to_string(),
@@ -377,7 +378,18 @@ pub fn uninstall_setup_native(
             }
         }
         for p in &plugins.plugins {
-            if matches!(p.id.as_str(), "plugins" | "bin" | "runtime" | "sockets") {
+            if matches!(
+                p.id.as_str(),
+                "plugins"
+                    | "bin"
+                    | "runtime"
+                    | "sockets"
+                    | "host-id"
+                    | "activity"
+                    | "update-work"
+                    | "applications"
+                    | "library"
+            ) {
                 continue;
             }
             let dir = state.join(&p.id);
@@ -420,6 +432,14 @@ pub fn uninstall_setup_native(
                 });
             } else if purge_data && app_target.exists() {
                 let path = physical_leaf(app_target)?;
+                #[cfg(target_os = "macos")]
+                let _lock = super::bundle_install::lock_destination(path.parent().unwrap())?;
+                #[cfg(target_os = "macos")]
+                if let Err(error) = super::bundle_install::managed_target(&path) {
+                    actions.push(cleanup_warning("cito", &path, &error));
+                    keep.push(path);
+                    continue;
+                }
                 if !remove_except(&path, &keep).map_err(|e| e.to_string())? {
                     continue;
                 }
@@ -436,13 +456,15 @@ pub fn uninstall_setup_native(
             let config_path = resolved_config.as_path();
             if let Some(parent) = config_path.parent() {
                 if let Some(cname) = config_path.file_name().and_then(|s| s.to_str()) {
-                    let bak_prefix = format!("{cname}.bak.");
                     if parent.exists() {
                         for entry in fs::read_dir(parent).map_err(|e| e.to_string())? {
                             let entry = entry.map_err(|e| e.to_string())?;
                             let fname = entry.file_name().to_string_lossy().into_owned();
                             if fname == format!("{cname}.cito.lock")
-                                || fname.starts_with(&bak_prefix)
+                                || fname
+                                    .strip_prefix(cname)
+                                    .is_some_and(crate::support::owned_sidecar)
+                                    && entry.file_type().is_ok_and(|t| t.is_file())
                             {
                                 fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
                             }

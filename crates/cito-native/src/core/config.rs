@@ -9,6 +9,66 @@ use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+pub fn validate_hub_flags(value: &Value) -> Result<(), String> {
+    for key in ["parse_only", "enabled", "disabled"] {
+        if value.get(key).is_some_and(|v| !v.is_boolean()) {
+            return Err(format!("INVALID_INPUT: {key} must be a boolean"));
+        }
+    }
+    Ok(())
+}
+
+/// Published alongside the destination until both SQLite and credentials have moved.
+pub struct PendingHubRename {
+    pub from: String,
+    pub to: String,
+    pub source_profile: Value,
+    pub reset_name: bool,
+    pub route_url: String,
+}
+
+impl PendingHubRename {
+    pub fn to_value(&self) -> Value {
+        json!({"from":self.from,"to":self.to,"source_profile":self.source_profile,"reset_name":self.reset_name,"route_url":self.route_url})
+    }
+}
+
+pub fn pending_hub_rename(config: &Map<String, Value>) -> Result<Option<PendingHubRename>, String> {
+    let Some(intent) = config.get("pending_hub_rename") else {
+        return Ok(None);
+    };
+    const INVALID: &str = "INVALID_INPUT: Invalid pending Hub rename";
+    let name = |key: &str| {
+        intent[key]
+            .as_str()
+            .filter(|n| *n != "local" && primitives::validate_hub_name(n))
+            .ok_or(INVALID)
+    };
+    let (from, to) = (name("from")?, name("to")?);
+    let hubs = config
+        .get("hubs")
+        .and_then(Value::as_object)
+        .ok_or(INVALID)?;
+    let route_url = intent["route_url"].as_str().ok_or(INVALID)?;
+    if hubs.contains_key(from)
+        || !hubs.get(to).is_some_and(Value::is_object)
+        || !intent["source_profile"].is_object()
+    {
+        return Err(INVALID.into());
+    }
+    validate_hub_flags(&intent["source_profile"])?;
+    if !route_url.is_empty() {
+        primitives::saved_hub_url(route_url)?;
+    }
+    Ok(Some(PendingHubRename {
+        from: from.into(),
+        to: to.into(),
+        source_profile: intent["source_profile"].clone(),
+        reset_name: intent["reset_name"].as_bool().ok_or(INVALID)?,
+        route_url: route_url.into(),
+    }))
+}
+
 pub(super) fn hub_enabled(cfg: &Value) -> bool {
     cfg["enabled"] != false && cfg["disabled"] != true
 }
@@ -252,7 +312,7 @@ pub(super) enum ConfigSnapshot {
 
 impl ConfigSnapshot {
     pub(super) fn read(path: &Path) -> Result<Self, String> {
-        match fs::read(path) {
+        match crate::support::read_regular(path) {
             Ok(bytes) => Ok(Self::Read(bytes)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::Missing),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -320,6 +380,7 @@ impl ConfigSnapshot {
         config.remove("hostHub");
         config.remove("defaultScope");
         config.remove("hub_order");
+        config.remove("pending_hub_rename");
         config.remove("launch_at_login");
         config.remove("global_shortcut");
         config.insert("default_hub".into(), json!("local"));
@@ -331,14 +392,12 @@ impl ConfigSnapshot {
 }
 
 pub fn read_config_text(path: &Path) -> Result<Option<String>, String> {
-    match fs::read_to_string(path) {
-        Ok(raw) => {
-            parse_config_object(&raw)?;
-            Ok(Some(raw))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("Cannot read {}: {e}", path.display())),
+    let raw = crate::support::read_optional(path)
+        .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    if let Some(text) = &raw {
+        parse_config_object(text)?;
     }
+    Ok(raw)
 }
 
 pub fn parse_config_object(raw: &str) -> Result<Map<String, Value>, String> {
@@ -682,6 +741,7 @@ pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConf
         Some(raw) => parse_config_object(raw)?,
         None => Map::new(),
     };
+    pending_hub_rename(&obj)?;
     if let Some(name) = obj.get("host_name") {
         if validate_host_name(name)?.is_none() {
             obj.remove("host_name");
@@ -696,6 +756,7 @@ pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConf
     };
     for (name, value) in &mut hubs {
         // Fold aliases first, but keep URL and user errors ahead of auth errors.
+        validate_hub_flags(value)?;
         let auth = normalize_saved_hub_auth(value);
         let enabled = hub_enabled(value);
         let hm = value
@@ -733,6 +794,9 @@ pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConf
     let host = host
         .as_object_mut()
         .ok_or("INVALID_INPUT: Host hub must be an object")?;
+    if host.get("enabled").is_some_and(|v| !v.is_boolean()) {
+        return Err("INVALID_INPUT: Host hub enabled must be a boolean".into());
+    }
     let trust = HubTrust::from_config(host.get("trust"), false)?;
     host.insert("trust".into(), json!(trust.as_str()));
     let camel = obj.remove("defaultHub");
@@ -872,6 +936,7 @@ pub(super) fn apply_host_hub_patch(
 /// Merge a submitted Hub patch before performing discovery or taking a write lock.
 pub fn merge_hub_config(base: &Value, patch: &Value) -> Result<Value, String> {
     let mut base = base.clone();
+    validate_hub_flags(patch)?;
     let mut patch = patch.clone();
     canonicalize_hub_aliases(&mut base);
     canonicalize_hub_aliases(&mut patch);
@@ -1017,6 +1082,7 @@ pub(super) fn available_hub_name(
 }
 
 fn prepare_hub_metadata(config: &mut Value) -> Result<(), String> {
+    validate_hub_flags(config)?;
     if !valid_profile_user(&config["user"]) {
         return Err("INVALID_INPUT: User must contain 1-64 ASCII letters, numbers, dots, underscores or hyphens".into());
     }
@@ -1317,6 +1383,43 @@ fn apply_hub_auth(mut config: Value, health: &HubProbeOutcome) -> Result<Value, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hub_flags_and_interrupted_rename_are_checked_before_normalization() {
+        for key in ["parse_only", "enabled", "disabled"] {
+            for value in [Value::Null, json!(0), json!("false")] {
+                let patch = json!({key:value});
+                assert!(merge_hub_config(&Value::Null, &patch).is_err());
+                assert!(try_normalize_existing_config(Some(
+                    &json!({"hubs":{"work":patch}}).to_string()
+                ))
+                .is_err());
+            }
+        }
+        let source = json!({"url":"https://hub.example.com"});
+        let intent = PendingHubRename {
+            from: "work".into(),
+            to: "Work".into(),
+            route_url: configured_hub_url(&source).into(),
+            source_profile: source.clone(),
+            reset_name: false,
+        };
+        let mut raw = json!({"pending_hub_rename":intent.to_value(),"hubs":{"Work":source}});
+        let (_, _, rest) = try_normalize_existing_config(Some(&raw.to_string())).unwrap();
+        assert_eq!(rest["pending_hub_rename"], intent.to_value());
+        assert_eq!(
+            pending_hub_rename(raw.as_object().unwrap())
+                .unwrap()
+                .unwrap()
+                .to_value(),
+            intent.to_value()
+        );
+        raw["pending_hub_rename"]["source_profile"]["enabled"] = json!("false");
+        assert!(pending_hub_rename(raw.as_object().unwrap()).is_err());
+        raw["pending_hub_rename"] = intent.to_value();
+        raw["hubs"]["work"] = source;
+        assert!(try_normalize_existing_config(Some(&raw.to_string())).is_err());
+    }
 
     #[test]
     fn trust_defaults_and_explicit_choices_are_endpoint_bound() {

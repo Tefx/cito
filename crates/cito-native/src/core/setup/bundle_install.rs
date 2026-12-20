@@ -1,5 +1,6 @@
 //! Same-volume installation of a verified macOS bundle. The caller holds the
 //! destination lock across staging, publication, and any handoff or rollback.
+pub(crate) use super::publication::lock_destination;
 use super::publication::{publish_directory_generation, Candidate};
 use std::{
     fs, io,
@@ -13,7 +14,69 @@ use std::{
 
 pub(crate) type Generation = (u64, u64);
 
-pub(super) fn identity(path: &Path) -> io::Result<Generation> {
+pub(crate) const CASKS: [&str; 2] = ["/opt/homebrew/Caskroom/cito", "/usr/local/Caskroom/cito"];
+
+pub(crate) fn cask_owned(app: &Path, casks: &[&Path]) -> bool {
+    let executable = app.join("Contents/MacOS/Cito");
+    casks.iter().any(|cask| {
+        app.starts_with(cask)
+            || fs::read_dir(cask)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|version| {
+                    version
+                        .path()
+                        .join("Cito.app")
+                        .canonicalize()
+                        .is_ok_and(|path| path == app)
+                })
+            || crate::support::read_json(&cask.join(".metadata/INSTALL_RECEIPT.json"))
+                .ok()
+                .is_some_and(|receipt| {
+                    receipt["uninstall_artifacts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|artifact| artifact["binary"][0].as_str())
+                        .any(|path| {
+                            Path::new(path) == executable
+                                || Path::new(path)
+                                    .canonicalize()
+                                    .is_ok_and(|p| p == executable)
+                        })
+                })
+    })
+}
+
+/// A filename alone grants no authority to replace or delete an installation.
+pub(super) fn managed_target(target: &Path) -> Result<Option<Generation>, String> {
+    let selected = directory_generation(target).map_err(|e| e.to_string())?;
+    let app = crate::support::profile_target(target, |_| {})?;
+    if cask_owned(&app, &CASKS.map(Path::new)) {
+        return Err(format!(
+            "Homebrew owns {}; use the package manager",
+            target.display()
+        ));
+    }
+    if selected.is_some() {
+        checked(
+            Command::new("/usr/bin/codesign")
+                .args(["--verify", "--deep", "--strict", "-R"])
+                .arg(format!("=identifier \"{}\"", crate::plugins::APP_BUNDLE_ID))
+                .arg(target),
+        )
+        .map_err(|e| {
+            format!(
+                "Not a verified Cito application at {}: {e}",
+                target.display()
+            )
+        })?;
+    }
+    Ok(selected)
+}
+
+pub(crate) fn identity(path: &Path) -> io::Result<Generation> {
     let meta = fs::symlink_metadata(path)?;
     Ok((meta.dev(), meta.ino()))
 }
@@ -28,14 +91,6 @@ pub(crate) fn directory_generation(target: &Path) -> io::Result<Option<Generatio
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
-}
-
-// The stable parent inode is shared even by installs from different profiles.
-pub(crate) fn lock_destination(parent: &Path) -> Result<fs::File, String> {
-    let dir = fs::File::open(parent).map_err(|e| e.to_string())?;
-    dir.try_lock()
-        .map_err(|e| format!("Cannot lock {} for installation: {e}", parent.display()))?;
-    Ok(dir)
 }
 
 pub(crate) fn checked(command: &mut Command) -> Result<Output, String> {
@@ -120,13 +175,40 @@ impl TrustPolicy<'_> {
     }
 }
 
+const STAGING: &str = ".cito-staging";
+
+/// Under the destination lock, reclaim only unpublished stages. After exchange
+/// the same directory can hold the user's sole rollback copy.
+pub(crate) fn clean_interrupted_stages(parent: &Path) -> Result<(), String> {
+    for entry in fs::read_dir(parent).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if !entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.strip_prefix(".Cito-")?.strip_suffix(".app"))
+            .is_some_and(|s| s.len() == 24 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            continue;
+        }
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|t| t.is_dir())
+            && fs::symlink_metadata(path.join(STAGING)).is_ok_and(|m| m.is_file())
+        {
+            fs::remove_dir_all(path).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 fn private_stage(parent: &Path) -> Result<Candidate, String> {
     let dir = parent.join(format!(".Cito-{}.app", crate::plugins::try_random_hex(12)?));
     fs::DirBuilder::new()
         .mode(0o700)
         .create(&dir)
         .map_err(|e| e.to_string())?;
-    Ok(Candidate(dir))
+    let stage = Candidate(dir);
+    fs::File::create_new(stage.0.join(STAGING)).map_err(|e| e.to_string())?;
+    Ok(stage)
 }
 
 pub(crate) fn stage_app(
@@ -221,6 +303,7 @@ pub(crate) fn publish_app(
         .map_err(|e| e.to_string())?
         .ok_or("Missing staged application")?;
     check_generation(target, selected)?;
+    fs::remove_file(stage.0.join(STAGING)).map_err(|e| e.to_string())?;
     publish_directory_generation(&candidate, target, selected.is_some())?;
     PublishedApp {
         stage,
@@ -233,6 +316,11 @@ pub(crate) fn publish_app(
 
 pub(crate) fn standalone(program: &Path) -> io::Result<Command> {
     let mut cmd = crate::plugins::stdio_only_command(program)?;
+    for key in ["CITO_STATE_DIR", "CITO_CONFIG_PATH"] {
+        if let Some(path) = crate::plugins::env_path(key).map_err(io::Error::other)? {
+            cmd.env(key, path);
+        }
+    }
     cmd.current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -260,7 +348,9 @@ mod tests {
     };
 
     fn sandbox() -> Candidate {
-        private_stage(&std::env::temp_dir()).unwrap()
+        let path = std::env::temp_dir().join(crate::plugins::random_uuid_v4());
+        fs::create_dir(&path).unwrap();
+        Candidate(path)
     }
 
     fn staged(parent: &Path) -> Candidate {
@@ -464,6 +554,53 @@ mod tests {
             .contains(backup.to_str().unwrap()));
         assert_eq!(identity(&target).unwrap(), replacement);
         assert_eq!(identity(&backup).unwrap(), original);
+    }
+
+    #[test]
+    fn interrupted_stage_cleanup_keeps_the_rollback_copy_and_unknown_apps() {
+        let dir = sandbox();
+        let incomplete = staged(&dir.0);
+        let backup = staged(&dir.0);
+        fs::remove_file(backup.0.join(STAGING)).unwrap();
+        let unrelated = dir.0.join(".Cito-personal.app");
+        fs::create_dir(&unrelated).unwrap();
+        clean_interrupted_stages(&dir.0).unwrap();
+        assert!(!incomplete.0.exists());
+        assert!(backup.0.join("Cito.app").exists());
+        assert!(unrelated.exists());
+    }
+
+    #[test]
+    fn standalone_resolves_relative_profile_before_detaching() {
+        let test="core::setup::bundle_install::tests::standalone_resolves_relative_profile_before_detaching";
+        if std::env::var_os("CITO_TEST_DETACH").is_some() {
+            let cwd = std::env::current_dir().unwrap();
+            let output = standalone(Path::new("/bin/sh"))
+                .unwrap()
+                .args([
+                    "-c",
+                    r#"printf '%s\n%s' "$CITO_STATE_DIR" "$CITO_CONFIG_PATH""#,
+                ])
+                .stdout(Stdio::piped())
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                format!("{}/state\n{}/config.json", cwd.display(), cwd.display())
+            );
+            return;
+        }
+        let root = sandbox();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test])
+            .current_dir(&root.0)
+            .env("CITO_TEST_DETACH", "1")
+            .env("CITO_STATE_DIR", "state")
+            .env("CITO_CONFIG_PATH", "config.json")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
     }
 
     #[test]

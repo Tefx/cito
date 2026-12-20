@@ -350,7 +350,15 @@ pub(super) const RELOCATION_LOCK: &str = "runtime/relocate.lock";
 pub fn resolve_state_and_config_paths() -> Result<(PathBuf, PathBuf, PathBuf), String> {
     let home_dir = expand_home_dir("~", "HOME", None)?;
     env_path("CITO_PLUGIN_DIR")?;
-    let state_dir = state_dir_from_env()?;
+    let requested = state_dir_from_env()?;
+    let state = crate::support::profile_target(&requested, |_| {})?;
+    // Pin an aliased profile, but keep the requested spelling for ordinary paths
+    // (including macOS /var and /tmp aliases in setup receipts and shims).
+    let state_dir = if requested.is_symlink() {
+        state.clone()
+    } else {
+        requested
+    };
     let config_path =
         env_path("CITO_CONFIG_PATH")?.unwrap_or_else(|| state_dir.join("config.json"));
     let resolve = |p: &Path| crate::support::profile_target(p, |_| {});
@@ -358,7 +366,6 @@ pub fn resolve_state_and_config_paths() -> Result<(PathBuf, PathBuf, PathBuf), S
     let mut writer = target.as_os_str().to_owned();
     writer.push(".lock");
     let writer = resolve(Path::new(&writer))?;
-    let state = resolve(&state_dir)?;
     let overlaps = |lock: &Path| {
         [&target, &writer]
             .iter()
@@ -366,6 +373,9 @@ pub fn resolve_state_and_config_paths() -> Result<(PathBuf, PathBuf, PathBuf), S
     };
     for name in [
         "daemon.lock",
+        "host-id",
+        "bin",
+        "runtime/plugins",
         LOOPBACK_SECRET_FILE,
         "runtime/staging.lock",
         RELOCATION_LOCK,
@@ -523,8 +533,8 @@ pub fn resolve_bundled_plugin_dir(id: &str) -> PathBuf {
         .unwrap_or_else(|| root.join("plugins").join(id))
 }
 
-fn read_manifest(dir: &Path) -> Result<Value, String> {
-    let raw = fs::read(dir.join("plugin.json")).map_err(|e| e.to_string())?;
+pub(super) fn read_manifest(dir: &Path) -> Result<Value, String> {
+    let raw = crate::support::read_regular(&dir.join("plugin.json")).map_err(|e| e.to_string())?;
     serde_json::from_slice(&raw).map_err(|e| e.to_string())
 }
 
@@ -641,7 +651,7 @@ pub(super) fn parse_manifest(
             .iter()
             .map(|v| {
                 v.as_str()
-                    .filter(|s| !s.trim().is_empty())
+                    .filter(|s| !s.trim().is_empty() && !s.contains('\0'))
                     .map(str::to_owned)
                     .ok_or_else(|| "Invalid plugin command".to_string())
             })
@@ -852,6 +862,9 @@ fn remove_legacy_staged_plugin(
     let Some(bundled) = distribution_plugin(&resolve_package_root(), state, id) else {
         return false;
     };
+    if !valid_plugin_command(&bundled.plugin_dir, &bundled.command[0]) {
+        return false;
+    }
     let bundled = bundled.plugin_dir;
     let alias = same_path(sub, &bundled);
     if !alias {
@@ -911,6 +924,9 @@ pub(super) fn same_path(left: &Path, right: &Path) -> bool {
 }
 
 pub fn cleanup_retired_companion(state_dir: &Path) -> Result<(), String> {
+    if state_dir.join("runtime").is_symlink() || staged_plugins_dir(state_dir).is_symlink() {
+        return Err("Runtime staging cannot use a symlink".into());
+    }
     for path in [
         state_dir.join("plugins/human"),
         state_dir.join("runtime/plugins/human"),
@@ -983,7 +999,7 @@ fn load_plugins_with_cleanup(state_dir: &Path, cleanup_legacy: bool) -> LoadedPl
         &roots,
         Some(&state_dir.join("plugins")),
         cleanup_legacy,
-        |_, _| true,
+        |p, _| valid_plugin_command(&p.plugin_dir, &p.command[0]),
     )
 }
 
@@ -1030,12 +1046,12 @@ pub(super) fn load_plugins_from_roots(
             }
             match manifest.and_then(|manifest| {
                 let desc = parse_manifest(&sub, is_builtin, &manifest)?;
-                launcher_env_keys.extend(desc.caller_env.iter().cloned());
                 // Ineligible descriptors must not shadow an eligible fallback.
                 Ok(accepts(&desc, &manifest).then_some(desc))
             }) {
                 Ok(Some(desc)) if !seen_ids.contains(&desc.id) => {
                     if valid_plugin_command(&desc.plugin_dir, &desc.command[0]) {
+                        launcher_env_keys.extend(desc.caller_env.iter().cloned());
                         seen_ids.insert(desc.id.clone());
                         plugins.push(desc);
                     } else {
@@ -1114,6 +1130,40 @@ pub fn load_native_config() -> Result<(NativeConfig, LoadedPlugins), String> {
     Ok((config, plugins))
 }
 
+/// Argument validation and read-only CLI requests must not retire files.
+pub fn load_native_config_readonly() -> Result<(NativeConfig, LoadedPlugins), String> {
+    let config = load_native_config_only()?;
+    let plugins = load_plugins_readonly(&config.state_dir);
+    Ok((config, plugins))
+}
+
+fn read_host_id(path: &Path) -> Result<Option<String>, String> {
+    if path.is_symlink() {
+        return Err("Host ID must not be a symlink".into());
+    }
+    crate::support::read_optional(path)?
+        .map(|raw| {
+            let id = raw.trim();
+            crate::is_valid_transcript_uuid(id)
+                .then(|| id.to_owned())
+                .ok_or_else(|| "Invalid host-id UUID".into())
+        })
+        .transpose()
+}
+
+/// Called under daemon ownership; config inspection never provisions a host identity.
+pub fn ensure_host_id(state_dir: &Path) -> Result<String, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = state_dir.join("host-id");
+    if let Some(id) = read_host_id(&path)? {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+        return Ok(id);
+    }
+    let id = random_uuid_v4();
+    crate::support::atomic_write_target(&path, id.as_bytes(), Some(0o600), || Ok(()))?;
+    Ok(id)
+}
+
 pub fn load_native_config_only() -> Result<NativeConfig, String> {
     for (k, v) in env::vars_os() {
         if let Some(key) = k.to_str().filter(|k| is_checked_cito_env_key(k)) {
@@ -1178,17 +1228,13 @@ pub fn load_native_config_only() -> Result<NativeConfig, String> {
 
     let (state_dir, config_path, home_dir) = resolve_state_and_config_paths()?;
 
-    if let Ok(id) = fs::read_to_string(state_dir.join("host-id")) {
-        if !crate::is_valid_transcript_uuid(id.trim()) {
-            return Err("Invalid host-id UUID".into());
-        }
-    }
+    read_host_id(&state_dir.join("host-id"))?;
     let mut cfg_daemon_port = None;
     let mut default_hub = selected_hub.as_deref().unwrap_or("local").to_owned();
 
-    if env::var("CITO_CONFIG_PATH").is_ok() || config_path.exists() {
-        let raw = fs::read_to_string(&config_path)
-            .map_err(|_| format!("Cannot load hub configuration: {}", config_path.display()))?;
+    let missing = || format!("Cannot load hub configuration: {}", config_path.display());
+    let snapshot = crate::support::read_optional(&config_path).map_err(|_| missing())?;
+    if let Some(raw) = snapshot {
         let Value::Object(mut map) = serde_json::from_str::<Value>(&raw)
             .map_err(|e| format!("Invalid JSON in {}: {e}", config_path.display()))?
         else {
@@ -1211,6 +1257,14 @@ pub fn load_native_config_only() -> Result<NativeConfig, String> {
             }
         }
         cfg_daemon_port = map.remove("daemonPort");
+        // Per-profile users were checked while normalizing this same snapshot.
+        if !validate_user(&user) && hubs_map.values().any(|h| h["user"].is_null()) {
+            return Err("Invalid user for hub".into());
+        }
+    } else if env::var_os("CITO_CONFIG_PATH").is_some() {
+        return Err(missing());
+    } else if !validate_user(&user) {
+        return Err("Invalid user for hub local".into());
     }
 
     let daemon_port = crate::support::resolve_daemon_port(
@@ -1218,20 +1272,14 @@ pub fn load_native_config_only() -> Result<NativeConfig, String> {
         cfg_daemon_port.as_ref(),
     )?;
 
-    let config = NativeConfig {
+    Ok(NativeConfig {
         state_dir,
         config_path,
         home_dir,
         daemon_port,
         user,
         default_hub,
-    };
-    let raw = read_config_text(&config.config_path)?;
-    let (_, hubs, _) = try_normalize_existing_config(raw.as_deref())?;
-    for hub in hubs.keys() {
-        config.effective_user(hub)?;
-    }
-    Ok(config)
+    })
 }
 
 /// Build a subprocess without involving a shell. Relative executable paths belong to the plugin.
@@ -1300,6 +1348,12 @@ pub fn plugin_request_with_progress(
                 plugin.plugin_dir.clone()
             };
             request["plugin_dir"] = json!(plugin_dir);
+        }
+        if request["op"] == "resolve_caller" {
+            request["env"] = crate::support::caller_env_from(
+                plugin.caller_env.iter().map(String::as_str),
+                |key| request["env"][key].as_str().map(str::to_owned),
+            );
         }
         let mut command = plugin_command(plugin)?;
         if let Some(env) = request["env"].as_object() {
@@ -1462,7 +1516,7 @@ fn daemon_request(
     method: &str,
     path: &str,
     body: Option<&str>,
-    at: Instant,
+    deadline: HttpDeadline<'_>,
 ) -> Result<HttpResponse, String> {
     let url =
         url::Url::parse(&format!("http://127.0.0.1:{port}{path}")).map_err(|e| e.to_string())?;
@@ -1483,19 +1537,35 @@ fn daemon_request(
         method,
         &headers,
         body.map(str::as_bytes),
-        HttpDeadline::uncancelled(at),
+        deadline,
         &HTTP_TLS,
     )
     .map_err(|e| e.to_string())?;
     let response = daemon_response(response)?;
-    if Instant::now() >= at {
-        return Err("HTTP response timed out".into());
-    }
+    deadline.check().map_err(|e| e.to_string())?;
     Ok(response)
 }
 
 pub fn http_post_mcp(port: u16, body: &str, timeout: Duration) -> Result<HttpResponse, String> {
     http_post_json(port, "/mcp", body, timeout)
+}
+
+pub fn http_post_mcp_cancellable(
+    port: u16,
+    body: &str,
+    timeout: Duration,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<HttpResponse, String> {
+    daemon_request(
+        port,
+        "POST",
+        "/mcp",
+        Some(body),
+        HttpDeadline {
+            cancelled: Some(cancelled),
+            ..HttpDeadline::uncancelled(Instant::now() + timeout)
+        },
+    )
 }
 
 pub fn http_post_json(
@@ -1504,7 +1574,13 @@ pub fn http_post_json(
     body: &str,
     timeout: Duration,
 ) -> Result<HttpResponse, String> {
-    daemon_request(port, "POST", path, Some(body), Instant::now() + timeout)
+    daemon_request(
+        port,
+        "POST",
+        path,
+        Some(body),
+        HttpDeadline::uncancelled(Instant::now() + timeout),
+    )
 }
 
 #[derive(Debug)]
@@ -1520,7 +1596,14 @@ pub fn probe_daemon_health(config: &NativeConfig) -> Option<DaemonHealth> {
 }
 
 fn probe_daemon_health_until(config: &NativeConfig, deadline: Instant) -> Option<DaemonHealth> {
-    let resp = daemon_request(config.daemon_port, "GET", "/health", None, deadline).ok()?;
+    let resp = daemon_request(
+        config.daemon_port,
+        "GET",
+        "/health",
+        None,
+        HttpDeadline::uncancelled(deadline),
+    )
+    .ok()?;
     if resp.status != 200 {
         return None;
     }
@@ -1650,7 +1733,13 @@ pub(super) enum DaemonAdmission {
 /// A compatible daemon may serve during staging. Every destructive handover or
 /// cold start instead holds startup admission through its spawn / owner acquisition.
 pub(super) fn handover_stale_daemon(config: &NativeConfig) -> Result<DaemonAdmission, String> {
-    let existing = probe_daemon_health(config);
+    admit_daemon(config, probe_daemon_health(config))
+}
+
+fn admit_daemon(
+    config: &NativeConfig,
+    existing: Option<DaemonHealth>,
+) -> Result<DaemonAdmission, String> {
     if existing
         .as_ref()
         .is_some_and(|h| daemon_version_satisfies(h.version.as_deref(), CITO_VERSION))
@@ -1667,8 +1756,8 @@ pub(super) fn handover_stale_daemon(config: &NativeConfig) -> Result<DaemonAdmis
                 Some(h) if daemon_version_satisfies(h.version.as_deref(), CITO_VERSION) => {
                     Ok(DaemonAdmission::Reuse)
                 }
-                None => Ok(DaemonAdmission::Start(gate)),
-                _ => Err(error),
+                Some(h) if h.pid == existing.pid && h.version == existing.version => Err(error),
+                _ => Ok(DaemonAdmission::Start(gate)),
             };
         }
     }
@@ -1702,13 +1791,85 @@ pub(super) fn stdio_only_command(program: &Path) -> std::io::Result<Command> {
 }
 
 pub fn ensure_daemon(config: &NativeConfig) -> Result<(), String> {
-    let DaemonAdmission::Start(gate) = handover_stale_daemon(config)? else {
-        return Ok(());
-    };
+    let mut retry = crate::support::RetryBackoff::default();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut child: Option<std::process::Child> = None;
+    let result = (|| {
+        while Instant::now() < deadline {
+            let probe = probe_daemon_health_until(
+                config,
+                deadline.min(Instant::now() + HEALTH_PROBE_TIMEOUT),
+            );
+            if let Some(running) = child.as_mut() {
+                if running.try_wait().map_err(|e| e.to_string())?.is_some() {
+                    child = None;
+                }
+            }
+            if child.is_none() {
+                // An owner can be starting, shutting down, or doing offline maintenance.
+                // Wait for health or lock release instead of repeatedly spawning losers.
+                let DaemonAdmission::Start(gate) = admit_daemon(config, probe)? else {
+                    return Ok(());
+                };
+                if let Some(owner) = crate::support::FileLock::try_acquire_exclusive(
+                    &config.state_dir.join("daemon.lock"),
+                )? {
+                    drop(owner);
+                    child = Some(spawn_daemon(config)?);
+                }
+                drop(gate);
+            } else if probe
+                .is_some_and(|h| daemon_version_satisfies(h.version.as_deref(), CITO_VERSION))
+            {
+                return Ok(());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            std::thread::sleep(
+                retry.failed().min(
+                    (remaining / 2)
+                        .max(Duration::from_millis(10))
+                        .min(remaining),
+                ),
+            );
+        }
+        Err(format!(
+            "Daemon did not become healthy on 127.0.0.1:{} for {} within 5000ms",
+            config.daemon_port,
+            config.state_dir.display()
+        ))
+    })();
+    if let Some(mut child) = child {
+        if result.is_ok() {
+            // Reserve the waiter before transferring responsibility for the live child.
+            let (handoff, receiver) = std::sync::mpsc::channel::<std::process::Child>();
+            if std::thread::Builder::new()
+                .name("daemon-reaper".into())
+                .spawn(move || {
+                    if let Ok(mut child) = receiver.recv() {
+                        let _ = child.wait();
+                    }
+                })
+                .is_ok()
+            {
+                match handoff.send(child) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => child = e.0,
+                }
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        result?;
+        return Err("Daemon waiter is unavailable".into());
+    }
+    result
+}
 
+fn spawn_daemon(config: &NativeConfig) -> Result<std::process::Child, String> {
     let exe = env::current_exe().map_err(|e| e.to_string())?;
     let mut cmd = stdio_only_command(&stable_path(&exe)).map_err(|e| e.to_string())?;
     cmd.arg("daemon")
+        .env("CITO_STATE_DIR", &config.state_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -1718,57 +1879,8 @@ pub fn ensure_daemon(config: &NativeConfig) -> Result<(), String> {
             Ok(())
         });
     }
-    // Reserve a waiter before spawning so a thread allocation failure cannot orphan a child.
-    let (handoff, receiver) = std::sync::mpsc::channel::<std::process::Child>();
-    std::thread::Builder::new()
-        .name("daemon-reaper".into())
-        .spawn(move || {
-            if let Ok(mut child) = receiver.recv() {
-                let _ = child.wait();
-            }
-        })
-        .map_err(|e| format!("Cannot start daemon waiter: {e}"))?;
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to spawn daemon: {e}"))?;
-    drop(gate); // The child must independently pass direct daemon admission.
-    let result = (|| {
-        let mut retry = crate::support::RetryBackoff::default();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            let probe_deadline = deadline.min(Instant::now() + HEALTH_PROBE_TIMEOUT);
-            if probe_daemon_health_until(config, probe_deadline)
-                .is_some_and(|h| daemon_version_satisfies(h.version.as_deref(), CITO_VERSION))
-            {
-                return Ok(());
-            }
-            // Our child can lose the owner lock before the winner serves /health.
-            // Leave a final probe window rather than sleeping out the readiness budget.
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let delay = (remaining / 2)
-                .max(Duration::from_millis(10))
-                .min(remaining);
-            std::thread::sleep(retry.failed().min(delay));
-        }
-        Err(format!(
-            "Daemon did not become healthy on 127.0.0.1:{} for {} within 5000ms",
-            config.daemon_port,
-            config.state_dir.display()
-        ))
-    })();
-    let error = match result {
-        Err(error) => error,
-        Ok(()) => match handoff.send(child) {
-            Ok(()) => return Ok(()),
-            Err(e) => {
-                child = e.0;
-                "Daemon waiter is unavailable".into()
-            }
-        },
-    };
-    let _ = child.kill();
-    let _ = child.wait();
-    Err(error)
+    cmd.spawn()
+        .map_err(|e| format!("Failed to spawn daemon: {e}"))
 }
 
 #[cfg(test)]
@@ -1944,6 +2056,7 @@ mod tests {
             ("tier", Value::Null),
             ("kind", json!("unsupported")),
             ("tier", json!("unsupported")),
+            ("command", json!(["sample", "bad\0arg"])),
             ("callerEnv", json!("HINT")),
             ("callerEnv", json!(["HINT=value"])),
             ("reloadCommand", json!(42)),
@@ -2362,6 +2475,61 @@ mod tests {
     }
 
     #[test]
+    fn profile_files_reject_fifos_and_host_identity_is_stable() {
+        let root = env::temp_dir().join(random_uuid_v4());
+        let id = ensure_host_id(&root).unwrap();
+        assert_eq!(ensure_host_id(&root).unwrap(), id);
+        assert_eq!(
+            fs::metadata(root.join("host-id"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        for name in ["plugin.json", "config.json"] {
+            assert!(Command::new("/usr/bin/mkfifo")
+                .arg(root.join(name))
+                .status()
+                .unwrap()
+                .success());
+        }
+        assert!(read_manifest(&root).is_err());
+        assert!(read_config_text(&root.join("config.json")).is_err());
+        assert!(super::super::config::ConfigSnapshot::read(&root.join("config.json")).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn incomplete_descriptors_cannot_claim_cli_flags_or_launcher_environment() {
+        let (root, _) = fixture("/bin/cat");
+        let broken = root.join("plugins/unfinished");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join("plugin.json"),json!({"id":"unfinished","displayName":"Incomplete","cliFlag":true,"callerEnv":["HOME"],"command":["./absent"]}).to_string()).unwrap();
+        let registry = load_plugins_readonly(&root);
+        assert!(registry.find_by_id("unfinished").is_none());
+        assert!(!registry.caller_env_keys().any(|key| key == "HOME"));
+        assert!(registry
+            .plugins
+            .iter()
+            .all(|p| p.launcher_env_keys.iter().all(|k| k != "HOME")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn caller_hints_are_partitioned_at_the_plugin_request_boundary() {
+        let (root, mut plugin) = fixture("/bin/cat");
+        plugin.caller_env.push("SAMPLE_HINT".into());
+        let request =
+            json!({"op":"resolve_caller","env":{"SAMPLE_HINT":"kept","OTHER_HINT":"other"}});
+        assert_eq!(
+            plugin_request(&plugin, &request).unwrap()["env"],
+            json!({"SAMPLE_HINT":"kept"})
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn ndjson_request_round_trip_and_relative_command() {
         let (root, plugin) = fixture("/bin/cat");
         let state_dir = root.join("state");
@@ -2734,6 +2902,58 @@ mod tests {
             );
             fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[test]
+    fn ensure_rechecks_a_late_incompatible_owner_before_reusing_the_winner() {
+        use std::os::unix::process::ExitStatusExt;
+        let (root, _) = fixture("exit 0");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = NativeConfig {
+            state_dir: root.clone(),
+            config_path: root.join("config.json"),
+            home_dir: root.clone(),
+            daemon_port: listener.local_addr().unwrap().port(),
+            user: "alice".into(),
+            default_hub: "local".into(),
+        };
+        let _owner = crate::support::FileLock::acquire(&root.join("daemon.lock")).unwrap();
+        let mut child = Command::new(env::current_exe().unwrap())
+            .args([
+                "daemon",
+                "--exact",
+                "--ignored",
+                "core::plugins::tests::daemon_owner",
+            ])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let state = root.clone();
+        let server = thread::spawn(move || {
+            for version in [None, Some("0.0.0"), Some("0.0.0"), Some(CITO_VERSION)] {
+                let mut peer = super::super::http_boundary::accept_test_client(&listener).unwrap();
+                super::super::http_boundary::read_head(&mut std::io::BufReader::new(&peer), 16384)
+                    .unwrap();
+                let Some(version) = version else { continue };
+                let body=json!({"ok":true,"stateDir":state,"pid":if version==CITO_VERSION {pid+1} else {pid},"version":version}).to_string();
+                write!(
+                    peer,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let result = ensure_daemon(&config);
+        if child.try_wait().unwrap().is_none() {
+            let _ = child.kill();
+        }
+        let signal = child.wait().unwrap().signal();
+        server.join().unwrap();
+        fs::remove_dir_all(root).unwrap();
+        result.unwrap();
+        assert_eq!(signal, Some(libc::SIGTERM));
     }
 
     #[test]

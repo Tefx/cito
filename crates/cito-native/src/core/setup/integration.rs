@@ -1,5 +1,5 @@
 use super::action::{cleanup_warning, SetupAction};
-use super::launch_agent::inspect_launch_at_login;
+use super::launch_agent::inspect_profile;
 use crate::core::{
     config::{self, ConfigSnapshot},
     identity,
@@ -228,7 +228,6 @@ pub fn inspect_setup_json(
         }),
         Err(error) => return json!({"ok":false,"error":error,"configPath":config_path}),
     };
-    let _ = state_dir;
     json!({
         "configPath": config_path.to_string_lossy(),
         "configExists": config_exists,
@@ -237,7 +236,7 @@ pub fn inspect_setup_json(
         "harnesses": harnesses,
         "host_name": identity::host_name_status(rest_obj.get("host_name").and_then(Value::as_str), None),
         "host_hub": host_hub,
-        "launchAtLogin": inspect_launch_at_login(home_dir),
+        "launchAtLogin": inspect_profile(state_dir,home_dir),
     })
 }
 

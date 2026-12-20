@@ -291,13 +291,11 @@ pub fn parse_cli(
             "--user" | "-u" if cmd == "find" => {
                 input.insert("user".into(), json!(read_value(args, &mut i, flag)?));
             }
-            "--host" | "--repo" | "--query" | "-q" if cmd == "find" => {
-                let key = match flag {
-                    "--host" => "host",
-                    "--repo" => "repo",
-                    _ => "query",
-                };
-                input.insert(key.into(), json!(read_value(args, &mut i, flag)?));
+            "--host" | "--repo" if cmd == "find" => {
+                input.insert(flag[2..].into(), json!(read_value(args, &mut i, flag)?));
+            }
+            "--query" | "-q" if cmd == "find" => {
+                positionals.push(read_value(args, &mut i, flag)?);
             }
             "--limit" if matches!(cmd, "find" | "inbox") => {
                 let value = read_value(args, &mut i, flag)?;
@@ -445,6 +443,9 @@ pub fn parse_cli(
     }
     if cmd == "send" && (!input.contains_key("to") || !input.contains_key("message")) {
         return Err("send requires --to and --message".into());
+    }
+    if cmd == "status" {
+        return Ok((Value::Object(input), Value::Object(meta)));
     }
     meta.insert(
         "_stdio".into(),
@@ -1449,7 +1450,7 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
         } else if cmd == "rename" || cmd == "status" || input["all"] == true {
             let action = match cmd {
                 "rename" => json!({"op":"cli_rename","title":input["title"],"meta":meta}),
-                "status" => json!({"op":"get_snapshot"}),
+                "status" => json!({"op":"get_snapshot","read_only":true}),
                 _ => {
                     let mut action = json!({"op":"unlisten_all"});
                     if let Some(hub) = input.get("hub") {
@@ -1680,6 +1681,29 @@ mod tests {
         let args = ["--editor", "--harness", "editor"].map(str::to_owned);
         assert!(parse_cli("listen", &args, &plugins).is_ok());
     }
+    #[test]
+    fn mixed_find_keeps_query_terms_in_order_and_status_skips_caller_discovery() {
+        let plugins = LoadedPlugins {
+            plugins: vec![],
+            rejected_ids: Default::default(),
+        };
+        let args = [
+            "first",
+            "--user",
+            "alice",
+            "--query=second",
+            "--repo",
+            "acme/service",
+            "third",
+        ]
+        .map(String::from);
+        assert_eq!(
+            parse_cli("find", &args, &plugins).unwrap().0,
+            json!({"query":"first second third","user":"alice","repo":"acme/service"})
+        );
+        assert_eq!(parse_cli("status", &[], &plugins).unwrap().1, json!({}));
+    }
+
     #[test]
     fn find_filters_remote_harnesses_without_binding_a_session() {
         let editor = super::super::plugins::parse_manifest(
