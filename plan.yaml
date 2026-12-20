@@ -92841,7 +92841,7 @@ phases:
   - id: v119.blind-verify
     name: 'Black-Box Verification (Mode A): Public CLI, Packaging & Docs Contract
       (no_repo_change)'
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Black-box Mode A public-surface verification (`no_repo_change`,\
       \ without reading `crates/cito-native/src/**`):\n  1. [B1 — Public CLI Surface]:\
@@ -92881,10 +92881,12 @@ phases:
     - v119.linux-test-parity-and-consolidate
     - v119.fix-gate-1
     agent: blind-tester
+    claimed_by: blind-tester
+    claimed_at: '2026-12-20T19:10:53.528819Z'
   - id: v119.gate
     name: 'Phase Gate (FULL): Verify V119 Linux CLI-Only Support (M1..M4, Docs & Guardrails)
       (no_repo_change)'
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent `PHASE_GATE / FULL` (`gate.report.v2`, 0 exemptions, `effect_class:\
       \ no_repo_change`) auditing all v119 obligations (`M1..M4 + Docs/Boundaries`)\
@@ -92943,6 +92945,8 @@ phases:
     - v119.linux-test-parity-and-consolidate
     - v119.fix-gate-1
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-20T19:10:53.529261Z'
   - id: v119.fix-gate-1
     name: 'Fix Gate-1 Findings: Login Health Isolation, Caller-Env Browser Launch,
       Non-macOS Status Guidance & Docs Parity (F1–F3, B1, B3)'
