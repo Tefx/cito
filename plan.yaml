@@ -92717,7 +92717,7 @@ phases:
       \ Pi 1.10.0 + native daemon E2E runs in Wave 3 (`v119.linux-test-parity-and-consolidate`)."
   - id: v119.linux-test-parity-and-consolidate
     name: Linux Test Parity, PTY Pi E2E Wiring & Full V119 Consolidation Barrier
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -92809,6 +92809,8 @@ phases:
     - v119.docs-and-pi-headless-guidance
     - v119.packaging-release-and-ci
     agent: software-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-20T17:51:05.745661Z'
   - id: v119.blind-verify
     name: 'Black-Box Verification (Mode A): Public CLI, Packaging & Docs Contract
       (no_repo_change)'
