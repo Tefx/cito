@@ -1161,37 +1161,72 @@ fn activity_reader_scales_across_html_and_quoted_rule_boundaries() {
     control(&f, p, "reader_copy:personal:lazy");
     assert_eq!(inspect(&f, p)["clipboard"], source);
 
-    for (family, before, quote, separator, after) in [
-        ("standalone", "", "", "\n***\n", ""),
-        ("quoted", "", "> ", "\n\n", ""),
-        ("nested", "", ">> ", "\n>>\n", ""),
-        ("html", "<!-- note -->\n\n", "> ", "\n\n", ""),
-        ("stars", "", "> ", "\n> ***\n", ""),
-        ("underscores", "", "> ", "\n> ___\n", ""),
+    let note = "\n\n<!-- note -->\n\n";
+    let rule = "\n⸻\n";
+    let quoted = ("> ", "▎ ");
+    let nested = (">> ", "▎ ");
+    let plain = ("", "");
+    for (family, before, (prefix, rendered_prefix), separator, rendered_separator, after) in [
+        ("standalone", "", plain, "\n***\n", rule, ""),
+        ("quoted", "", quoted, "\n\n", "\n\n", ""),
+        ("nested", "", nested, "\n>>\n", "\n\n", ""),
+        ("html", "<!-- note -->\n\n", quoted, "\n\n", "\n\n", ""),
+        ("stars", "", quoted, "\n> ***\n", rule, ""),
+        ("underscores", "", quoted, "\n> ___\n", rule, ""),
         (
             "comments",
             "<!-- a -->\n<!-- b -->\n\n",
-            ">> ",
+            nested,
             "\n>> ***\n",
+            rule,
             "\n\n<!-- c -->\n<!-- d -->",
         ),
+        ("dashes", "", quoted, "\n>\n> - - -\n", "\n\n⸻\n", ""),
+        ("interleaved", "", plain, note, note, ""),
+        ("quoted-interleaved", "", quoted, note, note, ""),
+        (
+            "headings",
+            "",
+            ("> Details\n> ", "▎ Details\n"),
+            "\n# Heading\n",
+            "\nHeading\n",
+            "",
+        ),
+        ("setext", "", quoted, "\n> ---\n", "\n", ""),
     ] {
         let times = [128, 512, 1024].map(|n| {
+            let id = format!("{family}-{n}");
             let blocks: Vec<_> = (0..n)
-                .map(|i| format!("{quote}[link{i}](https://id.example.com/{i})"))
+                .map(|i| format!("{prefix}[link{i}](https://id.example.com/{i})"))
                 .collect();
             let message = format!("{before}{}{after}", blocks.join(separator));
+            let rendered: Vec<_> = (0..n)
+                .map(|i| format!("{rendered_prefix}link{i}"))
+                .collect();
+            let expected = format!("{before}{}{after}", rendered.join(rendered_separator));
             let start = f.with_output(p, true, str::len);
-            let reader = show_reader_message(&f, p, &format!("{family}-{n}"), &message);
+            let reader = show_reader_message(&f, p, &id, &message);
             let links = reader_links(&reader);
             assert_eq!(links.len(), n, "{family}");
             for (i, link) in links.into_iter().enumerate() {
                 assert_eq!(link["text"], format!("link{i}"));
                 assert_eq!(link["link"], format!("https://id.example.com/{i}"));
             }
-            if separator.contains(['*', '_']) {
-                assert_eq!(reader["text"].as_str().unwrap().matches('⸻').count(), n - 1);
-            }
+            let text = reader["text"]
+                .as_str()
+                .unwrap()
+                .split_once("\n\n")
+                .unwrap()
+                .1;
+            assert_eq!(text, expected, "{id}");
+            let rules = if rendered_separator.contains('⸻') {
+                n - 1
+            } else {
+                0
+            };
+            assert_eq!(text.matches('⸻').count(), rules, "{id}");
+            control(&f, p, &format!("reader_copy:personal:{id}"));
+            assert_eq!(inspect(&f, p)["clipboard"], message, "{id}");
             f.with_output(p, true, |log| {
                 let mut samples = log[start..]
                     .lines()

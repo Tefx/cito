@@ -580,71 +580,10 @@ final class MessageReaderView: NSView {
             return lines.indices.contains(position.endLine - 1) &&
                 position.endColumn <= lines[position.endLine - 1].utf8.count
         }
-        var blockRuns: [Range<Int>] = []
-        var nextBlock = 0
-        while nextBlock < runs.count {
-            let intent = runs[nextBlock].presentationIntent
-            let end = runs[(nextBlock + 1)...].firstIndex { $0.presentationIntent != intent } ?? runs.count
-            blockRuns.append(nextBlock..<end)
-            nextBlock = end
-        }
-        func afterQuotePrefix(_ line: Substring, depth: Int) -> Substring? {
-            var tail = line
-            for _ in 0..<depth {
-                let indent = tail.prefix(while: { $0 == " " })
-                guard indent.count <= 3, tail[indent.endIndex...].first == ">" else { return nil }
-                tail = tail[indent.endIndex...].dropFirst()
-                if tail.first == " " { tail = tail.dropFirst() }
-            }
-            return tail
-        }
-        func standaloneLine(_ line: Int, first: Int, end: Int, depth: Int) -> Bool {
-            func separates(_ line: Substring, _ neighbor: AttributedString.Runs.Run?) -> Bool {
-                if blank(line) { return true }
-                guard let tail = afterQuotePrefix(line, depth: depth) else { return false }
-                if blank(tail) { return true }
-                // A dash line may also be a Setext underline at any quote depth.
-                let marker = tail.drop { $0 == " " }
-                return neighbor?.presentationIntent?.components.first?.kind == .thematicBreak &&
-                    quoteDepth(neighbor?.presentationIntent) == depth && marker.first != "-" && ruleMarker(marker)
-            }
-            return (line == 1 || separates(lines[line - 2], first > 0 ? runs[first - 1] : nil)) &&
-                   (line == lines.count || separates(lines[line], end < runs.count ? runs[end] : nil))
-        }
-        // Compose isolated paragraph boundaries at their original quote depth.
-        // A missing, displaced, or interfering fence invalidates the batch.
         struct Fence: Hashable {
             let line, block, depth: Int
         }
-        lazy var batchFences: Set<Fence> = {
-            guard canBatch else { return [] }
-            var fences: [Fence] = []
-            for (index, block) in blockRuns.enumerated() {
-                let first = block.lowerBound, end = block.upperBound
-                let intent = runs[first].presentationIntent
-                guard let components = intent?.components, components.first?.kind == .paragraph,
-                      components.dropFirst().allSatisfy({ $0.kind == .blockQuote }),
-                      !unboundedLiteralBlocks.contains(intent), let line = positions[first]?.lowerBound else { continue }
-                let depth = components.count - 1
-                guard afterQuotePrefix(lines[line - 1], depth: depth) != nil,
-                      standaloneLine(line, first: first, end: end, depth: depth),
-                      block.allSatisfy({ positions[$0] == line...line && runs[$0].imageURL == nil }),
-                      lines[line - 1].contains("[") || runs[block].contains(where: { $0.link != nil }) else { continue }
-                // A comment may merge with an adjacent HTML run. Leave only
-                // that boundary to the individual Foundation probe.
-                if runs[first].markdownSourcePosition == nil && line > 1,
-                   first == 0 || runs[first - 1].inlinePresentationIntent?.contains(.blockHTML) != true {
-                    let lower = Fence(line: line - 1, block: index, depth: depth)
-                    if let last = fences.last, last.line >= lower.line {
-                        guard last == lower else { return [] }
-                    } else { fences.append(lower) }
-                }
-                if line < lines.count, end == runs.count || runs[end].inlinePresentationIntent?.contains(.blockHTML) != true {
-                    guard line > (fences.last?.line ?? 0) else { return [] }
-                    fences.append(Fence(line: line, block: index + 1, depth: depth))
-                }
-            }
-            guard !fences.isEmpty else { return [] }
+        func verifies(_ fences: ArraySlice<Fence>) -> Bool {
             var probe = String()
             var start = source.startIndex
             for fence in fences {
@@ -654,33 +593,39 @@ final class MessageReaderView: NSView {
                 start = end
             }
             probe += source[start...]
-            guard let check = try? AttributedString(markdown: probe, options: fastOptions) else { return [] }
-            var fenceIndex = 0
+            guard let check = try? AttributedString(markdown: probe, options: fastOptions) else { return false }
+            var fenceIndex = fences.startIndex
             var runIndex = 0
             var ordinal = 0
             var previous: PresentationIntent?
             for run in check.runs {
-                let text = String(String.UnicodeScalarView(check[run.range].unicodeScalars))
+                var text = String(String.UnicodeScalarView(check[run.range].unicodeScalars))
                 if run.inlinePresentationIntent?.contains(.blockHTML) == true && text.contains(fenceToken) {
-                    // Foundation can coalesce consecutive HTML comments into
-                    // one run, including an upper and a lower fence.
-                    for marker in text.split(separator: "\n") {
-                        guard marker == fenceToken, fenceIndex < fences.count,
-                              fences[fenceIndex].block == ordinal else { return [] }
-                        fenceIndex += 1
+                    // Foundation coalesces adjacent HTML blocks. Strip only whole
+                    // marker lines, retaining every original LF (even blank lines).
+                    guard text.last == "\n" else { return false }
+                    var original = ""
+                    for line in text.dropLast().split(separator: "\n", omittingEmptySubsequences: false) {
+                        if line == fenceToken {
+                            guard fenceIndex < fences.endIndex, fences[fenceIndex].block == ordinal else { return false }
+                            fenceIndex += 1
+                        } else {
+                            original += line
+                            original += "\n"
+                        }
                     }
-                    continue
+                    if original.isEmpty { continue }
+                    text = original
                 }
                 if ordinal == 0 || previous != run.presentationIntent {
                     ordinal += 1
                     previous = run.presentationIntent
                 }
-                guard runIndex < baseline.count, signature(run, block: ordinal, text: text) == baseline[runIndex] else { return [] }
+                guard runIndex < baseline.count, signature(run, block: ordinal, text: text) == baseline[runIndex] else { return false }
                 runIndex += 1
             }
-            guard fenceIndex == fences.count, runIndex == baseline.count else { return [] }
-            return Set(fences)
-        }()
+            return fenceIndex == fences.endIndex && runIndex == baseline.count
+        }
         func plainScalars(_ attr: AttributedString) -> Int {
             attr.runs.reduce(0) { count, run in
                 let inline = run.inlinePresentationIntent ?? []
@@ -707,37 +652,84 @@ final class MessageReaderView: NSView {
         // Only a fully bounded block may release later lines to a positionless rule.
         var blockOpeningLine: [PresentationIntent?: Int] = [:]
         var literalBlockEndLine: [PresentationIntent?: Int] = [:]
-        for (index, block) in blockRuns.enumerated() {
-            let first = block.lowerBound, end = block.upperBound
+        struct BlockCheck {
+            let intent: PresentationIntent
+            let ordinal, closeLine: Int
+            let span: Substring
+            let upper, lower: Fence?
+        }
+        var checks: [BlockCheck] = []
+        var ordinal = 0
+        var first = 0
+        while first < runs.count {
             let intent = runs[first].presentationIntent
-            let ordinal = index + 1
-            let extent = positions[block].lazy.compactMap { $0 }
+            let end = runs[(first + 1)...].firstIndex { $0.presentationIntent != intent } ?? runs.count
+            defer { first = end }
+            ordinal += 1
+            let extent = positions[first..<end].lazy.compactMap { $0 }
             guard !unboundedLiteralBlocks.contains(intent), let openLine = extent.first?.lowerBound,
                   let maxEnd = extent.map(\.upperBound).max() else { continue }
             blockOpeningLine[intent] = openLine
             let closeLine = maxEnd + (hasSetextUnderline(intent, openingLine: openLine, afterEndLine: maxEnd) ? 1 : 0)
-            let span = source[lines[openLine - 1].startIndex..<lines[closeLine - 1].endIndex]
-            switch intent?.components.first?.kind {
-            case .paragraph, .header:
-                if span.contains("[") || runs[first..<end].contains(where: { $0.link != nil || $0.imageURL != nil }) {
-                    func preservesBlock(after line: Int) -> Bool {
+            if let intent {
+                switch intent.components.first?.kind {
+                case .paragraph, .header:
+                    let span = source[lines[openLine - 1].startIndex..<lines[closeLine - 1].endIndex]
+                    if span.contains("[") || runs[first..<end].contains(where: { $0.link != nil || $0.imageURL != nil }) {
                         let depth = quoteDepth(intent)
-                        if openLine == closeLine,
-                           batchFences.contains(Fence(line: line, block: line == closeLine ? ordinal : index, depth: depth)) { return true }
-                        guard let check = fenceProbe(afterLine: line, quoteDepth: depth) else { return false }
-                        return signatures(of: check, throughBlock: ordinal, beforeFence: line == closeLine)
-                            .elementsEqual(baseline.prefix { $0.block <= ordinal })
-                    }
-                    guard closeLine == lines.count || preservesBlock(after: closeLine),
-                          runs[first].markdownSourcePosition != nil || openLine == 1 || preservesBlock(after: openLine - 1) else {
-                        markUnbounded(intent)
+                        let upper = closeLine < lines.count ? Fence(line: closeLine, block: ordinal, depth: depth) : nil
+                        let lower = runs[first].markdownSourcePosition == nil && openLine > 1
+                            ? Fence(line: openLine - 1, block: ordinal - 1, depth: depth) : nil
+                        checks.append(BlockCheck(intent: intent, ordinal: ordinal, closeLine: closeLine, span: span,
+                                                 upper: upper, lower: lower))
                         continue
                     }
-                    if !literalBlocks.contains(intent), span.contains("[]"), hasElidedLink(in: span) { literalBlocks.insert(intent) }
+                default: break
                 }
-            default: break
             }
             if literalBlocks.contains(intent) { literalBlockEndLine[intent] = closeLine }
+        }
+        lazy var provenBatchFences: Set<Fence> = {
+            guard canBatch else { return [] }
+            // Physical line order, with only conflicting placements excluded.
+            var candidates = [Set<Fence>](repeating: [], count: lines.count)
+            for block in checks where block.intent.components.dropFirst().allSatisfy({ $0.kind == .blockQuote }) {
+                if let upper = block.upper { candidates[upper.line].insert(upper) }
+                if let lower = block.lower { candidates[lower.line].insert(lower) }
+            }
+            let fences = candidates.compactMap { $0.count == 1 ? $0.first : nil }
+            let maxProbes = 32
+            var probes = 0
+            var proven = Set<Fence>()
+            func certify(_ batch: ArraySlice<Fence>) {
+                guard !batch.isEmpty, probes < maxProbes else { return }
+                probes += 1
+                if verifies(batch) {
+                    proven.formUnion(batch)
+                } else if batch.count > 1 && probes < maxProbes {
+                    let mid = batch.startIndex + batch.count / 2
+                    certify(batch[..<mid])
+                    certify(batch[mid...])
+                }
+            }
+            certify(fences[...])
+            return proven
+        }()
+        for block in checks {
+            func preservesBlock(_ fence: Fence?) -> Bool {
+                guard let fence, !provenBatchFences.contains(fence) else { return true }
+                guard let check = fenceProbe(afterLine: fence.line, quoteDepth: fence.depth) else { return false }
+                return signatures(of: check, throughBlock: block.ordinal, beforeFence: fence.line == block.closeLine)
+                    .elementsEqual(baseline.prefix { $0.block <= block.ordinal })
+            }
+            guard preservesBlock(block.upper), preservesBlock(block.lower) else {
+                markUnbounded(block.intent)
+                continue
+            }
+            if !literalBlocks.contains(block.intent), block.span.contains("[]"), hasElidedLink(in: block.span) {
+                literalBlocks.insert(block.intent)
+            }
+            if literalBlocks.contains(block.intent) { literalBlockEndLine[block.intent] = block.closeLine }
         }
         func appendLiteral(_ value: String) {
             result.append(NSAttributedString(string: value, attributes: [.font: base, .foregroundColor: NSColor.labelColor]))
