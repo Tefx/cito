@@ -89273,7 +89273,7 @@ phases:
   - id: v113.gate
     name: 'Phase Gate (FULL): Verify V113 Structural Remediation (B2-01..B2-06, B1-25)
       & Protected Invariants (no_repo_change)'
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent `PHASE_GATE / FULL` (`gate.report.v2`, 0 exemptions, immutable\
       \ per-SHA report `/tmp/cito-v113-gate.full-<sha8>.report.json`) auditing cumulative\
@@ -89332,8 +89332,6 @@ phases:
     depends_on:
     - v113.test-harness-and-consolidation
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-20T10:24:12.932130Z'
   - id: v113.fix-swift-draft
     name: Fix Swift hasUnsavedDrafts Delivery-Mode Draft Guard (SurfaceStates.swift)
     status: done
