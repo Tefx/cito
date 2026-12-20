@@ -92164,7 +92164,7 @@ phases:
     agent: gate-reviewer
 - id: v119
   name: 'V119 First-Class CLI-Only Linux Support — Phase 1: Pi Only'
-  status: locked
+  status: pending
   gate: 'All v119 Linux CLI-only (Phase 1: Pi Only) deliverables (M1..M4 + Docs/Boundaries)
     closed on ux/experience-rebuild (version 0.32.0 unchanged; v1..v118 preserved
     with no backward edges): (M1) non-macOS headless daemon (ui_retry=None & fast-fail
@@ -92189,19 +92189,23 @@ phases:
     or setup.rs, headless this host & OIDC role-denial strings, Pi headless guidance
     preserving macOS + Listen, English-only vendor-/distro-neutral docs, zero tags/releases/Pages/Homebrew//Applications
     mutations, and peer v119.blind-verify + v119.gate PASS (gate.report.v2, 0 exemptions).'
-  context: 'Architect contract: local:sig_76ea6d9d1c0c486b88295afeae971ca1 on branch
-    ux/experience-rebuild (version 0.32.0 unchanged). Depends ONLY on v115; v1..v118
-    strictly untouched with zero backward edges from v116..v118 into v119. Scope:
-    First-class CLI-only Linux support (x86_64 & aarch64) with Phase 1 bundled Pi
-    plugin ONLY. Hard Guardrails: (1) ZERO Pi-specific logic in crates/cito-native/src/core/
-    or setup.rs — Phase 1 Pi-only scoping lives strictly in Linux tarball packaging
-    contents and documentation; (2) ux/experience-rebuild only (main untouched), Cargo.toml
-    & manifest version 0.32.0 unchanged; (3) zero Git tags, GitHub Releases, Pages,
-    Homebrew tap, or /Applications mutations; (4) preserve macOS Cito.app, LaunchAgents,
-    AppKit UI, signing/notarization/Cask, and unified HubEngine; (5) English-only,
-    vendor- and distro-neutral prose and examples.'
+  context: 'Architect contract: local:sig_76ea6d9d1c0c486b88295afeae971ca1 (priority
+    override: local:sig_b1b7d56c4372461fa20d59f30a1e8559) on branch ux/experience-rebuild
+    (version 0.32.0 unchanged). Depends ONLY on v114: runs ahead of remaining v115
+    steps on top of v114 (8c07e858) + already-completed v115 Wave 1 commits (6700d157
+    setup-updater-and-config and 42f3f23d hub-transport-receiver-bounds; override
+    baseline HEAD 6f8b7f80), with zero backward edges from v115..v118 into v119 and
+    zero modifications to v1..v118 steps. Scope: First-class CLI-only Linux support
+    (x86_64 & aarch64) with Phase 1 bundled Pi plugin ONLY. Hard Guardrails: (1) ZERO
+    Pi-specific logic in crates/cito-native/src/core/ or setup.rs — Phase 1 Pi-only
+    scoping lives strictly in Linux tarball packaging contents and documentation;
+    (2) ux/experience-rebuild only (main untouched), Cargo.toml & manifest version
+    0.32.0 unchanged; (3) zero Git tags, GitHub Releases, Pages, Homebrew tap, or
+    /Applications mutations; (4) preserve macOS Cito.app, LaunchAgents, AppKit UI,
+    signing/notarization/Cask, and unified HubEngine; (5) English-only, vendor- and
+    distro-neutral prose and examples.'
   depends_on:
-  - v115
+  - v114
   steps:
   - id: v119.headless-daemon-and-login-item
     name: 'M1 & M3: Headless Daemon, Platform Login Item (launchd/systemd), Setup
