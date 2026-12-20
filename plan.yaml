@@ -91681,7 +91681,7 @@ phases:
   - id: v115.fix-gate-3
     name: Universal Self-Certifying Batch & Bounded Bisection in MessageReaderView
       (PIVOT_PI_DOWN) & 0.32.0 Re-Stage
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nUpstream Architect Binding Ruling: `local:sig_0fe81d3a19834cc6a963b17dbcb3739d`\
       \ (`PIVOT_PI_DOWN` — Universal Self-Certifying Batch + Bounded Bisection). Single\
@@ -91768,6 +91768,45 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-20T23:29:47.057518Z'
+    done_at: '2026-12-20T23:50:11.255604+00:00'
+    evidence: "- Artifact: eec386dea64ac31e7787d354999ce86aac4006ac (fast-forwarded\
+      \ onto ux/experience-rebuild; worktree and branch removed, RECLAIMED_KB=1832968).\
+      \ 10 files changed, +136/-109 (src/macos/MessageReaderView.swift, crates/cito-native/tests/support/ui/render_stability.rs,\
+      \ all 8 staged release executables).\n- Architecture (`PIVOT_PI_DOWN`, Architect\
+      \ ruling `local:sig_0fe81d3a19834cc6a963b17dbcb3739d`):\n  - Deleted `standaloneLine`,\
+      \ `afterQuotePrefix`, and `.blockHTML`-neighbor skip; kept `canBatch` physical-column\
+      \ guard for C5 elided-multiline-title parity.\n  - Uniform `Fence(line, block,\
+      \ depth)` candidate collection via `candidates: [Set<Fence>]` deduplicating\
+      \ identical entries and excluding only conflicting same-line placements; keyed\
+      \ `provenBatchFences` by `Fence` with no `openLine == closeLine` restriction.\n\
+      \  - Native LF-preserving coalesced `.blockHTML` handling in `verifies` (`text.last\
+      \ == \"\\n\"`, stripping only exact `fenceToken` lines and verifying original\
+      \ lines against `baseline[runIndex]`).\n  - Bounded divide-and-conquer bisection\
+      \ (`maxProbes = 32`) falling back to `preservesBlock` only for uncertified boundaries.\
+      \ Zero lossy degradation ceiling.\n- Scaling (`CLOCK_THREAD_CPUTIME_ID`, N=128/512/1024\
+      \ ms, 36/36 passed `<8x`/`<16x`, exact text, all N links active, 0 attachments,\
+      \ exact rules, exact Copy):\n  standalone 25.05/96.93/184.91; quoted 21.89/75.37/153.39;\
+      \ nested 22.46/76.62/155.86; HTML+quoted 22.65/81.55/158.51; quoted `***` 29.66/114.38/207.91;\
+      \ quoted `___` 29.28/101.51/204.62; multiple comments+nested rules 29.80/109.04/209.45;\
+      \ quoted `- - -` 28.52/102.57/207.71 (was 33,219 ms); interleaved HTML 30.27/110.21/215.48\
+      \ (was 34,957 ms); quoted+interleaved HTML 31.49/114.69/231.52; headings+multiline\
+      \ quoted links 42.21/159.74/326.43; genuine quoted Setext `---` 21.67/73.86/148.69.\n\
+      - C5 differential: 972/972 matched `7f06f69f` (0 mismatches, 1,944 exact Copy\
+      \ checks; 647 exact C5 witness, 105 quoted Setext, 105 authored fence markers,\
+      \ 105 adjacent HTML comments).\n- Verification receipts:\n  - `cargo fmt --check`,\
+      \ `git diff --check`, `cargo clippy --workspace --all-targets -- -D warnings`,\
+      \ both Swift `-O -warnings-as-errors` typechecks: PASS.\n  - Targeted reader/Markdown:\
+      \ 6/6 PASS.\n  - `cargo build --locked --release` (0.32.0): PASS (2m24s). `codesign\
+      \ --verify --strict`: 8/8 PASS.\n  - Release markers (`HeadlessOracle`, `CITO_UI_HEADLESS`,\
+      \ `CITO_UI_RECEIPT_TIMEOUT`, `CITO_ALLOW_HTTP_OIDC_LOOPBACK`, `CITO_UI_READER_TRACE`,\
+      \ `reader-show-ns`): 0/0/0 (`nm`/`strings`/raw bytes) across all 8 executables.\n\
+      \  - Isolated signed-package smoke: PASS (3.013s; `cito v0.32.0`, `/health`\
+      \ 200, `status --json` exit 0, offline & live partial-purge probes exited 1\
+      \ with `ok:false, committed:true, RESET_INCOMPLETE`, live PID 31446 retained,\
+      \ both precommit controls passed).\n  - Full `cargo nextest run --locked --test\
+      \ native`: **752 passed, 0 failed, 5 skipped** (370.200s suite, 370.72s wall;\
+      \ log `/tmp/cito-v115-fix3-eec386de-native.log`).\n- Spec link: Upstream Architect\
+      \ Binding Ruling `local:sig_0fe81d3a19834cc6a963b17dbcb3739d` (`PIVOT_PI_DOWN`)."
 - id: v116
   name: 'V116 Domain C Remediation: Channels, Telegram, Webhooks & Built-in Plugins
     (B1-15, B1-16) [REQUIRES_SKILL: dse-closure]'
