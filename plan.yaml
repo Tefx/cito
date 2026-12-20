@@ -89301,7 +89301,7 @@ phases:
     agent: gate-reviewer
   - id: v113.fix-swift-draft
     name: Fix Swift hasUnsavedDrafts Delivery-Mode Draft Guard (SurfaceStates.swift)
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -89353,6 +89353,8 @@ phases:
     depends_on:
     - v113.swift-monoliths-and-state
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-20T10:05:20.407522Z'
 - id: v114
   name: 'V114 Domain A Remediation: Security, Auth, Identity, Hub, SQLite & Protocol
     Boundaries (B1-01..B1-12) [REQUIRES_SKILL: dse-closure]'
