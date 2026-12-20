@@ -88547,7 +88547,7 @@ phases:
   name: 'V113 Prerequisite Structural Remediation: core/ SCC Breakup, 11 Monolith
     Splits, Shared Primitives, Swift State Tightening, Hot-Path Fixes & Gate 1/3 Test-Harness
     Repair (B2-01..B2-06, B1-25) [REQUIRES_SKILL: dse-closure]'
-  status: pending
+  status: in_progress
   gate: 'All B2-01..B2-06 and B1-25 obligations implemented on ux/experience-rebuild
     (pinned base_commit 35299cc271880e3a5a9289a419ac5f48e1eaf9eb, version 0.32.0 unchanged;
     v1..v112 DONE history and v110.gate skipped strictly preserved): core/ has 0 circular
@@ -88591,7 +88591,7 @@ phases:
   - id: v113.core-scc-breakup
     name: Break 19-Module core/ Production SCC, Extract Leaf Primitives & Remove discover_hub_config
       Facade (B2-01, B2-03 cliFlag, B2-06 partial)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B2-01 DECOUPLE] Break the 19-module crates/cito-native/src/core/\
       \ production SCC (`core/plugins.rs:1-2,1189-1712`, `daemon/host_hub.rs:393`,\
@@ -88646,10 +88646,12 @@ phases:
     - crates/cito-native/src/core/daemon/mod.rs
     - crates/cito-native/src/lib.rs
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-20T08:23:11.495386Z'
   - id: v113.swift-monoliths-and-state
     name: Split 5 Swift Monoliths, Fold Swift Flag Soup/Ghost States & Coalesce UI
       Hot-Paths (B2-02 Swift, B2-04 Swift, B2-05 Swift)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B2-02 DECOUPLE — Swift Monolith Splits]: Split\
       \ the 5 mixed-lifecycle Swift monoliths (`src/macos/Companion.swift`, `src/macos/DirectorySurface.swift`,\
@@ -88712,6 +88714,8 @@ phases:
     - src/macos/SurfaceStates.swift
     - src/macos/UpdateSurface.swift
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-20T08:23:11.495832Z'
   - id: v113.rust-hub-and-state
     name: Split core/hub.rs Monolith, Unify KV Writes, Optimize Hub/Activity Hot-Paths
       & Fix Core Unit Test Gates (B2-02..B2-06, B1-25 Hub/State)
