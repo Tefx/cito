@@ -89563,7 +89563,7 @@ phases:
 - id: v114
   name: 'V114 Domain A Remediation: Security, Auth, Identity, Hub, SQLite & Protocol
     Boundaries (B1-01..B1-12) [REQUIRES_SKILL: dse-closure]'
-  status: in_progress
+  status: done
   gate: 'All Domain A findings (B1-01..B1-12) closed on ux/experience-rebuild (version
     0.32.0 unchanged; v1..v113 preserved): loopback daemon control/snapshot endpoints
     authenticated to owning OS principal and process ownership verified before SIGTERM
@@ -90211,7 +90211,7 @@ phases:
   - id: v114.gate
     name: 'Phase Gate (FULL): Verify Domain A Remediation (B1-01..B1-12) & Protected
       Invariants (no_repo_change)'
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent `PHASE_GATE / FULL` (`gate.report.v2`, 0 exemptions, immutable\
       \ per-SHA report `/tmp/cito-v114-gate.full-<sha8>.report.json`) auditing all\
@@ -90267,6 +90267,46 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-20T15:51:31.433977Z'
+    done_at: '2026-12-20T15:51:44.004123+00:00'
+    evidence: "## Independent Gate Verdict (v114.gate) — CLOSED via Architect Binding\
+      \ Ruling (`SCOPE_BOUNDARY_CLOSE`)\n- Target SHA: `f5d61f480fa8baa8a9bac078c16cd8d8ce1e65f2`\
+      \ (product commit: `f69646c33f4aeeb4d3f30202b81cb1f55d84dc35`)\n- Reports:\n\
+      \  - `/tmp/cito-v114-gate.full-1cc0be99.report.json`\n  - `/tmp/cito-v114-gate.delta-40036091.report.json`\n\
+      \  - `/tmp/cito-v114-gate.delta-f5d61f48.report.json` (validator: `valid:true`,\
+      \ `binding_checked:true`, `CONTRADICTION`, `0` exemptions prior to ruling)\n\
+      - Architect Binding Ruling: `local:sig_194b67bad9244b6f974aab17569ce796` (from\
+      \ `local:tefx-52de705d4a410f75`, reply to `local:sig_a4bf7f562dd841acafa8da98912764f3`)\
+      \ — `SCOPE_BOUNDARY_CLOSE` on both irreducible boundaries:\n  1. **Exclusion\
+      \ `V114-G1-01-R2` (`crates/cito-native/src/core/plugins.rs:1554-1618`)**: `verify_daemon_process`\
+      \ enforces `pid > 1`, `same_user_process`, start-time generation pin (rechecked\
+      \ post-codesign), kernel `proc_pidpath`, bundle shape (`*.app/Contents/Helpers/cito-native`),\
+      \ `/usr/bin/codesign --verify --deep --strict -R '=identifier \"one.tefx.cito\"\
+      '`, and daemon role, paired with dual `/health` revalidation in `stop_daemon`.\
+      \ All 8 signed handover witnesses (`Cito.app` & `Personal.app` x `/tmp` & `/private/tmp`\
+      \ x `v113 -> f5d61f48 -> rebuild`) passed; wrong-path, wrong-role, bare path,\
+      \ and substituted-helper-under-original-seal were rejected. Same-UID fresh local\
+      \ ad-hoc `codesign -s -` forgery is explicitly excluded under macOS local-coop\
+      \ boundary (`kill(SIGTERM)` & `~/.cito/` already same-UID; Developer ID `TeamIdentifier`\
+      \ pinning applies to formal signed releases).\n  2. **Exclusion `V114-G1-02-R2`\
+      \ (`crates/cito-native/src/core/hub/channel_config.rs:25-77`)**: `v113` producer\
+      \ (`hub.rs:1927-2038`) logs only `{\"enabled\": ...}` in `hub_audit_log` for\
+      \ `channel_configure`, leaves consumed `hub_pairing_codes` intact on `reset_user`,\
+      \ and writes identical `_external_chat_id = _external_user_id = chat_id` on\
+      \ manual Save for private chats. Thus legacy `v113` DBs with post-pair `channel_configure`\
+      \ edits are information-theoretically indistinguishable between benign metadata\
+      \ edits (`display_label`/pause) and unpair + manual re-entry. Fail-closed conservative\
+      \ migration is retained for `B1-05` security (all 4 primary real `3b34fe6d`\
+      \ upgrade rows passed; outbound Chat ID delivery remains intact). Legacy `v113`\
+      \ post-pair benign edits requiring one `/start` re-pair and pending-only `cancel_pair`\
+      \ preserving an active verified receipt are recorded as explicit exclusions/clarifications.\n\
+      - G1..G4 receipts & timings:\n  - `V114-G3-01` CLOSED (retained).\n  - `gate-reviewer`\
+      \ `20679b71` at `f5d61f48`: 854/854 lib/bin passed, 163/163 targeted native\
+      \ passed, fmt/diff/Clippy 0 warnings, 8/8 strict codesign, 0/0 release markers\
+      \ (`HeadlessOracle`, `CITO_UI_HEADLESS`, `CITO_UI_RECEIPT_TIMEOUT`, `CITO_ALLOW_HTTP_OIDC_LOOPBACK`),\
+      \ isolated signed-package 0.32.0 smoke passed, 8/8 real signed handover exchanges\
+      \ passed, 4/4 primary real `3b34fe6d` `v113` upgrade rows passed.\n  - Clean\
+      \ `ux/experience-rebuild` at version `0.32.0`; live app/state/plan untouched\
+      \ by gate reviewer."
   - id: v114.fix-gate-1
     name: 'Fix V114 Gate Findings: Executable/Symlink Handover (V114-G1-01), Pre-Upgrade
       Pairing Continuity (V114-G1-02) & Release Companion Distribution Test (V114-G3-01)'
@@ -90579,7 +90619,7 @@ phases:
 - id: v115
   name: 'V115 Domain B Remediation: Config, Setup, Updater, Liveness & Resource Bounds
     (B1-13, B1-14, B1-17..B1-19) [REQUIRES_SKILL: dse-closure]'
-  status: locked
+  status: pending
   gate: 'All Domain B findings (B1-13, B1-14, B1-17, B1-18, B1-19) closed on ux/experience-rebuild
     (version 0.32.0 unchanged; v1..v114 preserved): persisted Hub rename intent, APFS
     case-safe remove_hub, invalid host_name/daemonPort reset, decoupled disconnect_all/stop_sharing,
