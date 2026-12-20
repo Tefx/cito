@@ -91183,6 +91183,9 @@ phases:
     depends_on:
     - v115.domain-b-tests-and-consolidation
     - v115.fix-consolidation-1
+    - v115.fix-gate-1-rust
+    - v115.fix-gate-1-swift
+    - v115.fix-gate-1-stage
     agent: gate-reviewer
   - id: v115.fix-consolidation-1
     name: Fix CLI Hub Removal Ordering & Gate CITO_UI_HEADLESS Out of Release 0.32.0
@@ -91280,6 +91283,209 @@ phases:
       \ 0/0, CITO_ALLOW_HTTP_OIDC_LOOPBACK 0/0\n  - Isolated signed-package smoke:\
       \ PASS (two-Hub removal, APFS case preservation, restart, credential migration).\n\
       - Spec link: v115 consolidation gaps (B1-13, B1-14, B1-19)."
+  - id: v115.fix-gate-1-rust
+    name: Fix Gate Findings V115-01/02/04/05 (CLI Partial-Purge Receipt, Dead LaunchAgent
+      Helper, Updater Fallible Thread & Test Races)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [V115-01] `crates/cito-native/src/core/setup/{cli,removal}.rs`, `core/cli.rs`,
+      `core/daemon/http_actions/receipts.rs` — Offline and live CLI `--json` partial-purge
+      paths emit `ok: false, committed: true` receipt and exit nonzero when removal
+      partially purges after config commit; never emit `committed: true` when config
+      write fails.
+
+      - [V115-02] `crates/cito-native/src/core/setup/{launch_agent,tests}.rs`, `core/setup.rs`
+      — Delete dead test-only publish-first `with_launch_at_login` helper (`Pi_down`)
+      and re-target its test coverage to config-first `commit_login_item`.
+
+      - [V115-04] `crates/cito-native/src/core/updater.rs:253` — Replace the last
+      production bare `std::thread::spawn` with fallible `std::thread::Builder::spawn`;
+      on spawn failure, close the restart approval and terminate/reap the helper process.
+
+      - [V115-05] `crates/cito-native/tests/support/mod.rs:518-538`, `tests/support/daemon/config_and_hubs.rs:332-335`,
+      `tests/support/ui/oracle_e2e.rs:8811` — Join async stdout/stderr pipe readers
+      before asserting CLI output in test helpers; check and harden `oracle_e2e.rs:8811`
+      OIDC timing without weakening any auth assertions.
+
+
+      Boundary:
+
+      - Owner: software-engineer on branch `ux/experience-rebuild` only (version `0.32.0`
+      unchanged; `v1..v114` and `v116..v119` untouched).
+
+      - scope.allowed_paths: ["crates/cito-native/src/core/setup.rs", "crates/cito-native/src/core/setup/launch_agent.rs",
+      "crates/cito-native/src/core/setup/removal.rs", "crates/cito-native/src/core/setup/cli.rs",
+      "crates/cito-native/src/core/setup/tests.rs", "crates/cito-native/src/core/cli.rs",
+      "crates/cito-native/src/core/daemon/http_actions/receipts.rs", "crates/cito-native/src/core/updater.rs",
+      "crates/cito-native/tests/support/mod.rs", "crates/cito-native/tests/support/daemon/config_and_hubs.rs",
+      "crates/cito-native/tests/support/ui/oracle_e2e.rs"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.toml",
+      "packaging/**", "bin/**"]
+
+      - Rollback class: git revert of worktree commit.
+
+
+      Admit:
+
+      - Discriminating unit and targeted native tests verify V115-01, V115-02, V115-04,
+      and V115-05 with zero weakened assertions; zero bare production `thread::spawn`
+      remain in `crates/cito-native/src/**`; `cargo fmt --check`, `git diff --check`,
+      and `cargo clippy --workspace --all-targets -- -D warnings` pass.
+
+
+      Recovery:
+
+      - Stop and report exact counterexamples if any fix requires modifying paths
+      outside `scope.allowed_paths` or conflicts with `v115` invariants.'
+    verification: cargo fmt --check && git diff --check && cargo clippy --workspace
+      --all-targets -- -D warnings && cargo test --locked --workspace --lib -- core::setup
+      core::cli core::updater core::daemon && cargo nextest run --locked --test native
+      -E 'test(config_and_hubs) | test(purge) | test(oidc)'
+    refs:
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/src/core/setup/launch_agent.rs
+    - crates/cito-native/src/core/setup/removal.rs
+    - crates/cito-native/src/core/setup/cli.rs
+    - crates/cito-native/src/core/setup/tests.rs
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/daemon/http_actions/receipts.rs
+    - crates/cito-native/src/core/updater.rs
+    - crates/cito-native/tests/support/mod.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    depends_on:
+    - v115.fix-consolidation-1
+    agent: software-engineer
+  - id: v115.fix-gate-1-swift
+    name: Fix Gate Finding V115-03 (Linear O(N) Quoted Link Paragraphs in MessageReaderView
+      & Render Stability Coverage)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [V115-03] `src/macos/MessageReaderView.swift` — Extend batched linear O(N)
+      Foundation boundary handling to quoted link paragraphs so dense quoted link
+      messages (e.g., 34,816-byte quoted messages previously exhibiting 19.2 s / 63.9x
+      quadratic blowup) scale linearly while preserving 100% `C5` differential parity
+      (`0/42,367` mismatches) and elided-title / lazy-quote fallback behavior.
+
+      - [V115-03 Tests] `crates/cito-native/tests/support/ui/render_stability.rs`
+      — Extend render stability tests to cover dense quoted link paragraphs alongside
+      standalone link/thematic-break blocks, verifying linear scaling and `C5` parity.
+
+
+      Boundary:
+
+      - Owner: frontend-engineer on branch `ux/experience-rebuild` only (version `0.32.0`
+      unchanged; `v1..v114` and `v116..v119` untouched).
+
+      - scope.allowed_paths: ["src/macos/MessageReaderView.swift", "crates/cito-native/tests/support/ui/render_stability.rs"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.toml",
+      "packaging/**", "bin/**"]
+
+      - Rollback class: git revert of worktree commit.
+
+
+      Admit:
+
+      - Both Swift `-O -warnings-as-errors` typechecks (debug `-DCITO_HEADLESS_ORACLE`
+      and release) pass; `cargo fmt --check`, `git diff --check`, `cargo clippy --workspace
+      --all-targets -- -D warnings`, and targeted `ui::render_stability` native tests
+      pass with 100% `C5` parity (`0/42,367` differential mismatches) and linear scaling
+      on dense quoted link messages.
+
+
+      Recovery:
+
+      - Preserve all `v111` Foundation boundary-fence, elided-title/lazy-quote fallback,
+      and image-ownership contracts; stop and report exact counterexamples if any
+      fix requires paths outside `scope.allowed_paths`.'
+    verification: cargo fmt --check && git diff --check && cargo clippy --workspace
+      --all-targets -- -D warnings && cargo nextest run --locked --test native -E
+      'test(render_stability)'
+    refs:
+    - src/macos/MessageReaderView.swift
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    depends_on:
+    - v115.fix-consolidation-1
+    agent: frontend-engineer
+  - id: v115.fix-gate-1-stage
+    name: Re-Stage 0.32.0 Release Binaries Post-Merge & Run Codesign, Marker, Smoke
+      & Full Native Suite Verification
+    status: pending
+    description: 'step_type: consolidation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [Release 0.32.0 Post-Merge Re-Staging] After both `v115.fix-gate-1-rust` and
+      `v115.fix-gate-1-swift` merge, run `cargo build --locked --release` (at version
+      `0.32.0`) so `bin/cito-native-darwin-arm64`, `bin/cito-ui-darwin-arm64` (compiling
+      post-V115-03 `src/macos/MessageReaderView.swift`), and `plugins/*/bin/**` reflect
+      the merged fixes.
+
+      - [Release Integrity & Full Native Barrier] Verify `8/8` strict `codesign`,
+      `0/0` on all 4 release markers (`CITO_UI_HEADLESS`, `HeadlessOracle`, `CITO_UI_RECEIPT_TIMEOUT`,
+      `CITO_ALLOW_HTTP_OIDC_LOOPBACK`), isolated signed-package `0.32.0` smoke, and
+      full `cargo nextest run --locked --test native` with zero failures or weakened
+      assertions.
+
+
+      Boundary:
+
+      - Owner: software-engineer on branch `ux/experience-rebuild` only (version `0.32.0`
+      unchanged; `v1..v114` and `v116..v119` untouched; zero tags/releases/Homebrew/Applications
+      mutations).
+
+      - scope.allowed_paths: ["bin/cito-native-darwin-arm64", "bin/cito-ui-darwin-arm64",
+      "plugins/*/bin/**"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.toml",
+      "packaging/**"]
+
+      - Rollback class: git revert of worktree commit.
+
+
+      Admit:
+
+      - Rebuilt `0.32.0` release artifacts pass `8/8` strict `codesign`, `0/0` on
+      all 4 release markers (`CITO_UI_HEADLESS`, `HeadlessOracle`, `CITO_UI_RECEIPT_TIMEOUT`,
+      `CITO_ALLOW_HTTP_OIDC_LOOPBACK`), isolated signed-package `0.32.0` smoke, full
+      `cargo nextest run --locked --test native`, and clean `git status --porcelain`.
+
+
+      Recovery:
+
+      - Report exact build, codesign, marker, smoke, or test failure counterexamples
+      without mutating source files outside `scope.allowed_paths`.'
+    verification: cargo build --locked --release && cargo nextest run --locked --test
+      native && packaging/test_release.py
+    refs:
+    - crates/cito-native/build.rs
+    - bin/cito-native-darwin-arm64
+    - bin/cito-ui-darwin-arm64
+    depends_on:
+    - v115.fix-gate-1-rust
+    - v115.fix-gate-1-swift
+    agent: software-engineer
 - id: v116
   name: 'V116 Domain C Remediation: Channels, Telegram, Webhooks & Built-in Plugins
     (B1-15, B1-16) [REQUIRES_SKILL: dse-closure]'
