@@ -89071,7 +89071,7 @@ phases:
   - id: v113.plugin-support-and-codecs
     name: Split plugin_support.rs, Replace Bespoke Codex WebSocket/SHA-1 & plutil
       Forks, Unify Telegram emit & Bound wake_pipe (B2-02..B2-06 Plugins/Updater)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B2-02 DECOUPLE — plugin_support Monolith]: Split\
       \ `crates/cito-native/src/plugin_support.rs` into cohesive submodules under\
@@ -89125,6 +89125,43 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-20T08:39:15.663581Z'
+    done_at: '2026-12-20T09:09:13.151689+00:00'
+    evidence: 'Artifact:
+
+      - Commit: b57e4e2f42a003e83150c36c7559054882e429d5 (rebased from f0430dfff2d4d0b9ed6f1583313e1e1fb0c031f6
+      onto ux/experience-rebuild HEAD and fast-forwarded; worktree .vectl/worktrees/v113-plugin-support-and-codecs
+      and branch removed, RECLAIMED_KB=1824480).
+
+
+      Changes verified via git diff --stat (16 files strictly within allowed paths):
+
+      - B2-02: Split plugin_support.rs (3,629 lines) into 10 cohesive submodules (endpoint,
+      files, ipc, process, projection, receipts, request, sqlite_reader, time, wake).
+
+      - B2-03: Unified Telegram try_emit/emit JSON path; replaced Codex bespoke RFC
+      6455 WebSocket + SHA-1 with tungstenite 0.30.0 (default-features=false, features=["handshake"]);
+      replaced repeated /usr/bin/plutil forks in core/update_work.rs with single in-memory
+      plist parse via core-foundation 0.10.1.
+
+      - B2-04 / B2-05 / B2-06: Deleted Rollback::InFlight; avoided cloning consumed
+      map per Codex poll; bounded wake_pipe polling test.
+
+      - crates/cito-native/Cargo.toml version remains 0.32.0; root Cargo.toml untouched.
+
+
+      Verification (software-engineer 0d18713a, Rust 1.93.1):
+
+      - cargo fmt --check -> PASS; cargo clippy --workspace --all-targets -- -D warnings
+      -> PASS (0 warnings).
+
+      - cargo test --locked --workspace --lib --bins -- --test-threads=3 -> 804 passed,
+      6 ignored.
+
+      - cargo test --offline --locked --test native codex_ -- --test-threads=3 ->
+      20 passed.
+
+      - cargo test --offline --locked --lib core::update_work::mac::tests -- --test-threads=3
+      -> 2 passed.'
   - id: v113.test-harness-and-consolidation
     name: Fix Gate 1/3 Test-Harness Defects, Rewrite Shadow Fixtures & Run V113 Consolidation
       Barrier (B1-25, B2-06)
