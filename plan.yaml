@@ -92883,7 +92883,7 @@ phases:
   - id: v119.gate
     name: 'Phase Gate (FULL): Verify V119 Linux CLI-Only Support (M1..M4, Docs & Guardrails)
       (no_repo_change)'
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent `PHASE_GATE / FULL` (`gate.report.v2`, 0 exemptions, `effect_class:\
       \ no_repo_change`) auditing all v119 obligations (`M1..M4 + Docs/Boundaries`)\
@@ -92941,5 +92941,3 @@ phases:
     depends_on:
     - v119.linux-test-parity-and-consolidate
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-20T18:33:44.644280Z'
