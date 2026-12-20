@@ -145,14 +145,32 @@ impl Deadline<'_> {
     }
 }
 
-struct BrowserGuard(Child);
+pub(super) struct BrowserGuard(Child);
 impl BrowserGuard {
-    fn check(&mut self) -> Result<(), String> {
+    pub(super) fn open(url: &url::Url) -> Result<Self, String> {
+        let opener = std::env::var_os("CITO_BROWSER_BIN").unwrap_or_else(|| {
+            if cfg!(target_os = "macos") {
+                "/usr/bin/open".into()
+            } else {
+                "xdg-open".into()
+            }
+        });
+        std::process::Command::new(opener)
+            .arg(url.as_str())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(Self)
+            .map_err(|e| format!("AUTH_UNAVAILABLE: Cannot open browser: {e}"))
+    }
+
+    pub(super) fn check(&mut self) -> Result<bool, String> {
         match self.0.try_wait() {
             Ok(Some(status)) if !status.success() => Err(format!(
                 "AUTH_UNAVAILABLE: Browser opener exited with {status}"
             )),
-            Ok(_) => Ok(()),
+            Ok(status) => Ok(status.is_some()),
             Err(error) => Err(format!("AUTH_UNAVAILABLE: Browser opener: {error}")),
         }
     }
@@ -693,22 +711,7 @@ fn recover_inner(
         if let Some(headless) = headless {
             headless.start(&url, &challenge)?;
         } else {
-            let opener = std::env::var_os("CITO_BROWSER_BIN").unwrap_or_else(|| {
-                if cfg!(target_os = "macos") {
-                    "/usr/bin/open".into()
-                } else {
-                    "xdg-open".into()
-                }
-            });
-            browser = Some(BrowserGuard(
-                std::process::Command::new(opener)
-                    .arg(url.as_str())
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .map_err(|e| format!("AUTH_UNAVAILABLE: Cannot open browser: {e}"))?,
-            ));
+            browser = Some(BrowserGuard::open(&url)?);
         }
         let code = wait_for_callback(&listener, &challenge, headless, browser.as_mut(), deadline)?;
         drop(listener);

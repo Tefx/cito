@@ -134,7 +134,7 @@ The companion submits `listen_session` with `request_id`, `hub`, `harness`, `ses
 
 ### 3.4 CLI & MCP Authority Matrix (`cli.rs`, `daemon/`)
 
-`cito --help`, `cito -h`, and `cito help` print top-level usage. Each of the 11 subcommands (`status`, `listen`, `unlisten`, `rename`, `find`, `send`, `inbox`, `setup`, `hub`, `daemon`, `mcp-stdio`) accepts `--help`, `-h`, and `help`; `cito help <command>` also prints command usage. Valid help requests and bare `cito` with terminal standard input exit `0` before configuration loading, daemon startup, or other side effects. Bare `cito` with non-terminal standard input and bare `cito-mcp` dispatch to `mcp-stdio`; the `Cito` app launcher is unchanged.
+`cito --help`, `cito -h`, and `cito help` print top-level usage. Each of the 12 subcommands (`status`, `login`, `listen`, `unlisten`, `rename`, `find`, `send`, `inbox`, `setup`, `hub`, `daemon`, `mcp-stdio`) accepts `--help`, `-h`, and `help`; `cito help <command>` also prints command usage. Valid help requests and bare `cito` with terminal standard input exit `0` before configuration loading, daemon startup, or other side effects. Bare `cito` with non-terminal standard input and bare `cito-mcp` dispatch to `mcp-stdio`; the `Cito` app launcher is unchanged.
 
 | Entrypoint | Supported Human Operations | Exact Effect & Authority |
 |---|---|---|

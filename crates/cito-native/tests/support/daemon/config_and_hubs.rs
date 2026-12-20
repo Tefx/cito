@@ -137,8 +137,31 @@ fn login_cli_rejects_disabled_non_oidc_and_callback_argv_without_saving() {
         "issuer":"https://id.example.com","clientId":"client"}}});
     let f = Fixture::new(config.clone());
     f.daemon(&[]);
+    wait(|| {
+        f.snapshot()["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == "local" && row["status"] == "connected")
+    });
+    let status = |args: &[&str]| f.command(NATIVE, args, "");
+    let local = status(&["status", "--hub", "local"]);
+    let disabled = status(&["status", "--hub", "work"]);
+    let all = status(&["status"]);
+    assert!(
+        local.0 && local.1.contains("local · Connected"),
+        "{local:?}"
+    );
+    assert!(
+        !disabled.0 && disabled.2.contains("Unknown or disabled Hub: work"),
+        "{disabled:?}"
+    );
+    assert!(all.0 && all.1.contains("work · Disabled"), "{all:?}");
     for (args, diagnostic) in [
-        (vec!["login", "--headless"], "Hub does not use OIDC sign-in"),
+        (
+            vec!["login", "--hub", "local", "--headless"],
+            "Hub does not use OIDC sign-in",
+        ),
         (
             vec!["login", "--hub", "work", "--headless"],
             "Hub is disabled",
@@ -154,6 +177,9 @@ fn login_cli_rejects_disabled_non_oidc_and_callback_argv_without_saving() {
             "{out} {err}"
         );
         assert!(!err.contains("private-value"));
+        assert_eq!(status(&["status", "--hub", "local"]), local);
+        assert_eq!(status(&["status", "--hub", "work"]), disabled);
+        assert_eq!(status(&["status"]), all);
         assert_eq!(read_json(&f.config), config);
         assert!(!f.state.join("oidc-token-work.json").exists());
     }
@@ -161,6 +187,15 @@ fn login_cli_rejects_disabled_non_oidc_and_callback_argv_without_saving() {
 
 #[test]
 fn login_cli_headless_loopback_reports_saved_adopted_and_authorized() {
+    login_cli_manual_loopback(true);
+}
+
+#[test]
+fn login_cli_recovers_in_same_session_when_desktop_opener_fails() {
+    login_cli_manual_loopback(false);
+}
+
+fn login_cli_manual_loopback(headless: bool) {
     use std::io::{Read, Write};
     let f = Fixture::new(json!({}));
     let (_, issuer) = spawn_oidc_role_denied_provider(&f, false);
@@ -200,10 +235,21 @@ fn login_cli_headless_loopback_reports_saved_adopted_and_authorized() {
         "#!/bin/sh\ntouch \"$HOME/browser-was-launched\"\nexit 1\n",
     );
     f.daemon(&[("CITO_BROWSER_BIN", opener.to_str().unwrap())]);
-    let cli = f.spawn(NATIVE, &["login", "--switch-account", "--headless"], &[]);
+    let caller_opener = f.dir.join("caller-browser");
+    script(&caller_opener, "#!/bin/sh\nexit 7\n");
+    let mut args = vec!["login", "--switch-account"];
+    if headless {
+        args.push("--headless");
+    }
+    let cli = f.spawn(
+        NATIVE,
+        &args,
+        &[("CITO_BROWSER_BIN", caller_opener.to_str().unwrap())],
+    );
     wait(|| {
         assert!(!f.exited(cli), "{}", f.output(cli, true));
         f.output(cli, false).contains("ssh -L ")
+            && (headless || f.output(cli, true).contains("Browser opener exited"))
     });
     let out = f.output(cli, false);
     let authorization = url::Url::parse(out.lines().nth(1).unwrap()).unwrap();
@@ -247,7 +293,8 @@ fn login_cli_headless_loopback_reports_saved_adopted_and_authorized() {
 }
 
 #[test]
-fn login_cli_desktop_reports_role_denial_without_erasing_saved_credential() {
+fn login_cli_desktop_uses_callers_opener_and_reports_daemon_role_denial() {
+    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new(json!({}));
     let (_, issuer) = spawn_oidc_role_denied_provider(&f, false);
     fs::write(
@@ -257,28 +304,63 @@ fn login_cli_desktop_reports_role_denial_without_erasing_saved_credential() {
         .to_string(),
     )
     .unwrap();
-    let opener = f.dir.join("browser");
+    let daemon_opener = f.dir.join("daemon-browser");
+    script(
+        &daemon_opener,
+        "#!/bin/sh\ntouch \"$HOME/daemon-browser-ran\"\nexit 1\n",
+    );
+    let daemon = f.daemon(&[("CITO_BROWSER_BIN", daemon_opener.to_str().unwrap())]);
+    let opener = f.dir.join("caller-browser");
     script(
         &opener,
         r#"#!/usr/bin/env python3
-import sys, urllib.parse as u, urllib.request as r
+import os, pathlib, sys, urllib.parse as u, urllib.request as r
 p = u.parse_qs(u.urlparse(sys.argv[1]).query)
 assert p['prompt'] == ['select_account']
+assert p['code_challenge_method'] == ['S256']
+(pathlib.Path.home() / 'opener-parent').write_text(str(os.getppid()))
 r.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p['nonce'][0]}), timeout=5).read()
 "#,
     );
-    let browser = [("CITO_BROWSER_BIN", opener.to_str().unwrap())];
-    f.daemon(&browser);
     let cli = f.spawn(
         NATIVE,
         &["login", "--hub", "work", "--switch-account"],
-        &browser,
+        &[("CITO_BROWSER_BIN", opener.to_str().unwrap())],
     );
     wait(|| f.exited(cli));
     let out = f.output(cli, false);
     assert!(out.contains("Credential saved: Yes\nDaemon adopted: Yes\nHub authorization: Denied: account lacks the required Hub role. Run cito login --hub work --switch-account."), "{out} {}", f.output(cli, true));
     assert!(f.output(cli, true).contains("Hub access was not confirmed"));
-    assert!(f.state.join("oidc-token-work.json").exists());
+    assert!(!out.contains("ssh -L"), "{out}");
+    assert_eq!(
+        fs::read_to_string(f.home.join("opener-parent")).unwrap(),
+        f.pid(cli).to_string()
+    );
+    assert!(!f.home.join("daemon-browser-ran").exists());
+    assert_eq!(
+        try_http(f.port, "/health", None).unwrap().1["pid"],
+        f.pid(daemon)
+    );
+    let cache = f.state.join("oidc-token-work.json");
+    assert_eq!(
+        fs::metadata(&cache).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(read_json(cache)["verified_user"], "alice");
+    let (ok, status, err) = f.command(NATIVE, &["status", "--hub", "work"], "");
+    assert!(
+        ok && status.contains("work · Account lacks the required Hub role"),
+        "{status} {err}"
+    );
+    assert!(
+        status.contains("Run cito login --hub work --switch-account."),
+        "{status}"
+    );
+    #[cfg(not(target_os = "macos"))]
+    assert!(
+        !status.contains("macOS companion") && !status.contains("Settings → Hubs & Network"),
+        "{status}"
+    );
 }
 
 #[test]

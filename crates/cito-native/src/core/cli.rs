@@ -883,14 +883,31 @@ pub(super) fn hub_blocked_copy(hub: &Value) -> Option<(&'static str, Option<&'st
 }
 
 fn cli_hub_hint<'a>(hub: &Value, hint: Option<&'a str>) -> Option<std::borrow::Cow<'a, str>> {
+    let companion_hint = hint?;
     let name = hub["name"]
         .as_str()
         .filter(|name| super::primitives::validate_hub_name(name));
-    match (name, hub["capabilities"]["auth_reason"].as_str(), hint) {
-        (Some(name), Some("oidc_role_denied"), Some(hint)) => {
-            Some(format!("{} macOS companion: {hint}", switch_account_hint(name),).into())
-        }
-        (_, _, hint) => hint.map(Into::into),
+    let reason = hub["capabilities"]["auth_reason"].as_str();
+    #[cfg(target_os = "macos")]
+    return Some(match (name, reason) {
+        (Some(name), Some("oidc_role_denied")) => format!(
+            "{} macOS companion: {companion_hint}",
+            switch_account_hint(name)
+        )
+        .into(),
+        _ => companion_hint.into(),
+    });
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = companion_hint;
+        Some(match (name, reason) {
+            (Some(name), Some("oidc_role_denied")) => switch_account_hint(name).into(),
+            (Some(name), Some("oidc_sign_in")) => format!("Run cito login --hub {name}.").into(),
+            (_, Some("token_missing" | "token_rejected")) => {
+                "Check or replace the shared access token. Run cito setup --status to review your setup.".into()
+            }
+            _ => "Check the Hub authentication configuration. Run cito setup --status to review your setup.".into(),
+        })
     }
 }
 
@@ -1108,7 +1125,10 @@ pub fn format_status(payload: &Value) -> String {
         }
         text.push('\n');
         if hub["status"] == "disconnected" && !hub_disabled(hub) {
+            #[cfg(target_os = "macos")]
             text.push_str("  Check this Hub in Settings → Hubs & Network.\n");
+            #[cfg(not(target_os = "macos"))]
+            text.push_str("  Check the Hub URL and network connection. Run cito setup --status to review your setup.\n");
         }
     }
     let sharing = trust_label(&payload["host_hub"]["trust"]);
@@ -1179,16 +1199,9 @@ fn headless_login(explicit: bool, linux: bool, is_set: impl Fn(&str) -> bool) ->
                 .any(is_set)
 }
 
-fn login_request_timeout(headless: bool) -> Duration {
-    let exchange = if headless {
-        super::login::HEADLESS_LOGIN_TIMEOUT
-    } else {
-        super::login::LOGIN_TIMEOUT
-    };
-    // A desktop request can finish a refresh and honor a coalesced account
-    // switch, followed by the daemon's authenticated Hub probe.
-    exchange * if headless { 1 } else { 2 } + Duration::from_secs(15)
-}
+// Allow the daemon's authenticated Hub probe after the callback and exchange.
+const LOGIN_REQUEST_TIMEOUT: Duration =
+    super::login::HEADLESS_LOGIN_TIMEOUT.saturating_add(Duration::from_secs(15));
 
 pub fn run_login(args: &[String]) -> Result<(), String> {
     let options = parse_login(args)?;
@@ -1198,24 +1211,21 @@ pub fn run_login(args: &[String]) -> Result<(), String> {
     let config = crate::plugins::load_native_config_only()?;
     let hub = options.hub.as_deref().unwrap_or(&config.default_hub);
     ensure_daemon(&config)?;
-    let mut action = json!({"op":"hub_action","hub":hub,
-        "action":if options.switch_account { "switch_account" } else { "login" },
-        "login_mode":if headless { "headless" } else { "desktop" }});
     let session = crate::plugins::try_random_hex(16)?;
+    // The daemon owns the exchange in both modes. Request a session that never
+    // launches a browser there; only this process knows the caller's display and opener.
+    let action = json!({"op":"hub_action","hub":hub,
+        "action":if options.switch_account { "switch_account" } else { "login" },
+        "login_mode":"headless","session":session});
     // An older daemon can interpret these actions as enable-and-open-browser.
-    // Confirm the login protocol before sending either form of hub_action.
+    // Confirm the login protocol before sending hub_action.
     let status = login_session_request(&config, hub, &session, "status", None).map_err(|_| {
         "Daemon does not support CLI sign-in. Restart it with the current cito binary."
     })?;
     if status["active"] != false {
         return Err("Daemon did not acknowledge the CLI sign-in protocol".into());
     }
-    let receipt = if headless {
-        action["session"] = json!(session);
-        run_headless_login(&config, &action, &session)?
-    } else {
-        control_request_for(&config, &action, login_request_timeout(false))?
-    };
+    let receipt = run_login_session(&config, &action, &session, headless)?;
     let (lines, authorized) = login_outcome(&receipt, hub)?;
     use std::io::Write;
     writeln!(std::io::stdout().lock(), "{lines}").map_err(|error| error.to_string())?;
@@ -1410,18 +1420,26 @@ fn login_session_request(
     )
 }
 
-enum HeadlessInput<'a> {
+enum LoginProgress<'a> {
     WaitingForUrl,
+    OpeningBrowser {
+        browser: super::login::BrowserGuard,
+        url: url::Url,
+        port: u64,
+    },
     WaitingForCallback(Option<HiddenInput<'a>>),
-    Confirming { _terminal: HiddenInput<'a> },
+    Confirming {
+        _terminal: HiddenInput<'a>,
+    },
     Cancelling(String),
     Draining(String),
 }
 
-fn run_headless_login(
+fn run_login_session(
     config: &NativeConfig,
     action: &Value,
     session: &str,
+    headless: bool,
 ) -> Result<Value, String> {
     use std::io::Write;
     use std::os::fd::{AsFd, AsRawFd};
@@ -1430,13 +1448,35 @@ fn run_headless_login(
 
     let _interrupt = LoginInterrupt::install()?;
     let stdin = std::io::stdin();
+    let manual = |url: &url::Url, port, opener_error: Option<&str>| {
+        if let Some(error) = opener_error {
+            eprintln!("cito login: {}", terminal_text(&presentation_error(error)));
+        }
+        let tty = stdin
+            .is_terminal()
+            .then(|| HiddenInput::new(stdin.as_fd()))
+            .transpose()
+            .map_err(|e| format!("Cannot disable terminal echo: {e}"))?;
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "Open this authorization URL in your browser:\n{url}\n\nTo forward the callback, run on the browser host:\nssh -L {port}:127.0.0.1:{port} <host>")
+            .map_err(|error| error.to_string())?;
+        if tty.is_some() {
+            writeln!(
+                out,
+                "Or paste the full redirect URL here and press Enter (input is hidden)."
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        out.flush().map_err(|error| error.to_string())?;
+        Ok::<_, String>(LoginProgress::WaitingForCallback(tty))
+    };
     // Keep the original authenticated control request open for the final
     // receipt. Follow-ups only address its live daemon-owned callback session.
     std::thread::scope(|scope| {
         let (done, receipt) = std::sync::mpsc::sync_channel(1);
         let worker = std::thread::Builder::new()
             .spawn_scoped(scope, move || {
-                let result = control_request_for(config, action, login_request_timeout(true));
+                let result = control_request_for(config, action, LOGIN_REQUEST_TIMEOUT);
                 let _ = done.send(result);
             })
             .map_err(|error| error.to_string())?;
@@ -1449,12 +1489,12 @@ fn run_headless_login(
                 url,
             )
         };
-        let mut input = HeadlessInput::WaitingForUrl;
+        let mut input = LoginProgress::WaitingForUrl;
         let result = loop {
             match receipt.try_recv() {
                 Ok(result) => {
                     break result.map_err(|error| match input {
-                        HeadlessInput::Cancelling(reason) | HeadlessInput::Draining(reason) => {
+                        LoginProgress::Cancelling(reason) | LoginProgress::Draining(reason) => {
                             reason
                         }
                         _ => error,
@@ -1466,48 +1506,55 @@ fn run_headless_login(
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
             if LOGIN_INTERRUPTED.load(Ordering::Relaxed)
-                && matches!(
+                && !matches!(
                     input,
-                    HeadlessInput::WaitingForUrl
-                        | HeadlessInput::WaitingForCallback(_)
-                        | HeadlessInput::Confirming { .. }
+                    LoginProgress::Cancelling(_) | LoginProgress::Draining(_)
                 )
             {
-                input = HeadlessInput::Cancelling("Sign-in interrupted".into());
+                input = LoginProgress::Cancelling("Sign-in interrupted".into());
             }
-            if let HeadlessInput::Cancelling(reason) = &mut input {
-                if control("cancel", None).is_ok_and(|reply| reply["active"] == true) {
-                    input = HeadlessInput::Draining(std::mem::take(reason));
+            match &mut input {
+                LoginProgress::Cancelling(reason) => {
+                    if control("cancel", None).is_ok_and(|reply| reply["active"] == true) {
+                        input = LoginProgress::Draining(std::mem::take(reason));
+                    }
                 }
-            } else if matches!(input, HeadlessInput::WaitingForUrl) {
-                let show = (|| {
-                    let status = control("status", None)?;
-                    let Some(url) = status["authorization_url"].as_str() else {
-                        return Ok::<_, String>(HeadlessInput::WaitingForUrl);
-                    };
-                    let port = status["redirect_port"]
-                        .as_u64()
-                        .filter(|port| (1..=65535).contains(port))
-                        .ok_or("Daemon returned an invalid redirect port")?;
-                    if url.chars().any(char::is_control) {
-                        return Err("Daemon returned an invalid authorization URL".into());
+                LoginProgress::WaitingForUrl => {
+                    let start = (|| {
+                        let status = control("status", None)?;
+                        let Some(raw) = status["authorization_url"].as_str() else {
+                            return Ok(LoginProgress::WaitingForUrl);
+                        };
+                        let port = status["redirect_port"]
+                            .as_u64()
+                            .filter(|port| (1..=65535).contains(port))
+                            .ok_or("Daemon returned an invalid redirect port")?;
+                        let url = url::Url::parse(raw)
+                            .ok()
+                            .filter(|url| {
+                                matches!(url.scheme(), "http" | "https")
+                                    && !raw.chars().any(char::is_control)
+                            })
+                            .ok_or("Daemon returned an invalid authorization URL")?;
+                        if headless {
+                            return manual(&url, port, None);
+                        }
+                        match super::login::BrowserGuard::open(&url) {
+                            Ok(browser) => Ok(LoginProgress::OpeningBrowser { browser, url, port }),
+                            Err(error) => manual(&url, port, Some(&error)),
+                        }
+                    })();
+                    input = start.unwrap_or_else(LoginProgress::Cancelling);
+                }
+                LoginProgress::OpeningBrowser { browser, url, port } => match browser.check() {
+                    Ok(true) => input = LoginProgress::WaitingForCallback(None),
+                    Ok(false) => {}
+                    Err(error) => {
+                        input = manual(url, *port, Some(&error))
+                            .unwrap_or_else(LoginProgress::Cancelling)
                     }
-                    let tty = stdin
-                        .is_terminal()
-                        .then(|| HiddenInput::new(stdin.as_fd()))
-                        .transpose()
-                        .map_err(|e| format!("Cannot disable terminal echo: {e}"))?;
-                    let mut out = std::io::stdout().lock();
-                    writeln!(out, "Open this authorization URL in your browser:\n{url}\n\nTo forward the callback, run on the browser host:\nssh -L {port}:127.0.0.1:{port} <host>")
-                        .map_err(|error| error.to_string())?;
-                    if tty.is_some() {
-                        writeln!(out, "Or paste the full redirect URL here and press Enter (input is hidden).")
-                            .map_err(|error| error.to_string())?;
-                    }
-                    out.flush().map_err(|error| error.to_string())?;
-                    Ok(HeadlessInput::WaitingForCallback(tty))
-                })();
-                input = show.unwrap_or_else(HeadlessInput::Cancelling);
+                },
+                _ => {}
             }
             let until = Instant::now() + Duration::from_millis(100);
             let mut fds = [libc::pollfd {
@@ -1515,15 +1562,15 @@ fn run_headless_login(
                 events: libc::POLLIN,
                 revents: 0,
             }];
-            let fds = if matches!(input, HeadlessInput::WaitingForCallback(Some(_))) {
+            let fds = if matches!(input, LoginProgress::WaitingForCallback(Some(_))) {
                 &mut fds[..]
             } else {
                 &mut []
             };
             match crate::support::poll_until(fds, Some(until)) {
-                Err(error) => input = HeadlessInput::Cancelling(error),
+                Err(error) => input = LoginProgress::Cancelling(error),
                 Ok(true) if !LOGIN_INTERRUPTED.load(Ordering::Relaxed) => {
-                    if let HeadlessInput::WaitingForCallback(tty @ Some(_)) = &mut input {
+                    if let LoginProgress::WaitingForCallback(tty @ Some(_)) = &mut input {
                         if fds[0].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
                             *tty = None;
                             continue;
@@ -1546,12 +1593,12 @@ fn run_headless_login(
                         });
                         match pasted {
                             Ok(true) => {
-                                input = HeadlessInput::Confirming {
+                                input = LoginProgress::Confirming {
                                     _terminal: terminal,
                                 }
                             }
                             Ok(false) => *tty = Some(terminal),
-                            Err(error) => input = HeadlessInput::Cancelling(error),
+                            Err(error) => input = LoginProgress::Cancelling(error),
                         }
                     }
                 }
@@ -1994,7 +2041,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn login_cli_selects_modes_and_waits_past_the_daemon_deadline() {
+    fn login_cli_parses_options_and_selects_modes() {
         assert_eq!(parse_login(&[]).unwrap(), LoginOptions::default());
         assert_eq!(
             parse_login(&["--hub", "work", "--headless", "--switch-account"].map(str::to_owned))
@@ -2022,8 +2069,6 @@ mod tests {
                 assert!(!headless_login(false, linux, |key| key == set));
             }
         }
-        assert!(login_request_timeout(false) > super::super::login::LOGIN_TIMEOUT);
-        assert!(login_request_timeout(true) > super::super::login::HEADLESS_LOGIN_TIMEOUT);
     }
 
     #[test]
@@ -2381,16 +2426,42 @@ mod tests {
                 section.contains("studio · Authentication required"),
                 "{section}"
             );
-            assert!(
-                section.contains("check Access in Settings → Hubs & Network"),
-                "{section}"
-            );
+            #[cfg(target_os = "macos")]
+            {
+                assert!(
+                    section.contains("check Access in Settings → Hubs & Network"),
+                    "{section}"
+                );
+                assert!(
+                    section.contains("macOS companion: Choose Switch Account in Cito."),
+                    "{section}"
+                );
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                assert!(!section.contains("Settings → Hubs & Network"), "{section}");
+                assert!(!section.contains("macOS companion"), "{section}");
+                assert!(
+                    section.contains("Check the Hub authentication configuration"),
+                    "{section}"
+                );
+            }
             assert!(section.contains("offline · Hub unavailable"), "{section}");
             assert!(section.contains("local · Disabled\n"), "{section}");
         }
         assert!(hubs.contains(
             "duplicate · Hub unavailable · Hub URL is already configured under 'personal'.\n"
         ));
+        #[cfg(target_os = "macos")]
+        assert!(
+            hubs.contains("Check this Hub in Settings → Hubs & Network."),
+            "{hubs}"
+        );
+        #[cfg(not(target_os = "macos"))]
+        assert!(
+            hubs.contains("Check the Hub URL and network connection. Run cito setup --status"),
+            "{hubs}"
+        );
         for name in ["offline", "empty"] {
             assert!(hubs.contains(&format!("{name} · Hub unavailable\n")));
         }

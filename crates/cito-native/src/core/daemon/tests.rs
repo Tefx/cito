@@ -309,6 +309,39 @@ fn composer_prearm_failures_settle_once() -> Result<(), String> {
 }
 
 #[test]
+fn login_request_rejection_preserves_existing_hub_diagnostic() -> Result<(), String> {
+    let (_dir, service) = TestService::local()?;
+    service.mutate_config(|raw| {
+        raw["hubs"]["work"] = json!({"url":"https://hub.example.com","authMode":"oidc",
+            "issuer":"https://id.example.com","clientId":"client","enabled":false});
+        Ok(())
+    })?;
+    let service = Arc::new(Mutex::new(service.into_inner()));
+    let _cleanup = ServiceCleanup {
+        service: service.clone(),
+    };
+    for (hub, code) in [("local", "INVALID_INPUT:"), ("work", "HUB_DISABLED:")] {
+        service
+            .lock()
+            .unwrap()
+            .set_hub_error(hub, "Existing diagnostic".into(), false);
+        let error = http_actions::dispatch_action(
+            &service,
+            &json!({"op":"hub_action",
+            "action":"login","hub":hub,"login_mode":"headless","session":"a".repeat(32)}),
+            None,
+        )
+        .unwrap_err();
+        assert!(error.starts_with(code), "{error}");
+        assert_eq!(
+            service.lock().unwrap().hub_error(hub),
+            Some(&("Existing diagnostic".into(), false))
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn ui_login_keeps_ingress_profile_while_worker_waits_for_service() -> Result<(), String> {
     queued_login_race(false, false)
 }

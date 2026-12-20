@@ -69,6 +69,16 @@ pub(super) fn settle_action(
         }
     }
     if login.is_some_and(|request| {
+        // Request rejection is not evidence about the Hub or its credentials.
+        if matches!(
+            result
+                .as_ref()
+                .err()
+                .and_then(|error| action_error_code(error)),
+            Some(ErrorCode::HubDisabled | ErrorCode::Conflict | ErrorCode::StaleGeneration)
+        ) {
+            return false;
+        }
         let hub = string(action, "hub");
         s.hub_control(hub)
             .and_then(|control| control.login_cancelled_at)

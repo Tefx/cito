@@ -16,9 +16,16 @@ pub(in crate::core::daemon) struct InteractiveLogin {
     pub(super) published: Mutex<Option<LoginIntent>>,
 }
 
+enum RequestedLoginMode {
+    Companion,
+    LegacyDesktop,
+    Session(String),
+}
+
 pub(in crate::core::daemon) struct LoginRequest {
     pub(super) received_at: Instant,
     pub(super) profile: Value,
+    mode: RequestedLoginMode,
     intent: Mutex<Option<LoginIntent>>,
 }
 
@@ -28,9 +35,23 @@ impl LoginRequest {
         hub: &str,
         action: &Value,
     ) -> Result<Arc<Self>, String> {
+        let received_at = Instant::now();
+        let mode = match action.get("login_mode") {
+            None => RequestedLoginMode::Companion,
+            Some(mode) if mode == "desktop" => RequestedLoginMode::LegacyDesktop,
+            Some(mode) if mode == "headless" => {
+                RequestedLoginMode::Session(session_id(action)?.to_owned())
+            }
+            Some(_) => return Err("INVALID_INPUT: Unknown login mode".into()),
+        };
+        let profile = login_profile(path, hub)?;
+        if profile["authMode"] != "oidc" {
+            return Err("INVALID_INPUT: Hub does not use OIDC sign-in".into());
+        }
         Ok(Arc::new(Self {
-            received_at: Instant::now(),
-            profile: login_profile(path, hub)?,
+            received_at,
+            profile,
+            mode,
             intent: Mutex::new(Some(if action["action"] == "switch_account" {
                 LoginIntent::SelectAccount
             } else {
@@ -132,14 +153,14 @@ pub(super) fn run_login(
     LoginRequest {
         received_at,
         profile: config,
+        mode,
         intent,
     }: &LoginRequest,
 ) -> Result<Value, String> {
-    let (cli, headless_id) = match action.get("login_mode") {
-        None => (false, None),
-        Some(mode) if mode == "desktop" => (true, None),
-        Some(mode) if mode == "headless" => (true, Some(session_id(action)?)),
-        Some(_) => return Err("INVALID_INPUT: Unknown login mode".into()),
+    let cli = !matches!(mode, RequestedLoginMode::Companion);
+    let headless_id = match mode {
+        RequestedLoginMode::Session(id) => Some(id),
+        _ => None,
     };
     let (hub, config_path, state_dir, attempt, force_account_select, recovery) = {
         let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
@@ -153,9 +174,6 @@ pub(super) fn run_login(
             .is_some_and(|at| *received_at <= at)
         {
             return Err("STALE_GENERATION: Hub changed during login".into());
-        }
-        if config["authMode"] != "oidc" {
-            return Err("INVALID_INPUT: Hub does not use OIDC sign-in".into());
         }
         // RPC and SSE gate a rejected OIDC bearer through the same state.
         // Do not silently refresh that account on an explicit interactive login.
@@ -209,7 +227,7 @@ pub(super) fn run_login(
             attempt.clone()
         } else {
             let headless = headless_id
-                .map(|id| Ok::<_, String>((id.to_owned(), HeadlessCallback::new()?)))
+                .map(|id| Ok::<_, String>((id.clone(), HeadlessCallback::new()?)))
                 .transpose()?;
             let attempt = Arc::new(InteractiveLogin {
                 profile: config.clone(),
