@@ -90424,7 +90424,7 @@ phases:
   - id: v114.fix-gate-2
     name: 'Fix V114 Delta Gate Findings: Daemon Executable Provenance (V114-G1-01-R1)
       & Stale Pairing Receipt Resurrection (V114-G1-02-R1)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- Close BOTH remaining validated findings from `/tmp/cito-v114-gate.delta-40036091.report.json`\
       \ (`PHASE_GATE / DELTA`, `CONTRADICTION`, `target_ref: git:40036091ba1157b2d8b4c647be833048dd6a261f`;\
@@ -90542,6 +90542,38 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-20T15:16:14.488541Z'
+    done_at: '2026-12-20T15:37:17.169629+00:00'
+    evidence: "- Commit SHA: f69646c33f4aeeb4d3f30202b81cb1f55d84dc35 (fast-forwarded\
+      \ onto ux/experience-rebuild; worktree .vectl/worktrees/v114-fix-gate-2 and\
+      \ branch removed, RECLAIMED_KB=2705776; CodeGraph synced).\n- git diff --stat\
+      \ b4f00821..f69646c3: 14 files (175 insertions, 13 deletions), strictly within\
+      \ scope.allowed_paths (6 Rust files: core/plugins.rs, core/setup/{app_bundle,tests}.rs,\
+      \ core/hub/{channel_config,channels,regression_tests}.rs + 8 restaged 0.32.0\
+      \ Mach-O binaries).\n- V114-G1-01-R1 receipt: verify_daemon_process verifies\
+      \ kernel executable path plus signed Cito bundle identity & nested helper seal\
+      \ for other installations (incl. displaced bundles, ad-hoc & Developer ID).\
+      \ Rejected CustomFake.app/Contents/Helpers/cito-native daemon (incl. substitution\
+      \ inside valid signed bundle), wrong-path/wrong-role controls, and forged-health\
+      \ Fake.app (0 control requests, 0 signals). Passed all 8 real signed-package\
+      \ handover exchanges (Cito.app & Personal.app x /tmp & /private/tmp x v113->candidate\
+      \ & candidate rebuild, PID exit 0, inode change, deep strict codesign).\n- V114-G1-02-R1\
+      \ receipt: migrate_pairing_proofs validates legacy binding generation, write\
+      \ timestamps, and principal/plugin-scoped configuration audits (failing closed\
+      \ on ambiguous legacy edits); modern service reset, destination replacement,\
+      \ and personal reset retire consumed receipts transactionally while service-only\
+      \ reset preserves personal bindings. Real Git-blob 3b34fe6d Hub+Telegram probe\
+      \ passed all 4 lifecycles (still-paired published; never-paired manual, pair->reset->same\
+      \ Chat ID, pair->replace->original Chat ID all rejected with outbound Chat ID\
+      \ preserved & fresh pairing passing). Same-ms tie regression tests passed.\n\
+      - Verification (senior-engineer c673fef4):\n  - Targeted unit regressions: 8\
+      \ passed (1.27s); fmt/diff PASS; cargo clippy --workspace --all-targets -- -D\
+      \ warnings: 0 warnings (121.24s)\n  - cargo test --locked --workspace --lib\
+      \ --bins: 854 passed, 0 failed, 7 ignored (43.33s)\n  - Native distribution\
+      \ + plugins: 123 passed, 0 failed, 621 filtered (59.23s); restaged relocatable\
+      \ signed-app regression PASS (8.63s)\n  - cargo build --locked --release (0.32.0):\
+      \ PASS (143.30s); 8/8 strict codesign, 0/0 HeadlessOracle/CITO_UI_HEADLESS/CITO_UI_RECEIPT_TIMEOUT/CITO_ALLOW_HTTP_OIDC_LOOPBACK;\
+      \ isolated signed-package smoke PASS.\n  - V114-G3-01 retained; 0 nontrivial\
+      \ core SCCs."
 - id: v115
   name: 'V115 Domain B Remediation: Config, Setup, Updater, Liveness & Resource Bounds
     (B1-13, B1-14, B1-17..B1-19) [REQUIRES_SKILL: dse-closure]'
