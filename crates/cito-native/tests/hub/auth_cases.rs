@@ -918,12 +918,11 @@ fn blank_environment_is_unset_and_explicit_auth_is_validated() {
         .err()
         .unwrap()
         .contains("CITO_OIDC_CLIENT_ID"));
-    use crate::core::config::{admit_hub_config, discover_hub_config as preview, HubProbeOutcome};
-    let draft = |url, token| json!({"url":url,"user":"alice","authMode":"token","token":token});
-    let admit = |token| {
+    use crate::core::config::{admit_hub_config, HubProbeOutcome};
+    let admit = |url, token| {
         admit_hub_config(
             &Value::Null,
-            draft("http://127.0.0.1:4291", token),
+            json!({"url":url,"user":"alice","authMode":"token","token":token}),
             true,
             false,
             Some(HubProbeOutcome::Skipped),
@@ -932,18 +931,17 @@ fn blank_environment_is_unset_and_explicit_auth_is_validated() {
     for invalid in [" leading", "trailing ", "embedded\x01control"] {
         assert!(HubAuth::new("token", Some(invalid.into()), None, None).is_err());
         assert!(OidcVerifier::new("https://id.example.com", invalid).is_err());
-        assert!(admit(invalid).unwrap_err().contains("Invalid Hub token"));
-        // The test-only preview re-export exercises validation *before* the
-        // embedded Hub overrides access mode to none.
-        assert!(preview(draft("local://", invalid))
-            .unwrap_err()
-            .contains("Invalid Hub token"));
+        for url in ["http://127.0.0.1:4291", "local://"] {
+            assert!(admit(url, invalid)
+                .unwrap_err()
+                .contains("Invalid Hub token"));
+        }
     }
-    let saved = admit("fixture-token").unwrap().0;
+    let saved = admit("http://127.0.0.1:4291", "fixture-token").unwrap().0;
     assert_eq!(saved["authMode"], "token");
     assert_eq!(saved["token"], "fixture-token");
     assert_eq!(
-        preview(draft("local://", "fixture-token")).unwrap()["authMode"],
+        admit("local://", "fixture-token").unwrap().0["authMode"],
         "none"
     );
     for url in [

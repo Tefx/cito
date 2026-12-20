@@ -1021,16 +1021,14 @@ pub fn run_setup_cli(args: &[String]) {
                 order.retain(|name| name.as_str().is_some_and(|name| hubs.contains_key(name)));
             }
 
-            if let Some(trust) = share_trust.filter(|_| share_hub.is_none() && share_port.is_none())
-            {
-                rest.entry("host_hub").or_insert_with(|| json!({}))["trust"] = json!(trust);
-            } else if host_edit {
-                let host = config::apply_host_hub_patch(
-                    rest.get("host_hub").unwrap_or(&Value::Null),
-                    &host_patch,
-                )?;
+            let listener = if host_edit {
+                let (host, settings) =
+                    config::apply_host_hub_patch(&rest["host_hub"], &host_patch)?;
                 rest.insert("host_hub".into(), host);
-            }
+                Some(settings)
+            } else {
+                None
+            };
 
             if launch_at_login.is_some() {
                 config::write_launch_at_login(&mut rest, launch_at_login);
@@ -1053,14 +1051,23 @@ pub fn run_setup_cli(args: &[String]) {
             }
             let mut next = Value::Object(next_obj);
             if editing_endpoints {
-                crate::core::host_hub::validate_hub_edit(
-                    &next,
-                    live_port,
-                    validated_hub
-                        .as_ref()
-                        .map(|(name, _)| name.as_str())
-                        .or_else(|| enable_hubs.first().map(String::as_str)),
-                )?;
+                let edited = validated_hub
+                    .as_ref()
+                    .map(|(name, _)| name.as_str())
+                    .or_else(|| enable_hubs.first().map(String::as_str));
+                if let Some(settings) = listener {
+                    let mut address = settings.address;
+                    if let Some(port) = live_port {
+                        address.set_port(port);
+                    }
+                    crate::core::host_hub::validate_hub_endpoints(
+                        &next,
+                        settings.enabled.then_some(address),
+                        edited,
+                    )?;
+                } else {
+                    crate::core::host_hub::validate_hub_edit(&next, live_port, edited)?;
+                }
             } else {
                 try_normalize_existing_config(Some(&next.to_string()))?;
             }

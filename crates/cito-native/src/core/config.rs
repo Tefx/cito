@@ -5,6 +5,7 @@ use crate::oidc_constants::OIDC_DEFAULT_SCOPES;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::fs;
+use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -753,65 +754,119 @@ pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConf
     Ok((default_hub, hubs, obj))
 }
 
-/// Merge only writable host settings; retain extension fields and existing credentials.
-/// The caller publishes the result only after all fields and the listener are validated.
-pub(crate) fn apply_host_hub_patch(base: &Value, patch: &Value) -> Result<Value, String> {
+pub(super) const HOST_LISTENER_FIELDS: [&str; 5] =
+    ["enabled", "port", "bind", "auth_mode", "token"];
+
+pub(super) struct HostHubSettings {
+    pub(super) enabled: bool,
+    pub(super) address: SocketAddr,
+    pub(super) mode: &'static str,
+    pub(super) token: Option<String>,
+}
+
+pub(super) fn host_hub_auth_mode(host: &Value) -> &str {
+    match host.get("auth_mode") {
+        Some(value) => value.as_str().unwrap_or_default(),
+        None if host["token"].as_str().is_some_and(|s| !s.is_empty()) => "token",
+        None => "none",
+    }
+}
+
+impl HostHubSettings {
+    /// Decode without provisioning: older enabled profiles can be anonymous.
+    pub(super) fn from_value(host: &Value) -> Result<Self, String> {
+        if !host.is_object() && !host.is_null() {
+            return Err("INVALID_INPUT: Host hub must be an object".into());
+        }
+        let enabled = match host.get("enabled") {
+            Some(v) => v
+                .as_bool()
+                .ok_or("INVALID_INPUT: Host hub enabled must be a boolean")?,
+            None => false,
+        };
+        let port = match host.get("port") {
+            Some(v) => v
+                .as_u64()
+                .and_then(|p| u16::try_from(p).ok())
+                .ok_or("INVALID_INPUT: Host hub port must be an integer from 0 to 65535")?,
+            None => 4291,
+        };
+        let bind = match host.get("bind") {
+            Some(v) => v
+                .as_str()
+                .and_then(|s| s.parse::<IpAddr>().ok())
+                .ok_or("INVALID_INPUT: Invalid host hub bind address")?,
+            None => IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+        };
+        let token = host
+            .get("token")
+            .map(|v| {
+                v.as_str()
+                    .ok_or("INVALID_INPUT: Host hub token must be a string")
+            })
+            .transpose()?
+            .filter(|s| !s.is_empty());
+        let mode = match host_hub_auth_mode(host) {
+            "token" => "token",
+            "none" => "none",
+            _ => return Err("INVALID_INPUT: Host hub auth_mode must be none or token".into()),
+        };
+        Ok(Self {
+            enabled,
+            address: SocketAddr::new(bind, port),
+            mode,
+            token: token.map(str::to_owned),
+        })
+    }
+}
+
+/// Return the persisted candidate and its listener settings together. Only explicit
+/// listener edits provision credentials, not trust changes or CLI reconciliation.
+pub(super) fn apply_host_hub_patch(
+    base: &Value,
+    patch: &Value,
+) -> Result<(Value, HostHubSettings), String> {
     let mut host = match base {
-        Value::Null => Map::new(),
-        Value::Object(settings) => settings.clone(),
+        Value::Null => json!({}),
+        Value::Object(_) => base.clone(),
         _ => return Err("INVALID_INPUT: Host hub must be an object".into()),
     };
-    for key in ["enabled", "port", "bind", "auth_mode", "token", "trust"] {
+    let trust = HubTrust::from_config(patch.get("trust").or_else(|| host.get("trust")), false)?;
+    host["trust"] = json!(trust.as_str());
+    let mut listener_edit = false;
+    for key in HOST_LISTENER_FIELDS {
         if let Some(value) = patch.get(key) {
-            host.insert(key.into(), value.clone());
+            host[key] = value.clone();
+            listener_edit = true;
         }
     }
-    let trust = HubTrust::from_config(host.get("trust"), false)?;
-    host.insert("trust".into(), json!(trust.as_str()));
-    let enabled = host
-        .entry("enabled")
-        .or_insert(json!(false))
-        .as_bool()
-        .ok_or("INVALID_INPUT: Host hub enabled must be a boolean")?;
-    host.entry("port")
-        .or_insert(json!(4291))
-        .as_u64()
-        .and_then(|p| u16::try_from(p).ok())
-        .ok_or("INVALID_INPUT: Host hub port must be an integer from 0 to 65535")?;
-    host.entry("bind")
-        .or_insert(json!("0.0.0.0"))
-        .as_str()
-        .and_then(|s| s.parse::<std::net::IpAddr>().ok())
-        .ok_or("INVALID_INPUT: Invalid host hub bind address")?;
-    let token = host
-        .get("token")
-        .map(|v| {
-            v.as_str()
-                .ok_or("INVALID_INPUT: Host hub token must be a string")
-        })
-        .transpose()?
-        .unwrap_or("");
-    let mode = match host.get("auth_mode") {
-        None if enabled || !token.is_empty() => "token",
-        None => "none",
-        Some(value) => match value.as_str() {
-            Some("token") => "token",
-            Some("none") => "none",
-            _ => return Err("INVALID_INPUT: Host hub auth_mode must be none or token".into()),
-        },
-    };
-    if !token.is_empty() && !valid_hub_token(token) {
-        return Err("INVALID_INPUT: Invalid host hub token (maximum 32 KiB; no whitespace or control characters)".into());
+    let mut settings = HostHubSettings::from_value(&host)?;
+    if listener_edit {
+        // New writes require usable credentials even when disabled. On reload,
+        // HubAuth checks active credentials; an unused legacy token cannot block shutdown.
+        if settings
+            .token
+            .as_deref()
+            .is_some_and(|s| !valid_hub_token(s))
+        {
+            return Err("INVALID_INPUT: Invalid host hub token (maximum 32 KiB; no whitespace or control characters)".into());
+        }
+        host["enabled"] = json!(settings.enabled);
+        host["port"] = json!(settings.address.port());
+        if host.get("bind").is_none() {
+            host["bind"] = json!(settings.address.ip());
+        }
+        if (settings.enabled || settings.mode == "token") && settings.token.is_none() {
+            settings.token = Some(crate::support::try_random_hex(32)?);
+            host["token"] = json!(settings.token);
+        }
+        // Never persist implicit "none": a later --share-hub should default to token access.
+        if host.get("auth_mode").is_none() && settings.token.is_some() {
+            settings.mode = "token";
+            host["auth_mode"] = json!(settings.mode);
+        }
     }
-    if (enabled || mode == "token") && token.is_empty() {
-        host.insert("token".into(), json!(crate::support::try_random_hex(32)?));
-    }
-    // Keep implicit authentication implicit when disabled and tokenless. Persisting
-    // "none" here would opt a future --share-hub into anonymous access.
-    if mode == "token" {
-        host.insert("auth_mode".into(), json!(mode));
-    }
-    Ok(Value::Object(host))
+    Ok((host, settings))
 }
 
 /// Merge a submitted Hub patch before performing discovery or taking a write lock.
@@ -1259,10 +1314,6 @@ fn apply_hub_auth(mut config: Value, health: &HubProbeOutcome) -> Result<Value, 
     Ok(config)
 }
 
-// The out-of-tree auth cases are compiled as unit tests and still use this spelling.
-#[cfg(test)]
-pub(crate) use tests::preview as discover_hub_config;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1346,7 +1397,9 @@ mod tests {
             Ok(HubTrust::Trusted)
         );
         assert_eq!(
-            apply_host_hub_patch(&Value::Null, &json!({"trust":"trusted"})).unwrap()["trust"],
+            apply_host_hub_patch(&Value::Null, &json!({"trust":"trusted"}))
+                .unwrap()
+                .0["trust"],
             "trusted"
         );
     }
@@ -1512,15 +1565,10 @@ mod tests {
         }
     }
 
-    pub(crate) fn preview(mut config: Value) -> Result<Value, String> {
-        validate_hub_draft(&mut config)?;
-        let health = probe_hub_health(configured_hub_url(&config), hub_enabled(&config));
-        apply_hub_auth(config, &health)
-    }
-
     #[test]
     fn discovery_preserves_overrides_and_rejects_incomplete_auth() {
-        use std::io::{BufRead, BufReader, Write};
+        use crate::core::http_boundary::{accept_test_client, read_head, write_json};
+        use std::io::{BufRead, BufReader, Read, Write};
         use std::net::TcpListener;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1541,8 +1589,7 @@ mod tests {
                 "/health",
                 "/health",
             ]) {
-                let mut stream =
-                    super::super::http_boundary::accept_test_client(&listener).unwrap();
+                let mut stream = accept_test_client(&listener).unwrap();
                 stream
                     .set_read_timeout(Some(std::time::Duration::from_secs(2)))
                     .unwrap();
@@ -1568,55 +1615,68 @@ mod tests {
                     body.len()
                 )
                 .unwrap();
+                if path == "/team-other//health" {
+                    let mut rpc = accept_test_client(&listener).unwrap();
+                    rpc.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                        .unwrap();
+                    let mut reader = BufReader::new(&rpc);
+                    let head = read_head(&mut reader, 4096).unwrap();
+                    assert_eq!(head.method, "POST");
+                    assert_eq!(head.target, "/team-other//v1/rpc");
+                    assert_eq!(head.headers["authorization"], "Bearer configured");
+                    reader.read_exact(&mut vec![0; head.length]).unwrap();
+                    write_json(&mut rpc, 200, br#"{"ok":true,"result":{}}"#).unwrap();
+                }
             }
         });
-        let found = preview(json!({"url":format!("{url}/team")})).unwrap();
+        let admit = |draft| admit_hub_config(&Value::Null, draft, false, true, None);
+        let (found, _, _) = admit(json!({"url":format!("{url}/team")})).unwrap();
         assert_eq!(found["authMode"], "oidc");
         assert_eq!(found["clientId"], "discovered");
         assert_eq!(found["redirectPort"], 4280);
-        let override_config = preview(json!({"url":format!("{url}/team/"),"authMode":"oidc","issuer":"https://override.example.com","clientId":"explicit","redirectPort":0})).unwrap();
+        let (override_config, _, _) = admit(json!({"url":format!("{url}/team/"),"authMode":"oidc","issuer":"https://override.example.com","clientId":"explicit","redirectPort":0})).unwrap();
         assert_eq!(override_config["url"], format!("{url}/team/"));
         assert_eq!(override_config["issuer"], "https://override.example.com");
         assert_eq!(override_config["clientId"], "explicit");
         assert_eq!(override_config["redirectPort"], 0);
-        assert!(preview(json!({"url":format!("{url}/team//")}))
+        assert!(admit(json!({"url":format!("{url}/team//")}))
             .unwrap_err()
             .starts_with("INVALID_INPUT:"));
-        let authenticated =
-            preview(json!({"url":format!("{url}/team-other//."),"token":"configured"})).unwrap();
+        let (authenticated, warning, _) =
+            admit(json!({"url":format!("{url}/team-other//."),"token":"configured"})).unwrap();
+        assert_eq!(warning, None);
+        assert_eq!(authenticated["authMode"], "token");
         assert_eq!(authenticated["url"], format!("{url}/team-other//."));
         assert_eq!(authenticated["token"], "configured");
         assert_eq!(authenticated["trust"], "untrusted");
         for _ in 0..2 {
-            let found = preview(json!({"url":url})).unwrap();
+            let (found, _, _) = admit(json!({"url":url})).unwrap();
             assert_eq!(found["authMode"], "none");
             assert!(found.get("discovered_name").is_none());
         }
         server.join().unwrap();
         let unreachable = "http://127.0.0.1:1";
+        let (offline, warning, outcome) = admit(json!({"url":unreachable})).unwrap();
+        assert_eq!(offline["authMode"], "none");
+        assert!(warning.is_some());
+        assert!(matches!(outcome, HubProbeOutcome::Unreachable(_)));
+        assert!(admit(json!({"url":unreachable,"authMode":"oidc"})).is_err());
         assert_eq!(
-            preview(json!({"url":unreachable})).unwrap()["authMode"],
-            "none"
-        );
-        assert!(preview(json!({"url":unreachable,"authMode":"oidc"})).is_err());
-        assert_eq!(
-            preview(
-                json!({"url":unreachable,"issuer":"https://id.example.com","clientId":"client"})
-            )
-            .unwrap()["authMode"],
+            admit(json!({"url":unreachable,"issuer":"https://id.example.com","clientId":"client"}))
+                .unwrap()
+                .0["authMode"],
             "oidc"
         );
-        assert_eq!(
-            preview(json!({"url":"local://","token":"secret"})).unwrap()["authMode"],
-            "none"
-        );
-        assert_eq!(
-            preview(json!({"url":"local://","authMode":"oidc","issuer":"https://id.example.com"}))
-                .unwrap()["authMode"],
-            "none"
-        );
+        for draft in [
+            json!({"url":"local://","token":"secret"}),
+            json!({"url":"local://","authMode":"oidc","issuer":"https://id.example.com"}),
+        ] {
+            let (local, _, outcome) = admit(draft).unwrap();
+            assert_eq!(local["authMode"], "none");
+            assert!(matches!(outcome, HubProbeOutcome::Skipped));
+        }
         for port in [json!(-1), json!(65536), json!("4280")] {
-            assert!(preview(json!({"url":"local://","redirectPort":port})).is_err());
+            assert!(admit(json!({"url":"local://","redirectPort":port})).is_err());
         }
     }
 
@@ -1912,25 +1972,29 @@ mod tests {
         ] {
             let (_, _, rest) = try_normalize_existing_config(Some(&raw.to_string())).unwrap();
             assert!(!rest.contains_key("hostHub"));
-            let host = apply_host_hub_patch(&rest["host_hub"], &json!({"enabled":true})).unwrap();
+            let (host, _) =
+                apply_host_hub_patch(&rest["host_hub"], &json!({"enabled":true})).unwrap();
             assert_eq!(host["port"], port);
             assert_eq!(host["bind"], "0.0.0.0");
             assert_eq!(host["auth_mode"], "token");
             let token = host["token"].as_str().unwrap();
             assert_eq!(token.len(), 64);
             assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
-            assert_eq!(apply_host_hub_patch(&host, &json!({})).unwrap(), host);
+            assert_eq!(apply_host_hub_patch(&host, &json!({})).unwrap().0, host);
         }
-        let off = apply_host_hub_patch(&Value::Null, &json!({"enabled":false})).unwrap();
+        let (off, _) = apply_host_hub_patch(&Value::Null, &json!({"enabled":false})).unwrap();
         assert_eq!(off["port"], 4291);
         assert!(off["token"].is_null());
         assert_eq!(
-            apply_host_hub_patch(&off, &json!({"enabled":true})).unwrap()["auth_mode"],
+            apply_host_hub_patch(&off, &json!({"enabled":true}))
+                .unwrap()
+                .0["auth_mode"],
             "token"
         );
-        assert!(
-            apply_host_hub_patch(&off, &json!({"auth_mode":"token"})).unwrap()["token"].is_string()
-        );
+        assert!(apply_host_hub_patch(&off, &json!({"auth_mode":"token"}))
+            .unwrap()
+            .0["token"]
+            .is_string());
         for invalid in [
             json!({"port":65536}),
             json!({"port":-1}),
@@ -1938,7 +2002,10 @@ mod tests {
             json!({"enabled":1}),
             json!({"bind":"?"}),
             json!({"auth_mode":"oidc"}),
+            json!({"auth_mode":null}),
             json!({"token":42}),
+            json!({"token":"bad token"}),
+            json!({"token":"a".repeat(32 * 1024 + 1)}),
         ] {
             assert!(apply_host_hub_patch(&off, &invalid).is_err(), "{invalid}");
         }

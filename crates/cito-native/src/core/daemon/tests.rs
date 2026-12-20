@@ -9744,6 +9744,50 @@ fn human_reply_converges_local_copies_with_both_pruned_parent_receipts() -> Resu
 }
 
 #[test]
+fn legacy_host_hub_provisions_credentials_only_on_listener_edits() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let mut legacy = json!({"enabled":true,"bind":"127.0.0.1","port":0});
+    fs::write(
+        &service.config.config_path,
+        json!({"host_hub":legacy}).to_string(),
+    )
+    .map_err(|e| e.to_string())?;
+    service.reload_slots()?;
+    let address = service.host_server.as_ref().unwrap().address;
+    let check_auth = |expected: &str| {
+        let outcome = probe_hub_health(&format!("http://{address}"), true);
+        assert!(
+            matches!(outcome, HubProbeOutcome::Healthy { ref auth_mode, .. } if auth_mode == expected),
+            "{outcome:?}"
+        );
+    };
+    assert_eq!(service.raw_config()?["host_hub"], legacy);
+    check_auth("none");
+    // An explicit null is not the same configuration as an absent field.
+    let mut invalid = legacy.clone();
+    invalid["auth_mode"] = Value::Null;
+    assert!(service.sync_host_hub(&invalid).is_err());
+    check_auth("none");
+    service.action(&json!({"op":"set_host_hub","trust":"trusted"}))?;
+    legacy["trust"] = json!("trusted");
+    assert_eq!(service.raw_config()?["host_hub"], legacy);
+    check_auth("none");
+    service.action(&json!({"op":"set_host_hub"}))?;
+    assert_eq!(service.raw_config()?["host_hub"], legacy);
+    check_auth("none");
+    service.action(&json!({"op":"set_host_hub","port":address.port()}))?;
+    let saved = &service.raw_config()?["host_hub"];
+    assert_eq!(saved["auth_mode"], "token");
+    assert_eq!(saved["token"].as_str().unwrap().len(), 64);
+    assert_eq!(saved["trust"], "trusted");
+    assert_eq!(service.host_server.as_ref().unwrap().address, address);
+    check_auth("token");
+    service.sync_host_hub(&json!({"enabled":false,"token":"unused credential"}))?;
+    assert!(service.host_server.is_none());
+    Ok(())
+}
+
+#[test]
 fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
     for (status, expected) in [
         (
@@ -9828,8 +9872,11 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
             let occupied_port = occupied.local_addr().map_err(|e| e.to_string())?.port();
             for (key, value) in [
                 ("auth_mode", json!("invalid")),
+                ("auth_mode", Value::Null),
                 ("token", json!(" ")),
+                ("token", json!(false)),
                 ("port", json!(70000)),
+                ("port", json!(-1)),
                 ("bind", json!("")),
                 ("bind", json!("127.0.0.1\u{0000}")),
                 ("bind", json!("invalid-bind-host")),

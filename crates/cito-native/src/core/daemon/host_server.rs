@@ -1,15 +1,14 @@
 use super::DaemonService;
+pub(super) use crate::core::config::host_hub_auth_mode;
 use crate::core::{
     auth::HubAuth,
+    config::{HostHubSettings, HOST_LISTENER_FIELDS},
     host_hub::tailscale_advertised_host,
     hub::{HubServer, PreparedHubServer},
     identity::string,
 };
 use serde_json::{json, Value};
-use std::{
-    net::{IpAddr, SocketAddr},
-    sync::Arc,
-};
+use std::{net::SocketAddr, sync::Arc};
 
 pub(super) struct HostHubConfig {
     pub(super) address: SocketAddr,
@@ -21,70 +20,17 @@ impl HostHubConfig {
         PreparedHubServer::prepare(self.address, Arc::new(self.auth), current)
     }
 
-    // Read the effective listener without provisioning credentials on reload.
-    pub(super) fn from_value(host: &Value) -> Result<Option<Self>, String> {
-        if !host.is_null() && !host.is_object() {
-            return Err("INVALID_INPUT: Host hub must be an object".into());
-        }
-        if host.get("enabled").is_some_and(|v| !v.is_boolean()) {
-            return Err("INVALID_INPUT: Host hub enabled must be a boolean".into());
-        }
-        if host.get("token").is_some_and(|v| !v.is_string()) {
-            return Err("INVALID_INPUT: Host hub token must be a string".into());
-        }
-        let bind = match host.get("bind") {
-            Some(value) => value
-                .as_str()
-                .filter(|bind| !bind.trim().is_empty())
-                .ok_or("INVALID_INPUT: Host hub bind must be a non-empty string")?,
-            None => "0.0.0.0",
-        };
-        let bind = bind
-            .parse::<IpAddr>()
-            .map_err(|_| "INVALID_INPUT: Invalid host hub bind address")?;
-        let port = match host.get("port") {
-            Some(value) => value
-                .as_u64()
-                .and_then(|p| u16::try_from(p).ok())
-                .ok_or("INVALID_INPUT: Host hub port must be an integer from 0 to 65535")?,
-            None => 4291,
-        };
-        let mode = host_hub_auth_mode(host);
-        if host.get("auth_mode").is_some_and(|v| !v.is_string())
-            || !matches!(mode, "none" | "token")
-        {
-            return Err("INVALID_INPUT: Host hub auth_mode must be none or token".into());
-        }
-        if host["enabled"] != true {
+    pub(super) fn from_settings(settings: HostHubSettings) -> Result<Option<Self>, String> {
+        if !settings.enabled {
             return Ok(None);
         }
-        if mode == "token"
-            && string(host, "token")
-                .chars()
-                .any(|c| c.is_whitespace() || c.is_control())
-        {
-            return Err(
-                "INVALID_INPUT: Host hub token cannot contain whitespace or control characters"
-                    .into(),
-            );
-        }
-        let mut auth = HubAuth::new(mode, host["token"].as_str().map(str::to_string), None, None)?;
+        let mut auth = HubAuth::new(settings.mode, settings.token, None, None)?;
         auth.advertise_name(None)?;
         Ok(Some(Self {
-            address: SocketAddr::new(bind, port),
+            address: settings.address,
             auth,
         }))
     }
-}
-
-pub(super) fn host_hub_auth_mode(host: &Value) -> &str {
-    host["auth_mode"].as_str().unwrap_or_else(|| {
-        if string(host, "token").is_empty() {
-            "none"
-        } else {
-            "token"
-        }
-    })
 }
 
 impl DaemonService {
@@ -97,9 +43,9 @@ impl DaemonService {
 
     pub(super) fn host_socket_unchanged(&self, host: &Value) -> bool {
         self.applied_host_config.as_ref().is_some_and(|applied| {
-            ["enabled", "bind", "port", "auth_mode", "token"]
+            HOST_LISTENER_FIELDS
                 .iter()
-                .all(|key| applied[*key] == host[*key])
+                .all(|key| applied.get(*key) == host.get(*key))
                 && (host["enabled"] != true
                     || self.host_server.as_ref().is_some_and(HubServer::is_running))
         })
@@ -168,11 +114,13 @@ impl DaemonService {
                 }
             }
         }
-        match HostHubConfig::from_value(host).and_then(|settings| {
-            settings
-                .map(|s| s.prepare(self.host_server.as_ref()))
-                .transpose()
-        }) {
+        match HostHubSettings::from_value(host)
+            .and_then(HostHubConfig::from_settings)
+            .and_then(|settings| {
+                settings
+                    .map(|s| s.prepare(self.host_server.as_ref()))
+                    .transpose()
+            }) {
             Ok(prepared) => {
                 self.install_host_server(prepared);
                 self.applied_host_config = Some(host.clone());

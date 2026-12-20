@@ -532,25 +532,9 @@ impl DaemonService {
                 let result = self.mutate_config(|v| {
                     let (_, _, rest) =
                         crate::core::config::try_normalize_existing_config(Some(&v.to_string()))?;
-                    let base = &rest["host_hub"];
-                    v["host_hub"] = if action.get("trust").is_some()
-                        && ["enabled", "port", "bind", "auth_mode", "token"]
-                            .iter()
-                            .all(|key| action.get(*key).is_none())
-                    {
-                        // No socket provisioning on a policy edit (including older,
-                        // tokenless profiles that intentionally use anonymous access).
-                        let mut host = base.clone();
-                        host["trust"] = json!(crate::core::config::HubTrust::from_config(
-                            action.get("trust"),
-                            false
-                        )?
-                        .as_str());
-                        host
-                    } else {
-                        apply_host_hub_patch(base, action)?
-                    };
-                    let settings = HostHubConfig::from_value(&v["host_hub"])?;
+                    let (host, settings) = apply_host_hub_patch(&rest["host_hub"], action)?;
+                    v["host_hub"] = host;
+                    let settings = HostHubConfig::from_settings(settings)?;
                     let address = settings.as_ref().map(|s| s.address);
                     let ephemeral = address.is_some_and(|a| a.port() == 0);
                     if !ephemeral {
