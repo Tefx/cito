@@ -90619,7 +90619,7 @@ phases:
 - id: v115
   name: 'V115 Domain B Remediation: Config, Setup, Updater, Liveness & Resource Bounds
     (B1-13, B1-14, B1-17..B1-19) [REQUIRES_SKILL: dse-closure]'
-  status: pending
+  status: in_progress
   gate: 'All Domain B findings (B1-13, B1-14, B1-17, B1-18, B1-19) closed on ux/experience-rebuild
     (version 0.32.0 unchanged; v1..v114 preserved): persisted Hub rename intent, APFS
     case-safe remove_hub, invalid host_name/daemonPort reset, decoupled disconnect_all/stop_sharing,
@@ -90659,7 +90659,7 @@ phases:
   - id: v115.setup-updater-and-config
     name: Harden Setup/Bundle/LaunchAgent/Updater, Atomic Config, O_NONBLOCK Reads
       & CLI/Daemon Handover (B1-13, B1-14, B1-17, B1-19)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-13 Config & Plugins]: Atomic-write `host-id`\
       \ (`core/plugins.rs:1309`), load `config.json` from a single atomic snapshot\
@@ -90730,10 +90730,12 @@ phases:
     - crates/cito-native/src/core/cli.rs
     - crates/cito-native/src/plugin_support.rs
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-20T15:58:13.451952Z'
   - id: v115.hub-transport-receiver-bounds
     name: Enforce Shutdown Cancellation, Resource Quotas, Keyset Receiver ACK, Fallible
       Threads & Event-Driven SSE (B1-17..B1-19 Core/Plugins)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-17 Hub, Subprocess & Stdio Liveness]:\n  1.\
       \ Wire shutdown cancellation through JWKS fetch (`core/auth.rs`), `core/hub/http.rs:347`,\
@@ -90807,10 +90809,12 @@ phases:
     - plugins/telegram/native.rs
     - plugins/antigravity/native.rs
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-20T15:58:13.452422Z'
   - id: v115.swift-reader-linear-pass
     name: Make MessageReaderView Link & Thematic-Break Handling Single-Pass Linear
       O(N) (B1-18 Swift)
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -90864,6 +90868,8 @@ phases:
     refs:
     - src/macos/MessageReaderView.swift
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-20T15:58:13.452820Z'
   - id: v115.daemon-liveness-and-mutations
     name: Harden Daemon Mutations, Lock-Free Teardown, Bounded Projections/Mailboxes
       & Fallible Threads (B1-13, B1-17..B1-19 Daemon)
