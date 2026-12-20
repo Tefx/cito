@@ -1,6 +1,106 @@
 //! Action admission, local edits and capture of deferred Hub work.
 use super::*;
 
+pub(super) fn edit_host<S: std::borrow::BorrowMut<DaemonService>>(
+    owner: &Mutex<S>,
+    action: &Value,
+    ui: Option<u64>,
+) -> Result<Value, String> {
+    validate_action_flags(action)?;
+    let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+    let s = (*guard).borrow_mut();
+    s.check_action(ui)?;
+    let stop = action["enabled"] == false
+        && ["bind", "port", "token", "auth_mode", "trust"]
+            .iter()
+            .all(|key| action.get(*key).is_none());
+    let change = if stop {
+        // Stopping does not provision a listener or validate dormant settings.
+        // Do not overwrite unreadable JSON just to clear a single preference.
+        let saved = crate::support::publication_target(&s.config.config_path).and_then(|target| {
+            crate::core::config::with_config_lock(&target, || {
+                let mut raw = s.raw_config()?;
+                let fields = raw
+                    .as_object_mut()
+                    .ok_or("INVALID_INPUT: Config must be an object")?;
+                let host = if !fields.contains_key("host_hub") && fields.contains_key("hostHub") {
+                    "hostHub"
+                } else {
+                    "host_hub"
+                };
+                let settings = fields.entry(host).or_insert_with(|| json!({}));
+                if settings.is_null() {
+                    *settings = json!({});
+                }
+                settings
+                    .as_object_mut()
+                    .ok_or("INVALID_INPUT: Host hub must be an object")?
+                    .insert("enabled".into(), json!(false));
+                DaemonService::publish_config(
+                    &target,
+                    &serde_json::to_vec_pretty(&raw).map_err(|e| e.to_string())?,
+                    || Ok(()),
+                )
+            })
+        });
+        s.applied_host_config = None;
+        s.host_hub_error = None;
+        guard = HostChange::Replace(None).apply(owner, guard)?;
+        let s = (*guard).borrow_mut();
+        return Ok(match saved {
+            Ok(()) => committed_projection(json!({"ok":true}), s.reload_current()),
+            Err(error) => {
+                json!({"ok":false,"committed":true,"error":format!("Sharing stopped, but the preference could not be saved: {error}")})
+            }
+        });
+    } else {
+        let before = s.raw_config()?;
+        let (_, _, rest) =
+            crate::core::config::try_normalize_existing_config(Some(&before.to_string()))?;
+        let (host, settings) = apply_host_hub_patch(&rest["host_hub"], action)?;
+        let change = if s.host_socket_unchanged(&host) {
+            HostChange::Unchanged
+        } else {
+            HostChange::prepare(settings, s.host_server.as_ref())?
+        };
+        let address = change.address(s.host_server.as_ref());
+        let applied = s.applied_host_config.clone();
+        let old_address = s.host_server.as_ref().map(|server| server.address);
+        drop(guard);
+        let checks = resolve_hosts(&before, address)?;
+        super::super::host_hub::validate_hub_endpoints_with(&before, None, |url| {
+            super::super::host_server::own_host(&checks, url, address)
+        })?;
+        guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+        let s = (*guard).borrow_mut();
+        s.check_action(ui)?;
+        if applied != s.applied_host_config
+            || old_address != s.host_server.as_ref().map(|server| server.address)
+        {
+            return Err("STALE_GENERATION: Shared Hub changed during discovery; retry".into());
+        }
+        s.mutate_config(|raw| {
+            if raw != &before {
+                return Err(
+                    "STALE_GENERATION: Configuration changed during discovery; retry".into(),
+                );
+            }
+            raw["host_hub"] = host.clone();
+            raw.as_object_mut().unwrap().remove("hostHub");
+            Ok(())
+        })?;
+        s.host_checks = checks;
+        s.applied_host_config = Some(host);
+        s.host_hub_error = None;
+        change
+    };
+    guard = change.apply(owner, guard)?;
+    Ok(committed_projection(
+        json!({"ok":true}),
+        (*guard).borrow_mut().reload_current(),
+    ))
+}
+
 fn human_send_args(action: &Value) -> Result<(Value, SendMode), String> {
     let mut args = action.clone();
     let fields = args
@@ -131,8 +231,11 @@ impl DaemonService {
                 return Err("INVALID_INPUT: Human session must be default".into());
             }
         }
-        if !(recover || op == "setup_disconnect_all" && action["purge_data"] == true) {
-            self.reload_slots()?;
+        if op == "get_snapshot" && action["read_only"] == true {
+            return self.snapshot().map(ToolCall::Ready);
+        }
+        if !recover {
+            self.reload_current()?;
         }
         self.validate_action_authority(action)?;
         if op == "set_human_device"
@@ -309,12 +412,7 @@ impl DaemonService {
                         }
                         v["hubs"][&hub] = json!({"url":"local://"});
                     }
-                    set_profile_enabled(
-                        v,
-                        &hub,
-                        enabled,
-                        self.host_server.as_ref().map(|server| server.address),
-                    )
+                    set_profile_enabled(self, v, &hub, enabled)
                 })?;
                 let maintenance = if !enabled {
                     self.cancel_hub_interaction(&hub);
@@ -324,7 +422,7 @@ impl DaemonService {
                 } else {
                     Ok(())
                 };
-                let reload = self.reload_slots();
+                let reload = self.reload_current();
                 return Ok(ToolCall::Ready(committed_projection(
                     json!({"ok":true}),
                     maintenance.and(reload),
@@ -337,6 +435,9 @@ impl DaemonService {
                 }
                 let (mut after_default, mut remaining) = (String::new(), Map::new());
                 self.mutate_config(|v| {
+                    if v["hubs"].get(&hub).is_none() {
+                        return Err("NOT_FOUND: Unknown hub".into());
+                    }
                     check_last_enabled_hub(v, &hub)?;
                     if let Some(h) = v["hubs"].as_object_mut() {
                         h.remove(&hub);
@@ -355,7 +456,7 @@ impl DaemonService {
                     Ok(())
                 })?;
                 let purge = self.purge_hub_state(&hub, &remaining, &after_default);
-                let reload = self.reload_slots();
+                let reload = self.reload_current();
                 let projection = match (purge, reload) {
                     (Ok(()), Ok(())) => Ok(()),
                     (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
@@ -528,51 +629,6 @@ impl DaemonService {
                     expected_authority: action.get("expected_authority").cloned(),
                 });
             }
-            "set_host_hub" => {
-                let mut prepared = None;
-                let mut applied = None;
-                let result = self.mutate_config(|v| {
-                    let (_, _, rest) =
-                        crate::core::config::try_normalize_existing_config(Some(&v.to_string()))?;
-                    let (host, settings) = apply_host_hub_patch(&rest["host_hub"], action)?;
-                    v["host_hub"] = host;
-                    let settings = HostHubConfig::from_settings(settings)?;
-                    let address = settings.as_ref().map(|s| s.address);
-                    let ephemeral = address.is_some_and(|a| a.port() == 0);
-                    if !ephemeral {
-                        validate_hub_endpoints(v, address, None)?;
-                    }
-                    if !self.closing && !self.host_socket_unchanged(&v["host_hub"]) {
-                        prepared = settings
-                            .map(|s| s.prepare(self.host_server.as_ref()))
-                            .transpose()?;
-                        applied = Some(v["host_hub"].clone());
-                    }
-                    if let Some(m) = v.as_object_mut() {
-                        m.remove("hostHub");
-                    }
-                    if ephemeral {
-                        validate_hub_endpoints(
-                            v,
-                            prepared
-                                .as_ref()
-                                .map(|s| s.address)
-                                .or_else(|| self.host_server.as_ref().map(|s| s.address)),
-                            None,
-                        )?;
-                    }
-                    Ok(())
-                });
-                if let Err(error) = result {
-                    self.host_hub_error = Some(super::super::HostHubError::Action(error.clone()));
-                    return Err(error);
-                }
-                if applied.is_some() {
-                    self.install_host_server(prepared);
-                    self.applied_host_config = applied;
-                }
-                self.host_hub_error = None;
-            }
             "set_global_shortcut" => {
                 let value = action
                     .get("global_shortcut")
@@ -629,8 +685,8 @@ impl DaemonService {
             }
             _ => return Err(format!("INVALID_INPUT: Unknown UI action: {op}")),
         }
-        if matches!(op, "set_host_hub" | "setup_set_default_hub") {
-            let reload = self.reload_slots();
+        if op == "setup_set_default_hub" {
+            let reload = self.reload_current();
             return Ok(ToolCall::Ready(committed_projection(
                 json!({"ok":true}),
                 reload,

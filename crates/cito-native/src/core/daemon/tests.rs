@@ -87,7 +87,7 @@ pub(super) fn serve_responses<const N: usize>(
     listener: TcpListener,
     responses: [(u16, Value); N],
 ) -> thread::JoinHandle<Result<(), String>> {
-    thread::spawn(move || {
+    test_worker(move || {
         for (status, body) in responses {
             let mut stream = crate::core::http_boundary::accept_test_client(&listener)?;
             stream
@@ -338,6 +338,38 @@ fn login_request_rejection_preserves_existing_hub_diagnostic() -> Result<(), Str
             Some(&("Existing diagnostic".into(), false))
         );
     }
+    Ok(())
+}
+
+#[test]
+fn companion_sign_in_enables_the_disabled_profile_before_discovery() -> Result<(), String> {
+    let (_dir, service) = TestService::local()?;
+    // A real loopback Hub rejects discovery for both the cancelled background
+    // recovery and the interactive attempt. Neither can open a browser.
+    let issuer =
+        service
+            .local
+            .start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
+    let url = format!("http://{}", issuer.address);
+    service.mutate_config(|raw| {
+        raw["hubs"]["work"] = json!({"url":"http://127.0.0.1:1","authMode":"oidc","issuer":url,"clientId":"client","enabled":false});
+        Ok(())
+    })?;
+    let service = Arc::new(Mutex::new(service.into_inner()));
+    let _cleanup = ServiceCleanup {
+        service: service.clone(),
+    };
+    let result = http_actions::dispatch_action(
+        &service,
+        &json!({"op":"hub_action","action":"login","hub":"work"}),
+        None,
+    );
+    let error = result.unwrap_err();
+    assert!(error.starts_with("AUTH_UNAVAILABLE:"), "{error}");
+    assert_eq!(
+        service.lock().unwrap().raw_config()?["hubs"]["work"]["enabled"],
+        true
+    );
     Ok(())
 }
 
@@ -904,7 +936,7 @@ fn data_reset_waits_for_retired_workers_outside_service() -> Result<(), String> 
     let (release, done) = std::sync::mpsc::channel();
     s.workers.insert(
         ("local".into(), HubWorker::Directory),
-        thread::spawn(move || {
+        test_worker(move || {
             let deadline = Instant::now() + Duration::from_secs(3);
             while !slot.closed.load(Ordering::Acquire) && Instant::now() < deadline {
                 slot.wait_for_event(slot.event_revision(), deadline);
@@ -1699,7 +1731,7 @@ fn legacy_hub_bindings_reopen_without_rebinding_distinct_mounts() -> Result<(), 
             "{table}"
         );
     }
-    let server = thread::spawn(move || -> Result<_, String> {
+    let server = test_worker(move || -> Result<_, String> {
         let mut observed = Vec::new();
         for _ in 0..3 {
             let mut stream = crate::core::http_boundary::accept_test_client(&listener)?;
@@ -2380,6 +2412,52 @@ fn failed_oidc_recovery_keeps_signed_out_mcp_advertisement() -> Result<(), Strin
 }
 
 #[test]
+fn open_settings_returns_while_discovery_is_still_in_flight() -> Result<(), String> {
+    let dir = TestDirectory(std::env::temp_dir().join(random_uuid_v4()));
+    let config = profile_config(&dir, json!({}));
+    let gate = TcpListener::bind("127.0.0.1:0").unwrap();
+    let script = dir.join("provider.py");
+    fs::write(
+        &script,
+        format!(
+            r#"import json, socket, sys
+op = json.loads(sys.stdin.readline())['op']
+if op == 'discover_sessions':
+    with socket.create_connection(('127.0.0.1', {}), timeout=3) as gate:
+        gate.recv(1)
+print(json.dumps(dict(ok=True, configured=True, installed=True, paths=[], sessions=[])))
+"#,
+            gate.local_addr().unwrap().port()
+        ),
+    )
+    .unwrap();
+    let plugins = test_plugins(vec![crate::plugins::PluginDescriptor {
+        kind: "agent-harness".into(),
+        ..script_plugin(&dir, &script)
+    }]);
+    let mut daemon = TestService::open(&config, &plugins)?;
+    settle_setup_inspections(&mut daemon);
+    let service = Arc::new(Mutex::new(daemon.into_inner()));
+    let _cleanup = ServiceCleanup {
+        service: service.clone(),
+    };
+    let (completed, receipt) = mpsc::channel();
+    let opening = test_worker(move || {
+        let _ = completed.send(http_actions::dispatch_action(
+            &service,
+            &json!({"op":"open_settings","hub":"local"}),
+            None,
+        ));
+    });
+    let mut waiting = crate::core::http_boundary::accept_test_client(&gate)?;
+    let result = receipt.recv_timeout(Duration::from_millis(750));
+    waiting.write_all(b"!").unwrap();
+    opening.join().unwrap();
+    assert_eq!(result.expect("Settings blocked on discovery")?["ok"], true);
+    Ok(())
+}
+
+#[test]
 fn open_settings_discards_mcp_health_from_a_replaced_slot() -> Result<(), String> {
     use crate::core::{
         auth::HubAuth,
@@ -2745,7 +2823,7 @@ fn invite_confirmation_tracks_the_verified_oidc_subject_through_discovery() -> R
         assert_ne!(first["config"]["review"], fresh["config"]["review"]);
         save["reviewed_invite"]["revision"] = fresh["config"]["review"]["revision"].clone();
         publish("two", "renamed", "private-renewed")?;
-        let server = thread::spawn(move || -> Result<(), String> {
+        let server = test_worker(move || -> Result<(), String> {
             let mut stream = crate::core::http_boundary::accept_test_client(&listener)?;
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
@@ -2963,6 +3041,11 @@ fn reviewed_join_resolves_before_account_publication_and_rechecks_the_subject() 
     assert_eq!(review["config"]["auth_mode"], "none");
     let mut save = json!({"op":"setup_save_hub","set_default":false,"reviewed_invite":preview});
     save["reviewed_invite"]["revision"] = review["config"]["review"]["revision"].clone();
+    let service = Arc::new(Mutex::new(service.into_inner()));
+    let _cleanup = ServiceCleanup {
+        service: service.clone(),
+    };
+    let saving_service = service.clone();
     let (requests, lookups) = mpsc::channel::<HostLookup>();
     let lookup = || {
         let (host, requested, answer) = lookups.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -2973,9 +3056,10 @@ fn reviewed_join_resolves_before_account_publication_and_rechecks_the_subject() 
     thread::scope(|scope| {
         let saving = scope.spawn(move || {
             HOST_LOOKUPS.set(Some(requests));
-            assert_eq!(service.action(&save).unwrap_err(), host_hub::OWN_HUB_ERROR);
+            let run = || http_actions::dispatch_action(&saving_service, &save, None);
+            assert_eq!(run().unwrap_err(), host_hub::OWN_HUB_ERROR);
             assert_eq!(snapshot(), before);
-            let error = service.action(&save).unwrap_err();
+            let error = run().unwrap_err();
             assert!(error.contains("account changed"), "{error}");
             assert_eq!(snapshot(), before);
         });
@@ -2988,6 +3072,10 @@ fn reviewed_join_resolves_before_account_publication_and_rechecks_the_subject() 
         };
         commit_lookup().send(local).unwrap();
         let pending = commit_lookup();
+        assert!(
+            service.try_lock().is_ok(),
+            "DNS must not own the service mutex"
+        );
         let token = sign_oidc_token(&issuer, "alice", now_ms() / 1000 + 600);
         let server = respond_to_refresh(listener, &token);
         let result = crate::core::login::recover_cancellable(
@@ -3251,6 +3339,34 @@ fn case_only_hub_rename_preserves_oidc_credentials_and_profile() -> Result<(), S
     .unwrap();
     service.state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_listener_id,from_title,message,created_at,expires_at_ms,state,batch_id,batch_card,queue_written) VALUES('work-internal','s1','node',1,1,'alice','host','alice-abcdef1234567890','','literal work-internal:s1','now',0,'STORED_PASSIVE','batch','old card',1)", &[])?;
     let rename = json!({"op":"setup_save_hub","edit":true,"original_name":"work-internal","name":"Work-Internal"});
+    service.state.db.execute("CREATE TRIGGER interrupt_rename BEFORE UPDATE OF hub ON local_signals BEGIN SELECT RAISE(ABORT,'interrupted move'); END", &[])?;
+    let interrupted = service.action(&rename)?;
+    assert_eq!(interrupted["committed"], true);
+    assert!(
+        string(&interrupted, "warning").contains("interrupted move"),
+        "{interrupted}"
+    );
+    let pending = service.raw_config()?;
+    assert_eq!(pending["pending_hub_rename"]["from"], "work-internal");
+    assert_eq!(pending["pending_hub_rename"]["to"], "Work-Internal");
+    assert_eq!(
+        service
+            .state
+            .db
+            .query("SELECT hub FROM local_signals WHERE signal_id='s1'", &[])?[0]["hub"],
+        "work-internal"
+    );
+    service
+        .state
+        .db
+        .execute("DROP TRIGGER interrupt_rename", &[])?;
+    drop(service);
+    let mut service = TestService::open(&config, &test_plugins(vec![]))?;
+    assert!(service.raw_config()?.get("pending_hub_rename").is_none());
+    // Reproduce interruption after both moves but before marker retirement.
+    fs::write(&config.config_path, pending.to_string()).unwrap();
+    service.reload_slots()?;
+    assert!(service.raw_config()?.get("pending_hub_rename").is_none());
     assert_eq!(service.action(&rename)?["committed"], true);
     assert_eq!(service.action(&rename)?["committed"], true);
     let rows = service.state.db.query(
@@ -3502,7 +3618,7 @@ fn hub_discovery_releases_service_and_config_locks_and_fences_concurrent_edits(
             let url = format!("http://127.1:{port}");
             let (started, observed) = mpsc::sync_channel(1);
             let (release, wait) = mpsc::sync_channel(1);
-            let server = thread::spawn(move || -> Result<(), String> {
+            let server = test_worker(move || -> Result<(), String> {
                 let mut stream = crate::core::http_boundary::accept_test_client(&listener)?;
                 stream
                     .set_read_timeout(Some(Duration::from_secs(3)))
@@ -3529,7 +3645,7 @@ fn hub_discovery_releases_service_and_config_locks_and_fences_concurrent_edits(
                 action = json!({"op":op,"invite":json!({"hub":requested,"url":url}).to_string()});
             }
             let worker_service = service.clone();
-            let worker = thread::spawn(move || {
+            let worker = test_worker(move || {
                 super::http_actions::dispatch_action(&worker_service, &action, None)
             });
             observed
@@ -3923,7 +4039,7 @@ fn staged_restart_requires_the_attached_generation_and_a_single_use_decision() -
         let transition = verifying.clone();
         let (go, ready) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
-        let worker = thread::spawn(move || {
+        let worker = test_worker(move || {
             ready.recv().unwrap();
             let result = updater::track_staged(&dir, child, || {
                 transition.store(true, Ordering::Release);
@@ -5392,7 +5508,48 @@ print(json.dumps(v))
         assert_eq!(row()?["last_activity_revision"], "10");
         assert_eq!(row()?["title"], "Work");
         assert_eq!(row()?["about"], "Review session routing");
+        // Retirement of a sibling invalidates the provider after candidates
+        // were collected. Even embedded enrollment must recheck that revision.
+        state.db.execute(
+            "UPDATE local_listeners SET last_activity_at_ms=? WHERE session_id='s11'",
+            &[json!(now_ms() - 3_600_001)],
+        )?;
+        let mut additional = candidates.clone();
+        let mut late_candidate = candidates[0].clone();
+        late_candidate["session_id"] = json!("late");
+        additional.push(late_candidate);
+        save(&additional)?;
+        service.refresh_available()?;
+        let idle = listener_id("none#alice", "fixture", "s11");
+        assert_eq!(
+            state.listener("local", &idle)?.unwrap()["retirement_reason"],
+            "idle"
+        );
+        let late = listener_id("none#alice", "fixture", "late");
+        assert!(state.listener("local", &late)?.is_none());
+        service.refresh_available()?;
+        assert_eq!(state.listener("local", &late)?.unwrap()["status"], "ACTIVE");
+        save(&candidates)?;
         service.listen("local", &json!({"about":"Pinned"}), &candidates[0])?;
+        let saved = service.action(&json!({"op":"setup_save_hub","edit":true,"name":"local","config":{"autoListen":false}}))?;
+        assert_eq!(saved["committed"], true);
+        assert_eq!(service.slot("local")?.config["autoListen"], false);
+        assert_eq!(row()?["listen_mode"], "manual");
+        let retired = listener_id("none#alice", "fixture", "s1");
+        assert_eq!(
+            state.listener("local", &retired)?.unwrap()["retirement_reason"],
+            "auto_disabled"
+        );
+        assert_eq!(
+            service.slot("local")?.kv_get(&retired)?.unwrap().0["state"],
+            "UNLISTENED"
+        );
+        service.action(&json!({"op":"set_auto_listen","hub":"local","enabled":true}))?;
+        service.refresh_available()?;
+        assert_eq!(
+            state.listener("local", &retired)?.unwrap()["status"],
+            "ACTIVE"
+        );
         service.action(&json!({"op":"set_auto_listen","hub":"local","enabled":false}))?;
         assert_eq!(
             service
@@ -6042,10 +6199,18 @@ fn channel_settings_offer_ordered_reuse_only_for_matching_services() -> Result<(
 }
 
 fn install_inventory_channel(dir: &TestDirectory, engine: &HubEngine) -> Result<(), String> {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hub/channel.py");
+    install_inventory_script(dir, engine, &script)
+}
+
+fn install_inventory_script(
+    dir: &TestDirectory,
+    engine: &HubEngine,
+    script: &Path,
+) -> Result<(), String> {
     let plugin_root = dir.join("channel-plugins");
     let plugin_dir = plugin_root.join("fixture");
     fs::create_dir_all(&plugin_dir).map_err(|e| e.to_string())?;
-    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hub/channel.py");
     fs::write(
         plugin_dir.join("plugin.json"),
         json!({
@@ -6066,6 +6231,67 @@ fn install_inventory_channel(dir: &TestDirectory, engine: &HubEngine) -> Result<
     )
     .map_err(|e| e.to_string())?;
     engine.set_plugin_roots(&[plugin_root])
+}
+
+#[test]
+fn stopping_sharing_releases_service_while_an_accepted_plugin_call_drains() -> Result<(), String> {
+    let (dir, mut daemon) = TestService::local()?;
+    let gate = TcpListener::bind("127.0.0.1:0").unwrap();
+    let script = dir.join("channel.py");
+    fs::write(
+        &script,
+        format!(
+            r#"import json, socket, sys
+for line in sys.stdin:
+    r = json.loads(line)
+    if r['op'] == 'shutdown': break
+    if r['op'] == 'test':
+        with socket.create_connection(('127.0.0.1', {}), timeout=3) as gate:
+            gate.recv(1)
+        print(json.dumps(dict(op='rpc_result', req_id=r['req_id'], ok=True)), flush=True)
+"#,
+            gate.local_addr().unwrap().port()
+        ),
+    )
+    .unwrap();
+    install_inventory_script(&dir, &daemon.local, &script)?;
+    daemon.local.rpc(
+        "human_channels_configure",
+        &json!({"plugin_id":"fixture","hub_config":{"credential":"shared:secret"}}),
+        Some(&crate::core::identity::principal("alice")),
+    )?;
+    daemon.action(
+        &json!({"op":"set_host_hub","enabled":true,"bind":"127.0.0.1","port":0,"auth_mode":"none"}),
+    )?;
+    let address = daemon.host_server.as_ref().unwrap().address;
+    let client = HubClient::new(
+        "work".into(),
+        json!({"url":format!("http://{address}"),"authMode":"none"}),
+        "alice",
+        None,
+    );
+    let service = Arc::new(Mutex::new(daemon.into_inner()));
+    let _cleanup = ServiceCleanup {
+        service: service.clone(),
+    };
+    let rpc =
+        test_worker(move || client.rpc("human_channels_test", &json!({"plugin_id":"fixture"})));
+    let mut waiting = crate::core::http_boundary::accept_test_client(&gate)?;
+    let shared = service.clone();
+    let stop = test_worker(move || {
+        http_actions::dispatch_action(&shared, &json!({"op":"set_host_hub","enabled":false}), None)
+    });
+    // Shutdown closes the socket before it joins the listener's RPC worker.
+    assert!(rpc.join().unwrap().is_err());
+    let during = service.try_lock().is_ok_and(|s| s.host_draining);
+    waiting.write_all(b"!").unwrap();
+    assert_eq!(stop.join().unwrap()?["committed"], true);
+    assert!(
+        during,
+        "listener drain held service or finished before its worker"
+    );
+    assert!(service.lock().unwrap().host_server.is_none());
+    Ok(())
 }
 
 #[test]
@@ -6497,13 +6723,65 @@ fn builtin_channel_inventory_drives_reuse_and_ui_revisions() -> Result<(), Strin
 }
 
 #[test]
+fn stop_sharing_and_purge_recover_broken_preferences_and_report_partial_commit(
+) -> Result<(), String> {
+    let (_dir, mut s) = TestService::local()?;
+    let path = s.config.config_path.clone();
+    let start =
+        json!({"op":"set_host_hub","enabled":true,"bind":"127.0.0.1","port":0,"auth_mode":"none"});
+    for broken in [
+        "{",
+        r#"{"host_name":42,"daemonPort":99999,"host_hub":{"enabled":true,"port":"bad"},"retain":7}"#,
+    ] {
+        fs::write(&path, "{}").unwrap();
+        s.action(&start)?;
+        assert!(s.host_server.as_ref().unwrap().is_running());
+        fs::write(&path, broken).unwrap();
+        let stop = s.action(&json!({"op":"set_host_hub","enabled":false}))?;
+        assert_eq!(stop["committed"], true);
+        assert!(s.host_server.is_none());
+        if broken == "{" {
+            assert_eq!(stop["ok"], false);
+            assert_eq!(fs::read(&path).unwrap(), b"{");
+        } else {
+            assert_eq!(s.raw_config()?["host_hub"]["enabled"], false);
+        }
+    }
+    fs::create_dir(s.config.state_dir.join("oidc-token-blocked.json")).unwrap();
+    let service = Arc::new(Mutex::new(s.into_inner()));
+    let _cleanup = ServiceCleanup {
+        service: service.clone(),
+    };
+    let result = http_actions::dispatch_action(
+        &service,
+        &json!({"op":"setup_disconnect_all","purge_data":true}),
+        None,
+    )?;
+    assert_eq!(result["committed"], true, "{result}");
+    assert_eq!(result["ok"], false);
+    assert!(string(&result, "error").contains("RESET_INCOMPLETE"));
+    let after = service.lock().unwrap().raw_config()?;
+    assert_eq!(after["retain"], 7);
+    assert_eq!(after["default_hub"], "local");
+    assert!(after.get("host_name").is_none() && after.get("daemonPort").is_none());
+    Ok(())
+}
+
+#[test]
 fn bulk_disconnect_uses_live_registrations_when_the_profile_is_damaged() -> Result<(), String> {
     let dir =
         TestDirectory(std::env::temp_dir().join(format!("cito-disconnect-{}", random_uuid_v4())));
     let raw = json!({"user":"alice","hubs":{"local":{"url":"local://","autoListen":true}}});
     let config = profile_config(&dir, raw.clone());
     let mut service = TestService::open(&config, &test_plugins(vec![]))?;
-    for (op, broken) in [("unlisten_all", "{broken"), ("setup_disconnect_all", "[]")] {
+    for (op, broken) in [
+        ("unlisten_all", "{broken"),
+        ("setup_disconnect_all", "[]"),
+        (
+            "setup_disconnect_all",
+            r#"{"host_name":42,"host_hub":{"enabled":false,"port":"bad"}}"#,
+        ),
+    ] {
         fs::write(&config.config_path, raw.to_string()).map_err(|e| e.to_string())?;
         service.reload_slots()?;
         let binding = service.listen(
@@ -6965,6 +7243,23 @@ fn default_titles_prefer_specific_session_labels_and_are_idempotent() {
 fn malformed_control_actions_leave_config_unchanged() -> Result<(), String> {
     let (_dir, mut service) = TestService::local()?;
     let config_before = service.raw_config()?;
+    let hub_count = service.hubs.len();
+    for key in ["parse_only", "enabled", "disabled"] {
+        for mut action in [
+            json!({"op":"paste_hub_invite","invite":"cito setup --hub work --url https://hub.example.com"}),
+            json!({"op":"setup_save_hub","edit":true,"name":"local","config":{"url":"local://"}}),
+        ] {
+            if action["config"].is_object() {
+                action["config"][key] = json!("false");
+            } else {
+                action[key] = json!("false");
+            }
+            assert_eq!(
+                service.action(&action).unwrap_err(),
+                format!("INVALID_INPUT: {key} must be a boolean")
+            );
+        }
+    }
     for (action, expected) in [
         (json!({"op":"hub_action","hub":"local"}), "INVALID_INPUT:"),
         (
@@ -7017,6 +7312,8 @@ fn malformed_control_actions_leave_config_unchanged() -> Result<(), String> {
         assert!(error.starts_with(expected), "{action}: {error}");
     }
     assert_eq!(service.raw_config()?, config_before);
+    assert_eq!(service.hubs.len(), hub_count);
+    assert!(service.hub_error("missing").is_none());
     Ok(())
 }
 
@@ -10640,6 +10937,19 @@ print(json.dumps(result))
     assert!(sender(&service)?.is_none());
 
     fs::remove_file(&marker).map_err(|e| e.to_string())?;
+    // An existing binding on a second device is still the same session.
+    let other = LocalState::open(&dir.join("other"))?;
+    let binding = registration::register_endpoint(
+        &other,
+        service.slot("local")?,
+        "other",
+        &json!({"about":"Sender"}),
+        &json!({"harness":"fixture","session_id":"sender","title":"Sender"}),
+    )?;
+    let self_send = json!({"to":binding["listener_id"],"message":"Loop"});
+    let error = service.tool("cito_send", &self_send, &meta).unwrap_err();
+    assert!(error.starts_with("SELF_SEND_FORBIDDEN:"), "{error}");
+    assert!(sender(&service)?.is_none());
     assert_eq!(service.tool("cito_send", &args, &meta)?["ok"], true);
     assert_eq!(
         sender(&service)?.ok_or("Missing enrolled sender")?["status"],
@@ -10798,7 +11108,7 @@ fn local_http_enforces_host_origin_content_type_and_framing() -> Result<(), Stri
             client.shutdown(std::net::Shutdown::Write).map_err(|e|e.to_string())?;
             // Queue the fixture's complete request before an early rejection can close the socket.
             let endpoint = endpoint.clone();
-            let worker = thread::spawn(move || {
+            let worker = test_worker(move || {
                 super::http_actions::handle_http(stream, service, &endpoint)
             });
             // Read the declared frame, not transport EOF: early request rejection
@@ -10950,7 +11260,7 @@ finally:
         command
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        let peer = thread::spawn(move || {
+        let peer = test_worker(move || {
             crate::support::run_command_with_timeout(command, Duration::from_secs(8))
         });
         let accepted = crate::core::http_boundary::accept_test_client(&listener);
@@ -11536,6 +11846,20 @@ fn ui_mailbox_emits_complete_ndjson_snapshots_and_receipts() {
         assert_eq!(wire.last(), Some(&b'\n'));
         assert_eq!(serde_json::from_slice::<Value>(&wire).unwrap(), frame);
     }
+    for id in 0..256 {
+        assert!(mailbox.emit(json!({"op":"state","request_id":id})));
+    }
+    assert!(!mailbox.emit(json!({"op":"state","request_id":256})));
+    assert!(mailbox.closed.load(Ordering::Acquire));
+    assert!(mailbox.next().is_none());
+    let mailbox = UiMailbox::default();
+    for i in 0..32 {
+        assert_eq!(
+            mailbox.emit(json!({"op":"state","request_id":i,"body":"x".repeat(1024*1024)})),
+            i < 31
+        );
+    }
+    assert!(mailbox.closed.load(Ordering::Acquire));
 }
 
 #[test]
@@ -11721,6 +12045,31 @@ fn mcp_metadata_never_grants_human_authority() -> Result<(), String> {
             .unwrap_err()
             .starts_with("FORBIDDEN:"));
     }
+    Ok(())
+}
+
+#[test]
+fn remove_hub_never_unlinks_a_case_folded_legacy_credential() -> Result<(), String> {
+    let (_dir, mut s) = TestService::local()?;
+    s.mutate_config(|raw| {
+        raw["hubs"]["work"] = json!({"url":"https://hub.example.com","enabled":false});
+        Ok(())
+    })?;
+    let legacy = s.config.state_dir.join("oidc-token-Work.json");
+    let canonical = crate::core::login::cache_path(&s.config.state_dir, "Work")?;
+    fs::write(&legacy, "legacy").unwrap();
+    fs::write(&canonical, "current").unwrap();
+    let unknown = s
+        .action(&json!({"op":"setup_remove_hub","hub":"Work"}))
+        .unwrap_err();
+    assert!(unknown.starts_with("NOT_FOUND:"));
+    assert!(s.raw_config()?["hubs"]["work"].is_object());
+    assert_eq!(
+        s.action(&json!({"op":"setup_remove_hub","hub":"work"}))?["committed"],
+        true
+    );
+    assert_eq!(fs::read(legacy).unwrap(), b"legacy");
+    assert_eq!(fs::read(canonical).unwrap(), b"current");
     Ok(())
 }
 

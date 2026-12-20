@@ -74,33 +74,40 @@ impl DaemonService {
         detaches: &mut mcp::Detaches,
     ) -> Result<Result<(), String>, String> {
         self.publish_auto_listen_locked(hub, enabled, expected)?;
-        let projection = (|| {
-            if !enabled {
-                let mut errors = Vec::new();
-                for row in self.state.active()?.into_iter().filter(|r| {
-                    r["hub"] == hub && r["harness"] != "human" && r["listen_mode"] == "auto"
-                }) {
-                    if let Err(error) =
-                        detaches.retire(self, hub, string(&row, "listener_id"), "auto_disabled")
-                    {
-                        errors.push(error);
-                    }
-                }
-                if !errors.is_empty() {
-                    return Err(format!("DETACH_PENDING: {}", errors.join("; ")));
-                }
+        if !enabled {
+            return Ok(self.retire_auto_listeners(hub, detaches));
+        }
+        if let Some(activity) = self.session_activity.as_mut() {
+            for plugin in self.access.plugins.agent_plugins() {
+                activity.mark_stale(&plugin.id);
             }
-            if enabled {
-                if let Some(activity) = self.session_activity.as_mut() {
-                    for plugin in self.access.plugins.agent_plugins() {
-                        activity.mark_stale(&plugin.id);
-                    }
-                    activity.refresh_discovery();
-                }
+            activity.refresh_discovery();
+        }
+        Ok(Ok(()))
+    }
+
+    pub(super) fn retire_auto_listeners(
+        &self,
+        hub: &str,
+        detaches: &mut mcp::Detaches,
+    ) -> Result<(), String> {
+        let mut errors = Vec::new();
+        for row in
+            self.state.active()?.into_iter().filter(|r| {
+                r["hub"] == hub && r["harness"] != "human" && r["listen_mode"] == "auto"
+            })
+        {
+            if let Err(error) =
+                detaches.retire(self, hub, string(&row, "listener_id"), "auto_disabled")
+            {
+                errors.push(error);
             }
+        }
+        if errors.is_empty() {
             Ok(())
-        })();
-        Ok(projection)
+        } else {
+            Err(format!("DETACH_PENDING: {}", errors.join("; ")))
+        }
     }
 
     /// Reconcile source activity independently of discovery scans and Hub heartbeats.
@@ -296,9 +303,8 @@ impl DaemonService {
                         })
                     })
                     .unwrap_or(title);
-                let args = json!({"about":about,"discovered_at":candidate["discovered_at"],"_auto":true,"_restore":restoring});
+                let args = json!({"about":about,"discovered_at":candidate["discovered_at"],"_auto":true,"_restore":restoring,"_expected_revision":candidate["discovery_revision"]});
                 {
-                    let mut args = args;
                     let mut caller = candidate.clone();
                     caller["title"] = json!(mcp::default_session_title(
                         &candidate,
@@ -308,7 +314,6 @@ impl DaemonService {
                         title
                     ));
                     if slot.local.is_none() {
-                        args["_expected_revision"] = candidate["discovery_revision"].clone();
                         remote.entry(hub.clone()).or_default().push((args, caller));
                     } else {
                         let lock = self.state.registration_lock(hub)?;
@@ -353,31 +358,33 @@ impl DaemonService {
             let lock = state.registration_lock(&hub)?;
             self.workers.insert(
                 key,
-                thread::spawn(move || {
-                    for (args, caller) in jobs {
-                        let Ok(_guard) = lock.lock() else { break };
-                        if slot.closed.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        if !discovered_after_stop(&args, &stop) {
-                            continue;
-                        }
-                        if let Err(error) = crate::core::registration::register_endpoint_locked(
-                            &state, &slot, &host, &host_name, &args, &caller,
-                        )
-                        .map(|result| {
-                            if let Some(warning) = result["warning"].as_str() {
-                                eprintln!("cito auto-listen {hub}: {warning}");
+                thread::Builder::new()
+                    .spawn(move || {
+                        for (args, caller) in jobs {
+                            let Ok(_guard) = lock.lock() else { break };
+                            if slot.closed.load(Ordering::SeqCst) {
+                                break;
                             }
-                        }) {
-                            if error.starts_with("STALE_DISCOVERY") {
-                                let _ = state.invalidate_discovery(string(&caller, "harness"));
-                            } else {
-                                eprintln!("cito auto-listen {hub}: {error}");
+                            if !discovered_after_stop(&args, &stop) {
+                                continue;
+                            }
+                            if let Err(error) = crate::core::registration::register_endpoint_locked(
+                                &state, &slot, &host, &host_name, &args, &caller,
+                            )
+                            .map(|result| {
+                                if let Some(warning) = result["warning"].as_str() {
+                                    eprintln!("cito auto-listen {hub}: {warning}");
+                                }
+                            }) {
+                                if error.starts_with("STALE_DISCOVERY") {
+                                    let _ = state.invalidate_discovery(string(&caller, "harness"));
+                                } else {
+                                    eprintln!("cito auto-listen {hub}: {error}");
+                                }
                             }
                         }
-                    }
-                }),
+                    })
+                    .map_err(|e| format!("Cannot start Auto-Listen worker: {e}"))?,
             );
         }
         if let Some(activity) = self.session_activity.as_mut() {

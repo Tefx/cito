@@ -288,6 +288,28 @@ pub fn detach_channel_expected(
     Err("STALE_GENERATION: Channel detach CAS retries exhausted".into())
 }
 
+// The registration lock still excludes a replacement. A closed slot must not
+// cancel compensation for its own successful remote write. Never reopen the
+// live authority; use only the captured credentials and token-fenced detach.
+fn compensate_registration(
+    client: &HubClient,
+    id: &str,
+    channel: &str,
+    generation: u64,
+    token: &str,
+) {
+    let mut cleanup = client.clone();
+    cleanup.closed = Default::default();
+    if let Err(error) = detach_channel_expected(
+        &cleanup,
+        id,
+        channel,
+        &json!({"binding_generation":generation,"owner_token":token}),
+    ) {
+        eprintln!("cito registration cleanup {}: {error}", client.name);
+    }
+}
+
 /// Endpoint switch settlement shares the enrollment lock with registration.
 /// A failed secondary retirement must preserve the already committed binding.
 /// Only token-fenced remote detaches can outlive this exclusion interval.
@@ -564,7 +586,7 @@ pub(super) fn register_human_device(
         Ok(())
     })).inspect_err(|_| {
         if reuse.is_none() {
-            let _ = detach_channel_expected(client, id, &channel, &json!({"binding_generation":generation,"owner_token":token}));
+            compensate_registration(client, id, &channel, generation, &token);
         }
     })?;
     Ok(
@@ -875,7 +897,7 @@ fn register_locked(
             Ok(RegistrationCommit::Committed { concurrent_title })
         })).inspect_err(|_| {
             if same_binding.is_none() {
-                let _ = detach_channel_expected(client, &id, &channel, &json!({"binding_generation":generation,"owner_token":owner}));
+                compensate_registration(client, &id, &channel, generation, &owner);
             }
         })?;
         let concurrent_title = match committed {
@@ -1181,6 +1203,78 @@ mod tests {
         engine.shutdown();
         fs::remove_dir_all(root).map_err(|e| e.to_string())?;
         result
+    }
+
+    #[test]
+    fn closed_registration_compensates_only_its_captured_channel() -> Result<(), String> {
+        let root = crate::core::hub::TestDirectory(std::env::temp_dir().join(random_uuid_v4()));
+        let engine = Arc::new(HubEngine::open(&root.join("hub"))?);
+        let state = LocalState::open(&root.join("local"))?;
+        let server = engine.start_server(
+            "127.0.0.1",
+            0,
+            crate::core::auth::HubAuth::new("none", None, None, None)?,
+        )?;
+        let slot = || {
+            HubClient::new(
+                "work".into(),
+                json!({"url":format!("http://{}",server.address),"authMode":"none"}),
+                "alice",
+                None,
+            )
+        };
+        for harness in ["fixture", "human"] {
+            let client = slot();
+            let caller = json!({"harness":harness,"session_id":"default","title":"Review"});
+            let args = json!({"about":"Review"});
+            let channel = format!("host:{harness}");
+            state.db.execute("CREATE TRIGGER fail_local BEFORE INSERT ON local_listeners BEGIN SELECT RAISE(ABORT,'local registration failed'); END", &[])?;
+            let failed = register_endpoint(&state, &client, "host", &args, &caller).unwrap_err();
+            assert!(failed.contains("local registration failed"), "{failed}");
+            state.db.execute("DROP TRIGGER fail_local", &[])?;
+            let id = listener_id("none#alice", harness, "default");
+            assert_eq!(
+                client.kv_get(&id)?.unwrap().0["channels"][&channel]["state"],
+                "UNLISTENED"
+            );
+            let binding = register_endpoint(&state, &client, "host", &args, &caller)?;
+            let id = string(&binding, "canonical_listener_id");
+            let captured = state.listener("work", id)?.unwrap();
+            // Simulate the failed local transaction: no committed pre-image
+            // remains to authorize reuse of the detached token.
+            state.db.execute(
+                "DELETE FROM local_listeners WHERE listener_id=?",
+                &[json!(id)],
+            )?;
+            client.close();
+            compensate_registration(
+                &client,
+                id,
+                &channel,
+                captured["binding_generation"].as_u64().unwrap(),
+                string(&captured, "owner_token"),
+            );
+            assert!(client.check_current().is_err());
+            let current = slot();
+            assert_ne!(
+                current.kv_get(id)?.unwrap().0["channels"][&channel]["state"],
+                "ACTIVE"
+            );
+            register_endpoint(&state, &current, "host", &args, &caller)?;
+            compensate_registration(
+                &client,
+                id,
+                &channel,
+                captured["binding_generation"].as_u64().unwrap(),
+                string(&captured, "owner_token"),
+            );
+            assert_eq!(
+                current.kv_get(id)?.unwrap().0["channels"][&channel]["state"],
+                "ACTIVE"
+            );
+        }
+        engine.shutdown();
+        Ok(())
     }
 
     #[test]

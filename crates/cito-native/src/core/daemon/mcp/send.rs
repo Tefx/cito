@@ -419,6 +419,25 @@ impl HubAccess {
         }
         let canonical = string(target, "listener_id");
         let caller = sender.map(|sender| sender.identity);
+        let mut from_id = caller
+            .map(|caller| {
+                crate::core::registration::local_node_id(
+                    &self.state,
+                    slot,
+                    string(caller, "harness"),
+                    string(caller, "session_id"),
+                )
+            })
+            .transpose()?;
+        if from_id.as_deref() == Some(canonical)
+            || caller.is_some_and(|caller| {
+                own_principal
+                    && caller["harness"] == target["harness"]
+                    && caller["session_id"] == target["session_id"]
+            })
+        {
+            return Err("SELF_SEND_FORBIDDEN: Cannot send to your own session".into());
+        }
         if let Some(caller) = caller.filter(|c| {
             !string(c, "harness").is_empty()
                 && c["harness"] != "human"
@@ -454,27 +473,10 @@ impl HubAccess {
                 } else {
                     &title
                 });
-                self.listen(hub, &json!({"about":caller["title"]}), &caller)?;
+                let binding = self.listen(hub, &json!({"about":caller["title"]}), &caller)?;
+                // Enrollment can recover a legacy identity rather than the computed ID.
+                from_id = Some(string(&binding, "canonical_listener_id").to_owned());
             }
-        }
-        let from_id = caller
-            .map(|caller| {
-                crate::core::registration::local_node_id(
-                    &self.state,
-                    slot,
-                    string(caller, "harness"),
-                    string(caller, "session_id"),
-                )
-            })
-            .transpose()?;
-        if from_id.as_deref() == Some(canonical)
-            || caller.as_ref().is_some_and(|caller| {
-                own_principal
-                    && caller["harness"] == target["harness"]
-                    && caller["session_id"] == target["session_id"]
-            })
-        {
-            return Err("SELF_SEND_FORBIDDEN: Cannot send to your own session".into());
         }
         Ok(from_id)
     }

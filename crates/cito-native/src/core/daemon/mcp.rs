@@ -36,6 +36,20 @@ pub(super) use inbox::AckRetry;
 use send::implicit_send;
 pub(super) use sessions::{default_session_title, validate_agent_session};
 
+// MCP embeds inner JSON in a text string. Count both levels of escaping
+// without constructing a second copy of an oversized row.
+struct TextBudget(usize);
+impl std::fmt::Write for TextBudget {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let escapes = s.bytes().filter(|b| matches!(b, b'"' | b'\\')).count();
+        self.0 = self
+            .0
+            .checked_sub(s.len() + escapes)
+            .ok_or(std::fmt::Error)?;
+        Ok(())
+    }
+}
+
 pub(super) const STALE_HUB: &str = "STALE_GENERATION: Request authority changed";
 
 // Decode the legacy String error interface once before making tool decisions.
@@ -447,7 +461,7 @@ pub(super) fn dispatch_validated_tool<S: std::borrow::BorrowMut<DaemonService>>(
                 return Err("Shutting down".into());
             }
             if name == "cito_status" {
-                s.reload_slots()?;
+                s.reload_current()?;
                 s.refresh_available_until(deadline)?;
             }
             s.access.clone()
@@ -593,7 +607,7 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
             if action["op"] == "setup_disconnect_all" {
                 Ok(())
             } else {
-                s.reload_slots()
+                s.reload_current()
             }
         })();
         if let Err(error) = projection {
@@ -654,7 +668,7 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
             && result.as_ref().is_err_and(|e| requires_auth_retry(e));
         if !retried && (retry_send_auth || retry_find_auth) {
             retried = true;
-            s.reload_slots()?;
+            s.reload_current()?;
             if !work.revalidate(s, &access, None) {
                 // A partial result may still be publishable, but do not retry on a replacement authority.
                 return if work.revalidate(s, &access, result.as_mut().ok()) {
@@ -697,7 +711,7 @@ impl DaemonService {
         meta: &Value,
         caller: Option<Value>,
     ) -> Result<ToolCall, String> {
-        self.reload_slots()?;
+        self.reload_current()?;
         let hub = args["hub"]
             .as_str()
             .unwrap_or(&self.config.default_hub)

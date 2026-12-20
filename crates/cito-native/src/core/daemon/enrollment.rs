@@ -170,11 +170,13 @@ impl DaemonService {
             let host_name = self.host_name.clone();
             self.workers.insert(
                 key,
-                thread::spawn(move || {
-                    let _ = registration::register_automatic_human_with_host_name(
-                        &state, &client, &host, &host_name, &args, &caller,
-                    );
-                }),
+                thread::Builder::new()
+                    .spawn(move || {
+                        let _ = registration::register_automatic_human_with_host_name(
+                            &state, &client, &host, &host_name, &args, &caller,
+                        );
+                    })
+                    .map_err(|e| format!("Cannot start Human enrollment: {e}"))?,
             );
         }
         Ok(())

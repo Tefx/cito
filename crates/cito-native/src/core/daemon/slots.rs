@@ -103,27 +103,32 @@ impl DaemonService {
             {
                 continue;
             }
-            self.workers
-                .entry((name.clone(), HubWorker::McpHealth))
-                .or_insert_with(|| {
-                    let results = self.mcp_results.0.clone();
-                    let authority = slot.closed.clone();
-                    let url = string(&slot.config, "url").to_owned();
-                    let name = name.clone();
-                    thread::spawn(move || {
-                        let health = HubMcpHealth::from_probe(probe_hub_health(&url, true));
-                        let _ = results.send((
-                            name,
-                            authority,
-                            McpObservation {
-                                started,
-                                reconnect,
-                                health,
-                            },
-                        ));
-                        wake_daemon();
-                    })
-                });
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                self.workers.entry((name.clone(), HubWorker::McpHealth))
+            {
+                let results = self.mcp_results.0.clone();
+                let authority = slot.closed.clone();
+                let url = string(&slot.config, "url").to_owned();
+                let name = name.clone();
+                match spawn_worker(move || {
+                    let health = HubMcpHealth::from_probe(probe_hub_health(&url, true));
+                    let _ = results.send((
+                        name,
+                        authority,
+                        McpObservation {
+                            started,
+                            reconnect,
+                            health,
+                        },
+                    ));
+                    wake_daemon();
+                }) {
+                    Ok(worker) => {
+                        entry.insert(worker);
+                    }
+                    Err(error) => eprintln!("cito health probe: {error}"),
+                }
+            }
         }
     }
 
@@ -194,7 +199,14 @@ impl DaemonService {
         )
     }
 
+    // Standalone owners can prepare the listener synchronously. Shared
+    // dispatchers use reload_current; the poll owner handles listener changes.
     pub fn reload_slots(&mut self) -> Result<(), String> {
+        host_server::refresh_host(&Mutex::new(&mut *self))?;
+        self.reload_current()
+    }
+
+    pub(super) fn reload_current(&mut self) -> Result<(), String> {
         self.reload_slots_with_login(None)
     }
 
@@ -272,10 +284,19 @@ impl DaemonService {
             .as_object()
             .ok_or("INVALID_INPUT: Config must be an object")?;
         crate::plugins::validate_saved_profile(&hubs, map)?;
+        if let Some(intent) = crate::core::config::pending_hub_rename(map)? {
+            self.complete_hub_rename(&raw, intent)?;
+        }
         self.config.user = self.global_user(&raw)?;
         self.sync_local_host_name(rest.get("host_name").and_then(Value::as_str))?;
         let host = rest.get("host_hub").unwrap_or(&Value::Null);
-        let _ = self.sync_host_hub(host);
+        if self.host_draining {
+            return Err("UNAVAILABLE: Shared Hub is restarting".into());
+        }
+        let trust = crate::core::config::HubTrust::from_config(host.get("trust"), false)?;
+        for slot in self.slots.values().filter(|slot| slot.local.is_some()) {
+            slot.set_route_trust(trust);
+        }
         let address = self.host_server.as_ref().map(|server| server.address);
         self.config.default_hub = std::env::var("CITO_HUB")
             .ok()
@@ -383,9 +404,16 @@ impl DaemonService {
                 self.retire_slot(&name)?;
                 continue;
             }
-            if name != "local" && host_hub::is_own_host_hub_url(string(&hub, "url"), address) {
-                self.reject_slot_authority(&name, host_hub::OWN_HUB_ERROR.into())?;
-                continue;
+            match host_server::own_host(&self.host_checks, string(&hub, "url"), address) {
+                Ok(false) => (),
+                Ok(true) => {
+                    self.reject_slot_authority(&name, host_hub::OWN_HUB_ERROR.into())?;
+                    continue;
+                }
+                Err(_) => {
+                    self.retire_slot(&name)?;
+                    continue;
+                }
             }
             let binding_override = (binding_url != effective_url).then(|| binding_url.to_owned());
             candidates.push((name, hub, binding_override));
@@ -547,7 +575,7 @@ impl DaemonService {
                     let rejected = rejected_hash.clone();
                     let cancelled = Arc::new(crate::core::login::Cancellation::default());
                     let cancel = cancelled.clone();
-                    let worker = thread::spawn(move || {
+                    let worker = spawn_worker(move || {
                         crate::core::login::recover_cancellable(
                             (&dir, &config_path),
                             &hub_name,
@@ -569,12 +597,17 @@ impl DaemonService {
                             ),
                         )
                     });
-                    control.recovery = Some(OidcRecovery {
-                        config: hub.clone(),
-                        rejected: rejected_hash.clone(),
-                        cancelled,
-                        worker,
-                    });
+                    match worker {
+                        Ok(worker) => {
+                            control.recovery = Some(OidcRecovery {
+                                config: hub.clone(),
+                                rejected: rejected_hash.clone(),
+                                cancelled,
+                                worker,
+                            })
+                        }
+                        Err(error) => recovered = Some(Err(error)),
+                    }
                 }
                 let failed = recovered.as_ref().is_some_and(|result| result.is_err());
                 let retry_delay = if failed {
@@ -693,7 +726,7 @@ impl DaemonService {
             if let Some(mut cleanup) = previous.clone().filter(|_| !retired_rows.is_empty()) {
                 cleanup.closed = client.closed.clone();
                 let host = self.host_id.clone();
-                self.events.push(thread::spawn(move || {
+                match spawn_worker(move || {
                     for row in retired_rows {
                         if cleanup.closed.load(Ordering::Acquire) {
                             break;
@@ -706,7 +739,10 @@ impl DaemonService {
                             &row,
                         );
                     }
-                }));
+                }) {
+                    Ok(worker) => self.events.push(worker),
+                    Err(error) => eprintln!("cito retired binding cleanup: {error}"),
+                }
             }
             // Old writers check the close fence inside their SQLite transaction.
             // This query observes any commit admitted before close.

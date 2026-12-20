@@ -8,7 +8,7 @@ impl DaemonService {
         }
         self.events.retain(|event| !event.is_finished());
         self.refresh_setup_inspections();
-        self.reload_slots()?;
+        self.reload_current()?;
         self.poll_current_slots()
     }
 
@@ -66,10 +66,10 @@ impl DaemonService {
                 if due {
                     self.workers.insert(
                         key,
-                        thread::spawn(move || {
+                        spawn_worker(move || {
                             let _ = inventory.refresh(&slot, observed_gen);
                             wake_daemon();
-                        }),
+                        })?,
                     );
                 }
             }
@@ -83,21 +83,13 @@ impl DaemonService {
                 .and_then(|runtime| runtime.observations.get(&HubWorker::Directory))
                 .is_none_or(|(seen, at)| *seen != revision || *at <= Instant::now());
             if due && !self.workers.contains_key(&key) && slot.can_schedule_rpc() {
-                self.hubs
-                    .entry(hub.clone())
-                    .or_default()
-                    .observations
-                    .insert(
-                        HubWorker::Directory,
-                        (revision, Instant::now() + Duration::from_secs(30)),
-                    );
                 let slot = slot.clone();
                 let state = self.state.clone();
                 let host_id = self.host_id.clone();
                 let flights = self.directory_flights.clone();
                 self.workers.insert(
                     key,
-                    thread::spawn(move || {
+                    spawn_worker(move || {
                         let refreshed = (|| -> Result<(), String> {
                             flights.refresh(&slot)?;
                             let registration = state.registration_lock(&slot.name)?;
@@ -120,8 +112,16 @@ impl DaemonService {
                         if refreshed.is_ok() && slot.local.is_none() {
                             let _ = Self::reconcile_unlistened(&state, &slot, &host_id);
                         }
-                    }),
+                    })?,
                 );
+                self.hubs
+                    .entry(hub.clone())
+                    .or_default()
+                    .observations
+                    .insert(
+                        HubWorker::Directory,
+                        (revision, Instant::now() + Duration::from_secs(30)),
+                    );
             }
         }
         self.schedule_probes()?;
@@ -187,73 +187,70 @@ impl DaemonService {
             {
                 continue;
             }
-            self.hubs
-                .entry(hub.to_owned())
-                .or_default()
-                .observations
-                .insert(
-                    key.1.clone(),
-                    (revision, Instant::now() + Duration::from_secs(30)),
-                );
             let state = self.state.clone();
             let state_dir = self.config.state_dir.clone();
             let host_id = self.host_id.clone();
             let plugin = self.plugins.find_by_id(string(&row, "harness")).cloned();
             let machine_name = machine_name.clone();
             let host_name = self.host_name.clone();
-            self.workers.insert(
-                key,
-                thread::spawn(move || {
-                    if row["harness"] == "human" {
-                        let Ok(lock) = state.registration_lock(&slot.name) else {
-                            return;
-                        };
-                        let Ok(_guard) = lock.lock() else {
-                            return;
-                        };
-                        let Ok(Some(current)) =
-                            state.listener(&slot.name, string(&row, "listener_id"))
-                        else {
-                            return;
-                        };
-                        if slot.closed.load(Ordering::Acquire)
-                            || current["status"] != "ACTIVE"
-                            || current["binding_generation"] != row["binding_generation"]
-                            || current["owner_token"] != row["owner_token"]
-                        {
-                            return;
-                        }
-                        if let Err(error) = Self::heartbeat_human(
-                            &slot,
-                            &host_id,
-                            &row,
-                            &machine_name,
-                            &host_name.current(),
-                        ) {
-                            if error.starts_with("STALE_GENERATION:") {
-                                let _ = slot.with_current(|| {
-                                    state.fence_listener_for(&row, "fenced_before_dispatch")
-                                });
-                            }
-                            return;
-                        }
-                    } else {
-                        let channel = format!("{}:{}", host_id, string(&row, "harness"));
-                        if !Self::heartbeat_agent(&state, &slot, &host_id, &channel, &row)
-                            .unwrap_or(false)
-                        {
-                            return;
-                        }
-                    }
-                    if let Err(error) =
-                        poll_listener(&state, &slot, &row, plugin.as_ref(), &state_dir, |_| {})
+            let worker = spawn_worker(move || {
+                if row["harness"] == "human" {
+                    let Ok(lock) = state.registration_lock(&slot.name) else {
+                        return;
+                    };
+                    let Ok(_guard) = lock.lock() else {
+                        return;
+                    };
+                    let Ok(Some(current)) = state.listener(&slot.name, string(&row, "listener_id"))
+                    else {
+                        return;
+                    };
+                    if slot.closed.load(Ordering::Acquire)
+                        || current["status"] != "ACTIVE"
+                        || current["binding_generation"] != row["binding_generation"]
+                        || current["owner_token"] != row["owner_token"]
                     {
-                        if !slot.closed.load(Ordering::SeqCst) {
-                            eprintln!("cito receiver {}: {error}", slot.name);
-                        }
+                        return;
                     }
-                }),
-            );
+                    if let Err(error) = Self::heartbeat_human(
+                        &slot,
+                        &host_id,
+                        &row,
+                        &machine_name,
+                        &host_name.current(),
+                    ) {
+                        if error.starts_with("STALE_GENERATION:") {
+                            let _ = slot.with_current(|| {
+                                state.fence_listener_for(&row, "fenced_before_dispatch")
+                            });
+                        }
+                        return;
+                    }
+                } else {
+                    let channel = format!("{}:{}", host_id, string(&row, "harness"));
+                    if !Self::heartbeat_agent(&state, &slot, &host_id, &channel, &row)
+                        .unwrap_or(false)
+                    {
+                        return;
+                    }
+                }
+                if let Err(error) =
+                    poll_listener(&state, &slot, &row, plugin.as_ref(), &state_dir, |_| {})
+                {
+                    if !slot.closed.load(Ordering::SeqCst) {
+                        eprintln!("cito receiver {}: {error}", slot.name);
+                    }
+                }
+            })?;
+            self.hubs
+                .entry(key.0.clone())
+                .or_default()
+                .observations
+                .insert(
+                    key.1.clone(),
+                    (revision, Instant::now() + Duration::from_secs(30)),
+                );
+            self.workers.insert(key, worker);
         }
         self.update_discovery_demand();
         let live = self.live_receivers()?;
@@ -526,7 +523,7 @@ impl DaemonService {
             if targets.is_empty() {
                 continue;
             }
-            probe.worker = Some(thread::spawn(move || {
+            probe.worker = Some(spawn_worker(move || {
                 let row = &targets[0].0;
                 let result = crate::core::receiver::plugin_request(
                     &plugin,
@@ -547,7 +544,7 @@ impl DaemonService {
                 }
                 wake_daemon();
                 quiet.then_some(observation)
-            }));
+            })?);
         }
         Ok(())
     }

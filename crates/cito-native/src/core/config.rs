@@ -381,6 +381,15 @@ impl ConfigSnapshot {
         config.remove("defaultScope");
         config.remove("hub_order");
         config.remove("pending_hub_rename");
+        if config
+            .get("host_name")
+            .is_some_and(|value| validate_host_name(value).is_err())
+        {
+            config.remove("host_name");
+        }
+        if crate::support::resolve_daemon_port(None, config.get("daemonPort")).is_err() {
+            config.remove("daemonPort");
+        }
         config.remove("launch_at_login");
         config.remove("global_shortcut");
         config.insert("default_hub".into(), json!("local"));

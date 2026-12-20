@@ -457,13 +457,17 @@ impl HubAccess {
         }
         let offline_url = if client.is_none() && row.as_ref().is_none_or(|r| r["hub_url"].is_null())
         {
-            // Disabled Hubs have no live slot; their normalized configuration
-            // still identifies the only target a deferred detach may affect.
-            let raw = self.raw_config()?;
-            let (_, hubs, _) =
-                crate::core::config::try_normalize_existing_config(Some(&raw.to_string()))?;
-            hubs.get(hub)
-                .map(|h| crate::core::config::configured_hub_url(h).to_owned())
+            // A damaged config must not prevent local retirement. Without a
+            // known endpoint we cannot safely enqueue a remote detach.
+            self.raw_config()
+                .and_then(|raw| {
+                    crate::core::config::try_normalize_existing_config(Some(&raw.to_string()))
+                })
+                .ok()
+                .and_then(|(_, hubs, _)| {
+                    hubs.get(hub)
+                        .map(|h| crate::core::config::configured_hub_url(h).to_owned())
+                })
         } else {
             None
         };

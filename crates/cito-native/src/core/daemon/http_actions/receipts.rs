@@ -152,7 +152,9 @@ pub(super) fn settle_action(
             s.emit(frame);
         }
     }
-    if action["op"] == "paste_hub_invite" && action["parse_only"] == true {
+    if (action["op"] == "paste_hub_invite" && action["parse_only"] == true)
+        || (action["op"] == "get_snapshot" && action["read_only"] == true)
+    {
         return result;
     }
     if refreshes_setup(action) && failure.is_none() {
@@ -254,6 +256,8 @@ impl DaemonService {
                 Ok(Ok(Some(workers))) => {
                     // The reset owns admission until all retired workers have exited.
                     let s = (*guard).borrow_mut();
+                    let engine = s.local.clone();
+                    let listener = s.host_server.take();
                     let mut activity = s.session_activity.take();
                     let check = s.retire_update_check();
                     drop(guard);
@@ -263,6 +267,7 @@ impl DaemonService {
                     for worker in workers {
                         let _ = worker.join();
                     }
+                    engine.shutdown_before(|| drop(listener));
                     let shutdown = activity.as_mut().map(|a| a.shutdown()).transpose();
                     guard = owner
                         .lock()
@@ -296,7 +301,7 @@ impl DaemonService {
         let s = (*guard).borrow_mut();
         let result = result
             .map(|value| match string(operation, "op") {
-                "setup_disconnect_all" => committed_projection(value, s.reload_slots()),
+                "setup_disconnect_all" => committed_projection(value, s.reload_current()),
                 _ => value,
             })
             .map(|mut value| {
@@ -545,6 +550,7 @@ impl DaemonService {
                     Ok(_) => {
                         self.clear_hub_error(&hub);
                     }
+                    Err(_) if self.hub_control(&hub).is_none() => continue,
                     Err(error) => {
                         let transient = matches!(
                             action_error_code(error),
@@ -620,7 +626,6 @@ impl DaemonService {
             hub.observations.clear();
         }
         self.active_settings_hub = None;
-        self.local.shutdown_before(|| drop(self.host_server.take()));
         self.cancel_logins();
         self.join_recoveries();
         (|| -> Result<(), String> {

@@ -60,6 +60,21 @@ pub(super) mod tests;
 use super::identity::listener_id;
 mod ui_ipc;
 
+fn spawn_worker<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<thread::JoinHandle<T>, String> {
+    thread::Builder::new()
+        .spawn(work)
+        .map_err(|e| format!("Cannot start daemon worker: {e}"))
+}
+
+#[cfg(test)]
+fn test_worker<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> thread::JoinHandle<T> {
+    spawn_worker(work).expect("start fixture worker")
+}
+
 fn try_registration(lock: &Mutex<()>) -> Result<Option<std::sync::MutexGuard<'_, ()>>, String> {
     match lock.try_lock() {
         Ok(guard) => Ok(Some(guard)),
@@ -272,6 +287,8 @@ pub struct DaemonService {
     closing: bool,
     purging: bool,
     host_server: Option<super::hub::HubServer>,
+    host_draining: bool,
+    host_checks: HashMap<host_hub::HostLookup, bool>,
     applied_host_config: Option<Value>,
     active_settings_hub: Option<String>,
     menu_open: bool,
@@ -324,21 +341,7 @@ impl DaemonService {
         }
         let plugins = &active_plugins;
         let (state, local) = Self::open_databases(config)?;
-        let host_path = config.state_dir.join("host-id");
-        let host_id = match fs::read_to_string(&host_path) {
-            Ok(s) => s.trim().to_string(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let s = random_uuid_v4();
-                fs::write(&host_path, &s).map_err(|e| e.to_string())?;
-                s
-            }
-            Err(e) => return Err(e.to_string()),
-        };
-        if !crate::is_valid_transcript_uuid(&host_id) {
-            return Err("Invalid host-id UUID".into());
-        }
-        fs::set_permissions(&host_path, fs::Permissions::from_mode(0o600))
-            .map_err(|e| e.to_string())?;
+        let host_id = crate::plugins::ensure_host_id(&config.state_dir)?;
         let mut service = Self {
             updates: DaemonUpdates::new(),
             access: HubAccess {
@@ -369,6 +372,8 @@ impl DaemonService {
             closing: false,
             purging: false,
             host_server: None,
+            host_draining: false,
+            host_checks: HashMap::new(),
             applied_host_config: None,
             active_settings_hub: None,
             menu_open: false,
@@ -440,13 +445,16 @@ impl DaemonService {
                     done: entry.done.clone(),
                     completion: self.setup_completion.clone(),
                 };
-                entry.worker = Some((
-                    generation,
-                    thread::spawn(move || {
-                        let _notice = notice;
-                        super::setup::try_inspect_plugin_setup(&plugin)
-                    }),
-                ));
+                match thread::Builder::new().spawn(move || {
+                    let _notice = notice;
+                    super::setup::try_inspect_plugin_setup(&plugin)
+                }) {
+                    Ok(worker) => entry.worker = Some((generation, worker)),
+                    Err(error) => {
+                        entry.value = Some(Err(format!("Cannot start setup inspection: {error}")));
+                        changed = true;
+                    }
+                }
             }
         }
         if changed && self.ui.is_some() {
@@ -581,8 +589,8 @@ impl DaemonService {
         }
         let target = crate::support::publication_target(&self.config.config_path)?;
         crate::core::config::with_config_lock(&target, || {
-            let mut raw = match fs::read_to_string(&target) {
-                Ok(text) => serde_json::from_str(&text)
+            let mut raw = match crate::support::read_regular(&target) {
+                Ok(text) => serde_json::from_slice(&text)
                     .map_err(|e| format!("INVALID_INPUT: Invalid config: {e}"))?,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
                 Err(error) => return Err(error.to_string()),

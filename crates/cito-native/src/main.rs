@@ -1,7 +1,8 @@
 use cito_native::{core::cli, daemon, extract_jsonrpc_from_http_body, hub, plugins, setup};
 
 use plugins::{
-    ensure_daemon, http_post_mcp, load_native_config, load_native_config_only, CITO_VERSION,
+    ensure_daemon, http_post_mcp_cancellable, load_native_config, load_native_config_only,
+    CITO_VERSION,
 };
 use serde_json::{json, Value};
 use std::env;
@@ -469,11 +470,11 @@ fn run_mcp_stdio() -> Result<(), String> {
             if STDIO_STOP.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err("MCP transport stopped".into());
             }
-            // v115 Wave 2 wires core::plugins::http_post_mcp_cancellable
-            http_post_mcp(
+            http_post_mcp_cancellable(
                 current.daemon_port,
                 &req.to_string(),
                 Duration::from_secs(60),
+                &|| STDIO_STOP.load(Ordering::Acquire),
             )
         });
         if STDIO_STOP.load(Ordering::Acquire) {
@@ -569,8 +570,8 @@ fn main() {
             daemon::run_daemon(&config, &plugins);
         }
         Some("listen" | "unlisten" | "rename" | "status" | "find" | "send" | "inbox") => {
-            let (config, plugins) =
-                load_native_config().unwrap_or_else(|e| cli::exit_cli_error("cito", &e));
+            let (config, plugins) = plugins::load_native_config_readonly()
+                .unwrap_or_else(|e| cli::exit_cli_error("cito", &e));
             daemon::run_cli_command(&args[1], &args[2..], &config, &plugins);
         }
         Some("mcp-stdio") | None => {

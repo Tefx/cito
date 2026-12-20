@@ -111,6 +111,39 @@ fn search_address_facets_require_a_matching_hub_node() {
     assert!(!matches(&different));
 }
 
+fn fit_find_page(result: &mut Value, rows: &mut Vec<Value>, cap: usize) -> Result<(), String> {
+    use std::fmt::Write;
+    const TOO_LARGE: &str =
+        "INVALID_INPUT: Directory result exceeds the MCP response limit; narrow your search";
+    let mut budget = TextBudget(cap);
+    write!(budget, "{result}").map_err(|_| TOO_LARGE)?;
+    for (index, row) in rows.iter().enumerate() {
+        let separator = if index == 0 { "" } else { "," };
+        if write!(budget, "{separator}{row}").is_err() {
+            if index == 0 {
+                return Err(TOO_LARGE.into());
+            }
+            rows.truncate(index);
+            result["shown_count"] = json!(index);
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn find_page_counts_the_escaped_wire_and_never_splits_a_row() {
+    let row = json!({"title":"a\"é\\\n".repeat(12)});
+    let mut rows = vec![row.clone(), row.clone()];
+    let mut result = json!({"shown_count":2,"matched_count":9,"listeners":[],"warnings":["\\"]});
+    let expected = json!({"shown_count":1,"matched_count":9,"listeners":[row],"warnings":["\\"]});
+    let cap = json!(expected.to_string()).to_string().len() - 2;
+    assert!(fit_find_page(&mut result, &mut rows, cap - 1).is_err());
+    fit_find_page(&mut result, &mut rows, cap).unwrap();
+    result["listeners"] = Value::Array(rows);
+    assert_eq!(result, expected);
+}
+
 impl HubAccess {
     pub(super) fn find_listeners(
         &self,
@@ -187,7 +220,8 @@ impl HubAccess {
                     route.is_ok_and(|target| target.is_none_or(|hub| hub == name.as_str()))
                 })
                 .map(|(_, slot)| {
-                    let worker = scope.spawn(move || self.directory_flights.refresh(slot));
+                    let worker = thread::Builder::new()
+                        .spawn_scoped(scope, move || self.directory_flights.refresh(slot));
                     (slot, worker)
                 })
                 .collect();
@@ -196,9 +230,15 @@ impl HubAccess {
                 .map(|(slot, worker)| {
                     (
                         slot,
-                        worker.join().unwrap_or_else(|_| {
-                            Err("HUB_UNAVAILABLE: Directory worker failed".into())
-                        }),
+                        worker
+                            .map_err(|e| {
+                                format!("HUB_UNAVAILABLE: Cannot start directory worker: {e}")
+                            })
+                            .and_then(|worker| {
+                                worker.join().unwrap_or_else(|_| {
+                                    Err("HUB_UNAVAILABLE: Directory worker failed".into())
+                                })
+                            }),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -546,9 +586,15 @@ impl HubAccess {
                 }
             }
         }
-        Ok((
-            json!({"ok":true,"shown_count":rows.len(),"listeners":rows,"warnings":warnings,"matched_count":matched_count,"online_count":online_count}),
-            retry_auth,
-        ))
+        let mut result = json!({"ok":true,"shown_count":rows.len(),"listeners":[],"warnings":warnings,"matched_count":matched_count,"online_count":online_count});
+        if ui_filters.is_none() {
+            // Leave room for the largest request ID and the JSON-RPC envelope.
+            let cap = crate::core::http_client::RPC_BODY_LIMIT as usize
+                - super::super::ui_ipc::REQUEST_LIMIT
+                - 1024;
+            fit_find_page(&mut result, &mut rows, cap)?;
+        }
+        result["listeners"] = Value::Array(rows);
+        Ok((result, retry_auth))
     }
 }

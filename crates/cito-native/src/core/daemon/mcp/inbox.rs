@@ -112,18 +112,6 @@ impl DaemonService {
         };
         // MCP embeds the JSON payload as a string. Count the escaped wire bytes;
         // reserve 1 MiB for the request ID and headroom for framing and metadata.
-        struct TextBudget(usize);
-        impl std::fmt::Write for TextBudget {
-            fn write_str(&mut self, s: &str) -> std::fmt::Result {
-                // The inner JSON serializer already escaped control characters.
-                let escapes = s.bytes().filter(|b| matches!(b, b'"' | b'\\')).count();
-                self.0 = self
-                    .0
-                    .checked_sub(s.len() + escapes)
-                    .ok_or(std::fmt::Error)?;
-                Ok(())
-            }
-        }
         use std::fmt::Write;
         let mut remaining = INBOX_SIGNAL_BYTES;
         let mut signals = Vec::new();
@@ -370,7 +358,12 @@ impl DaemonService {
                     }
                 }
             };
-            self.workers.insert(worker_key, thread::spawn(flush));
+            match thread::Builder::new().spawn(flush) {
+                Ok(worker) => {
+                    self.workers.insert(worker_key, worker);
+                }
+                Err(error) => eprintln!("cito: cannot start ACK flush: {error}"),
+            }
         }
     }
 }

@@ -1,4 +1,4 @@
-use super::DaemonService;
+use super::{host_hub, DaemonService};
 pub(super) use crate::core::config::host_hub_auth_mode;
 use crate::core::{
     auth::HubAuth,
@@ -8,35 +8,142 @@ use crate::core::{
     identity::string,
 };
 use serde_json::{json, Value};
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    borrow::BorrowMut,
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{Arc, Mutex, MutexGuard},
+};
 
-pub(super) struct HostHubConfig {
-    pub(super) address: SocketAddr,
-    auth: HubAuth,
+pub(super) enum HostChange {
+    Unchanged,
+    Replace(Option<PreparedHubServer>),
 }
 
-impl HostHubConfig {
-    pub(super) fn prepare(self, current: Option<&HubServer>) -> Result<PreparedHubServer, String> {
-        PreparedHubServer::prepare(self.address, Arc::new(self.auth), current)
-    }
-
-    pub(super) fn from_settings(settings: HostHubSettings) -> Result<Option<Self>, String> {
+impl HostChange {
+    pub(super) fn prepare(
+        settings: HostHubSettings,
+        current: Option<&HubServer>,
+    ) -> Result<Self, String> {
         if !settings.enabled {
-            return Ok(None);
+            return Ok(Self::Replace(None));
         }
         let mut auth = HubAuth::new(settings.mode, settings.token, None, None)?;
         auth.advertise_name(None)?;
-        Ok(Some(Self {
-            address: settings.address,
-            auth,
-        }))
+        PreparedHubServer::prepare(settings.address, Arc::new(auth), current)
+            .map(|s| Self::Replace(Some(s)))
     }
+
+    pub(super) fn address(&self, current: Option<&HubServer>) -> Option<SocketAddr> {
+        match self {
+            Self::Unchanged => current.map(|s| s.address),
+            Self::Replace(next) => next.as_ref().map(|s| s.address),
+        }
+    }
+
+    pub(super) fn apply<'a, S: BorrowMut<DaemonService>>(
+        self,
+        owner: &'a Mutex<S>,
+        mut guard: MutexGuard<'a, S>,
+    ) -> Result<MutexGuard<'a, S>, String> {
+        let Self::Replace(prepared) = self else {
+            return Ok(guard);
+        };
+        let s = (*guard).borrow_mut();
+        if let Some(old) = s.host_server.take() {
+            // Keep admission fenced until every old credential user has exited.
+            s.host_draining = true;
+            drop(guard);
+            drop(old);
+            guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+            (*guard).borrow_mut().host_draining = false;
+        }
+        let s = (*guard).borrow_mut();
+        if !s.closing && !super::shutdown_requested() {
+            s.install_host_server(prepared);
+        }
+        Ok(guard)
+    }
+}
+
+pub(super) type HostChecks = HashMap<host_hub::HostLookup, bool>;
+
+// Replace observations rather than accumulating historical DNS names. Bind
+// each answer to the exact listener and never resolve while holding service.
+pub(super) fn resolve_hosts(
+    raw: &Value,
+    address: Option<SocketAddr>,
+) -> Result<HostChecks, String> {
+    let mut checks = HostChecks::new();
+    if address.is_some() {
+        let (default, hubs, _) =
+            crate::core::config::try_normalize_existing_config(Some(&raw.to_string()))?;
+        let default = std::env::var("CITO_HUB")
+            .ok()
+            .filter(|h| !h.trim().is_empty())
+            .unwrap_or(default);
+        for (name, mut profile) in hubs {
+            for effective in [false, true] {
+                if effective {
+                    crate::plugins::apply_hub_url_override(&name, &default, &mut profile)?;
+                }
+                if let Err(lookup) = host_hub::classify_host(string(&profile, "url"), address) {
+                    checks
+                        .entry(lookup)
+                        .or_insert_with_key(host_hub::HostLookup::resolve);
+                }
+            }
+        }
+    }
+    Ok(checks)
+}
+
+pub(super) fn refresh_host<S: BorrowMut<DaemonService>>(owner: &Mutex<S>) -> Result<(), String> {
+    let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+    let s = (*guard).borrow_mut();
+    if s.closing || s.purging || s.host_draining {
+        return Ok(());
+    }
+    let raw = s.raw_config()?;
+    let (_, hubs, rest) =
+        crate::core::config::try_normalize_existing_config(Some(&raw.to_string()))?;
+    crate::plugins::validate_saved_profile(&hubs, raw.as_object().unwrap())?;
+    if let Ok(change) = s.prepare_host_reload(&rest["host_hub"]) {
+        guard = change.apply(owner, guard)?;
+    }
+    let address = (*guard)
+        .borrow_mut()
+        .host_server
+        .as_ref()
+        .map(|server| server.address);
+    drop(guard);
+    let checks = resolve_hosts(&raw, address)?;
+    let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+    let s = (*guard).borrow_mut();
+    if s.host_server.as_ref().map(|server| server.address) == address
+        && !s.purging
+        && s.raw_config()? == raw
+    {
+        s.host_checks = checks;
+    }
+    Ok(())
+}
+
+pub(super) fn own_host(
+    checks: &HostChecks,
+    url: &str,
+    address: Option<SocketAddr>,
+) -> Result<bool, String> {
+    host_hub::classify_host(url, address).or_else(|lookup| {
+        checks
+            .get(&lookup)
+            .copied()
+            .ok_or_else(|| "STALE_GENERATION: Shared Hub changed during discovery; retry".into())
+    })
 }
 
 impl DaemonService {
     pub(super) fn install_host_server(&mut self, prepared: Option<PreparedHubServer>) {
-        // Finish all workers using old credentials before accepting on the new generation.
-        self.host_server.take();
         self.host_server = prepared.map(|server| server.start(&self.local));
         self.reconcile_local_channels_active();
     }
@@ -51,18 +158,16 @@ impl DaemonService {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn sync_host_hub(&mut self, host: &Value) -> Result<(), String> {
-        if self.closing {
-            return Ok(());
-        }
-        let trust = crate::core::config::HubTrust::from_config(host.get("trust"), false)?;
-        for slot in self.slots.values().filter(|slot| slot.local.is_some()) {
-            slot.set_route_trust(trust);
-        }
+        let change = self.prepare_host_reload(host)?;
+        let owner = Mutex::new(self);
+        drop(change.apply(&owner, owner.lock().unwrap())?);
+        Ok(())
+    }
+
+    fn prepare_host_reload(&mut self, host: &Value) -> Result<HostChange, String> {
         let running = self.host_server.as_ref().is_some_and(HubServer::is_running);
-        if !running && self.host_server.is_some() {
-            self.install_host_server(None);
-        }
         let advertised_config = self
             .applied_host_config
             .as_ref()
@@ -71,9 +176,6 @@ impl DaemonService {
         if self.active_settings_hub.is_some()
             && matches!(string(advertised_config, "bind"), "" | "0.0.0.0" | "::")
         {
-            // Poll maintenance also runs when the probe wakes the daemon. A
-            // changed advertisement must invalidate an otherwise unchanged
-            // Settings frame (including a confirmed transition to offline).
             let observed = tailscale_advertised_host();
             let projected = self.last_ui_frame.lock().ok().and_then(|frame| {
                 let value = frame.as_ref()?["settings"]["host_hub"].get("tailscale_url")?;
@@ -94,43 +196,38 @@ impl DaemonService {
                 }
             }
         }
-        if self.host_socket_unchanged(host) {
-            self.applied_host_config = Some(host.clone());
-            // Restoring the applied config resolves reload errors, not rejected UI actions.
-            if matches!(self.host_hub_error, Some(super::HostHubError::Reload(_))) {
-                self.host_hub_error = None;
-            }
-            return Ok(());
-        }
-        // Pinning the port chosen for an ephemeral bind leaves the live socket and credentials unchanged.
-        if let (Some(server), Some(applied)) = (&self.host_server, &self.applied_host_config) {
-            let mut pinned = applied.clone();
-            if pinned.is_object() && pinned["port"] == 0 {
-                pinned["port"] = json!(server.port());
-                if &pinned == host {
-                    self.applied_host_config = Some(pinned);
-                    self.host_hub_error = None;
-                    return Ok(());
+        // Pinning the selected ephemeral port does not rotate the listener.
+        let pinned = self
+            .host_server
+            .as_ref()
+            .filter(|s| s.is_running())
+            .zip(self.applied_host_config.as_ref())
+            .is_some_and(|(server, applied)| {
+                if applied["port"] != 0 {
+                    return false;
                 }
-            }
-        }
-        match HostHubSettings::from_value(host)
-            .and_then(HostHubConfig::from_settings)
-            .and_then(|settings| {
-                settings
-                    .map(|s| s.prepare(self.host_server.as_ref()))
-                    .transpose()
-            }) {
-            Ok(prepared) => {
-                self.install_host_server(prepared);
-                self.applied_host_config = Some(host.clone());
+                let mut pinned = applied.clone();
+                pinned["port"] = json!(server.port());
+                pinned == *host
+            });
+        if self.host_socket_unchanged(host) || pinned {
+            self.applied_host_config = Some(host.clone());
+            if pinned || matches!(self.host_hub_error, Some(super::HostHubError::Reload(_))) {
                 self.host_hub_error = None;
-                Ok(())
             }
-            Err(error) => {
-                self.host_hub_error = Some(super::HostHubError::Reload(error.clone()));
-                Err(error)
-            }
+            return Ok(HostChange::Unchanged);
         }
+        let change = if host["enabled"] == false {
+            HostChange::Replace(None)
+        } else {
+            HostHubSettings::from_value(host)
+                .and_then(|settings| HostChange::prepare(settings, self.host_server.as_ref()))
+                .inspect_err(|error| {
+                    self.host_hub_error = Some(super::HostHubError::Reload(error.clone()))
+                })?
+        };
+        self.applied_host_config = Some(host.clone());
+        self.host_hub_error = None;
+        Ok(change)
     }
 }

@@ -1,6 +1,8 @@
 //! Daemon admission, listener loop, UI supervision and shutdown ordering.
 use super::*;
 
+const ACCEPT_BATCH: usize = 16;
+
 pub fn run_daemon(config: &NativeConfig, plugins: &LoadedPlugins) {
     if let Err(e) = run_daemon_inner(
         config,
@@ -105,7 +107,10 @@ pub(super) fn run_daemon_inner(
         if shutdown_requested() {
             break Ok(());
         }
-        loop {
+        for _ in 0..ACCEPT_BATCH {
+            if shutdown_requested() {
+                break 'running Ok(());
+            }
             match accept(&listener) {
                 Ok((stream, _)) => {
                     let s = service.clone();
@@ -113,6 +118,7 @@ pub(super) fn run_daemon_inner(
                     // are occupied. Every connection still has a hard outer bound.
                     if calls.iter().filter(|call| !call.is_finished()).count() >= 80 {
                         let mut stream = stream;
+                        let _ = stream.set_nonblocking(true);
                         respond(
                             &mut stream,
                             503,
@@ -120,7 +126,13 @@ pub(super) fn run_daemon_inner(
                         );
                     } else {
                         let endpoint = endpoint.clone();
-                        calls.push(thread::spawn(move || handle_http(stream, s, &endpoint)));
+                        match spawn_worker(move || handle_http(stream, s, &endpoint)) {
+                            Ok(call) => calls.push(call),
+                            Err(error) => {
+                                eprintln!("cito HTTP: {error}");
+                                break;
+                            }
+                        }
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -136,14 +148,19 @@ pub(super) fn run_daemon_inner(
             && poll_worker.is_none()
         {
             let service = Arc::clone(&service);
-            poll_worker = Some(thread::spawn(move || {
+            poll_worker = spawn_worker(move || {
+                if let Err(error) = host_server::refresh_host(&service) {
+                    eprintln!("cito host refresh: {error}");
+                }
                 if let Ok(mut s) = service.lock() {
                     s.poll_updates();
                     if let Err(e) = s.poll() {
                         eprintln!("cito poll: {e}");
                     }
                 }
-            }));
+            })
+            .inspect_err(|error| eprintln!("cito poll: {error}"))
+            .ok();
             last_poll = Instant::now();
             poll_requested = false;
         }
@@ -198,10 +215,16 @@ pub(super) fn run_daemon_inner(
             let ready = ui_ready.clone();
             // Process creation and waiting to attach the mailbox must not hold
             // up the accept loop, even if another request owns the service lock.
-            ui_launch = Some(thread::spawn(move || {
+            match spawn_worker(move || {
                 let _ = ready.send(spawn_ui(service));
                 wake_daemon();
-            }));
+            }) {
+                Ok(worker) => ui_launch = Some(worker),
+                Err(error) => {
+                    eprintln!("cito UI: {error}");
+                    ui_retry = Some(Instant::now() + ui_backoff.failed());
+                }
+            }
         }
         let mut pending_ui = Vec::new();
         for old in retired_ui.drain(..) {
@@ -236,15 +259,15 @@ pub(super) fn run_daemon_inner(
         }
         if fds[1].revents != 0 {
             let mut bytes = [0u8; 256];
-            // SAFETY: the read end is live and nonblocking; coalesced hints are drained together.
-            while unsafe {
+            // SAFETY: the read end is live and nonblocking. Bound wake work
+            // too: further bytes keep the pipe readable on the next tick.
+            unsafe {
                 libc::read(
                     read_pipe.as_raw_fd(),
                     bytes.as_mut_ptr().cast(),
                     bytes.len(),
-                )
-            } > 0
-            {}
+                );
+            }
             poll_requested = true;
         }
     };
@@ -271,6 +294,13 @@ pub(super) fn run_daemon_inner(
     for call in calls {
         let _ = call.join();
     }
+    // Closing is already fenced. Cancel the shared engine and drain its server
+    // and plugin processes without holding the action mutex.
+    let (engine, listener) = {
+        let mut s = service.lock().unwrap_or_else(|e| e.into_inner());
+        (s.local.clone(), s.host_server.take())
+    };
+    engine.shutdown_before(|| drop(listener));
     let mut session_activity = service.lock().ok().and_then(|mut s| {
         s.shutdown();
         s.session_activity.take()

@@ -83,6 +83,18 @@ impl ChannelInventory {
     }
     pub(super) fn refresh(&self, slot: &HubClient, observed_gen: u64) -> Result<(), String> {
         let _serial = self.serial.lock().map_err(|e| e.to_string())?;
+        self.refresh_locked(slot, observed_gen)
+    }
+    fn refresh_if_idle(&self, slot: &HubClient, observed_gen: u64) -> Result<(), String> {
+        // Keep a successful try-lock through the actual read. A busy owner
+        // publishes its own inventory; Settings can use the cache immediately.
+        match self.serial.try_lock() {
+            Ok(_serial) => self.refresh_locked(slot, observed_gen),
+            Err(std::sync::TryLockError::WouldBlock) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+    fn refresh_locked(&self, slot: &HubClient, observed_gen: u64) -> Result<(), String> {
         // A read queued behind an inventory request or mutation shares its result.
         let current = self.cached.lock().map_err(|e| e.to_string())?.completed_gen;
         if !slot.auth_valid() {
@@ -467,14 +479,16 @@ pub(super) fn dispatch_channel_action(
                     return Err("INVALID_INPUT: Unpair cannot reset the Hub service".into());
                 }
             }
-            s.reload_slots()?;
+            s.reload_current()?;
             let hub = action["hub"]
                 .as_str()
                 .unwrap_or(&s.config.default_hub)
                 .to_string();
             if kind == ChannelActionKind::Read {
                 s.active_settings_hub = Some(hub.clone());
-                s.refresh_available()?;
+                // Start discovery without waiting for providers while owning
+                // service. Their completion wakes the normal projection loop.
+                s.refresh_available_until(Instant::now())?;
             }
             if kind == ChannelActionKind::Mutation
                 && action.get("expected_authority").is_some_and(|expected| {
@@ -510,16 +524,6 @@ pub(super) fn dispatch_channel_action(
             }).transpose()?;
             let authority = s.hub_authority(&slot);
             let inventory = s.channel_inventory(&slot);
-            // Pure reads can use the cached projection while this slot's owner is
-            // busy. Its completion publishes fresh settings, without another RPC.
-            if kind == ChannelActionKind::Read
-                && matches!(
-                    inventory.serial.try_lock(),
-                    Err(std::sync::TryLockError::WouldBlock)
-                )
-            {
-                return Ok(s.open_settings_receipt(&hub, action));
-            }
             let observed_gen = inventory
                 .cached
                 .lock()
@@ -537,8 +541,8 @@ pub(super) fn dispatch_channel_action(
         // All waits and channel I/O use the shared per-hub owner without service.
         let mut result = match kind {
             ChannelActionKind::Read => inventory
-                .refresh(&slot, observed_gen)
-                .map(|_| json!({"ok":true})),
+                .refresh_if_idle(&slot, observed_gen)
+                .map(|()| json!({"ok":true})),
             ChannelActionKind::Mutation => {
                 inventory.mutate(&slot, &plugins, action, source.as_ref())
             }
@@ -565,7 +569,10 @@ pub(super) fn dispatch_channel_action(
                 "Shutting down after channel request".into(),
             );
         }
-        let reload = s.reload_slots();
+        if kind == ChannelActionKind::Read && s.active_settings_hub.as_deref() != Some(&slot.name) {
+            return Err("STALE_GENERATION: Settings request superseded".into());
+        }
+        let reload = s.reload_current();
         // Reload may replace authority even when it fails later. Check the live
         // slot before emitting any pairing/test payload from the original owner.
         let authority_changed = slot.closed.load(Ordering::SeqCst)
@@ -749,6 +756,30 @@ impl DaemonService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn settings_read_never_queues_behind_a_new_inventory_owner() -> Result<(), String> {
+        let mut fixture = super::super::event_tests::Fixture::new()?;
+        let slot = fixture.service.slot("local")?.clone();
+        let inventory = fixture.service.channel_inventory(&slot);
+        let observed = inventory.cached.lock().unwrap().completed_gen;
+        let owner = inventory.serial.lock().unwrap();
+        let (done, ready) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .spawn_scoped(scope, || {
+                    let _ = done.send(inventory.refresh_if_idle(&slot, observed));
+                })
+                .unwrap();
+            let result = ready.recv_timeout(Duration::from_secs(1));
+            drop(owner);
+            result.expect("Settings waited for the inventory owner")
+        })?;
+        assert_eq!(inventory.cached.lock().unwrap().completed_gen, observed);
+        inventory.refresh_if_idle(&slot, observed)?;
+        assert_eq!(inventory.cached.lock().unwrap().completed_gen, observed + 1);
+        Ok(())
+    }
+
     #[test]
     fn maintenance_warnings_do_not_commit_a_failed_channel_test() {
         let failed = after_channel_action(

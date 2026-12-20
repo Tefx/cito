@@ -63,8 +63,16 @@ impl UiMailbox {
         if let Some(key) = key.as_ref() {
             pending.retain(|(old, _)| old.as_ref() != Some(key));
         }
-        // The pipe writer drains independently of the daemon lock. Only superseded
-        // snapshots are replaceable; events and receipts have no overflow eviction.
+        // Do not evict receipts or block under service. A stalled UI must
+        // reconnect and resynchronize rather than continue after a lost result.
+        if pending.len() >= 256
+            || pending.iter().map(|(_, frame)| frame.len()).sum::<usize>() + bytes.len()
+                > 32 * 1024 * 1024
+        {
+            self.close_locked();
+            wake_daemon();
+            return false;
+        }
         pending.push_back((key, bytes));
         self.ready.notify_one();
         true
@@ -108,6 +116,10 @@ impl UiMailbox {
     pub(super) fn close(&self) {
         // The predicate and wait share this mutex so shutdown cannot lose its wake.
         let _pending = self.pending.lock();
+        self.close_locked();
+    }
+
+    fn close_locked(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.reopens.lock().unwrap().clear();
         self.ready.notify_all();
@@ -168,7 +180,7 @@ pub(super) fn spawn_ui_binary(
     let output = child.stdout.take()?;
     let mailbox = Arc::new(UiMailbox::default());
     let output_mailbox = mailbox.clone();
-    let writer = thread::spawn(move || {
+    let writer = super::spawn_worker(move || {
         while let Some(bytes) = output_mailbox.next() {
             if input.write_all(&bytes).and_then(|_| input.flush()).is_err() {
                 output_mailbox.close();
@@ -177,6 +189,11 @@ pub(super) fn spawn_ui_binary(
             }
         }
     });
+    let Ok(writer) = writer else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
     let (ui_generation, config_path) = if let Ok(mut s) = service.lock() {
         s.set_ui(mailbox.clone());
         (s.ui_generation, s.config.config_path.clone())
@@ -188,16 +205,22 @@ pub(super) fn spawn_ui_binary(
         return None;
     };
     let child_mailbox = mailbox.clone();
-    let reader = thread::spawn(move || {
+    let reader_service = service.clone();
+    let reader = super::spawn_worker(move || {
+        let service = reader_service;
         // An acknowledgement is a transport receipt, not the next UI action:
         // keep reading it even while the preceding action waits on a Hub.
-        let (actions, requests) = mpsc::channel();
+        let (actions, requests) = mpsc::sync_channel(256);
         let action_service = Arc::clone(&service);
-        let dispatcher = thread::spawn(move || {
+        let Ok(dispatcher) = super::spawn_worker(move || {
             for action in requests {
                 let _ = dispatch_action(&action_service, &action, Some(ui_generation));
             }
-        });
+        }) else {
+            mailbox.close();
+            wake_daemon();
+            return;
+        };
         let mut reader = BufReader::new(output);
         let mut logins: Vec<(String, Option<Arc<LoginRequest>>, thread::JoinHandle<()>)> =
             Vec::new();
@@ -287,7 +310,7 @@ pub(super) fn spawn_ui_binary(
                             action["expected_authority"].clone(),
                         );
                         mailbox.emit(frame);
-                    } else if actions.send(action).is_err() {
+                    } else if actions.try_send(action).is_err() {
                         break;
                     }
                 }
@@ -309,6 +332,18 @@ pub(super) fn spawn_ui_binary(
             let _ = login.join();
         }
     });
+    let Ok(reader) = reader else {
+        child_mailbox.close();
+        if let Ok(mut s) = service.lock() {
+            if s.ui_generation == ui_generation {
+                s.disconnect_ui();
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = writer.join();
+        return None;
+    };
     Some(UiChild {
         mailbox: child_mailbox,
         child,

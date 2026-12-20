@@ -764,6 +764,23 @@ fn paused_discovery_skips_unconfigured_providers_and_refreshes_on_snapshot_and_m
     f.service.poll()?;
     assert!(f.calls("discover_sessions").is_empty());
     let mut previous = f.service.snapshot()?["directory_revision"]["by_hub"]["local"].clone();
+    let observed = f.service.hubs["local"]
+        .observations
+        .get(&HubWorker::Directory)
+        .copied();
+    assert!(observed.is_some());
+    let read = f
+        .service
+        .action(&json!({"op":"get_snapshot","read_only":true}))?;
+    assert_eq!(read["directory_revision"]["by_hub"]["local"], previous);
+    assert!(f.calls("discover_sessions").is_empty());
+    assert_eq!(
+        f.service.hubs["local"]
+            .observations
+            .get(&HubWorker::Directory)
+            .copied(),
+        observed
+    );
     for (op, session) in [
         ("get_snapshot", "first"),
         ("open_menu", "second"),
@@ -1038,6 +1055,30 @@ print(json.dumps(dict(ok=True, configured=False, installed=True, paths=[])))
             .query("SELECT * FROM daemon_owner", &[])?
             .is_empty());
         assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
+        if fault == "poll" {
+            // A permanently readable socket must yield to the shutdown pipe.
+            let accepted = std::cell::Cell::new(0);
+            run_daemon_inner(
+                &config,
+                &LoadedPlugins {
+                    plugins: vec![],
+                    rejected_ids: Default::default(),
+                },
+                |listener| {
+                    accepted.set(accepted.get() + 1);
+                    assert!(accepted.get() <= 32, "accept starved the poll tick");
+                    let _peer = std::net::TcpStream::connect(listener.local_addr()?)?;
+                    listener.accept()
+                },
+                |_, _| {
+                    assert!(accepted.get() > 0);
+                    // SAFETY: this daemon has installed its handler in the isolated child.
+                    assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+                    Ok(true)
+                },
+            )?;
+            assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
+        }
     }
     Ok(())
 }
@@ -1698,7 +1739,7 @@ fn ui_directory_open_is_async_and_superseded_without_blocking_close_directory() 
     };
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
-    let server = thread::spawn(move || -> Result<(), String> {
+    let server = super::test_worker(move || -> Result<(), String> {
         let mut stream = crate::core::http_boundary::accept_test_client(&listener)?;
         stream
             .set_read_timeout(Some(Duration::from_secs(3)))

@@ -155,50 +155,93 @@ pub(super) fn lan_advertised_host(bind: &str) -> String {
     if let Some(ip) = routed_ip {
         return ip.to_string();
     }
-    let hostname = os_host_name();
-    if !hostname.is_empty()
-        && (hostname.as_str(), 0)
-            .to_socket_addrs()
-            .is_ok_and(|mut addresses| {
-                addresses.any(|addr| !addr.ip().is_loopback() && !addr.ip().is_unspecified())
-            })
-    {
-        return hostname;
+    // Fall back to a local interface, not synchronous hostname resolution
+    // from the Settings projection. A loopback-only host advertises loopback.
+    let mut list = std::ptr::null_mut();
+    // SAFETY: getifaddrs owns the linked list until the matching freeifaddrs.
+    unsafe {
+        if libc::getifaddrs(&mut list) == 0 {
+            let mut cursor = list;
+            let mut fallback = None;
+            while let Some(interface) = cursor.as_ref() {
+                cursor = interface.ifa_next;
+                if interface.ifa_flags & libc::IFF_UP as u32 != 0
+                    && interface
+                        .ifa_addr
+                        .as_ref()
+                        .is_some_and(|a| a.sa_family as i32 == libc::AF_INET)
+                {
+                    let addr = &*interface.ifa_addr.cast::<libc::sockaddr_in>();
+                    let ip = std::net::Ipv4Addr::from(addr.sin_addr.s_addr.to_ne_bytes());
+                    if !ip.is_loopback() && !ip.is_unspecified() {
+                        fallback = Some(ip);
+                        break;
+                    }
+                }
+            }
+            libc::freeifaddrs(list);
+            if let Some(ip) = fallback {
+                return ip.to_string();
+            }
+        }
     }
     "127.0.0.1".into()
 }
 
 pub(super) const OWN_HUB_ERROR: &str = "INVALID_INPUT: This invite code belongs to this host's own shared Hub (already active as 'local'). Use it in Cito on another host to connect.";
 
+fn reaches(bind: IpAddr, ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    bind.to_canonical() == ip
+        || (bind.is_unspecified()
+            && (bind.is_ipv4() == ip.is_ipv4()
+                || (bind.is_ipv6()
+                    && UdpSocket::bind("[::]:0")
+                        .and_then(|s| s.connect("[::ffff:127.0.0.1]:9"))
+                        .is_ok()))
+            && (ip.is_loopback() || UdpSocket::bind((ip, 0)).is_ok()))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub(super) struct HostLookup(String, SocketAddr);
+
+impl HostLookup {
+    pub(super) fn resolve(&self) -> bool {
+        let (host, port) = (self.0.as_str(), self.1.port());
+        #[cfg(test)]
+        if let Some(ip) = super::daemon::tests::resolve_self_join_host(host, port) {
+            return reaches(self.1.ip(), ip);
+        }
+        (host, port)
+            .to_socket_addrs()
+            .is_ok_and(|mut addrs| addrs.any(|a| reaches(self.1.ip(), a.ip())))
+    }
+}
+
 pub(super) fn is_own_host_hub_url(url_str: &str, address: Option<SocketAddr>) -> bool {
+    classify_host(url_str, address).unwrap_or_else(|lookup| lookup.resolve())
+}
+
+// IP literals are decidable at admission. Only possible self hostnames need DNS.
+pub(super) fn classify_host(
+    url_str: &str,
+    address: Option<SocketAddr>,
+) -> Result<bool, HostLookup> {
     let Some(address) = address else {
-        return false;
+        return Ok(false);
     };
-    let port = address.port();
     let Ok(url) = url::Url::parse(url_str) else {
-        return false;
+        return Ok(false);
     };
-    if url.port_or_known_default() != Some(port) {
-        return false;
+    if url.port_or_known_default() != Some(address.port()) {
+        return Ok(false);
     }
     let Some(host) = url.host_str() else {
-        return false;
+        return Ok(false);
     };
     let host = host.trim_matches(['[', ']']).trim_end_matches('.');
-    let bind = address.ip();
-    let reaches = |ip: IpAddr| {
-        let ip = ip.to_canonical();
-        bind.to_canonical() == ip
-            || (bind.is_unspecified()
-                && (bind.is_ipv4() == ip.is_ipv4()
-                    || (bind.is_ipv6()
-                        && UdpSocket::bind("[::]:0")
-                            .and_then(|s| s.connect("[::ffff:127.0.0.1]:9"))
-                            .is_ok()))
-                && (ip.is_loopback() || UdpSocket::bind((ip, 0)).is_ok()))
-    };
     if let Ok(ip) = host.parse() {
-        return reaches(ip);
+        return Ok(reaches(address.ip(), ip));
     }
     let hostname = os_host_name();
     let matches = |s: &str| host.eq_ignore_ascii_case(s.trim_end_matches('.'));
@@ -210,15 +253,9 @@ pub(super) fn is_own_host_hub_url(url_str: &str, address: Option<SocketAddr>) ->
         || host.to_ascii_lowercase().ends_with(".ts.net")
         || tailscale_advertised_host().as_deref().is_some_and(matches))
     {
-        return false;
+        return Ok(false);
     }
-    #[cfg(test)]
-    if let Some(ip) = super::daemon::tests::resolve_self_join_host(host, port) {
-        return reaches(ip);
-    }
-    (host, port)
-        .to_socket_addrs()
-        .is_ok_and(|mut addrs| addrs.any(|a| reaches(a.ip())))
+    Err(HostLookup(host.to_owned(), address))
 }
 
 pub(super) fn remote_endpoint(hub: &Value) -> Option<String> {
@@ -261,7 +298,9 @@ pub(crate) fn validate_hub_edit(
     } else {
         None
     };
-    validate_endpoints(raw, hubs, address, edited)
+    validate_endpoints(raw, hubs, edited, |url| {
+        Ok(is_own_host_hub_url(url, address))
+    })
 }
 
 pub(super) fn validate_hub_endpoints(
@@ -269,15 +308,23 @@ pub(super) fn validate_hub_endpoints(
     address: Option<SocketAddr>,
     edited: Option<&str>,
 ) -> Result<(), String> {
+    validate_hub_endpoints_with(raw, edited, |url| Ok(is_own_host_hub_url(url, address)))
+}
+
+pub(super) fn validate_hub_endpoints_with(
+    raw: &Value,
+    edited: Option<&str>,
+    own: impl Fn(&str) -> Result<bool, String>,
+) -> Result<(), String> {
     let (_, hubs, _) = crate::core::config::try_normalize_existing_config(Some(&raw.to_string()))?;
-    validate_endpoints(raw, hubs, address, edited)
+    validate_endpoints(raw, hubs, edited, own)
 }
 
 fn validate_endpoints(
     raw: &Value,
     hubs: serde_json::Map<String, Value>,
-    address: Option<SocketAddr>,
     edited: Option<&str>,
+    own: impl Fn(&str) -> Result<bool, String>,
 ) -> Result<(), String> {
     let global_user = std::env::var("CITO_USER")
         .ok()
@@ -293,7 +340,7 @@ fn validate_endpoints(
         let Some(url) = remote_endpoint(hub) else {
             continue;
         };
-        if name != "local" && is_own_host_hub_url(url.as_str(), address) {
+        if name != "local" && own(url.as_str())? {
             return Err(OWN_HUB_ERROR.into());
         }
         let user = hub["user"]

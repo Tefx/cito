@@ -1,8 +1,8 @@
 use super::{
     channels::{channel_action_kind, dispatch_channel_action},
     companion_projection::correlate_receipt,
-    host_hub::{admit_hub_invite, admit_invite_review, validate_hub_endpoints},
-    host_server::HostHubConfig,
+    host_hub::{admit_hub_invite, admit_invite_review},
+    host_server::{resolve_hosts, HostChange},
     mcp::{run_captured, Detaches, SendMode, ToolCall},
     request_shutdown, same_profile_authority, shutdown_requested, wake_daemon, ConfigSnapshot,
     DaemonService, HubWorker,
@@ -65,6 +65,19 @@ fn action_error_code(error: &str) -> Option<ErrorCode> {
 
 fn configured_hubs(snapshot: &ConfigSnapshot) -> Result<Map<String, Value>, String> {
     snapshot.normalized().map(|(_, hubs, _)| hubs)
+}
+
+fn validate_action_flags(action: &Value) -> Result<(), String> {
+    for raw in [
+        action,
+        &action["config"],
+        &action["reviewed_invite"],
+        &action["changes"],
+        &action["reviewed_invite"]["changes"],
+    ] {
+        crate::core::config::validate_hub_flags(raw)?;
+    }
+    Ok(())
 }
 
 fn action_hub(action: &Value) -> Result<&str, String> {
@@ -170,7 +183,7 @@ pub(super) fn dispatch_action(
             .is_none_or(std::thread::JoinHandle::is_finished)
         {
             let service = Arc::clone(service);
-            s.directory_worker = Some(std::thread::spawn(move || {
+            let worker = super::spawn_worker(move || {
                 while let Ok(mut guard) = service.lock() {
                     let Some((generation, request, action)) = guard.directory_pending.take() else {
                         guard.directory_worker.take();
@@ -179,7 +192,15 @@ pub(super) fn dispatch_action(
                     drop(guard);
                     run_directory_action(&service, &action, Some(generation), request);
                 }
-            }));
+            });
+            match worker {
+                Ok(worker) => s.directory_worker = Some(worker),
+                Err(error) => {
+                    s.directory_pending = None;
+                    s.emit(json!({"op":"error","error":error,"source_op":action["op"],"request_id":action["request_id"],"hub":action["hub"]}));
+                    return Err(error);
+                }
+            }
         }
         return Ok(json!({"ok":true}));
     }
@@ -384,9 +405,18 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
     ui: Option<u64>,
 ) -> Result<Value, String> {
     let op = string(action, "op");
+    if matches!(
+        op,
+        "setup_save_hub" | "paste_hub_invite" | "setup_toggle_hub" | "hub_action"
+    ) {
+        validate_action_flags(action)?;
+    }
     if op == "reopen_ui" {
         let wait = super::ui_ipc::ui_launch_enabled().then_some(Duration::from_secs(5));
         return reopen_ui(owner, action.get("request_id"), ui, wait);
+    }
+    if matches!(op, "setup_toggle_hub" | "hub_action") {
+        super::host_server::refresh_host(owner)?;
     }
     let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
     let s = (*guard).borrow_mut();
@@ -404,6 +434,27 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             s.emit_settings_receipt(action, &result, None);
         }
         return result;
+    }
+    if op == "set_host_hub" {
+        drop(guard);
+        let result = prepare::edit_host(owner, action, ui);
+        guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+        let s = (*guard).borrow_mut();
+        if s.validate_ui_generation(ui).is_err() {
+            return result;
+        }
+        if let Err(error) = &result {
+            s.host_hub_error = Some(super::HostHubError::Action(error.clone()));
+        }
+        return DaemonService::finish_action(
+            owner,
+            guard,
+            action,
+            action,
+            (None, Value::Null),
+            None,
+            result,
+        );
     }
     if op == "confirm_staged_restart" {
         return s.confirm_staged_restart(action, ui);
@@ -584,9 +635,6 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             discover_validated_hub(invite.draft, submitted["authMode"].is_string(), health)
                 .map(|(config, warning, health)| (config, trust_choice, warning, health))
         };
-        guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
-        let s = (*guard).borrow_mut();
-        s.check_action(ui)?;
         let prepared = discovered.and_then(|(config, trust_choice, warning, health)| {
             submitted["config"] = config;
             let target = HubSaveTarget::resolve(&submitted, &before, invited, replay.as_deref())?;
@@ -596,6 +644,40 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             .as_ref()
             .ok()
             .map(|(target, ..)| target.name.clone());
+        // Resolve the live and proposed authorities independently. A change in
+        // listener address invalidates both observations before publication.
+        let current_checks = resolve_hosts(&before, address)?;
+        let mut candidate_checks = resolve_hosts(&before, address)?;
+        if let Err(lookup) =
+            super::host_hub::classify_host(configured_hub_url(&submitted["config"]), address)
+        {
+            candidate_checks
+                .entry(lookup)
+                .or_insert_with_key(super::host_hub::HostLookup::resolve);
+        }
+        let disabling = submitted["config"]["autoListen"] == false;
+        let source = edited_hub(&submitted).or_else(|| resolved.clone());
+        // A concurrent enrollment may hold the registration lock through RPC.
+        // Wait with neither lock, then capture the current state (including reset).
+        let mut lock;
+        let registration = loop {
+            guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+            let s = (*guard).borrow_mut();
+            s.check_action(ui)?;
+            let Some(hub) = source
+                .as_ref()
+                .filter(|hub| disabling && prepared.is_ok() && s.hub_control(hub).is_some())
+            else {
+                break None;
+            };
+            lock = s.state.registration_lock(hub)?;
+            if let Some(held) = super::try_registration(&lock)? {
+                break Some(held);
+            }
+            drop(guard);
+            drop(lock.lock().map_err(|_| "Registration lock poisoned")?);
+        };
+        let s = (*guard).borrow_mut();
         if let (Some(name), Some(expected)) = (&resolved, action.get("expected_name")) {
             if op == "setup_save_hub" && action["name_explicit"] != true && expected != name {
                 let result = Ok(json!({"ok":false,"committed":false,
@@ -605,8 +687,17 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                 return result;
             }
         }
+        let mut detaches = Detaches::default();
         let result = prepared.and_then(|(target, trust_choice, warning, health)| {
-            s.reload_slots()?;
+            if s.host_server.as_ref().map(|server| server.address) != address {
+                return Err("STALE_GENERATION: Shared Hub changed during discovery; retry".into());
+            }
+            if s.raw_config()? != before {
+                return Err("INVALID_INPUT: Configuration changed during discovery; retry".into());
+            }
+            s.host_checks = current_checks;
+            s.reload_current()?;
+            s.host_checks = candidate_checks;
             let maintenance = s.save_hub(
                 &submitted,
                 &target,
@@ -619,7 +710,15 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             if let Some(warning) = warning {
                 receipt["warning"] = json!(warning);
             }
-            let projected = maintenance.and(s.reload_slots());
+            let retired =
+                if let Some(hub) = source.as_ref().filter(|_| disabling && replay.is_none()) {
+                    s.stop_discovery(hub);
+                    s.retire_auto_listeners(hub, &mut detaches)
+                } else {
+                    Ok(())
+                };
+            drop(registration);
+            let projected = maintenance.and(retired).and(s.reload_current());
             if projected.is_ok() && !matches!(health, super::HubProbeOutcome::Skipped) {
                 if let Some(hub) = resolved.as_ref().filter(|hub| {
                     s.slots.get(*hub).is_some_and(|slot| {
@@ -642,6 +741,20 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             }
             Ok(committed_projection(receipt, projected))
         });
+        let result = match result {
+            Ok(receipt) if !detaches.is_empty() => {
+                let access = s.access.clone();
+                let generation = s.ui_generation;
+                drop(guard);
+                let result = detaches.settle(receipt, false).execute(&access);
+                guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+                if (*guard).borrow_mut().ui_generation != generation {
+                    return result;
+                }
+                result
+            }
+            other => other,
+        };
         return DaemonService::finish_action(
             owner,
             guard,
@@ -665,14 +778,14 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
     let lifecycle = matches!(op, "setup_disconnect_all" | "unlisten_all")
         .then(|| s.config_snapshot())
         .transpose()?;
-    let recover = (op == "setup_disconnect_all"
-        || (op == "unlisten_all" && action["hub"].is_null()))
-        && lifecycle
-            .as_ref()
-            .is_some_and(|snapshot| configured_hubs(snapshot).is_err());
+    let recover = op == "setup_disconnect_all"
+        || (op == "unlisten_all" && action["hub"].is_null())
+            && lifecycle
+                .as_ref()
+                .is_some_and(|snapshot| configured_hubs(snapshot).is_err());
     let prepared =
         if matches!(op, "open_directory" | "query_directory") && action["mode"] != "activity" {
-            s.reload_slots().and_then(|()| {
+            s.reload_current().and_then(|()| {
                 s.begin_directory_request(action);
                 s.prepare_directory_call(action)
                     .map(|(work, scope)| (work, Some(scope)))
@@ -683,6 +796,9 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         };
     let mut authority = Value::Null;
     let (result, authority_changed) = match prepared {
+        Ok((ToolCall::Ready(value), _)) if op == "get_snapshot" && action["read_only"] == true => {
+            return Ok(value)
+        }
         Ok((ToolCall::Ready(value), _)) => (Ok(value), false),
         Err(error) => (Err(error), false),
         // The dispatcher may have reloaded a different profile since submission.
@@ -838,6 +954,9 @@ fn authority_bound_action(action: &Value) -> bool {
 impl DaemonService {
     fn check_action(&self, ui: Option<u64>) -> Result<(), String> {
         self.validate_ui_generation(ui)?;
+        if self.host_draining {
+            return Err("UNAVAILABLE: Shared Hub is restarting".into());
+        }
         if self.purging {
             return Err("STATE_ERROR: Local data reset in progress".into());
         }

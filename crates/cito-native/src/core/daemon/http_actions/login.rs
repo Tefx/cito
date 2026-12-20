@@ -36,6 +36,7 @@ impl LoginRequest {
         action: &Value,
     ) -> Result<Arc<Self>, String> {
         let received_at = Instant::now();
+        validate_action_flags(action)?;
         let mode = match action.get("login_mode") {
             None => RequestedLoginMode::Companion,
             Some(mode) if mode == "desktop" => RequestedLoginMode::LegacyDesktop,
@@ -63,6 +64,9 @@ impl LoginRequest {
     // Upgrade the pending request in place. Once the worker has sealed its
     // outcome a new switch needs its own request, not a coalesced receipt.
     pub(in crate::core::daemon) fn coalesce(&self, action: &Value) -> bool {
+        if validate_action_flags(action).is_err() {
+            return false;
+        }
         let mut intent = self.intent.lock().unwrap();
         let Some(current) = intent.as_mut() else {
             return false;
@@ -162,6 +166,9 @@ pub(super) fn run_login(
         RequestedLoginMode::Session(id) => Some(id),
         _ => None,
     };
+    if !cli && !hub_enabled(config) {
+        super::super::host_server::refresh_host(service)?;
+    }
     let (hub, config_path, state_dir, attempt, force_account_select, recovery) = {
         let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
         s.check_action(ui_generation)?;
@@ -199,15 +206,10 @@ pub(super) fn run_login(
             // The companion's explicit Sign In action also enables the Hub.
             s.mutate_config(|raw| {
                 check_profile()?;
-                set_profile_enabled(
-                    raw,
-                    &hub,
-                    true,
-                    s.host_server.as_ref().map(|server| server.address),
-                )
+                set_profile_enabled(&s, raw, &hub, true)
             })?;
         }
-        s.reload_slots()?;
+        s.reload_current()?;
         if !same_profile_authority(config, &s.slot(&hub)?.config) {
             return Err("STALE_GENERATION: Hub changed during login".into());
         }
@@ -336,7 +338,7 @@ pub(super) fn run_login(
     let (token, identity) = match result {
         Ok(credentials) => credentials,
         Err(error) => {
-            let _ = s.reload_slots();
+            let _ = s.reload_current();
             return Err(if !authority_current() {
                 "OIDC_LOGIN_TIMEOUT: Hub changed during login".into()
             } else if cancelled {
