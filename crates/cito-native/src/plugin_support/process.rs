@@ -138,7 +138,7 @@ pub fn process_has_tty(pid: u32) -> bool {
     descriptor_path(pid, 1).as_ref().is_some_and(terminal)
 }
 
-pub(super) fn same_user_process(pid: u32) -> bool {
+pub fn same_user_process(pid: u32) -> bool {
     #[cfg(target_os = "macos")]
     {
         // SAFETY: geteuid only reads process credentials.

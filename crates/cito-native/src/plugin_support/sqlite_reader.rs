@@ -53,6 +53,7 @@ pub(crate) mod sqlite {
             length: libc::c_int,
             destructor: Option<unsafe extern "C" fn(*mut libc::c_void)>,
         ) -> libc::c_int;
+        pub(crate) fn sqlite3_errcode(db: *mut libc::c_void) -> libc::c_int;
         pub(crate) fn sqlite3_step(stmt: *mut libc::c_void) -> libc::c_int;
         pub(crate) fn sqlite3_finalize(stmt: *mut libc::c_void) -> libc::c_int;
         pub(crate) fn sqlite3_column_count(stmt: *mut libc::c_void) -> libc::c_int;
@@ -60,6 +61,7 @@ pub(crate) mod sqlite {
             stmt: *mut libc::c_void,
             i: libc::c_int,
         ) -> *const libc::c_char;
+        pub(crate) fn sqlite3_column_type(stmt: *mut libc::c_void, i: libc::c_int) -> libc::c_int;
         pub(crate) fn sqlite3_column_text(stmt: *mut libc::c_void, i: libc::c_int) -> *const u8;
         pub(crate) fn sqlite3_column_bytes(stmt: *mut libc::c_void, i: libc::c_int) -> libc::c_int;
     }
@@ -115,6 +117,20 @@ fn sqlite_diagnostic(rc: i32) -> String {
     }
     .into()
 }
+pub(crate) fn sqlite_file_uri(absolute: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    // The next slash starts the path, even when the path itself starts with //.
+    let mut uri = String::from("file://");
+    for byte in absolute.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(*byte, b'/' | b'-' | b'_' | b'.' | b'~') {
+            uri.push(*byte as char);
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri
+}
+
 impl ReadOnlySqlite {
     pub fn open(path: &Path, budget: Duration) -> Result<Self> {
         let deadline = std::time::Instant::now() + budget;
@@ -124,7 +140,6 @@ impl ReadOnlySqlite {
         {
             return Err("Session database was not found".into());
         }
-        use std::os::unix::ffi::OsStrExt;
         let absolute = if path.is_absolute() {
             path.to_path_buf()
         } else {
@@ -132,15 +147,8 @@ impl ReadOnlySqlite {
                 .map_err(|_| "Cannot locate session database")?
                 .join(path)
         };
-        let mut uri = String::from("file:");
-        for byte in absolute.as_os_str().as_bytes() {
-            if byte.is_ascii_alphanumeric() || matches!(*byte, b'/' | b'-' | b'_' | b'.' | b'~') {
-                uri.push(*byte as char);
-            } else {
-                uri.push_str(&format!("%{byte:02X}"));
-            }
-        }
-        let path = std::ffi::CString::new(uri).map_err(|_| "Invalid session database path")?;
+        let path = std::ffi::CString::new(sqlite_file_uri(&absolute))
+            .map_err(|_| "Invalid session database path")?;
         {
             let mut db = std::ptr::null_mut();
             // SAFETY: path is a live C string, the output pointer is valid, and
@@ -224,20 +232,30 @@ impl ReadOnlySqlite {
                     }
                 }
                 if rc == 0 && !stmt.is_null() {
-                    loop {
+                    'step: loop {
                         rc = sqlite3_step(stmt);
                         if rc != 100 {
                             break;
                         }
                         let mut row = serde_json::Map::new();
                         for i in 0..sqlite3_column_count(stmt) {
-                            let key = std::ffi::CStr::from_ptr(sqlite3_column_name(stmt, i))
-                                .to_string_lossy()
-                                .into_owned();
-                            let p = sqlite3_column_text(stmt, i);
-                            let value = if p.is_null() {
+                            let key = sqlite3_column_name(stmt, i);
+                            if key.is_null() {
+                                rc = 7; // SQLITE_NOMEM: SQLite could not allocate a name.
+                                break 'step;
+                            }
+                            let key = std::ffi::CStr::from_ptr(key).to_string_lossy().into_owned();
+                            let value = if sqlite3_column_type(stmt, i) == 5 {
                                 Value::Null
                             } else {
+                                let p = sqlite3_column_text(stmt, i);
+                                if p.is_null() {
+                                    rc = sqlite3_errcode(self.db.get());
+                                    if matches!(rc, 0 | 100 | 101) {
+                                        rc = 1; // A non-NULL value could not be read.
+                                    }
+                                    break 'step;
+                                }
                                 let bytes = std::slice::from_raw_parts(
                                     p,
                                     sqlite3_column_bytes(stmt, i) as usize,

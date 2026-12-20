@@ -709,11 +709,68 @@ fn rpc_error_fails_closed_even_with_one_channel_and_preserves_frozen_retry() -> 
         text.lines().next(),
         Some("Cito · bob@other · Sender [signal_id: s] [trust: untrusted]")
     );
-    assert!(text.ends_with("\n\nmessage <s>"));
+    assert!(text.ends_with("\n\n```\nmessage <s>\n```"));
     assert_eq!(requests[0]["trust"], "untrusted");
     assert_eq!(requests[0]["signals"][0]["trust"], "untrusted");
     assert_eq!(f.rows()?[0]["state"], "DISPATCHED");
     assert!(f.rows()?[0]["acknowledged_at_ms"].is_number());
+    Ok(())
+}
+
+#[test]
+fn only_definitive_pre_effect_failure_recomputes_wake_trust_on_retry() -> Result<(), String> {
+    use crate::core::config::HubTrust;
+    for failure in [
+        "spawn",
+        "provider-rejected",
+        "receipt-lost",
+        "receipt-lost-then-spawn",
+        "receipt-lost-then-rejected",
+    ] {
+        let f = Fixture::seeded(&["s"])?;
+        f.client.set_route_trust(HubTrust::Trusted);
+        let spawn_failure = || {
+            let mut missing = f.plugin(DELIVER);
+            missing.command = vec![f.dir.join("missing-plugin").to_string_lossy().into_owned()];
+            assert!(f
+                .dispatch(&missing)
+                .unwrap_err()
+                .starts_with("PLUGIN_EXEC_FAILED:"));
+        };
+        let provider_rejected = || {
+            f.dispatch(&f.plugin("print(json.dumps({'ok':True,'outcome':'driver_unavailable','queue_written':False,'submission_rejected':True}))"))
+        };
+        let uncertain = failure.starts_with("receipt-lost");
+        if uncertain {
+            assert!(f.dispatch(&f.plugin("sys.exit(2)")).is_err());
+        }
+        if failure.ends_with("spawn") {
+            spawn_failure();
+        } else if failure.ends_with("rejected") {
+            provider_rejected()?;
+            f.state
+                .db
+                .execute("UPDATE wake_retries SET retry_at_ms=0", &[])?;
+            f.state.restore_passive("local", &f.row)?;
+        }
+        let before = f.rows()?.remove(0);
+        assert_eq!(before["card_trust"], "trusted");
+        assert_eq!(before["batch_submitted"], i64::from(uncertain), "{failure}");
+        assert!(!before["batch_card"].as_str().unwrap().contains("```"));
+        f.client.set_route_trust(HubTrust::Untrusted);
+        f.dispatch(&f.plugin(DELIVER))?;
+        let requests = f.requests()?;
+        let last = requests.last().ok_or("Missing retry request")?;
+        if uncertain {
+            assert_eq!(last["batch_id"], before["batch_id"], "{failure}");
+            assert_eq!(last["text"], before["batch_card"], "{failure}");
+        } else {
+            assert_ne!(last["batch_id"], before["batch_id"], "{failure}");
+            assert_eq!(last["trust"], "untrusted");
+            assert!(string(last, "text").ends_with("\n\n```\nmessage <s>\n```"));
+        }
+        assert_eq!(f.rows()?[0]["state"], "DISPATCHED");
+    }
     Ok(())
 }
 

@@ -42,7 +42,7 @@ fn plugin_request_owned(
     let mut claim_loss = None;
     let mut last_renew = Duration::ZERO;
     let mut checked_remote = false;
-    let mut progress = |elapsed: Duration| {
+    let mut check_progress = |elapsed: Duration| {
         if crate::core::signals::shutdown_requested() {
             return Err("Daemon is shutting down".into());
         }
@@ -150,21 +150,27 @@ fn plugin_request_owned(
         }
         Ok(())
     };
-    // Validate ownership before spawning, as well as before every pipe operation.
-    progress(Duration::ZERO).map_err(|message| WakeFailure {
+    // Preflight before spawn. The subprocess runner calls progress again only
+    // after spawn succeeds, before it can write the wake request to stdin.
+    check_progress(Duration::ZERO).map_err(|message| WakeFailure {
         message,
         claim_loss: None,
     })?;
-    if let (Some((state, row)), Some((client, _))) = (fence, renew) {
-        if let Some(batch) = row.get("wake_batch") {
-            client
-                .with_current(|| state.submit_wake_batch(row, batch, client.route_trust()))
-                .map_err(|message| WakeFailure {
-                    message,
-                    claim_loss: None,
-                })?;
+    let mut submitted = false;
+    let progress = |elapsed| {
+        check_progress(elapsed)?;
+        if !submitted {
+            if let (Some((state, row)), Some((client, _))) = (fence, renew) {
+                if let Some(batch) = row.get("wake_batch") {
+                    client.with_current(|| {
+                        state.submit_wake_batch(row, batch, client.route_trust())
+                    })?;
+                }
+            }
+            submitted = true;
         }
-    }
+        Ok(())
+    };
     let result = crate::plugins::plugin_request_with_progress(
         plugin,
         request,
@@ -529,6 +535,8 @@ fn dispatch_listener(
                     "batch_card",
                     "card_trust",
                     "remote_ingress",
+                    "retired_signal_id",
+                    "retired_hub_url",
                     "batch_submitted",
                     "batch_expires_at_ms",
                     "acknowledged_at_ms",
@@ -644,6 +652,17 @@ fn dispatch_listener(
                         false,
                         false,
                     )?;
+                    local.schedule_wake_retry_for(row, 1500)?;
+                }
+                "driver_unavailable"
+                    if result["submission_rejected"] == true
+                        && batch.iter().all(|row| {
+                            row["batch_submitted"] == 0 && row["queue_written"] == 0
+                        }) =>
+                {
+                    // A provider may prove rejection of this effect, but cannot
+                    // roll back an earlier attempt whose outcome was uncertain.
+                    local.reject_wake_submission(row, first)?;
                     local.schedule_wake_retry_for(row, 1500)?;
                 }
                 "driver_unavailable" => {

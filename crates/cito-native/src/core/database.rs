@@ -15,7 +15,6 @@ extern "C" {
     fn sqlite3_bind_null(stmt: *mut libc::c_void, index: i32) -> i32;
     fn sqlite3_bind_int64(stmt: *mut libc::c_void, index: i32, value: i64) -> i32;
     fn sqlite3_bind_double(stmt: *mut libc::c_void, index: i32, value: f64) -> i32;
-    fn sqlite3_column_type(stmt: *mut libc::c_void, column: i32) -> i32;
     fn sqlite3_column_int64(stmt: *mut libc::c_void, column: i32) -> i64;
     fn sqlite3_column_double(stmt: *mut libc::c_void, column: i32) -> f64;
     fn sqlite3_changes(db: *mut libc::c_void) -> i32;
@@ -73,9 +72,11 @@ impl Connection {
     }
     fn readonly_uri(path: &Path, query: &str) -> Result<Self, String> {
         let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
-        let mut uri = url::Url::from_file_path(absolute).map_err(|_| "Invalid SQLite path")?;
-        uri.set_query(Some(query));
-        Self::open(Path::new(uri.as_str()), 0x00000001 | 0x00000040)
+        let uri = crate::support::sqlite_file_uri(&absolute);
+        Self::open(
+            Path::new(&format!("{uri}?{query}")),
+            0x00000001 | 0x00000040,
+        )
     }
     pub(super) fn inspect<T>(
         path: &Path,
@@ -146,6 +147,16 @@ impl Connection {
             CStr::from_ptr(sqlite3_errmsg(self.raw))
                 .to_string_lossy()
                 .into_owned()
+        }
+    }
+    fn required_column<T>(&self, ptr: *const T, field: &str) -> Result<*const T, String> {
+        if ptr.is_null() {
+            Err(format!(
+                "Cannot read SQLite column {field}: {}",
+                self.error()
+            ))
+        } else {
+            Ok(ptr)
         }
     }
     fn prepare(&self, sql: &str) -> Result<Statement, String> {
@@ -273,9 +284,8 @@ impl Connection {
             // SAFETY: column pointers remain valid until the next step; copy each value now.
             unsafe {
                 for col in 0..sqlite3_column_count(stmt.0) {
-                    let name = CStr::from_ptr(sqlite3_column_name(stmt.0, col))
-                        .to_string_lossy()
-                        .into_owned();
+                    let name = self.required_column(sqlite3_column_name(stmt.0, col), "name")?;
+                    let name = CStr::from_ptr(name).to_string_lossy().into_owned();
                     let value = match sqlite3_column_type(stmt.0, col) {
                         1 => Value::Number(Number::from(sqlite3_column_int64(stmt.0, col))),
                         2 => Number::from_f64(sqlite3_column_double(stmt.0, col))
@@ -283,16 +293,15 @@ impl Connection {
                             .unwrap_or(Value::Null),
                         5 => Value::Null,
                         _ => {
-                            let p = sqlite3_column_text(stmt.0, col);
-                            let len = sqlite3_column_bytes(stmt.0, col).max(0) as usize;
-                            if p.is_null() {
-                                Value::String(String::new())
-                            } else {
-                                Value::String(
-                                    String::from_utf8_lossy(std::slice::from_raw_parts(p, len))
-                                        .into_owned(),
-                                )
-                            }
+                            // SQL NULL was handled above. Read any conversion
+                            // error before another SQLite call can replace it.
+                            let p =
+                                self.required_column(sqlite3_column_text(stmt.0, col), "text")?;
+                            let len = sqlite3_column_bytes(stmt.0, col) as usize;
+                            Value::String(
+                                String::from_utf8_lossy(std::slice::from_raw_parts(p, len))
+                                    .into_owned(),
+                            )
                         }
                     };
                     row.insert(name, value);
@@ -537,6 +546,9 @@ mod tests {
                     .map_err(|e| e.to_string())?;
                 }
                 assert!(!path.with_extension("sqlite-shm").exists());
+                let path = Path::new(&format!("/{}", path.display())).to_owned();
+                assert!(path.as_os_str().as_encoded_bytes().starts_with(b"//"));
+                assert!(crate::support::sqlite_file_uri(&path).starts_with("file:////"));
                 let reader = ReadOnlySqlite::open(&path, Duration::from_secs(1))?;
                 let rows = reader.rows("SELECT value FROM items ORDER BY rowid")?;
                 assert_eq!(rows.len(), if nonempty { 2 } else { 1 });
@@ -566,6 +578,41 @@ mod tests {
         std::fs::remove_dir_all(root).map_err(|e| e.to_string())?;
         result
     }
+    #[test]
+    fn sqlite_extraction_distinguishes_null_empty_text_and_errors() -> Result<(), String> {
+        let conn = Connection::open(Path::new(":memory:"), 6)?;
+        assert_eq!(
+            conn.query("SELECT NULL AS absent, '' AS empty, X'' AS empty_blob", &[])?,
+            [json!({"absent":null,"empty":"","empty_blob":""})]
+        );
+        // Exercise the NULL-pointer guard separately from SQL NULL dispatch.
+        // Apple SQLite may disable memory accounting/limits, so do not rely on
+        // a process-global allocator fault to get a NULL pointer from SQLite.
+        {
+            let stmt = conn.prepare("SELECT NULL")?;
+            // SAFETY: the statement is live and column zero is in range.
+            let ptr = unsafe {
+                assert_eq!(sqlite3_step(stmt.0), 100);
+                sqlite3_column_text(stmt.0, 0)
+            };
+            assert!(conn
+                .required_column(ptr, "text")
+                .unwrap_err()
+                .starts_with("Cannot read SQLite column text:"));
+        }
+        // The native engine reports a row evaluation error, not an empty value
+        // or a completed row. The same connection remains usable afterwards.
+        let error = conn
+            .query("SELECT abs(-9223372036854775808) AS invalid", &[])
+            .unwrap_err();
+        assert!(error.contains("integer overflow"), "{error}");
+        assert_eq!(
+            conn.query("SELECT 'ok' AS value", &[])?,
+            [json!({"value":"ok"})]
+        );
+        Ok(())
+    }
+
     #[test]
     fn rollback_and_utf8_bindings() -> Result<(), String> {
         let dir = std::env::temp_dir().join(format!("cito-sqlite-{}", std::process::id()));

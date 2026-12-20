@@ -550,11 +550,13 @@ export default function citoBridge(pi: BridgeAPI): void {
     // An idle host no longer owns the steering queue (for example after Escape).
     // While running, suppress repeated injection until settlement, not delivery.
     if (pending.has(batchId) && !ctx?.isIdle?.()) return unconfirmed;
+    // The API may throw after handing off to the steering queue. Reserve
+    // before crossing that boundary and do not turn a throw into a rejection.
+    pending.add(batchId);
+    if (pending.size > 200) pending.delete(pending.values().next().value!);
     pi.sendMessage({ customType: "cito-notification", content: req.content, display: true, details: { citoBatchId: batchId } },
       { triggerTurn: req.wake, deliverAs: req.wake ? "steer" : "followUp" });
     lastActiveMs = Date.now();
-    pending.add(batchId);
-    if (pending.size > 200) pending.delete(pending.values().next().value!);
     const appended = entry();
     return appended ? confirm(appended, false) : unconfirmed;
   }

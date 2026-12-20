@@ -28,6 +28,42 @@ fn is_desktop_process(command: &str) -> bool {
 }
 #[cfg(test)]
 #[test]
+fn tracked_queue_spawn_rejection_rolls_back_but_missing_receipt_keeps_reservation() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("cito-codex-test-{}", random_uuid_v4()));
+    std::fs::create_dir(&root).map_err(|e| e.to_string())?;
+    let result = (|| {
+        let bin = root.join("queue");
+        let bad_interpreter = root.join("missing-interpreter");
+        std::fs::write(&bin, format!("#!{}\n", bad_interpreter.display()))
+            .map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+        let req = json!({"op":"wake","session_id":"session","text":"wake payload","batch_id":"batch", "wake":false,"state_dir":root,
+            "env":{"HOME":root,"CITO_CODEX_HOME":root,"CITO_CODEX_BIN":bin}});
+        let ledger = activity_ledger_path(&req, "codex", "session");
+        let rejected = handle(&req)?;
+        assert_eq!(rejected["outcome"], "driver_unavailable");
+        assert_eq!(rejected["submission_rejected"], true);
+        assert_eq!(wake_receipts(&read_json(&ledger)?)?.lookup("batch"), None);
+
+        std::fs::write(&bin, "#!/bin/sh\nexit 2\n").map_err(|e| e.to_string())?;
+        let uncertain = handle(&req)?;
+        assert_eq!(uncertain["queue_written"], true);
+        assert_eq!(uncertain["insertion_unknown"], true);
+        assert!(uncertain.get("submission_rejected").is_none());
+        assert_eq!(
+            wake_receipts(&read_json(&ledger)?)?.lookup("batch"),
+            Some(WakeReceipt::InFlight)
+        );
+        Ok(())
+    })();
+    std::fs::remove_dir_all(root).map_err(|e| e.to_string())?;
+    result
+}
+
+#[cfg(test)]
+#[test]
 fn desktop_requires_the_app_executable_not_a_script_or_cli() {
     for app in ["ChatGPT", "Codex"] {
         let bin = format!("/Applications/{app}.app/Contents/MacOS/{app}");
@@ -1246,13 +1282,20 @@ pub fn handle(req: &Value) -> Result<Value> {
                                 (true, confirmed)
                             }
                             Err(failure) => {
-                                let reason = if abandon_effect(&path, batch, evicted, text).is_ok()
+                                // Err means the tracked insertion never reached the
+                                // queue, or the server explicitly rejected it. A
+                                // lost receipt instead returns Ok(false) above.
+                                let mut response = match abandon_effect(&path, batch, evicted, text)
                                 {
-                                    failure
-                                } else {
-                                    format!("{failure}; Cannot clear failed wake attribution")
+                                    Ok(()) => unavailable(&failure),
+                                    Err(_) => unavailable(&format!(
+                                        "{failure}; Cannot clear failed wake attribution"
+                                    )),
                                 };
-                                return Ok(unavailable(&reason));
+                                if batch.is_some() {
+                                    response["submission_rejected"] = json!(true);
+                                }
+                                return Ok(response);
                             }
                         }
                     }
