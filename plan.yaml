@@ -89884,7 +89884,7 @@ phases:
   - id: v114.hub-auth-leases-and-ledger
     name: Enforce Hub Principal KV/Lease Auth, Telegram Pairing Isolation, Idempotency,
       Audit/Admission & Startup Lock (B1-02, B1-05, B1-08..B1-11)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-02 Hub & Leases]: Bind OIDC KV writes of canonical\
       \ Node/Human keys, `public_id`, and `from.listener_id` to the authenticated\
@@ -89953,10 +89953,12 @@ phases:
     - v114.auth-http-protocol
     - v114.sqlite-state-and-wake-fence
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-20T11:32:52.698935Z'
   - id: v114.daemon-auth-and-mcp-boundary
     name: Authenticate Loopback Daemon Control/Snapshot Endpoints, Whitelist setup
       --status --json & Harden Daemon MCP/OIDC (B1-01, B1-03..09 Daemon)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-01 Daemon Local Auth & Process Ownership]:\n\
       \  1. Authenticate local loopback daemon control/snapshot endpoints (`daemon/mod*`,\
@@ -90020,6 +90022,8 @@ phases:
     - v114.auth-http-protocol
     - v114.sqlite-state-and-wake-fence
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-20T11:32:52.699411Z'
   - id: v114.domain-a-tests-and-consolidation
     name: Add Domain A Integration Tests (B1-01..B1-12) & Run V114 Consolidation Barrier
     status: pending
