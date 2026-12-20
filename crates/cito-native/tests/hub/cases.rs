@@ -269,6 +269,41 @@ fn signal_references_share_a_raw_utf8_byte_budget() {
 }
 
 #[test]
+fn committed_msg_id_replays_before_checking_a_disappeared_target() {
+    let dir = temp();
+    let e = test_engine(&dir);
+    e.pause_worker();
+    put(&e, "target", "none#alice", "workspace");
+    let data = encoded(
+        &json!({"signal_id":"original","message":"Review the release","target_generation":1}),
+    );
+    let request = json!({"subject":"cito.signal.target","msg_id":"once","data_b64":data});
+    let events = e.subscribe(None).unwrap();
+    let first = e.rpc("js_publish", &request, None).unwrap();
+    assert_eq!(first["duplicate"], false);
+    let event = events.try_recv().unwrap();
+    assert_eq!(event["seq"], first["seq"]);
+    e.rpc("kv_delete", &json!({"key":"target"}), None).unwrap();
+    assert_eq!(events.try_recv().unwrap()["operation"], "DEL");
+    let mut expected = first;
+    expected["duplicate"] = json!(true);
+    assert_eq!(e.rpc("js_publish", &request, None).unwrap(), expected);
+    let fresh = json!({"subject":"cito.signal.target","msg_id":"fresh","data_b64":encoded(&json!({"signal_id":"second","message":"Review the release","target_generation":1}))});
+    assert_eq!(
+        e.rpc("js_publish", &fresh, None).unwrap_err(),
+        "LISTENER_NOT_FOUND: target registration disappeared"
+    );
+    assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    assert_eq!(
+        e.inner
+            .db
+            .query("SELECT seq,signal_id FROM hub_signals", &[])
+            .unwrap(),
+        [json!({"seq":expected["seq"],"signal_id":"original"})]
+    );
+}
+
+#[test]
 fn terminal_delivery_and_opaque_reply_retention_have_independent_clocks() {
     let dir = temp();
     let e = test_engine(&dir);
@@ -281,8 +316,8 @@ fn terminal_delivery_and_opaque_reply_retention_have_independent_clocks() {
     .unwrap();
     let old = json!(now_ms() - 604_800_001);
     for status in ["delivered", "effect_unknown", "failed_permanent"] {
-        send(&e, "target", status);
-        e.inner.db.execute("INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,delivered_ms) VALUES('fixture','owner',?,1,?,?)",&[json!(status),json!(status),old.clone()]).unwrap();
+        let seq = send(&e, "target", status);
+        e.inner.db.execute("INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,delivered_ms) VALUES('fixture','owner',?,?,?,?)",&[json!(status),seq,json!(status),old.clone()]).unwrap();
     }
     e.inner.db.execute("INSERT INTO hub_processed_replies VALUES('fixture','opaque:expired',?),('fixture','opaque:fresh',?)",&[old,json!(now_ms())]).unwrap();
     e.inner.db.transaction(prune).unwrap();
@@ -533,7 +568,7 @@ fn committed_ack_and_human_reply_survive_notification_failure() {
     let human = e.rpc("human_device_attach", &json!({"channel_id":"host:human","host_id":"host","host_name":"Host","binding_generation":1,"owner_token":"owner"}), Some(&owner)).unwrap()["record"]["listener_id"].as_str().unwrap().to_owned();
     e.inner.db.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,enabled) VALUES('none#alice','fixture',1)", &[]).unwrap();
     put(&e, "target", "none#bob", "workspace");
-    send(&e, &human, "ack-source");
+    let ack_seq = send(&e, &human, "ack-source");
     send_from(&e, &human, "reply-source", "none#bob", "target");
     let root = fixture(&dir);
     let mut plugin = hub_plugins::discover(&[(root, false)], None)
@@ -544,12 +579,13 @@ fn committed_ack_and_human_reply_survive_notification_failure() {
     e.ensure_process(&plugin).unwrap();
     wait_for(|| e.inner.db.transaction(|c| service(c, "fixture")).unwrap().1["cursor"] == 1);
     let ack = json!({"node_id":human,"signal_ids":["ack-source"]});
-    assert!(
-        e.notify_ack(&ack).is_err(),
-        "The post-commit notification seam must actually fail"
-    );
     let committed = e.rpc("signal_ack", &ack, Some(&owner)).unwrap();
     assert!(committed["acked_at_ms"].is_number());
+    assert_eq!(committed["seqs"], json!([ack_seq]));
+    assert!(
+        e.notify_ack(&committed).is_err(),
+        "The post-commit notification seam must actually fail"
+    );
     let request = json!({"to":"target","message":"Approved","in_reply_to":"reply-source","msg_id":"reply-once"});
     let reply = e
         .rpc("send_reply_from_human", &request, Some(&owner))
@@ -578,9 +614,9 @@ fn committed_ack_and_human_reply_survive_notification_failure() {
             )],
         )
         .unwrap();
-    send_from(&e, &human, "thread:source", "none#bob", "target");
-    e.inner.db.execute("INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,from_listener_id,delivered_ms,outcome_ms) VALUES('fixture','none#alice','thread:source',3,'delivered','target',?1,?1)", &[json!(now_ms())]).unwrap();
-    e.inner.db.execute("INSERT INTO hub_channel_delivery_msgs VALUES('fixture','none#alice','chunk','thread:source','target')",&[]).unwrap();
+    let seq = send_from(&e, &human, "thread:source", "none#bob", "target");
+    e.inner.db.execute("INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,from_listener_id,delivered_ms,outcome_ms) VALUES('fixture','none#alice','thread:source',?1,'delivered','target',?2,?2)", &[seq.clone(),json!(now_ms())]).unwrap();
+    e.inner.db.execute("INSERT INTO hub_channel_delivery_msgs(plugin_id,principal_id,external_msg_id,signal_id,from_listener_id,seq) VALUES('fixture','none#alice','chunk','thread:source','target',?)",&[seq]).unwrap();
     let mut frame = json!({"op":"inbound_reply","external_chat_id":"room","external_user_id":"user","reply_to_external_msg_id":"chunk","update_id":"opaque","text":"Reply"});
     assert_eq!(e.plugin_frame("fixture", &frame).unwrap()["ok"], false);
     frame["external_chat_id"] = json!(" room ");
@@ -1487,11 +1523,11 @@ fn hub_stamps_changed_agent_leases_and_prunes_audit_history() {
 fn put(e: &HubEngine, id: &str, pid: &str, scope: &str) {
     e.rpc("kv_put",&json!({"key":id,"data_b64":encoded(&json!({"listener_id":id,"principal_id":pid,"owner_user":"alice","scope":scope,"harness":"fixture","session_id":"s1","binding_generation":1,"state":"ACTIVE","updated_at_ms":now_ms()}))}),None).unwrap();
 }
-fn send(e: &HubEngine, id: &str, sig: &str) {
-    send_from(e, id, sig, "oidc:https://id.example.com|sender", "sender");
+fn send(e: &HubEngine, id: &str, sig: &str) -> Value {
+    send_from(e, id, sig, "oidc:https://id.example.com|sender", "sender")
 }
-fn send_from(e: &HubEngine, id: &str, sig: &str, pid: &str, from: &str) {
-    e.rpc("js_publish",&json!({"subject":format!("cito.signal.{id}"),"data_b64":encoded(&json!({"signal_id":sig,"from":{"principal_id":pid,"listener_id":from,"user":"bob"},"message":"hello"})),"opts":{"msgID":sig}}),None).unwrap();
+fn send_from(e: &HubEngine, id: &str, sig: &str, pid: &str, from: &str) -> Value {
+    e.rpc("js_publish",&json!({"subject":format!("cito.signal.{id}"),"data_b64":encoded(&json!({"signal_id":sig,"from":{"principal_id":pid,"listener_id":from,"user":"bob"},"message":"hello"})),"opts":{"msgID":sig}}),None).unwrap()["seq"].clone()
 }
 #[test]
 fn destination_replacement_isolates_prefixes_fences_late_results_and_preserves_unknown_effects() {
@@ -1505,7 +1541,7 @@ fn destination_replacement_isolates_prefixes_fences_late_results_and_preserves_u
         c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,enabled,user_config_json,last_delivered_seq) VALUES('none#alice','fixture','alice',0,?,7)",&[json!(old.to_string())])?;
         for (sig,status,token) in [("partial","failed","partial-token"),("late","in_flight","late-token"),("unknown","effect_unknown","unknown-token")] {
             c.execute("INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,reservation_id,from_listener_id,external_msg_id,delivered_ms) VALUES('fixture','none#alice',?,8,?,?,'sender','1',0)",&[json!(sig),json!(status),json!(token)])?;
-            c.execute("INSERT INTO hub_channel_delivery_msgs VALUES('fixture','none#alice',?,?,'sender')",&[json!(sig),json!(sig)])?;
+            c.execute("INSERT INTO hub_channel_delivery_msgs(plugin_id,principal_id,external_msg_id,signal_id,from_listener_id,seq) VALUES('fixture','none#alice',?,?,'sender',8)",&[json!(sig),json!(sig)])?;
         }
         assert!(replace_destination(c,&plugin,"none#bob",None,&old).is_err(),"paused bindings still own their identities");
         let mut same=old.clone(); same["preference"]=json!(true);
@@ -2420,16 +2456,26 @@ fn delivery_warnings_survive_upgrade_and_restart(intermediate_schema: bool) {
     assert_eq!(delivery("carol-retrying")["status"], "in_flight");
     assert_eq!(delivery("carol-in-flight")["status"], "in_flight");
 
-    // A fresh signal for each existing delivery reaches the reservation fence.
-    for (who, signal) in [(&alice, "alice-cleared"), (&bob, "bob-active")] {
+    let restore_publication = |who: &Value, signal: &str| {
         let pid = s(who, "principal_id");
-        send_from(
+        let seq = send_from(
             &hub,
             &listener_id(pid, "human", "default"),
             signal,
             pid,
             "sender",
         );
+        hub.inner
+            .db
+            .execute(
+                "UPDATE hub_channel_deliveries SET seq=? WHERE signal_id=?",
+                &[seq, json!(signal)],
+            )
+            .unwrap();
+    };
+    // A fresh signal for each existing delivery reaches the reservation fence.
+    for (who, signal) in [(&alice, "alice-cleared"), (&bob, "bob-active")] {
+        restore_publication(who, signal);
     }
     let plugin = hub.plugin("fixture").unwrap();
     assert!(hub.reserve_deliveries(&plugin).unwrap().is_empty());
@@ -2443,14 +2489,7 @@ fn delivery_warnings_survive_upgrade_and_restart(intermediate_schema: bool) {
     ] {
         assert_eq!(delivery(signal)["status"], "failed");
         assert_eq!(delivery(signal)["last_error"], error);
-        let pid = s(who, "principal_id");
-        send_from(
-            &hub,
-            &listener_id(pid, "human", "default"),
-            signal,
-            pid,
-            "sender",
-        );
+        restore_publication(who, signal);
         let pending = hub.reserve_deliveries(&plugin).unwrap();
         assert_eq!(pending.len(), 1, "Expected retry for {signal}");
         assert_eq!(pending[0]["signal"]["signal_id"], signal);
@@ -2864,7 +2903,7 @@ fn unthreaded_reply_uses_latest_settlement_and_threaded_reply_disambiguates_lega
         c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,user_config_json) VALUES('none#alice','fixture','alice',?)",&[json!(config)])?;
         for (signal,sender) in [("a1","sender-a"),("a2","sender-a")] {
             c.execute("INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,delivered_ms,from_listener_id,outcome_ms) VALUES('fixture','none#alice',?1,1,'delivered',?2,?3,?2)",&[json!(signal),json!(now_ms()),json!(sender)])?;
-            c.execute("INSERT INTO hub_channel_delivery_msgs VALUES('fixture','none#alice',?,?,?)",&[json!(signal),json!(signal),json!(sender)])?;
+            c.execute("INSERT INTO hub_channel_delivery_msgs(plugin_id,principal_id,external_msg_id,signal_id,from_listener_id,seq) VALUES('fixture','none#alice',?,?,?,1)",&[json!(signal),json!(signal),json!(sender)])?;
         }
         Ok(())
     }).unwrap();
@@ -2875,6 +2914,7 @@ fn unthreaded_reply_uses_latest_settlement_and_threaded_reply_disambiguates_lega
     e.inner.db.transaction(|c| {
         let settled_ms = now_ms();
         c.execute("UPDATE hub_channel_deliveries SET delivered_ms=?1,outcome_ms=?1,seq=3", &[json!(settled_ms)])?;
+        c.execute("UPDATE hub_channel_delivery_msgs SET seq=3", &[])?;
         c.execute("INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,delivered_ms,from_listener_id,outcome_ms) VALUES('fixture','none#alice','b1',2,'delivered',?1,'sender-b',?1),('fixture','none#alice','failed',4,'failed',?2,NULL,?2)", &[json!(settled_ms),json!(settled_ms+1)])?;
         Ok(())
     }).unwrap();
@@ -3453,7 +3493,7 @@ fn channel_lifecycle_secret_patches_pair_superseding_and_readiness() {
         )
         .unwrap();
     e.inner.db.execute("INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,from_listener_id,delivered_ms,outcome_ms) VALUES('fixture',?1,'original',1,'delivered','sender',?2,?2)", &[owner["principal_id"].clone(),json!(now_ms())]).unwrap();
-    e.inner.db.execute("INSERT INTO hub_channel_delivery_msgs VALUES('fixture',?,'rotated-message','original','sender')",
+    e.inner.db.execute("INSERT INTO hub_channel_delivery_msgs(plugin_id,principal_id,external_msg_id,signal_id,from_listener_id,seq) VALUES('fixture',?,'rotated-message','original','sender',1)",
         &[owner["principal_id"].clone()]).unwrap();
     let reply = e.inbound_reply("fixture", &json!({"update_id":"u1","external_chat_id":"room","external_user_id":"user","reply_to_external_msg_id":"rotated-message","text":"new bot reply"})).unwrap();
     assert_eq!(reply["ok"], true);
@@ -3859,19 +3899,26 @@ fn consumer_operations_validate_requested_and_persisted_streams_and_limit_id_bat
             );
         }
     }
+    put(&hub, "target", "none#alice", "workspace");
+    for id in ["z", "a"] {
+        send(&hub, "target", id);
+    }
     let mut raw = vec!["z"; 1023];
     raw.push("a");
     for op in ["signal_claim_dispatch", "signal_ack"] {
         let mut request = json!({"node_id":"target","channel_id":"local","signal_ids":raw});
         let accepted = hub.rpc(op, &request, None).unwrap();
-        assert_eq!(
-            accepted[if op == "signal_ack" {
-                "signal_ids"
-            } else {
-                "acked_ids"
-            }],
-            json!(["z", "a"])
-        );
+        if op == "signal_ack" {
+            assert_eq!(accepted["signal_ids"], json!(["z", "a"]));
+            let retry = hub.rpc("signal_claim_dispatch", &request, None).unwrap();
+            assert_eq!(retry["claimed"], false);
+            assert_eq!(retry["reason"], "already_acked");
+            assert_eq!(retry["acked_ids"], json!(["z", "a"]));
+        } else {
+            assert_eq!(accepted["claimed"], true);
+            assert_eq!(accepted["claimed_ids"], json!(["z", "a"]));
+            assert_eq!(accepted["acked_ids"], json!([]));
+        }
         request["signal_ids"]
             .as_array_mut()
             .unwrap()
@@ -5193,7 +5240,7 @@ fn reply_mappings_outlive_payloads_for_seven_days_without_acking_missing_sources
     e.pause_worker();
     put(&e, "sender", "none#bob", "workspace");
     let pid = "none#alice";
-    send_from(
+    let seq = send_from(
         &e,
         &listener_id(pid, "human", "default"),
         "aged",
@@ -5209,8 +5256,8 @@ fn reply_mappings_outlive_payloads_for_seven_days_without_acking_missing_sources
         )
         .unwrap();
     e.inner.db.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,user_config_json) VALUES(?,'fixture','alice',?)",&[json!(pid),json!(json!({"_external_chat_id":"room","_external_user_id":"user"}).to_string())]).unwrap();
-    e.inner.db.execute("INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,from_listener_id,delivered_ms,outcome_ms) VALUES('fixture',?1,'aged',1,'delivered','sender',?2,?2)",&[json!(pid),json!(settlement)]).unwrap();
-    e.inner.db.execute("INSERT INTO hub_channel_delivery_msgs(plugin_id,principal_id,external_msg_id,signal_id,from_listener_id) VALUES('fixture',?,'chunk','aged','sender')",&[json!(pid)]).unwrap();
+    e.inner.db.execute("INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,from_listener_id,delivered_ms,outcome_ms) VALUES('fixture',?1,'aged',?2,'delivered','sender',?3,?3)",&[json!(pid),seq.clone(),json!(settlement)]).unwrap();
+    e.inner.db.execute("INSERT INTO hub_channel_delivery_msgs(plugin_id,principal_id,external_msg_id,signal_id,from_listener_id,seq) VALUES('fixture',?,'chunk','aged','sender',?)",&[json!(pid),seq]).unwrap();
     e.inner.db.transaction(prune).unwrap();
     let events = e.subscribe(None).unwrap();
     let assert_publication_only = |receipt: &Value| {
@@ -5412,7 +5459,7 @@ fn channel_quotes_follow_confirmed_parts_and_unquoted_replies_follow_settlement_
         "sender-b",
     );
     put(&e, "sender-a", "none#bob", "workspace");
-    e.inner.db.execute("INSERT INTO hub_channel_delivery_msgs VALUES('fixture','none#alice','orphan','no-delivery','sender-b')", &[]).unwrap();
+    e.inner.db.execute("INSERT INTO hub_channel_delivery_msgs(plugin_id,principal_id,external_msg_id,signal_id,from_listener_id,seq) VALUES('fixture','none#alice','orphan','no-delivery','sender-b',0)", &[]).unwrap();
     for (update, quote, code) in [
         ("unknown", json!("unknown"), "LISTENER_NOT_FOUND"),
         ("orphan", json!("orphan"), "LISTENER_NOT_FOUND"),
@@ -5503,10 +5550,10 @@ fn reply_dedup_target_validation_and_ack_commit_together() {
         Some(&principal("alice")),
     )
     .unwrap();
-    send_from(&e, &node, "original", "none#bob", &sender);
+    let seq = send_from(&e, &node, "original", "none#bob", &sender);
     let qualified = json!(format!("work:{sender}"));
-    e.inner.db.transaction(|c|{c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,user_config_json) VALUES(?,'fixture','alice',?)",&[json!(pid),json!(json!({"_external_chat_id":"room","_external_user_id":"user"}).to_string())])?;c.execute("INSERT INTO hub_channel_delivery_msgs(plugin_id,principal_id,external_msg_id,signal_id,from_listener_id) VALUES('fixture',?,'chunk-1','original',?)",&[json!(pid),qualified.clone()])?;Ok(())}).unwrap();
-    e.inner.db.execute("INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,from_listener_id,delivered_ms,outcome_ms) VALUES('fixture',?1,'original',1,'delivered',?2,?3,?3)", &[json!(pid),qualified,json!(now_ms())]).unwrap();
+    e.inner.db.transaction(|c|{c.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,user_config_json) VALUES(?,'fixture','alice',?)",&[json!(pid),json!(json!({"_external_chat_id":"room","_external_user_id":"user"}).to_string())])?;c.execute("INSERT INTO hub_channel_delivery_msgs(plugin_id,principal_id,external_msg_id,signal_id,from_listener_id,seq) VALUES('fixture',?,'chunk-1','original',?,?)",&[json!(pid),qualified.clone(),seq.clone()])?;Ok(())}).unwrap();
+    e.inner.db.execute("INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,from_listener_id,delivered_ms,outcome_ms) VALUES('fixture',?1,'original',?2,'delivered',?3,?4,?4)", &[json!(pid),seq,qualified,json!(now_ms())]).unwrap();
     let frame = json!({"op":"inbound_reply","update_id":"u1","external_chat_id":"room","external_user_id":"user","reply_to_external_msg_id":"chunk-1","text":"Approved"});
     let events = e.subscribe(None).unwrap();
     e.inner.db.execute("CREATE TRIGGER fail_source_ack BEFORE UPDATE OF acked_at_ms ON hub_signals WHEN OLD.signal_id='original' BEGIN SELECT RAISE(ABORT,'source ack failure'); END",&[]).unwrap();
@@ -6282,7 +6329,14 @@ fn http_mcp_stateless_mount_and_protected_resource_admission() -> Result<(), Str
     ] {
         assert_eq!(rpc(input)["error"]["code"], code);
     }
-    for params in [Value::Null, json!(true), json!(17), json!("text")] {
+    let (status, _, body) = post(r#"{"jsonrpc":"2.0","method":"ping","params":null}"#);
+    assert_eq!(status, 202);
+    assert!(body.is_empty(), "{body}");
+    assert_eq!(
+        rpc(r#"{"jsonrpc":"2.0","id":1,"method":"ping","params":null}"#)["result"],
+        json!({})
+    );
+    for params in [json!(true), json!(17), json!("text")] {
         let mut frame = json!({"jsonrpc":"2.0","method":"ping","params":params});
         assert_eq!(rpc(&frame.to_string())["error"]["code"], -32600);
         frame["id"] = json!(1);
@@ -6745,7 +6799,7 @@ fn verified_oidc_identity_keeps_legacy_private_data_and_bindings() {
             ("fixture", legacy.as_str()),
             ("second", s(&caller, "principal_id")),
         ] {
-            e.inner.db.execute("INSERT INTO hub_channel_delivery_msgs(plugin_id,principal_id,external_msg_id,signal_id,from_listener_id) VALUES(?,?,'message','s1','sender')", &[json!(plugin),json!(pid)]).unwrap();
+            e.inner.db.execute("INSERT INTO hub_channel_delivery_msgs(plugin_id,principal_id,external_msg_id,signal_id,from_listener_id,seq) VALUES(?,?,'message','s1','sender',1)", &[json!(plugin),json!(pid)]).unwrap();
         }
         seed_pair("replacement", "fixture", s(&caller, "principal_id"));
         assert_eq!(redeem("replacement").unwrap()["ok"], true);
@@ -7195,6 +7249,7 @@ fn rpc_preserves_payload_bytes() {
 fn concurrent_claim_has_one_winner() {
     let dir = temp();
     let e = test_engine(&dir);
+    put(&e, "target", "none#alice", "workspace");
     send(&e, "target", "s1");
     send(&e, "target", "s2");
     let barrier = Arc::new(std::sync::Barrier::new(3));
@@ -7380,10 +7435,12 @@ fn reservations_expire_without_delivery_progress_and_quarantine_after_exit() {
         send(&e, &node, signal);
     }
     assert!(e.replay(&plugin, &process).is_err());
-    let unsent=e.inner.db.query("SELECT status,attempts,reservation_id FROM hub_channel_deliveries WHERE signal_id LIKE 'unsent-%'",&[]).unwrap();
+    let unsent = e.inner.db.query("SELECT signal_id,status,attempts,reservation_id FROM hub_channel_deliveries WHERE signal_id LIKE 'unsent-%' ORDER BY seq",&[]).unwrap();
     assert_eq!(
         unsent,
-        vec![json!({"status":"failed","attempts":0,"reservation_id":null}); 2]
+        vec![
+            json!({"signal_id":"unsent-first","status":"failed","attempts":0,"reservation_id":null})
+        ]
     );
     assert_eq!(
         e.rpc(

@@ -49,6 +49,7 @@ struct ProviderState {
     nonce: String,
     stall: String,
     stall_reached: Option<std::sync::mpsc::Sender<()>>,
+    jwks_served: Option<std::sync::mpsc::Sender<()>>,
     token_gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
 }
 struct Provider {
@@ -164,6 +165,9 @@ impl Provider {
                                     let point = &der[der.len()-65..];
                                     let keys = json!({"keys":[{"kty":"EC","crv":"P-256","alg":"ES256","use":"sig","kid":"login-key","x":URL_SAFE_NO_PAD.encode(&point[1..33]),"y":URL_SAFE_NO_PAD.encode(&point[33..])}]});
                                     reply(&mut stream,200,&keys.to_string(),None);
+                                    if let Some(served) = state.lock().unwrap().jwks_served.take() {
+                                        let _ = served.send(());
+                                    }
                                 }
                                 "/authorize" => {
                                     let params: HashMap<_,_> = url.query_pairs().into_owned().collect();
@@ -626,6 +630,34 @@ fn fresh_cache_refreshes_only_after_definitive_token_rejection() {
     let state = provider.state.lock().unwrap();
     assert_eq!(state.refresh_requests, 1);
     assert_eq!(state.authorization_requests, 0);
+}
+
+#[test]
+fn cache_publication_waits_for_the_config_lock_held_by_another_process() {
+    let dir = Temp::new();
+    let provider = Provider::new();
+    let previous = provider.seed(&dir.0, 0);
+    let path = cache_path(&dir.0, "work").unwrap();
+    let before = fs::read(&path).unwrap();
+    let (reached, reached_rx) = std::sync::mpsc::channel();
+    provider.state.lock().unwrap().jwks_served = Some(reached);
+    let lock = FileLock::acquire(&dir.0.join("config.json.lock")).unwrap();
+    let process = worker(&dir.0, &provider.config(), None, 3000);
+    // The child must have reached verification rather than waiting before refresh.
+    reached_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(provider.state.lock().unwrap().refresh_requests, 1);
+    assert!(!crate::support::wait_child_exit(
+        process.child.as_ref().unwrap(),
+        Duration::from_millis(200)
+    )
+    .unwrap());
+    assert_eq!(fs::read(path).unwrap(), before);
+    drop(lock);
+    let outcome = result(&dir.0, process);
+    assert!(outcome["token"].is_string(), "{outcome}");
+    assert_ne!(outcome["token"], previous);
+    assert_eq!(read(&dir.0)["id_token"], outcome["token"]);
+    assert_eq!(provider.state.lock().unwrap().authorization_requests, 0);
 }
 
 #[test]

@@ -2171,19 +2171,19 @@ server.serve_forever()
         control(&f, ui, "composer_send");
         let action = latest(&f, ui, "send_signal");
         assert_eq!(action["in_reply_to"], format!("work:{parent}"));
-        let port = f.port;
         assert!(action["expected_authority"]["epoch"].is_number());
         let request = action["request_id"].clone();
-        let publish = std::thread::spawn(move || http(port, "/ui", Some(&action)));
+        let client = f.daemon_client();
+        let publish = std::thread::spawn(move || client.http("/ui", &action));
         wait(|| f.frames_for(relay, "published").next().is_some());
         let publication = &f.frames_for(relay, "published").next().unwrap()["receipt"];
         assert!(publication["acked_at_ms"].is_number(), "{publication}");
         let disable = || {
+            let daemon = f.daemon_client();
             std::thread::spawn(move || {
-                http(
-                    port,
+                daemon.http(
                     "/ui",
-                    Some(&json!({"op":"setup_toggle_hub","hub":"work","enabled":false})),
+                    &json!({"op":"setup_toggle_hub","hub":"work","enabled":false}),
                 )
             })
         };

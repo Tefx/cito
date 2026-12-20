@@ -630,6 +630,35 @@ fn required_oidc_roles_gate_verified_tokens_for_rpc_and_events() {
     bob["sub"] = json!("bob");
     bob["roles"] = json!(["cito-access"]);
     let bob = client(&sign(&bob));
+    let id = crate::core::identity::listener_id(&principal, "fixture", "work");
+    let mut registration = json!({"listener_id":id,"principal_id":principal,"owner_user":"alice",
+        "harness":"fixture","session_id":"work","state":"ACTIVE","scope":"self","binding_generation":1,
+        "channels":{"mac:fixture":{"host_id":"mac","state":"ACTIVE","owner_token":"owner"}}});
+    let revision = allowed
+        .rpc("kv_create", &json!({"key":id,"data":registration}))
+        .unwrap()["revision"]
+        .clone();
+    let saved = allowed.rpc("kv_get", &json!({"key":id})).unwrap();
+    assert_eq!(saved["revision"], revision);
+    assert!(bob
+        .rpc("kv_put", &json!({"key":id,"data":registration}))
+        .unwrap_err()
+        .starts_with("PERMISSIONS_VIOLATION:"));
+    registration["channels"]["mac:fixture"]["host_id"] = json!("hub");
+    registration["channels"]["mac:fixture"]["lease_until_ms"] = Value::Null;
+    assert_eq!(
+        allowed
+            .rpc(
+                "kv_update",
+                &json!({"key":id,"revision":revision,"data":registration})
+            )
+            .unwrap_err(),
+        "FORBIDDEN: Reserved Hub channel"
+    );
+    let unchanged = allowed.rpc("kv_get", &json!({"key":id})).unwrap();
+    assert_eq!(unchanged["revision"], revision);
+    assert_eq!(unchanged["value_b64"], saved["value_b64"]);
+
     let target = private["record"]["listener_id"].as_str().unwrap();
     assert_eq!(
         bob.rpc(
@@ -1225,7 +1254,7 @@ fn discovery_requires_the_configured_issuer_before_fetching_keys() {
     }
 }
 #[test]
-fn sse_closes_when_verified_token_reaches_expiry_even_with_validation_leeway() {
+fn sse_does_not_start_for_a_token_admitted_only_by_validation_leeway() {
     use std::io::{Read, Write};
     let (issuer, verifier, key) = verifier(Algorithm::RS256);
     let now = std::time::SystemTime::now()
@@ -1270,10 +1299,9 @@ fn sse_closes_when_verified_token_reaches_expiry_even_with_validation_leeway() {
     .unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(
-        response.ends_with(":ok\n\n"),
-        "Expired streams emit no keepalives"
+        response.is_empty(),
+        "An expired stream must emit no frame: {response}"
     );
     server.shutdown();
     engine.shutdown();
@@ -1287,7 +1315,7 @@ fn sse_valid_token_stops_before_an_event_arrives_after_expiry() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs_f64()
-        + 0.4;
+        + 1.0;
     let mut header = Header::new(Algorithm::RS256);
     header.kid = Some("test-key".into());
     let token = encode(
@@ -1338,7 +1366,7 @@ fn sse_valid_token_stops_before_an_event_arrives_after_expiry() {
     line.clear();
     reader.read_line(&mut line).unwrap();
     let publish = |key: &str| {
-        engine.rpc("kv_create", &json!({"key":key,"data":{"principal_id":principal["principal_id"],"harness":"fixture","session_id":key,"scope":"workspace","state":"ACTIVE","channels":{}}}), None).unwrap()
+        engine.rpc("kv_create", &json!({"key":key,"data":{"principal_id":principal["principal_id"],"harness":"fixture","session_id":key,"scope":"workspace","state":"ACTIVE","updated_at_ms":crate::plugins::now_ms()}}), Some(&principal)).unwrap()
     };
     publish("before-expiry");
     line.clear();

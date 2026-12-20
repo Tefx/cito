@@ -10,8 +10,8 @@ fn cold_reopen_waits_for_ui_without_blocking_health() {
         ("CITO_DISABLE_UI", "0"),
         ("CITO_UI_BINARY", ui.to_str().unwrap()),
     ]);
-    let port = f.port;
-    let open = std::thread::spawn(move || http(port, "/control", Some(&json!({"op":"reopen_ui"}))));
+    let daemon = f.daemon_client();
+    let open = std::thread::spawn(move || daemon.http("/control", &json!({"op":"reopen_ui"})));
     let (status, health) = http(f.port, "/health", None);
     assert_eq!((status, &health["ok"]), (200, &json!(true)));
     assert!(!open.is_finished());
@@ -200,7 +200,7 @@ fn setup_print_mcp_url_selects_a_hub_and_fails_closed() {
     auth.set_mcp_config(Some("https://hub.example.com/team"), None)
         .unwrap();
     let work = engine.start_server("127.0.0.1", 0, auth).unwrap();
-    let issuer = "http://127.0.0.1:1";
+    let issuer = "https://issuer.invalid";
     let auth = HubAuth::new("oidc", None, Some(issuer.into()), Some("client".into())).unwrap();
     let personal = engine.start_server("127.0.0.1", 0, auth).unwrap();
     let endpoint = |port| format!("http://127.0.0.1:{port}");
@@ -1599,7 +1599,7 @@ fn setup_save_hub_rejects_preview_replay_before_discovery() {
         } else {
             edited.as_object_mut().unwrap().remove("token_url");
         }
-        assert_eq!(http(f.port, "/control", Some(&edited)).0, 400);
+        assert_eq!(f.daemon_client().http("/control", &edited).0, 400);
         let mut intent = edited.clone();
         intent["revision"] = admitted["config"]["review"]["revision"].clone();
         reject(json!({"reviewed_invite":intent,"set_default":false}));
@@ -1891,15 +1891,10 @@ fn setup_refresh_preserves_cached_settings_without_blocking_hub_or_mcp_and_fence
             .filter(|r| r["op"] == op)
             .count()
     };
-    let port = f.port;
     std::thread::scope(|scope| {
-        let first = scope.spawn(move || {
-            http(
-                port,
-                "/ui",
-                Some(&json!({"op":"setup_apply","harness":"fixture"})),
-            )
-        });
+        let daemon = f.daemon_client();
+        let first = scope
+            .spawn(move || daemon.http("/ui", &json!({"op":"setup_apply","harness":"fixture"})));
         wait(|| count("setup_inspect") >= 2);
         let start = std::time::Instant::now();
         let snapshot = f.action(json!({"op":"get_snapshot"}));
@@ -1914,13 +1909,9 @@ fn setup_refresh_preserves_cached_settings_without_blocking_hub_or_mcp_and_fence
             .clone();
         options["configured"] = json!(true);
         fs::write(&options_path, options.to_string()).unwrap();
-        let second = scope.spawn(move || {
-            http(
-                port,
-                "/ui",
-                Some(&json!({"op":"setup_apply","harness":"fixture"})),
-            )
-        });
+        let daemon = f.daemon_client();
+        let second = scope
+            .spawn(move || daemon.http("/ui", &json!({"op":"setup_apply","harness":"fixture"})));
         wait(|| count("setup_apply") >= 2);
         fs::write(&gate, "").unwrap();
         let first = first.join().unwrap();
@@ -2103,15 +2094,10 @@ print(json.dumps(reply))
     changed["command"] = json!(["python3", "./updated.py"]);
     fs::write(dir.join("updated.py"), driver).unwrap();
     fs::write(manifest, changed.to_string()).unwrap();
-    let port = f.port;
     std::thread::scope(|scope| {
-        let pending = scope.spawn(move || {
-            http(
-                port,
-                "/ui",
-                Some(&json!({"op":"setup_apply","harness":"fixture"})),
-            )
-        });
+        let daemon = f.daemon_client();
+        let pending = scope
+            .spawn(move || daemon.http("/ui", &json!({"op":"setup_apply","harness":"fixture"})));
         wait(|| dir.join("entered").exists());
         fs::remove_file(&old).unwrap();
         fs::write(dir.join("finish-old"), b"").unwrap();
@@ -2158,13 +2144,12 @@ print(json.dumps(dict(ok=True, installed=True, configured=True, paths=[], action
     fs::write(dir.join("integration"), b"configured").unwrap();
     f.daemon(&[]);
     for purge in [false, true] {
-        let port = f.port;
         std::thread::scope(|threads| {
+            let daemon = f.daemon_client();
             let disconnect = threads.spawn(move || {
-                http(
-                    port,
+                daemon.http(
                     "/control",
-                    Some(&json!({"op":"setup_disconnect_all","purge_data":purge})),
+                    &json!({"op":"setup_disconnect_all","purge_data":purge}),
                 )
             });
             wait(|| dir.join("preflight").exists());
@@ -2252,9 +2237,9 @@ fn setup_receipts_wait_for_post_mutation_inspections() {
         options["setup_gate_timeout_ms"] = json!(5000);
         fs::write(&options_path, options.to_string()).unwrap();
         let action = json!({"op":op,"harness":"fixture","request_id":request_id});
-        let port = f.port;
+        let daemon = f.daemon_client();
         std::thread::scope(|scope| {
-            let pending = scope.spawn(move || http(port, "/ui", Some(&action)));
+            let pending = scope.spawn(move || daemon.http("/ui", &action));
             wait(|| inspections() > before);
             let snapshot = f.snapshot();
             // This unrelated correlated frame is an ordered mailbox barrier.
@@ -3306,6 +3291,26 @@ fn lifecycle_setup_repairs_shims_disconnects_listeners_and_keeps_daemon_ui_alive
     assert!(cito_native::support::alive(ui_pid));
 }
 #[test]
+fn setup_status_json_whitelists_hub_settings() {
+    let config = json!({"host_hub":{"enabled":false,"bind":"127.0.0.1","port":4291,"auth_mode":"token","token":"host-secret","trust":"untrusted"},
+        "hubs":{"work":{"url":"https://hub.example.com","authMode":"token","token":"remote-secret","enabled":true}}});
+    let f = Fixture::new(config.clone());
+    let (ok, out, err) = f.command(NATIVE, &["setup", "--status", "--json"], "");
+    assert!(ok, "{err}");
+    assert!(!out.contains("host-secret") && !out.contains("remote-secret"));
+    let status: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        status["host_hub"],
+        json!({"enabled":false,"bind":"127.0.0.1","port":4291,"auth_mode":"token","trust":"untrusted"})
+    );
+    assert_eq!(
+        status["hubs"]["work"],
+        json!({"url":"https://hub.example.com","authMode":"token","enabled":true})
+    );
+    assert_eq!(read_json(&f.config), config);
+}
+
+#[test]
 fn cli_setup_reads_legacy_config_but_emits_only_canonical_keys() {
     let legacy = json!({"defaultHub":"work","hostHub":{"enabled":false,"port":4291},"defaultScope":"self",
         "hubs":{"work":{"natsUrl":"https://work.example.com","defaultScope":"workspace"},
@@ -3313,10 +3318,6 @@ fn cli_setup_reads_legacy_config_but_emits_only_canonical_keys() {
     let f = Fixture::new(legacy.clone());
     let assert_canonical = |value: &Value| {
         assert_eq!(value["default_hub"], "work");
-        assert_eq!(
-            value["host_hub"],
-            json!({"enabled":false,"port":4291,"trust":"untrusted"})
-        );
         assert_eq!(
             value["hubs"]["work"]["url"],
             legacy["hubs"]["work"]["natsUrl"]
@@ -3331,7 +3332,12 @@ fn cli_setup_reads_legacy_config_but_emits_only_canonical_keys() {
     };
     let (ok, out, err) = f.command(NATIVE, &["setup", "--status", "--json"], "");
     assert!(ok, "{out} {err}");
-    assert_canonical(&serde_json::from_str(&out).unwrap());
+    let status: Value = serde_json::from_str(&out).unwrap();
+    assert_canonical(&status);
+    assert_eq!(
+        status["host_hub"],
+        json!({"enabled":false,"port":4291,"trust":"untrusted","bind":"0.0.0.0","auth_mode":"none"})
+    );
     assert_eq!(read_json(&f.config), legacy);
     let (ok, out, err) = f.command(
         NATIVE,
@@ -3344,6 +3350,10 @@ fn cli_setup_reads_legacy_config_but_emits_only_canonical_keys() {
     assert!(result.get("defaultHub").is_none());
     let saved: Value = read_json(&f.config);
     assert_canonical(&saved);
+    assert_eq!(
+        saved["host_hub"],
+        json!({"enabled":false,"port":4291,"trust":"untrusted"})
+    );
     assert_eq!(saved["hubs"]["personal"]["enabled"], false);
 }
 
@@ -3402,7 +3412,14 @@ fn standalone_hub_data_dir_rejects_blank_and_only_expands_home_when_needed() {
         &["hub", "--port", &port, "--data-dir", data.to_str().unwrap()],
         "",
     );
-    assert!(!ok && data.join("hub.sqlite").is_file(), "{err}");
+    assert!(
+        !ok && err.contains("Cannot bind host hub listener"),
+        "{err}"
+    );
+    assert!(
+        !data.join("hub.sqlite").exists(),
+        "Storage opened before bind"
+    );
 }
 
 #[test]
@@ -3429,11 +3446,17 @@ fn standalone_hub_validates_plugin_dir_before_opening_storage() {
         );
         assert!(!ok, "The port is already occupied");
         let valid = value.is_none_or(|v| !v.trim().is_empty());
-        assert_eq!(data.join("hub.sqlite").is_file(), valid, "{value:?}: {err}");
-        if !valid {
-            assert!(err.contains("CITO_PLUGIN_DIR must not be empty"), "{err}");
-            assert!(!data.exists());
-        }
+        let expected = if valid {
+            "Cannot bind host hub listener"
+        } else {
+            assert!(!data.exists(), "Validation must precede directory creation");
+            "CITO_PLUGIN_DIR must not be empty"
+        };
+        assert!(err.contains(expected), "{value:?}: {err}");
+        assert!(
+            !data.join("hub.sqlite").exists(),
+            "Storage opened before bind"
+        );
     }
 }
 

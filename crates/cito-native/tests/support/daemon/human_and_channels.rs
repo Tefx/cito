@@ -639,8 +639,8 @@ else:
     });
     let cache = f.state.join("oidc-token-work.json");
     let before = fs::read(&cache).unwrap();
-    let port = f.port;
-    let pending = std::thread::spawn(move || http(port, "/control", Some(&login)));
+    let daemon = f.daemon_client();
+    let pending = std::thread::spawn(move || daemon.http("/control", &login));
     let retry = f.home.join("authorization-url.retry");
     wait(|| fs::metadata(&retry).is_ok_and(|m| m.len() > 0));
     let url = url::Url::parse(&fs::read_to_string(retry).unwrap()).unwrap();
@@ -1055,13 +1055,13 @@ fn same_name_oidc_switch_fences_in_flight_pair_test_and_save_but_keeps_the_servi
             .0,
             200
         );
-        let daemon = f.port;
         let mut action = json!({"op":op,"hub":"work","channel_id":"channel","request_id":op});
         if op == "channel_save" {
             action["values"] = json!({"address":"old-room"});
         }
         let (status, result) = std::thread::scope(|scope| {
-            let pending = scope.spawn(move || http(daemon, "/ui", Some(&action)));
+            let daemon = f.daemon_client();
+            let pending = scope.spawn(move || daemon.http("/ui", &action));
             wait(|| http(proxy, "/status", None).1["waiting"] == json!([op]));
             assert!(!pending.is_finished());
             let switched =
@@ -1203,8 +1203,9 @@ fn selected_remote_channel_refresh_is_nonblocking_and_recovers_invalidated_slots
             .unwrap()
     };
     assert_eq!(local("/health")["ok"], true);
-    let daemon_port = f.port;
-    let opened: Value = ureq::post(&format!("http://127.0.0.1:{daemon_port}/ui"))
+    let client = f.daemon_client();
+    let opened: Value = client
+        .post("/ui")
         .timeout(std::time::Duration::from_millis(750))
         .send_json(json!({"op":"open_settings","hub":"shared"}))
         .unwrap()
@@ -1217,7 +1218,8 @@ fn selected_remote_channel_refresh_is_nonblocking_and_recovers_invalidated_slots
         "open_settings must share the held inventory request"
     );
     assert_eq!(local("/health")["ok"], true);
-    let snapshot: Value = ureq::post(&format!("http://127.0.0.1:{daemon_port}/ui"))
+    let snapshot: Value = client
+        .post("/ui")
         .timeout(std::time::Duration::from_millis(750))
         .send_json(json!({"op":"get_snapshot"}))
         .unwrap()
@@ -1263,8 +1265,8 @@ fn selected_remote_channel_refresh_is_nonblocking_and_recovers_invalidated_slots
     wait(|| seen("save-inventory"));
     f.action_ok(json!({"op":"open_settings","hub":"local"}));
     std::thread::scope(|scope| {
-        let saved = scope.spawn(move || {
-            ureq::post(&format!("http://127.0.0.1:{daemon_port}/ui"))
+        let saved = scope.spawn(|| {
+            client.post("/ui")
                 .timeout(std::time::Duration::from_secs(8))
                 .send_json(json!({"op":"channel_save","hub":"shared","channel_id":"remote-channel","enabled":true,"values":{"address":"bob-room"}}))
                 .map_err(|error|error.to_string())
@@ -1313,8 +1315,10 @@ fn selected_remote_channel_refresh_is_nonblocking_and_recovers_invalidated_slots
         "expected_authority":channel["channel_authority"],"expected_service_identity":channel["service_identity"]});
     std::thread::scope(|scope| {
         let request = unpair.clone();
+        let client = &client;
         let changed = scope.spawn(move || {
-            ureq::post(&format!("http://127.0.0.1:{daemon_port}/ui"))
+            client
+                .post("/ui")
                 .timeout(std::time::Duration::from_secs(8))
                 .send_json(request)
                 .map_err(Box::new)
@@ -1627,17 +1631,19 @@ sys.exit(worker.returncode)
     f.action_ok(json!({"op":"save_hub_service","channel_id":"telegram","inbound_mode":"outbound_only","values":{"botToken":"123:test","apiBaseUrl":endpoint}}));
     let hub = f.db("hub.sqlite");
     let binding = || {
-        hub.query("SELECT display_label,json_extract(user_config_json,'$._external_chat_id') AS chat,json_extract(user_config_json,'$._external_user_id') AS user FROM hub_human_channels WHERE plugin_id='telegram'", &[]).unwrap()
+        hub.query("SELECT display_label,json_extract(user_config_json,'$.chatId') AS destination,json_extract(user_config_json,'$._external_chat_id') AS chat,json_extract(user_config_json,'$._external_user_id') AS user FROM hub_human_channels WHERE plugin_id='telegram'", &[]).unwrap()
     };
     f.action_ok(json!({"op":"channel_save","channel_id":"telegram","enabled":true,"values":{"chatId":" 00123 "}}));
     assert_eq!(
         binding(),
-        [json!({"display_label":"Chat 123","chat":"123","user":"123"})]
+        [json!({"display_label":"Outbound only","destination":"00123","chat":null,"user":null})]
     );
     f.action_ok(json!({"op":"channel_save","channel_id":"telegram","enabled":true,"values":{"chatId":"uncertain"}}));
     assert_eq!(
         binding(),
-        [json!({"display_label":"Outbound only","chat":null,"user":null})]
+        [
+            json!({"display_label":"Outbound only","destination":"uncertain","chat":null,"user":null})
+        ]
     );
     f.tool(
         "cito_send",
@@ -2484,16 +2490,12 @@ fn ui_ipc_actions_mutate_real_state_and_only_sandbox_host_services() {
         .is_empty());
     let staging_path = f.state.join("runtime/staging.lock");
     let staging = cito_native::support::FileLock::acquire(&staging_path).unwrap();
-    let port = f.port;
     let (started, starting) = std::sync::mpsc::channel();
     let (finished, completion) = std::sync::mpsc::channel();
+    let client = f.daemon_client();
     let setup = std::thread::spawn(move || {
         started.send(()).unwrap();
-        let result = http(
-            port,
-            "/control",
-            Some(&json!({"op":"setup_apply","harness":"fixture"})),
-        );
+        let result = client.http("/control", &json!({"op":"setup_apply","harness":"fixture"}));
         finished.send(result).unwrap();
     });
     starting
@@ -2503,7 +2505,9 @@ fn ui_ipc_actions_mutate_real_state_and_only_sandbox_host_services() {
         completion.recv_timeout(std::time::Duration::from_millis(150)),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout)
     );
-    let unrelated = ureq::post(&format!("http://127.0.0.1:{port}/control"))
+    let unrelated = f
+        .daemon_client()
+        .post("/control")
         .timeout(std::time::Duration::from_millis(750))
         .send_json(json!({"op":"close_menu"}));
     drop(staging);
@@ -3046,18 +3050,24 @@ fn cli_human_devices_inbox_policy_and_mcp_authority_are_distinct() {
             .as_u64()
             .map(|r| r + 1)
     );
-    for tool in ["cito_listen", "cito_unlisten"] {
-        for (args, caller) in [
-            (json!({"harness":"human","about":"Forbidden"}), meta.clone()),
-            (json!({"about":"Forbidden"}), human()),
-        ] {
-            let denied = f.tool_result(tool, args, caller);
-            assert_eq!(denied["isError"], true);
-            assert!(denied["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("FORBIDDEN"));
-        }
+    for (tool, args) in [
+        ("cito_listen", json!({"about":"Forbidden"})),
+        ("cito_unlisten", json!({})),
+    ] {
+        let mut invalid = args.clone();
+        invalid["harness"] = json!("human");
+        f.assert_invalid_tool(
+            tool,
+            invalid,
+            meta.clone(),
+            "INVALID_INPUT: Unknown argument: harness",
+        );
+        let denied = f.tool_result(tool, args, human());
+        assert_eq!(denied["isError"], true);
+        assert!(denied["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("FORBIDDEN"));
     }
     run(&["unlisten", "--harness", "human", "--hub", "local", "--json"]);
     let detached = f.snapshot();

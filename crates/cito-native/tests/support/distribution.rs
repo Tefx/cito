@@ -1031,7 +1031,8 @@ fn finder_setup_relocation_hands_off_only_to_the_installed_bundle() {
         );
     }
     assert_eq!(
-        http(f.port, "/control", Some(&json!({"op":"reopen_ui"}))),
+        f.daemon_client()
+            .http("/control", &json!({"op":"reopen_ui"})),
         (200, json!({"ok":true}))
     );
 }

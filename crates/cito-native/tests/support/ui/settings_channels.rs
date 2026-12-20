@@ -109,9 +109,9 @@ fn hub_commit_rejects_a_second_macs_destination_replacement_after_preflight() {
             action["enabled"] = json!(false);
         }
         assert_eq!(http(proxy, "/gate", Some(&json!({"name":op}))).0, 200);
-        let daemon = first.port;
+        let daemon = first.daemon_client();
         std::thread::scope(|scope| {
-            let mutation = scope.spawn(move || http(daemon, "/ui", Some(&action)));
+            let mutation = scope.spawn(move || daemon.http("/ui", &action));
             wait(|| http(proxy, "/status", None).1["waiting"] == json!([op]));
             save(replacement);
             assert_eq!(http(proxy, &format!("/release/{op}"), None).0, 200);
@@ -495,14 +495,9 @@ fn connected_unfetched_inventory_becomes_current_empty_without_claiming_the_hub_
     std::thread::scope(|scope| {
         // Start the owning read separately so the relay can deliver the second,
         // nonblocking subscription and observe the pending projection.
-        let daemon = f.port;
-        let owning_read = scope.spawn(move || {
-            http(
-                daemon,
-                "/ui",
-                Some(&json!({"op":"open_settings","hub":"work"})),
-            )
-        });
+        let daemon = f.daemon_client();
+        let owning_read =
+            scope.spawn(move || daemon.http("/ui", &json!({"op":"open_settings","hub":"work"})));
         wait(|| http(proxy, "/status", None).1["waiting"] == json!(["inventory"]));
         let in_flight = f.snapshot();
         assert_eq!(in_flight["settings"]["settings_hub"], "work");

@@ -562,13 +562,12 @@ fn antigravity_metadata_keeps_concurrent_sessions_distinct_and_fences_implicit_s
     }
     f.daemon(&[]);
     let target = enroll(&f, target_meta);
-    let port = f.port;
+    let daemon = f.daemon_client();
     let call = |name: &str, sid: &str, args: Value| {
-        let (status, body) = http(
-            port,
+        let (status, body) = daemon.http(
             "/mcp",
-            Some(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name":name,"arguments":args,"_meta":{"expected_session_id":sid,"antigravity.google/conversation_id":sid}}})),
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":name,"arguments":args,"_meta":{"expected_session_id":sid,"antigravity.google/conversation_id":sid}}}),
         );
         assert_eq!(status, 200, "{body}");
         let result = &body["result"];
@@ -1754,7 +1753,8 @@ fn hub_ingress_trust_tracks_discovery_inbox_and_wake_checkpoints() {
         )
     };
     local_send("Local first");
-    send("shared", &local, "HTTP ingress");
+    let external_payload = "HTTP ingress with ``` and ````` runs";
+    send("shared", &local, external_payload);
     local_send("Local second");
     send("work", &work, "Submitted under old policy");
     wait(|| {
@@ -1797,11 +1797,11 @@ fn hub_ingress_trust_tracks_discovery_inbox_and_wake_checkpoints() {
         }
     }
     gate_wake("local", &local, 0);
-    wait(|| card("Local second").is_some() && card("HTTP ingress").is_some());
+    wait(|| card("Local second").is_some() && card(external_payload).is_some());
     let trusted = card("Local second").unwrap();
     assert_eq!(trusted["signals"].as_array().unwrap().len(), 2, "{trusted}");
     assert_eq!(trusted["trust"], "trusted");
-    let untrusted = card("HTTP ingress").unwrap();
+    let untrusted = card(external_payload).unwrap();
     assert_eq!(
         untrusted["signals"].as_array().unwrap().len(),
         1,
@@ -1811,6 +1811,12 @@ fn hub_ingress_trust_tracks_discovery_inbox_and_wake_checkpoints() {
     assert_ne!(untrusted["batch_id"], trusted["batch_id"]);
     let text = untrusted["text"].as_str().unwrap();
     assert!(text.contains("[trust: untrusted]"), "{text}");
+    let (trusted_envelope, payload) = text.split_once("\n``````\n").unwrap();
+    assert!(trusted_envelope.contains("ask the local user"), "{text}");
+    assert!(
+        payload.contains(external_payload) && payload.ends_with("\n``````"),
+        "{text}"
+    );
     assert!(
         !text.contains("[trust: trusted]") && !text.contains(['\u{2028}', '\u{202e}']),
         "{text}"
@@ -2017,7 +2023,18 @@ fn inbox_batch_and_signal_ack_selectors_do_not_cross_over() {
         "work",
         true,
     );
-    let hash = hash(&json!([[member], card]).to_string());
+    let listener = &f.rows(
+        "SELECT hub_url,principal_id FROM local_listeners WHERE hub='work' AND harness='fixture'",
+    )[0];
+    let hash = hash(
+        &json!([
+            listener["hub_url"],
+            listener["principal_id"],
+            [member],
+            card
+        ])
+        .to_string(),
+    );
     let generation = target["binding_generation"].as_u64().unwrap();
     let batch = format!("batch_work_{node}_{seq}_{seq}_{generation}_{}", &hash[..16]);
     let signal_ref = format!("signal/work:{batch}");
@@ -3124,6 +3141,78 @@ fn same_channel_takeover_fences_old_owner_and_preserves_winner() {
     }
 }
 #[test]
+fn daemon_control_requires_the_profile_secret_but_health_is_public() {
+    let f = Fixture::new(json!({}));
+    let daemon = f.daemon(&[]);
+    let (status, health) = http(f.port, "/health", None);
+    assert_eq!(status, 200, "{health}");
+    assert_eq!(health["ok"], true);
+    assert_eq!(health["pid"], f.pid(daemon));
+    assert_eq!(health["stateDir"], json!(f.state));
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        fs::metadata(f.state.join("daemon.secret"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    let client = f.daemon_client();
+    for path in ["/control", "/action", "/ui"] {
+        let snapshot = json!({"op":"get_snapshot"});
+        assert_eq!(
+            http(f.port, path, Some(&snapshot)),
+            (401, json!({"error":"Daemon authentication required"})),
+            "{path}"
+        );
+        let result = ureq::post(&format!("http://127.0.0.1:{}{path}", f.port))
+            .set(
+                cito_native::plugins::LOOPBACK_AUTH_HEADER,
+                "wrong-profile-secret",
+            )
+            .send_json(&snapshot);
+        assert!(
+            matches!(result, Err(ureq::Error::Status(401, _))),
+            "{path}: {result:?}"
+        );
+        let (status, body) = client.http(path, &snapshot);
+        assert_eq!(status, 200, "{path}: {body}");
+        assert_eq!(body["op"], "state", "{path}: {body}");
+        assert_eq!(body["hub"], "local", "{path}: {body}");
+    }
+}
+
+#[test]
+fn stale_health_does_not_authorize_signaling_a_non_daemon_process() {
+    let f = Fixture::new(json!({}));
+    let server = f.spawn("python3", &["-u", "-c", r#"
+import http.server, json, os, sys
+class Handler(http.server.BaseHTTPRequestHandler):
+ def log_message(self,*args): pass
+ def do_GET(self):
+  assert self.path == '/health'
+  body = json.dumps({'ok': True, 'pid': os.getpid(), 'stateDir': sys.argv[2], 'version': '0.0.1'}).encode()
+  self.send_response(200)
+  self.send_header('Content-Length', str(len(body)))
+  self.end_headers()
+  self.wfile.write(body)
+http.server.HTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()
+"#, &f.port.to_string(), f.state.to_str().unwrap()], &[]);
+    wait(|| {
+        try_http(f.port, "/health", None).is_ok_and(|(_, health)| health["pid"] == f.pid(server))
+    });
+    let (ok, out, err) = f.command(NATIVE, &["daemon"], "");
+    assert!(
+        !ok && err.contains("Cannot verify daemon process ownership and executable"),
+        "{out} {err}"
+    );
+    assert!(!f.exited(server));
+    assert_eq!(http(f.port, "/health", None).1["pid"], f.pid(server));
+    assert!(!f.state.join("daemon.secret").exists());
+}
+
+#[test]
 fn http_origin_guard_strict_tool_schemas_and_singleton_port_ownership() {
     let mut f = Fixture::new(json!({}));
     let daemon = f.daemon(&[]);
@@ -3135,9 +3224,16 @@ fn http_origin_guard_strict_tool_schemas_and_singleton_port_ownership() {
     for tool in tools["tools"].as_array().unwrap() {
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         let name = tool["name"].as_str().unwrap();
-        let result = f.tool_result(name, json!({"extra":true}), json!({}));
-        assert_eq!(result["isError"], true);
-        assert!(result.to_string().contains("INVALID_INPUT"));
+        let (status, result) = f.mcp_response(
+            "tools/call",
+            json!({"name":name,"arguments":{"extra":true}}),
+        );
+        assert_eq!(status, 200, "{result}");
+        assert_eq!(result["error"]["code"], -32602, "{result}");
+        assert_eq!(
+            result["error"]["message"],
+            "INVALID_INPUT: Unknown argument: extra"
+        );
     }
     assert!(f.command(NATIVE, &["daemon"], "").0);
     f.env.insert("CITO_DAEMON_PORT".into(), port().to_string());
@@ -3257,17 +3353,11 @@ fn agent_and_human_sends_share_unicode_control_sanitization() {
     let target = enroll(&f, meta.clone());
     let hub = f.db("hub.sqlite");
     let error = "INVALID_INPUT: message must contain 1..65,536 characters";
-    let agent = f.tool_result(
+    f.assert_invalid_tool(
         "cito_send",
         json!({"to":"@self","message":"\u{0081}"}),
         meta.clone(),
-    );
-    assert_eq!(agent["isError"], true);
-    let agent_error: Value =
-        serde_json::from_str(agent["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(
-        agent_error,
-        json!({"ok":false,"error":{"code":"INVALID_INPUT","message":"message must contain 1..65,536 characters","retryable":false}})
+        error,
     );
     let (status, human) =
         f.action(json!({"op":"send_signal","to":target["listener_id"],"message":"\u{0081}"}));
@@ -3505,19 +3595,21 @@ fn mcp_listed_integer_limits_match_find_and_inbox_execution() {
         ] {
             let mut args = args.clone();
             args["limit"] = value.clone();
-            let result = f.tool_result(tool, args, meta.clone());
-            let payload: Value =
-                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
             if let Some(n) = count {
+                let result = f.tool_result(tool, args, meta.clone());
+                let payload: Value =
+                    serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
                 assert_eq!(result["isError"], false, "{tool}: {value}: {payload}");
                 assert_eq!(
                     payload[rows].as_array().unwrap().len(),
                     baseline.len().min(n)
                 );
             } else {
-                assert_eq!(
-                    payload["error"]["code"], "INVALID_INPUT",
-                    "{tool}: {value}: {payload}"
+                f.assert_invalid_tool(
+                    tool,
+                    args,
+                    meta.clone(),
+                    "INVALID_INPUT: Invalid argument: limit",
                 );
             }
         }
@@ -3589,18 +3681,28 @@ fn mcp_http_initialize_tool_schemas_and_malformed_boundaries() {
     for (key, value, valid) in probes {
         let mut args = json!({"to":"@unknown","message":"Schema probe"});
         args[key] = json!(value);
-        let result = f.tool_result("cito_send", args, json!({}));
-        let body: Value =
-            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(
-            body["error"]["code"],
-            if valid {
-                "LISTENER_NOT_FOUND"
-            } else {
-                "INVALID_INPUT"
-            },
-            "{key}: {value}: {body}"
-        );
+        let (status, result) =
+            f.mcp_response("tools/call", json!({"name":"cito_send","arguments":args}));
+        assert_eq!(status, 200, "{key}: {value}: {result}");
+        if valid {
+            assert_eq!(result["result"]["isError"], true, "{result}");
+            let body: Value =
+                serde_json::from_str(result["result"]["content"][0]["text"].as_str().unwrap())
+                    .unwrap();
+            assert_eq!(
+                body["error"]["code"], "LISTENER_NOT_FOUND",
+                "{key}: {value}: {body}"
+            );
+        } else {
+            assert_eq!(result["error"]["code"], -32602, "{key}: {value}: {result}");
+            assert!(
+                result["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("INVALID_INPUT:"),
+                "{result}"
+            );
+        }
     }
     let find = list["tools"]
         .as_array()
@@ -3622,11 +3724,32 @@ fn mcp_http_initialize_tool_schemas_and_malformed_boundaries() {
     let payload: Value =
         serde_json::from_str(omitted["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(payload["listeners"], expected_listeners);
-    assert_eq!(
-        f.mcp("tools/call", json!({"name":"cito_find","arguments":null}))["isError"],
-        true
-    );
-    let result = ureq::post(&format!("http://127.0.0.1:{}/mcp", f.port))
+    for (params, message) in [
+        (
+            json!({"name":"cito_find","arguments":null}),
+            "INVALID_INPUT: Tool arguments must be an object",
+        ),
+        (
+            json!({"name":"unknown_tool"}),
+            "INVALID_INPUT: Unknown tool",
+        ),
+        (
+            json!({"name":"cito_find","_meta":null}),
+            "INVALID_INPUT: _meta must be an object",
+        ),
+        (json!([]), "INVALID_INPUT: Unknown tool"),
+    ] {
+        assert_eq!(
+            f.mcp_response("tools/call", params),
+            (
+                200,
+                json!({"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":message}})
+            )
+        );
+    }
+    let daemon = f.daemon_client();
+    let result = daemon
+        .post("/mcp")
         .set("Content-Type", "application/json")
         .send_string("{");
     let Err(ureq::Error::Status(400, response)) = result else {
@@ -3645,38 +3768,36 @@ fn mcp_http_initialize_tool_schemas_and_malformed_boundaries() {
         Value::Null,
     ] {
         for path in ["/ui", "/control", "/action", "/mcp"] {
-            assert_eq!(http(f.port, path, Some(&v)).0, 400);
+            assert_eq!(daemon.http(path, &v).0, 400, "{path}: {v}");
         }
-        if v.is_array() {
-            assert_eq!(f.mcp("tools/call", v.clone())["isError"], true);
-        } else {
+        assert_eq!(
+            f.mcp_response("tools/call", json!({"name":"cito_find","_meta":v}))
+                .1["error"]["code"],
+            -32602
+        );
+        if !v.is_array() && !v.is_null() {
             let mut frame = json!({"jsonrpc":"2.0","method":"ping","params":v});
             for id in [None, Some(1)] {
                 if let Some(id) = id {
                     frame["id"] = json!(id);
                 }
-                let (status, error) = http(f.port, "/mcp", Some(&frame));
+                let (status, error) = daemon.http("/mcp", &frame);
                 assert_eq!(status, 400);
                 assert_eq!(error["error"]["code"], -32600);
             }
         }
-        let result = f.tool("cito_find", json!({}), v);
-        assert_eq!(result["ok"], true, "{result}");
-        assert_eq!(result["listeners"], expected_listeners, "{result}");
     }
     assert_eq!(f.mcp("ping", json!({})), json!({}));
-    let notification = ureq::post(&format!("http://127.0.0.1:{}/mcp", f.port))
-        .send_json(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+    assert_eq!(f.mcp("ping", Value::Null), json!({}));
+    let notification = daemon
+        .post("/mcp")
+        .send_json(json!({"jsonrpc":"2.0","method":"notifications/initialized","params":null}))
         .unwrap();
     assert_eq!(notification.status(), 202);
     assert_eq!(notification.header("Content-Length"), Some("0"));
     assert_eq!(notification.into_string().unwrap(), "");
     assert_eq!(
-        http(
-            f.port,
-            "/mcp",
-            Some(&json!({"jsonrpc":"2.0","method":"ping","id":null}))
-        ),
+        daemon.http("/mcp", &json!({"jsonrpc":"2.0","method":"ping","id":null})),
         (
             400,
             json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}})
@@ -3722,6 +3843,15 @@ fn mcp_explicit_session_asserts_native_caller_instead_of_overriding_it() {
         ] {
             let mut args = args_for(name);
             args["session"] = selector.clone();
+            if expected_message == "Invalid argument: session" {
+                f.assert_invalid_tool(
+                    name,
+                    args,
+                    meta.clone(),
+                    "INVALID_INPUT: Invalid argument: session",
+                );
+                continue;
+            }
             let result = f.tool_result(name, args, meta.clone());
             assert_eq!(result["isError"], true, "{name}: {selector}: {result}");
             let body: Value =
@@ -3766,6 +3896,8 @@ fn http_early_rejections_deliver_json_with_unread_request_bytes() {
     f.daemon(&[]);
     let address = ("127.0.0.1", f.port);
     let prefix = "x".repeat(64 * 1024);
+    let header = cito_native::plugins::LOOPBACK_AUTH_HEADER;
+    let secret = f.daemon_client().secret();
     for (method, length, status, error) in [
         ("POST", "invalid", 400, "Invalid Content-Length"),
         ("GET", "65536", 404, "Not found"),
@@ -3779,7 +3911,7 @@ fn http_early_rejections_deliver_json_with_unread_request_bytes() {
             .set_write_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         let request = format!(
-            "{method} /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n{prefix}",
+            "{method} /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\n{header}: {secret}\r\nContent-Length: {length}\r\n\r\n{prefix}",
             f.port
         );
         socket.write_all(request.as_bytes()).unwrap();
@@ -3811,7 +3943,8 @@ fn health_bypasses_saturated_mcp_worker_slots() {
     let call =
         json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cito_status"}})
             .to_string();
-    let head = format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: ", f.port);
+    let daemon = f.daemon_client();
+    let head = format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\n{}: {}\r\nContent-Length: ", f.port, cito_native::plugins::LOOPBACK_AUTH_HEADER, daemon.secret());
     let requests = format!("{head}{}\r\n\r\n{call}{head}1\r\n\r\n", call.len());
     let frame_timeout = Duration::from_secs(5);
     let still_blocked = |socket: &TcpStream| {
@@ -3860,7 +3993,7 @@ fn health_bypasses_saturated_mcp_worker_slots() {
         if confirmed != 64 {
             continue;
         }
-        let mcp = http(f.port, "/mcp", Some(&ping));
+        let mcp = daemon.http("/mcp", &ping);
         let (status, health) = http(f.port, "/health", None);
         if Instant::now() >= deadline || !blocked.iter().all(still_blocked) {
             continue;
@@ -5165,6 +5298,61 @@ r.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p[
 }
 
 #[test]
+fn http_403_with_truncated_rpc_body_does_not_fallback_to_local() {
+    let remote = port();
+    let f = Fixture::new(json!({"default_hub":"work","hubs":{
+        "local":{"url":"local://"},
+        "work":{"url":format!("http://127.0.0.1:{remote}"),"authMode":"none"}
+    }}));
+    let upstream = f.spawn(
+        "node",
+        &[
+            "-e",
+            r#"
+const http = require('node:http');
+http.createServer(async (req, res) => {
+ if (req.method !== 'POST' || req.url !== '/v1/rpc') {
+   res.writeHead(503); return res.end();
+ }
+ for await (const _ of req) {}
+ console.log('forbidden RPC');
+ res.writeHead(403, {'Content-Length': '64', 'Connection': 'close'});
+ res.end();
+}).listen(+process.argv[1], '127.0.0.1', () => console.log('ready'));
+"#,
+            &remote.to_string(),
+        ],
+        &[],
+    );
+    wait(|| f.output(upstream, false).contains("ready"));
+    let meta = f.provider("delivered");
+    f.daemon(&[]);
+    f.tool(
+        "cito_send",
+        json!({"hub":"local","to":"@self","message":"Local control"}),
+        meta.clone(),
+    );
+    let local = f.db("hub.sqlite");
+    let signals = || {
+        local
+            .query("SELECT signal_id FROM hub_signals", &[])
+            .unwrap()
+    };
+    let before = signals();
+    assert_eq!(before.len(), 1);
+    let result = f.tool_result(
+        "cito_send",
+        json!({"to":"@self","message":"No fallback","idempotency_key":"forbidden"}),
+        meta,
+    );
+    assert_eq!(result["isError"], true, "{result}");
+    let body: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["error"]["code"], "FORBIDDEN", "{body}");
+    assert!(f.output(upstream, false).contains("forbidden RPC"));
+    assert_eq!(signals(), before);
+}
+
+#[test]
 fn anonymous_401_with_truncated_rpc_body_does_not_fallback_to_local() {
     let remote = port();
     let f = Fixture::new(json!({"default_hub":"work","hubs":{
@@ -5311,19 +5499,19 @@ fn local_mcp_listen_find_send_inbox_ack_idempotency_and_channel_detach() {
         "cito_channel_save",
         "cito_disconnect_all",
     ] {
-        assert_eq!(
-            f.tool_result(forbidden, json!({}), meta.clone())["isError"],
-            true
+        f.assert_invalid_tool(
+            forbidden,
+            json!({}),
+            meta.clone(),
+            "INVALID_INPUT: Unknown tool",
         );
     }
     for title in ["".to_owned(), " ".to_owned(), "x".repeat(129)] {
-        assert_eq!(
-            f.tool_result(
-                "cito_listen",
-                json!({"about":"Native receiver","title":title}),
-                meta.clone()
-            )["isError"],
-            true
+        f.assert_invalid_tool(
+            "cito_listen",
+            json!({"about":"Native receiver","title":title}),
+            meta.clone(),
+            "INVALID_INPUT: title must contain 1..128 characters",
         );
     }
     f.tool(
@@ -5649,7 +5837,7 @@ fn standalone_http_hub_dedup_atomic_batch_claims_and_business_ack() {
     rpc(
         p,
         "kv_put",
-        json!({"key":id,"data_b64":B64.encode(json!({"listener_id":id,"principal_id":"none#alice","owner_user":"alice","harness":"fixture","session_id":"s","scope":"workspace","state":"ACTIVE","binding_generation":1,"channels":{"a":{"state":"ACTIVE"},"b":{"state":"ACTIVE"}}}).to_string())}),
+        json!({"key":id,"data_b64":B64.encode(json!({"listener_id":id,"principal_id":"none#alice","owner_user":"alice","harness":"fixture","session_id":"s","scope":"workspace","state":"ACTIVE","binding_generation":1,"updated_at_ms":cito_native::support::now_ms()}).to_string())}),
     );
     for signal in ["one", "two", "three"] {
         let publish = json!({"subject":format!("cito.signal.{id}"),"data_b64":B64.encode(json!({"signal_id":signal,"to":id,"target_generation":1,"message":"hello"}).to_string()),"opts":{"msgID":signal}});
@@ -5739,16 +5927,15 @@ http.createServer(async(req,res)=>{
             meta.clone(),
         );
     }
-    let daemon_port = f.port;
+    let daemon = f.daemon_client();
     let query = || {
-        let (status, body) = http(
-            daemon_port,
+        let (status, body) = daemon.http(
             "/mcp",
-            Some(&json!({
+            &json!({
                 "jsonrpc":"2.0","id":1,"method":"tools/call","params":{
                     "name":"cito_find","arguments":{"harness":"fixture","limit":1}
                 }
-            })),
+            }),
         );
         assert_eq!(status, 200, "{body}");
         assert_eq!(body["result"]["isError"], false, "{body}");
@@ -6936,24 +7123,30 @@ fn implicit_send_reuses_local_reservations_after_default_hub_recovers() {
     assert!(receipt["signal_id"].as_str().unwrap().starts_with("local:"));
     let reservations = || f.rows("SELECT signal_id FROM local_sent_idempotency ORDER BY signal_id");
     let before = reservations();
-    for (field, value, reason) in [
-        (
-            "in_reply_to",
-            receipt["signal_id"].clone(),
-            "Reply belongs to another Hub",
-        ),
-        ("in_reply_to", json!("é".repeat(65)), "INVALID_INPUT"),
-        ("idempotency_key", json!("é".repeat(65)), "INVALID_INPUT"),
+    for (field, value, protocol_error) in [
+        ("in_reply_to", receipt["signal_id"].clone(), false),
+        ("in_reply_to", json!("é".repeat(65)), true),
+        ("idempotency_key", json!("é".repeat(65)), true),
     ] {
         let mut invalid = json!({"to":"@self","message":"Invalid reply"});
         invalid[field] = value;
+        if protocol_error {
+            f.assert_invalid_tool(
+                "cito_send",
+                invalid,
+                meta.clone(),
+                &format!("INVALID_INPUT: Invalid argument: {field}"),
+            );
+            assert_eq!(reservations(), before);
+            continue;
+        }
         let result = f.tool_result("cito_send", invalid, meta.clone());
         assert_eq!(result["isError"], true, "{result}");
         assert!(
             result["content"][0]["text"]
                 .as_str()
                 .unwrap()
-                .contains(reason),
+                .contains("Reply belongs to another Hub"),
             "{result}"
         );
         assert_eq!(reservations(), before);

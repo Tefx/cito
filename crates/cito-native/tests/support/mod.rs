@@ -1,4 +1,8 @@
-use cito_native::{database::Database, support::wait_child_exit};
+use cito_native::{
+    database::Database,
+    plugins::{read_loopback_secret, LOOPBACK_AUTH_HEADER},
+    support::wait_child_exit,
+};
 use serde_json::{json, Value};
 use std::{
     cell::RefCell,
@@ -148,12 +152,23 @@ pub fn http(port: u16, path: &str, body: Option<&Value>) -> (u16, Value) {
 
 pub fn try_http(port: u16, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
     let url = format!("http://127.0.0.1:{port}{path}");
-    let a = ureq::AgentBuilder::new()
+    let request = http_request(&url, if body.is_some() { "POST" } else { "GET" });
+    read_http(request, body)
+}
+
+fn http_request(url: &str, method: &str) -> ureq::Request {
+    ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(10))
-        .build();
+        .redirects(0)
+        .build()
+        .request(method, url)
+}
+
+fn read_http(request: ureq::Request, body: Option<&Value>) -> Result<(u16, Value), String> {
+    let url = request.url().to_owned();
     let result = match body {
-        Some(v) => a.post(&url).send_json(v),
-        None => a.get(&url).call(),
+        Some(v) => request.send_json(v),
+        None => request.call(),
     };
     let response = match result {
         Ok(r) => r,
@@ -175,6 +190,30 @@ pub fn try_http(port: u16, path: &str, body: Option<&Value>) -> Result<(u16, Val
         .map_err(|_| format!("{url}: {text}"))?;
     Ok((status, value))
 }
+/// An owned, profile-scoped client that can move into a concurrent request thread.
+pub struct DaemonClient {
+    port: u16,
+    state: PathBuf,
+}
+
+impl DaemonClient {
+    pub fn secret(&self) -> String {
+        read_loopback_secret(&self.state)
+            .expect("Read daemon loopback secret")
+            .expect("Daemon did not publish a loopback secret")
+    }
+
+    pub fn post(&self, path: &str) -> ureq::Request {
+        http_request(&format!("http://127.0.0.1:{}{path}", self.port), "POST")
+            .set(LOOPBACK_AUTH_HEADER, &self.secret())
+    }
+
+    #[track_caller]
+    pub fn http(&self, path: &str, body: &Value) -> (u16, Value) {
+        read_http(self.post(path), Some(body)).unwrap_or_else(|error| panic!("{error}"))
+    }
+}
+
 // Keep endpoint PIDs stable while giving their stdin a real terminal vnode.
 pub fn spawn_interactive(f: &Fixture, bin: &str, args: &[&str], extra: &[(&str, &str)]) -> usize {
     let mut command = vec!["-c", "import os,sys; m,s=os.openpty(); os.dup2(s,0); os.set_inheritable(m,True); os.close(s); os.execvp(sys.argv[1],sys.argv[1:])", bin];
@@ -338,6 +377,9 @@ impl Fixture {
             ("CITO_PI_ALLOW_HEADLESS_DISCOVERY", "1".into()),
             ("CITO_DISABLE_UI", "1".into()),
             ("CITO_UI_HEADLESS", "1".into()),
+            // Child executables are debug builds, not cfg(test). Their mock
+            // OIDC issuers bind to 127.0.0.1 with ephemeral ports.
+            ("CITO_ALLOW_HTTP_OIDC_LOOPBACK", "1".into()),
             (
                 "CITO_BUILTIN_PLUGINS_DIR",
                 root().join("plugins").display().to_string(),
@@ -539,11 +581,22 @@ impl Fixture {
             ],
             &[],
         );
-        wait(|| TcpStream::connect(("127.0.0.1", p)).is_ok());
+        wait(|| {
+            assert!(!self.exited(index), "{}", self.output(index, true));
+            try_http(p, "/health", None).is_ok_and(|(status, health)| {
+                status == 200 && health["version"] == env!("CARGO_PKG_VERSION")
+            })
+        });
         index
     }
+    pub fn daemon_client(&self) -> DaemonClient {
+        DaemonClient {
+            port: self.port,
+            state: self.state.clone(),
+        }
+    }
     pub fn action(&self, value: Value) -> (u16, Value) {
-        http(self.port, "/ui", Some(&value))
+        self.daemon_client().http("/ui", &value)
     }
     #[track_caller]
     pub fn action_ok(&self, action: Value) -> Value {
@@ -554,15 +607,30 @@ impl Fixture {
     pub fn snapshot(&self) -> Value {
         self.action_ok(json!({"op":"get_snapshot"}))
     }
-    pub fn mcp(&self, method: &str, params: Value) -> Value {
-        let (s, v) = http(
-            self.port,
+    pub fn mcp_response(&self, method: &str, params: Value) -> (u16, Value) {
+        self.daemon_client().http(
             "/mcp",
-            Some(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})),
-        );
+            &json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}),
+        )
+    }
+    #[track_caller]
+    pub fn mcp(&self, method: &str, params: Value) -> Value {
+        let (s, v) = self.mcp_response(method, params);
         assert_eq!(s, 200, "{v}");
         assert!(v.get("error").is_none(), "{v}");
         v["result"].clone()
+    }
+    #[track_caller]
+    pub fn assert_invalid_tool(&self, name: &str, args: Value, meta: Value, message: &str) {
+        let (status, frame) = self.mcp_response(
+            "tools/call",
+            json!({"name":name,"arguments":args,"_meta":meta}),
+        );
+        assert_eq!(status, 200, "{frame}");
+        assert_eq!(
+            frame,
+            json!({"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":message}})
+        );
     }
     pub fn tool_result(&self, name: &str, args: Value, meta: Value) -> Value {
         self.mcp(

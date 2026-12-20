@@ -10,7 +10,7 @@ fn opening_settings_projects_current_remote_mcp_advertisements() {
         .set_mcp_config(Some("https://hub.example.com/team"), None)
         .unwrap();
     let enabled = engine.start_server("127.0.0.1", 0, enabled).unwrap();
-    let issuer = "http://127.0.0.1:1";
+    let issuer = "https://issuer.invalid";
     let disabled = HubAuth::new("oidc", None, Some(issuer.into()), Some("client".into())).unwrap();
     let disabled = engine.start_server("127.0.0.1", 0, disabled).unwrap();
     let endpoint = |port| format!("http://127.0.0.1:{port}");
@@ -53,6 +53,84 @@ fn opening_settings_projects_current_remote_mcp_advertisements() {
 }
 
 #[test]
+fn standalone_oidc_rejects_http_loopback_without_explicit_opt_in() {
+    let mut f = Fixture::new(json!({}));
+    f.env.remove("CITO_ALLOW_HTTP_OIDC_LOOPBACK");
+    let issuer = format!("http://127.0.0.1:{}", port());
+    let port = port().to_string();
+    let data = f.dir.join("oidc-hub");
+    let args = [
+        "hub",
+        "--bind",
+        "127.0.0.1",
+        "--port",
+        &port,
+        "--data-dir",
+        data.to_str().unwrap(),
+        "--auth",
+        "oidc",
+        "--issuer",
+        &issuer,
+        "--client-id",
+        "fixture",
+    ];
+    let rejected = f.spawn(NATIVE, &args, &[]);
+    wait(|| f.exited(rejected));
+    let error = f.output(rejected, true);
+    assert!(error.contains("CITO_OIDC_ISSUER must use HTTPS"), "{error}");
+    assert!(
+        !data.exists(),
+        "Rejected issuer must leave Hub storage untouched"
+    );
+    let accepted = f.spawn(NATIVE, &args, &[("CITO_ALLOW_HTTP_OIDC_LOOPBACK", "1")]);
+    wait(|| {
+        assert!(!f.exited(accepted), "{}", f.output(accepted, true));
+        try_http(port.parse().unwrap(), "/health", None)
+            .is_ok_and(|(status, health)| status == 200 && health["oidc"]["issuer"] == issuer)
+    });
+}
+
+#[test]
+fn distinct_hub_url_override_does_not_reuse_saved_bearer_token() {
+    use cito_native::core::{auth::HubAuth, hub::HubEngine};
+    let f = Fixture::new(json!({}));
+    let engine = HubEngine::open(&f.dir.join("remote")).unwrap();
+    let auth = || HubAuth::new("token", Some("fixture-token".into()), None, None).unwrap();
+    let saved = engine.start_server("127.0.0.1", 0, auth()).unwrap();
+    let replacement = engine.start_server("127.0.0.1", 0, auth()).unwrap();
+    let saved_url = format!("http://127.0.0.1:{}", saved.port());
+    let replacement_url = format!("http://127.0.0.1:{}", replacement.port());
+    let config = json!({"default_hub":"work","hubs":{"work":{"url":saved_url,"authMode":"token","token":"fixture-token"}}});
+    fs::write(&f.config, config.to_string()).unwrap();
+    let hub = || {
+        f.snapshot()["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|hub| hub["name"] == "work")
+            .unwrap()
+            .clone()
+    };
+    let daemon = f.daemon(&[]);
+    wait(|| hub()["status"] == "connected");
+    f.stop(daemon);
+    let overridden = f.daemon(&[("CITO_HUB_URL", &replacement_url)]);
+    let slot = hub();
+    assert_eq!(slot["auth_mode"], "token", "{slot}");
+    assert_eq!(
+        slot["capabilities"]["auth_reason"], "token_missing",
+        "{slot}"
+    );
+    assert_eq!(read_json(&f.config), config);
+    f.stop(overridden);
+    f.daemon(&[]);
+    wait(|| hub()["status"] == "connected");
+    saved.shutdown();
+    replacement.shutdown();
+    engine.shutdown();
+}
+
+#[test]
 fn sigterm_wakes_an_active_oidc_callback_after_browser_exit() {
     use std::io::Write;
     let f = Fixture::new(json!({}));
@@ -76,12 +154,11 @@ print(json.dumps({'port':s.server_address[1]}),flush=True);s.serve_forever()
         "#!/bin/sh\nprintf '%s' \"$1\" > \"$HOME/callback-url.tmp\" && mv \"$HOME/callback-url.tmp\" \"$HOME/callback-url\"\n",
     );
     let daemon = f.daemon(&[("CITO_BROWSER_BIN", opener.to_str().unwrap())]);
-    let daemon_port = f.port;
+    let client = f.daemon_client();
     let login = std::thread::spawn(move || {
-        http(
-            daemon_port,
+        client.http(
             "/ui",
-            Some(&json!({"op":"hub_action","action":"login","hub":"work"})),
+            &json!({"op":"hub_action","action":"login","hub":"work"}),
         )
     });
     wait(|| f.home.join("callback-url").exists());
@@ -850,9 +927,9 @@ print(json.dumps(dict(ok=True, installed=True, configured=True, paths=[], sessio
         ("CITO_UI_BINARY", ui.to_str().unwrap()),
     ]);
     assert!(ui_frames(&f).is_empty());
-    let port = f.port;
+    let daemon = f.daemon_client();
     let snapshot =
-        std::thread::spawn(move || http(port, "/control", Some(&json!({"op":"get_snapshot"}))));
+        std::thread::spawn(move || daemon.http("/control", &json!({"op":"get_snapshot"})));
     let mut ready = [libc::pollfd {
         fd: gate.as_raw_fd(),
         events: libc::POLLIN,
@@ -872,7 +949,7 @@ print(json.dumps(dict(ok=True, installed=True, configured=True, paths=[], sessio
         !snapshot.is_finished(),
         "Discovery did not overlap UI launch"
     );
-    let health = http(port, "/health", None);
+    let health = http(f.port, "/health", None);
     let overlapped = !snapshot.is_finished();
     let _ = discovery.write_all(b"x");
     assert_eq!(snapshot.join().unwrap().0, 200);
@@ -1679,6 +1756,51 @@ fn standalone_hub_advertises_only_an_explicit_name_in_no_auth_mode() {
 }
 
 #[test]
+fn standalone_hub_reserves_the_directory_and_socket_before_opening_sqlite() {
+    use cito_native::support::FileLock;
+    use std::net::TcpListener;
+
+    let f = Fixture::new(json!({}));
+    let data = f.state.join("hub");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let args = [
+        "hub",
+        "--data-dir",
+        data.to_str().unwrap(),
+        "--bind",
+        "127.0.0.1",
+        "--port",
+        &port.to_string(),
+        "--auth",
+        "none",
+    ];
+    let lock = FileLock::acquire(&data.join("hub.lock")).unwrap();
+    let (ok, out, err) = f.command(NATIVE, &args, "");
+    assert!(
+        !ok && err.contains("Hub data directory is already in use"),
+        "{out} {err}"
+    );
+    assert!(!data.join("hub.sqlite").exists());
+    drop(lock);
+    let (ok, out, err) = f.command(NATIVE, &args, "");
+    assert!(!ok && err.contains("Cannot bind"), "{out} {err}");
+    assert!(!data.join("hub.sqlite").exists());
+    drop(listener);
+    let hub = f.hub_on(port);
+    let (ok, out, err) = f.command(NATIVE, &args, "");
+    assert!(
+        !ok && err.contains("Hub data directory is already in use"),
+        "{out} {err}"
+    );
+    assert_eq!(http(port, "/health", None).0, 200);
+    f.stop(hub);
+    assert!(FileLock::try_acquire_exclusive(&data.join("hub.lock"))
+        .unwrap()
+        .is_some());
+}
+
+#[test]
 fn ui_invites_and_config_mutations_validate_before_persistent_effects() {
     let f = Fixture::new(json!({}));
     f.daemon(&[]);
@@ -2151,18 +2273,37 @@ fn peer_mutations_return_committed_receipts_only_after_success() {
 
 #[test]
 fn daemon_sets_scope_on_own_cloud_mcp_listener() {
-    use cito_native::core::{auth::HubAuth, hub::HubEngine};
     use std::time::Duration;
 
     let f = Fixture::new(json!({}));
     let issuer = renewable_oidc_issuer(&f);
-    let engine = HubEngine::open_with_auth_mode(&f.dir.join("remote"), "oidc").unwrap();
-    let mut auth =
-        HubAuth::new("oidc", None, Some(issuer.clone()), Some("desktop".into())).unwrap();
-    auth.set_mcp_config(Some("https://hub.example.com"), Some("mcp-client"))
-        .unwrap();
-    let server = engine.start_server("127.0.0.1", 0, auth).unwrap();
-    let url = format!("http://127.0.0.1:{}", server.port());
+    let port = super::port();
+    let hub = f.spawn(
+        NATIVE,
+        &[
+            "hub",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "--data-dir",
+            f.dir.join("remote").to_str().unwrap(),
+            "--auth",
+            "oidc",
+            "--issuer",
+            &issuer,
+            "--client-id",
+            "desktop",
+            "--public-url",
+            "https://hub.example.com",
+        ],
+        &[("CITO_OIDC_MCP_AUDIENCES", "mcp-client")],
+    );
+    wait(|| {
+        assert!(!f.exited(hub), "{}", f.output(hub, true));
+        try_http(port, "/health", None).is_ok_and(|(status, _)| status == 200)
+    });
+    let url = format!("http://127.0.0.1:{port}");
     fs::write(&f.config, json!({"hubs":{"work":{"url":url,"authMode":"oidc","issuer":issuer,"clientId":"desktop","redirectPort":0}}}).to_string()).unwrap();
     let opener = f.dir.join("browser");
     script(&opener, "#!/usr/bin/env python3\nimport sys, urllib.parse as u, urllib.request as r\np=u.parse_qs(u.urlparse(sys.argv[1]).query)\nr.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p['nonce'][0]}), timeout=5).read()\n");
@@ -2226,9 +2367,14 @@ fn daemon_sets_scope_on_own_cloud_mcp_listener() {
         expected["scope"] = json!(scope);
         assert_eq!(tool("cito_status", json!({}))["nodes"], json!([expected]));
     }
-    let local_poll = f.tool_result("cito_poll", json!({}), json!({}));
-    assert_eq!(local_poll["isError"], true);
-    assert!(local_poll.get("structuredContent").is_none());
+    let (status, local_poll) = f.mcp_response("tools/call", json!({"name":"cito_poll"}));
+    assert_eq!(status, 200);
+    assert_eq!(local_poll["error"]["code"], -32602);
+    assert_eq!(
+        local_poll["error"]["message"],
+        "INVALID_INPUT: Unknown tool"
+    );
+    assert!(local_poll.get("result").is_none());
     let session = &expected["session"];
     // An identically spelled session assertion cannot turn into a native caller.
     for meta in [json!({}), json!({"expected_harness":"human"})] {
@@ -2280,8 +2426,7 @@ fn daemon_sets_scope_on_own_cloud_mcp_listener() {
         "Listener binding was replaced"
     );
     f.stop(daemon);
-    server.shutdown();
-    engine.shutdown();
+    f.stop(hub);
 }
 
 #[test]

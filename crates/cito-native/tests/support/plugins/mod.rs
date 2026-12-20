@@ -1827,6 +1827,15 @@ fn mcp_stdio_reports_invalid_frames_and_reaps_its_daemon_while_idle() {
         assert_eq!(frame["error"]["code"], code);
         assert_eq!(frame.get("id"), Some(&Value::Null));
     }
+    f.send_raw(mcp, b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\",\"params\":null}\r\n{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"id\":1,\"params\":{\"name\":\"unknown_tool\"}}\r\n{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":2}\r\n");
+    wait(|| f.frames(mcp).iter().any(|frame| frame["id"] == 2));
+    let frames = f.frames(mcp);
+    assert_eq!(frames.len(), 4, "{frames:?}");
+    assert_eq!(
+        frames[2],
+        json!({"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"INVALID_INPUT: Unknown tool"}})
+    );
+    assert_eq!(frames[3], json!({"jsonrpc":"2.0","id":2,"result":{}}));
     let (_, health) = http(f.port, "/health", None);
     assert_eq!(health["stateDir"], json!(f.state));
     let daemon = health["pid"].as_u64().unwrap() as u32;
@@ -2413,13 +2422,20 @@ s=socketserver.TCPServer(('127.0.0.1',int(os.environ['CITO_DAEMON_PORT'])),Handl
     }
     fs::remove_file(f.dir.join("reject-refresh")).unwrap();
     fs::write(f.dir.join("stale"), "").unwrap();
-    let (ok, out, err) = f.command(NATIVE, &["setup", "--build-app", "--json"], "");
-    assert!(ok, "{out} {err}");
-    assert!(f.exited(daemon));
-    assert_eq!(
-        http(f.port, "/health", None).1["version"],
-        env!("CARGO_PKG_VERSION")
+    let app = f.dir.join("Apps/Cito.app");
+    let (ok, out, err) = f.command(
+        NATIVE,
+        &["setup", "--build-app", app.to_str().unwrap(), "--json"],
+        "",
     );
+    assert!(!ok && out.is_empty(), "{out} {err}");
+    assert!(err.contains("Application built; daemon update incomplete: Cannot verify daemon process ownership and executable"), "{err}");
+    assert!(app.join("Contents/Helpers/cito-native").is_file());
+    assert!(!f.exited(daemon), "Setup signaled the Python process");
+    let (status, health) = http(f.port, "/health", None);
+    assert_eq!(status, 200);
+    assert_eq!(health["pid"], f.pid(daemon));
+    assert_eq!(health["version"], "0.0.0");
 }
 
 #[test]
@@ -3345,14 +3361,22 @@ fn telegram_control_and_eof_stay_responsive_during_outbound_http() {
 fn telegram_private_updates_send_only_attachment_and_reply_errors() {
     let f = Fixture::new(json!({}));
     let server_code = r#"
-import http.server, json, socketserver, sys
+import http.server, json, socketserver, sys, threading
 updates = json.loads(sys.argv[1])
+allow_updates = threading.Event()
 class Handler(http.server.BaseHTTPRequestHandler):
  def log_message(self, *args): pass
+ def do_GET(self):
+  assert self.path == '/allow-updates'
+  allow_updates.set()
+  self.send_response(200)
+  self.end_headers()
+  self.wfile.write(b'{}')
  def do_POST(self):
   body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
   method = self.path.rsplit('/', 1)[-1]
   if method == 'getUpdates':
+   assert allow_updates.wait(5), 'Plugin did not report verified bot identity'
    result = [row for row in updates if row['update_id'] >= body.get('offset', 0)]
   elif method == 'getMe':
    result = {'username': 'example_bot'}
@@ -3378,7 +3402,7 @@ server.serve_forever()
         {"update_id":4,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":"/start"}},
         {"update_id":5,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"photo":[],"caption":"/start cito-caption","reply_to_message":{"message_id":101}}},
         {"update_id":6,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"photo":[]}},
-        {"update_id":7,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":"/start@example_bot"}},
+        {"update_id":7,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":"/start@ExAmPlE_BoT"}},
         {"update_id":8,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":"Another reply"}}
     ]);
     let server = f.spawn("python3", &["-c", server_code, &updates.to_string()], &[]);
@@ -3388,8 +3412,18 @@ server.serve_forever()
     let p = f.spawn(TELEGRAM, &[], &[]);
     f.send(p, json!({"op":"configure","hub_config":config}));
     wait(|| {
+        f.frames_for(p, "health")
+            .any(|row| row["service_label"] == "@example_bot")
+    });
+    assert_eq!(
+        http(u16::try_from(port).unwrap(), "/allow-updates", None).0,
+        200
+    );
+    wait(|| {
         f.frames_for(p, "cursor_save")
             .any(|row| row["cursor"] == "4")
+            && f.frames_for(p, "inbound_reply")
+                .any(|row| row["update_id"] == "8")
     });
     assert_eq!(
         f.frames_for(p, "chat_started").collect::<Vec<_>>(),

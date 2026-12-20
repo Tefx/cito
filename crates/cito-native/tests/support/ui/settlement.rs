@@ -558,7 +558,7 @@ print(String(decoding: try JSONSerialization.data(withJSONObject: ["op":"observe
     let work = f.state.join("update-work");
     fs::create_dir_all(&work).unwrap();
     fs::write(work.join("retained"), "unknown file").unwrap();
-    let (status, body) = http(f.port, "/control", Some(&purge));
+    let (status, body) = f.daemon_client().http("/control", &purge);
     assert_eq!(status, 400, "{body}");
     assert!(body.to_string().contains("RESET_INCOMPLETE"));
     let config = read_json(&f.config);
@@ -1262,8 +1262,8 @@ fn control_reopen_opens_settings_before_remote_inventory_settles() {
 
     let port = f.port;
     let start = Instant::now();
-    let reopen =
-        std::thread::spawn(move || http(port, "/control", Some(&json!({"op":"reopen_ui"}))));
+    let daemon = f.daemon_client();
+    let reopen = std::thread::spawn(move || daemon.http("/control", &json!({"op":"reopen_ui"})));
     wait(|| http(proxy, "/status", None).1["waiting"] == json!(["reopen"]));
     let held = Instant::now();
     assert_eq!(http(port, "/health", None).0, 200);
@@ -2323,13 +2323,9 @@ fn verify_composer_reconciliation(cases: [ComposerReconciliationCase; 4]) {
                     // The serial dispatcher is waiting for the first ACK. A second,
                     // out-of-band ACK proves the reader enqueued the retry before expiry.
                     let release = recorded_frame(&f, "reopen_ui", &json!("barrier"));
-                    let port = f.port;
+                    let daemon = f.daemon_client();
                     let probe = std::thread::spawn(move || {
-                        http(
-                            port,
-                            "/ui",
-                            Some(&json!({"op":"reopen_ui","request_id":"probe"})),
-                        )
+                        daemon.http("/ui", &json!({"op":"reopen_ui","request_id":"probe"}))
                     });
                     let seen = recorded_frame(&f, "reopen_ui", &json!("probe"));
                     writeln!(

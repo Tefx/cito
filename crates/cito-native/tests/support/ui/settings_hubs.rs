@@ -2194,6 +2194,19 @@ fn clipboard_and_url_invites_confirm_only_the_reviewed_profile_over_real_pipes()
         ui.control("cancel_add_hub");
         assert_eq!(read_json(&f.config), saved);
     }
+    ui.control("open_add_hub");
+    let rejected_invite =
+        json!({"url":"ftp://hub.example.com","authMode":"token","token":"discarded-invite-token"});
+    ui.input("settings_hub_url", &rejected_invite.to_string());
+    let rejected = ui.until(|s| {
+        s.settings("add_hub_error")["text"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+    });
+    assert_eq!(rejected.settings("settings_hub_url")["text"], "");
+    assert!(!rejected.to_string().contains("discarded-invite-token"));
+    ui.control("cancel_add_hub");
+    assert_eq!(read_json(&f.config), saved);
     let invite = json!({"url":private,"auth_mode":"token","token":"invite-token"});
     paste(&mut ui, &invite.to_string());
     ui.until(|s| s.settings("settings_hub_name")["text"] == "personal");

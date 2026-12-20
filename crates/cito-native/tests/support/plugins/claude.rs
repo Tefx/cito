@@ -1155,13 +1155,14 @@ class Proxy(http.server.BaseHTTPRequestHandler):
  def do_POST(self):
   body=self.rfile.read(int(self.headers['Content-Length']))
   conn=http.client.HTTPConnection('127.0.0.1',int(sys.argv[1]),timeout=2)
-  conn.request('POST',self.path,body,{'Content-Type':'application/json'})
+  header = sys.argv[2]
+  conn.request('POST',self.path,body,{'Content-Type':'application/json',header:self.headers[header]})
   response=conn.getresponse();data=response.read();conn.close()
   print(json.dumps({'path':self.path,'request':json.loads(body),'status':response.status,'response':json.loads(data)}),flush=True)
   self.send_response(response.status);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(data)
 server=socketserver.TCPServer(('127.0.0.1',0),Proxy)
 print(json.dumps({'port':server.server_address[1]}),flush=True);server.serve_forever()
-"#, &f.port.to_string()], &[]);
+"#, &f.port.to_string(), cito_native::plugins::LOOPBACK_AUTH_HEADER], &[]);
     wait(|| !f.frames(proxy).is_empty());
     let proxy_port = f.frames(proxy)[0]["port"].as_u64().unwrap().to_string();
     let parent = spawn_hook_parent(&f, &[("CITO_DAEMON_PORT", &proxy_port)]);
