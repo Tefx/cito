@@ -92474,7 +92474,7 @@ phases:
   - id: v119.oidc-cli-login
     name: 'M2: Single-Authority Daemon OIDC Login (cito login, Desktop & Headless
       Loopback/TTY Race) & CLI Copy'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -92583,10 +92583,12 @@ phases:
     depends_on:
     - v119.headless-daemon-and-login-item
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-20T17:18:33.425108Z'
   - id: v119.docs-and-pi-headless-guidance
     name: 'Docs & Pi Headless Guidance: Pi Bridge/Manifest Hints & Linux CLI-Only
       Documentation'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -92669,6 +92671,8 @@ phases:
     - v119.headless-daemon-and-login-item
     - v119.packaging-release-and-ci
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-20T17:18:33.425539Z'
   - id: v119.linux-test-parity-and-consolidate
     name: Linux Test Parity, PTY Pi E2E Wiring & Full V119 Consolidation Barrier
     status: pending
