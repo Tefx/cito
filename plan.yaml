@@ -88756,7 +88756,7 @@ phases:
   - id: v113.rust-hub-and-state
     name: Split core/hub.rs Monolith, Unify KV Writes, Optimize Hub/Activity Hot-Paths
       & Fix Core Unit Test Gates (B2-02..B2-06, B1-25 Hub/State)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B2-02 DECOUPLE — Hub Monolith]: Split `crates/cito-native/src/core/hub.rs`\
       \ mixed-lifecycle monolith into cohesive submodules under `crates/cito-native/src/core/hub/`\
@@ -88812,10 +88812,12 @@ phases:
     depends_on:
     - v113.core-scc-breakup
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-20T08:39:15.662023Z'
   - id: v113.rust-daemon-monoliths
     name: Split Daemon Monoliths, Consolidate libproc peer_pid/HostHubConfig/Batched
       signal_ack & Tighten Daemon Hot-Paths (B2-02..B2-06 Daemon)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B2-02 DECOUPLE — Daemon Monoliths]: Split `crates/cito-native/src/core/daemon/{http_actions,mcp,mod}.rs`\
       \ into cohesive submodules under `crates/cito-native/src/core/daemon/`, maintaining\
@@ -88865,10 +88867,12 @@ phases:
     depends_on:
     - v113.core-scc-breakup
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-20T08:39:15.662480Z'
   - id: v113.rust-setup-login-activity
     name: Split core/setup.rs Monolith, Consolidate FileLock/finish_http & Add Manifest-Driven
       Badge Capability (B2-02..B2-05 Setup/Login/Activity)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B2-02 DECOUPLE — Setup Monolith]: Split `crates/cito-native/src/core/setup.rs`\
       \ mixed-lifecycle monolith into cohesive submodules under `crates/cito-native/src/core/setup/`.\n\
@@ -88927,10 +88931,12 @@ phases:
     depends_on:
     - v113.core-scc-breakup
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-20T08:39:15.662874Z'
   - id: v113.plugin-support-and-codecs
     name: Split plugin_support.rs, Replace Bespoke Codex WebSocket/SHA-1 & plutil
       Forks, Unify Telegram emit & Bound wake_pipe (B2-02..B2-06 Plugins/Updater)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B2-02 DECOUPLE — plugin_support Monolith]: Split\
       \ `crates/cito-native/src/plugin_support.rs` into cohesive submodules under\
@@ -88982,6 +88988,8 @@ phases:
     depends_on:
     - v113.core-scc-breakup
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-20T08:39:15.663581Z'
   - id: v113.test-harness-and-consolidation
     name: Fix Gate 1/3 Test-Harness Defects, Rewrite Shadow Fixtures & Run V113 Consolidation
       Barrier (B1-25, B2-06)
