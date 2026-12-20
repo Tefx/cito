@@ -91395,7 +91395,7 @@ phases:
   - id: v115.fix-gate-1-swift
     name: Fix Gate Finding V115-03 (Linear O(N) Quoted Link Paragraphs in MessageReaderView
       & Render Stability Coverage)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -91454,6 +91454,20 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-20T21:30:41.851337Z'
+    done_at: '2026-12-20T21:49:31.494113+00:00'
+    evidence: "- Commit SHA: bbb596ad24164585de0171aadeee060a809eac90 (rebased cleanly\
+      \ as 34c8889f02f518bb5b01ec4281a59f343e12c833; worktree and branch removed,\
+      \ RECLAIMED_KB=1459712).\n- diffstat: 2 files (`src/macos/MessageReaderView.swift`,\
+      \ `crates/cito-native/tests/support/ui/render_stability.rs`), +97/-63 (`bin/**`\
+      \ untouched until `v115.fix-gate-1-stage`).\n- Native `MessageReaderView.show`\
+      \ median timings (3 runs, ms):\n  - Standalone (128/512/1024): `11.9 -> 12.4`,\
+      \ `46.2 -> 49.2`, `93.4 -> 98.6`\n  - Quoted (128/512/1024): `276.4 -> 13.0`,\
+      \ `4,650.3 -> 50.0`, **`19,394.8 -> 99.8` (194x faster!)**\n  - Nested quoted\
+      \ (128/512/1024): `13.3 / 50.5 / 104.1`\n- C5 parity: **4,302/4,302** differential\
+      \ corpus exact match; `> [one]...` witness preserved literal prefix, linked\
+      \ only `three`, rendered final rule as `⸻`.\n- Verification (frontend-engineer\
+      \ d6c56301): both Swift `-O -warnings-as-errors` typechecks PASS, 97/97 native\
+      \ UI passed, 7/7 Markdown passed on rerun, Clippy `-D warnings` PASS."
   - id: v115.fix-gate-1-stage
     name: Re-Stage 0.32.0 Release Binaries Post-Merge & Run Codesign, Marker, Smoke
       & Full Native Suite Verification
