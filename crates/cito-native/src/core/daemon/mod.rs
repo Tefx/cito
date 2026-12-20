@@ -557,6 +557,14 @@ impl DaemonService {
         &self,
         action: impl FnOnce(&mut Value) -> Result<(), String>,
     ) -> Result<(), String> {
+        self.mutate_config_checked(action, || Ok(()))
+    }
+
+    fn mutate_config_checked(
+        &self,
+        action: impl FnOnce(&mut Value) -> Result<(), String>,
+        before_publish: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
         if let Some(parent) = self.config.config_path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -602,6 +610,12 @@ impl DaemonService {
                 repair_default_hub(&mut raw);
             }
             let rendered = serde_json::to_string_pretty(&raw).map_err(|e| e.to_string())?;
+            // Take the account fence last: validation can resolve endpoints. Neither
+            // DNS nor post-commit cancellation/drain may hold this mutex.
+            let _publication = crate::core::login::ACCOUNT_PUBLICATION
+                .lock()
+                .map_err(|_| "Login lock poisoned")?;
+            before_publish()?;
             crate::support::atomic_write_with_mode(&target, rendered.as_bytes(), Some(0o600))?;
             Ok(())
         })

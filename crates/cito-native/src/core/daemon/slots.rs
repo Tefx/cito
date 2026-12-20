@@ -521,6 +521,7 @@ impl DaemonService {
                 if recovered.is_none() && control.recovery.is_none() {
                     let dir = self.access.config.state_dir.clone();
                     let hub_name = name.clone();
+                    let config_path = self.access.config.config_path.clone();
                     let config = hub.clone();
                     let rejected = rejected_hash.clone();
                     let cancelled = Arc::new(crate::core::login::Cancellation::default());
@@ -534,7 +535,15 @@ impl DaemonService {
                             false,
                             false,
                             (
-                                &|| cancel.load(Ordering::SeqCst) || shutdown_requested(),
+                                &|| {
+                                    cancel.load(Ordering::SeqCst)
+                                        || shutdown_requested()
+                                        || !http_actions::login_authority_current(
+                                            &config_path,
+                                            &hub_name,
+                                            &config,
+                                        )
+                                },
                                 Some(cancel.fd()?),
                             ),
                         )

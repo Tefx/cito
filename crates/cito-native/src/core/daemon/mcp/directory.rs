@@ -212,7 +212,11 @@ impl HubAccess {
             let name = slot.name.as_str();
             match snapshot {
                 Ok(directory) => {
-                    let peers = super::super::projection::address_peers(&self.state, slot);
+                    let peers = super::super::projection::include_local_peers(
+                        &self.state,
+                        slot,
+                        directory.clone(),
+                    );
                     let sample = super::super::projection::HubSample::capture(slot, directory);
                     let hub_name = name.to_ascii_lowercase();
                     let mut hub_candidates = Vec::new();
@@ -274,11 +278,12 @@ impl HubAccess {
                         }) {
                             continue;
                         }
-                        let display_address = crate::core::identity::display_address(
+                        let display_address = crate::core::identity::display_address_for(
                             name,
                             &self.config.default_hub,
                             row,
                             &peers,
+                            &slot.identity,
                         );
                         let qualified_address =
                             crate::core::identity::qualify_address(name, display_address.clone());

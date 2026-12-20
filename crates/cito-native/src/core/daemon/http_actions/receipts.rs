@@ -204,6 +204,9 @@ impl DaemonService {
                 if purge {
                     crate::setup::validate_purge_target(&config, &target)?;
                     set_launch_at_login(false, &config.state_dir, &config.home_dir, &plugins)?;
+                    let _publication = crate::core::login::ACCOUNT_PUBLICATION
+                        .lock()
+                        .map_err(|_| "Login lock poisoned")?;
                     before.reset_hubs_locked(&config.config_path, &target)?;
                 }
                 Ok(removal.apply())

@@ -965,8 +965,15 @@ fn serves_health_during_setup_and_cleans_up_on_fatal_io() -> Result<(), String> 
                     .map_err(|e| format!("{fault}: setup did not receive /health: {e}"))?,
             )
             .unwrap();
-            assert_eq!(health["version"], CITO_VERSION);
+            assert_eq!(health["version"], crate::core::primitives::CITO_VERSION);
             assert_eq!(health["stateDir"], json!(state));
+            assert_eq!(health["ok"], true);
+            assert!(health["pid"].is_number());
+            assert_eq!(health.as_object().unwrap().len(), 4);
+            assert!(crate::plugins::read_loopback_secret(&state)?.is_some());
+            let migrated = crate::core::login::cache_path(&state, "Work")?;
+            assert_eq!(fs::read(migrated).unwrap(), b"legacy");
+            assert!(!crate::core::login::cache_path(&state, "work")?.exists());
         }
         return Ok(());
     };
@@ -988,6 +995,7 @@ fn serves_health_during_setup_and_cleans_up_on_fatal_io() -> Result<(), String> 
             user: "alice".into(),
             default_hub: "local".into(),
         };
+        fs::write(state.join("oidc-token-Work.json"), "legacy").unwrap();
         let observed = plugin.join("health.json");
         // The inspection cannot finish until the production HTTP handler answers.
         fs::write(plugin.join("plugin.json"), json!({"id":"agent","kind":"agent","displayName":"Agent","command":["python3","./driver.py",port.to_string()]}).to_string()).unwrap();

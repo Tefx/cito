@@ -193,7 +193,8 @@ pub(super) fn spawn_ui_binary(
             }
         });
         let mut reader = BufReader::new(output);
-        let mut logins: HashMap<String, thread::JoinHandle<()>> = HashMap::new();
+        let mut logins: Vec<(String, Option<Arc<LoginRequest>>, thread::JoinHandle<()>)> =
+            Vec::new();
         loop {
             let mut line = Vec::new();
             match reader
@@ -229,19 +230,24 @@ pub(super) fn spawn_ui_binary(
                     interactive_login(&action),
                     action["hub"].as_str().filter(|hub| !hub.trim().is_empty()),
                 ) {
-                    for (_, worker) in logins.extract_if(|_, worker| worker.is_finished()) {
+                    for (_, _, worker) in
+                        logins.extract_if(.., |(_, _, worker)| worker.is_finished())
+                    {
                         let _ = worker.join();
                     }
                     // Reserve at ingress; duplicate requests don't start a worker
                     // or compete for the credential publication lock.
-                    if logins.contains_key(hub) {
+                    if logins.iter().any(|(name, pending, _)| {
+                        name == hub && pending.as_ref().is_some_and(|r| r.coalesce(&action))
+                    }) {
                         if !action["request_id"].is_null() {
                             mailbox.emit(json!({"op":"settings","ok":true,"committed":false,"coalesced":true,"hub":hub,
                                 "request_id":action["request_id"],"source_op":action["op"]}));
                         }
                         continue;
                     }
-                    let request = LoginRequest::capture(&config_path, hub);
+                    let request = LoginRequest::capture(&config_path, hub, &action);
+                    let pending = request.as_ref().ok().cloned();
                     let hub = hub.to_owned();
                     let service = Arc::clone(&service);
                     let receipt = json!({"op":"error","source_op":action["op"],"request_id":action["request_id"],"hub":hub});
@@ -249,7 +255,7 @@ pub(super) fn spawn_ui_binary(
                         let _ = dispatch_login(&service, &action, Some(ui_generation), request);
                     }) {
                         Ok(worker) => {
-                            logins.insert(hub, worker);
+                            logins.push((hub, pending, worker));
                         }
                         Err(error) => {
                             let mut receipt = receipt;
@@ -293,7 +299,7 @@ pub(super) fn spawn_ui_binary(
         wake_daemon();
         drop(actions);
         let _ = dispatcher.join();
-        for login in logins.into_values() {
+        for (_, _, login) in logins {
             let _ = login.join();
         }
     });

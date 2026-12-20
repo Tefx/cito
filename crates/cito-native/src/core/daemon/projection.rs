@@ -129,7 +129,11 @@ fn project_fields(row: &Value, fields: &[&str]) -> Value {
 pub(super) fn address_peers(state: &LocalState, slot: &HubClient) -> Vec<Value> {
     include_local_peers(state, slot, slot.cached_directory())
 }
-fn include_local_peers(state: &LocalState, slot: &HubClient, mut peers: Vec<Value>) -> Vec<Value> {
+pub(super) fn include_local_peers(
+    state: &LocalState,
+    slot: &HubClient,
+    mut peers: Vec<Value>,
+) -> Vec<Value> {
     let now = now_ms();
     if let Ok(rows) = state.db.query(
         "SELECT * FROM local_listeners WHERE hub=? AND status='ACTIVE'",
@@ -179,6 +183,7 @@ pub(super) fn sender_display_address(
     user: &str,
     harness: &str,
     peers: &[Value],
+    viewer: &Value,
 ) -> Option<String> {
     if let Some(id) = source.filter(|id| !id.is_empty()) {
         let Some(id) = same_hub_sender(hub, id) else {
@@ -186,20 +191,22 @@ pub(super) fn sender_display_address(
         };
         let canonical = canonical_node_id(id).unwrap_or_default();
         if let Some(sender) = peers.iter().find(|p| p["listener_id"] == canonical) {
-            return Some(crate::core::identity::display_address(
+            return Some(crate::core::identity::display_address_for(
                 hub,
                 default_hub,
                 sender,
                 peers,
+                viewer,
             ));
         }
         if !canonical.is_empty() && !user.is_empty() && !harness.is_empty() {
             let sender = json!({"owner_user":user,"harness":harness,"listener_id":canonical,"public_id":crate::core::identity::public_listener_id(user, &canonical)});
-            return Some(crate::core::identity::display_address(
+            return Some(crate::core::identity::display_address_for(
                 hub,
                 default_hub,
                 &sender,
                 peers,
+                viewer,
             ));
         }
         return Some(if hub == default_hub {
@@ -208,14 +215,18 @@ pub(super) fn sender_display_address(
             format!("{hub}:{id}")
         });
     }
-    (harness == "human" && !user.is_empty()).then(|| {
-        crate::core::identity::display_address(
-            hub,
-            default_hub,
-            &json!({"owner_user":user,"harness":"human"}),
-            peers,
-        )
-    })
+    if harness != "human" || user.is_empty() {
+        return None;
+    }
+    // A legacy sender without a canonical ID cannot disambiguate a collision.
+    let address = crate::core::identity::display_address_for(
+        hub,
+        default_hub,
+        &json!({"owner_user":user,"harness":"human"}),
+        peers,
+        viewer,
+    );
+    address.contains('@').then_some(address)
 }
 
 fn unconfigured_harnesses<'a>(apps: impl IntoIterator<Item = &'a Value>) -> HashSet<&'a str> {
@@ -946,7 +957,15 @@ impl DaemonService {
             .get(hub)
             .map(|s| address_peers(&self.state, s))
             .unwrap_or_default();
-        crate::core::identity::display_address(hub, &self.config.default_hub, row, &peers)
+        crate::core::identity::display_address_for(
+            hub,
+            &self.config.default_hub,
+            row,
+            &peers,
+            self.slots
+                .get(hub)
+                .map_or(&Value::Null, |slot| &slot.identity),
+        )
     }
 
     pub(super) fn address_book(&self) -> HashMap<&str, Vec<Value>> {
@@ -977,6 +996,7 @@ impl DaemonService {
                 let hub = string(&row, "hub").to_owned();
                 let hub = hub.as_str();
                 let peers = addresses.get(hub).map(Vec::as_slice).unwrap_or_default();
+                let viewer = self.slots.get(hub).map_or(&Value::Null, |slot| &slot.identity);
                 let outbound = row["outbound"] == 1;
                 let target = if outbound {
                     row["from_harness"] = json!("human");
@@ -997,11 +1017,8 @@ impl DaemonService {
                 row["target_display_address"] = if target.is_null() {
                     Value::Null
                 } else {
-                    json!(crate::core::identity::display_address(
-                        hub,
-                        &self.config.default_hub,
-                        &target,
-                        peers
+                    json!(crate::core::identity::display_address_for(
+                        hub, &self.config.default_hub, &target, peers, viewer
                     ))
                 };
                 let source = row["from_listener_id"]
@@ -1032,7 +1049,7 @@ impl DaemonService {
                     source.as_deref(),
                     string(&row, "from_user"),
                     string(&row, "from_harness"),
-                    peers
+                    peers, viewer
                 ));
                 if row["in_reply_to"].is_string() {
                     if let Ok(parent) = self.state.activity_message(hub, &row["in_reply_to"], None) {

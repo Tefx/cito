@@ -257,7 +257,8 @@ impl HubAccess {
         };
         let handle = to.strip_prefix('@');
         let own_handle = handle.is_some_and(|handle| {
-            handle == "self" || handle.eq_ignore_ascii_case(string(&slot.identity, "owner_user"))
+            handle.eq_ignore_ascii_case("self")
+                || handle.eq_ignore_ascii_case(string(&slot.identity, "owner_user"))
         });
         if fallback.is_none()
             && reserved_target.is_none()
@@ -285,33 +286,21 @@ impl HubAccess {
                 directory = slot.directory()?;
             }
         }
-        let exact_handle = handle.is_some_and(|handle| {
-            directory.iter().any(|r| {
-                r["harness"] == "human" && string(r, "owner_user").eq_ignore_ascii_case(handle)
-            })
-        });
         let mut matches: Vec<Value> = if let Some(handle) = handle {
-            let user = if own_handle {
-                string(&slot.identity, "owner_user")
-            } else {
-                handle
+            let rank = |row: &Value| {
+                crate::core::identity::match_human_handle(
+                    handle,
+                    row,
+                    crate::core::auth::principal_matches(
+                        string(row, "principal_id"),
+                        &slot.identity,
+                    ),
+                )
             };
+            let best = directory.iter().filter_map(rank).max();
             directory
                 .into_iter()
-                .filter(|row| {
-                    row["harness"] == "human"
-                        && if own_handle {
-                            crate::core::auth::principal_ids_equal(
-                                string(row, "principal_id"),
-                                string(&slot.identity, "principal_id"),
-                            )
-                        } else {
-                            string(row, "owner_user").eq_ignore_ascii_case(user)
-                                || (!exact_handle
-                                    && normalize_slug(string(row, "owner_user"))
-                                        == normalize_slug(user))
-                        }
-                })
+                .filter(|row| best.is_some() && rank(row) == best)
                 .collect()
         } else if let Some((user, harness, prefix)) = alias {
             let address = NodeAddress::Alias(user, harness, prefix);
@@ -1045,13 +1034,7 @@ impl HubAccess {
         let slot = self.slot(hub)?;
         let canonical = string(&target, "listener_id");
         let dedup = string(&reservation, "dedup_id");
-        let endpoint = [
-            string(&slot.identity, "principal_id"),
-            host,
-            harness,
-            session,
-        ]
-        .join("|");
+        let endpoint = json!([slot.identity["principal_id"], host, harness, session]).to_string();
         let signal_id = string(&reservation, "signal_id");
         let context = human_context(slot, &reservation, Some((&target, from_id.as_deref())))?;
         let published = if let Some(context) = &context {

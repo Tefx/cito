@@ -39,6 +39,8 @@ pub(super) fn run_daemon_inner(
         .map_err(|e| e.to_string())?;
     let listener =
         TcpListener::bind(("127.0.0.1", config.daemon_port)).map_err(|e| e.to_string())?;
+    crate::core::login::migrate_legacy_cache_names(&config.state_dir)?;
+    let endpoint = Arc::new(http_actions::HttpEndpoint::publish(config)?);
     // Reusing a published-version permit means this daemon is the replacement,
     // not the owner of the helper Child. Observe its fence without blocking startup.
     let handover = match &gate {
@@ -92,9 +94,6 @@ pub(super) fn run_daemon_inner(
     let mut ui_launch: Option<thread::JoinHandle<()>> = None;
     let (ui_ready, ui_result) = std::sync::mpsc::channel();
     let mut retired_ui: Vec<UiChild> = Vec::new();
-    let health = Arc::new(
-        json!({"ok":true,"pid":std::process::id(),"stateDir":config.state_dir,"version":CITO_VERSION}),
-    );
     let mut calls: Vec<thread::JoinHandle<()>> = Vec::new();
     let mut last_poll = Instant::now();
     let mut poll_requested = true;
@@ -120,8 +119,8 @@ pub(super) fn run_daemon_inner(
                             &json!({"error":"Too many daemon connections"}),
                         );
                     } else {
-                        let health = health.clone();
-                        calls.push(thread::spawn(move || handle_http(stream, s, health)));
+                        let endpoint = endpoint.clone();
+                        calls.push(thread::spawn(move || handle_http(stream, s, &endpoint)));
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,

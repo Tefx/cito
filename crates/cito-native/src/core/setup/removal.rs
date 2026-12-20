@@ -250,6 +250,9 @@ pub fn uninstall_setup_native(
     let default_hub = config.default_hub.clone();
     let mut actions = Vec::new();
     if let Some(health) = crate::plugins::probe_daemon_health(&config) {
+        // Reject a forged health response before sending an authenticated control
+        // request. stop_daemon independently revalidates immediately before SIGTERM.
+        crate::plugins::verify_daemon_process(health.pid)?;
         before.check_current(config_path)?;
         if purge_data {
             // Recovery cannot depend on a request that reads or writes SQLite.

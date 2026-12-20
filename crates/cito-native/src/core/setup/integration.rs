@@ -220,17 +220,14 @@ pub fn inspect_setup_json(
             "paths": paths,
         }));
     }
-    let host_hub = rest_obj
-        .get("host_hub")
-        .and_then(|v| v.as_object())
-        .cloned()
-        .unwrap_or_else(|| {
-            let mut m = Map::new();
-            m.insert("enabled".to_string(), json!(false));
-            m.insert("port".to_string(), json!(4291));
-            m.insert("token".to_string(), json!(""));
-            m
-        });
+    let host = &rest_obj["host_hub"];
+    let host_hub = match config::HostHubSettings::from_value(host) {
+        Ok(settings) => json!({
+            "enabled":settings.enabled, "bind":settings.address.ip(), "port":settings.address.port(),
+            "auth_mode":settings.mode, "trust":host["trust"],
+        }),
+        Err(error) => return json!({"ok":false,"error":error,"configPath":config_path}),
+    };
     let _ = state_dir;
     json!({
         "configPath": config_path.to_string_lossy(),

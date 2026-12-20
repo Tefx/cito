@@ -86,26 +86,6 @@ pub(super) fn preview_hub_invite(
     Ok(preview)
 }
 
-fn rename_hub_token(from: &Path, to: &Path, case_only: bool) -> Result<(), String> {
-    if !case_only {
-        return fs::rename(from, to).map_err(|e| e.to_string());
-    }
-    // On a case-insensitive filesystem both names may resolve to the same entry.
-    // Move through a distinct name so the final directory entry has the new spelling.
-    let temporary = from.with_extension(format!("{}.tmp", crate::plugins::try_random_hex(16)?));
-    fs::rename(from, &temporary).map_err(|e| e.to_string())?;
-    if let Err(error) = fs::rename(&temporary, to) {
-        fs::rename(&temporary, from).map_err(|recovery| {
-            format!(
-                "{error}; credential remains at {}: {recovery}",
-                temporary.display()
-            )
-        })?;
-        return Err(error.to_string());
-    }
-    Ok(())
-}
-
 pub(super) fn check_last_enabled_hub(raw: &Value, replaced: &str) -> Result<(), String> {
     let (_, hubs, _) = crate::core::config::try_normalize_existing_config(Some(&raw.to_string()))?;
     // Match CLI setup: reject a transition to zero, not a legacy pre-image
@@ -413,7 +393,7 @@ impl DaemonService {
             remove_hub_alias_owner(db, hub)?;
             prune_hub_aliases(db, remaining, default_hub)
         })?;
-        let token = self.config.state_dir.join(format!("oidc-token-{hub}.json"));
+        let token = crate::core::login::cache_path(&self.config.state_dir, hub)?;
         let token_cleanup = match fs::remove_file(token) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -447,11 +427,9 @@ impl DaemonService {
         let mut renamed_order = None;
         let mut saved_config = Value::Null;
         let mut after = None;
-        let mut publication = None;
-        self.mutate_config(|v| {
-            if before != v {
-                return Err("INVALID_INPUT: Configuration changed during discovery; retry".into());
-            }
+        // Endpoint validation can block in DNS. Prepare against the captured
+        // pre-image without holding either credential publication fence.
+        let prepare = |v: &mut Value| -> Result<(), String> {
             // Materialize the implicit local Hub before saving/editing a
             // first explicit Hub, so first-run edits cannot discard it.
             if v["hubs"].is_null()
@@ -557,23 +535,6 @@ impl DaemonService {
                 check_last_enabled_hub(v, if editing { &original } else { &name })?;
             }
             if editing && original != name {
-                let token = |hub| self.config.state_dir.join(format!("oidc-token-{hub}.json"));
-                match fs::symlink_metadata(token(&name)) {
-                    Ok(destination) => {
-                        let same_token = original.eq_ignore_ascii_case(&name)
-                            && fs::symlink_metadata(token(&original)).is_ok_and(|source| {
-                                source.dev() == destination.dev()
-                                    && source.ino() == destination.ino()
-                            });
-                        if !same_token {
-                            return Err(
-                                "INVALID_INPUT: Destination Hub credentials already exist".into()
-                            );
-                        }
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.to_string()),
-                }
                 for table in HUB_TABLES {
                     if !self
                         .state
@@ -644,23 +605,39 @@ impl DaemonService {
                     .transpose()?;
                 after = Some((after_default_hub, hubs, after_effective));
             }
-            // Endpoint validation can resolve names for any enabled profile. Only
-            // after it finishes, fence the saved account through the atomic write.
-            // The config lock still pins `before`, not the proposed access mode in v.
+            Ok(())
+        };
+        let mut candidate = before.clone();
+        prepare(&mut candidate)?;
+        let commit = |raw: &mut Value| {
+            if before != raw {
+                return Err("INVALID_INPUT: Configuration changed during discovery; retry".into());
+            }
+            *raw = candidate;
+            Ok(())
+        };
+        self.mutate_config_checked(commit, || {
+            if editing && original != target.name && source_profile.is_object() {
+                let token = crate::core::login::cache_path(&self.config.state_dir, &target.name)?;
+                match fs::symlink_metadata(token) {
+                    Ok(_) => {
+                        return Err(
+                            "INVALID_INPUT: Destination Hub credentials already exist".into()
+                        )
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+            // The config lock still pins the pre-edit account, not the proposed access mode.
             if let Some(intent) = review {
                 let invite = admit_invite_review(intent, before)?;
                 if invite.oidc_target().is_some() {
-                    publication = Some(
-                        crate::core::login::ACCOUNT_PUBLICATION
-                            .lock()
-                            .map_err(|_| "Login lock poisoned")?,
-                    );
                     invite.check_review(intent, before, &self.config.state_dir)?;
                 }
             }
             Ok(())
         })?;
-        drop(publication);
         if editing && original != "local" && !source_profile.is_object() {
             return Ok(Ok(())); // The committed rename was verified above; no runtime work to repeat.
         }
@@ -713,15 +690,8 @@ impl DaemonService {
                 ""
             };
             self.teardown_hub_runtime(&original)?;
-            let old_token = self
-                .config
-                .state_dir
-                .join(format!("oidc-token-{original}.json"));
-            let new_token = self
-                .config
-                .state_dir
-                .join(format!("oidc-token-{name}.json"));
-            let case_only = original.eq_ignore_ascii_case(name);
+            let old_token = crate::core::login::cache_path(&self.config.state_dir, &original)?;
+            let new_token = crate::core::login::cache_path(&self.config.state_dir, name)?;
             let mut token_moved = false;
             let migration = self.state.db.transaction(|db| {
                 for table in HUB_TABLES {
@@ -753,7 +723,7 @@ impl DaemonService {
                 crate::core::state::LocalState::release_renamed_batches(db, name)?;
                 match old_token.symlink_metadata() {
                     Ok(_) => {
-                        rename_hub_token(&old_token, &new_token, case_only)?;
+                        fs::rename(&old_token, &new_token).map_err(|e| e.to_string())?;
                         token_moved = true;
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -763,7 +733,7 @@ impl DaemonService {
             });
             if let Err(mut error) = migration {
                 if token_moved {
-                    if let Err(recovery) = rename_hub_token(&new_token, &old_token, case_only) {
+                    if let Err(recovery) = fs::rename(&new_token, &old_token) {
                         error = format!(
                             "Hub rename failed: {error}; credential rollback failed: {recovery}"
                         );

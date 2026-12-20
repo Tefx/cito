@@ -44,6 +44,27 @@ fn fixture() -> (PathBuf, LoadedPlugins) {
 }
 
 #[test]
+fn setup_status_projects_only_public_hub_settings() {
+    let (root, plugins) = fixture();
+    let config = root.join("config.json");
+    fs::write(&config, json!({
+        "hostHub":{"enabled":true,"port":0,"bind":"127.0.0.1","token":"private-host","future":{"secret":"private-extra"}},
+        "hubs":{"work":{"url":"https://hub.example.com","authMode":"token","token":"private-user"}}
+    }).to_string()).unwrap();
+    let status = inspect_setup_json(&root, &config, &root, &plugins);
+    assert_eq!(
+        status["host_hub"],
+        json!({"enabled":true,"port":0,"bind":"127.0.0.1","auth_mode":"token","trust":"untrusted"})
+    );
+    assert_eq!(
+        status["hubs"]["work"],
+        json!({"url":"https://hub.example.com","authMode":"token","enabled":true})
+    );
+    assert!(!status.to_string().contains("private-"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn setup_status_reports_inspection_errors_instead_of_false_absence() {
     let (root, plugins) = fixture();
     fs::write(plugins.plugins[0].plugin_dir.join("bin/sample"), "#!/bin/sh\nprintf '%s\\n' '{\"ok\":false,\"error_code\":\"PLUGIN_EXEC_FAILED\",\"message\":\"Inspection timed out (os error 60)\"}'\n").unwrap();
@@ -1225,7 +1246,7 @@ fn uninstall_only_downgrades_explicit_daemon_detach_pending_receipts() {
 fn uninstall_uses_configured_port_unlistens_and_waits_before_removal() {
     // Keep process-global environment immutable while other unit tests run.
     if env::var_os("CITO_UNINSTALL_TEST_WORKER").is_none() {
-        for mode in ["unset", "padded", "blank"] {
+        for mode in ["unset", "padded", "blank", "wrong-role"] {
             let output = Command::new(env::current_exe().unwrap())
                 .args(["core::setup::tests::uninstall_uses_configured_port_unlistens_and_waits_before_removal", "--exact", "--nocapture"])
                 .env("CITO_UNINSTALL_TEST_WORKER", mode)
@@ -1270,13 +1291,22 @@ fn uninstall_uses_configured_port_unlistens_and_waits_before_removal() {
         json!({"daemonPort":port,"hubs":{"local":{"url":"local://"}}}).to_string(),
     )
     .unwrap();
-    let mut child = Command::new("/bin/sleep").arg("20").spawn().unwrap();
+    let forged = env::var("CITO_UNINSTALL_TEST_WORKER").as_deref() == Ok("wrong-role");
+    let mut command = Command::new(env::current_exe().unwrap());
+    if !forged {
+        command.arg("daemon");
+    }
+    let mut child = command
+        .args(["--exact", "--ignored", "core::plugins::tests::daemon_owner"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
     let pid = child.id();
     let server_state = state.clone();
     let deferred = env::var("CITO_UNINSTALL_TEST_WORKER").as_deref() == Ok("padded");
     let server = std::thread::spawn(move || {
         let mut operations = Vec::new();
-        for connection in listener.incoming().take(3) {
+        for connection in listener.incoming().take(if forged { 1 } else { 3 }) {
             let mut stream = connection.unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(3)))
@@ -1327,6 +1357,17 @@ fn uninstall_uses_configured_port_unlistens_and_waits_before_removal() {
         operations
     });
     let result = uninstall_setup_native(&state, &config_path, &root, &plugins, false);
+    if forged {
+        let alive = child.try_wait().unwrap().is_none();
+        let _ = child.kill();
+        child.wait().unwrap();
+        assert!(alive);
+        assert!(result.err().unwrap().contains("ownership"));
+        assert_eq!(server.join().unwrap(), ["health"]);
+        assert!(state.join("bin/sentinel").is_file());
+        fs::remove_dir_all(root).unwrap();
+        return;
+    }
     if result.is_err() {
         let _ = child.kill();
         let _ = child.wait();

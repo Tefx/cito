@@ -1,12 +1,13 @@
 //! Local HTTP framing, MCP transport, and peer-process attribution.
-use super::super::mcp::dispatch_tool;
+use super::super::mcp::dispatch_validated_tool;
 use super::super::ui_ipc::REQUEST_LIMIT;
 use super::*;
 use crate::core::http_boundary::DeadlineStream;
 use crate::core::mcp_protocol::{
-    classify_json_rpc, tools_list, RpcEnvelope, UNTRUSTED_SAFETY_WARNING,
+    classify_json_rpc, constant_time_eq, tools_list, RpcEnvelope, UNTRUSTED_SAFETY_WARNING,
 };
 use crate::core::primitives::CITO_VERSION;
+use crate::plugins::{publish_loopback_secret, NativeConfig, LOOPBACK_AUTH_HEADER};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::AtomicUsize;
@@ -181,10 +182,24 @@ fn peer_pid(_: &TcpStream) -> Option<u32> {
     None
 }
 
+pub(in crate::core::daemon) struct HttpEndpoint {
+    health: Value,
+    secret: String,
+}
+
+impl HttpEndpoint {
+    pub(in crate::core::daemon) fn publish(config: &NativeConfig) -> Result<Self, String> {
+        Ok(Self {
+            health: json!({"ok":true,"pid":std::process::id(),"stateDir":config.state_dir,"version":CITO_VERSION}),
+            secret: publish_loopback_secret(&config.state_dir)?,
+        })
+    }
+}
+
 pub(in crate::core::daemon) fn handle_http(
     mut stream: TcpStream,
     service: Arc<Mutex<DaemonService>>,
-    health: Arc<Value>,
+    endpoint: &HttpEndpoint,
 ) {
     if stream.set_nonblocking(false).is_err() {
         return;
@@ -203,7 +218,7 @@ pub(in crate::core::daemon) fn handle_http(
             &mut stream,
             &mut reader,
             &service,
-            &health,
+            endpoint,
             &mut work,
             remaining > 0,
         ) {
@@ -227,11 +242,11 @@ fn handle_http_request(
     stream: &mut TcpStream,
     reader: &mut BufReader<DeadlineStream<'_>>,
     service: &Arc<Mutex<DaemonService>>,
-    health: &Value,
+    endpoint: &HttpEndpoint,
     work: &mut Option<HttpWork>,
     can_reuse: bool,
 ) -> bool {
-    let head = match crate::core::http_boundary::read_head(reader, 16_384) {
+    let mut head = match crate::core::http_boundary::read_head(reader, 16_384) {
         Ok(head) => head,
         Err((status, error)) => {
             respond(stream, status, &json!({"error":error}));
@@ -247,20 +262,16 @@ fn handle_http_request(
                 .split(',')
                 .any(|token| token.trim().eq_ignore_ascii_case("close"))
         });
-    let headers: Map<String, Value> = head
-        .headers
-        .into_iter()
-        .map(|(key, value)| (key, json!(value)))
-        .collect();
+    let headers = &mut head.headers;
     let Ok(bound) = stream.local_addr() else {
         return false;
     };
     if let Err((status, error)) = crate::core::http_boundary::validate_hub(
         bound,
         method,
-        headers.get("host").and_then(Value::as_str),
-        headers.get("origin").and_then(Value::as_str),
-        headers.get("content-type").and_then(Value::as_str),
+        headers.get("host").map(String::as_str),
+        headers.get("origin").map(String::as_str),
+        headers.get("content-type").map(String::as_str),
         false,
     ) {
         respond(stream, status, &json!({"error":error}));
@@ -270,8 +281,21 @@ fn handle_http_request(
         if shutdown_requested() {
             respond(stream, 503, &json!({"ok":false,"error":"Shutting down"}));
         } else {
-            respond(stream, 200, health);
+            respond(stream, 200, &endpoint.health);
         }
+        return false;
+    }
+    // Authenticate each frame, including on transferred keep-alive connections.
+    // Never expose the profile credential to caller resolution or plugins.
+    if !headers
+        .remove(LOOPBACK_AUTH_HEADER)
+        .is_some_and(|value| constant_time_eq(value.as_bytes(), endpoint.secret.as_bytes()))
+    {
+        respond(
+            stream,
+            401,
+            &json!({"error":"Daemon authentication required"}),
+        );
         return false;
     }
     // Classify validated health requests before acquiring a work slot.
@@ -335,16 +359,30 @@ fn handle_http_request(
         "tools/list" => tools_list(),
         "ping" => json!({}),
         "tools/call" => {
-            if !params.is_object() {
-                params = json!({});
+            let name = string(&params, "name").to_owned();
+            let args = params
+                .get_mut("arguments")
+                .map(Value::take)
+                .unwrap_or_else(|| json!({}));
+            let validation = if params.get("_meta").is_some_and(|meta| !meta.is_object()) {
+                Err("INVALID_INPUT: _meta must be an object".into())
+            } else {
+                validate_tool_input(&name, &args)
+            };
+            if let Err(message) = validation {
+                respond(
+                    stream,
+                    200,
+                    &json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":message}}),
+                );
+                return false;
             }
-            let name = string(&params, "name").to_string();
-            if !params["_meta"].is_object() {
+            if params["_meta"].is_null() {
                 params["_meta"] = json!({});
             }
             if let Some(meta) = params["_meta"].as_object_mut() {
                 meta.remove("_http_client");
-                meta.insert("headers".into(), Value::Object(headers));
+                meta.insert("headers".into(), json!(headers));
                 // The explicit PID takes precedence; only attribute the peer
                 // socket when resolution would actually use it.
                 if name != "cito_find"
@@ -361,11 +399,7 @@ fn handle_http_request(
                 #[cfg(test)]
                 super::super::tests::observe_http_attribution(meta.get("_http_client"));
             }
-            let args = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            match dispatch_tool(service, &name, &args, &params["_meta"]) {
+            match dispatch_validated_tool(service, &name, &args, &params["_meta"]) {
                 Ok(payload) => {
                     json!({"isError":false,"content":[{"type":"text","text":payload.to_string()}]})
                 }
@@ -387,6 +421,8 @@ fn handle_http_request(
     let response = json!({"jsonrpc":"2.0","id":id,"result":result});
     if reuse {
         let body = response.to_string();
+        let mut stream =
+            DeadlineStream::clamped(stream, Instant::now() + Duration::from_secs(5), None);
         write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: keep-alive\r\nContent-Length: {}\r\n\r\n{body}", body.len()).is_ok()
     } else {
         respond(stream, 200, &response);

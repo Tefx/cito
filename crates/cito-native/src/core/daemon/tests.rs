@@ -32,6 +32,15 @@ fn test_config(dir: &TestDirectory) -> NativeConfig {
     }
 }
 
+fn http_endpoint(config: &NativeConfig) -> Result<(http_actions::HttpEndpoint, String), String> {
+    let endpoint = http_actions::HttpEndpoint::publish(config)?;
+    let secret = crate::plugins::read_loopback_secret(&config.state_dir)?.unwrap();
+    Ok((
+        endpoint,
+        format!("{}: {secret}\r\n", crate::plugins::LOOPBACK_AUTH_HEADER),
+    ))
+}
+
 fn test_plugins(plugins: Vec<crate::plugins::PluginDescriptor>) -> LoadedPlugins {
     LoadedPlugins {
         plugins,
@@ -366,22 +375,21 @@ with socket.create_connection(('127.0.0.1', {}), timeout=5) as control:
         };
         if disable {
             let http = TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = http.local_addr().unwrap().port();
+            let address = http.local_addr().unwrap();
+            let (endpoint, auth) = http_endpoint(&service.lock().unwrap().config)?;
             thread::scope(|threads| -> Result<(), String> {
                 let shared = service.clone();
                 threads.spawn(move || {
                     let stream = crate::core::http_boundary::accept_test_client(&http).unwrap();
-                    http_actions::handle_http(stream, shared, Arc::new(json!({})));
+                    http_actions::handle_http(stream, shared, &endpoint);
                 });
                 let disable = crate::core::config::with_config_lock(&config_path, || {
                     let request = threads.spawn(move || {
-                        crate::plugins::http_post_json(
-                            port,
-                            "/control",
-                            &json!({"op":"setup_toggle_hub","hub":"work","enabled":false})
-                                .to_string(),
-                            Duration::from_secs(5),
-                        )
+                        let mut client = TcpStream::connect(address).unwrap();
+                        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                        let body = json!({"op":"setup_toggle_hub","hub":"work","enabled":false}).to_string();
+                        write!(client, "POST /control HTTP/1.1\r\nHost: {address}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                        crate::plugins::read_http_response(&mut client)
                     });
                     // Disable holds service until it can publish under the config
                     // lock. The UI reader can still capture the old profile.
@@ -494,6 +502,28 @@ fn setup_and_daemon_config_writers_share_the_publication_lock() -> Result<(), St
     }
     let raw: Value = serde_json::from_slice(&fs::read(&config.config_path).unwrap()).unwrap();
     assert_eq!(raw["count"], 4);
+    thread::scope(|scope| {
+        let account = crate::core::login::ACCOUNT_PUBLICATION.lock().unwrap();
+        let (entered, started) = mpsc::channel();
+        let (done, committed) = mpsc::channel();
+        let worker = scope.spawn(move || {
+            let result = service.lock().unwrap().mutate_config(|raw| {
+                raw["hubs"]["work"] = json!({"url":"https://hub.example.com","enabled":false});
+                entered.send(()).unwrap();
+                Ok(())
+            });
+            done.send(result).unwrap();
+        });
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        let early = committed.recv_timeout(Duration::from_millis(100));
+        drop(account);
+        assert!(
+            early.is_err(),
+            "Config committed during account publication"
+        );
+        worker.join().unwrap();
+        committed.recv().unwrap().unwrap();
+    });
     assert!(alias.is_symlink());
     Ok(())
 }
@@ -1103,10 +1133,11 @@ fn mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
                 ("/action", action)
             };
             let body = body.to_string();
-            write!(client,"POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+            let (endpoint, auth) = http_endpoint(&config)?;
+            write!(client,"POST {path} HTTP/1.1\r\nHost: {addr}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
             let shared = service.clone();
-            let worker = threads
-                .spawn(move || http_actions::handle_http(stream, shared, Arc::new(json!({}))));
+            let worker =
+                threads.spawn(move || http_actions::handle_http(stream, shared, &endpoint));
             ready
                 .recv_timeout(Duration::from_secs(4))
                 .map_err(|e| format!("{tool} never entered {gate}: {e}"))?;
@@ -1704,6 +1735,43 @@ fn legacy_hub_bindings_reopen_without_rebinding_distinct_mounts() -> Result<(), 
         service.state.listener("work", "rollback-b")?.unwrap()["status"],
         "UNLISTENED"
     );
+    Ok(())
+}
+
+#[test]
+fn retained_ack_prevents_bare_signal_retry_on_another_hub() -> Result<(), String> {
+    let mut f = event_tests::Fixture::new()?;
+    let s = &mut f.service;
+    let caller = json!({"harness":"agent","session_id":"initial"});
+    for hub in ["local", "work"] {
+        let receipt = s.listen(hub, &json!({"about":"Review"}), &caller)?;
+        let row = s
+            .state
+            .listener(hub, string(&receipt, "canonical_listener_id"))?
+            .unwrap();
+        let signal = json!({"signal_id":"shared","target_generation":row["binding_generation"],"message":hub,
+            "from":{"principal_id":row["principal_id"],"user":"alice","host_name":"desktop","title":"Review"}});
+        assert!(s.state.admit(
+            hub,
+            &row,
+            &signal,
+            1,
+            "now",
+            now_ms() + 60_000,
+            &Value::Null
+        )?);
+    }
+    let mut inbox = |id: &str| {
+        s.tool(
+            "cito_inbox",
+            &json!({"ack_ids":[id]}),
+            &json!({"expected_harness":"agent"}),
+        )
+    };
+    assert_eq!(inbox("local:shared")?["acknowledged_count"], 1);
+    assert!(inbox("shared").unwrap_err().contains("Ambiguous ack ID"));
+    assert_eq!(inbox("local:shared")?["acknowledged_count"], 0);
+    assert_eq!(inbox("work:shared")?["acknowledged_count"], 1);
     Ok(())
 }
 
@@ -2953,6 +3021,7 @@ fn explicit_hub_names_round_trip_and_reject_case_folded_collisions() -> Result<(
         let _cleanup = ServiceCleanup {
             service: service.clone(),
         };
+        let (endpoint, auth) = http_endpoint(&config)?;
         let save = |action: Value| -> Result<_, String> {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
@@ -2961,10 +3030,10 @@ fn explicit_hub_names_round_trip_and_reject_case_folded_collisions() -> Result<(
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
             let body = action.to_string();
-            write!(client, "POST /action HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            write!(client, "POST /action HTTP/1.1\r\nHost: {address}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
             client.shutdown(std::net::Shutdown::Write).unwrap();
             let stream = crate::core::http_boundary::accept_test_client(&listener)?;
-            http_actions::handle_http(stream, service.clone(), Arc::new(json!({})));
+            http_actions::handle_http(stream, service.clone(), &endpoint);
             let response = crate::plugins::read_http_response(&mut client)?;
             let body: Value = serde_json::from_str(&response.body).unwrap();
             Ok((response.status, body))
@@ -3138,7 +3207,11 @@ fn case_only_hub_rename_preserves_oidc_credentials_and_profile() -> Result<(), S
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .filter(|name| name.starts_with("oidc-token-"))
         .collect();
-    assert_eq!(token_files, ["oidc-token-Work-Internal.json"]);
+    assert_eq!(token_files, ["oidc-token-.Work-.Internal.json"]);
+    assert_eq!(
+        config.state_dir.join(&token_files[0]),
+        crate::core::login::cache_path(&config.state_dir, "Work-Internal")?
+    );
     assert_eq!(
         fs::read_to_string(config.state_dir.join(&token_files[0])).unwrap(),
         "retained credential"
@@ -5539,7 +5612,7 @@ fn seed_oidc_refresh(
     let expired = sign_oidc_token(issuer, subject, expired_at);
     let cache = json!({"id_token":expired,"refresh_token":"refresh","issuer":issuer,"client_id":"client","token_sha256":super::super::identity::hash(&expired),"expires_at":expired_at as f64 + 0.5,"verified_user":subject,"verified_principal_id":format!("oidc:{issuer}|{subject}")});
     crate::support::atomic_write_with_mode(
-        &config.state_dir.join(format!("oidc-token-{hub}.json")),
+        &crate::core::login::cache_path(&config.state_dir, hub)?,
         cache.to_string().as_bytes(),
         Some(0o600),
     )
@@ -5561,6 +5634,48 @@ fn respond_to_refresh(
             (200, json!({"keys":[jwk]})),
         ],
     )
+}
+
+#[test]
+fn coalesced_account_switch_skips_the_cached_refresh_credential() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    service.mutate_config(|raw| {
+        raw["hubs"]["work"] = json!({"url":"http://127.0.0.1:1","authMode":"oidc","issuer":issuer,"clientId":"client"});
+        Ok(())
+    })?;
+    seed_oidc_refresh(&service.config, &issuer, "work", "alice")?;
+    // Drain the first background discovery before admitting the UI request.
+    let discovery = serve_responses(listener.try_clone().unwrap(), [(200, json!({}))]);
+    service.reload_slots()?;
+    discovery.join().unwrap()?;
+    let action = json!({"op":"hub_action","action":"login","hub":"work"});
+    let request =
+        http_actions::LoginRequest::capture(&service.config.config_path, "work", &action)?;
+    let switch = json!({"action":"switch_account"});
+    assert!(request.coalesce(&switch));
+    assert!(request.coalesce(&action));
+    // Only account selection bypasses the refresh endpoint. Omit the browser
+    // endpoint to observe that branch without launching a system browser.
+    let discovery = serve_responses(
+        listener,
+        [(
+            200,
+            json!({"issuer":issuer,"jwks_uri":format!("{issuer}/keys"),"token_endpoint":format!("{issuer}/token")}),
+        )],
+    );
+    let service = Arc::new(Mutex::new(service.into_inner()));
+    let _cleanup = ServiceCleanup {
+        service: service.clone(),
+    };
+    let result = http_actions::dispatch_login(&service, &action, None, Ok(request.clone()));
+    discovery.join().unwrap()?;
+    assert!(result
+        .unwrap_err()
+        .contains("Missing authorization_endpoint"));
+    assert!(!request.coalesce(&switch));
+    Ok(())
 }
 
 #[test]
@@ -7016,6 +7131,35 @@ fn reconnect_preserves_registration_authority_and_fences_stale_detach_completion
 }
 
 #[test]
+fn mcp_human_handles_distinguish_self_from_a_second_principal_with_the_same_name(
+) -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let other = json!({"principal_id":"oidc:https://id.example.com|second","owner_user":"alice","oidc":true});
+    service.local.rpc("human_device_attach", &json!({"channel_id":"other:human","host_id":"other","host_name":"Laptop","owner_token":"fixture","binding_generation":1}), Some(&other))?;
+    service.local.rpc(
+        "human_inbox_update",
+        &json!({"expected_control_revision":1,"scope":"workspace"}),
+        Some(&other),
+    )?;
+    let result = service.tool("cito_find", &json!({"harness":"human"}), &json!({}))?;
+    let rows = result["listeners"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{result}");
+    for row in rows {
+        assert_eq!(row["display_address"], row["scoped_id"], "{row}");
+        let sent = service.send(
+            "local",
+            &json!({"to":row["display_address"],"message":"Review"}),
+            &json!({}),
+        )?;
+        assert_eq!(sent["to"], row["scoped_id"]);
+    }
+    let send = |to| service.send("local", &json!({"to":to,"message":"Review"}), &json!({}));
+    assert!(send("@alice").unwrap_err().contains("Ambiguous target"));
+    assert_eq!(send("@SELF")?["to"], send("@self")?["to"]);
+    Ok(())
+}
+
+#[test]
 fn local_enrollment_widens_snapshot_addresses_without_a_directory_query() -> Result<(), String> {
     let (_dir, service) = TestService::local()?;
     for session in ["session-26", "session-324"] {
@@ -7220,18 +7364,28 @@ fn sender_addresses_use_readable_metadata_before_directory_arrival() {
                 Some("alice-abcd123456789012"),
                 "alice",
                 "fixture",
-                &[]
+                &[],
+                &Value::Null
             )
             .as_deref(),
             Some(expected)
         );
     }
     assert_eq!(
-        sender_display_address("local", "local", None, "alice", "fixture", &[]),
+        sender_display_address(
+            "local",
+            "local",
+            None,
+            "alice",
+            "fixture",
+            &[],
+            &Value::Null
+        ),
         None
     );
     assert_eq!(
-        sender_display_address("local", "local", None, "alice", "human", &[]).as_deref(),
+        sender_display_address("local", "local", None, "alice", "human", &[], &Value::Null)
+            .as_deref(),
         Some("@alice")
     );
 }
@@ -10400,6 +10554,82 @@ fn send_receipt_survives_wake_maintenance_failure() -> Result<(), String> {
 }
 
 #[test]
+fn loopback_auth_precedes_dispatch_and_never_reaches_mcp_callers() -> Result<(), String> {
+    let (dir, mut service) = TestService::local()?;
+    let script = dir.join("caller.py");
+    fs::write(
+        &script,
+        r#"import json, pathlib, sys
+request = json.load(sys.stdin)
+if request['op'] == 'resolve_caller':
+    pathlib.Path(__file__).with_name('received.json').write_text(json.dumps(request))
+print(json.dumps(dict(ok=True, caller=dict(harness='fixture',session_id='default'))))
+"#,
+    )
+    .unwrap();
+    service.plugins.plugins.push(script_plugin(&dir, &script));
+    let (endpoint, auth) = http_endpoint(&service.config)?;
+    let shared = Arc::new(Mutex::new(service.into_inner()));
+    let _cleanup = ServiceCleanup {
+        service: shared.clone(),
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let post = |path: &str, header: &str, body: &Value| -> Result<(u16, Value), String> {
+        let mut client = TcpStream::connect(address).unwrap();
+        let body = body.to_string();
+        write!(client,"POST {path} HTTP/1.1\r\nHost: {address}\r\n{header}X-Sample: retained\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        http_actions::handle_http(
+            crate::core::http_boundary::accept_test_client(&listener)?,
+            shared.clone(),
+            &endpoint,
+        );
+        let response = crate::plugins::read_http_response(&mut client)?;
+        Ok((
+            response.status,
+            serde_json::from_str(&response.body).unwrap(),
+        ))
+    };
+    let call = |params: Value| json!({"jsonrpc":"2.0","id":"request","method":"tools/call","params":params});
+    let valid = call(json!({"name":"cito_status","_meta":{"expected_harness":"fixture"}}));
+    for header in ["", "X-Cito-Daemon-Secret: wrong\r\n"] {
+        for path in ["/ui", "/action", "/control"] {
+            assert_eq!(post(path, header, &json!({"op":"open_menu"}))?.0, 401);
+        }
+        assert_eq!(post("/mcp", header, &valid)?.0, 401);
+        assert!(!shared.lock().unwrap().menu_open);
+        assert!(!dir.join("received.json").exists());
+    }
+    for params in [
+        json!({"name":"unknown"}),
+        json!({"name":"cito_find","arguments":{"limit":0}}),
+        json!({"name":"cito_find","arguments":null}),
+        json!({"name":"cito_listen"}),
+        json!({"name":"cito_find","_meta":1}),
+        json!([]),
+    ] {
+        let (status, response) = post("/mcp", &auth, &call(params))?;
+        assert_eq!(status, 200);
+        assert_eq!(response["id"], "request");
+        assert_eq!(response["error"]["code"], -32602, "{response}");
+        assert!(response.get("result").is_none());
+    }
+    let (status, response) = post("/mcp", &auth, &valid)?;
+    assert_eq!(status, 200);
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    let request: Value =
+        serde_json::from_slice(&fs::read(dir.join("received.json")).unwrap()).unwrap();
+    assert_eq!(request["meta"]["headers"]["x-sample"], "retained");
+    assert!(!request
+        .to_string()
+        .contains(crate::plugins::LOOPBACK_AUTH_HEADER));
+    assert_eq!(post("/control", &auth, &json!({"op":"open_menu"}))?.0, 200);
+    assert!(shared.lock().unwrap().menu_open);
+    Ok(())
+}
+
+#[test]
 fn local_http_enforces_host_origin_content_type_and_framing() -> Result<(), String> {
     use std::io::Write;
     let (_dir, service) = TestService::local()?;
@@ -10411,6 +10641,8 @@ fn local_http_enforces_host_origin_content_type_and_framing() -> Result<(), Stri
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         let address = listener.local_addr().map_err(|e| e.to_string())?;
         let other_port = if address.port() == 1 { 2 } else { 1 };
+        let (endpoint, auth) = http_endpoint(&shared.lock().unwrap().config)?;
+        let endpoint = Arc::new(endpoint);
         for (method, headers, status) in [
             ("GET /health?detail=true", format!("Host: {address}\r\n"), 200),
             ("GET /absent",format!("Host: {address}\r\n"),404),
@@ -10444,11 +10676,13 @@ fn local_http_enforces_host_origin_content_type_and_framing() -> Result<(), Stri
             let stream = crate::core::http_boundary::accept_test_client(&listener)?;
             let body = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}).to_string();
             let sent = if method.starts_with("GET") || method.ends_with("?truncated") { "" } else { &body };
-            write!(client, "{method} HTTP/1.1\r\n{headers}Content-Length: {}\r\n\r\n{sent}",body.len()).map_err(|e| e.to_string())?;
+            let auth = if method.starts_with("GET /health") { "" } else { &auth };
+            write!(client, "{method} HTTP/1.1\r\n{headers}{auth}Content-Length: {}\r\n\r\n{sent}",body.len()).map_err(|e| e.to_string())?;
             client.shutdown(std::net::Shutdown::Write).map_err(|e|e.to_string())?;
             // Queue the fixture's complete request before an early rejection can close the socket.
+            let endpoint = endpoint.clone();
             let worker = thread::spawn(move || {
-                super::http_actions::handle_http(stream, service, Arc::new(json!({})))
+                super::http_actions::handle_http(stream, service, &endpoint)
             });
             // Read the declared frame, not transport EOF: early request rejection
             // may close unread request bytes after delivering its complete response.
@@ -10500,6 +10734,7 @@ fn local_http_resolves_each_eligible_request_once_even_on_a_transferred_connecti
     };
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let (endpoint, auth) = http_endpoint(&shared.lock().unwrap().config)?;
     let mut previous_pid = None;
     for scenario in [
         "explicit",
@@ -10526,7 +10761,7 @@ def request(request_id, scenario=None):
         meta["pid"] = os.getpid()
     body = json.dumps({"jsonrpc": "2.0", "id": request_id, "method": "tools/call",
                        "params": {"name": name, "_meta": meta}})
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", **dict([os.environ['AUTH'].strip().split(': ')])}
     if scenario and scenario != "shared":
         headers["Connection"] = "close"
     conn.request("POST", "/mcp", body, headers)
@@ -10544,7 +10779,7 @@ try:
             request(0)
             # Idle wait does not consume the second frame's budget.
             time.sleep(0.45)
-            prefix, fragment = (f'POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{sys.argv[1]}\r\nContent-Type: application/json\r\nContent-Length: 40\r\n\r\n'.encode(), b'{')
+            prefix, fragment = (f'POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{sys.argv[1]}\r\n{os.environ["AUTH"]}Content-Type: application/json\r\nContent-Length: 40\r\n\r\n'.encode(), b'{')
         conn.send(prefix)
         time.sleep(0.25)
         conn.send(fragment)
@@ -10592,6 +10827,7 @@ finally:
         command
             .env_clear()
             .env("PATH", path)
+            .env("AUTH", &auth)
             .stdin(std::process::Stdio::null());
         command
             .stdout(std::process::Stdio::piped())
@@ -10603,7 +10839,7 @@ finally:
         HTTP_ATTRIBUTION_TRACE
             .with_borrow_mut(|trace| *trace = Some(HttpAttributionTrace::default()));
         if let Ok(stream) = accepted {
-            super::http_actions::handle_http(stream, shared.clone(), Arc::new(json!({})));
+            super::http_actions::handle_http(stream, shared.clone(), &endpoint);
         }
         let trace = HTTP_ATTRIBUTION_TRACE
             .with_borrow_mut(Option::take)

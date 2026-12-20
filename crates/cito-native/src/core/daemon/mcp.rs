@@ -417,18 +417,15 @@ pub(super) fn add_warning(value: &mut Value, key: &str, message: &str) {
         .map_or_else(|| message.to_owned(), |old| format!("{old}; {message}")));
 }
 
-pub(super) fn dispatch_tool<S: std::borrow::BorrowMut<DaemonService>>(
+pub(super) fn dispatch_validated_tool<S: std::borrow::BorrowMut<DaemonService>>(
     service: &Mutex<S>,
     name: &str,
     args: &Value,
     meta: &Value,
 ) -> Result<Value, String> {
-    if (name != "cito_find" && args["harness"] == "human")
-        || string(meta, "expected_harness").trim() == "human"
-    {
+    if string(meta, "expected_harness").trim() == "human" {
         return Err("FORBIDDEN: Agent tools cannot change Human device or inbox state".into());
     }
-    validate_tool_input(name, args)?;
     if meta
         .get("expected_session_id")
         .is_some_and(|v| v.as_str().is_none_or(|s| s.trim().is_empty()))
@@ -684,7 +681,13 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
 
 impl DaemonService {
     pub fn tool(&mut self, name: &str, args: &Value, meta: &Value) -> Result<Value, String> {
-        dispatch_tool(&Mutex::new(self), name, args, meta)
+        if (name != "cito_find" && args["harness"] == "human")
+            || string(meta, "expected_harness").trim() == "human"
+        {
+            return Err("FORBIDDEN: Agent tools cannot change Human device or inbox state".into());
+        }
+        validate_tool_input(name, args)?;
+        dispatch_validated_tool(&Mutex::new(self), name, args, meta)
     }
 
     fn prepare_tool(

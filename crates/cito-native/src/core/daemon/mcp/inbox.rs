@@ -88,7 +88,7 @@ impl DaemonService {
             .as_bool()
             .unwrap_or(args["ack_ids"].is_null());
         // Sort metadata only. Load payloads by primary key until the wire page is full.
-        let bound = "SELECT s.hub,s.listener_id,s.signal_id,s.hub_url,s.principal_id,s.acknowledged_at_ms,l.hub_url AS target_hub_url,l.status AS target_status,l.principal_id AS target_principal_id FROM json_each(?1) b JOIN local_signals s ON s.hub=b.key AND s.listener_id=b.value JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id";
+        let bound = "SELECT s.hub,s.listener_id,s.signal_id,s.hub_url,s.principal_id,s.acknowledged_at_ms,l.hub_url AS target_hub_url,l.status AS target_status,l.principal_id AS target_principal_id FROM json_each(?1) b JOIN local_signals s ON s.hub=b.key AND s.listener_id=b.value JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id AND s.retired_signal_id IS NULL";
         let unread = format!("{bound} WHERE s.acknowledged_at_ms IS NULL");
         let is_current = |row: &Value| {
             self.slots.get(string(row, "hub")).is_some_and(|slot| {
@@ -146,7 +146,7 @@ impl DaemonService {
             let address = json!(super::super::projection::sender_display_address(
                 hub, &self.config.default_hub, row["from_listener_id"].as_str(),
                 string(&row, "from_user"), string(&row, "from_harness"),
-                addresses.get(hub).map(Vec::as_slice).unwrap_or_default(),
+                addresses.get(hub).map(Vec::as_slice).unwrap_or_default(), &slot.identity,
             ));
             if write!(budget, ",\"display_address\":{address}").is_ok() {
                 remaining = budget.0.saturating_sub(reserve);
@@ -176,19 +176,13 @@ impl DaemonService {
             let explicit = args["hub"].as_str();
             let selector = InboxAckSelector::parse(raw, |name| qualifiers.get(name).is_some_and(QualifierResolution::recognized))
                 .ok_or("INVALID_INPUT: Ack ID must contain 1..128 UTF-8 bytes after removing the Hub prefix")?;
-            let (scoped_hub, id, columns, unread_only): (_, _, &[_], _) = match selector {
-                InboxAckSelector::Signal { hub, id } => {
-                    (hub, id, &["signal_id"], " AND s.acknowledged_at_ms IS NULL")
-                }
-                InboxAckSelector::Batch { hub, id } => (
-                    Some(hub),
-                    id,
-                    &["batch_id"],
-                    " AND s.acknowledged_at_ms IS NULL",
-                ),
-                // Acknowledged rows still count for legacy ambiguity checks.
+            // Resolve against retained authority-bound rows, then select only unread
+            // matches. Replaying a bare ACK must not silently move to another Hub.
+            let (scoped_hub, id, columns): (_, _, &[_]) = match selector {
+                InboxAckSelector::Signal { hub, id } => (hub, id, &["signal_id"]),
+                InboxAckSelector::Batch { hub, id } => (Some(hub), id, &["batch_id"]),
                 InboxAckSelector::LegacyBatchOrSignal { hub, id } => {
-                    (hub, id, &["batch_id", "signal_id"], "")
+                    (hub, id, &["batch_id", "signal_id"])
                 }
             };
             let scoped_hub = match scoped_hub {
@@ -213,9 +207,7 @@ impl DaemonService {
             for column in columns {
                 let mut found = false;
                 db.query_while(
-                    &format!(
-                        "{bound} WHERE (?2 IS NULL OR s.hub=?2) AND s.{column}=?3{unread_only}"
-                    ),
+                    &format!("{bound} WHERE (?2 IS NULL OR s.hub=?2) AND s.{column}=?3"),
                     &params,
                     |row| {
                         if is_current(&row) {
@@ -347,6 +339,9 @@ impl DaemonService {
                     }
                     // Reload may have synchronized the spelling while the ACK was in flight.
                     if db.transaction(|c| {
+                        if slot.closed.load(Ordering::Acquire) {
+                            return Err(STALE_HUB.into());
+                        }
                         let url = json!(slot.binding_url());
                         for row in batch {
                             c.execute("DELETE FROM pending_hub_acks WHERE hub=? AND node_id=? AND signal_id=? AND hub_url=? AND principal_id=? AND acked_at_ms=? AND channel_id=?", &[row["hub"].clone(),row["node_id"].clone(),row["signal_id"].clone(),url.clone(),row["principal_id"].clone(),row["acked_at_ms"].clone(),row["channel_id"].clone()])?;

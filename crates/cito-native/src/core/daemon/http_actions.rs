@@ -24,7 +24,6 @@ use crate::setup::{apply_plugin_setup, ensure_single_plugin_staged, set_launch_a
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -37,8 +36,8 @@ mod profiles;
 mod receipts;
 mod registration;
 use directory::run_directory_action;
+pub(super) use login::{login_authority_current, InteractiveLogin, LoginRequest};
 use login::{login_profile, run_login};
-pub(super) use login::{InteractiveLogin, LoginRequest};
 use profiles::{
     check_last_enabled_hub, edited_hub, preview_hub_invite, save_hub_base, set_profile_enabled,
     HubSaveTarget,
@@ -50,7 +49,7 @@ use receipts::settle_action;
 pub(super) use registration::hub_control;
 
 mod transport;
-pub(super) use transport::{handle_http, respond};
+pub(super) use transport::{handle_http, respond, HttpEndpoint};
 
 fn action_error_code(error: &str) -> Option<ErrorCode> {
     // Action APIs still carry legacy diagnostics. Decode once at classification sites.
@@ -191,7 +190,7 @@ pub(super) fn dispatch_action(
             .config
             .config_path
             .clone();
-        let profile = action_hub(action).and_then(|hub| LoginRequest::capture(&path, hub));
+        let profile = action_hub(action).and_then(|hub| LoginRequest::capture(&path, hub, action));
         return dispatch_login(service, action, ui_generation, profile);
     }
     let serial = if refreshes_setup(action) {
@@ -218,7 +217,7 @@ pub(super) fn dispatch_login(
     service: &Arc<Mutex<DaemonService>>,
     action: &Value,
     ui_generation: Option<u64>,
-    request: Result<LoginRequest, String>,
+    request: Result<Arc<LoginRequest>, String>,
 ) -> Result<Value, String> {
     let result = request
         .as_ref()
@@ -229,7 +228,7 @@ pub(super) fn dispatch_login(
         action,
         ui_generation,
         result,
-        request.as_ref().ok(),
+        request.as_deref().ok(),
     )
 }
 

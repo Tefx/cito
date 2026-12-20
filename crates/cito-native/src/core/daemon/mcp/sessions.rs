@@ -333,11 +333,12 @@ impl HubAccess {
             slot.route_trust(),
         )
         .as_str());
-        result["display_address"] = json!(crate::core::identity::display_address(
+        result["display_address"] = json!(crate::core::identity::display_address_for(
             hub,
             &self.config.default_hub,
-            &json!({"owner_user":slot.identity["owner_user"],"harness":result["harness"],"listener_id":result["canonical_listener_id"]}),
+            &json!({"owner_user":slot.identity["owner_user"],"principal_id":slot.identity["principal_id"],"harness":result["harness"],"listener_id":result["canonical_listener_id"]}),
             &super::super::projection::address_peers(&self.state, slot),
+            &slot.identity,
         ));
         result["listener_id"] = json!(self.scoped(hub, string(&result, "listener_id")));
         Ok(result)
