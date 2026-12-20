@@ -88872,7 +88872,7 @@ phases:
   - id: v113.rust-setup-login-activity
     name: Split core/setup.rs Monolith, Consolidate FileLock/finish_http & Add Manifest-Driven
       Badge Capability (B2-02..B2-05 Setup/Login/Activity)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B2-02 DECOUPLE — Setup Monolith]: Split `crates/cito-native/src/core/setup.rs`\
       \ mixed-lifecycle monolith into cohesive submodules under `crates/cito-native/src/core/setup/`.\n\
@@ -88933,6 +88933,40 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-20T08:39:15.662874Z'
+    done_at: '2026-12-20T09:02:12.113746+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 9232a9a328a6e5e7d6da90d8679313c842f9ffd2 (fast-forwarded onto ux/experience-rebuild;
+      worktree .vectl/worktrees/v113-rust-setup-login-activity and branch removed,
+      RECLAIMED_KB=1573632).
+
+
+      Changes verified via git diff 09595d7b..9232a9a3:
+
+      - B2-02: Split core/setup.rs (3,986 lines) into cohesive submodules action.rs,
+      cli.rs, config_write.rs, integration.rs, launch_agent.rs, publication.rs, removal.rs,
+      staging.rs, tests.rs with 0 SCCs > 1.
+
+      - B2-03: Consolidated daemon ownership onto shared FileLock; routed login callbacks
+      through http_boundary::finish_http.
+
+      - B2-05: Skipped full bin directory copy on no-op repair; declared data-driven
+      supportsBadges across all 5 plugins/*/plugin.json manifests (claude/pi true,
+      antigravity/codex/telegram false; omission defaults safe for out-of-tree plugins);
+      provider-local badge invalidation; custom titles applied at read time without
+      rewriting discovery cache.
+
+
+      Verification (software-engineer 36e6f292):
+
+      - CARGO_BUILD_JOBS=3 cargo fmt --check -> PASS.
+
+      - CARGO_BUILD_JOBS=3 cargo clippy --workspace --all-targets -- -D warnings ->
+      PASS (0 warnings).
+
+      - CARGO_BUILD_JOBS=3 cargo test --locked --workspace --lib -- core::setup core::login
+      core::session_activity core::plugins --test-threads=3 -> 116 passed, 0 failed,
+      2 ignored.'
   - id: v113.plugin-support-and-codecs
     name: Split plugin_support.rs, Replace Bespoke Codex WebSocket/SHA-1 & plutil
       Forks, Unify Telegram emit & Bound wake_pipe (B2-02..B2-06 Plugins/Updater)
