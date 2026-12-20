@@ -92717,7 +92717,7 @@ phases:
       \ Pi 1.10.0 + native daemon E2E runs in Wave 3 (`v119.linux-test-parity-and-consolidate`)."
   - id: v119.linux-test-parity-and-consolidate
     name: Linux Test Parity, PTY Pi E2E Wiring & Full V119 Consolidation Barrier
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -92811,6 +92811,33 @@ phases:
     agent: software-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-20T17:51:05.745661Z'
+    done_at: '2026-12-20T18:33:38.249647+00:00'
+    evidence: "- Commit SHA: 2c680f6bfcc9657e9dbbd5a6d74d16ad7ee0bbc1 (fast-forwarded\
+      \ onto ux/experience-rebuild; worktree and branch removed, RECLAIMED_KB=3406336;\
+      \ CodeGraph synced).\n- git diff --stat 8f32ad5e..2c680f6b: 16 files changed,\
+      \ 283 insertions, 133 deletions (incl. approved disjoint expansion site/docs/architecture.html\
+      \ for login CLI reference and navigation). Version unchanged at 0.32.0; zero\
+      \ Pi hardcoding in core/ or setup.rs.\n- Consolidation results (senior-engineer\
+      \ 723acc3b, logs in /tmp/v119-consolidate.alyjYi):\n  - (1) cargo fmt --all\
+      \ -- --check && git diff --check: PASS (2.718s)\n  - (2) macOS cargo clippy\
+      \ --workspace --all-targets --locked -- -D warnings: PASS (13.678s)\n  - (3)\
+      \ cargo test --locked --workspace --lib --bins: 888 passed, 0 failed, 7 ignored\
+      \ (53.959s, incl. 172 Hub tests; cargo metadata confirms native is the sole\
+      \ integration target)\n  - (4) macOS cargo nextest run --locked --test native:\
+      \ full run 742 passed, 2 failed, 5 skipped (383.080s); unchanged targeted rerun\
+      \ of both transient failures 2/2 passed (1.722s) — all 744 executed cases verified\
+      \ on final tree (note: not independently green in a single shot). All 3 originally\
+      \ flagged baseline failures repaired & passed in full run.\n  - (5) python3\
+      \ packaging/release.py check: PASS (0.32.0, 0.125s); Python unittest: 72 passed,\
+      \ 0 failed, 2 skipped (17.853s)\n  - (6) node --test pi-bridge.mjs site-clipboard.mjs:\
+      \ 42 passed, 0 failed (0.678s)\n  - (7) Linux ARM64 (Docker glibc 2.36, Rust\
+      \ 1.93.1, Pi 1.10.0, Node 24.24.0): workspace Clippy PASS (17.160s), lib/--no-run\
+      \ PASS (22.371s/17.177s), 16/16 focused integration PASS (5.377s); built & verified\
+      \ aarch64 release tarball (64.080s, SHA-256 cffcbe5a6f5099d0337b9e112376b2a262a382dd41dc3b5ed908cea42b605240,\
+      \ extract verify 0.182s); relocated-prefix real Pi 1.10.0 PTY E2E PASSED (7.851s:\
+      \ Pi setup, staged bridge, /cito on without HTTP 401, persisted inbound wake,\
+      \ daemon restart, restored route, second distinct persisted wake). Live systemd\
+      \ user-manager skipped (no user bus in container; bus-absent integration passed)."
   - id: v119.blind-verify
     name: 'Black-Box Verification (Mode A): Public CLI, Packaging & Docs Contract
       (no_repo_change)'
