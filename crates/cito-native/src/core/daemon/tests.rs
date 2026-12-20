@@ -2915,7 +2915,7 @@ fn reviewed_join_resolves_before_account_publication_and_rechecks_the_subject() 
         let token = sign_oidc_token(&issuer, "alice", now_ms() / 1000 + 600);
         let server = respond_to_refresh(listener, &token);
         let result = crate::core::login::recover_cancellable(
-            &config.state_dir,
+            (&config.state_dir, &config.config_path),
             "personal",
             &personal,
             None,

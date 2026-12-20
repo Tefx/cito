@@ -181,7 +181,7 @@ pub(super) fn run_login(
             force_account_select || *intent.lock().unwrap() == Some(LoginIntent::SelectAccount);
         let recover = |select| {
             crate::core::login::recover_cancellable(
-                &state_dir,
+                (&state_dir, &config_path),
                 &hub,
                 config,
                 rejected,

@@ -528,7 +528,7 @@ impl DaemonService {
                     let cancel = cancelled.clone();
                     let worker = thread::spawn(move || {
                         crate::core::login::recover_cancellable(
-                            &dir,
+                            (&dir, &config_path),
                             &hub_name,
                             &config,
                             rejected.as_deref(),

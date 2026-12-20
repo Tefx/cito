@@ -1,7 +1,7 @@
 //! OIDC browser authorization and refresh. Only verified identities enter the token cache.
 use super::{
     auth::OidcVerifier,
-    config::OidcSettings as Settings,
+    config::{with_config_lock, OidcSettings as Settings},
     http_boundary::finish_http,
     http_client::{http_request, HttpDeadline, HttpResponse, HTTP_TLS},
     identity::hash,
@@ -378,7 +378,12 @@ fn token_response(
 // account publication with reviewed joins, never browser or network waits.
 pub(super) static ACCOUNT_PUBLICATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn publish(path: &Path, cache: &Value, deadline: &Deadline<'_>) -> Result<(), String> {
+fn publish(
+    path: &Path,
+    config_path: &Path,
+    cache: &Value,
+    deadline: &Deadline<'_>,
+) -> Result<(), String> {
     deadline.remaining()?;
     if !cache["id_token"]
         .as_str()
@@ -386,10 +391,7 @@ fn publish(path: &Path, cache: &Value, deadline: &Deadline<'_>) -> Result<(), St
     {
         return Err("UNAUTHORIZED: Invalid OIDC bearer token".into());
     }
-    let _publication = ACCOUNT_PUBLICATION
-        .lock()
-        .map_err(|_| "Login lock poisoned")?;
-    write_cache(path, cache, deadline, || {
+    write_cache(path, config_path, cache, deadline, || {
         if cache["expires_at"]
             .as_f64()
             .is_none_or(|exp| exp <= crate::support::now_ms() as f64 / 1000.0)
@@ -402,6 +404,7 @@ fn publish(path: &Path, cache: &Value, deadline: &Deadline<'_>) -> Result<(), St
 
 fn write_cache(
     path: &Path,
+    config_path: &Path,
     cache: &Value,
     deadline: &Deadline<'_>,
     validate: impl FnOnce() -> Result<(), String>,
@@ -410,16 +413,22 @@ fn write_cache(
     if data.len() as u64 > MAX_JSON {
         return Err("AUTH_UNAVAILABLE: OIDC token cache exceeds 1 MiB".into());
     }
-    crate::support::atomic_write_checked(path, data.as_bytes(), Some(0o600), || {
-        deadline.remaining()?;
-        validate()
+    // Match config writers' lock order for every mutation, including refresh-only updates.
+    with_config_lock(config_path, || {
+        let _publication = ACCOUNT_PUBLICATION
+            .lock()
+            .map_err(|_| "Login lock poisoned")?;
+        crate::support::atomic_write_checked(path, data.as_bytes(), Some(0o600), || {
+            deadline.remaining()?;
+            validate()
+        })
     })
 }
 
 /// Recover a rejected bearer generation even if its JWT has not expired. Callers must pass
 /// the hash of the bearer that actually received 401, never the subsequently reloaded cache.
 pub fn recover_cancellable(
-    dir: &Path,
+    (dir, config_path): (&Path, &Path),
     hub: &str,
     config: &Value,
     rejected_hash: Option<&str>,
@@ -439,7 +448,7 @@ pub fn recover_cancellable(
         rejected_hash,
         interactive,
         force_account_select,
-        &deadline,
+        (&deadline, config_path),
     )
 }
 fn authorization_url(
@@ -472,7 +481,7 @@ fn recover_inner(
     rejected: Option<&str>,
     interactive: bool,
     force_account_select: bool,
-    deadline: &Deadline<'_>,
+    (deadline, config_path): (&Deadline<'_>, &Path),
 ) -> Result<LoginResult, String> {
     deadline.remaining()?;
     let path = cache_path(dir, hub)?;
@@ -550,7 +559,7 @@ fn recover_inner(
                     if let Some(rotated) = body["refresh_token"].as_str().filter(|s| !s.is_empty())
                     {
                         cache["refresh_token"] = json!(rotated);
-                        write_cache(&path, cache, deadline, || Ok(()))?;
+                        write_cache(&path, config_path, cache, deadline, || Ok(()))?;
                     }
                     return Err("UNAUTHORIZED: Token exchange omitted id_token".into());
                 }
@@ -559,7 +568,7 @@ fn recover_inner(
                     // Retire only the rejected refresh credential, even if the cached
                     // ID token has expired. The verified offline identity stays intact.
                     cache["refresh_token"] = Value::Null;
-                    write_cache(&path, cache, deadline, || Ok(()))?;
+                    write_cache(&path, config_path, cache, deadline, || Ok(()))?;
                     None
                 }
                 TokenResponse::Rejected(400 | 401) => None,
@@ -743,7 +752,7 @@ fn recover_inner(
     if let Some(nonce) = carried_nonce {
         cache["original_nonce"] = json!(nonce);
     }
-    publish(&path, &cache, deadline)?;
+    publish(&path, config_path, &cache, deadline)?;
     Ok((token.to_owned(), identity))
 }
 
@@ -906,6 +915,51 @@ svg {{ color:var(--accent) }}
 mod tests {
     include!("../../tests/hub/login_cases.rs");
 
+    // The included fixtures keep config.json alongside their token cache.
+    fn recover_cancellable(
+        dir: &Path,
+        hub: &str,
+        config: &Value,
+        rejected: Option<&str>,
+        interactive: bool,
+        select: bool,
+        cancellation: (&dyn Fn() -> bool, Option<i32>),
+    ) -> Result<LoginResult, String> {
+        super::recover_cancellable(
+            (dir, &dir.join("config.json")),
+            hub,
+            config,
+            rejected,
+            interactive,
+            select,
+            cancellation,
+        )
+    }
+
+    fn recover_inner(
+        dir: &Path,
+        hub: &str,
+        settings: &Settings,
+        rejected: Option<&str>,
+        interactive: bool,
+        select: bool,
+        deadline: &Deadline<'_>,
+    ) -> Result<LoginResult, String> {
+        super::recover_inner(
+            dir,
+            hub,
+            settings,
+            rejected,
+            interactive,
+            select,
+            (deadline, &dir.join("config.json")),
+        )
+    }
+
+    fn publish(path: &Path, cache: &Value, deadline: &Deadline<'_>) -> Result<(), String> {
+        super::publish(path, &path.with_file_name("config.json"), cache, deadline)
+    }
+
     #[test]
     fn case_folded_filesystems_keep_cache_and_lock_names_distinct() {
         let dir = Temp::new();
@@ -955,8 +1009,38 @@ mod tests {
     }
 
     #[test]
-    fn refresh_without_id_token_keeps_rotation_but_not_a_new_identity() {
+    fn verified_publication_rechecks_cancellation_under_both_locks() {
         let dir = Temp::new();
+        let external = Temp::new();
+        let config_path = external.0.join("profile.json");
+        let provider = Provider::new();
+        provider.seed(&dir.0, 0);
+        let before = read(&dir.0);
+        let cancelled = || {
+            let lock = config_path.with_extension("json.lock");
+            lock.exists()
+                && FileLock::try_acquire_exclusive(&lock).unwrap().is_none()
+                && ACCOUNT_PUBLICATION.try_lock().is_err()
+        };
+        let error = super::recover_cancellable(
+            (&dir.0, &config_path),
+            "work",
+            &provider.config(),
+            None,
+            false,
+            false,
+            (&cancelled, None),
+        )
+        .unwrap_err();
+        assert!(error.contains("login cancelled"), "{error}");
+        assert_eq!(read(&dir.0), before);
+    }
+
+    #[test]
+    fn refresh_only_writes_wait_for_external_config_and_preserve_identity() {
+        let dir = Temp::new();
+        let external = Temp::new();
+        let config_path = external.0.join("profile.json");
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let issuer = format!("http://{}", listener.local_addr().unwrap());
         let config = json!({"issuer":issuer,"clientId":"client"});
@@ -967,29 +1051,66 @@ mod tests {
             Some(0o600),
         )
         .unwrap();
-        let server = std::thread::spawn(move || {
-            for response in [
-                json!({"issuer":issuer,"jwks_uri":format!("{issuer}/keys"),"token_endpoint":format!("{issuer}/token")}),
+        let discovery = json!({"issuer":issuer,"jwks_uri":format!("{issuer}/keys"),"token_endpoint":format!("{issuer}/token")});
+        for (response, expected, error) in [
+            (
                 json!({"refresh_token":"new"}),
-            ] {
-                let mut peer = crate::core::http_boundary::accept_test_client(&listener).unwrap();
-                let mut reader = BufReader::new(&peer);
-                let head = crate::core::http_boundary::read_head(&mut reader, 16384).unwrap();
-                let mut body = vec![0; head.length];
-                reader.read_exact(&mut body).unwrap();
-                if head.method == "POST" {
-                    assert!(String::from_utf8(body)
-                        .unwrap()
-                        .contains("refresh_token=old"));
-                }
-                reply(&mut peer, 200, &response.to_string(), None);
-            }
-        });
-        let error = refresh(&dir.0, &config, None).unwrap_err();
-        server.join().unwrap();
-        assert!(error.contains("omitted id_token"));
-        cache["refresh_token"] = json!("new");
-        assert_eq!(read(&dir.0), cache);
+                json!("new"),
+                "omitted id_token",
+            ),
+            (
+                json!({"error":"invalid_grant"}),
+                Value::Null,
+                "login required",
+            ),
+        ] {
+            let (done, result) = std::sync::mpsc::channel();
+            std::thread::scope(|scope| {
+                with_config_lock(&config_path, || {
+                    scope.spawn(|| {
+                        let outcome = super::recover_cancellable(
+                            (&dir.0, &config_path),
+                            "work",
+                            &config,
+                            None,
+                            false,
+                            false,
+                            (&|| false, None),
+                        );
+                        done.send(outcome).unwrap();
+                    });
+                    for body in [&discovery, &response] {
+                        let mut peer = crate::core::http_boundary::accept_test_client(&listener)?;
+                        let mut reader = BufReader::new(&peer);
+                        let head =
+                            crate::core::http_boundary::read_head(&mut reader, 16384).unwrap();
+                        let mut request = vec![0; head.length];
+                        reader.read_exact(&mut request).unwrap();
+                        if head.method == "POST" {
+                            let old = cache["refresh_token"].as_str().unwrap();
+                            assert!(String::from_utf8(request)
+                                .unwrap()
+                                .contains(&format!("refresh_token={old}")));
+                        }
+                        reply(&mut peer, 200, &body.to_string(), None);
+                    }
+                    assert!(matches!(
+                        result.recv_timeout(Duration::from_millis(100)),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    ));
+                    assert_eq!(read(&dir.0), cache);
+                    Ok(())
+                })
+                .unwrap();
+                let actual = result
+                    .recv_timeout(Duration::from_secs(3))
+                    .unwrap()
+                    .unwrap_err();
+                assert!(actual.contains(error), "{actual}");
+            });
+            cache["refresh_token"] = expected;
+            assert_eq!(read(&dir.0), cache);
+        }
     }
 
     #[test]
