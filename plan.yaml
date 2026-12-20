@@ -89884,7 +89884,7 @@ phases:
   - id: v114.hub-auth-leases-and-ledger
     name: Enforce Hub Principal KV/Lease Auth, Telegram Pairing Isolation, Idempotency,
       Audit/Admission & Startup Lock (B1-02, B1-05, B1-08..B1-11)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-02 Hub & Leases]: Bind OIDC KV writes of canonical\
       \ Node/Human keys, `public_id`, and `from.listener_id` to the authenticated\
@@ -89955,6 +89955,54 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-20T11:32:52.698935Z'
+    done_at: '2026-12-20T12:00:05.880837+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 42ef68d5937776807963e9a0ee2d1808e27cc66b (rebased from 06775daa7bbf3cac66a9fb8c07720810c5c79b1f
+      onto ux/experience-rebuild HEAD and fast-forwarded; worktree .vectl/worktrees/v114-hub-auth-leases-and-ledger
+      and branch removed, RECLAIMED_KB=2289560).
+
+
+      Changes verified via git diff --stat (17 files strictly within allowed_paths):
+
+      - B1-02 Hub & Leases: Bound OIDC KV canonical Node/Human keys, public_id, and
+      from.listener_id to authenticated principal/tuple; forbade client-minted permanent
+      leases; restricted lease::claim bare-channel fallback to explicit legacy records.
+
+      - B1-03 Hub: Prevented malformed colon token leak via generic public_service_identity.
+
+      - B1-05 Telegram: Separated unverified manual outbound Chat ID from verified
+      inbound reply identity; enforced case-insensitive /start @bot matching (plugins/telegram/native.rs,
+      plugin.json).
+
+      - B1-06 Hub MCP: Wired identity::match_human_handle / display_address_for into
+      hub/mcp.rs.
+
+      - B1-08 Hub HTTP/SSE: DeadlineStream::clamped to JWT exp, no 500 after partial
+      200, MCP-Protocol-Version enforcement.
+
+      - B1-09/10/11: Scoped msg_id idempotency before fresh-target validation; durable
+      seq column in hub_channel_delivery_msgs (legacy migration preserves historic
+      rows); committed-only ack_with_audit/ack_frames; consistent max_age; SQLite
+      BUSY leaves untouched tail unreserved; OIDC principal sender; normalized self->workspace
+      2 MiB admission envelope on write while preserving lazy read reconciliation;
+      standalone Hub FileLock + listener bind before worker start.
+
+
+      Verification (senior-engineer 75f76f9f):
+
+      - cargo fmt --check && git diff --check -> PASS; cargo clippy --workspace --all-targets
+      -- -D warnings -> 0 warnings.
+
+      - Telegram binary tests -> 35 passed.
+
+      - Production core/ SCC probe -> 26 modules, 130 edges, 0 nontrivial SCCs.
+
+      - Hub/Lease tests -> 166 passed, 15 failed, 3 ignored; ALL newly added regressions
+      pass, and all 15 failures are strictly blocked legacy fixtures in crates/cito-native/tests/hub/cases.rs
+      owned by v114.domain-a-tests-and-consolidation (seq column SQL, committed-only
+      notify_ack, legacy claim target, actual seq values, unreserved untouched tail,
+      and params:null 202 response).'
   - id: v114.daemon-auth-and-mcp-boundary
     name: Authenticate Loopback Daemon Control/Snapshot Endpoints, Whitelist setup
       --status --json & Harden Daemon MCP/OIDC (B1-01, B1-03..09 Daemon)
