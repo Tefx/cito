@@ -90267,7 +90267,7 @@ phases:
   - id: v114.fix-gate-1
     name: 'Fix V114 Gate Findings: Executable/Symlink Handover (V114-G1-01), Pre-Upgrade
       Pairing Continuity (V114-G1-02) & Release Companion Distribution Test (V114-G3-01)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- Close ALL 3 validated findings from `/tmp/cito-v114-gate.full-1cc0be99.report.json`\
       \ (`PHASE_GATE / FULL`, `CONTRADICTION`, `target_ref: git:1cc0be99281eb8b0036f7d2a98bbb819d09e2ed8`)\
@@ -90388,6 +90388,8 @@ phases:
     depends_on:
     - v114.domain-a-tests-and-consolidation
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-20T14:27:16.507745Z'
 - id: v115
   name: 'V115 Domain B Remediation: Config, Setup, Updater, Liveness & Resource Bounds
     (B1-13, B1-14, B1-17..B1-19) [REQUIRES_SKILL: dse-closure]'
