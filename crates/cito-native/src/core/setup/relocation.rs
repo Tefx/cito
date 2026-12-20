@@ -1,13 +1,15 @@
 //! Finder launch only. The source grants cleanup authority, not the destination.
 use super::{
-    acquire_daemon_owner,
     bundle_install::{
         checked, directory_generation, identity, lock_destination, publish_app, stage_app,
         standalone, Generation, TrustPolicy,
     },
-    daemon_control_config, resolve_state_and_config_paths, RELOCATION_LOCK,
+    removal::{acquire_daemon_owner, daemon_control_config},
 };
-use crate::{plugins, support::FileLock};
+use crate::{
+    plugins::{self, resolve_state_and_config_paths, RELOCATION_LOCK},
+    support::FileLock,
+};
 use std::{
     env,
     ffi::{CStr, CString, OsStr},
@@ -254,7 +256,7 @@ fn destination_error(error: io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{publish_directory_generation, Candidate};
+    use super::super::publication::{publish_directory_generation, Candidate};
     use super::*;
     use std::os::unix::fs::symlink;
 

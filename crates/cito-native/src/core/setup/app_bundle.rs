@@ -1,12 +1,10 @@
 //! Application bundle assembly with symlink-preserving resource copying.
-use super::{
-    copy_dir_recursive, ensure_cli_shims_native, plugin_source_only, publish_directory,
-    resolve_app_bundle_path, Candidate,
-};
+use super::publication::{copy_dir_recursive, publish_directory, Candidate};
+use super::staging::{ensure_cli_shims_native, plugin_source_only};
 use crate::core::primitives::CITO_VERSION;
 use crate::plugins::{
-    distribution_roots, load_plugins_from_roots, resolve_package_root, valid_plugin_command,
-    LoadedPlugins,
+    distribution_roots, expand_home_dir, load_plugins_from_roots, resolve_package_root,
+    valid_plugin_command, LoadedPlugins,
 };
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::{
@@ -302,4 +300,19 @@ exec "$APP_CONTENTS/Helpers/cito-native" "$@"
         .map_err(|e| format!("Application published; CLI shim update incomplete: {e}"))?;
     // The candidate guard removes the exchanged previous generation non-fatally.
     Ok((destination, bytes))
+}
+
+pub(super) fn resolve_app_bundle_path(
+    dest_dir: Option<&str>,
+    state_dir: &Path,
+) -> Result<PathBuf, String> {
+    let base_dest = match dest_dir {
+        Some(dest) => expand_home_dir(dest, "destDir", None)?,
+        None => state_dir.join("Applications"),
+    };
+    Ok(if base_dest.to_string_lossy().ends_with(".app") {
+        base_dest
+    } else {
+        base_dest.join("Cito.app")
+    })
 }

@@ -44,6 +44,7 @@ struct Discovery {
     refreshed_revision: u64,
     due: Instant,
     flight: DiscoveryFlight,
+    badges_initialized: bool,
 }
 
 struct DiscoveryFlight {
@@ -111,6 +112,17 @@ struct Badge {
     worker: Option<Worker<Intent>>,
     attempted: Option<Intent>,
     failures: u32,
+}
+
+impl Badge {
+    fn observe(&mut self, observation: &Value) {
+        if self.desired.session_id == string(observation, "session_id")
+            && self.desired.badge_differs(observation)
+        {
+            self.sent = None;
+            self.retry_at = Instant::now();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -244,6 +256,7 @@ impl SessionActivity {
                     seen_revision: 0,
                     refreshed_revision: 0,
                     due: Instant::now(),
+                    badges_initialized: false,
                     flight: DiscoveryFlight {
                         started_at: 0,
                         started_revision: 0,
@@ -276,12 +289,16 @@ impl SessionActivity {
         for fresh in next {
             let id = &fresh.plugin.id;
             if let Some(index) = self.discovery.iter().position(|p| &p.plugin.id == id) {
-                if changed.contains(id) {
+                if changed.contains(id)
+                    || self.discovery[index].plugin.supports_badges()
+                        != fresh.plugin.supports_badges()
+                {
                     self.remove_candidates(id);
                     let provider = &mut self.discovery[index];
                     provider.cancelled.store(true, Ordering::Release);
                     provider.cancelled = fresh.cancelled.clone();
                     provider.requested_generation = provider.requested_generation.wrapping_add(1);
+                    provider.badges_initialized = false;
                     for (target, badge) in &mut self.badges {
                         if &target.harness == id {
                             badge.plugin = fresh.plugin.clone();
@@ -319,9 +336,6 @@ impl SessionActivity {
             .badges
             .extract_if(.., |target, _| !active.contains(&target.harness))
             .collect();
-        if !changed.is_empty() {
-            self.badge_inputs = None;
-        }
         retired
     }
 
@@ -329,12 +343,7 @@ impl SessionActivity {
     pub(super) fn observe_badge(&mut self, observation: &Value) {
         self.reap_badges();
         if let Some(badge) = self.badges.get_mut(&Target::of(observation)) {
-            if badge.desired.session_id == string(observation, "session_id")
-                && badge.desired.badge_differs(observation)
-            {
-                badge.sent = None;
-                badge.retry_at = Instant::now();
-            }
+            badge.observe(observation);
         }
     }
 
@@ -697,100 +706,9 @@ impl SessionActivity {
                 provider.due = Instant::now();
             }
         }
-        let changed = self.reap_discovery();
         self.reap_badges();
-        // Retain expiry reconciliation even without local writes; otherwise an
-        // idle, closed UI must not rescan listener history every second.
-        let revision = state.db.mutation_revision()?;
-        let reconcile = changed
-            || self.background_discovery
-            || self
-                .badge_inputs
-                .as_ref()
-                .is_none_or(|(previous, live, at)| {
-                    *previous != revision
-                        || live != live_active
-                        || at.elapsed() >= self.refresh_interval
-                });
-        if reconcile {
-            for provider in &mut self.discovery {
-                for candidate in &mut provider.cached {
-                    if let Some(title) =
-                        state.custom_title(&provider.plugin.id, string(candidate, "session_id"))?
-                    {
-                        candidate["title"] = json!(title);
-                        candidate["custom_title"] = json!(true);
-                    }
-                }
-            }
-            // Persisted rows identify endpoints to clear. Only live agent receivers
-            // contribute unread signals to an endpoint's badge.
-            let mut desired = desired_badges(state, live_active)?;
-            // Historical endpoints need one bounded clear after startup, not a fresh
-            // retry lifecycle on every DB scan once their badge entry has retired.
-            if self.badge_inputs.is_some() {
-                desired.retain(|target, intent| {
-                    intent.badge.is_some() || self.badges.contains_key(target)
-                });
-            }
-            self.badge_inputs = Some((revision, live_active.to_vec(), Instant::now()));
-            for (target, badge) in &mut self.badges {
-                if !desired.contains_key(target) && badge.desired.badge.is_some() {
-                    badge.desired.badge = None;
-                    badge.failures = 0;
-                    badge.retry_at = Instant::now();
-                }
-            }
-            for (target, intent) in desired {
-                if let Some(badge) = self.badges.get_mut(&target) {
-                    if changed
-                        && self
-                            .discovery
-                            .iter()
-                            .filter(|provider| provider.plugin.id == target.harness)
-                            .flat_map(|provider| &provider.cached)
-                            .any(|candidate| {
-                                Target::of(candidate) == target
-                                    && candidate["session_id"] == intent.session_id
-                                    && intent.badge_differs(candidate)
-                            })
-                    {
-                        badge.sent = None;
-                        badge.retry_at = Instant::now();
-                    }
-                    if badge.desired != intent {
-                        badge.desired = intent;
-                        badge.failures = 0;
-                        badge.retry_at = Instant::now();
-                    }
-                } else if let Some(provider) = self
-                    .discovery
-                    .iter()
-                    .find(|p| p.plugin.id == target.harness)
-                {
-                    self.badges.insert(
-                        target,
-                        Badge {
-                            plugin: provider.plugin.clone(),
-                            cancelled: provider.cancelled.clone(),
-                            desired: intent,
-                            sent: None,
-                            retry_at: Instant::now(),
-                            worker: None,
-                            attempted: None,
-                            failures: 0,
-                        },
-                    );
-                }
-            }
-        }
-        self.badges.retain(|_, badge| {
-            badge.worker.is_some()
-                || badge.desired.badge.is_some()
-                || (badge.sent.as_ref() != Some(&badge.desired)
-                    && badge.failures < INACTIVE_FAILURE_LIMIT)
-        });
-        self.start_badges()?;
+        let changed = self.reap_discovery();
+        self.reconcile_badges(state, live_active)?;
         let mut capacity = MAX_WORKERS.saturating_sub(
             self.discovery
                 .iter()
@@ -903,6 +821,82 @@ impl SessionActivity {
         Ok(changed)
     }
 
+    fn reconcile_badges(
+        &mut self,
+        state: &LocalState,
+        live_active: &[Value],
+    ) -> Result<(), String> {
+        let providers: HashMap<_, _> = self
+            .discovery
+            .iter()
+            .filter(|p| p.plugin.supports_badges())
+            .map(|p| (p.plugin.id.as_str(), p))
+            .collect();
+        if !providers.is_empty() {
+            // Reconcile expiry even without DB mutations or discovery demand.
+            let revision = state.db.mutation_revision()?;
+            if self.background_discovery
+                || providers.values().any(|p| !p.badges_initialized)
+                || self
+                    .badge_inputs
+                    .as_ref()
+                    .is_none_or(|(previous, live, at)| {
+                        *previous != revision
+                            || live != live_active
+                            || at.elapsed() >= self.refresh_interval
+                    })
+            {
+                let desired = desired_badges(state, live_active, |id| providers.contains_key(id))?;
+                self.badge_inputs = Some((revision, live_active.to_vec(), Instant::now()));
+                for (target, badge) in &mut self.badges {
+                    if !desired.contains_key(target) && badge.desired.badge.is_some() {
+                        badge.desired.badge = None;
+                        badge.failures = 0;
+                        badge.retry_at = Instant::now();
+                    }
+                }
+                for (target, intent) in desired {
+                    if let Some(badge) = self.badges.get_mut(&target) {
+                        if badge.desired != intent {
+                            badge.desired = intent;
+                            badge.failures = 0;
+                            badge.retry_at = Instant::now();
+                        }
+                    } else {
+                        let provider = providers[target.harness.as_str()];
+                        // Clear historical endpoints once per provider generation, not on every scan.
+                        if intent.badge.is_some() || !provider.badges_initialized {
+                            self.badges.insert(
+                                target,
+                                Badge {
+                                    plugin: provider.plugin.clone(),
+                                    cancelled: provider.cancelled.clone(),
+                                    desired: intent,
+                                    sent: None,
+                                    retry_at: Instant::now(),
+                                    worker: None,
+                                    attempted: None,
+                                    failures: 0,
+                                },
+                            );
+                        }
+                    }
+                }
+                for provider in &mut self.discovery {
+                    provider.badges_initialized = true;
+                }
+            }
+        }
+        self.badges.retain(|_, badge| {
+            badge.worker.is_some()
+                || (badge.plugin.supports_badges()
+                    && (badge.desired.badge.is_some()
+                        || (badge.sent.as_ref() != Some(&badge.desired)
+                            && badge.failures < INACTIVE_FAILURE_LIMIT)))
+        });
+        self.start_badges()
+    }
+
     fn reap_discovery(&mut self) -> bool {
         let mut changed = false;
         for provider in &mut self.discovery {
@@ -958,6 +952,14 @@ impl SessionActivity {
                     provider.refreshed_at = provider.flight.started_at;
                     provider.refreshed_revision = provider.flight.started_revision;
                     if !provider.stale {
+                        // Only fresh observations from this provider can revoke its sent badges.
+                        if provider.plugin.supports_badges() {
+                            for row in rows.iter().filter(|row| row.get("badge").is_some()) {
+                                if let Some(badge) = self.badges.get_mut(&Target::of(row)) {
+                                    badge.observe(row);
+                                }
+                            }
+                        }
                         provider.cached = rows;
                     }
                 }
@@ -1009,7 +1011,8 @@ impl SessionActivity {
             if capacity == 0 {
                 break;
             }
-            if badge.worker.is_some()
+            if !badge.plugin.supports_badges()
+                || badge.worker.is_some()
                 || badge.sent.as_ref() == Some(&badge.desired)
                 || badge.retry_at > Instant::now()
             {
@@ -1063,6 +1066,7 @@ impl SessionActivity {
         let clears: Vec<_> = self
             .badges
             .values()
+            .filter(|badge| badge.plugin.supports_badges())
             .filter_map(|badge| {
                 let mut intent = badge.desired.clone();
                 intent.badge = None;
@@ -1144,6 +1148,7 @@ fn send_badge(
 fn desired_badges(
     state: &LocalState,
     live_active: &[Value],
+    supports_badges: impl Fn(&str) -> bool,
 ) -> Result<BTreeMap<Target, Intent>, String> {
     let rows = state.db.query(
         "SELECT l.*, EXISTS(SELECT 1 FROM session_custom_titles t
@@ -1169,7 +1174,10 @@ fn desired_badges(
             })
     };
     let mut groups: BTreeMap<Target, Vec<&Value>> = BTreeMap::new();
-    for row in &rows {
+    for row in rows
+        .iter()
+        .filter(|row| supports_badges(string(row, "harness")))
+    {
         groups.entry(Target::of(row)).or_default().push(row);
     }
     let mut desired = BTreeMap::new();
@@ -1350,8 +1358,10 @@ print(json.dumps(response), flush=True)
                     format!("CITO_CONFIG_PATH={}", self.config.config_path.display()),
                     "/usr/bin/python3",path.join("provider.py")],
             });
-            if let Some(command) = options.get("reloadCommand") {
-                manifest["reloadCommand"] = command.clone();
+            for field in ["reloadCommand", "supportsBadges"] {
+                if let Some(value) = options.get(field) {
+                    manifest[field] = value.clone();
+                }
             }
             self.plugins
                 .plugins
@@ -1449,7 +1459,8 @@ print(json.dumps(response), flush=True)
     #[test]
     fn paused_badges_skip_idle_sql_but_reconcile_mutations_liveness_and_expiry(
     ) -> Result<(), String> {
-        let f = Fixture::new()?;
+        let mut f = Fixture::new()?;
+        f.provider("agent", json!({}))?;
         let mut activity = SessionActivity::new(&f.config, &f.plugins);
         activity.discovery_demand(false, HashSet::new());
         activity.tick(&f.state, &[])?;
@@ -1505,6 +1516,52 @@ print(json.dumps(response), flush=True)
     }
 
     #[test]
+    fn badge_capability_reload_leaves_other_providers_settled() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        f.provider("agent", json!({}))?; // Legacy manifest: still supports badges.
+        f.provider(
+            "other",
+            json!({"supportsBadges":false,"sessions":[
+                {"harness":"other","session_id":"s","cwd":"/workspace"}
+            ]}),
+        )?;
+        f.listener("local", "historical", Some(42), 1)?;
+        let mut other = f.listener("work", "s", Some(42), 1)?;
+        f.state.db.execute(
+            "UPDATE local_listeners SET harness='other' WHERE hub='work'",
+            &[],
+        )?;
+        other["harness"] = json!("other");
+        let live = &[other];
+        let mut activity = SessionActivity::new(&f.config, &f.plugins);
+        pump(&mut activity, &f, live, |a| {
+            a.badges.is_empty() && a.candidates().any(|row| row["harness"] == "other")
+        })?;
+        assert_eq!(f.calls("agent", "update_badge").len(), 1);
+        assert!(f.calls("other", "update_badge").is_empty());
+
+        f.plugins.plugins.retain(|p| p.id != "other");
+        f.provider("other", json!({"supportsBadges":true}))?;
+        drop(activity.reload(&f.config, &f.plugins, &HashSet::from(["other".into()])));
+        pump(&mut activity, &f, live, |a| {
+            a.badges
+                .get(&Target::of(&live[0]))
+                .is_some_and(|b| b.sent.as_ref() == Some(&b.desired))
+        })?;
+        assert_eq!(f.calls("agent", "update_badge").len(), 1);
+        assert_eq!(f.calls("other", "update_badge").len(), 1);
+
+        f.plugins.plugins.retain(|p| p.id != "other");
+        f.provider("other", json!({"supportsBadges":false}))?;
+        drop(activity.reload(&f.config, &f.plugins, &HashSet::from(["other".into()])));
+        activity.tick(&f.state, live)?;
+        activity.shutdown()?;
+        assert_eq!(f.calls("agent", "update_badge").len(), 1);
+        assert_eq!(f.calls("other", "update_badge").len(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn discovery_projects_manifest_reload_hint_and_preserves_legacy_copy() -> Result<(), String> {
         let mut f = Fixture::new()?;
         f.provider("agent", json!({"reloadCommand":"/refresh", "reloadHint":"Reload the integration", "sessions":[
@@ -1538,6 +1595,7 @@ print(json.dumps(response), flush=True)
         let mut f = Fixture::new()?;
         let candidate = json!({"harness":"agent","session_id":"s","cwd":"/repo","endpoint_pid":42,"badge":"Cito · abcdefghijk"});
         f.provider("agent", json!({"sessions":[candidate]}))?;
+        f.provider("other", json!({}))?;
         let live = vec![f.listener("local", "s", Some(42), 1)?];
         let mut activity = SessionActivity::new(&f.config, &f.plugins);
         pump(&mut activity, &f, &live, |a| {
@@ -1557,6 +1615,16 @@ print(json.dumps(response), flush=True)
                     .all(|badge| badge.sent.as_ref() == Some(&badge.desired))
         })?;
         assert_eq!(f.effect("agent").unwrap()["badge"], "Cito · abcdefghijk");
+
+        // The old mismatch is still cached. An unrelated provider completing a
+        // scan must not replay that observation against the now-settled badge.
+        let settled = f.calls("agent", "update_badge").len();
+        activity.mark_stale("other");
+        pump(&mut activity, &f, &live, |a| !a.discovery_pending())?;
+        let badge = &activity.badges[&Target::of(&live[0])];
+        assert!(badge.worker.is_none());
+        assert_eq!(badge.sent.as_ref(), Some(&badge.desired));
+        assert_eq!(f.calls("agent", "update_badge").len(), settled);
         activity.shutdown()?;
         Ok(())
     }
@@ -2120,6 +2188,12 @@ print(json.dumps(response), flush=True)
             .set_custom_title("agent", "session-0", "Review notes")?;
         f.state
             .set_custom_title("agent", "session-2", "Unique title")?;
+        activity.tick(&f.state, &[])?;
+        assert!(activity
+            .candidates()
+            .any(|row| row["session_id"] == "session-2"
+                && row["title"] == "Archived notebook"
+                && row.get("custom_title").is_none()));
         let search = |query| {
             activity.query_local_directory(
                 &LocalDirectoryQuery {
@@ -2487,7 +2561,7 @@ print(json.dumps(response), flush=True)
         let fenced = f.listener("old", "previous", None, 1)?;
         f.state.fence_listener_for(&fenced, "disconnected")?;
         let live = [agent.clone(), human];
-        let desired = desired_badges(&f.state, &live)?;
+        let desired = desired_badges(&f.state, &live, |_| true)?;
         assert_eq!(
             desired[&Target::of(&agent)].badge_text(),
             Some("Cito · abcdefghijk (2)")
@@ -2498,7 +2572,7 @@ print(json.dumps(response), flush=True)
         f.state
             .db
             .execute("ALTER TABLE local_signals RENAME TO hidden_signals", &[])?;
-        let desired = desired_badges(&f.state, &live)?;
+        let desired = desired_badges(&f.state, &live, |_| true)?;
         assert_eq!(desired[&Target::of(&agent)].badge, None);
         assert_eq!(desired[&Target::of(&fenced)].badge, None);
         assert!(!desired.contains_key(&Target::of(&live[1])));
@@ -2527,13 +2601,13 @@ print(json.dumps(response), flush=True)
         )?;
         let mut stale = row.clone();
         stale["owner_token"] = json!("previous");
-        let desired = desired_badges(&f.state, &[stale, second.clone()])?;
+        let desired = desired_badges(&f.state, &[stale, second.clone()], |_| true)?;
         assert_eq!(desired[&Target::of(&row)].badge, None);
         assert_eq!(
             desired[&Target::of(&second)].badge_text(),
             Some("Cito · abcdefghijk (1)")
         );
-        let desired = desired_badges(&f.state, &[row.clone(), second])?;
+        let desired = desired_badges(&f.state, &[row.clone(), second], |_| true)?;
         assert_eq!(
             desired[&Target::of(&row)].badge_text(),
             Some("Cito · abcdefghijk (1)")
@@ -2711,7 +2785,7 @@ print(json.dumps(response), flush=True)
                 .listener("work", "c_abcdefghijkl")?
                 .ok_or("Missing listener")?;
             Ok(
-                desired_badges(&f.state, std::slice::from_ref(&row))?[&Target::of(&row)]
+                desired_badges(&f.state, std::slice::from_ref(&row), |_| true)?[&Target::of(&row)]
                     .badge_text()
                     .map(str::to_owned),
             )

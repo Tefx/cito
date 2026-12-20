@@ -1,6 +1,7 @@
 {
   "id": "telegram",
   "kind": "human-channel",
+  "supportsBadges": false,
   "displayName": "Telegram",
   "tier": "stable",
   "scope": "hub",

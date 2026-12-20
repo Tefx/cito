@@ -1,6 +1,6 @@
 //! Same-volume installation of a verified macOS bundle. The caller holds the
 //! destination lock across staging, publication, and any handoff or rollback.
-use super::{publish_directory_generation, Candidate};
+use super::publication::{publish_directory_generation, Candidate};
 use std::{
     fs, io,
     os::unix::{

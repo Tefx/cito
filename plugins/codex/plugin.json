@@ -2,6 +2,7 @@
   "id": "codex",
   "order": 1,
   "kind": "agent-harness",
+  "supportsBadges": false,
   "displayName": "Codex",
   "tier": "stable",
   "surfaces": "codex CLI · Codex.app · ChatGPT.app (local threads)",

@@ -112,8 +112,20 @@ impl ProcessMatcher {
     }
 }
 
+impl PluginDescriptor {
+    fn is_agent(&self) -> bool {
+        matches!(self.kind.as_str(), "agent" | "agent-harness")
+    }
+
+    pub(super) fn supports_badges(&self) -> bool {
+        self.is_agent() && !self.channel.badges_disabled
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ChannelCapabilities {
+    // Older agent manifests supported badge requests implicitly.
+    badges_disabled: bool,
     pub hub_scoped: bool,
     pub supports_outbound_only: bool,
     pub pairing: Value,
@@ -181,10 +193,7 @@ impl LoadedPlugins {
     }
 
     pub fn agent_plugins(&self) -> Vec<&PluginDescriptor> {
-        self.plugins
-            .iter()
-            .filter(|p| matches!(p.kind.as_str(), "agent" | "agent-harness"))
-            .collect()
+        self.plugins.iter().filter(|p| p.is_agent()).collect()
     }
 
     #[cfg(test)]
@@ -768,6 +777,11 @@ pub(super) fn parse_manifest(
             .transpose()?
             .unwrap_or_default(),
         channel: ChannelCapabilities {
+            badges_disabled: match map.get("supportsBadges") {
+                None => false,
+                Some(Value::Bool(supported)) => !supported,
+                _ => return Err("Invalid supportsBadges: expected a boolean".into()),
+            },
             hub_scoped: scope == "hub",
             supports_outbound_only: manifest["supportsOutboundOnly"] == true,
             pairing: manifest["pairing"].clone(),

@@ -2,6 +2,7 @@
 use super::{
     auth::OidcVerifier,
     config::OidcSettings as Settings,
+    http_boundary::finish_http,
     http_client::{http_request, HttpDeadline, HttpResponse, HTTP_TLS},
     identity::hash,
 };
@@ -804,23 +805,7 @@ svg {{ color:var(--accent) }}
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
-    let _ = stream.flush();
-    let _ = stream.shutdown(std::net::Shutdown::Write);
-    let drain_until = Instant::now() + deadline.remaining()?.min(Duration::from_millis(50));
-    // Darwin can reject socket-option changes after the half-close. Poll the
-    // sole reader against one absolute deadline instead of resetting its timeout.
-    let mut socket = [libc::pollfd {
-        fd: stream.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    }];
-    while Instant::now() < drain_until
-        && crate::support::poll_until(&mut socket, Some(drain_until)) == Ok(true)
-    {
-        if !matches!(stream.read(&mut chunk), Ok(n) if n > 0) {
-            break;
-        }
-    }
+    finish_http(stream);
     deadline.remaining()?;
     match outcome {
         Callback::Code(code) => Ok(Some(code)),
