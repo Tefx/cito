@@ -296,10 +296,13 @@ final class MessageReaderView: NSView {
         func quoteDepth(_ intent: PresentationIntent?) -> Int {
             intent?.components.count { $0.kind == .blockQuote } ?? 0
         }
+        func fenceInsertion(depth: Int) -> String {
+            let q = String(repeating: "> ", count: depth)
+            return "\n\(q)\n\(q)\(fenceToken)\n\(q)\n"
+        }
         func fenceProbe(afterLine k: Int, quoteDepth: Int) -> AttributedString? {
-            let q = String(repeating: "> ", count: quoteDepth)
             var probe = source
-            probe.insert(contentsOf: "\n\(q)\n\(q)\(fenceToken)\n\(q)\n", at: lines[k - 1].endIndex)
+            probe.insert(contentsOf: fenceInsertion(depth: quoteDepth), at: lines[k - 1].endIndex)
             return try? AttributedString(markdown: probe, options: fastOptions)
         }
         // Positionless runs cannot claim lines owned by a later block.
@@ -586,40 +589,53 @@ final class MessageReaderView: NSView {
             blockRuns.append(nextBlock..<end)
             nextBlock = end
         }
-        func standaloneLine(_ line: Int, first: Int, end: Int) -> Bool {
-            // A dash line may also be a Setext underline. Do not treat it
-            // as an unconditional paragraph interruption.
-            func separates(_ line: Substring, _ neighbor: AttributedString.Runs.Run) -> Bool {
-                blank(line) || (neighbor.presentationIntent?.components.first?.kind == .thematicBreak &&
-                    line.first != "-" && ruleMarker(line))
+        func afterQuotePrefix(_ line: Substring, depth: Int) -> Substring? {
+            var tail = line
+            for _ in 0..<depth {
+                let indent = tail.prefix(while: { $0 == " " })
+                guard indent.count <= 3, tail[indent.endIndex...].first == ">" else { return nil }
+                tail = tail[indent.endIndex...].dropFirst()
+                if tail.first == " " { tail = tail.dropFirst() }
             }
-            return (line == 1 || (first > 0 ? separates(lines[line - 2], runs[first - 1]) : blank(lines[line - 2]))) &&
-                   (line == lines.count || (end < runs.count ? separates(lines[line], runs[end]) : blank(lines[line])))
+            return tail
         }
-        // Compose only standalone top-level boundaries. Keep the definitions
-        // in place, and require every fence at its original run boundary; a
-        // missing, displaced, or interfering fence invalidates the batch.
+        func standaloneLine(_ line: Int, first: Int, end: Int, depth: Int) -> Bool {
+            func separates(_ line: Substring, _ neighbor: AttributedString.Runs.Run?) -> Bool {
+                if blank(line) { return true }
+                if depth > 0 { return afterQuotePrefix(line, depth: depth).map(blank) == true }
+                // A dash line may also be a Setext underline.
+                return neighbor?.presentationIntent?.components.first?.kind == .thematicBreak &&
+                    line.first != "-" && ruleMarker(line)
+            }
+            return (line == 1 || separates(lines[line - 2], first > 0 ? runs[first - 1] : nil)) &&
+                   (line == lines.count || separates(lines[line], end < runs.count ? runs[end] : nil))
+        }
+        // Compose isolated paragraph boundaries at their original quote depth.
+        // A missing, displaced, or interfering fence invalidates the batch.
         lazy var batchFences: Set<Int> = {
             guard canBatch else { return [] }
-            var fences: [(line: Int, block: Int)] = []
+            var fences: [(line: Int, block: Int, depth: Int)] = []
             var eligible = Set<Int>()
             for (index, block) in blockRuns.enumerated() {
                 let first = block.lowerBound, end = block.upperBound
                 let intent = runs[first].presentationIntent
-                guard intent?.components.count == 1, intent?.components.first?.kind == .paragraph,
-                      !unboundedLiteralBlocks.contains(intent), let line = positions[first]?.lowerBound,
-                      standaloneLine(line, first: first, end: end),
+                guard let components = intent?.components, components.first?.kind == .paragraph,
+                      components.dropFirst().allSatisfy({ $0.kind == .blockQuote }),
+                      !unboundedLiteralBlocks.contains(intent), let line = positions[first]?.lowerBound else { continue }
+                let depth = components.count - 1
+                guard afterQuotePrefix(lines[line - 1], depth: depth) != nil,
+                      standaloneLine(line, first: first, end: end, depth: depth),
                       block.allSatisfy({ positions[$0] == line...line && runs[$0].imageURL == nil }),
                       lines[line - 1].contains("[") || runs[block].contains(where: { $0.link != nil }) else { continue }
                 if runs[first].markdownSourcePosition == nil && line > 1 {
-                    let lower = (line: line - 1, block: index)
+                    let lower = (line: line - 1, block: index, depth: depth)
                     if let last = fences.last, last.line >= lower.line {
                         guard last == lower else { return [] }
                     } else { fences.append(lower) }
                 }
                 if line < lines.count {
                     guard line > (fences.last?.line ?? 0) else { return [] }
-                    fences.append((line, index + 1))
+                    fences.append((line, index + 1, depth))
                 }
                 eligible.insert(index + 1)
             }
@@ -629,7 +645,7 @@ final class MessageReaderView: NSView {
             for fence in fences {
                 let end = lines[fence.line - 1].endIndex
                 probe += source[start..<end]
-                probe += "\n\n\(fenceToken)\n\n"
+                probe += fenceInsertion(depth: fence.depth)
                 start = end
             }
             probe += source[start...]
