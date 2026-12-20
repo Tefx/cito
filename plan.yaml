@@ -91134,7 +91134,7 @@ phases:
   - id: v115.gate
     name: 'Phase Gate (FULL): Verify Domain B Remediation (B1-13, B1-14, B1-17..B1-19)
       & Protected Invariants (no_repo_change)'
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent `PHASE_GATE / FULL` (`gate.report.v2`, 0 exemptions, immutable\
       \ per-SHA report `/tmp/cito-v115-gate.full-<sha8>.report.json`) auditing all\
@@ -91184,8 +91184,6 @@ phases:
     - v115.domain-b-tests-and-consolidation
     - v115.fix-consolidation-1
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-20T20:58:00.492630Z'
   - id: v115.fix-consolidation-1
     name: Fix CLI Hub Removal Ordering & Gate CITO_UI_HEADLESS Out of Release 0.32.0
       Binaries
