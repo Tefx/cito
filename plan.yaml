@@ -90117,7 +90117,7 @@ phases:
       tests/support/mod.rs secret header update goes to v114.domain-a-tests-and-consolidation.'
   - id: v114.domain-a-tests-and-consolidation
     name: Add Domain A Integration Tests (B1-01..B1-12) & Run V114 Consolidation Barrier
-    status: pending
+    status: claimed
     description: "step_type: consolidation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [Domain A Integration Test Closure (`B1-01..B1-12`)]:\n\
       \  1. Update test harness helpers (`crates/cito-native/tests/support/**`) to\
@@ -90176,6 +90176,8 @@ phases:
     - v114.hub-auth-leases-and-ledger
     - v114.daemon-auth-and-mcp-boundary
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-20T12:08:34.380301Z'
   - id: v114.gate
     name: 'Phase Gate (FULL): Verify Domain A Remediation (B1-01..B1-12) & Protected
       Invariants (no_repo_change)'
