@@ -91471,7 +91471,7 @@ phases:
   - id: v115.fix-gate-1-stage
     name: Re-Stage 0.32.0 Release Binaries Post-Merge & Run Codesign, Marker, Smoke
       & Full Native Suite Verification
-    status: pending
+    status: claimed
     description: 'step_type: consolidation
 
       repo_change_policy: modifies_repo
@@ -91529,6 +91529,8 @@ phases:
     - v115.fix-gate-1-rust
     - v115.fix-gate-1-swift
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-20T21:49:37.055661Z'
 - id: v116
   name: 'V116 Domain C Remediation: Channels, Telegram, Webhooks & Built-in Plugins
     (B1-15, B1-16) [REQUIRES_SKILL: dse-closure]'
