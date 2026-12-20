@@ -91553,7 +91553,7 @@ phases:
   - id: v115.fix-gate-2
     name: Fix V115-03-delta & V115-G3-delta (BlockHTML/Quoted-Rule Linear Batching,
       Render-Only Scaling Tests & 0.32.0 Re-Stage)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nUpstream Architect Binding Ruling: `local:sig_84c6e22206324783a687b49d06fd25cb`\
       \ (`PIVOT_PI_DOWN`). Single cohesive Swift + Rust-test + staged-release-binary\
@@ -91638,6 +91638,40 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-20T22:33:49.946256Z'
+    done_at: '2026-12-20T23:09:48.140292+00:00'
+    evidence: "- Artifact: 7bc072b13651c6dd39052e49d3f3d2d059b7df58 (fast-forwarded\
+      \ onto ux/experience-rebuild; worktree and branch removed, RECLAIMED_KB=2411664).\
+      \ 10 files changed, +123/-32 (src/macos/MessageReaderView.swift, crates/cito-native/tests/support/ui/render_stability.rs,\
+      \ all 8 staged release executables).\n- V115-03-delta & C5 parity (senior-engineer\
+      \ e13db9c4):\n  - Removed global `.blockHTML` kill switch in `canBatch`; replaced\
+      \ `eligible: Set<Int>` with typed `Fence: Hashable` set so skipping an adjacent\
+      \ `.blockHTML` boundary never falsely marks it batched; fence-marker branch\
+      \ checks `.blockHTML && text.contains(fenceToken)`; unified `standaloneLine`\
+      \ `separates` across all `depth >= 0` preserving `> ---` Setext safety while\
+      \ allowing `> ***` and `> ___`. Zero lossy literal-degradation ceiling.\n  -\
+      \ Direct uncached `MessageReaderView.show` main-thread CPU timings (`CLOCK_THREAD_CPUTIME_ID`\
+      \ strictly under `#if CITO_HEADLESS_ORACLE`, zero env vars; `CITO_UI_READER_TRACE`\
+      \ removed):\n    standalone 27.60/101.52/194.91 ms; quoted 24.29/78.01/149.49\
+      \ ms; nested quoted 22.85/88.92/159.24 ms; HTML comment+quoted 21.72/75.18/147.88\
+      \ ms (was 19,426 ms); quoted+`> ***` 28.20/102.53/206.98 ms (was 32,687 ms);\
+      \ quoted+`> ___` 31.22/102.82/207.51 ms; multiple comments+nested rules 33.85/123.12/250.82\
+      \ ms (all N links active at every size).\n  - C5 differential: 226/226 matched\
+      \ unbatched Foundation (`7f06f69f`), incl. 151 C5-containing cases and 452 raw\
+      \ Copy checks, 0 mismatches; exact `> [one]...` witness preserved literal prefix,\
+      \ linked only `three`, rendered final rule as `⸻`.\n- Verification receipts:\n\
+      \  - `cargo fmt --check`, `git diff --check`, `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`, both Swift `-O -warnings-as-errors` typechecks: PASS.\n \
+      \ - Targeted reader/Markdown/website contracts: 7/7 PASS.\n  - `cargo build\
+      \ --locked --release` (0.32.0): PASS (2m14s).\n  - `codesign --verify --strict`:\
+      \ 8/8 PASS.\n  - Release marker scan (`nm`/`strings`): `HeadlessOracle`, `CITO_UI_HEADLESS`,\
+      \ `CITO_UI_RECEIPT_TIMEOUT`, `CITO_ALLOW_HTTP_OIDC_LOOPBACK` all 0/0 across\
+      \ all 8 executables; `CITO_UI_READER_TRACE` 0 occurrences anywhere.\n  - Isolated\
+      \ signed-package smoke: PASS (1.70s; `cito v0.32.0`, `/health` 200, `status\
+      \ --json` exit 0, offline & live partial-purge probes exited 1 with `ok:false,\
+      \ committed:true, RESET_INCOMPLETE`, live PID 69583 retained).\n  - Complete\
+      \ zero-failure `cargo nextest run --locked --test native`: **752 passed, 0 failed,\
+      \ 5 skipped** (366.354s suite, 366.91s wall).\n- Spec link: Upstream Architect\
+      \ Binding Ruling `local:sig_84c6e22206324783a687b49d06fd25cb` (`PIVOT_PI_DOWN`)."
 - id: v116
   name: 'V116 Domain C Remediation: Channels, Telegram, Webhooks & Built-in Plugins
     (B1-15, B1-16) [REQUIRES_SKILL: dse-closure]'
