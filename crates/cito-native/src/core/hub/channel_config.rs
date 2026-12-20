@@ -25,7 +25,8 @@ pub(super) fn private_identity(plugin: &ChannelPlugin, config: &Value) -> Option
 pub(super) fn migrate_pairing_proofs(c: &Connection, plugin: &ChannelPlugin) -> Result<(), String> {
     let field = plugin.channel.pairing["privateIdentityField"].as_str();
     for binding in c.query(
-        "SELECT principal_id,user_config_json FROM hub_human_channels WHERE plugin_id=?
+        "SELECT principal_id,user_config_json,updated_ms,binding_generation
+         FROM hub_human_channels WHERE plugin_id=?
          AND json_type(user_config_json,'$._paired') IS NOT 'true'
          AND (json_extract(user_config_json,'$._external_chat_id') IS NOT NULL
               OR json_extract(user_config_json,'$._external_user_id') IS NOT NULL)",
@@ -40,13 +41,23 @@ pub(super) fn migrate_pairing_proofs(c: &Connection, plugin: &ChannelPlugin) -> 
             && field.is_some_and(|key| config[key] == chat)
             && one(
                 c,
+                // Redemption writes the binding before consuming the code. A later Save
+                // can recreate the very same IDs; delivery verification is not pairing.
+                // Legacy audits don't identify resets, so fail closed on a tied Save
+                // unless generation zero proves no personal rewrite. A service-only
+                // Save can advance updated_ms without touching the binding generation.
                 "SELECT redemption_json FROM hub_pairing_codes
-                 WHERE plugin_id=? AND principal_id IN (?,?) AND consumed_ms IS NOT NULL
-                   AND redemption_json IS NOT NULL ORDER BY consumed_ms DESC,rowid DESC LIMIT 1",
+                 WHERE plugin_id=?1 AND principal_id IN (?2,?3) AND consumed_ms IS NOT NULL
+                   AND redemption_json IS NOT NULL AND (?5=0 OR (consumed_ms>=?4 AND NOT EXISTS (
+                       SELECT 1 FROM hub_audit_log WHERE action='channel_configure'
+                         AND target_id=?1 AND principal_id IN (?2,?3) AND ts_ms>=consumed_ms
+                   ))) ORDER BY consumed_ms DESC,rowid DESC LIMIT 1",
                 &[
                     json!(plugin.id),
                     json!(pid),
                     json!(alternate_oidc_principal(pid)),
+                    binding["updated_ms"].clone(),
+                    binding["binding_generation"].clone(),
                 ],
             )?
             .is_some_and(|row| parse(&row, "redemption_json") == json!([chat, user]));
@@ -55,6 +66,7 @@ pub(super) fn migrate_pairing_proofs(c: &Connection, plugin: &ChannelPlugin) -> 
         } else if let Some(fields) = config.as_object_mut() {
             fields.remove("_external_chat_id");
             fields.remove("_external_user_id");
+            retire_pairing_receipts(c, &plugin.id, pid)?;
         }
         c.execute(
             "UPDATE hub_human_channels SET user_config_json=?,binding_generation=binding_generation+1
@@ -400,7 +412,7 @@ pub(super) fn replace_destination(
             }
         }
     }
-    if old.is_some_and(|old| {
+    let replaced = old.is_some_and(|old| {
         identity(old) != next
             || next.0.is_none()
                 && next.1.is_none()
@@ -408,7 +420,11 @@ pub(super) fn replace_destination(
                     .as_str()
                     .map(|key| old[key] != config[key])
                     .unwrap_or(old != config)
-    }) {
+    });
+    if replaced || config.as_object().is_some_and(|fields| fields.is_empty()) {
+        retire_pairing_receipts(c, id, pid)?;
+    }
+    if replaced {
         let alias = json!(alternate_oidc_principal(pid));
         c.execute(
             "DELETE FROM hub_channel_delivery_msgs WHERE plugin_id=? AND principal_id IN (?,?)",
@@ -567,6 +583,15 @@ pub(super) fn fence_in_flight(
     }
     Ok(candidates)
 }
+fn retire_pairing_receipts(c: &Connection, id: &str, pid: &str) -> Result<(), String> {
+    c.execute(
+        "UPDATE hub_pairing_codes SET redemption_json=NULL
+         WHERE plugin_id=? AND principal_id IN (?,?) AND redemption_json IS NOT NULL",
+        &[json!(id), json!(pid), json!(alternate_oidc_principal(pid))],
+    )?;
+    Ok(())
+}
+
 pub(super) fn cancel_pair(c: &Connection, id: &str, pid: &str) -> Result<(), String> {
     c.execute("UPDATE hub_pairing_codes SET consumed_ms=? WHERE principal_id IN (?,?) AND plugin_id=? AND consumed_ms IS NULL", &[json!(now_ms()),json!(pid),json!(alternate_oidc_principal(pid)),json!(id)])?;
     Ok(())

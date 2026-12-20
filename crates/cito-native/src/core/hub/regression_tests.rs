@@ -3019,6 +3019,8 @@ fn legacy_pairing_restart_requires_a_consumed_receipt_for_the_current_binding() 
 {
     for (change, verified) in [
         ("", true),
+        ("UPDATE hub_human_channels SET updated_ms=(SELECT consumed_ms+1 FROM hub_pairing_codes)", true),
+        ("UPDATE hub_human_channels SET binding_generation=2,updated_ms=(SELECT consumed_ms+1 FROM hub_pairing_codes)", false),
         ("DELETE FROM hub_pairing_codes", false),
         ("UPDATE hub_pairing_codes SET consumed_ms=NULL", false),
         ("UPDATE hub_pairing_codes SET principal_id='none#other'", false),
@@ -3082,6 +3084,89 @@ fn legacy_pairing_restart_requires_a_consumed_receipt_for_the_current_binding() 
             assert!(reply(&f.hub).unwrap_err().starts_with("FORBIDDEN:"));
             assert_eq!(pair(&f.hub, "bob")?["ok"], true);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn reset_or_replacement_retires_receipts_even_across_a_legacy_clock_tie() -> Result<(), String> {
+    for change in [
+        json!({"reset_user":true}),
+        json!({"reset_hub":true}),
+        json!({"reset_hub":true,"reset_user":false}),
+        json!({"user_config":{"destination":"43"}}),
+    ] {
+        let f = Fixture::new();
+        f.hub.set_channels_active(false);
+        let plugin = hub_plugins::test_descriptor(
+            &f.dir,
+            "sample",
+            vec![],
+            json!({"pairing":{"supported":true,"privateIdentityField":"destination"},"fields":[{"scope":"user","key":"destination","type":"string","required":true}]}),
+        );
+        f.hub.inner.plugins.lock().unwrap().push(plugin.clone());
+        let db = &f.hub.inner.db;
+        let configure = |mut patch: Value| {
+            patch["plugin_id"] = json!("sample");
+            f.hub.rpc(
+                "human_channels_configure",
+                &patch,
+                Some(&principal("alice")),
+            )
+        };
+        let pair = |code: &str| {
+            db.execute("INSERT INTO hub_pairing_codes(code,plugin_id,principal_id,owner_user,created_ms,expires_ms) VALUES(?,'sample','none#alice','alice',?,?)", &[json!(code),json!(now_ms()),json!(now_ms()+10000)])?;
+            f.hub.redeem("sample", &json!({"code":code,"is_private_chat":true,"external_chat_id":"42","external_user_id":"42","user_config_patch":{"destination":"42"}}))
+        };
+        let receipt = || {
+            db.query(
+                "SELECT redemption_json FROM hub_pairing_codes WHERE code='old'",
+                &[],
+            )
+            .map(|rows| rows[0]["redemption_json"].clone())
+        };
+        assert_eq!(pair("old")?["ok"], true);
+        let original = receipt()?;
+        assert!(original.is_string());
+        configure(json!({"cancel_pair":true}))?;
+        assert_eq!(receipt()?, original);
+        configure(change.clone())?;
+        assert!(receipt()?.is_null(), "{change}");
+        if change["reset_user"] == false {
+            // Clearing the shared service does not reset personal destinations.
+            assert_eq!(db.query("SELECT json_extract(user_config_json,'$.destination') AS id FROM hub_human_channels", &[])?[0]["id"], "42");
+            continue;
+        }
+        configure(json!({"enabled":true,"user_config":{"destination":"42"}}))?;
+        f.hub.chat_started(
+            "sample",
+            &json!({"update_id":"start","external_chat_id":"42","external_user_id":"42"}),
+        )?;
+        // Restore only the receipt retained by legacy writers and tie the timestamps.
+        let tied = json!(now_ms());
+        db.execute(
+            "UPDATE hub_pairing_codes SET redemption_json=?,consumed_ms=?",
+            &[original, tied.clone()],
+        )?;
+        db.execute(
+            "UPDATE hub_human_channels SET updated_ms=?",
+            std::slice::from_ref(&tied),
+        )?;
+        db.execute("UPDATE hub_audit_log SET ts_ms=?", &[tied])?;
+        let binding = || {
+            db.read(|c| {
+                Ok(parse(
+                    &channel_binding(c, "sample", "none#alice")?.unwrap(),
+                    "user_config_json",
+                ))
+            })
+        };
+        assert_eq!(binding()?["_external_user_id"], "42");
+        db.transaction(|c| migrate_pairing_proofs(c, &plugin))?;
+        assert_eq!(binding()?, json!({"destination":"42"}));
+        assert!(receipt()?.is_null());
+        assert!(f.hub.inbound_reply("sample", &json!({"update_id":"reply","external_chat_id":"42","external_user_id":"42","reply_to_external_msg_id":"part","text":"hello"})).unwrap_err().starts_with("FORBIDDEN:"));
+        assert_eq!(pair("fresh")?["ok"], true);
     }
     Ok(())
 }

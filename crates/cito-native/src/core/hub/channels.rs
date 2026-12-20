@@ -308,7 +308,7 @@ impl HubEngine {
                 };
                 if reset_hub {
                     c.execute("UPDATE hub_plugin_services SET service_state_json='{}' WHERE plugin_id=?", &[json!(id)])?;
-                    c.execute("UPDATE hub_pairing_codes SET consumed_ms=? WHERE plugin_id=? AND consumed_ms IS NULL", &[json!(now_ms()), json!(id)])?;
+                    c.execute("UPDATE hub_pairing_codes SET consumed_ms=COALESCE(consumed_ms,?),redemption_json=NULL WHERE plugin_id=?", &[json!(now_ms()), json!(id)])?;
                 }
                 if let Some(mode) = mode {
                     save_service(c, id, &cfg)?;

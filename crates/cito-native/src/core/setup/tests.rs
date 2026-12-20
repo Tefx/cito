@@ -418,6 +418,46 @@ fn app_bundle_permissions_are_public_under_private_umask() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn unrelated_native_daemon_is_not_a_bundle_owner() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let (root, plugins) = fixture();
+    let _cleanup = Candidate(root.clone());
+    let app = root.join("CustomFake.app");
+    build_mac_app_bundle_native(app.to_str(), &root, &plugins).unwrap();
+    // Even the correct signed outer identifier cannot vouch for a substituted helper.
+    let fake = app.join("Contents/Helpers/cito-native");
+    fs::remove_file(&fake).unwrap();
+    let mut compiler = Command::new("/usr/bin/cc")
+        .args(["-x", "c", "-", "-o"])
+        .arg(&fake)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        compiler.stdin.take().unwrap(),
+        "#include <stdio.h>\nint main(void) {{ return getchar() != EOF; }}"
+    )
+    .unwrap();
+    assert!(compiler.wait().unwrap().success());
+    let mut child = Command::new(&fake)
+        .arg("daemon")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let executable = crate::support::process_executable_path(pid);
+    let role = crate::support::process_command(pid);
+    let rejected = crate::plugins::verify_daemon_process(pid as i32);
+    assert!(child.wait().unwrap().success()); // EOF, not a signal.
+    assert_eq!(executable, Some(fake.canonicalize().unwrap()));
+    assert_eq!(role.unwrap().split('\0').nth(1), Some("daemon"));
+    assert!(rejected.is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn moved_bundle_daemon_remains_verifiable_through_rebuild() {
     use crate::plugins::verify_daemon_process;
     const TEST: &str = "core::setup::tests::moved_bundle_daemon_remains_verifiable_through_rebuild";

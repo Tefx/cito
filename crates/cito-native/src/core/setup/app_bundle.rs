@@ -183,7 +183,7 @@ pub(super) fn build_mac_app_bundle_from_root(
     };
     fs::write(
         contents_dir.join("Info.plist"),
-        info_plist("one.tefx.cito", "Cito"),
+        info_plist(crate::plugins::APP_BUNDLE_ID, "Cito"),
     )
     .map_err(|e| e.to_string())?;
 

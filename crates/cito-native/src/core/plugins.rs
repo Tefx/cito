@@ -1551,6 +1551,8 @@ fn daemon_health_from_json(config: &NativeConfig, val: &Value) -> Option<DaemonH
     })
 }
 
+pub(super) const APP_BUNDLE_ID: &str = "one.tefx.cito";
+
 // The bundle name is user-selected and survives an in-place exchange under staging.
 pub(super) fn native_app_bundle(executable: &Path) -> Option<&Path> {
     executable.ancestors().nth(3).filter(|app| {
@@ -1572,12 +1574,22 @@ pub fn verify_daemon_process(pid: i32) -> Result<(), String> {
         return Err(invalid.into());
     }
     let executable = crate::support::process_executable_path(pid).ok_or(invalid)?;
-    // Use the kernel's executable path, not argv[0]. A different installation may
-    // initiate relocation, and current_exe can retain a symlink such as /tmp.
-    if native_app_bundle(&executable).is_none()
-        && !same_path(&executable, &env::current_exe().map_err(|_| invalid)?)
-    {
-        return Err(invalid.into());
+    // Compare kernel paths on both sides: argv[0] and current_exe can retain aliases.
+    // For another installation (including the displaced app), verify the signed
+    // bundle identity and its nested helper seal. Local builds are ad-hoc signed.
+    if crate::support::process_executable_path(std::process::id()).as_ref() != Some(&executable) {
+        let app = native_app_bundle(&executable).ok_or(invalid)?;
+        let verified = Command::new("/usr/bin/codesign")
+            .args(["--verify", "--deep", "--strict", "-R"])
+            .arg(format!("=identifier \"{APP_BUNDLE_ID}\""))
+            .arg(app)
+            .stderr(Stdio::null())
+            .status();
+        if !verified.is_ok_and(|status| status.success())
+            || crate::support::process_executable_path(pid).as_ref() != Some(&executable)
+        {
+            return Err(invalid.into());
+        }
     }
     let command = crate::support::process_command(pid)?;
     let mut args = command.split_terminator('\0');
