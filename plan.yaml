@@ -90761,7 +90761,7 @@ phases:
   - id: v115.hub-transport-receiver-bounds
     name: Enforce Shutdown Cancellation, Resource Quotas, Keyset Receiver ACK, Fallible
       Threads & Event-Driven SSE (B1-17..B1-19 Core/Plugins)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-17 Hub, Subprocess & Stdio Liveness]:\n  1.\
       \ Wire shutdown cancellation through JWKS fetch (`core/auth.rs`), `core/hub/http.rs:347`,\
@@ -90837,6 +90837,31 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-20T15:58:13.452422Z'
+    done_at: '2026-12-20T16:29:31.144568+00:00'
+    evidence: "- Commit SHA: a2a31b6279ed83b6f6f0f0e477da19b09b84759a (rebased cleanly\
+      \ with zero conflicts onto 226dd606 as 42f3f23ddb2a1df12d0de81929c1cda312afb8fe;\
+      \ worktree and branch removed, RECLAIMED_KB=2895684).\n- git diff --stat 226dd606..42f3f23d:\
+      \ 20 files changed, 1813 insertions, 922 deletions (incl. approved disjoint\
+      \ expansions core/http_client.rs and core/state.rs for single-authority TLS/SSE\
+      \ pipe wake and additive partial index with no PRAGMA user_version bump).\n\
+      - Delivered:\n  - B1-17: cancellable JWKS verification & Hub shutdown, interruptible\
+      \ MCP stdout & sidecar cleanup, plugin-specific callerEnv filtering, non-UTF-8\
+      \ handling, fail-closed channel partial I/O, bounded Telegram DNS.\n  - B1-18:\
+      \ bounded reserve_deliveries fetch, durable consumer quotas & non-empty name\
+      \ validation, bounded 410 event-push quota, aggregate HubClient::directory budget,\
+      \ Antigravity SQLite admission, Telegram claim-before-render & bounded expansion,\
+      \ bounded historical badge cleanup, keyset-indexed ACK pagination (EXPLAIN QUERY\
+      \ PLAN verified zero TEMP B-TREE; existing v7 DBs missing index migrate without\
+      \ user_version bump).\n  - B1-19: zero remaining bare thread::spawn calls in\
+      \ owned modules (all fallible thread::Builder::spawn with cleanup), pipe-woken\
+      \ SSE + 409 retry, TLS-handshake address failover, expired-row drain + dispatcher\
+      \ backoff, queued discovery readiness.\n- Verification (senior-engineer c24335bf):\n\
+      \  - Core library cone: 324 passed, 3 ignored (48.694s)\n  - CLI / Antigravity\
+      \ / Telegram: 9 / 11 / 36 passed (9.796s)\n  - v7 migration + socket inspection:\
+      \ 5 passed (1.391s)\n  - cargo clippy --workspace --all-targets -- -D warnings:\
+      \ PASS (10.733s); fmt/diff PASS; zero bare thread::spawn.\n- Cross-wave handoff\
+      \ for Wave 2: src/main.rs retains `// v115 Wave 2 wires core::plugins::http_post_mcp_cancellable`\
+      \ and needs `plugins::load_native_config_readonly()` in the CLI match arm."
   - id: v115.swift-reader-linear-pass
     name: Make MessageReaderView Link & Thematic-Break Handling Single-Pass Linear
       O(N) (B1-18 Swift)
