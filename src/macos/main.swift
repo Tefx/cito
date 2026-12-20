@@ -27,11 +27,9 @@ if CommandLine.arguments.dropFirst().first == "--relocation-alert" {
     runRelocationAlert(CommandLine.arguments.dropFirst(2), icon: bundledIcon())
 }
 
-// Headless tests use a real private pasteboard without changing the user clipboard.
-let usesPrivatePasteboard = ProcessInfo.processInfo.environment["CITO_UI_HEADLESS"] == "1"
 // LaunchServices opens the nested app without the daemon's pipes. Route that
 // entry point through the installed outer launcher before initializing AppKit.
-if !usesPrivatePasteboard, !CommandLine.arguments.dropFirst().contains("--daemon-stdio"),
+if !Companion.isHeadless, !CommandLine.arguments.dropFirst().contains("--daemon-stdio"),
    executable.path.hasSuffix("/Contents/Helpers/Cito.app/Contents/MacOS/cito-ui") {
     let launcher = executable.deletingLastPathComponent()
         .appendingPathComponent("../../../../MacOS/Cito").standardizedFileURL
@@ -47,8 +45,13 @@ if !usesPrivatePasteboard, !CommandLine.arguments.dropFirst().contains("--daemon
     perror("Cito could not reopen its outer application")
     exit(EXIT_FAILURE)
 }
-let appPasteboard = usesPrivatePasteboard ? NSPasteboard.withUniqueName() : NSPasteboard.general
-atexit { if usesPrivatePasteboard { appPasteboard.releaseGlobally() } }
+#if CITO_HEADLESS_ORACLE
+// Headless tests use a real private pasteboard without changing the user clipboard.
+let appPasteboard = Companion.isHeadless ? NSPasteboard.withUniqueName() : NSPasteboard.general
+atexit { if Companion.isHeadless { appPasteboard.releaseGlobally() } }
+#else
+let appPasteboard = NSPasteboard.general
+#endif
 
 let app = NSApplication.shared
 let companion = Companion()

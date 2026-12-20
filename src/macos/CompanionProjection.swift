@@ -192,6 +192,7 @@ extension Companion {
                   frame.source_op == nil || frame.source_op == "paste_hub_invite" else { return }
             hubForm.parseRequest = ""
             guard let cfg = frame.config, !frame.failed else {
+                clearRejectedHubInviteFromURL()
                 hubForm.error = .init(frame.error ?? "Hub invite could not be parsed.")
                 return
             }

@@ -8,11 +8,18 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var globalShortcut = GlobalHotKeyState()
     var banners = DiagnosticBannerStore()
 
+    #if CITO_HEADLESS_ORACLE
+    static let isHeadless = ProcessInfo.processInfo.environment["CITO_UI_HEADLESS"] == "1"
     lazy var receiptTimeout: TimeInterval = {
         if headless, let raw = ProcessInfo.processInfo.environment["CITO_UI_RECEIPT_TIMEOUT"],
            let seconds = TimeInterval(raw), seconds.isFinite, seconds > 0 { return seconds }
         return 120
     }()
+    #else
+    static let isHeadless = false
+    let receiptTimeout: TimeInterval = 120
+    #endif
+    var headless: Bool { Self.isHeadless }
 
     var receiptTimers: [String: Timer] = [:]
     var hostHubAddress = "tailscale"
@@ -23,7 +30,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     // adjacent live-state projection for the same request. Only the first owns
     // settlement; only that particular follow-up may still update the views.
     var nextControlProjection: PendingControl?
-    let headless = ProcessInfo.processInfo.environment["CITO_UI_HEADLESS"] == "1"
     var status: NSStatusItem?
     var headlessStatusButton: NSButton?
     var menuState = MenuState()

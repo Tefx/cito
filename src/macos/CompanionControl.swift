@@ -230,6 +230,7 @@ extension Companion {
             else if operation == "paste_hub_invite" {
                 if isParsePreview {
                     hubForm.parseRequest = ""
+                    clearRejectedHubInviteFromURL()
                     hubForm.error = .init(message)
                 } else {
                     let owner = bannerOwner(surface: surface, op: operation)

@@ -986,7 +986,7 @@ struct Frame {
 
 #if CITO_HEADLESS_ORACLE
 private struct FleetWireTrace: Encodable {
-    static let enabled = ProcessInfo.processInfo.environment["CITO_UI_HEADLESS"] == "1" &&
+    static let enabled = Companion.isHeadless &&
         ProcessInfo.processInfo.environment["CITO_UI_FLEET_WIRE_TRACE"] == "1"
     let request_id: String?
     let fleet: [FleetEntry]

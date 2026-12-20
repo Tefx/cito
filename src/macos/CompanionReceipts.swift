@@ -211,6 +211,7 @@ extension Companion {
                failed || frame == nil {
                 hubForm.parseRequest = ""
                 if hubForm.isInviteDraft || hubForm.clipboardSource != nil || hubForm.join != nil {
+                    clearRejectedHubInviteFromURL()
                     hubForm.error = .init(message ?? "Hub invite could not be parsed.")
                 }
                 return true

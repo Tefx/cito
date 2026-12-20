@@ -167,7 +167,9 @@ extension Companion {
             help.stringValue = source.instructions
             settingsFieldControls["settings_hub_token"]?.setEntryPlaceholder(source == .replacement ? "Paste token from host Mac" : "Optional replacement")
         }
-        form.setError(preflightHubError ?? hubForm.error)
+        // Clearing a rejected invite leaves a blank URL; show the rejection rather than its empty-field preflight.
+        let preflight = preflightHubError
+        form.setError(hubForm.url.isEmpty ? hubForm.error ?? preflight : preflight ?? hubForm.error)
         if oldHeight != form.frame.height, let scroll = form.enclosingScrollView, let document = scroll.documentView {
             positionSharingCard(in: document)
             preserveHubViewport(in: scroll, fitting: document)
@@ -290,6 +292,21 @@ extension Companion {
             if let field = settingsFieldControls[id] { hubForm[keyPath: key] = field.currentEditor()?.string ?? field.stringValue }
         }
         refreshMountedOIDCDisclosure()
+    }
+
+    func clearRejectedHubInviteFromURL() {
+        guard hubForm.isInviteDraft else { return }
+        // A rejected invite may contain a secret. Scrub both the draft and
+        // the live field editor so a later commit or Undo cannot restore it.
+        hubForm.url = ""
+        if let field = settingsFieldControls["settings_hub_url"] {
+            if let editor = field.currentEditor() as? NSTextView {
+                editor.unmarkText()
+                editor.string = ""
+                editor.undoManager?.removeAllActions()
+            }
+            field.stringValue = ""
+        }
     }
 
     func handlePasteHubInvite() {
