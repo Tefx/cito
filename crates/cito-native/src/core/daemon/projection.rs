@@ -9,7 +9,7 @@ use crate::core::{
     hub::{configured_auth_mode, HubServer},
     identity::{
         canonical_node_id, hash, host_name_status, hub_name_from_url, is_live_peer, iso,
-        same_node_id, string, ReferenceClass,
+        match_human_handle, same_node_id, string, ReferenceClass,
     },
     lease::{attachment_availability, attachments, evaluate_node_lease, registration_now},
     mcp_protocol::{DirectoryMembership, HubConstraintError},
@@ -218,12 +218,19 @@ pub(super) fn sender_display_address(
     if harness != "human" || user.is_empty() {
         return None;
     }
-    // A legacy sender without a canonical ID cannot disambiguate a collision.
+    // A legacy handle is not an extra principal. Compare the first matching Human
+    // with the remaining peers and viewer; the viewer alone cannot collide.
+    let mut remaining = peers.iter();
+    let (principal, viewer) = match remaining.find(|p| match_human_handle(user, p, false).is_some())
+    {
+        Some(peer) => (&peer["principal_id"], viewer),
+        None => (&Value::Null, &Value::Null),
+    };
     let address = crate::core::identity::display_address_for(
         hub,
         default_hub,
-        &json!({"owner_user":user,"harness":"human"}),
-        peers,
+        &json!({"owner_user":user,"harness":"human","principal_id":principal}),
+        remaining.as_slice(),
         viewer,
     );
     address.contains('@').then_some(address)

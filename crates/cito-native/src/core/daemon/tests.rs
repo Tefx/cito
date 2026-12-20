@@ -7389,6 +7389,44 @@ fn sender_addresses_use_readable_metadata_before_directory_arrival() {
         Some("@alice")
     );
 }
+
+#[test]
+fn legacy_human_sender_addresses_require_an_unambiguous_handle() {
+    let display = |hub: &str, user: &str, peers: &[Value], viewer: &Value| {
+        sender_display_address(hub, "local", None, user, "human", peers, viewer)
+    };
+    let human = |owner: &str, principal: &str| {
+        json!({"harness":"human","owner_user":owner,"principal_id":principal,
+            "listener_id":listener_id(principal, "human", "default")})
+    };
+    let bob = crate::core::identity::principal("bob");
+    let peer = human("Bob", "none#bob");
+    let other = human("BOB", "oidc:https://id.example.com|other");
+    let aliases = [other.clone(), human("bob", "https://id.example.com#other")];
+    let sole = std::slice::from_ref(&peer);
+    for (peers, viewer) in [
+        (sole, &Value::Null),
+        (sole, &bob),
+        (&[][..], &bob),
+        (&[human("bob", "")][..], &Value::Null),
+        (&aliases[..], &Value::Null),
+    ] {
+        assert_eq!(
+            display("local", "bob", peers, viewer).as_deref(),
+            Some("@bob")
+        );
+    }
+    assert_eq!(
+        display("work", "bob", sole, &bob).as_deref(),
+        Some("work:@bob")
+    );
+    assert_eq!(display("local", "bob", sole, &other), None);
+    assert_eq!(display("local", "bob", &[peer, other], &Value::Null), None);
+    for user in ["self", "SELF.", "bob smith", "bob/alice", "@bob"] {
+        assert_eq!(display("local", user, &[], &Value::Null), None);
+    }
+}
+
 #[test]
 fn endpoint_admission_uses_normalized_urls_users_and_oidc_clients() {
     let base = json!({"authMode":"oidc","issuer":"https://id.example.com","clientId":"one","url":"https://hub.example.com/team","user":"alice"});
