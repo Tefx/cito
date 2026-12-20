@@ -89680,7 +89680,7 @@ phases:
   - id: v114.sqlite-state-and-wake-fence
     name: Harden SQLite v7 Markers/NULL Extraction/URIs, Retired-Hub State Partitioning
       & Pre-Spawn Wake Retry (B1-07, B1-09 state, B1-12)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-07 state/receiver/plugins]: Distinguish deterministic\
       \ pre-spawn failure from uncertain delivery outcome across `core/state*`, `core/receiver.rs`\
@@ -89739,6 +89739,41 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-20T11:10:42.367315Z'
+    done_at: '2026-12-20T11:31:39.191491+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 21c4b5b622a7c34cdf5e52a7cc46a330620c76dc (rebased from 3c93d12e527ffb1b8bb3a11e0166ba72f73776c7
+      onto ux/experience-rebuild HEAD and fast-forwarded; worktree .vectl/worktrees/v114-sqlite-state-and-wake-fence
+      and branch removed, RECLAIMED_KB=2647516).
+
+
+      Changes verified via git diff --stat (9 files strictly within allowed_paths):
+
+      - B1-07: Definite pre-spawn failures clear batch_submitted and recompute trust/fence
+      on retry (core/state.rs, core/receiver.rs, plugins/codex/native.rs, plugins/pi/cito-bridge.ts);
+      render_wake_card fences untrusted single/batch payloads via canonical format_wake_payload
+      while keeping trusted formatting unchanged.
+
+      - B1-09 state: Partitioned colliding signals from retired Hub authorities inside
+      local_signals preserving original IDs (keeping profiles.rs::HUB_TABLES cleanup
+      automatic).
+
+      - B1-12: Complete v7 fast-path marker checks, NULL-safe SQLite extraction/error
+      surfacing in core/database.rs, empty-authority file URIs for // paths in plugin_support/sqlite_reader.rs;
+      PRAGMA user_version=7 preserved.
+
+      - Promoted plugin_support/process.rs::same_user_process visibility for reuse.
+
+
+      Verification (software-engineer 0682941d):
+
+      - 107 focused Rust tests + 2 Codex binary tests + 4 Pi/Codex integration tests
+      passed.
+
+      - cargo clippy --workspace --all-targets -- -D warnings -> 0 warnings; cargo
+      fmt --check & git diff --check -> PASS; Node syntax check -> PASS.
+
+      - Production core/ import graph -> 0 SCCs > 1.'
   - id: v114.swift-security-gates
     name: Clear Rejected Invite Tokens & Compile-Time Gate Test-Harness Env Vars Out
       of Release Cito.app (B1-03 Swift)
