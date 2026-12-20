@@ -90865,7 +90865,7 @@ phases:
   - id: v115.swift-reader-linear-pass
     name: Make MessageReaderView Link & Thematic-Break Handling Single-Pass Linear
       O(N) (B1-18 Swift)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -90921,6 +90921,21 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-20T19:34:02.883223Z'
+    done_at: '2026-12-20T20:10:43.874906+00:00'
+    evidence: "- Commit SHA: 5d166785049327e291ce6e53f9e6aed26f223764 (rebased cleanly\
+      \ with zero conflicts as fb1f0bd95289fa2f3424d0476ad96a49487c03fc; worktree\
+      \ and branch removed, RECLAIMED_KB=1722740).\n- diffstat: 1 file changed (`src/macos/MessageReaderView.swift`),\
+      \ 126 insertions, 18 deletions.\n- Performance (linear O(N)):\n  - Inline links:\
+      \ baseline 655 ms -> 71,891 ms (N=200 -> 2000) vs updated 19.4 ms -> 180.8 ms\
+      \ (398x faster at N=2000, 9.3x ratio).\n  - Thematic breaks: baseline 396 ms\
+      \ -> 51,093 ms (N=200 -> 2000) vs updated 3.8 ms -> 39.2 ms (1,303x faster at\
+      \ N=2000, 10.3x ratio).\n  - Autolink, reference-link, and mixed workloads also\
+      \ scaled ~10x for 10x input.\n- C5 parity: 0 mismatches across 42,367-case differential\
+      \ corpus; exact supplied elided-title/lazy-quote witness falls back cleanly\
+      \ to original C5 proofs (Foundation reports col 9 on 7-byte line) with identical\
+      \ text, styles, and active `three` link.\n- Verification (frontend-engineer\
+      \ 6eb7d0c9): both optimized Swift `-O -warnings-as-errors` typechecks PASS,\
+      \ Clippy `-D warnings` PASS, 96/96 native tests PASS (incl. 7/7 Markdown tests)."
   - id: v115.daemon-liveness-and-mutations
     name: Harden Daemon Mutations, Lock-Free Teardown, Bounded Projections/Mailboxes
       & Fallible Threads (B1-13, B1-17..B1-19 Daemon)
