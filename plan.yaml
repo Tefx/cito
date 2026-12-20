@@ -88688,7 +88688,7 @@ phases:
   - id: v113.swift-monoliths-and-state
     name: Split 5 Swift Monoliths, Fold Swift Flag Soup/Ghost States & Coalesce UI
       Hot-Paths (B2-02 Swift, B2-04 Swift, B2-05 Swift)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B2-02 DECOUPLE — Swift Monolith Splits]: Split\
       \ the 5 mixed-lifecycle Swift monoliths (`src/macos/Companion.swift`, `src/macos/DirectorySurface.swift`,\
@@ -88753,6 +88753,41 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-20T08:23:11.495832Z'
+    done_at: '2026-12-20T09:04:47.113181+00:00'
+    evidence: 'Artifact:
+
+      - Commit: fc5bf07fc11378262755ff6f912df75e5a37f32c (rebased from 6d1b9139fde30afe5d1678f69e92f015479f4a8d
+      onto current ux/experience-rebuild HEAD and fast-forwarded; worktree .vectl/worktrees/v113-swift-monoliths-and-state
+      and branch removed, RECLAIMED_KB=754100).
+
+
+      Changes verified via git diff --stat (37 files strictly under src/macos/**):
+
+      - B2-02: Split Companion.swift, DirectorySurface.swift, HeadlessOracle.swift,
+      SettingsChannelsTab.swift, and SettingsHubsTab.swift into cohesive Swift files;
+      extracted GlobalHotKeyState.swift, DiagnosticBannerStore.swift, DirectoryQueryState.swift;
+      moved testPanelFocus back into HeadlessOracle.swift (0 test_* hooks in production
+      Swift).
+
+      - B2-04: Folded HubFormState 17 flat fields into active enum payload; folded
+      ChannelUiState flags/legacy setters; removed DirectorySessionMode, duplicate
+      SettingsPresentation.thisMacHuman, dead compactSessionPath; replaced DirectoryCell
+      string policy checks with typed action enum; removed unused personal form fields
+      on Pair and `"Service Token Required"` assumption.
+
+      - B2-05: Coalesced SettingsSurface layout and setShortcut repaints; preserved
+      UpdateSurface scroll position; bounded Companion.controlDiagnostics to 128 entries.
+
+
+      Verification:
+
+      - frontend-engineer 6a34c80e: cargo test --locked --test native -- ui::directory
+      ui::settings_hubs ui::settings_channels ui::render_stability -> 212 passed +
+      9 focused tests passed; debug/release swiftc -O -warnings-as-errors -> 0 warnings;
+      nm/strings -> 0/0 HeadlessOracle/test_* symbols in release binary.
+
+      - Rebased fc5bf07fc113: debug & release swiftc -O -warnings-as-errors -typecheck
+      -> PASS (0 warnings).'
   - id: v113.rust-hub-and-state
     name: Split core/hub.rs Monolith, Unify KV Writes, Optimize Hub/Activity Hot-Paths
       & Fix Core Unit Test Gates (B2-02..B2-06, B1-25 Hub/State)
