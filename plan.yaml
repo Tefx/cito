@@ -89563,7 +89563,7 @@ phases:
 - id: v114
   name: 'V114 Domain A Remediation: Security, Auth, Identity, Hub, SQLite & Protocol
     Boundaries (B1-01..B1-12) [REQUIRES_SKILL: dse-closure]'
-  status: pending
+  status: in_progress
   gate: 'All Domain A findings (B1-01..B1-12) closed on ux/experience-rebuild (version
     0.32.0 unchanged; v1..v113 preserved): loopback daemon control/snapshot endpoints
     authenticated to owning OS principal and process ownership verified before SIGTERM
@@ -89604,7 +89604,7 @@ phases:
   - id: v114.auth-http-protocol
     name: Harden Auth/OIDC/JWKS, HTTP/MCP Framing, Identity Collisions & Wake Card
       Fence (B1-01 helper, B1-03/04/06/07/08)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-01 shared helper]: Implement OS process ownership\
       \ verification helper in `crates/cito-native/src/core/plugins.rs` (or `core/primitives`)\
@@ -89675,10 +89675,12 @@ phases:
     - crates/cito-native/src/core/plugins.rs
     - crates/cito-native/src/main.rs
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-20T11:10:42.366840Z'
   - id: v114.sqlite-state-and-wake-fence
     name: Harden SQLite v7 Markers/NULL Extraction/URIs, Retired-Hub State Partitioning
       & Pre-Spawn Wake Retry (B1-07, B1-09 state, B1-12)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-07 state/receiver/plugins]: Distinguish deterministic\
       \ pre-spawn failure from uncertain delivery outcome across `core/state*`, `core/receiver.rs`\
@@ -89735,10 +89737,12 @@ phases:
     - plugins/pi/cito-bridge.ts
     - plugins/codex/native.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-20T11:10:42.367315Z'
   - id: v114.swift-security-gates
     name: Clear Rejected Invite Tokens & Compile-Time Gate Test-Harness Env Vars Out
       of Release Cito.app (B1-03 Swift)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [B1-03 Swift]:\n  1. Clear rejected invite tokens from the Hub URL\
       \ input (`src/macos/SettingsHubsTab*.swift`, originally `:1094`) so a rejected\
@@ -89775,6 +89779,8 @@ phases:
     - src/macos/main.swift
     - crates/cito-native/build.rs
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-20T11:10:42.367762Z'
   - id: v114.hub-auth-leases-and-ledger
     name: Enforce Hub Principal KV/Lease Auth, Telegram Pairing Isolation, Idempotency,
       Audit/Admission & Startup Lock (B1-02, B1-05, B1-08..B1-11)
