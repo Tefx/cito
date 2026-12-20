@@ -89436,7 +89436,7 @@ phases:
   - id: v113.fix-gate-g1
     name: 'Fix V113 Gate G1 Findings: Shared HostHubConfig Parser (B2-03) & Remove
       discover_hub_config Shadow Pipeline (B2-06)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- Close the 2 G1 `UNCLOSED_ORIGINAL` findings reported\
       \ by `v113.gate` (`PHASE_GATE / FULL` at `2b3a4058`, `/tmp/cito-v113-gate.full-2b3a4058.report.json`):\n\
@@ -89495,6 +89495,8 @@ phases:
     depends_on:
     - v113.test-harness-and-consolidation
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-20T10:45:09.034488Z'
 - id: v114
   name: 'V114 Domain A Remediation: Security, Auth, Identity, Hub, SQLite & Protocol
     Boundaries (B1-01..B1-12) [REQUIRES_SKILL: dse-closure]'
