@@ -91553,7 +91553,7 @@ phases:
   - id: v115.fix-gate-2
     name: Fix V115-03-delta & V115-G3-delta (BlockHTML/Quoted-Rule Linear Batching,
       Render-Only Scaling Tests & 0.32.0 Re-Stage)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nUpstream Architect Binding Ruling: `local:sig_84c6e22206324783a687b49d06fd25cb`\
       \ (`PIVOT_PI_DOWN`). Single cohesive Swift + Rust-test + staged-release-binary\
@@ -91636,6 +91636,8 @@ phases:
     depends_on:
     - v115.fix-gate-1-stage
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-20T22:33:49.946256Z'
 - id: v116
   name: 'V116 Domain C Remediation: Channels, Telegram, Webhooks & Built-in Plugins
     (B1-15, B1-16) [REQUIRES_SKILL: dse-closure]'
