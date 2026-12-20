@@ -166,6 +166,12 @@ final class MessageReaderView: NSView {
         var hardBreakColumns: [Int: Int] = [:]
         var literalRuns: [Int: String] = [:]
         var positions = [ClosedRange<Int>?](repeating: nil, count: runs.count)
+        var followingSourceLine = [Int](repeating: lines.count + 1, count: runs.count)
+        var nextSourceLine = lines.count + 1
+        for index in runs.indices.reversed() {
+            followingSourceLine[index] = nextSourceLine
+            if let position = runs[index].markdownSourcePosition { nextSourceLine = position.startLine }
+        }
         for (index, run) in runs.enumerated() {
             if positionedIntent != run.presentationIntent {
                 positionedIntent = run.presentationIntent
@@ -195,8 +201,7 @@ final class MessageReaderView: NSView {
                        let nextPos = next.markdownSourcePosition {
                         candidate = nextPos.startLine + lineCorrection
                     } else {
-                        let next = following.first { $0.markdownSourcePosition != nil }
-                        let upper = min(lines.count, (next?.markdownSourcePosition?.startLine ?? (lines.count + 1)) - 1)
+                        let upper = min(lines.count, followingSourceLine[index] - 1)
                         candidate = (physicalLine..<max(physicalLine, upper)).first { lines[$0].contains(urlText) }.map { $0 + 1 }
                     }
                     guard !urlText.isEmpty, !urlText.contains(where: \.isNewline), let line = candidate,
@@ -521,12 +526,26 @@ final class MessageReaderView: NSView {
             let trimmed = underline.trimmingCharacters(in: .whitespaces)
             return !trimmed.isEmpty && trimmed.allSatisfy { $0 == (level == 1 ? "=" : "-") }
         }
+        func blank(_ line: Substring) -> Bool { line.allSatisfy { $0 == " " || $0 == "\t" } }
+        func ruleMarker(_ content: Substring) -> Bool {
+            guard let first = content.first, "-*_".contains(first) else { return false }
+            var count = 0
+            for c in content where c != " " && c != "\t" {
+                guard c == first else { return false }
+                count += 1
+            }
+            return count >= 3
+        }
         struct Signature: Equatable {
             let block: Int
             let kind: PresentationIntent.Kind?
             let text: String
             let inline: InlinePresentationIntent
             let link, image: URL?
+        }
+        func signature(_ run: AttributedString.Runs.Run, block: Int, text: String) -> Signature {
+            Signature(block: block, kind: run.presentationIntent?.components.first?.kind, text: text,
+                      inline: run.inlinePresentationIntent ?? [], link: run.link, image: run.imageURL)
         }
         func signatures(of attr: AttributedString, throughBlock limit: Int, beforeFence: Bool = false) -> [Signature] {
             var result: [Signature] = []
@@ -545,12 +564,102 @@ final class MessageReaderView: NSView {
                     if ordinal > limit { break }
                     previous = run.presentationIntent
                 }
-                result.append(Signature(block: ordinal, kind: previous?.components.first?.kind, text: text,
-                    inline: run.inlinePresentationIntent ?? [], link: run.link, image: run.imageURL))
+                result.append(signature(run, block: ordinal, text: text))
             }
             return result
         }
         lazy var baseline = signatures(of: normalized, throughBlock: .max)
+        // Foundation can fold an elided multiline title into one logical line
+        // in a lazy continuation. A column outside the physical line is not a
+        // safe place to compose otherwise independent document probes.
+        lazy var canBatch = runs.allSatisfy { run in
+            guard !(run.inlinePresentationIntent ?? []).contains(.blockHTML) else { return false }
+            guard let position = run.markdownSourcePosition else { return true }
+            return lines.indices.contains(position.endLine - 1) &&
+                position.endColumn <= lines[position.endLine - 1].utf8.count
+        }
+        var blockRuns: [Range<Int>] = []
+        var nextBlock = 0
+        while nextBlock < runs.count {
+            let intent = runs[nextBlock].presentationIntent
+            let end = runs[(nextBlock + 1)...].firstIndex { $0.presentationIntent != intent } ?? runs.count
+            blockRuns.append(nextBlock..<end)
+            nextBlock = end
+        }
+        func standaloneLine(_ line: Int, first: Int, end: Int) -> Bool {
+            // A dash line may also be a Setext underline. Do not treat it
+            // as an unconditional paragraph interruption.
+            func separates(_ line: Substring, _ neighbor: AttributedString.Runs.Run) -> Bool {
+                blank(line) || (neighbor.presentationIntent?.components.first?.kind == .thematicBreak &&
+                    line.first != "-" && ruleMarker(line))
+            }
+            return (line == 1 || (first > 0 ? separates(lines[line - 2], runs[first - 1]) : blank(lines[line - 2]))) &&
+                   (line == lines.count || (end < runs.count ? separates(lines[line], runs[end]) : blank(lines[line])))
+        }
+        // Compose only standalone top-level boundaries. Keep the definitions
+        // in place, and require every fence at its original run boundary; a
+        // missing, displaced, or interfering fence invalidates the batch.
+        lazy var batchFences: Set<Int> = {
+            guard canBatch else { return [] }
+            var fences: [(line: Int, block: Int)] = []
+            var eligible = Set<Int>()
+            for (index, block) in blockRuns.enumerated() {
+                let first = block.lowerBound, end = block.upperBound
+                let intent = runs[first].presentationIntent
+                guard intent?.components.count == 1, intent?.components.first?.kind == .paragraph,
+                      !unboundedLiteralBlocks.contains(intent), let line = positions[first]?.lowerBound,
+                      standaloneLine(line, first: first, end: end),
+                      block.allSatisfy({ positions[$0] == line...line && runs[$0].imageURL == nil }),
+                      lines[line - 1].contains("[") || runs[block].contains(where: { $0.link != nil }) else { continue }
+                if runs[first].markdownSourcePosition == nil && line > 1 {
+                    let lower = (line: line - 1, block: index)
+                    if let last = fences.last, last.line >= lower.line {
+                        guard last == lower else { return [] }
+                    } else { fences.append(lower) }
+                }
+                if line < lines.count {
+                    guard line > (fences.last?.line ?? 0) else { return [] }
+                    fences.append((line, index + 1))
+                }
+                eligible.insert(index + 1)
+            }
+            guard !fences.isEmpty else { return [] }
+            var probe = String()
+            var start = source.startIndex
+            for fence in fences {
+                let end = lines[fence.line - 1].endIndex
+                probe += source[start..<end]
+                probe += "\n\n\(fenceToken)\n\n"
+                start = end
+            }
+            probe += source[start...]
+            guard let check = try? AttributedString(markdown: probe, options: fastOptions) else { return [] }
+            var fenceIndex = 0
+            var runIndex = 0
+            var ordinal = 0
+            var previous: PresentationIntent?
+            for run in check.runs {
+                let text = String(String.UnicodeScalarView(check[run.range].unicodeScalars))
+                if run.inlinePresentationIntent?.contains(.blockHTML) == true {
+                    // Foundation can coalesce consecutive HTML comments into
+                    // one run, including an upper and a lower fence.
+                    for marker in text.split(separator: "\n") {
+                        guard marker == fenceToken, fenceIndex < fences.count,
+                              fences[fenceIndex].block == ordinal else { return [] }
+                        fenceIndex += 1
+                    }
+                    continue
+                }
+                if ordinal == 0 || previous != run.presentationIntent {
+                    ordinal += 1
+                    previous = run.presentationIntent
+                }
+                guard runIndex < baseline.count, signature(run, block: ordinal, text: text) == baseline[runIndex] else { return [] }
+                runIndex += 1
+            }
+            guard fenceIndex == fences.count, runIndex == baseline.count else { return [] }
+            return eligible
+        }()
         func plainScalars(_ attr: AttributedString) -> Int {
             attr.runs.reduce(0) { count, run in
                 let inline = run.inlinePresentationIntent ?? []
@@ -577,14 +686,11 @@ final class MessageReaderView: NSView {
         // Only a fully bounded block may release later lines to a positionless rule.
         var blockOpeningLine: [PresentationIntent?: Int] = [:]
         var literalBlockEndLine: [PresentationIntent?: Int] = [:]
-        var ordinal = 0
-        var first = 0
-        while first < runs.count {
+        for (index, block) in blockRuns.enumerated() {
+            let first = block.lowerBound, end = block.upperBound
             let intent = runs[first].presentationIntent
-            let end = runs[(first + 1)...].firstIndex { $0.presentationIntent != intent } ?? runs.count
-            defer { first = end }
-            ordinal += 1
-            let extent = positions[first..<end].lazy.compactMap { $0 }
+            let ordinal = index + 1
+            let extent = positions[block].lazy.compactMap { $0 }
             guard !unboundedLiteralBlocks.contains(intent), let openLine = extent.first?.lowerBound,
                   let maxEnd = extent.map(\.upperBound).max() else { continue }
             blockOpeningLine[intent] = openLine
@@ -594,6 +700,7 @@ final class MessageReaderView: NSView {
             case .paragraph, .header:
                 if span.contains("[") || runs[first..<end].contains(where: { $0.link != nil || $0.imageURL != nil }) {
                     func preservesBlock(after line: Int) -> Bool {
+                        if openLine == closeLine, batchFences.contains(ordinal) { return true }
                         guard let check = fenceProbe(afterLine: line, quoteDepth: quoteDepth(intent)) else { return false }
                         return signatures(of: check, throughBlock: ordinal, beforeFence: line == closeLine)
                             .elementsEqual(baseline.prefix { $0.block <= ordinal })
@@ -645,13 +752,7 @@ final class MessageReaderView: NSView {
             let content = line.drop { $0 == " " || $0 == "\t" }
             guard let first = content.first else { return nil }
             guard let container = containers.first else {
-                guard "-*_".contains(first) else { return nil }
-                var count = 0
-                for c in content where c != " " && c != "\t" {
-                    guard c == first else { return nil }
-                    count += 1
-                }
-                return count >= 3 ? content.startIndex : nil
+                return ruleMarker(content) ? content.startIndex : nil
             }
             let rest = containers.dropFirst()
             switch container.kind {
@@ -676,6 +777,13 @@ final class MessageReaderView: NSView {
         let totalRules = ruleCount(parsed)
         func provenRule(before end: Int, containers: ArraySlice<PresentationIntent.IntentType>) -> Int? {
             guard !unboundedLiteralPending, lastLine < end else { return nil }
+            // A top-level marker at the first unclaimed nonblank line has
+            // no intervening reference opener. Do not rescan a run of rules.
+            if canBatch, containers.isEmpty, let next = (lastLine..<end).first(where: { !blank(lines[$0]) }) {
+                let raw = lines[next]
+                let indent = raw.prefix { $0 == " " }
+                if indent.count <= 3, ruleMarker(raw[indent.endIndex...]) { return next }
+            }
             let candidates = (lastLine..<end).compactMap { index in
                 ruleStart(lines[index], containers).map { (index, $0) }
             }
