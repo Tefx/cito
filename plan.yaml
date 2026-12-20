@@ -91187,7 +91187,7 @@ phases:
   - id: v115.fix-consolidation-1
     name: Fix CLI Hub Removal Ordering & Gate CITO_UI_HEADLESS Out of Release 0.32.0
       Binaries
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -91263,6 +91263,23 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-20T20:41:47.930773Z'
+    done_at: '2026-12-20T20:57:52.975559+00:00'
+    evidence: "- Artifact: 6330b1d25e659d1a71e9a401350a612a85a14996 (fast-forwarded\
+      \ onto ux/experience-rebuild; worktree and branch removed, RECLAIMED_KB=2334372;\
+      \ CodeGraph synced). 14 allowlisted files changed, 169 insertions, 43 deletions\
+      \ (6 Rust files + 8 restaged 0.32.0 binaries).\n- Fixes:\n  1. CLI Hub removal\
+      \ verifies prior membership using the existing config backup, protects re-created\
+      \ profiles, and reuses case-safe credential cleanup across live and cold daemon\
+      \ paths (no assertions weakened).\n  2. Gated CITO_UI_HEADLESS out of release\
+      \ binaries in core/host_hub.rs and core/setup/relocation.rs.\n- Verification\
+      \ (senior-engineer 7b736af3):\n  - fmt/diff PASS; Clippy `-D warnings` PASS\n\
+      \  - Both requested native regressions: 2/2 PASS; focused run: 8/8 PASS\n  -\
+      \ Setup: 51/51; Host Hub: 2/2; Daemon: 155/155\n  - `cargo build --locked --release`\
+      \ (0.32.0): PASS; 8/8 strict codesign\n  - Release marker scan across all 8\
+      \ staged binaries: HeadlessOracle 0/0, CITO_UI_HEADLESS 0/0, CITO_UI_RECEIPT_TIMEOUT\
+      \ 0/0, CITO_ALLOW_HTTP_OIDC_LOOPBACK 0/0\n  - Isolated signed-package smoke:\
+      \ PASS (two-Hub removal, APFS case preservation, restart, credential migration).\n\
+      - Spec link: v115 consolidation gaps (B1-13, B1-14, B1-19)."
 - id: v116
   name: 'V116 Domain C Remediation: Channels, Telegram, Webhooks & Built-in Plugins
     (B1-15, B1-16) [REQUIRES_SKILL: dse-closure]'
