@@ -5253,6 +5253,15 @@ r.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p[
             assert_eq!(row["capabilities"]["auth_reason"], reason, "{row}");
             assert_eq!(row["error"], error, "{row}");
         }
+        #[cfg(not(target_os = "macos"))]
+        let hint = match reason {
+            "oidc_sign_in" => "Run cito login --hub personal.",
+            "oidc_role_denied" => "Run cito login --hub studio --switch-account.",
+            "token_missing" | "token_rejected" => {
+                "Check or replace the shared access token. Run cito setup --status to review your setup."
+            }
+            _ => unreachable!("unexpected test case: {reason}"),
+        };
         assert_eq!(
             cli.lines()
                 .filter(
