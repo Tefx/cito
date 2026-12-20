@@ -248,9 +248,12 @@ impl DaemonService {
                 Err(error) => result = Err(error),
                 Ok(Err(error)) if !purge => result = Err(error),
                 Ok(Err(error)) => {
-                    result = Ok(
-                        json!({"ok":false,"committed":true,"error":format!("RESET_INCOMPLETE: Configuration reset committed; could not begin local data purge: {error}")}),
-                    );
+                    if let Ok(value) = &mut result {
+                        crate::setup::purge_failure(
+                            value,
+                            &format!("could not begin local data purge: {error}"),
+                        );
+                    }
                 }
                 Ok(Ok(None)) => {}
                 Ok(Ok(Some(workers))) => {
@@ -290,9 +293,10 @@ impl DaemonService {
                         .lock()
                         .map_err(|_| "Daemon lock poisoned during reset")?;
                     (*guard).borrow_mut().purging = false;
-                    if let Err(error) = purge {
-                        result = Ok(
-                            json!({"ok":false, "committed":true, "error":format!("RESET_INCOMPLETE: Configuration reset committed; local data purge failed: {error}")}),
+                    if let (Err(error), Ok(value)) = (purge, &mut result) {
+                        crate::setup::purge_failure(
+                            value,
+                            &format!("local data purge failed: {error}"),
                         );
                     }
                 }

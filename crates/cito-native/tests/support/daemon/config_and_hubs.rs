@@ -282,7 +282,12 @@ fn login_cli_manual_loopback(headless: bool) {
     let mut http = String::new();
     browser.read_to_string(&mut http).unwrap();
     assert!(http.starts_with("HTTP/1.1 200"), "{http}");
-    wait(|| f.exited(cli));
+    assert!(
+        f.wait_for_exit(cli, std::time::Duration::from_secs(20))
+            .success(),
+        "{}",
+        f.output(cli, true)
+    );
     let out = f.output(cli, false);
     assert!(
         out.contains("Credential saved: Yes\nDaemon adopted: Yes\nHub authorization: Authorized"),
@@ -329,7 +334,11 @@ r.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p[
         &["login", "--hub", "work", "--switch-account"],
         &[("CITO_BROWSER_BIN", opener.to_str().unwrap())],
     );
-    wait(|| f.exited(cli));
+    assert_eq!(
+        f.wait_for_exit(cli, std::time::Duration::from_secs(20))
+            .code(),
+        Some(1)
+    );
     let out = f.output(cli, false);
     assert!(out.contains("Credential saved: Yes\nDaemon adopted: Yes\nHub authorization: Denied: account lacks the required Hub role. Run cito login --hub work --switch-account."), "{out} {}", f.output(cli, true));
     assert!(f.output(cli, true).contains("Hub access was not confirmed"));
@@ -411,7 +420,12 @@ with subprocess.Popen([sys.argv[1], 'login', '--headless'], stdin=slave, stdout=
 os.close(slave)
 os.close(master)
 "#, NATIVE, cancel], &[]);
-        wait(|| f.exited(pty));
+        assert!(
+            f.wait_for_exit(pty, std::time::Duration::from_secs(20))
+                .success(),
+            "{}",
+            f.output(pty, true)
+        );
         assert!(
             f.output(pty, false).contains("Terminal settings restored"),
             "{}",
@@ -1573,6 +1587,66 @@ fn disconnect_and_stop_sharing_preserve_each_others_authority() {
     );
     assert_eq!(read_json(&f.config)["host_hub"]["enabled"], true);
     assert_eq!(http(port, "/health", None).0, 200);
+}
+
+#[test]
+fn cli_partial_purge_reports_committed_reset_online_and_offline() {
+    for live in [false, true] {
+        let f = Fixture::new(json!({"global_shortcut":"disabled"}));
+        let daemon = live.then(|| f.daemon(&[]));
+        let blocked = f.state.join("oidc-token-blocked.json");
+        fs::create_dir(&blocked).unwrap();
+        let (ok, out, err) = f.command(
+            NATIVE,
+            &["setup", "--disconnect-all", "--purge-data", "--json"],
+            "",
+        );
+        assert!(!ok, "{out} {err}");
+        let receipt: Value =
+            serde_json::from_str(&out).unwrap_or_else(|e| panic!("live={live}: {e}: {out} {err}"));
+        assert_eq!(receipt["ok"], false, "{receipt}");
+        assert_eq!(receipt["committed"], true, "{receipt}");
+        let error = receipt["error"].as_str().unwrap();
+        assert!(
+            error.contains("local data purge failed") && error.contains("oidc-token-blocked.json"),
+            "{receipt}"
+        );
+        assert!(blocked.is_dir());
+        assert_ne!(read_json(&f.config)["global_shortcut"], "disabled");
+        if let Some(daemon) = daemon {
+            assert_eq!(http(f.port, "/health", None).1["pid"], f.pid(daemon));
+        } else {
+            assert!(std::net::TcpStream::connect(("127.0.0.1", f.port)).is_err());
+        }
+    }
+}
+
+#[test]
+fn cli_purge_config_write_failure_does_not_report_commit_or_delete_data() {
+    for live in [false, true] {
+        let mut f = Fixture::new(json!({"global_shortcut":"disabled"}));
+        // A valid basename and .lock fit NAME_MAX; the atomic-write temp suffix does not.
+        let path = f.dir.join("c".repeat(250));
+        fs::rename(&f.config, &path).unwrap();
+        f.config = path;
+        f.env
+            .insert("CITO_CONFIG_PATH".into(), f.config.to_str().unwrap().into());
+        let _daemon = live.then(|| f.daemon(&[]));
+        let token = f.state.join("oidc-token-keep.json");
+        fs::write(&token, "keep").unwrap();
+        let (ok, out, err) = f.command(
+            NATIVE,
+            &["setup", "--disconnect-all", "--purge-data", "--json"],
+            "",
+        );
+        assert!(!ok && out.is_empty(), "live={live}: {out} {err}");
+        assert!(err.contains("File name too long"), "{err}");
+        let mut lock = f.config.as_os_str().to_owned();
+        lock.push(".lock");
+        assert!(std::path::Path::new(&lock).is_file());
+        assert_eq!(read_json(&f.config)["global_shortcut"], "disabled");
+        assert_eq!(fs::read_to_string(token).unwrap(), "keep");
+    }
 }
 
 #[test]

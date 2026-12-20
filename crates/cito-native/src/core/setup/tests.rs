@@ -1593,27 +1593,53 @@ fn launch_agent_profiles_do_not_clobber_each_other_or_follow_links() {
     let _cleanup = Candidate(root.clone());
     let first = root.join("personal");
     let second = root.join("work");
-    let set = |state: &Path, enabled| set_launch_at_login(enabled, state, &root, &plugins);
-    let a = set(&first, true).unwrap();
+    let commit = |state: &Path, enabled| {
+        commit_login_item(
+            enabled,
+            state,
+            &state.join("config.json"),
+            &root,
+            &plugins,
+            || Ok(()),
+        )
+    };
+    let a = commit(&first, true).unwrap().1.unwrap().path;
     let contents = fs::read(&a).unwrap();
-    let b = set(&second, true).unwrap();
+    let b = commit(&second, true).unwrap().1.unwrap().path;
+    let other = fs::read(&b).unwrap();
     assert_ne!(a, b);
-    let failed = with_launch_at_login(false, &first, &root, &plugins, || {
-        assert!(!a.exists());
-        assert!(set(&second, false).is_err());
-        Err::<(), _>("failed".into())
-    });
-    assert_eq!(failed.unwrap_err(), "failed");
+    let failed = commit_login_item(
+        false,
+        &first,
+        &first.join("config.json"),
+        &root,
+        &plugins,
+        || {
+            assert_eq!(fs::read(&a).unwrap(), contents);
+            assert_eq!(fs::read(&b).unwrap(), other);
+            Err::<(), _>("failed".into())
+        },
+    );
+    assert_eq!(failed.err().as_deref(), Some("failed"));
     assert_eq!(fs::read(&a).unwrap(), contents);
-    set(&first, false).unwrap();
-    assert!(b.exists());
-    set(&second, false).unwrap();
+    assert!(commit(&first, false).unwrap().1.unwrap().changed);
+    assert!(!a.exists());
+    assert_eq!(fs::read(&b).unwrap(), other);
+    assert!(commit(&second, false).unwrap().1.unwrap().changed);
     assert!(!b.exists());
     let sentinel = root.join("sentinel");
     fs::write(&sentinel, "untouched").unwrap();
     std::os::unix::fs::symlink(&sentinel, &a).unwrap();
     for enabled in [true, false] {
-        assert!(set(&first, enabled).is_err());
+        let rejected = commit_login_item::<()>(
+            enabled,
+            &first,
+            &first.join("config.json"),
+            &root,
+            &plugins,
+            || panic!("symlink must be rejected before config commit"),
+        );
+        assert!(rejected.err().unwrap().contains("symlink"));
     }
     assert_eq!(fs::read_to_string(sentinel).unwrap(), "untouched");
 }

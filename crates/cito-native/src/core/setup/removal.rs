@@ -99,6 +99,15 @@ pub(in crate::core) fn finish_data_purge(
     }
 }
 
+/// Record a cleanup failure only after the configuration reset has committed.
+pub(in crate::core) fn purge_failure(receipt: &mut Value, detail: &str) {
+    receipt["ok"] = json!(false);
+    receipt["committed"] = json!(true);
+    receipt["error"] = json!(format!(
+        "RESET_INCOMPLETE: Configuration reset committed; {detail}"
+    ));
+}
+
 fn is_sqlite_data(name: &[u8]) -> bool {
     name.starts_with(b"state.sqlite") || name.starts_with(b"hub.sqlite")
 }
@@ -239,13 +248,6 @@ pub(super) fn disconnect_offline(
             retire_offline(config, &plugins)?
         };
         actions.extend(IntegrationRemoval::preflight(&plugins).apply());
-        if purge {
-            finish_data_purge(dir, purge_database_files(dir)).map_err(|e| {
-                format!(
-                    "RESET_INCOMPLETE: Configuration reset committed; local data purge failed: {e}"
-                )
-            })?;
-        }
         let warnings: Vec<_> = actions
             .iter()
             .filter(|action| action.status == "warning")
@@ -255,6 +257,11 @@ pub(super) fn disconnect_offline(
         if !warnings.is_empty() {
             receipt["warning"] = json!(warnings.join("; "));
             receipt["warnings"] = json!(warnings);
+        }
+        if purge {
+            if let Err(error) = finish_data_purge(dir, purge_database_files(dir)) {
+                purge_failure(&mut receipt, &format!("local data purge failed: {error}"));
+            }
         }
         Ok(receipt)
     })

@@ -217,10 +217,27 @@ pub fn install_update(
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn track_staged(
     dir: &Path,
-    mut child: std::process::Child,
+    child: std::process::Child,
     verifying: impl FnOnce(),
 ) -> Result<StagedUpdate, String> {
-    use std::io::{BufRead, BufReader};
+    track_staged_with(dir, child, verifying, |reap| {
+        std::thread::Builder::new()
+            .name("update-helper-reaper".into())
+            .spawn(reap)
+    })
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn track_staged_with(
+    dir: &Path,
+    mut child: std::process::Child,
+    verifying: impl FnOnce(),
+    spawn: impl FnOnce(Box<dyn FnOnce() -> Result<(), String> + Send>) -> io::Result<Handover>,
+) -> Result<StagedUpdate, String> {
+    use std::{
+        io::{BufRead, BufReader},
+        sync::{Arc, Mutex},
+    };
     let mut reader = BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
     let input = child.stdin.take().expect("piped update helper stdin");
@@ -245,12 +262,18 @@ pub(super) fn track_staged(
         Ok::<(), String>(())
     })();
     if let Err(error) = ack {
+        drop(input);
         let _ = crate::support::teardown_child_group(&mut child);
         return Err(error);
     }
     let staged = line.trim_end() == "staged";
     let dir = dir.to_owned();
-    let reaper = std::thread::spawn(move || {
+    // Builder::spawn drops its closure on failure. Keep access to the child
+    // until a reaper actually starts, so that path can still reap it.
+    let pending = Arc::new(Mutex::new(Some(child)));
+    let worker = pending.clone();
+    let reaper = spawn(Box::new(move || {
+        let mut child = worker.lock().unwrap().take().unwrap();
         // After staging, startup admission can still fail before the helper has
         // created its handover-error file. Preserve that final stdout diagnostic.
         let mut detail = String::new();
@@ -269,7 +292,18 @@ pub(super) fn track_staged(
                 }
             }))
         }
-    });
+    }));
+    let reaper = match reaper {
+        Ok(reaper) => reaper,
+        Err(error) => {
+            drop(input);
+            let mut child = pending.lock().unwrap().take().unwrap();
+            // Give the helper a bounded chance to discard its private candidate on EOF.
+            let _ = crate::support::wait_child_exit(&child, Duration::from_secs(2));
+            let _ = crate::support::teardown_child_group(&mut child);
+            return Err(format!("Cannot start update helper reaper: {error}"));
+        }
+    };
     if staged {
         Ok((input, reaper))
     } else {
@@ -1094,6 +1128,48 @@ pub(super) mod tests {
             );
             assert!(!work.join(HANDOVER_ERROR).exists());
         }
+    }
+
+    #[test]
+    fn update_reaper_spawn_failure_terminates_and_reaps_the_helper() {
+        use std::{
+            os::unix::process::CommandExt,
+            process::{Command, Stdio},
+        };
+        let dir = sandbox();
+        let child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "echo verifying; echo staged; read -r decision; exec /bin/sleep 60",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id() as libc::pid_t;
+        let mut verifying = false;
+        let error = track_staged_with(
+            &dir,
+            child,
+            || verifying = true,
+            |_reap| Err(io::Error::other("thread quota exhausted")),
+        )
+        .unwrap_err();
+        assert!(verifying);
+        assert_eq!(
+            error,
+            "Cannot start update helper reaper: thread quota exhausted"
+        );
+        // ECHILD distinguishes actual reaping from an exited, owned zombie.
+        assert_eq!(
+            unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) },
+            -1
+        );
+        assert_eq!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
     }
 
     #[test]

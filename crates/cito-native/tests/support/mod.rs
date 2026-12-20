@@ -529,17 +529,21 @@ impl Fixture {
             .stop()
             .unwrap_or_else(|error| panic!("Process cleanup failed: {error}"));
     }
+    /// Exit notification alone does not guarantee the capture threads saw EOF.
+    #[track_caller]
+    pub fn wait_for_exit(&self, index: usize, timeout: Duration) -> ExitStatus {
+        wait_for(timeout, || self.exited(index));
+        self.children.borrow_mut()[index]
+            .stop()
+            .unwrap_or_else(|error| panic!("Process cleanup failed: {error}"))
+    }
     pub fn command(&self, bin: &str, args: &[&str], input: &str) -> (bool, String, String) {
         let i = self.spawn(bin, args, &[]);
         if !input.is_empty() {
             self.send_raw(i, input.as_bytes());
         }
         self.eof(i);
-        wait_for(Duration::from_secs(30), || self.exited(i));
-        let success = self.children.borrow_mut()[i]
-            .stop()
-            .unwrap_or_else(|error| panic!("Process cleanup failed: {error}"))
-            .success();
+        let success = self.wait_for_exit(i, Duration::from_secs(30)).success();
         (success, self.output(i, false), self.output(i, true))
     }
     pub fn plugin(&self, bin: &str, mut request: Value) -> Value {

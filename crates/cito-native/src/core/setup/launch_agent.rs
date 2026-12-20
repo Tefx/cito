@@ -133,61 +133,6 @@ pub(super) fn publish(path: &Path, data: Option<&[u8]>) -> Result<(), String> {
     }
 }
 
-/// Run under the profile config lock. A failed callback restores the exact plist preimage.
-#[cfg(target_os = "macos")]
-pub fn with_launch_at_login<T>(
-    enabled: bool,
-    state: &Path,
-    home: &Path,
-    plugins: &LoadedPlugins,
-    commit: impl FnOnce() -> Result<T, String>,
-) -> Result<T, String> {
-    with_agent(
-        enabled,
-        state,
-        &config_path(state, home)?,
-        home,
-        plugins,
-        |agent, next| {
-            publish(&agent.path, next)?;
-            commit().map_err(
-                |primary| match publish(&agent.path, agent.previous.as_deref()) {
-                    Ok(()) => primary,
-                    Err(error) => format!("{primary}; LaunchAgent rollback failed: {error}"),
-                },
-            )
-        },
-    )
-}
-
-#[cfg(target_os = "macos")]
-fn with_agent<T>(
-    enabled: bool,
-    state: &Path,
-    config: &Path,
-    home: &Path,
-    plugins: &LoadedPlugins,
-    apply: impl FnOnce(Agent, Option<&[u8]>) -> Result<T, String>,
-) -> Result<T, String> {
-    let base = launch_agent_plist_path(home);
-    let parent = base.parent().unwrap();
-    if home.join("Library").is_symlink() || parent.is_symlink() {
-        return Err("LaunchAgent path cannot be a symlink".into());
-    }
-    if enabled {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let _lock = parent
-        .is_dir()
-        .then(|| super::publication::lock_destination(parent))
-        .transpose()?;
-    let agent = profile_agent(state, config, home)?;
-    let next = enabled
-        .then(|| render(state, config, home, plugins, &agent.label))
-        .transpose()?;
-    apply(agent, next.as_deref().map(str::as_bytes))
-}
-
 #[cfg(target_os = "macos")]
 pub(super) fn escape_xml(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -236,7 +181,24 @@ pub(in crate::core) fn commit_login_item<T>(
     commit: impl FnOnce() -> Result<T, String>,
 ) -> Result<(T, Result<LoginItemUpdate, String>), String> {
     #[cfg(target_os = "macos")]
-    return with_agent(enabled, state, config, home, plugins, |agent, next| {
+    {
+        let base = launch_agent_plist_path(home);
+        let parent = base.parent().unwrap();
+        if home.join("Library").is_symlink() || parent.is_symlink() {
+            return Err("LaunchAgent path cannot be a symlink".into());
+        }
+        if enabled {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let _lock = parent
+            .is_dir()
+            .then(|| super::publication::lock_destination(parent))
+            .transpose()?;
+        let agent = profile_agent(state, config, home)?;
+        let rendered = enabled
+            .then(|| render(state, config, home, plugins, &agent.label))
+            .transpose()?;
+        let next = rendered.as_deref().map(str::as_bytes);
         let committed = commit()?;
         let changed = agent.previous.as_deref() != next;
         let update = if changed || next.is_some() {
@@ -251,7 +213,7 @@ pub(in crate::core) fn commit_login_item<T>(
                 changed,
             }),
         ))
-    });
+    }
     #[cfg(target_os = "linux")]
     {
         let unit = user_unit(state, home)?;

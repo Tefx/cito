@@ -461,26 +461,31 @@ pub fn run_setup_cli(args: &[String]) {
                 }
                 return Ok(false);
             }
-            let config = if disconnect_all {
+            if disconnect_all {
                 let target = crate::support::publication_target(&config_path)?;
                 let before = ConfigSnapshot::read(&config_path)?;
                 let config =
                     daemon_control_config(&state_dir, &config_path, &home_dir, Some(&before))?;
-                if crate::plugins::probe_daemon_health(&config).is_none() {
+                let receipt = if crate::plugins::probe_daemon_health(&config).is_none() {
                     // Do not start a daemon just to remove data it may not be able to open.
-                    println!(
-                        "{}",
-                        disconnect_offline(&config, &before, &target, purge_data)?
-                    );
-                    return Ok(false);
+                    disconnect_offline(&config, &before, &target, purge_data)?
+                } else {
+                    before.check_current(&config_path)?;
+                    cli::control_request_with_commit_receipt(&config, &action)?
+                };
+                if receipt["ok"] == false {
+                    if json_output {
+                        println!("{receipt}");
+                    }
+                    return Err(receipt["error"]
+                        .as_str()
+                        .map_or_else(|| receipt.to_string(), str::to_owned));
                 }
-                before.check_current(&config_path)?;
-                config
-            } else {
-                let (config, _) = crate::plugins::load_native_config()?;
-                crate::plugins::ensure_daemon(&config)?;
-                config
-            };
+                println!("{receipt}");
+                return Ok(false);
+            }
+            let (config, _) = crate::plugins::load_native_config()?;
+            crate::plugins::ensure_daemon(&config)?;
             let result = cli::control_request(&config, &action)?;
             if print_invite {
                 let host = &result["settings"]["host_hub"];

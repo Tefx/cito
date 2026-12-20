@@ -8807,12 +8807,22 @@ fn closed_loop_matrix_oidc_missing_and_role_forbidden_cover_four_surfaces() {
     let mut cycle = ClosedLoop::with_env(&f, &[("CITO_BROWSER_BIN", opener.to_str().unwrap())]);
 
     assert_row(&mut cycle, HubMatrixState::OidcMissing);
+    // The control can already have the right label while a Settings refresh
+    // still fences interaction. A test_control dispatched then is a no-op.
+    cycle.until(|s| {
+        let sign_in = s.settings("sign_in_inbox");
+        sign_in["text"] == "Sign In…" && sign_in["enabled"] == true && sign_in["hidden"] == false
+    });
     cycle.control("sign_in_inbox");
     wait(|| {
         f.home.join("authorization-url").exists() && f.frames(provider).contains(&json!("denied"))
     });
     assert_row(&mut cycle, HubMatrixState::OidcRoleForbidden);
     cycle.control("settings_tab:hubs");
+    cycle.until(|s| {
+        let switch = s.settings("login_hub:work");
+        switch["text"] == "Switch Account" && switch["enabled"] == true && switch["hidden"] == false
+    });
     cycle.control("login_hub:work");
     wait(|| f.home.join("authorization-url.retry").exists());
 }

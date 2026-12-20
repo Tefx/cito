@@ -1141,8 +1141,30 @@ pub fn format_status(payload: &Value) -> String {
     }
     text
 }
+const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub fn control_request(config: &NativeConfig, action: &Value) -> Result<Value, String> {
-    control_request_for(config, action, Duration::from_secs(30))
+    control_request_for(config, action, CONTROL_REQUEST_TIMEOUT)
+}
+
+pub(super) fn control_request_with_commit_receipt(
+    config: &NativeConfig,
+    action: &Value,
+) -> Result<Value, String> {
+    match request_control(config, action, CONTROL_REQUEST_TIMEOUT)? {
+        Ok(value) => Ok(value),
+        Err(rejection)
+            if rejection.receipt["ok"] == false && rejection.receipt["committed"] == true =>
+        {
+            Ok(rejection.receipt)
+        }
+        Err(rejection) => Err(rejection.error),
+    }
+}
+
+struct ControlRejection {
+    receipt: Value,
+    error: String,
 }
 
 fn control_request_for(
@@ -1150,6 +1172,14 @@ fn control_request_for(
     action: &Value,
     timeout: Duration,
 ) -> Result<Value, String> {
+    request_control(config, action, timeout)?.map_err(|rejection| rejection.error)
+}
+
+fn request_control(
+    config: &NativeConfig,
+    action: &Value,
+    timeout: Duration,
+) -> Result<Result<Value, ControlRejection>, String> {
     let response = crate::plugins::http_post_json(
         config.daemon_port,
         "/control",
@@ -1158,9 +1188,13 @@ fn control_request_for(
     )?;
     let value: Value = serde_json::from_str(&response.body).map_err(|e| e.to_string())?;
     if response.status != 200 || value["ok"] == false {
-        return Err(value["error"].as_str().unwrap_or(&response.body).to_owned());
+        let error = value["error"].as_str().unwrap_or(&response.body).to_owned();
+        return Ok(Err(ControlRejection {
+            receipt: value,
+            error,
+        }));
     }
-    Ok(value)
+    Ok(Ok(value))
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
