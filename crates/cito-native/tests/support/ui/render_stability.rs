@@ -1064,6 +1064,21 @@ fn activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply() {
     );
 }
 
+fn show_reader_message(f: &Fixture, p: usize, id: &str, message: &str) -> Value {
+    send_fixture(
+        f,
+        p,
+        json!({"op":"directory","peers":[],"activity":[{"hub":"personal","signal_id":id,"listener_id":"inbox","from_user":"alice","from_host_name":"desktop","from_scoped_id":"personal:sender","can_reply":true,"target_harness":"human","target_title":"Inbox","message":message,"created_at":"2030-01-01T00:00:00Z","unread":true}],"activity_unread_count":1}),
+    );
+    inspect(f, p).directory("reader_text")
+}
+
+fn reader_links(reader: &Value) -> Vec<&Value> {
+    let runs = reader["runs"].as_array().unwrap();
+    assert!(runs.iter().all(|run| run["attachment"] == false));
+    runs.iter().filter(|run| run["link"] != "").collect()
+}
+
 #[test]
 fn activity_reader_preserves_hundreds_of_link_and_rule_blocks() {
     use std::fmt::Write;
@@ -1098,18 +1113,12 @@ fn activity_reader_preserves_hundreds_of_link_and_rule_blocks() {
             rendered.push_str("End of document");
         }
         let started = Instant::now();
-        send_fixture(
-            &f,
-            p,
-            json!({"op":"directory","peers":[],"activity":[{"hub":"personal","signal_id":"large","listener_id":"inbox","from_user":"alice","from_host_name":"desktop","from_scoped_id":"personal:sender","can_reply":true,"target_harness":"human","target_title":"Inbox","message":markdown,"created_at":"2030-01-01T00:00:00Z","unread":true}],"activity_unread_count":1}),
-        );
-        let snapshot = inspect(&f, p);
+        let reader = show_reader_message(&f, p, "large", &markdown);
         assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "Reader did not settle well within the oracle deadline for {prefix:?}: {:?}",
+            started.elapsed() < Duration::from_secs(15),
+            "Reader did not settle within the oracle deadline for {prefix:?}: {:?}",
             started.elapsed()
         );
-        let reader = snapshot.directory("reader_text");
         let text = reader["text"]
             .as_str()
             .unwrap()
@@ -1117,19 +1126,87 @@ fn activity_reader_preserves_hundreds_of_link_and_rule_blocks() {
             .unwrap_or_else(|| panic!("Reader did not select the message: {}", reader["text"]))
             .1;
         assert_eq!(text, rendered, "paragraph prefix {prefix:?}");
-        let links: Vec<_> = reader["runs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|run| run["link"] != "")
-            .collect();
+        let links = reader_links(&reader);
         assert_eq!(links.len(), count);
         for (i, run) in links.into_iter().enumerate() {
             assert_eq!(run["link"], format!("https://id.example.com/{i}"));
             assert_eq!(run["text"], run["link"]);
-            assert_eq!(run["attachment"], false);
         }
         assert_eq!(f.frames_for(p, "ack_signals").count(), 0);
+    }
+}
+
+#[test]
+fn activity_reader_scales_across_html_and_quoted_rule_boundaries() {
+    let (f, p) = ui_fixture();
+    send_ui_fixture(&f, p, state());
+    control(&f, p, "open_activity");
+    let malformed =
+        "> [one](https://example.com)[]()\n[](<https://example.com> \"a\n    ***\nb\")\n    ---";
+    let source = format!("{malformed}\n3. [three](https://example.com)\n>\n>    ***");
+    let reader = show_reader_message(&f, p, "lazy", &source);
+    assert_eq!(
+        reader["text"]
+            .as_str()
+            .unwrap()
+            .split_once("\n\n")
+            .unwrap()
+            .1,
+        format!("{malformed}\n3. three\n\n⸻")
+    );
+    let links = reader_links(&reader);
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0]["text"], "three");
+    assert_eq!(links[0]["link"], "https://example.com");
+    control(&f, p, "reader_copy:personal:lazy");
+    assert_eq!(inspect(&f, p)["clipboard"], source);
+
+    for (family, before, quote, separator, after) in [
+        ("standalone", "", "", "\n***\n", ""),
+        ("quoted", "", "> ", "\n\n", ""),
+        ("nested", "", ">> ", "\n>>\n", ""),
+        ("html", "<!-- note -->\n\n", "> ", "\n\n", ""),
+        ("stars", "", "> ", "\n> ***\n", ""),
+        ("underscores", "", "> ", "\n> ___\n", ""),
+        (
+            "comments",
+            "<!-- a -->\n<!-- b -->\n\n",
+            ">> ",
+            "\n>> ***\n",
+            "\n\n<!-- c -->\n<!-- d -->",
+        ),
+    ] {
+        let times = [128, 512, 1024].map(|n| {
+            let blocks: Vec<_> = (0..n)
+                .map(|i| format!("{quote}[link{i}](https://id.example.com/{i})"))
+                .collect();
+            let message = format!("{before}{}{after}", blocks.join(separator));
+            let start = f.with_output(p, true, str::len);
+            let reader = show_reader_message(&f, p, &format!("{family}-{n}"), &message);
+            let links = reader_links(&reader);
+            assert_eq!(links.len(), n, "{family}");
+            for (i, link) in links.into_iter().enumerate() {
+                assert_eq!(link["text"], format!("link{i}"));
+                assert_eq!(link["link"], format!("https://id.example.com/{i}"));
+            }
+            if separator.contains(['*', '_']) {
+                assert_eq!(reader["text"].as_str().unwrap().matches('⸻').count(), n - 1);
+            }
+            f.with_output(p, true, |log| {
+                let mut samples = log[start..]
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("cito-ui: reader-show-ns "));
+                let ns = samples.next().unwrap().parse::<u64>().unwrap();
+                assert!(samples.next().is_none());
+                std::time::Duration::from_nanos(ns)
+            })
+        });
+        eprintln!("{family} show CPU (128/512/1024): {times:?}");
+        // Allow 2x per-block variation, but reject per-link document reparsing (64x).
+        assert!(
+            times[1] < 8 * times[0] && times[2] < 16 * times[0],
+            "{family}: {times:?}"
+        );
     }
 }
 

@@ -576,7 +576,6 @@ final class MessageReaderView: NSView {
         // in a lazy continuation. A column outside the physical line is not a
         // safe place to compose otherwise independent document probes.
         lazy var canBatch = runs.allSatisfy { run in
-            guard !(run.inlinePresentationIntent ?? []).contains(.blockHTML) else { return false }
             guard let position = run.markdownSourcePosition else { return true }
             return lines.indices.contains(position.endLine - 1) &&
                 position.endColumn <= lines[position.endLine - 1].utf8.count
@@ -602,20 +601,24 @@ final class MessageReaderView: NSView {
         func standaloneLine(_ line: Int, first: Int, end: Int, depth: Int) -> Bool {
             func separates(_ line: Substring, _ neighbor: AttributedString.Runs.Run?) -> Bool {
                 if blank(line) { return true }
-                if depth > 0 { return afterQuotePrefix(line, depth: depth).map(blank) == true }
-                // A dash line may also be a Setext underline.
+                guard let tail = afterQuotePrefix(line, depth: depth) else { return false }
+                if blank(tail) { return true }
+                // A dash line may also be a Setext underline at any quote depth.
+                let marker = tail.drop { $0 == " " }
                 return neighbor?.presentationIntent?.components.first?.kind == .thematicBreak &&
-                    line.first != "-" && ruleMarker(line)
+                    quoteDepth(neighbor?.presentationIntent) == depth && marker.first != "-" && ruleMarker(marker)
             }
             return (line == 1 || separates(lines[line - 2], first > 0 ? runs[first - 1] : nil)) &&
                    (line == lines.count || separates(lines[line], end < runs.count ? runs[end] : nil))
         }
         // Compose isolated paragraph boundaries at their original quote depth.
         // A missing, displaced, or interfering fence invalidates the batch.
-        lazy var batchFences: Set<Int> = {
+        struct Fence: Hashable {
+            let line, block, depth: Int
+        }
+        lazy var batchFences: Set<Fence> = {
             guard canBatch else { return [] }
-            var fences: [(line: Int, block: Int, depth: Int)] = []
-            var eligible = Set<Int>()
+            var fences: [Fence] = []
             for (index, block) in blockRuns.enumerated() {
                 let first = block.lowerBound, end = block.upperBound
                 let intent = runs[first].presentationIntent
@@ -627,17 +630,19 @@ final class MessageReaderView: NSView {
                       standaloneLine(line, first: first, end: end, depth: depth),
                       block.allSatisfy({ positions[$0] == line...line && runs[$0].imageURL == nil }),
                       lines[line - 1].contains("[") || runs[block].contains(where: { $0.link != nil }) else { continue }
-                if runs[first].markdownSourcePosition == nil && line > 1 {
-                    let lower = (line: line - 1, block: index, depth: depth)
+                // A comment may merge with an adjacent HTML run. Leave only
+                // that boundary to the individual Foundation probe.
+                if runs[first].markdownSourcePosition == nil && line > 1,
+                   first == 0 || runs[first - 1].inlinePresentationIntent?.contains(.blockHTML) != true {
+                    let lower = Fence(line: line - 1, block: index, depth: depth)
                     if let last = fences.last, last.line >= lower.line {
                         guard last == lower else { return [] }
                     } else { fences.append(lower) }
                 }
-                if line < lines.count {
+                if line < lines.count, end == runs.count || runs[end].inlinePresentationIntent?.contains(.blockHTML) != true {
                     guard line > (fences.last?.line ?? 0) else { return [] }
-                    fences.append((line, index + 1, depth))
+                    fences.append(Fence(line: line, block: index + 1, depth: depth))
                 }
-                eligible.insert(index + 1)
             }
             guard !fences.isEmpty else { return [] }
             var probe = String()
@@ -656,7 +661,7 @@ final class MessageReaderView: NSView {
             var previous: PresentationIntent?
             for run in check.runs {
                 let text = String(String.UnicodeScalarView(check[run.range].unicodeScalars))
-                if run.inlinePresentationIntent?.contains(.blockHTML) == true {
+                if run.inlinePresentationIntent?.contains(.blockHTML) == true && text.contains(fenceToken) {
                     // Foundation can coalesce consecutive HTML comments into
                     // one run, including an upper and a lower fence.
                     for marker in text.split(separator: "\n") {
@@ -674,7 +679,7 @@ final class MessageReaderView: NSView {
                 runIndex += 1
             }
             guard fenceIndex == fences.count, runIndex == baseline.count else { return [] }
-            return eligible
+            return Set(fences)
         }()
         func plainScalars(_ attr: AttributedString) -> Int {
             attr.runs.reduce(0) { count, run in
@@ -716,8 +721,10 @@ final class MessageReaderView: NSView {
             case .paragraph, .header:
                 if span.contains("[") || runs[first..<end].contains(where: { $0.link != nil || $0.imageURL != nil }) {
                     func preservesBlock(after line: Int) -> Bool {
-                        if openLine == closeLine, batchFences.contains(ordinal) { return true }
-                        guard let check = fenceProbe(afterLine: line, quoteDepth: quoteDepth(intent)) else { return false }
+                        let depth = quoteDepth(intent)
+                        if openLine == closeLine,
+                           batchFences.contains(Fence(line: line, block: line == closeLine ? ordinal : index, depth: depth)) { return true }
+                        guard let check = fenceProbe(afterLine: line, quoteDepth: depth) else { return false }
                         return signatures(of: check, throughBlock: ordinal, beforeFence: line == closeLine)
                             .elementsEqual(baseline.prefix { $0.block <= ordinal })
                     }
@@ -952,6 +959,13 @@ final class MessageReaderView: NSView {
 
     func show(_ item: ActivityItem?, waiting: Bool, commands: [Action], owner: ActionOwner? = nil, list: NSView?) {
         let changed = identity != item?.activityIdentity
+        #if CITO_HEADLESS_ORACLE
+        // Measure uncached AppKit work, excluding scheduling delays and snapshot IPC.
+        let start = Companion.isHeadless && changed && item != nil ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : nil
+        defer {
+            if let start { diagnostic("reader-show-ns \(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start)") }
+        }
+        #endif
         let ownerChanged = actionOwner != owner
         actionOwner = owner
         identity = item?.activityIdentity
