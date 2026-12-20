@@ -89231,6 +89231,7 @@ phases:
     - crates/cito-native/src/core/daemon/projection.rs
     depends_on:
     - v113.swift-monoliths-and-state
+    - v113.fix-swift-draft
     - v113.rust-hub-and-state
     - v113.rust-daemon-monoliths
     - v113.rust-setup-login-activity
@@ -89298,6 +89299,60 @@ phases:
     depends_on:
     - v113.test-harness-and-consolidation
     agent: gate-reviewer
+  - id: v113.fix-swift-draft
+    name: Fix Swift hasUnsavedDrafts Delivery-Mode Draft Guard (SurfaceStates.swift)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [FIX-SWIFT-DRAFT] `src/macos/SurfaceStates.swift:264` (`hasUnsavedDrafts`):
+      include `$0.deliveryModeDraft != nil` alongside `!$0.drafts.isEmpty` (`settingsChannels.editors.values.contains
+      { !$0.drafts.isEmpty || $0.deliveryModeDraft != nil }`) so an unsaved delivery-mode
+      draft blocks automatic `confirm_staged_restart {confirm:true}` during staged
+      update prompts (`src/macos/CompanionProjection.swift:95`).
+
+      - Check any sibling `hasUnsavedDrafts` / draft-check helpers in `src/macos/SurfaceStates.swift`
+      for symmetric closure.
+
+
+      Boundary:
+
+      - Owner: frontend-engineer on branch ux/experience-rebuild only.
+
+      - scope.allowed_paths: ["src/macos/SurfaceStates.swift"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/**", "plugins/**",
+      "bin/**", "packaging/**"]
+
+      - Rollback class: git revert of worktree commit.
+
+
+      Admit:
+
+      - Debug and release Swift `-O -warnings-as-errors -typecheck` pass with 0 warnings,
+      and `cargo test --locked --test native -- update_recovery_retries_the_failed_operation_and_delivery_mode_requires_restart_approval`
+      passes.
+
+
+      Recovery:
+
+      - If the test exposes a secondary draft-tracking gap outside `src/macos/SurfaceStates.swift`,
+      report exact `path:line` counterexample without mutating blocked paths.'
+    verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck
+      -DCITO_HEADLESS_ORACLE src/macos/*.swift && swiftc -O -warnings-as-errors -target
+      arm64-apple-macos13.0 -typecheck $(ls src/macos/*.swift | grep -v HeadlessOracle.swift)
+      && cargo test --locked --test native -- update_recovery_retries_the_failed_operation_and_delivery_mode_requires_restart_approval
+    refs:
+    - src/macos/SurfaceStates.swift
+    - src/macos/CompanionProjection.swift
+    - crates/cito-native/tests/support/ui/settlement.rs
+    depends_on:
+    - v113.swift-monoliths-and-state
+    agent: frontend-engineer
 - id: v114
   name: 'V114 Domain A Remediation: Security, Auth, Identity, Hub, SQLite & Protocol
     Boundaries (B1-01..B1-12) [REQUIRES_SKILL: dse-closure]'
