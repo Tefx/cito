@@ -3,7 +3,6 @@ use super::{
     wake_daemon, DaemonService,
 };
 use crate::core::identity::string;
-use crate::plugins::resolve_package_root;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -122,6 +121,12 @@ pub(super) struct UiChild {
     pub(super) writer: thread::JoinHandle<()>,
 }
 
+pub(super) fn ui_launch_enabled() -> bool {
+    std::env::var("CITO_DISABLE_UI").as_deref() != Ok("1")
+        && (cfg!(target_os = "macos") || std::env::var_os("CITO_UI_BINARY").is_some())
+}
+
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn resolve_ui_binary(
     root: &std::path::Path,
     explicit: Option<std::path::PathBuf>,
@@ -136,13 +141,14 @@ pub(super) fn resolve_ui_binary(
 }
 
 pub(super) fn spawn_ui(service: Arc<Mutex<DaemonService>>) -> Option<UiChild> {
-    if std::env::var("CITO_DISABLE_UI").ok().as_deref() == Some("1") {
+    if !ui_launch_enabled() {
         return None;
     }
-    let bin = resolve_ui_binary(
-        &resolve_package_root(),
-        std::env::var_os("CITO_UI_BINARY").map(std::path::PathBuf::from),
-    )?;
+    let explicit = std::env::var_os("CITO_UI_BINARY").map(std::path::PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let bin = resolve_ui_binary(&crate::plugins::resolve_package_root(), explicit)?;
+    #[cfg(not(target_os = "macos"))]
+    let bin = explicit.filter(|path| path.is_file())?;
     spawn_ui_binary(service, &bin)
 }
 

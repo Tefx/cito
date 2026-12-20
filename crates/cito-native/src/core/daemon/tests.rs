@@ -10786,6 +10786,7 @@ thread_local! {
     static HTTP_ATTRIBUTION_TRACE: std::cell::RefCell<Option<HttpAttributionTrace>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn observe_http_peer_lookup() {
     HTTP_ATTRIBUTION_TRACE.with_borrow_mut(|trace| {
         if let Some(trace) = trace {
@@ -10961,6 +10962,48 @@ finally:
             "{scenario}"
         );
         previous_pid = pid;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn local_http_keeps_endpoint_hints_separate_from_peer_attribution() -> Result<(), String> {
+    use std::io::Write;
+    let (_dir, service) = TestService::local()?;
+    let (endpoint, auth) = http_endpoint(&service.config)?;
+    let service = Arc::new(Mutex::new(service.into_inner()));
+    let _cleanup = ServiceCleanup {
+        service: service.clone(),
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let bound = listener.local_addr().map_err(|e| e.to_string())?;
+    for pid in [None, Some(std::process::id())] {
+        let mut client = std::net::TcpStream::connect(bound).map_err(|e| e.to_string())?;
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .map_err(|e| e.to_string())?;
+        let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+            "name":"cito_status", "_meta":{"endpoint_pid":pid,"_http_client":1}
+        }})
+        .to_string();
+        write!(client, "POST /mcp HTTP/1.1\r\nHost: {bound}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).map_err(|e| e.to_string())?;
+        let (stream, _) = listener.accept().map_err(|e| e.to_string())?;
+        HTTP_ATTRIBUTION_TRACE
+            .with_borrow_mut(|trace| *trace = Some(HttpAttributionTrace::default()));
+        super::http_actions::handle_http(stream, service.clone(), &endpoint);
+        let trace = HTTP_ATTRIBUTION_TRACE
+            .with_borrow_mut(Option::take)
+            .unwrap();
+        let response = crate::plugins::read_http_response(&mut client)?;
+        assert_eq!(response.status, 200, "{}", response.body);
+        assert_eq!(trace.requests, [(None, 0)]);
+        if let Some(pid) = pid {
+            assert_eq!(
+                crate::support::caller_pid_hint(&json!({"endpoint_pid":pid}), true)?,
+                Some(pid)
+            );
+        }
     }
     Ok(())
 }

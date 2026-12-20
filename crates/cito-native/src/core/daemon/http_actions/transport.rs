@@ -179,6 +179,7 @@ fn owns_http_peer_socket(
 
 #[cfg(not(target_os = "macos"))]
 fn peer_pid(_: &TcpStream) -> Option<u32> {
+    // Caller-supplied endpoint hints are not transport attribution.
     None
 }
 

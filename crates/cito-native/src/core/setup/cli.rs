@@ -5,7 +5,9 @@ use super::integration::{
     apply_plugin_setup, inspect_setup_json, plugin_setup_actions, should_setup_harness,
     try_inspect_plugin_setup, IntegrationRemoval,
 };
-use super::launch_agent::{inspect_profile, set_launch_at_login, with_launch_at_login};
+use super::launch_agent::commit_login_item;
+#[cfg(target_os = "macos")]
+use super::launch_agent::{inspect_profile, set_launch_at_login};
 #[cfg(target_os = "macos")]
 use super::relocation;
 use super::removal::{
@@ -108,8 +110,18 @@ fn setup_mcp_url(
 
 pub fn run_setup_cli(args: &[String]) {
     let run = || -> Result<bool, String> {
+        #[cfg(not(target_os = "macos"))]
+        if let Some(flag) = args
+            .iter()
+            .map(|arg| arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag))
+            .find(|flag| matches!(*flag, "--build-app" | "--open-app"))
+        {
+            return Err(format!(
+                "{flag} is macOS-only; use `cito daemon` or `cito setup --login-item`"
+            ));
+        }
+        #[cfg(target_os = "macos")]
         if args == ["--open-app"] {
-            #[cfg(target_os = "macos")]
             if relocation::intercept()? {
                 return Ok(false);
             }
@@ -117,7 +129,13 @@ pub fn run_setup_cli(args: &[String]) {
             crate::core::config::with_config_lock(&config.config_path, || {
                 let (_, _, rest) = read_normalized_config(&config.config_path)?;
                 if let Some(enabled) = config::read_launch_at_login(rest.get("launch_at_login"))? {
-                    if !enabled || !inspect_profile(&config.state_dir, &config.home_dir) {
+                    if !enabled
+                        || !inspect_profile(
+                            &config.state_dir,
+                            &config.config_path,
+                            &config.home_dir,
+                        )
+                    {
                         set_launch_at_login(
                             enabled,
                             &config.state_dir,
@@ -767,7 +785,7 @@ pub fn run_setup_cli(args: &[String]) {
         if hub_trust.is_some()
             && (url.as_deref() == Some("local://") || explicit_name.as_deref() == Some("local"))
         {
-            return Err("Use --share-trust to set trust for Share This Mac".into());
+            return Err("Use --share-trust to set trust for local Hub sharing".into());
         }
         let trust_only = hub_trust.is_some()
             && !set_default
@@ -795,7 +813,7 @@ pub fn run_setup_cli(args: &[String]) {
             }
             match found {
                 Some((_, profile)) if profile["url"] == "local://" => {
-                    return Err("Use --share-trust to set trust for Share This Mac".into())
+                    return Err("Use --share-trust to set trust for local Hub sharing".into())
                 }
                 Some((name, _)) => Some(name.as_str()),
                 None if url.is_none() => return Err("Unknown Hub for --trust".into()),
@@ -1110,22 +1128,51 @@ pub fn run_setup_cli(args: &[String]) {
                 )),
             }
         };
-        let config_action = if let Some(enabled) = launch_at_login.filter(|_| !dry_run) {
+        let (config_action, login_item) = if let Some(enabled) =
+            launch_at_login.filter(|_| !dry_run)
+        {
             let canonical = crate::support::publication_target(&config_path)?;
-            config::with_config_lock(&canonical, || {
+            let (action, update) = config::with_config_lock(&canonical, || {
                 let saved = config::read_config_text(&canonical)?;
                 let change = transform(saved.as_deref())?;
-                with_launch_at_login(enabled, &state_dir, &home_dir, &plugins, || {
-                    mutate_locked("cito", &canonical, false, Some(0o600), |old| {
-                        if old != saved.as_deref() {
-                            return Err("Configuration changed during LaunchAgent update".into());
+                commit_login_item(
+                    enabled,
+                    &state_dir,
+                    &config_path,
+                    &home_dir,
+                    &plugins,
+                    || {
+                        mutate_locked("cito", &canonical, false, Some(0o600), |old| {
+                            if old != saved.as_deref() {
+                                return Err("Configuration changed during login item update".into());
+                            }
+                            Ok(change)
+                        })
+                    },
+                )
+            })?;
+            (
+                action,
+                update.map(|update| {
+                    update.changed.then(|| SetupAction {
+                        target: "cito".into(),
+                        path: update.path.display().to_string(),
+                        status: "updated".into(),
+                        backup_path: None,
+                        detail: if enabled {
+                            "Installed login item"
+                        } else {
+                            "Removed login item"
                         }
-                        Ok(change)
+                        .into(),
                     })
-                })
-            })?
+                }),
+            )
         } else {
-            mutate_file("cito", &config_path, dry_run, Some(0o600), transform)?
+            (
+                mutate_file("cito", &config_path, dry_run, Some(0o600), transform)?,
+                Ok(None),
+            )
         };
 
         let committed = !dry_run && matches!(config_action.status.as_str(), "created" | "updated");
@@ -1147,6 +1194,21 @@ pub fn run_setup_cli(args: &[String]) {
         };
 
         let mut actions = vec![config_action];
+        match login_item {
+            Ok(update) => actions.extend(update),
+            Err(error) => {
+                let error = format!("Configuration saved; login item update failed: {error}");
+                emit_setup_result(
+                    &config_path,
+                    &resolved_default_hub,
+                    false,
+                    &actions,
+                    json_output,
+                    Err(&error),
+                );
+                return Err(error);
+            }
+        }
         if !dry_run && !remove_hubs.is_empty() {
             let (config, _) = crate::plugins::load_native_config().map_err(&saved_error)?;
             crate::plugins::ensure_daemon(&config).map_err(&saved_error)?;

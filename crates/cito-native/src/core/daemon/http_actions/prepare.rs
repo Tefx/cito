@@ -590,19 +590,31 @@ impl DaemonService {
             }
             "set_launch_at_login" => {
                 let enabled = action["enabled"] == true;
-                self.mutate_config(|raw| {
-                    set_launch_at_login(
-                        enabled,
-                        &self.config.state_dir,
-                        &self.config.home_dir,
-                        &self.plugins,
-                    )?;
-                    crate::core::config::write_launch_at_login(
-                        raw.as_object_mut().unwrap(),
-                        Some(enabled),
-                    );
-                    Ok(())
-                })?;
+                let ((), update) = self.mutate_config_with_publisher(
+                    |raw| {
+                        crate::core::config::write_launch_at_login(
+                            raw.as_object_mut().ok_or("Config must be an object")?,
+                            Some(enabled),
+                        );
+                        Ok(())
+                    },
+                    |target, bytes| {
+                        crate::setup::commit_login_item(
+                            enabled,
+                            &self.config.state_dir,
+                            &self.config.config_path,
+                            &self.config.home_dir,
+                            &self.plugins,
+                            || Self::publish_config(target, bytes, || Ok(())),
+                        )
+                    },
+                )?;
+                return Ok(ToolCall::Ready(committed_projection(
+                    json!({"ok":true}),
+                    update
+                        .map(drop)
+                        .map_err(|error| format!("Login item update failed: {error}")),
+                )));
             }
             "refresh_available" => {
                 self.refresh_available()?;

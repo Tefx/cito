@@ -520,9 +520,9 @@ impl DaemonService {
                 if incomplete {
                     let diagnostic = if committed { "warning" } else { "error" };
                     value[diagnostic] = if committed {
-                        json!(format!("Removed on this Mac: {}", outcomes.len()))
+                        json!(format!("Removed on this host: {}", outcomes.len()))
                     } else {
-                        json!("Stop failed. No changes were saved on this Mac.")
+                        json!("Stop failed. No changes were saved on this host.")
                     };
                     for (label, errors) in [
                         ("Local stop incomplete", local_errors),

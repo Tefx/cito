@@ -39,21 +39,23 @@ const SETUP_USAGE: &str = "Usage: cito setup [options]
   --enable <id> | --disable <id>    Connect or disconnect an app integration
   --share-hub | --no-share-hub      Enable or disable sharing the local Hub
   --share-port <port>              Set the local Hub sharing port
-  --share-trust trusted|untrusted  Set trust for Share This Mac HTTP ingress
+  --share-trust trusted|untrusted  Set trust for local Hub sharing over HTTP
   --login-item | --no-login-item    Enable or disable launch at login
   --invite <invite> | --print-invite
-  --build-app [path] | --open-app
+  --build-app [path] | --open-app  Build or open the app (macOS only)
   --disconnect-all                 Stop local agent listeners and remove their integrations
   --uninstall                      Also stop the daemon and remove Cito-managed runtime files
     [--purge-data]                  Explicitly delete local history, inbox data, and credentials
 
 Disconnect and uninstall retain local data unless you pass --purge-data.
 Use the package manager to uninstall a package-managed app.
+Linux is CLI-only: run `cito daemon` directly, or use `cito setup --login-item`
+for startup through the systemd user manager. The daemon itself does not require systemd.
 Use --enable <id> again to repair one integration, or --force to replace a
 conflicting registration. Mutating setup can migrate legacy configuration.
 CITO_STATE_DIR and CITO_CONFIG_PATH select the profile; CITO_PLUGIN_PATH and
 CITO_PLUGIN_DIR override plugin discovery. CITO_HOST_NAME overrides the saved name.
-A saved change does not confirm a live reload. Follow the app's reload guidance.
+A saved change does not confirm a live reload; check the command's result.
 
 Other options: --dry-run (preview, no writes or daemon startup), --force, --json";
 

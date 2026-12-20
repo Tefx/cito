@@ -168,7 +168,7 @@ pub(super) fn lan_advertised_host(bind: &str) -> String {
     "127.0.0.1".into()
 }
 
-pub(super) const OWN_HUB_ERROR: &str = "INVALID_INPUT: This invite code belongs to this Mac's own shared Hub (already active as 'local'). Paste it in Cito on your other Mac to connect.";
+pub(super) const OWN_HUB_ERROR: &str = "INVALID_INPUT: This invite code belongs to this host's own shared Hub (already active as 'local'). Use it in Cito on another host to connect.";
 
 pub(super) fn is_own_host_hub_url(url_str: &str, address: Option<SocketAddr>) -> bool {
     let Some(address) = address else {

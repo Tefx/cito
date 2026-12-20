@@ -236,7 +236,7 @@ pub fn inspect_setup_json(
         "harnesses": harnesses,
         "host_name": identity::host_name_status(rest_obj.get("host_name").and_then(Value::as_str), None),
         "host_hub": host_hub,
-        "launchAtLogin": inspect_profile(state_dir,home_dir),
+        "launchAtLogin": inspect_profile(state_dir, config_path, home_dir),
     })
 }
 

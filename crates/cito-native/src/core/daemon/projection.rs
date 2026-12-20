@@ -19,7 +19,7 @@ use crate::core::{
     transport::{HubCapabilities, HubClient},
 };
 use crate::plugins::now_ms;
-use crate::setup::inspect_launch_at_login;
+use crate::setup::inspect_profile_login_item;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
@@ -937,7 +937,7 @@ impl DaemonService {
                 .flatten()
                 .map(String::from)
         };
-        let mut settings = json!({"apps":apps,"settings_hub":hub,"channel_inventory_error":channel_inventory_error,"hubs":hubs,"host_hub":{"enabled":host["enabled"].as_bool().unwrap_or(false),"running":running,"port":port,"endpoint_url":endpoint_url,"mcp_url":mcp(&endpoint_url),"tailscale_mcp_url":tailscale_url.as_deref().and_then(mcp),"lan_mcp_url":mcp(&lan_url),"tailscale_url":tailscale_url,"tailscale_invite_command":tailscale_invite_command,"lan_url":lan_url,"lan_invite_command":lan_invite_command,"token":token,"invite_command":invite_command,"auth_mode":host_hub_auth_mode(host),"trust":host["trust"].as_str().unwrap_or("untrusted"),"error":self.host_hub_error.as_ref().map(super::HostHubError::message)},"launch_at_login":inspect_launch_at_login(&self.config.home_dir)});
+        let mut settings = json!({"apps":apps,"settings_hub":hub,"channel_inventory_error":channel_inventory_error,"hubs":hubs,"host_hub":{"enabled":host["enabled"].as_bool().unwrap_or(false),"running":running,"port":port,"endpoint_url":endpoint_url,"mcp_url":mcp(&endpoint_url),"tailscale_mcp_url":tailscale_url.as_deref().and_then(mcp),"lan_mcp_url":mcp(&lan_url),"tailscale_url":tailscale_url,"tailscale_invite_command":tailscale_invite_command,"lan_url":lan_url,"lan_invite_command":lan_invite_command,"token":token,"invite_command":invite_command,"auth_mode":host_hub_auth_mode(host),"trust":host["trust"].as_str().unwrap_or("untrusted"),"error":self.host_hub_error.as_ref().map(super::HostHubError::message)},"launch_at_login":inspect_profile_login_item(&self.config.state_dir, &self.config.config_path, &self.config.home_dir)});
         settings["host_hub"]["action_error"] = json!(self
             .host_hub_error
             .as_ref()

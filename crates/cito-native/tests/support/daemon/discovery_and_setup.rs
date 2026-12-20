@@ -1,5 +1,23 @@
 use super::*;
 
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn reopen_ui_fails_fast_when_headless_without_an_override() {
+    use std::time::{Duration, Instant};
+
+    let f = Fixture::new(json!({}));
+    f.daemon(&[("CITO_DISABLE_UI", "0")]);
+    let start = Instant::now();
+    let (status, receipt) = f
+        .daemon_client()
+        .http("/control", &json!({"op":"reopen_ui"}));
+    assert!(start.elapsed() < Duration::from_secs(2), "{receipt}");
+    assert_eq!(status, 400, "{receipt}");
+    assert_eq!(receipt["error"], "UNAVAILABLE: UI is not connected");
+    assert_eq!(http(f.port, "/health", None).1["ok"], true);
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 fn cold_reopen_waits_for_ui_without_blocking_health() {
     let f = Fixture::new(json!({}));
@@ -1068,6 +1086,120 @@ fn incomplete_update_work_cleanup_preserves_unknown_contents_but_settles_the_pur
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn setup_rejects_desktop_flags_before_profile_or_bundle_access() {
+    let mut f = Fixture::new(json!({}));
+    fs::write(&f.config, "not JSON").unwrap();
+    f.env.insert("CITO_STATE_DIR".into(), "".into());
+    let plist = cito_native::setup::launch_agent_plist_path(&f.home);
+    fs::create_dir_all(plist.parent().unwrap()).unwrap();
+    fs::write(&plist, "sentinel").unwrap();
+    let bundle = f.home.join("Cito.app");
+    let dest = bundle.to_str().unwrap();
+    let with_dest = format!("--build-app={dest}");
+    for flags in [
+        vec!["--open-app"],
+        vec!["--build-app", dest],
+        vec!["--dry-run", "--build-app", "--json"],
+        vec!["--status", &with_dest, "--json"],
+        vec![
+            "--json",
+            "--status",
+            "--dry-run",
+            "--open-app",
+            "--login-item",
+        ],
+    ] {
+        let mut args = vec!["setup"];
+        args.extend(flags);
+        let (ok, _, error) = f.command(NATIVE, &args, "");
+        assert!(
+            !ok && error.contains("macOS-only")
+                && error.contains("cito daemon")
+                && error.contains("cito setup --login-item"),
+            "{args:?}: {error}"
+        );
+    }
+    let (ok, help, _) = f.command(NATIVE, &["setup", "--help"], "");
+    assert!(ok && help.contains("Linux is CLI-only") && help.contains("macOS only"));
+    assert_eq!(fs::read_to_string(plist).unwrap(), "sentinel");
+    assert_eq!(fs::read_to_string(&f.config).unwrap(), "not JSON");
+    assert!(!bundle.exists() && !f.state.join("runtime").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_systemd_login_item_settles_without_user_bus_on_live_purge_and_uninstall() {
+    let mut f = Fixture::new(json!({}));
+    let xdg = f.home.join("config");
+    let bin = f.dir.join("commands");
+    for cmd in ["systemctl", "loginctl"] {
+        script(
+            &bin.join(cmd),
+            "#!/bin/sh\n: > \"$HOME/supervisor-invoked\"\nexit 1\n",
+        );
+    }
+    let path = f.env.get("PATH").unwrap();
+    f.env
+        .insert("PATH".into(), format!("{}:{path}", bin.display()));
+    f.env
+        .insert("XDG_CONFIG_HOME".into(), xdg.display().to_string());
+    let custom = f.home.join("custom.json");
+    fs::rename(&f.config, &custom).unwrap();
+    f.env
+        .insert("CITO_CONFIG_PATH".into(), custom.display().to_string());
+    f.config = custom;
+    let setup = |args: &[&str]| {
+        let (ok, out, err) = f.command(NATIVE, args, "");
+        assert!(ok, "{args:?}: {out} {err}");
+        (out, err)
+    };
+    let install = || {
+        let (_, advisory) = setup(&["setup", "--login-item", "--json"]);
+        assert!(advisory.contains(r#"loginctl enable-linger "$USER""#));
+        assert!(advisory.contains("not reloaded"));
+        assert_eq!(read_json(&f.config)["launch_at_login"], true);
+        let units = xdg.join("systemd/user");
+        let unit = fs::read_dir(&units)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "service"))
+            .unwrap();
+        let link = units
+            .join("default.target.wants")
+            .join(unit.file_name().unwrap());
+        let contents = fs::read_to_string(&link).unwrap();
+        for line in [
+            format!("ExecStart={}/bin/cito daemon", f.state.display()),
+            format!("Environment=CITO_STATE_DIR={}", f.state.display()),
+            format!("Environment=CITO_CONFIG_PATH={}", f.config.display()),
+            format!("Environment=CITO_DAEMON_PORT={}", f.port),
+        ] {
+            assert!(contents.lines().any(|actual| actual == line), "{contents}");
+        }
+        (unit, link)
+    };
+    let (unit, link) = install();
+    assert!(try_http(f.port, "/health", None).is_err()); // setup did not start a daemon
+    let daemon = f.daemon(&[]);
+    let health = http(f.port, "/health", None).1;
+    let (out, _) = setup(&["setup", "--disconnect-all", "--purge-data"]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["committed"],
+        true
+    );
+    assert!(read_json(&f.config).get("launch_at_login").is_none());
+    assert!(!unit.exists() && !link.is_symlink());
+    assert_eq!(http(f.port, "/health", None).1["pid"], health["pid"]);
+    assert_eq!(install(), (unit.clone(), link.clone()));
+    setup(&["setup", "--uninstall"]);
+    wait(|| f.exited(daemon));
+    assert!(!unit.exists() && !link.is_symlink());
+    assert!(!f.home.join("supervisor-invoked").exists());
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 fn setup_open_app_restores_only_a_requested_login_item() {
     let f = Fixture::new(json!({"global_shortcut":"disabled"}));
@@ -3718,8 +3850,10 @@ fn cli_validation_dry_run_and_selective_harness_configuration() {
             "--json",
             "--no-login-item",
         ],
+        #[cfg(target_os = "macos")]
         vec!["setup", "--dry-run", "--build-app", "--json"],
         vec!["setup", "--status", "--json"],
+        #[cfg(target_os = "macos")]
         vec!["setup", "--status", "--build-app", "--json"],
         vec!["setup", "--invite", "https://hub.example.com", "--dry-run"],
         vec!["setup", "--disconnect-all", "--purge-data", "--dry-run"],

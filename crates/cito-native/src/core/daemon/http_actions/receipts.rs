@@ -201,15 +201,14 @@ impl DaemonService {
                         "STALE_GENERATION: Configuration target changed during disconnect".into(),
                     );
                 }
-                if purge {
-                    crate::setup::validate_purge_target(&config, &target)?;
-                    set_launch_at_login(false, &config.state_dir, &config.home_dir, &plugins)?;
-                    let _publication = crate::core::login::ACCOUNT_PUBLICATION
-                        .lock()
-                        .map_err(|_| "Login lock poisoned")?;
-                    before.reset_hubs_locked(&config.config_path, &target)?;
-                }
-                Ok(removal.apply())
+                let warning = if purge {
+                    crate::setup::reset_purge_config(&config, before, &target, &plugins)?
+                } else {
+                    None
+                };
+                let mut actions = removal.apply();
+                actions.extend(warning);
+                Ok(actions)
             });
             guard = owner
                 .lock()
@@ -219,7 +218,7 @@ impl DaemonService {
             for p in plugins.agent_plugins() {
                 s.invalidate_setup(&p.id);
             }
-            match removed.and_then(|actions| {
+            match removed.map(|actions| {
                 if let Ok(value) = &mut result {
                     for action in actions
                         .into_iter()
@@ -235,8 +234,14 @@ impl DaemonService {
                 s.begin_disconnect(purge)
             }) {
                 Err(error) => result = Err(error),
-                Ok(None) => {}
-                Ok(Some(workers)) => {
+                Ok(Err(error)) if !purge => result = Err(error),
+                Ok(Err(error)) => {
+                    result = Ok(
+                        json!({"ok":false,"committed":true,"error":format!("RESET_INCOMPLETE: Configuration reset committed; could not begin local data purge: {error}")}),
+                    );
+                }
+                Ok(Ok(None)) => {}
+                Ok(Ok(Some(workers))) => {
                     // The reset owns admission until all retired workers have exited.
                     let s = (*guard).borrow_mut();
                     let mut activity = s.session_activity.take();

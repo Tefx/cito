@@ -99,7 +99,7 @@ pub(super) fn run_daemon_inner(
     let mut poll_requested = true;
     let mut poll_worker: Option<thread::JoinHandle<()>> = None;
     let mut ui_backoff = crate::support::RetryBackoff::default();
-    let mut ui_retry = (std::env::var("CITO_DISABLE_UI").as_deref() != Ok("1")).then(Instant::now);
+    let mut ui_retry = ui_ipc::ui_launch_enabled().then(Instant::now);
     let mut ui_started = Instant::now();
     let serving = 'running: loop {
         if shutdown_requested() {

@@ -1,7 +1,7 @@
 use super::action::{cleanup_warning, SetupAction};
 use super::app_bundle::resolve_app_bundle_path;
 use super::integration::IntegrationRemoval;
-use super::launch_agent::{inspect_profile, set_launch_at_login, with_launch_at_login};
+use super::launch_agent::remove_login_item;
 use crate::core::{
     cli,
     config::{read_normalized_config, ConfigSnapshot},
@@ -181,6 +181,37 @@ pub(in crate::core) fn validate_purge_target(
     Ok(())
 }
 
+/// Called with the profile config lock held. Report login item failures as
+/// post-commit cleanup warnings; a stale item must not prevent recovery.
+pub(in crate::core) fn reset_purge_config(
+    config: &crate::plugins::NativeConfig,
+    before: &ConfigSnapshot,
+    target: &Path,
+    plugins: &LoadedPlugins,
+) -> Result<Option<SetupAction>, String> {
+    validate_purge_target(config, target)?;
+    {
+        let _publication = crate::core::login::ACCOUNT_PUBLICATION
+            .lock()
+            .map_err(|_| "Login lock poisoned")?;
+        before.reset_hubs_locked(&config.config_path, target)?;
+    }
+    Ok(remove_login_item(
+        &config.state_dir,
+        &config.config_path,
+        &config.home_dir,
+        plugins,
+    )
+    .err()
+    .map(|error| {
+        cleanup_warning(
+            "cito",
+            &config.state_dir,
+            &format!("Login item removal failed: {error}"),
+        )
+    }))
+}
+
 pub(super) fn disconnect_offline(
     config: &crate::plugins::NativeConfig,
     before: &ConfigSnapshot,
@@ -200,20 +231,16 @@ pub(super) fn disconnect_offline(
         if crate::support::publication_target(&config.config_path)? != target {
             return Err("STALE_GENERATION: Configuration target changed during disconnect".into());
         }
-        if purge {
-            validate_purge_target(config, target)?;
-        }
         let plugins = crate::plugins::load_plugins_readonly(dir);
         let mut actions = if purge {
-            Vec::new()
+            reset_purge_config(config, before, target, &plugins)?
+                .into_iter()
+                .collect()
         } else {
             retire_offline(config, &plugins)?
         };
         actions.extend(IntegrationRemoval::preflight(&plugins).apply());
         if purge {
-            with_launch_at_login(false, dir, &config.home_dir, &plugins, || {
-                before.reset_hubs_locked(&config.config_path, target)
-            })?;
             finish_data_purge(dir, purge_database_files(dir)).map_err(|e| {
                 format!(
                     "RESET_INCOMPLETE: Configuration reset committed; local data purge failed: {e}"
@@ -277,7 +304,7 @@ pub fn uninstall_setup_native(
                     "cito",
                     state_dir,
                     &receipt,
-                    "Stop this Mac's agent listeners",
+                    "Stop this host's agent listeners",
                 );
                 if stop.status == "warning" {
                     actions.push(stop);
@@ -350,15 +377,20 @@ pub fn uninstall_setup_native(
                     .join(p.file_name().ok_or("Missing filename")?),
             )
         };
-        if inspect_profile(state_dir, home_dir) {
-            let plist_path = set_launch_at_login(false, state_dir, home_dir, plugins)?;
-            actions.push(SetupAction {
+        match remove_login_item(state_dir, config_path, home_dir, plugins) {
+            Ok(Some(path)) => actions.push(SetupAction {
                 target: "cito".to_string(),
-                path: plist_path.to_string_lossy().to_string(),
+                path: path.to_string_lossy().to_string(),
                 status: "updated".to_string(),
                 backup_path: None,
-                detail: "Removed LaunchAgent plist".to_string(),
-            });
+                detail: "Removed login item".to_string(),
+            }),
+            Ok(None) => (),
+            Err(error) => actions.push(cleanup_warning(
+                "cito",
+                state_dir,
+                &format!("Login item removal failed: {error}"),
+            )),
         }
 
         for (sub, label) in [

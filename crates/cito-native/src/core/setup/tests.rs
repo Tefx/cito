@@ -1,7 +1,8 @@
+#[cfg(target_os = "macos")]
+use super::launch_agent::escape_xml;
 use super::*;
 use super::{
-    app_bundle::build_mac_app_bundle_from_root, launch_agent::escape_xml, publication::Candidate,
-    removal::deferred_detach,
+    app_bundle::build_mac_app_bundle_from_root, publication::Candidate, removal::deferred_detach,
 };
 use crate::core::primitives::CITO_VERSION;
 use crate::plugins::{random_hex, staged_plugins_dir, LoadedPlugins};
@@ -1565,6 +1566,7 @@ fn uninstall_uses_configured_port_unlistens_and_waits_before_removal() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn launch_agent_profiles_do_not_clobber_each_other_or_follow_links() {
     let (root, plugins) = fixture();
@@ -1596,6 +1598,157 @@ fn launch_agent_profiles_do_not_clobber_each_other_or_follow_links() {
     assert_eq!(fs::read_to_string(sentinel).unwrap(), "untouched");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn launch_agent_changes_only_after_successful_config_commit() {
+    let (root, plugins) = fixture();
+    let _cleanup = Candidate(root.clone());
+    let state = root.join("state");
+    let config = root.join("external.json");
+    let plist = launch_agent_plist_path(&root);
+    let ((), update) = commit_login_item(true, &state, &config, &root, &plugins, || {
+        assert!(!plist.exists());
+        fs::write(&config, b"{}").map_err(|e| e.to_string())
+    })
+    .unwrap();
+    assert_eq!(update.unwrap().path, plist);
+    let contents = fs::read(&plist).unwrap();
+    let failed = commit_login_item(false, &state, &config, &root, &plugins, || {
+        assert_eq!(fs::read(&plist).unwrap(), contents);
+        Err::<(), _>("config commit failed".into())
+    });
+    assert_eq!(failed.err().as_deref(), Some("config commit failed"));
+    assert_eq!(fs::read(&plist).unwrap(), contents);
+    let ((), removal) = commit_login_item(false, &state, &config, &root, &plugins, || {
+        assert_eq!(fs::read(&plist).unwrap(), contents);
+        fs::write(&config, b"{\"launch_at_login\":false}").map_err(|e| e.to_string())
+    })
+    .unwrap();
+    assert!(removal.unwrap().changed && !plist.exists());
+}
+
+#[test]
+fn setup_systemd_user_unit_scopes_profiles_and_publishes_after_config() {
+    use super::systemd::UserUnit;
+    let (root, _) = fixture();
+    let _cleanup = Candidate(root.clone());
+    let root = fs::canonicalize(root).unwrap();
+    let default = root.join(".cito");
+    let default_unit = UserUnit::new(&default, &root, None).unwrap();
+    assert_eq!(
+        default_unit.path,
+        root.join(".config/systemd/user/cito-daemon.service")
+    );
+    assert_eq!(
+        UserUnit::new(&default, &root, Some(Path::new("relative")))
+            .unwrap()
+            .path,
+        default_unit.path
+    );
+    let default_text = default_unit
+        .render(&default.join("config.json"), None)
+        .unwrap();
+    assert!(default_text.contains(&format!(
+        "\nExecStart={} daemon\n",
+        default.join("bin/cito").display()
+    )));
+    assert!(default_text.contains(
+        "\nEnvironment=CITO_DISABLE_UI=1\nRestart=no\n\n[Install]\nWantedBy=default.target\n"
+    ));
+    assert!(
+        !default_text.contains("CITO_STATE_DIR")
+            && !default_text.contains("CITO_CONFIG_PATH")
+            && !default_text.contains("CITO_DAEMON_PORT")
+    );
+
+    let xdg = root.join("settings");
+    let state = root.join("work %i");
+    let alias = root.join("alias");
+    std::os::unix::fs::symlink(&state, &alias).unwrap();
+    let unit = UserUnit::new(&state, &root, Some(&xdg)).unwrap();
+    assert_eq!(
+        UserUnit::new(&alias, &root, Some(&xdg)).unwrap().path,
+        unit.path
+    );
+    assert_ne!(
+        UserUnit::new(&root.join("other"), &root, Some(&xdg))
+            .unwrap()
+            .path,
+        unit.path
+    );
+    let stem = unit.path.file_stem().unwrap().to_str().unwrap();
+    let hash = stem.strip_prefix("cito-daemon-").unwrap();
+    assert_eq!(hash.len(), 64);
+    assert!(hash.bytes().all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(unit.path.parent().unwrap(), xdg.join("systemd/user"));
+    let config = root.join("profile \"work\".json");
+    let rendered = unit.render(&config, Some(54321)).unwrap();
+    assert!(rendered.contains("work %%i/bin/cito\" daemon\n"));
+    assert!(rendered.contains("Environment=\"CITO_STATE_DIR="));
+    assert!(rendered.contains("profile \\\"work\\\".json\"\n"));
+    assert!(rendered.contains("\nEnvironment=CITO_DAEMON_PORT=54321\n"));
+
+    let failed = unit.change_after(Some(&rendered), || Err::<(), _>("config failed".into()));
+    assert_eq!(failed.err().as_deref(), Some("config failed"));
+    assert!(!unit.path.exists() && !unit.link.is_symlink());
+    let ((), result) = unit
+        .change_after(Some(&rendered), || {
+            assert!(!unit.path.exists() && !unit.link.is_symlink());
+            fs::write(&config, b"{}").map_err(|e| e.to_string())
+        })
+        .unwrap();
+    assert!(result.unwrap().changed && unit.enabled());
+    assert_eq!(fs::read_to_string(&unit.link).unwrap(), rendered);
+    assert_eq!(
+        fs::read_link(&unit.link).unwrap(),
+        Path::new("..").join(unit.path.file_name().unwrap())
+    );
+    let ((), result) = unit.change_after(Some(&rendered), || Ok(())).unwrap();
+    assert!(!result.unwrap().changed);
+    // The wants entry can outlive a missing unit; disable must still remove it.
+    fs::remove_file(&unit.path).unwrap();
+    assert!(!unit.enabled() && unit.link.is_symlink());
+    let ((), result) = unit.change_after(None, || Ok(())).unwrap();
+    assert!(result.unwrap().changed && !unit.link.is_symlink());
+    fs::write(&unit.path, "foreign unit").unwrap();
+    assert!(unit
+        .change_after::<()>(Some(&rendered), || panic!("must preflight foreign units"))
+        .is_err());
+    assert_eq!(fs::read_to_string(&unit.path).unwrap(), "foreign unit");
+}
+
+#[test]
+fn setup_systemd_user_manager_advises_without_a_bus_or_confirmed_linger() {
+    use super::systemd::{refresh_advice, user_bus_available};
+    let (root, _) = fixture();
+    let _cleanup = Candidate(root.clone());
+    assert!(!user_bus_available(Some(&root), None));
+    for enabled in [true, false] {
+        let notices = refresh_advice(enabled, false, |_, _| panic!("no bus means no commands"))
+            .collect::<Vec<_>>();
+        assert!(notices[0].contains("not reloaded"));
+        assert_eq!(
+            notices
+                .get(1)
+                .is_some_and(|msg| msg.contains(r#"loginctl enable-linger "$USER""#)),
+            enabled
+        );
+    }
+    let socket = std::os::unix::net::UnixListener::bind(root.join("bus")).unwrap();
+    assert!(user_bus_available(Some(&root), None));
+    drop(socket);
+    let noticed = refresh_advice(true, true, |program, args| match program {
+        "systemctl" => {
+            assert_eq!(args, ["--user", "--no-ask-password", "daemon-reload"]);
+            Some(vec![])
+        }
+        "loginctl" => Some(b"yes\n".to_vec()),
+        _ => panic!("unexpected program: {program}"),
+    });
+    assert_eq!(noticed.count(), 0);
+    assert_eq!(refresh_advice(true, true, |_, _| None).count(), 2);
+}
+
 #[test]
 fn staging_and_purge_protect_profile_identity_and_foreign_bundles() {
     let (root, mut plugins) = fixture();
@@ -1619,6 +1772,7 @@ fn staging_and_purge_protect_profile_identity_and_foreign_bundles() {
     assert_eq!(fs::read_to_string(app.join("sentinel")).unwrap(), "foreign");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn launch_agent_preserves_nondefault_config_path() {
     let (root, _) = fixture();
@@ -1655,6 +1809,8 @@ fn launch_agent_preserves_nondefault_config_path() {
         layout["AssociatedBundleIdentifiers"],
         json!(["one.tefx.cito"])
     );
+    assert_eq!(layout["KeepAlive"], false);
+    assert_eq!(layout["RunAtLoad"], true);
     assert_eq!(layout["ProgramArguments"][0], "/bin/sh");
     assert_eq!(layout["ProgramArguments"][4], json!(state.join("bin/cito")));
     let expected = expected.to_string_lossy();

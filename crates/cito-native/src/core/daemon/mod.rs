@@ -27,6 +27,7 @@ use std::fs;
 use std::net::TcpListener;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -565,6 +566,16 @@ impl DaemonService {
         action: impl FnOnce(&mut Value) -> Result<(), String>,
         before_publish: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
+        self.mutate_config_with_publisher(action, |target, bytes| {
+            Self::publish_config(target, bytes, before_publish)
+        })
+    }
+
+    fn mutate_config_with_publisher<T>(
+        &self,
+        action: impl FnOnce(&mut Value) -> Result<(), String>,
+        publish: impl FnOnce(&Path, &[u8]) -> Result<T, String>,
+    ) -> Result<T, String> {
         if let Some(parent) = self.config.config_path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -610,16 +621,24 @@ impl DaemonService {
                 repair_default_hub(&mut raw);
             }
             let rendered = serde_json::to_string_pretty(&raw).map_err(|e| e.to_string())?;
-            // Take the account fence last: validation can resolve endpoints. Neither
-            // DNS nor post-commit cancellation/drain may hold this mutex.
-            let _publication = crate::core::login::ACCOUNT_PUBLICATION
-                .lock()
-                .map_err(|_| "Login lock poisoned")?;
-            before_publish()?;
-            crate::support::atomic_write_with_mode(&target, rendered.as_bytes(), Some(0o600))?;
-            Ok(())
+            publish(&target, rendered.as_bytes())
         })
     }
+
+    fn publish_config(
+        target: &Path,
+        bytes: &[u8],
+        before_publish: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        // Take the account fence last: validation can resolve endpoints. Neither
+        // DNS nor post-commit cancellation/drain may hold this mutex.
+        let _publication = crate::core::login::ACCOUNT_PUBLICATION
+            .lock()
+            .map_err(|_| "Login lock poisoned")?;
+        before_publish()?;
+        crate::support::atomic_write_with_mode(target, bytes, Some(0o600))
+    }
+
     fn cancel_logins(&self) {
         // Wake callback and lock waits before joining workers. Do not acquire
         // publication locks here: login workers release them before re-entering service.

@@ -231,7 +231,7 @@ impl ToolCall {
                             "sessions"
                         };
                         let summary = if result["warning"].is_null() {
-                            "Stopped on this Mac. "
+                            "Stopped on this host. "
                         } else {
                             ""
                         };

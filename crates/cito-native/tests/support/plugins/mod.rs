@@ -151,9 +151,19 @@ fn cold_start_client_waits_for_peer_after_its_daemon_loses_the_owner_lock() {
 #[test]
 fn concurrent_stale_handover_keeps_the_peers_current_daemon() {
     let f = Fixture::new(json!({}));
-    let stale = f.spawn("/bin/sleep", &["20"], &[]);
-    let health = json!({"ok":true,"pid":f.pid(stale),"stateDir":f.state,"version":"0.0.0"});
     let endpoint = std::net::TcpListener::bind(("127.0.0.1", f.port)).unwrap();
+    // Advertise a stale version through the scripted health endpoint, but use a
+    // real daemon of the same installation for the process provenance check.
+    let stale_port = port();
+    let stale = f.spawn(
+        NATIVE,
+        &["daemon"],
+        &[("CITO_DAEMON_PORT", &stale_port.to_string())],
+    );
+    wait(|| {
+        try_http(stale_port, "/health", None).is_ok_and(|(_, health)| health["pid"] == f.pid(stale))
+    });
+    let health = json!({"ok":true,"pid":f.pid(stale),"stateDir":f.state,"version":"0.0.0"});
     let caller = f.spawn(NATIVE, &["mcp-stdio"], &[]);
     reply_health(health_probe(&endpoint), &health);
     let revalidation = health_probe(&endpoint);

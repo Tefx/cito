@@ -1866,6 +1866,7 @@ pub fn ensure_daemon(config: &NativeConfig) -> Result<(), String> {
 }
 
 fn spawn_daemon(config: &NativeConfig) -> Result<std::process::Child, String> {
+    // CLI startup and version handover work independently of any login manager.
     let exe = env::current_exe().map_err(|e| e.to_string())?;
     let mut cmd = stdio_only_command(&stable_path(&exe)).map_err(|e| e.to_string())?;
     cmd.arg("daemon")

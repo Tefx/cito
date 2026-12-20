@@ -1865,7 +1865,7 @@ fn ui_invites_and_config_mutations_validate_before_persistent_effects() {
     );
     assert!(!ok);
     assert!(
-        err.contains("This invite code belongs to this Mac's own shared Hub"),
+        err.contains("This invite code belongs to this host's own shared Hub"),
         "{err}"
     );
     let port = hosted["port"].as_u64().unwrap();
@@ -1890,7 +1890,7 @@ fn ui_invites_and_config_mutations_validate_before_persistent_effects() {
         let (status, error) =
             f.action(json!({"op":"paste_hub_invite","invite":invite.to_string()}));
         assert_eq!(status, 400, "{host}: {error}");
-        assert_eq!(error["error"], "INVALID_INPUT: This invite code belongs to this Mac's own shared Hub (already active as 'local'). Paste it in Cito on your other Mac to connect.");
+        assert_eq!(error["error"], "INVALID_INPUT: This invite code belongs to this host's own shared Hub (already active as 'local'). Use it in Cito on another host to connect.");
         assert_eq!(fs::read(&f.config).unwrap(), committed);
         let (ok, out, err) = f.command(
             NATIVE,
@@ -1899,7 +1899,7 @@ fn ui_invites_and_config_mutations_validate_before_persistent_effects() {
         );
         assert!(!ok, "{host}: {out}");
         assert!(
-            err.contains("This invite code belongs to this Mac's own shared Hub")
+            err.contains("This invite code belongs to this host's own shared Hub")
                 && !err.contains("INVALID_INPUT:"),
             "{host}: {err}"
         );

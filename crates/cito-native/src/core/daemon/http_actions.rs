@@ -20,7 +20,7 @@ use crate::core::{
     identity::{listener_id, resolve_explicit_hub_name, string},
 };
 use crate::plugins::{apply_hub_url_override, now_ms};
-use crate::setup::{apply_plugin_setup, ensure_single_plugin_staged, set_launch_at_login};
+use crate::setup::{apply_plugin_setup, ensure_single_plugin_staged};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::fs;
@@ -382,8 +382,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
 ) -> Result<Value, String> {
     let op = string(action, "op");
     if op == "reopen_ui" {
-        let wait = (std::env::var("CITO_DISABLE_UI").as_deref() != Ok("1"))
-            .then_some(Duration::from_secs(5));
+        let wait = super::ui_ipc::ui_launch_enabled().then_some(Duration::from_secs(5));
         return reopen_ui(owner, action.get("request_id"), ui, wait);
     }
     let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
