@@ -269,8 +269,31 @@ impl PreparedHubServer {
         }
     }
 }
-fn http_json(stream: &mut TcpStream, status: u16, body: &Value) -> std::io::Result<()> {
-    crate::core::http_boundary::write_json(stream, status, body.to_string().as_bytes())
+// A response write is terminal. A short write closes the socket; never append a second status line.
+fn http_json(stream: &mut TcpStream, status: u16, body: &Value) {
+    let _ = crate::core::http_boundary::write_json(stream, status, body.to_string().as_bytes());
+}
+
+fn frame_writer(stream: &TcpStream, expires_at: Option<f64>) -> DeadlineStream<'_> {
+    DeadlineStream::clamped(
+        stream,
+        std::time::Instant::now() + Duration::from_secs(2),
+        expires_at,
+    )
+}
+
+fn authenticated_response(
+    stream: &TcpStream,
+    expires_at: Option<f64>,
+    body: Option<Value>,
+) -> std::io::Result<()> {
+    let (status, body) = match body {
+        Some(value) => ("200 OK", value.to_string()),
+        None => ("202 Accepted", String::new()),
+    };
+    let mut out = frame_writer(stream, expires_at);
+    write!(out, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", body.len())?;
+    out.write_all(body.as_bytes())
 }
 
 fn http_error(stream: &mut TcpStream, err: &str) {
@@ -291,7 +314,7 @@ fn write_error(stream: &mut TcpStream, code: ErrorCode, message: &str, snapshot:
     if let Some(snapshot) = snapshot {
         error["snapshot"] = snapshot;
     }
-    let _ = http_json(stream, code.status(), &json!({"ok":false,"error":error}));
+    http_json(stream, code.status(), &json!({"ok":false,"error":error}));
 }
 pub(super) fn sse_wait(expires_at: Option<f64>, now: i64) -> Duration {
     let seconds = expires_at
@@ -313,7 +336,8 @@ fn serve_mcp(
         &head.headers,
     );
     let error = |stream: &mut TcpStream, status, message| {
-        http_json(stream, status, &json!({"error":message})).map_err(|e| e.to_string())
+        http_json(stream, status, &json!({"error":message}));
+        Ok(())
     };
     if let Err((status @ 403, message)) = boundary {
         return error(stream, status, message);
@@ -322,21 +346,21 @@ fn serve_mcp(
         return error(stream, 503, "MCP requires CITO_HUB_PUBLIC_URL in oidc mode");
     }
     let empty = |stream: &TcpStream, status: &str, headers: &str| {
-        write!(
-            DeadlineStream {
-                stream,
-                until: std::time::Instant::now() + Duration::from_secs(2)
-            },
+        let _ = write!(
+            frame_writer(stream, None),
             "HTTP/1.1 {status}\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n"
-        )
-        .map_err(|e| e.to_string())
+        );
+        Ok(())
     };
     if path != "/mcp" && auth.mcp_url().is_none_or(|url| path != url.path()) {
         let Some(body) = auth.protected_resource_metadata(path) else {
             return error(stream, 404, "Protected resource metadata not found");
         };
         return match head.method.as_str() {
-            "GET" => http_json(stream, 200, &body).map_err(|e| e.to_string()),
+            "GET" => {
+                http_json(stream, 200, &body);
+                Ok(())
+            }
             "OPTIONS" => empty(stream, "204 No Content", "Allow: GET, OPTIONS\r\n"),
             _ => empty(stream, "405 Method Not Allowed", "Allow: GET, OPTIONS\r\n"),
         };
@@ -368,10 +392,13 @@ fn serve_mcp(
     reader
         .read_exact(&mut body)
         .map_err(|_| "INVALID_INPUT: Incomplete MCP body")?;
-    match mcp::dispatch(engine, auth, &principal, &body) {
-        Some(response) => http_json(stream, 200, &response).map_err(|e| e.to_string()),
-        None => empty(stream, "202 Accepted", ""),
+    let expires_at = principal["token_expires_at"].as_f64();
+    if expires_at.is_some_and(|exp| sse_wait(Some(exp), now_ms()).is_zero()) {
+        return Err("AUTHORIZATION_VIOLATION: Token expired".into());
     }
+    let response = mcp::dispatch(engine, auth, &principal, &body);
+    let _ = authenticated_response(stream, expires_at, response);
+    Ok(())
 }
 
 fn handle_http(
@@ -399,7 +426,12 @@ fn handle_http(
             until: std::time::Instant::now() + Duration::from_secs(10),
         });
         let invalid = |stream: &mut TcpStream, status, message: &str| {
-            http_json(stream, status, &json!({"ok":false,"error":{"code":"INVALID_INPUT","message":format!("INVALID_INPUT: {message}")}})).map_err(|e| e.to_string())
+            http_json(
+                stream,
+                status,
+                &json!({"ok":false,"error":{"code":"INVALID_INPUT","message":format!("INVALID_INPUT: {message}")}}),
+            );
+            Ok(())
         };
         let head = match crate::core::http_boundary::read_head(&mut reader, 65_536) {
             Ok(head) => head,
@@ -428,8 +460,7 @@ fn handle_http(
                 &mut stream,
                 status,
                 &json!({"ok":false,"error":{"message":message}}),
-            )
-            .map_err(|e| e.to_string())?;
+            );
             return Ok(());
         }
         if path == "/" && method == "GET" {
@@ -448,12 +479,11 @@ fn handle_http(
 <p><strong>Have a Hub URL?</strong> Choose <strong>Add Hub</strong>, enter the Hub URL, and use the access method provided by your operator.</p>
 </main></body></html>"#
             );
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
-                .map_err(|e| e.to_string())?;
+            let _ = write!(frame_writer(&stream,None), "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             return Ok(());
         }
         if path == "/health" && method == "GET" {
-            http_json(&mut stream, 200, &auth.health()).map_err(|e| e.to_string())?;
+            http_json(&mut stream, 200, &auth.health());
             return Ok(());
         }
         let principal = auth.authenticate(&headers)?;
@@ -510,8 +540,11 @@ fn handle_http(
                 remote_ingress: Some(true),
             },
         )?;
-        http_json(&mut stream, 200, &json!({"ok":true,"result":result}))
-            .map_err(|e| e.to_string())?;
+        let _ = authenticated_response(
+            &stream,
+            principal["token_expires_at"].as_f64(),
+            Some(json!({"ok":true,"result":result})),
+        );
         Ok(())
     })();
     if let Err(err) = result {
@@ -530,7 +563,7 @@ fn serve_events(
     events: Subscription,
     expires_at: Option<f64>,
 ) -> Result<(), String> {
-    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache, no-transform\r\nConnection: keep-alive\r\n\r\n:ok\n\n").map_err(|e|e.to_string())?;
+    frame_writer(stream, expires_at).write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache, no-transform\r\nConnection: keep-alive\r\n\r\n:ok\n\n").map_err(|e|e.to_string())?;
     while running.load(Ordering::Acquire)
         && !engine.inner.closed.load(Ordering::SeqCst)
         && expires_at.is_none_or(|exp| now_ms().max(0) as f64 / 1000.0 < exp)
@@ -582,6 +615,7 @@ fn serve_events(
         if expires_at.is_some_and(|exp| now_ms().max(0) as f64 / 1000.0 >= exp) {
             break;
         }
+        let mut stream = frame_writer(stream, expires_at);
         match event {
             Ok(frame) => {
                 write!(stream, "data: {frame}\n\n").map_err(|e| e.to_string())?;
@@ -601,6 +635,51 @@ fn serve_events(
 #[cfg(test)]
 mod error_tests {
     use super::*;
+    #[test]
+    fn expired_frames_never_start_and_remote_protocol_is_validated() {
+        let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+        let engine = TestEngine(HubEngine::open(&dir).unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut socket, _) = listener.accept().unwrap();
+        for body in [None, Some(json!({"result":"private"}))] {
+            assert_eq!(
+                authenticated_response(&socket, Some(0.0), body)
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::TimedOut
+            );
+        }
+        assert!(serve_events(
+            &mut socket,
+            engine.0.clone(),
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(crate::support::WakePipe::new().unwrap()),
+            engine.subscribe(None).unwrap(),
+            Some(0.0)
+        )
+        .is_err());
+        drop(socket);
+        assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
+        let server = engine
+            .start_server(
+                "127.0.0.1",
+                0,
+                HubAuth::new("none", None, None, None).unwrap(),
+            )
+            .unwrap();
+        for (version, expected) in [("2025-11-25", 200), ("unsupported", 400)] {
+            let mut client = TcpStream::connect(server.address).unwrap();
+            write!(client,"POST /mcp HTTP/1.1\r\nHost: {}\r\nMCP-Protocol-Version: {version}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}",server.address).unwrap();
+            assert_eq!(
+                crate::plugins::read_http_response(&mut client)
+                    .unwrap()
+                    .status,
+                expected
+            );
+        }
+    }
+
     #[test]
     fn shared_hub_attributes_the_writer_not_the_reader_or_claimed_origin() {
         let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));

@@ -66,7 +66,7 @@ pub(super) fn stream_info(c: &Connection, name: &str) -> Result<Value, String> {
             one(c, "SELECT int_val FROM hub_meta WHERE key='kv_seq'", &[])?.unwrap_or(Value::Null);
         json!({"messages":count["messages"],"last_seq":rev["int_val"],"first_seq":if n(&count,"messages")==0{0}else{1},"bytes":0,"consumer_count":0})
     } else if name == SIGNALS {
-        one(c,"SELECT COUNT(*) AS messages,COALESCE(MAX(seq),0) AS last_seq,COALESCE(MIN(seq),0) AS first_seq,0 AS bytes,(SELECT COUNT(*) FROM hub_consumers) AS consumer_count FROM hub_signals",&[])?.unwrap_or(Value::Null)
+        one(c,"SELECT COUNT(*) AS messages,COALESCE(MAX(seq),0) AS last_seq,COALESCE(MIN(seq),0) AS first_seq,0 AS bytes,(SELECT COUNT(*) FROM hub_consumers) AS consumer_count FROM hub_signals WHERE created_ms>=?",&[json!(signal_cutoff(&config, now_ms()))])?.unwrap_or(Value::Null)
     } else {
         json!({"messages":0,"last_seq":0,"first_seq":0,"bytes":0,"consumer_count":0})
     };
@@ -140,6 +140,70 @@ pub(super) fn event_allowed(
         _ => Ok(false),
     }
 }
+pub(super) const IDEMPOTENCY_CONFLICT: &str =
+    "IDEMPOTENCY_CONFLICT: Key previously used for another publication";
+
+fn validate_sender(c: &Connection, from: &Value, caller: &Value) -> Result<(), String> {
+    use crate::core::identity::{canonical_node_id, listener_id_candidates, public_listener_id};
+    let denied = "PERMISSIONS_VIOLATION: sender identity mismatch";
+    if !principal_matches(s(from, "principal_id"), caller)
+        || from
+            .get("user")
+            .is_some_and(|user| user != &caller["owner_user"])
+    {
+        return Err(denied.into());
+    }
+    if from["listener_id"].is_null() {
+        return Ok(());
+    }
+    let supplied = from["listener_id"].as_str().ok_or(denied)?;
+    let id = canonical_node_id(supplied).map_err(|_| denied)?;
+    if supplied != id && supplied != public_listener_id(s(caller, "owner_user"), &id) {
+        return Err(denied.into());
+    }
+    let row = kv_row(c, &id)?.ok_or(denied)?;
+    let reg = parse(&row, "value");
+    if !principal_matches(s(&row, "principal_id"), caller)
+        || !principal_matches(s(&reg, "principal_id"), caller)
+        || reg["listener_id"] != id
+        || ["harness", "session_id"]
+            .iter()
+            .any(|field| from.get(*field).is_some_and(|value| value != &reg[*field]))
+        || from
+            .get("public_id")
+            .is_some_and(|value| value != &public_listener_id(s(caller, "owner_user"), &id))
+        || !listener_id_candidates(
+            caller,
+            required(&reg, "harness")?,
+            required(&reg, "session_id")?,
+        )
+        .contains(&id)
+    {
+        return Err(denied.into());
+    }
+    Ok(())
+}
+
+// A retry may propose a new signal ID. Everything else, including opaque payload
+// bytes, remains part of the original intent.
+fn same_intent(row: &Value, data: &Value, bytes: &[u8]) -> Result<bool, String> {
+    let original = stored_bytes(row, "data")?;
+    if original == bytes {
+        return Ok(true);
+    }
+    if !data["signal_id"].is_string() || !row["signal_id"].is_string() {
+        return Ok(false);
+    }
+    let Ok(mut saved) = serde_json::from_slice::<Value>(&original) else {
+        return Ok(false);
+    };
+    if !saved.is_object() {
+        return Ok(false);
+    }
+    saved["signal_id"] = data["signal_id"].clone();
+    Ok(saved == *data)
+}
+
 pub(super) fn publish_payload(
     c: &Connection,
     subject: &str,
@@ -157,29 +221,10 @@ pub(super) fn publish_payload(
     if crate::core::identity::same_node_id(s(&data["from"], "listener_id"), target) {
         return Err("SELF_SEND_FORBIDDEN: Cannot send to your own node".into());
     }
-    let target_row = kv_row(c, target)?;
-    if target_row.as_ref().is_some_and(|row| {
-        s(row, "scope") == "self"
-            && (oidc(caller) || raw.is_some() && data.get("target_generation").is_some())
-            && !caller.map_or_else(
-                || principal_ids_equal(s(row, "principal_id"), s(&data["from"], "principal_id")),
-                |p| principal_matches(s(row, "principal_id"), p),
-            )
-    }) {
-        return Err("FORBIDDEN_TARGET_SCOPE: target is private".into());
-    }
-    let mut registration = target_row.as_ref().map(|row| parse(row, "value"));
-    if registration
-        .as_ref()
-        .is_some_and(|reg| reg["human_paused"] == true)
+    if let Some(sender) =
+        caller.filter(|_| oidc(caller) && raw.is_some() && data.get("from").is_some())
     {
-        return Err("LISTENER_NOT_FOUND: Human inbox is paused".into());
-    }
-    if oidc(caller)
-        && data.get("from").is_some()
-        && !owns_principal(s(&data["from"], "principal_id"), caller)
-    {
-        return Err("PERMISSIONS_VIOLATION: sender principal mismatch".into());
+        validate_sender(c, &data["from"], sender)?;
     }
     let bytes = raw
         .map(std::borrow::Cow::Borrowed)
@@ -204,37 +249,64 @@ pub(super) fn publish_payload(
             }
         }
     }
-    let mcp_reg = registration.as_ref().filter(|reg| reg["harness"] == "mcp");
-    if let Some(reg) = mcp_reg {
-        mcp::admit_signal(reg, data)?;
-    }
-    let mcp_target = mcp_reg.is_some();
     let signal_id = data["signal_id"].as_str();
-    if let Some(id) = signal_id {
-        // BEGIN IMMEDIATE serializes admission across all writers, including upgraded databases.
-        if let Some(row) = one(c,"SELECT seq,subject,hex(data) AS data_hex FROM hub_signals WHERE signal_id=? ORDER BY seq LIMIT 1", &[json!(id)])? {
-            if row["subject"] != subject || stored_bytes(&row,"data")? != bytes.as_ref() {
-                return Err("INVALID_INPUT: signal_id already belongs to a different publication".into());
-            }
-            return Ok(json!({"stream":SIGNALS,"seq":row["seq"],"duplicate":true}));
-        }
-    }
+    let now = now_ms();
+    let sender = caller
+        .map(|p| s(p, "principal_id"))
+        .or_else(|| data["from"]["principal_id"].as_str());
     if let Some(mid) = msg_id {
         let config = stream_config(c, SIGNALS)?;
-        // Reusing an expired idempotency key is part of this publish, not storage pruning.
         c.execute(
             "UPDATE hub_signals SET msg_id=NULL WHERE msg_id=? AND created_ms<?",
-            &[json!(mid), json!(duplicate_cutoff(&config, now_ms()))],
+            &[json!(mid), json!(duplicate_cutoff(&config, now))],
         )?;
-        if let Some(row) = one(
-            c,
-            "SELECT seq FROM hub_signals WHERE msg_id=?",
-            &[json!(mid)],
-        )? {
-            return Ok(json!({"stream":SIGNALS,"seq":row["seq"],"duplicate":true}));
+        if let Some(row) = one(c,"SELECT seq,subject,signal_id,sender_principal_id,hex(data) AS data_hex FROM hub_signals WHERE msg_id=?", &[json!(mid)])? {
+            if row["subject"] != subject || row["sender_principal_id"] != json!(sender) && !owns_principal(s(&row,"sender_principal_id"),caller) {
+                return Err(IDEMPOTENCY_CONFLICT.into());
+            }
+            if !same_intent(&row,data,&bytes)? {
+                if signal_id.is_some() && row["signal_id"] == data["signal_id"] {
+                    return Err("INVALID_INPUT: signal_id already belongs to a different publication".into());
+                }
+                return Err(IDEMPOTENCY_CONFLICT.into());
+            }
+            return Ok(json!({"stream":SIGNALS,"seq":row["seq"],"signal_id":row["signal_id"],"duplicate":true}));
         }
     }
-    let now = now_ms();
+    // BEGIN IMMEDIATE serializes admission across all writers, including upgraded databases.
+    if let Some(id) = signal_id {
+        if let Some(row) = one(c,"SELECT seq,subject,sender_principal_id,hex(data) AS data_hex FROM hub_signals WHERE signal_id=? ORDER BY seq LIMIT 1", &[json!(id)])? {
+            if row["subject"] != subject || stored_bytes(&row,"data")? != bytes.as_ref() || oidc(caller) && !owns_principal(s(&row,"sender_principal_id"),caller) {
+                return Err("INVALID_INPUT: signal_id already belongs to a different publication".into());
+            }
+            let mut receipt = json!({"stream":SIGNALS,"seq":row["seq"],"duplicate":true});
+            if msg_id.is_some() {receipt["signal_id"] = json!(id);}
+            return Ok(receipt);
+        }
+    }
+    let target_row = kv_row(c, target)?;
+    if target_row.as_ref().is_some_and(|row| {
+        s(row, "scope") == "self"
+            && (oidc(caller) || raw.is_some() && data.get("target_generation").is_some())
+            && !caller.map_or_else(
+                || principal_ids_equal(s(row, "principal_id"), s(&data["from"], "principal_id")),
+                |p| principal_matches(s(row, "principal_id"), p),
+            )
+    }) {
+        return Err("FORBIDDEN_TARGET_SCOPE: target is private".into());
+    }
+    let mut registration = target_row.as_ref().map(|row| parse(row, "value"));
+    if registration
+        .as_ref()
+        .is_some_and(|reg| reg["human_paused"] == true)
+    {
+        return Err("LISTENER_NOT_FOUND: Human inbox is paused".into());
+    }
+    let mcp_reg = registration.as_ref().filter(|reg| reg["harness"] == "mcp");
+    if let Some(reg) = mcp_reg {
+        mcp::admit_signal(reg, data, sender)?;
+    }
+    let mcp_target = mcp_reg.is_some();
     // Versioned signals come from discovery and must not cross an attachment replacement.
     if mcp_target || raw.is_some() && data.get("target_generation").is_some() {
         let reg = registration
@@ -255,7 +327,7 @@ pub(super) fn publish_payload(
             "INSERT INTO hub_signals(subject,msg_id,signal_id,created_ms,sender_principal_id,remote_ingress,data) VALUES(?,?,?,?,?,?,{})",
             blob_literal(&bytes)
         ),
-        &[json!(subject), json!(msg_id), json!(signal_id), json!(now), data["from"]["principal_id"].as_str().into(),json!(context.remote_ingress)],
+        &[json!(subject), json!(msg_id), json!(signal_id), json!(now), json!(sender),json!(context.remote_ingress)],
     )?;
     let seq =
         one(c, "SELECT last_insert_rowid() AS seq", &[])?.unwrap_or(Value::Null)["seq"].clone();
@@ -264,7 +336,11 @@ pub(super) fn publish_payload(
     }
     audit(c, principal_id(caller), "send", target, &json!({"seq":seq}))?;
     events.push(json!({"type":"signal","seq":seq,"subject":subject,"created_ms":now,"data_b64":B64.encode(&bytes),"acked_at_ms":null,"remote_ingress":context.remote_ingress}));
-    Ok(json!({"stream":SIGNALS,"seq":seq,"duplicate":false}))
+    let mut receipt = json!({"stream":SIGNALS,"seq":seq,"duplicate":false});
+    if msg_id.is_some() {
+        receipt["signal_id"] = json!(signal_id);
+    }
+    Ok(receipt)
 }
 pub(super) fn consumer_owner(row: &Value, p: Option<&Value>) -> Result<(), String> {
     if row["stream"] != SIGNALS {
@@ -345,13 +421,16 @@ pub(super) fn claim(c: &Connection, p: &Value, caller: Option<&Value>) -> Result
     own(c, node, caller)?;
     let ids = ids(p)?;
     let now = now_ms();
-    let registration = kv_row(c, node)?.map(|row| parse(&row, "value"));
+    let mut registration = kv_row(c, node)?.map(|row| parse(&row, "value"));
     let incarnation = registration.as_ref().and_then(|reg| {
         let attachment = reg["channels"].get(channel)?;
-        let owner = attachment["owner_token"].as_str()?;
+        let owner = attachment["owner_token"]
+            .as_str()
+            .filter(|token| !token.is_empty())?;
         let generation = attachment
             .get("binding_generation")
             .unwrap_or(&reg["binding_generation"]);
+        generation.as_u64().filter(|g| *g > 0)?;
         Some((attachment, owner, generation))
     });
     // Older clients omit the expected incarnation. Still bind their stored lease
@@ -369,7 +448,13 @@ pub(super) fn claim(c: &Connection, p: &Value, caller: Option<&Value>) -> Result
             hash(&json!([channel, owner, generation]).to_string())
         )
     } else {
-        if p.get("owner_token").is_some() || p.get("binding_generation").is_some() {
+        if p.get("owner_token").is_some()
+            || p.get("binding_generation").is_some()
+            || !registration.as_mut().is_some_and(|reg| {
+                crate::core::lease::legacy_registration(reg)
+                    && authoritative_lease(reg, now as u64) == "ACTIVE"
+            })
+        {
             return Err("STALE_GENERATION: Wake attachment not found".into());
         }
         channel.to_owned()
@@ -437,15 +522,33 @@ pub(super) fn ack_with_audit(
     own(c, node, caller)?;
     let ids = ids(p)?;
     let now = now_ms();
-    let mut count = 0;
-    for id in &ids {
-        count+=c.execute("UPDATE hub_signals SET acked_at_ms=COALESCE(acked_at_ms,?),claimed_by_channel=NULL,claim_until_ms=NULL WHERE subject=? AND signal_id=?",&[json!(now),json!(format!("cito.signal.{node}")),json!(id)])?;
+    let rows = c.query("UPDATE hub_signals SET acked_at_ms=COALESCE(acked_at_ms,?),claimed_by_channel=NULL,claim_until_ms=NULL WHERE subject=? AND signal_id IN (SELECT value FROM json_each(?)) AND created_ms>=? RETURNING seq,signal_id,acked_at_ms",
+        &[json!(now),json!(format!("cito.signal.{node}")),json!(json!(ids).to_string()),json!(signal_cutoff(&stream_config(c,SIGNALS)?,now))])?;
+    let mut groups = std::collections::BTreeMap::<i64, Vec<&Value>>::new();
+    for row in &rows {
+        groups
+            .entry(n(row, "acked_at_ms"))
+            .or_default()
+            .push(&row["signal_id"]);
     }
-    audit(c, audit_pid, "ack", node, &json!({"acked_count":count}))?;
-    let data = json!({"type":"node_ack","node_id":node,"signal_ids":ids,"acked_at_ms":now,"channel_id":p["channel_id"]});
-    events
-        .push(json!({"type":"nc","subject":format!("cito.ack.{node}"),"data_b64":encoded(&data)}));
-    Ok(json!({"acked_count":count,"acked_at_ms":now,"signal_ids":ids}))
+    if !rows.is_empty() {
+        audit(
+            c,
+            audit_pid,
+            "ack",
+            node,
+            &json!({"acked_count":rows.len()}),
+        )?;
+    }
+    for (at, ids) in &groups {
+        let data = json!({"type":"node_ack","node_id":node,"signal_ids":ids,"acked_at_ms":at,"channel_id":p["channel_id"]});
+        events.push(
+            json!({"type":"nc","subject":format!("cito.ack.{node}"),"data_b64":encoded(&data)}),
+        );
+    }
+    Ok(
+        json!({"acked_count":rows.len(),"acked_at_ms":groups.keys().next_back(),"signal_ids":rows.iter().map(|row|&row["signal_id"]).collect::<Vec<_>>(),"node_id":node,"seqs":rows.iter().map(|row|&row["seq"]).collect::<Vec<_>>()}),
+    )
 }
 
 pub(super) fn max_seq(c: &Connection) -> Result<i64, String> {

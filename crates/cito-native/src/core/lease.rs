@@ -39,6 +39,15 @@ pub fn registration_now(registration: &Value, fallback: u64) -> u64 {
     registration["server_now_ms"].as_u64().unwrap_or(fallback)
 }
 
+/// Only pre-attachment registrations have a summary lease. An empty or malformed
+/// attachment map, including the result of pruning, is not a legacy registration.
+pub(crate) fn legacy_registration(reg: &Value) -> bool {
+    reg.get("channels").is_none()
+        && reg.get("device_generation_fences").is_none()
+        && reg["state"] == "ACTIVE"
+        && reg["updated_at_ms"].is_u64()
+}
+
 /// Pause affects Node availability, never device ownership or the retained profile.
 pub fn evaluate_node_lease(registration: &Value, now: u64) -> &'static str {
     if registration["human_paused"] == true {
@@ -47,11 +56,14 @@ pub fn evaluate_node_lease(registration: &Value, now: u64) -> &'static str {
     let now = registration_now(registration, now);
     let channels = registration["channels"].as_object();
     if channels.is_none() {
-        if registration["state"] != "ACTIVE" {
-            return "UNLISTENED";
-        }
-        let channel = json!({"state":"ACTIVE","updated_at_ms":registration["updated_at_ms"].as_u64().unwrap_or(now)});
-        return attachment_availability(&channel, now);
+        return if legacy_registration(registration) {
+            attachment_availability(
+                &json!({"state":"ACTIVE","updated_at_ms":registration["updated_at_ms"]}),
+                now,
+            )
+        } else {
+            "UNLISTENED"
+        };
     }
     let mut retained = false;
     let mut expired = false;
@@ -253,6 +265,14 @@ mod tests {
         }});
         reconcile_registration_state(&mut reg, 1_900_000);
         assert_eq!(reg["channels"], json!({}));
+        assert!(!legacy_registration(&reg));
+        for reg in [
+            json!({"state":"ACTIVE"}),
+            json!({"state":"ACTIVE","channels":null,"updated_at_ms":1}),
+            json!({"state":"ACTIVE","channels":{},"updated_at_ms":1}),
+        ] {
+            assert_eq!(evaluate_node_lease(&reg, 2), "UNLISTENED");
+        }
         assert_eq!(reg["state"], "UNLISTENED");
         assert_eq!(evaluate_node_lease(&reg, 1_900_001), "UNLISTENED");
         assert_eq!(

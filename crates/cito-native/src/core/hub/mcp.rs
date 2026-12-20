@@ -9,13 +9,24 @@ const RESULT_BUDGET: usize = MAX_RPC_BYTES - 1_048_576;
 // Leave space for session metadata (including the escaped description) and the result envelope.
 const POLL_PAGE_BUDGET: usize = RESULT_BUDGET - 16384;
 
-pub(super) fn admit_signal(reg: &Value, data: &Value) -> Result<(), String> {
+pub(super) fn admit_signal(reg: &Value, data: &Value, sender: Option<&str>) -> Result<(), String> {
+    if !data["signal_id"].as_str().is_some_and(|id| {
+        identity::valid_raw_id(id)
+            && !id.trim().is_empty()
+            && !id.chars().any(identity::is_single_line_control)
+    }) || !data["message"].is_string()
+    {
+        return Err(
+            "INVALID_INPUT: MCP delivery requires a valid signal_id and a string message".into(),
+        );
+    }
     if !matches_generation(data, reg) {
         return Err("STALE_GENERATION: target registration was replaced".into());
     }
     // The Hub's advertised name is at most 32 ASCII bytes. Reserve that scope and the largest row coordinates.
     let row = json!({"signal_id":data["signal_id"],"created_ms":i64::MAX,"seq":i64::MAX});
-    let item = mcp_app::signal(&"h".repeat(32), s(reg, "session_id"), &row, data);
+    let data = signal_data(data.clone(), sender);
+    let item = mcp_app::signal(&"h".repeat(32), s(reg, "session_id"), &row, &data);
     protocol::budgeted_tool_result(item, POLL_PAGE_BUDGET)
         .map(|_| ())
         .ok_or_else(|| "INVALID_INPUT: Signal exceeds MCP result budget".into())
@@ -477,7 +488,12 @@ fn find(
     let terms = tokens.iter().filter_map(|t| t.text()).collect::<Vec<_>>();
     let limit = protocol::json_integer_u64(&args["limit"]).unwrap_or(20) as usize;
     let mut hits = BTreeMap::new();
+    let mut humans = Vec::new();
+    let mut best = None;
     visit_directory(c, principal, now, |reg| {
+        if reg["harness"] == "human" {
+            humans.push(json!({"listener_id":reg["listener_id"],"owner_user":reg["owner_user"],"harness":"human","principal_id":reg["principal_id"]}));
+        }
         let host = |term: &str| {
             [s(&reg, "host_id"), s(&reg, "host_name")]
                 .iter()
@@ -517,16 +533,49 @@ fn find(
             s(&reg, "about"),
             host,
         ) {
-            hits.insert(
-                (tier, s(&reg, "listener_id").to_owned()),
-                projection(&reg, names.canonical, now),
-            );
+            let rank = tokens
+                .iter()
+                .filter_map(|token| match token {
+                    protocol::DirectoryToken::Address(_, protocol::NodeAddress::Human(handle)) => {
+                        identity::match_human_handle(
+                            handle,
+                            &reg,
+                            principal_matches(s(&reg, "principal_id"), principal),
+                        )
+                    }
+                    _ => None,
+                })
+                .min();
+            if rank < best {
+                return Ok(());
+            }
+            if rank > best {
+                hits.clear();
+                best = rank;
+            }
+            let mut projected = projection(&reg, names.canonical, now);
+            if reg["harness"] == "human" {
+                projected["principal_id"] = reg["principal_id"].clone();
+            }
+            hits.insert((tier, s(&reg, "listener_id").to_owned()), projected);
             if hits.len() > limit {
                 hits.pop_last();
             }
         }
         Ok(())
     })?;
+    for row in hits.values_mut().filter(|row| row["harness"] == "human") {
+        row["display_address"] = json!(identity::display_address_for(
+            names.canonical,
+            "",
+            row,
+            &humans,
+            principal
+        ));
+        if let Some(fields) = row.as_object_mut() {
+            fields.remove("principal_id");
+        }
+    }
     Ok(json!({"ok":true,"listeners":hits.into_values().collect::<Vec<_>>()}))
 }
 
@@ -556,12 +605,29 @@ fn send(
             return registration(id);
         }
         let mut found = None;
+        let mut best = None;
+        let mut tied = false;
         visit_directory(c, principal, now, |row| {
-            if matches(&row) && found.replace(row).is_some() {
-                return Err(ambiguous.into());
+            let rank = match &address {
+                protocol::NodeAddress::Human(handle) => identity::match_human_handle(
+                    handle,
+                    &row,
+                    principal_matches(s(&row, "principal_id"), principal),
+                ),
+                _ => matches(&row).then_some(identity::HumanHandleMatch::Exact),
+            };
+            if rank > best {
+                best = rank;
+                found = Some(row);
+                tied = false;
+            } else if rank.is_some() && rank == best {
+                tied = true;
             }
             Ok(())
         })?;
+        if tied {
+            return Err(ambiguous.into());
+        }
         Ok(found)
     };
     let message = identity::sanitize_message(s(args, "message"))?;
@@ -581,7 +647,7 @@ fn send(
         )
     });
     let receipt = |id: &Value, seq: &Value, target: &Value| json!({"ok":true,"status":"wake_accepted","signal_id":id,"seq":seq,"to":target["public_id"]});
-    const CONFLICT: &str = "IDEMPOTENCY_CONFLICT: Key previously used for another publication";
+    use super::streams::IDEMPOTENCY_CONFLICT as CONFLICT;
     if let Some(mid) = &mid {
         let cutoff = duplicate_cutoff(&stream_config(c, SIGNALS)?, now);
         if let Some(row) = one(c, "SELECT seq,signal_id,subject,CAST(data AS TEXT) AS data FROM hub_signals WHERE msg_id=? AND created_ms>=?", &[json!(mid),json!(cutoff)])? {
@@ -589,6 +655,9 @@ fn send(
             let id = subject_target(s(&row, "subject")).ok_or(CONFLICT)?;
             if stored["message"] != message || stored["in_reply_to"] != json!(reply) || stored["from"]["principal_id"] != principal["principal_id"] || stored["from"]["listener_id"] != reg["listener_id"] {
                 return Err(CONFLICT.into());
+            }
+            if stored["to_public_id"].is_string() && (stored["to_address"] == to || matches!(&address,protocol::NodeAddress::Canonical(key) if key==id)) {
+                return Ok(receipt(&row["signal_id"],&row["seq"],&json!({"public_id":stored["to_public_id"]})));
             }
             let target = if stored["to_address"] == to {
                 registration(id)?
@@ -606,7 +675,7 @@ fn send(
     let target = resolve("AMBIGUOUS_REPLY: Multiple nodes match the address")?
         .ok_or("LISTENER_NOT_FOUND: Target not found")?;
     let subject = format!("cito.signal.{}", s(&target, "listener_id"));
-    let signal = json!({"signal_id":random_id("sig_")?,"to":target["listener_id"],"to_address":to,"target_generation":target["binding_generation"],"sender_endpoint_key":json!([principal["principal_id"],reg["listener_id"]]).to_string(),"from":{"principal_id":principal["principal_id"],"user":principal["owner_user"],"harness":"mcp","host_id":"hub","host_name":"Hub","listener_id":reg["listener_id"],"title":reg["title"],"about":reg["about"]},"message":message,"in_reply_to":reply});
+    let signal = json!({"signal_id":random_id("sig_")?,"to":target["listener_id"],"to_address":to,"to_public_id":target["public_id"],"target_generation":target["binding_generation"],"sender_endpoint_key":json!([principal["principal_id"],reg["listener_id"]]).to_string(),"from":{"principal_id":principal["principal_id"],"user":principal["owner_user"],"harness":"mcp","host_id":"hub","host_name":"Hub","listener_id":reg["listener_id"],"title":reg["title"],"about":reg["about"]},"message":message,"in_reply_to":reply});
     let result = publish_payload(
         c,
         &subject,
@@ -649,6 +718,17 @@ fn watched_signals<'a>(
     Ok(watched)
 }
 
+// Untrusted body fields must not determine sender authority on either MCP projection.
+fn signal_data(mut data: Value, sender: Option<&str>) -> Value {
+    if let Some(sender) = sender.filter(|_| data.is_object()) {
+        if !data["from"].is_object() {
+            data["from"] = json!({});
+        }
+        data["from"]["principal_id"] = json!(sender);
+    }
+    data
+}
+
 fn poll_inbox(
     c: &Connection,
     hub: &str,
@@ -669,11 +749,11 @@ fn poll_inbox(
     let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now);
     let subject = format!("cito.signal.{}", s(reg, "listener_id"));
     let ids = json!(watched.keys().collect::<Vec<_>>()).to_string();
-    let sql = "SELECT seq, signal_id, acked_at_ms, created_ms, CAST(data AS TEXT) AS data
+    let sql = "SELECT seq, signal_id, sender_principal_id, acked_at_ms, created_ms, CAST(data AS TEXT) AS data
                FROM hub_signals WHERE subject=? AND created_ms>=? AND signal_id IS NOT NULL
                AND (acked_at_ms IS NULL OR signal_id IN (SELECT value FROM json_each(?))) ORDER BY seq";
     c.query_while(sql, &[json!(subject), json!(cutoff), json!(ids)], |row| {
-        let data = parse(&row, "data");
+        let data = signal_data(parse(&row, "data"), row["sender_principal_id"].as_str());
         if !matches_generation(&data, reg) {
             return Ok(true);
         }
@@ -738,8 +818,8 @@ fn inbox(
     let mut ack_ids = BTreeSet::new();
     let mut remaining = RESULT_BUDGET - 4096;
     let mut page_full = false;
-    c.query_while("SELECT seq,signal_id,created_ms,CAST(data AS TEXT) AS data FROM hub_signals WHERE subject=? AND created_ms>=? AND acked_at_ms IS NULL AND signal_id IS NOT NULL ORDER BY seq", &[json!(format!("cito.signal.{}",s(reg,"listener_id"))), json!(signal_cutoff(&stream_config(c,SIGNALS)?,now))], |row| {
-        let data=parse(&row,"data");
+    c.query_while("SELECT seq,signal_id,created_ms,sender_principal_id,CAST(data AS TEXT) AS data FROM hub_signals WHERE subject=? AND created_ms>=? AND acked_at_ms IS NULL AND signal_id IS NOT NULL ORDER BY seq", &[json!(format!("cito.signal.{}",s(reg,"listener_id"))), json!(signal_cutoff(&stream_config(c,SIGNALS)?,now))], |row| {
+        let data=signal_data(parse(&row,"data"),row["sender_principal_id"].as_str());
         if !matches_generation(&data,reg) {return Ok(true);}
         let id=s(&row,"signal_id");
         if requested.remove(id) {ack_ids.insert(id.to_owned());}

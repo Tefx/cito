@@ -4,6 +4,9 @@ use super::*;
 // A manual destination can be outbound-only even when private pairing is supported.
 pub(super) fn private_identity(plugin: &ChannelPlugin, config: &Value) -> Option<String> {
     let pairing = &plugin.channel.pairing;
+    if pairing["manualOutboundOnly"] == true {
+        return None;
+    }
     let key = pairing["privateIdentityField"].as_str()?;
     let raw = config[key].as_str()?.trim();
     match pairing.get("privateIdentityFormat") {
@@ -101,7 +104,20 @@ pub(super) fn public_service_identity(plugin: &ChannelPlugin, cfg: &Value) -> Va
     let prefix = identity["field"].as_str().and_then(|field| {
         let separator = identity["separator"].as_str().filter(|s| !s.is_empty())?;
         let (prefix, rest) = cfg[field].as_str()?.split_once(separator)?;
-        (!prefix.is_empty() && !rest.is_empty()).then_some(prefix)
+        if prefix.is_empty() || rest.trim().is_empty() || rest.contains(separator) {
+            return None;
+        }
+        match identity.get("publicFormat") {
+            None => Some(prefix),
+            Some(format)
+                if format == "positiveInteger"
+                    && prefix.bytes().all(|b| b.is_ascii_digit())
+                    && prefix.parse::<i64>().is_ok_and(|n| n > 0) =>
+            {
+                Some(prefix)
+            }
+            _ => None,
+        }
     });
     json!(prefix)
 }
@@ -178,7 +194,7 @@ pub(super) fn persist_service_label(
     Ok(true)
 }
 
-type FanoutCandidates = Vec<(String, String)>;
+type FanoutCandidates = Vec<(String, i64)>;
 
 pub(super) fn save_channel_service(
     c: &Connection,
@@ -406,15 +422,15 @@ pub(super) fn retire_channel_warnings(
     c: &Connection,
     id: &str,
     pid: &str,
-    exclude_signal: Option<&str>,
+    exclude_seq: Option<i64>,
 ) -> Result<i64, String> {
     let args = [
         json!(id),
         json!(pid),
         json!(alternate_oidc_principal(pid)),
-        json!(exclude_signal),
+        json!(exclude_seq),
     ];
-    c.execute("UPDATE hub_channel_deliveries SET last_error=NULL WHERE plugin_id=?1 AND principal_id IN (?2,?3) AND (?4 IS NULL OR signal_id<>?4) AND last_error IS NOT NULL", &args)?;
+    c.execute("UPDATE hub_channel_deliveries SET last_error=NULL WHERE plugin_id=?1 AND principal_id IN (?2,?3) AND (?4 IS NULL OR seq<>?4) AND last_error IS NOT NULL", &args)?;
     Ok(now_ms())
 }
 
@@ -484,9 +500,9 @@ pub(super) fn fence_in_flight(
         json!(pid.and_then(alternate_oidc_principal)),
     ];
     let candidates: FanoutCandidates = c.query(
-        "SELECT principal_id,signal_id FROM hub_channel_deliveries WHERE plugin_id=?1 AND (?2 IS NULL OR principal_id IN (?2,?3)) AND status='in_flight'",
+        "SELECT principal_id,seq FROM hub_channel_deliveries WHERE plugin_id=?1 AND (?2 IS NULL OR principal_id IN (?2,?3)) AND status='in_flight'",
         &args,
-    )?.into_iter().map(|row| (s(&row, "principal_id").to_owned(), s(&row, "signal_id").to_owned())).collect();
+    )?.into_iter().map(|row| (s(&row, "principal_id").to_owned(), n(&row, "seq"))).collect();
     let mut principals = std::collections::HashSet::new();
     for (pid, _) in &candidates {
         if !principals.insert(pid) {

@@ -1633,7 +1633,7 @@ fn bot_identity_rotation_preserves_same_account_and_fences_replacement() {
         save_channel_service(c, &plugin, &json!({"credential":"123:first"}))?;
         c.execute("UPDATE hub_plugin_services SET service_state_json=?", &[json!(json!({"cursor":42,"reply_floor":40,"inbound_mode":"outbound_only","service_label":"@sample"}).to_string())])?;
         c.execute("INSERT INTO hub_processed_replies VALUES('sample','41',1)", &[])?;
-        c.execute("INSERT INTO hub_channel_delivery_msgs VALUES('sample','none#alice','1','signal','sender')", &[])?;
+        c.execute("INSERT INTO hub_channel_delivery_msgs VALUES('sample','none#alice','1','signal','sender',1)", &[])?;
         c.execute("INSERT INTO hub_channel_deliveries(plugin_id,principal_id,signal_id,seq,status,external_msg_id,from_listener_id,delivered_ms,reservation_id) VALUES('sample','none#alice','signal',1,'in_flight','1','sender',1,'old')", &[])?;
         save_channel_service(c, &plugin, &json!({"credential":"123:rotated"}))?;
         assert_eq!(service(c,"sample")?.1,json!({"cursor":42,"reply_floor":40,"inbound_mode":"outbound_only","service_label":"@sample"}));
@@ -1746,6 +1746,18 @@ fn public_identity_does_not_fall_back_to_credentials() {
     };
     assert_eq!(project(&plugin, "123:secret"), "123");
     for malformed in ["secret", ":secret", "123:", ""] {
+        assert!(project(&plugin, malformed).is_null());
+    }
+    plugin.channel.service_identity["publicFormat"] = json!("positiveInteger");
+    assert_eq!(project(&plugin, "123:secret"), "123");
+    for malformed in [
+        "private:secret",
+        "123:secret:extra",
+        "+123:secret",
+        "0:secret",
+        "123: ",
+        " 123:secret",
+    ] {
         assert!(project(&plugin, malformed).is_null());
     }
     plugin.channel.service_identity["separator"] = json!("");
@@ -1924,17 +1936,64 @@ fn aborted_handoffs_preserve_expired_reservation_provenance() -> Result<(), Stri
     db.execute("UPDATE hub_channel_deliveries SET delivered_ms=0", &[])?;
 
     process.shutdown();
+    let untouched = ledger()?[1].clone();
     assert!(f
         .hub
         .replay(&plugin, &process)
         .unwrap_err()
         .contains("exited"));
-    assert_eq!(ledger()?, vec![released; 2]);
+    let after = ledger()?;
+    assert_eq!(after[0], released);
+    assert_eq!(
+        after[1], untouched,
+        "untouched predecessor keeps its original token"
+    );
     let retried = f.hub.reserve_deliveries(&plugin)?;
     assert_eq!(retried.len(), 2);
     assert!(retried
         .iter()
         .all(|frame| frame["unsettled_retry"] == true && frame.get("retry_safe").is_none()));
+    Ok(())
+}
+
+#[test]
+fn busy_replay_and_failed_pipe_leave_unsent_tail_unreserved() -> Result<(), String> {
+    let f = Fixture::new();
+    let owner = principal("alice");
+    let node = listener_id(s(&owner, "principal_id"), "human", "default");
+    f.load_channels(&["sample"])?;
+    f.bind("sample", &owner, "primary")?;
+    f.hub.set_channels_active(true);
+    let plugin = f.hub.plugin("sample")?;
+    let process = f.hub.ensure_process(&plugin)?;
+    process.shutdown();
+    for id in ["first", "tail"] {
+        f.publish(&node, id)?;
+    }
+    let db = &f.hub.inner.db;
+    db.execute("PRAGMA busy_timeout=1", &[])?;
+    let other = Database::open(&f.dir.join("hub.sqlite"))?;
+    other.execute("BEGIN IMMEDIATE", &[])?;
+    let busy = f.hub.replay(&plugin, &process);
+    other.execute("ROLLBACK", &[])?;
+    assert!(busy.unwrap_err().contains("locked"));
+    let ledger = || {
+        db.query(
+            "SELECT signal_id,status FROM hub_channel_deliveries ORDER BY seq",
+            &[],
+        )
+    };
+    assert!(ledger()?.is_empty());
+    assert!(f
+        .hub
+        .replay(&plugin, &process)
+        .unwrap_err()
+        .contains("exited"));
+    assert_eq!(ledger()?, [json!({"signal_id":"first","status":"failed"})]);
+    let retry = f.hub.reserve_deliveries(&plugin)?;
+    assert_eq!(retry.len(), 1);
+    assert_eq!(retry[0]["signal"]["signal_id"], "tail");
+    assert!(retry[0].get("unsettled_retry").is_none());
     Ok(())
 }
 
@@ -2806,17 +2865,355 @@ fn http_shutdown_joins_live_event_streams_without_closing_the_shared_engine() ->
 }
 
 #[test]
+fn authenticated_nodes_and_senders_cannot_claim_another_tuple_or_permanent_lease(
+) -> Result<(), String> {
+    let f = Fixture::new();
+    let alice = json!({"principal_id":"oidc:https://id.example.com|alice","owner_user":"alice"});
+    let bob = json!({"principal_id":"oidc:https://id.example.com|bob","owner_user":"bob"});
+    let id = listener_id(s(&alice, "principal_id"), "agent", "work");
+    let public = crate::core::identity::public_listener_id("alice", &id);
+    let reg = json!({"listener_id":id,"public_id":public,"principal_id":alice["principal_id"],"owner_user":"alice","harness":"agent","session_id":"work","state":"ACTIVE","binding_generation":3,"channels":{"mac:agent":{"host_id":"mac","owner_token":"owner","state":"ACTIVE"}}});
+    let save = |key: &str, data: &Value| {
+        f.hub
+            .rpc("kv_put", &json!({"key":key,"data":data}), Some(&alice))
+    };
+    for key in [
+        listener_id(s(&bob, "principal_id"), "human", "default"),
+        listener_id(s(&bob, "principal_id"), "agent", "work"),
+        public.clone(),
+    ] {
+        for data in [Value::Null, reg.clone()] {
+            assert!(save(&key, &data).is_err());
+        }
+    }
+    for patch in [
+        json!({"listener_id":"other"}),
+        json!({"session_id":"other"}),
+        json!({"owner_user":"bob"}),
+        json!({"public_id":"bob-other"}),
+        json!({"host_id":"hub"}),
+        json!({"channels":{}}),
+        json!({"channels":{"fake":{"host_id":"hub","state":"ACTIVE"}}}),
+    ] {
+        let mut bad = reg.clone();
+        merge(&mut bad, &patch);
+        assert!(save(&id, &bad).is_err(), "{patch}");
+    }
+    save(&id, &reg)?;
+    let publish = |who: &Value, from: &str| {
+        f.hub.rpc("js_publish",&json!({"subject":"cito.signal.other","data":{"from":{"principal_id":who["principal_id"],"listener_id":from,"harness":"agent"},"message":"hello"}}),Some(who))
+    };
+    for from in [&id, &public] {
+        assert!(publish(&bob, from).is_err());
+        publish(&alice, from)?;
+    }
+    assert!(publish(
+        &alice,
+        &crate::core::identity::public_listener_id("bob", &id)
+    )
+    .is_err());
+    for patch in [json!({"session_id":"other"}), json!({"public_id":"other"})] {
+        let mut from = json!({"principal_id":alice["principal_id"],"listener_id":id});
+        merge(&mut from, &patch);
+        assert!(f
+            .hub
+            .rpc(
+                "js_publish",
+                &json!({"subject":"cito.signal.other","data":{"from":from}}),
+                Some(&alice)
+            )
+            .unwrap_err()
+            .starts_with("PERMISSIONS_VIOLATION:"));
+    }
+    f.publish(&id, "fresh")?;
+    let claim = || {
+        f.hub.rpc(
+            "signal_claim_dispatch",
+            &json!({"node_id":id,"channel_id":"mac:agent","signal_ids":["fresh"]}),
+            Some(&alice),
+        )
+    };
+    assert_eq!(claim()?["claimed"], true);
+    f.hub.inner.db.transaction(|c| {
+        let mut pruned = reg.clone();
+        pruned["channels"]["mac:agent"]["updated_at_ms"] = json!(1);
+        save_registration(c, &id, &mut pruned, now_ms())?;
+        assert_eq!(pruned["channels"], json!({}));
+        Ok(())
+    })?;
+    assert!(claim().unwrap_err().starts_with("STALE_GENERATION:"));
+    Ok(())
+}
+
+#[test]
+fn snapshot_admission_reserves_the_lazy_workspace_image() -> Result<(), String> {
+    let f = Fixture::new();
+    let key = "agent";
+    let mut reg = json!({"state":"ACTIVE","harness":"sample","scope":"self","updated_at_ms":now_ms(),"remote_ingress":false,"pad":""});
+    let wire =
+        json!({"key":key,"revision":1,"created_ms":now_ms(),"value_b64":"","operation":"PUT"});
+    let max_raw = (MAX_SNAPSHOT_BYTES
+        - PAGE_OVERHEAD
+        - 1
+        - json!(key).to_string().len()
+        - wire.to_string().len())
+        / 4
+        * 3;
+    reg["pad"] = json!("x".repeat(max_raw - reg.to_string().len()));
+    assert_eq!(reg.to_string().len(), max_raw);
+    for op in ["kv_create", "kv_put"] {
+        assert!(f
+            .hub
+            .rpc(op, &json!({"key":key,"data":reg}), None)
+            .unwrap_err()
+            .contains("snapshot page budget"));
+    }
+    assert!(f.hub.rpc("kv_get", &json!({"key":key}), None)?.is_null());
+    Ok(())
+}
+
+#[test]
+fn manual_outbound_destinations_neither_reserve_nor_disclose_inbound_accounts() -> Result<(), String>
+{
+    let f = Fixture::new();
+    f.hub.set_channels_active(false);
+    let plugin = hub_plugins::test_descriptor(
+        &f.dir,
+        "sample",
+        vec![],
+        json!({"pairing":{"supported":true,"privateIdentityField":"destination","manualOutboundOnly":true},"fields":[{"scope":"user","key":"destination","type":"string","required":true}]}),
+    );
+    f.hub.inner.plugins.lock().unwrap().push(plugin);
+    let alice = principal("alice");
+    let save = |user: &Value| {
+        f.hub.rpc(
+            "human_channels_configure",
+            &json!({"plugin_id":"sample","user_config":{"destination":"42"}}),
+            Some(user),
+        )
+    };
+    assert_eq!(save(&alice)?["committed"], true);
+    let db = &f.hub.inner.db;
+    let lookup = || db.read(|c| channel_return(c, "sample", "42", "42", None, now_ms()));
+    let absent = lookup().unwrap_err();
+    assert!(absent.starts_with("FORBIDDEN:"));
+    db.execute("UPDATE hub_human_channels SET user_config_json=json_set(user_config_json,'$._external_chat_id','42','$._external_user_id','42') WHERE plugin_id='sample'",&[])?;
+    f.hub.seed_environment()?;
+    assert_eq!(lookup().unwrap_err(), absent);
+    db.execute("INSERT INTO hub_pairing_codes(code,plugin_id,principal_id,owner_user,created_ms,expires_ms) VALUES('code','sample','none#bob','bob',?,?)",&[json!(now_ms()),json!(now_ms()+10000)])?;
+    let ack=f.hub.redeem("sample",&json!({"code":"code","is_private_chat":true,"external_chat_id":"42","external_user_id":"42","user_config_patch":{"destination":"42"}}))?;
+    assert_eq!(ack["ok"], true);
+    assert_eq!(save(&principal("carol"))?["committed"], true);
+    f.hub.seed_environment()?;
+    assert!(lookup().unwrap_err().starts_with("LISTENER_NOT_FOUND:"));
+    f.hub.chat_started(
+        "sample",
+        &json!({"update_id":"start","external_chat_id":"42","external_user_id":"42"}),
+    )?;
+    assert_eq!(db.query("SELECT principal_id FROM hub_human_channels WHERE plugin_id='sample' AND delivery_verified_ms IS NOT NULL",&[])?,[json!({"principal_id":"none#bob"})]);
+    Ok(())
+}
+
+#[test]
+fn authenticated_receipts_precede_fresh_validation_and_bind_intent() -> Result<(), String> {
+    let f = Fixture::new();
+    let a = principal("alice");
+    let b = principal("bob");
+    let save = |generation| {
+        f.hub.rpc("kv_put",&json!({"key":"target","data":{"state":"ACTIVE","binding_generation":generation,"updated_at_ms":now_ms()}}),None)
+    };
+    save(1)?;
+    let send = |who: &Value, to: &str, id: &str, message: &str, generation: i64| {
+        f.hub.rpc("js_publish",&json!({"subject":format!("cito.signal.{to}"),"opts":{"msgID":"one"},"data":{"signal_id":id,"message":message,"target_generation":generation}}),Some(who))
+    };
+    let first = send(&a, "target", "first", "hello", 1)?;
+    save(2)?;
+    let replay = send(&a, "target", "candidate", "hello", 1)?;
+    assert_eq!(replay["seq"], first["seq"]);
+    assert_eq!(replay["signal_id"], "first");
+    assert!(send(&a, "target", "candidate", "other", 1)
+        .unwrap_err()
+        .starts_with("IDEMPOTENCY_CONFLICT:"));
+    assert_eq!(
+        send(&b, "target", "second", "hello", 2)?["duplicate"],
+        false
+    );
+    f.hub.rpc(
+        "kv_put",
+        &json!({"key":"other","data":{"state":"ACTIVE","binding_generation":1}}),
+        None,
+    )?;
+    assert_eq!(send(&a, "other", "third", "hello", 1)?["duplicate"], false);
+    let reply = || {
+        f.hub.rpc(
+            "send_reply_from_human",
+            &json!({"to":"other","message":"Hello","msg_id":"human"}),
+            Some(&a),
+        )
+    };
+    let stored = reply()?;
+    f.hub.rpc("kv_delete", &json!({"key":"other"}), None)?;
+    assert_eq!(reply()?, stored);
+    Ok(())
+}
+
+#[test]
+fn ledger_reuse_and_mixed_ack_epochs_refer_to_committed_sequences_only() -> Result<(), String> {
+    let f = Fixture::new();
+    let owner = principal("alice");
+    f.load_channels(&["sample"])?;
+    f.bind("sample", &owner, "primary")?;
+    let node = listener_id("none#alice", "human", "default");
+    let db = &f.hub.inner.db;
+    f.hub.rpc(
+        "human_inbox_update",
+        &json!({"expected_control_revision":1,"ack_on_delivery":false}),
+        Some(&owner),
+    )?;
+    for part in ["old", "new"] {
+        f.publish(&node, "same")?;
+        let sends = f.hub.reserve_deliveries(&f.hub.plugin("sample")?)?;
+        assert_eq!(sends.len(), 1);
+        assert_eq!(sends[0]["already_sent_ids"], json!([]));
+        f.hub.delivery_result(
+            "sample",
+            &json!({"delivery_id":sends[0]["delivery_id"],"ok":true,"external_msg_id":part}),
+        )?;
+        if part == "old" {
+            db.execute("UPDATE hub_signals SET created_ms=1", &[])?;
+            db.transaction(prune)?;
+        }
+    }
+    assert_eq!(
+        db.query(
+            "SELECT seq FROM hub_channel_delivery_msgs ORDER BY seq",
+            &[]
+        )?,
+        [json!({"seq":1}), json!({"seq":2})]
+    );
+    // Quoting the old delivery must not acknowledge the reused signal ID.
+    db.execute("UPDATE hub_human_channels SET user_config_json=json_set(user_config_json,'$._external_chat_id','room','$._external_user_id','alice') WHERE plugin_id='sample'",&[])?;
+    f.hub.rpc(
+        "kv_put",
+        &json!({"key":"sender","data":{"state":"ACTIVE","binding_generation":1}}),
+        None,
+    )?;
+    let reply = f.hub.inbound_reply("sample", &json!({"update_id":"old-reply","external_chat_id":"room","external_user_id":"alice","reply_to_external_msg_id":"old","text":"reply"}))?;
+    assert!(reply["signal_id"].is_string());
+    assert!(f.acked_at(&node, "same")?.is_null());
+    f.publish(&node, "expired")?;
+    f.publish(&node, "prior")?;
+    db.execute("UPDATE hub_signals SET created_ms=1 WHERE signal_id='expired'; UPDATE hub_signals SET acked_at_ms=123 WHERE signal_id='prior'",&[])?;
+    assert!(f
+        .hub
+        .rpc(
+            "stream_get_message",
+            &json!({"stream":SIGNALS,"seq":4}),
+            None
+        )
+        .is_err());
+    assert_eq!(
+        f.hub.rpc(
+            "stream_get_message",
+            &json!({"stream":SIGNALS,"seqs":[4]}),
+            None
+        )?["messages"],
+        json!([])
+    );
+    assert_eq!(
+        f.hub.rpc("stream_info", &json!({"stream":SIGNALS}), None)?["state"]["messages"],
+        3
+    );
+    let sub = f.hub.subscribe(None)?;
+    let ack = f.hub.rpc(
+        "signal_ack",
+        &json!({"node_id":node,"signal_ids":["same","missing","expired","prior"]}),
+        Some(&owner),
+    )?;
+    assert_eq!(ack["acked_count"], 2);
+    let frames = db.read(|c| HubEngine::ack_frames(c, &ack))?;
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0].1["acked_at_ms"], 123);
+    assert_eq!(frames[1].1["external_msg_ids"], json!(["new"]));
+    for (_, frame) in frames {
+        let event = sub.try_recv().unwrap();
+        let payload: Value = serde_json::from_slice(&decode_payload(&event)?).unwrap();
+        assert_eq!(payload["acked_at_ms"], frame["acked_at_ms"]);
+        assert_eq!(payload["signal_ids"], frame["signal_ids"]);
+    }
+    assert!(sub.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn mcp_handles_prefer_exact_users_and_inbox_uses_authenticated_sender() -> Result<(), String> {
+    let f = Fixture::new();
+    let auth = HubAuth::new("token", Some("test".into()), None, None)?;
+    let who = json!({"principal_id":"oidc:https://id.example.com|alice","owner_user":"alice","oidc":true});
+    let call = |name, args| f.mcp(&auth, &who, name, args, Value::Null);
+    for user in ["a.b", "a-b", "carol"] {
+        f.hub.rpc("human_device_attach",&json!({"host_id":"mac","host_name":"mac","channel_id":"mac:human","owner_token":"token","binding_generation":1}),Some(&principal(user)))?;
+    }
+    let found = call("cito_find", json!({"query":"@A.B"}));
+    let row = &found["listeners"][0];
+    assert_eq!(row["owner_user"], "a.b", "{found}");
+    assert_eq!(found["listeners"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        row["display_address"],
+        format!("local:{}", s(row, "public_id"))
+    );
+    assert_eq!(
+        call("cito_find", json!({"query":"@carol"}))["listeners"][0]["display_address"],
+        "local:@carol"
+    );
+    assert_eq!(
+        call("cito_send", json!({"to":"@A.B","message":"hello"}))["to"],
+        row["public_id"]
+    );
+    assert_eq!(
+        call("cito_send", json!({"to":"@a_b","message":"hello"}))["error_code"],
+        "AMBIGUOUS_REPLY"
+    );
+    let node = call("cito_listen", json!({"about":"test"}));
+    let publish = |mut data: Value| {
+        data["target_generation"] = node["binding_generation"].clone();
+        f.hub.rpc(
+            "js_publish",
+            &json!({"subject":format!("cito.signal.{}",s(&node,"listener_id")),"data":data}),
+            Some(&who),
+        )
+    };
+    for bad in [
+        json!({"message":"hello"}),
+        json!({"signal_id":"bad"}),
+        json!({"signal_id":"bad","message":1}),
+        json!({"signal_id":" ","message":"hello"}),
+    ] {
+        assert!(publish(bad).unwrap_err().starts_with("INVALID_INPUT:"));
+    }
+    publish(json!({"signal_id":"ok","message":"hello"}))?;
+    for (tool, field) in [("cito_poll", "unread_signals"), ("cito_inbox", "signals")] {
+        assert_eq!(
+            call(tool, json!({}))[field][0]["from"]["principal_id"],
+            who["principal_id"]
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn scope_revocation_sends_a_payload_free_hint_to_nonowners() {
     let f = Fixture::new();
     let alice = json!({"principal_id":"oidc:https://id.example.com|alice","owner_user":"alice","oidc":true});
     let bob =
         json!({"principal_id":"oidc:https://id.example.com|bob","owner_user":"bob","oidc":true});
     let subscription = f.hub.subscribe(Some(bob)).unwrap();
-    let row = json!({"listener_id":"agent","principal_id":alice["principal_id"],"harness":"sample","session_id":"session","scope":"workspace"});
+    let id = listener_id(s(&alice, "principal_id"), "sample", "session");
+    let row = json!({"listener_id":id,"principal_id":alice["principal_id"],"harness":"sample","session_id":"session","scope":"workspace"});
     f.hub
         .rpc(
             "kv_create",
-            &json!({"key":"agent","data":row.to_string()}),
+            &json!({"key":id,"data":row.to_string()}),
             Some(&alice),
         )
         .unwrap();
@@ -2826,7 +3223,7 @@ fn scope_revocation_sends_a_payload_free_hint_to_nonowners() {
     f.hub
         .rpc(
             "kv_put",
-            &json!({"key":"agent","data":private.to_string()}),
+            &json!({"key":id,"data":private.to_string()}),
             Some(&alice),
         )
         .unwrap();

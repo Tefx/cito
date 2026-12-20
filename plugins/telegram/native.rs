@@ -129,6 +129,7 @@ struct DeliveryKey {
     chat: String,
     principal: String,
     signal: String,
+    seq: Option<u64>,
 }
 
 struct DeliverySnapshot {
@@ -155,7 +156,11 @@ impl OutboundState {
                     Some(id) => id
                         .as_str()
                         .is_some_and(|id| !id.is_empty() && id == snapshot.delivery_id),
-                    None => req["principal_id"] == key.principal && req["signal_id"] == key.signal,
+                    None => {
+                        req["principal_id"] == key.principal
+                            && req["signal_id"] == key.signal
+                            && req["seq"].as_u64() == key.seq
+                    }
                 }
         }) {
             self.unsettled = None;
@@ -171,8 +176,15 @@ impl OutboundState {
         if bot_identity(config).as_deref() == Some(&key.bot)
             && str_at(req, "principal_id").is_none_or(|principal| principal == key.principal)
             && str_at(&req["user_config"], "chatId").is_none_or(|chat| chat == key.chat)
-            && (ids("signal_ids").any(|signal| signal == key.signal)
-                || ids("external_msg_ids").any(|msg| snapshot.sent_msg_ids.contains(&msg)))
+            && match key.seq {
+                Some(seq) => req["seqs"]
+                    .as_array()
+                    .is_some_and(|seqs| seqs.contains(&json!(seq))),
+                None => {
+                    ids("signal_ids").any(|signal| signal == key.signal)
+                        || ids("external_msg_ids").any(|msg| snapshot.sent_msg_ids.contains(&msg))
+                }
+            }
         {
             self.unsettled = None;
         }
@@ -1374,6 +1386,7 @@ fn delivery_with_emit(
         bot: bot_identity(config).unwrap_or_default(),
         chat: str_at(&req["config"], "chatId").unwrap_or_default().into(),
         principal: str_at(req, "principal_id").unwrap_or_default().into(),
+        seq: req["seq"].as_u64(),
         signal: str_at(signal, "signal_id")
             .or_else(|| str_at(req, "delivery_id"))
             .unwrap_or_default()
@@ -2019,7 +2032,22 @@ impl Runtime {
         let caption_field = str_at(m, "caption");
         let mut words = text_field.unwrap_or_default().split_whitespace();
         let first = words.next().unwrap_or_default();
-        if first.split('@').next() == Some("/start") {
+        let (command, suffix) = first
+            .split_once('@')
+            .map_or((first, None), |(command, suffix)| (command, Some(suffix)));
+        if command == "/start" {
+            if let Some(suffix) = suffix {
+                let verified = bot_identity(&self.config).is_some_and(|bot| {
+                    self.outbound.state.lock().is_ok_and(|state| {
+                        state
+                            .bot_username(&bot)
+                            .is_some_and(|name| name.eq_ignore_ascii_case(suffix))
+                    })
+                });
+                if !verified {
+                    return Ok(None);
+                }
+            }
             let Some(code) = words.next() else {
                 let key = n.to_string();
                 self.reply_chats.insert(key.clone(), chat.clone());
@@ -2991,35 +3019,49 @@ mod tests {
 
     #[test]
     fn only_matching_ack_clears_an_unreported_unknown_chunk() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = mock_config(&listener);
-        let state = Arc::new(Mutex::new(OutboundState::default()));
-        let request = mock_delivery("first");
-        std::thread::scope(|scope| {
-            let client = scope.spawn(|| {
-                delivery_with_emit(&config, &request, Some(&state), |_| {
-                    Err(io::ErrorKind::BrokenPipe.into())
-                })
+        for seq in [None, Some(2)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let config = mock_config(&listener);
+            let state = Arc::new(Mutex::new(OutboundState::default()));
+            let mut request = mock_delivery("first");
+            if let Some(seq) = seq {
+                request["seq"] = json!(seq);
+            }
+            std::thread::scope(|scope| {
+                let client = scope.spawn(|| {
+                    delivery_with_emit(&config, &request, Some(&state), |_| {
+                        Err(io::ErrorKind::BrokenPipe.into())
+                    })
+                });
+                drop(mock_request(&listener));
+                assert_eq!(client.join().unwrap()["effect_unknown"], true);
             });
-            drop(mock_request(&listener));
-            assert_eq!(client.join().unwrap()["effect_unknown"], true);
-        });
-        let mut other = mock_delivery("second");
-        other["signal"]["signal_id"] = json!("other");
-        let blocked = delivery(&config, &other, Some(&state));
-        assert_eq!(blocked["retryable"], true);
-        assert_eq!(blocked["effect_unknown"], false);
+            let mut other = mock_delivery("second");
+            other["signal"]["signal_id"] = json!("other");
+            let blocked = delivery(&config, &other, Some(&state));
+            assert_eq!(blocked["retryable"], true);
+            assert_eq!(blocked["effect_unknown"], false);
 
-        let mut ack = json!({"op":"on_acked","principal_id":"bob","user_config":{"chatId":"123"},"signal_ids":["signal"]});
-        let mut state = state.lock().unwrap();
-        state.on_acked(&config, &ack);
-        let snapshot = state.unsettled.as_ref().unwrap();
-        assert!(snapshot.sent_msg_ids.is_empty());
-        assert!(snapshot.outcome.as_ref().unwrap_err().effect_unknown);
-        ack["principal_id"] = json!("alice");
-        state.on_acked(&config, &ack);
-        assert!(state.unsettled.is_none());
-        assert_no_sends(&listener);
+            let mut ack = json!({"op":"on_acked","principal_id":"bob","user_config":{"chatId":"123"},"signal_ids":["signal"]});
+            let mut state = state.lock().unwrap();
+            state.on_acked(&config, &ack);
+            let snapshot = state.unsettled.as_ref().unwrap();
+            assert!(snapshot.sent_msg_ids.is_empty());
+            assert!(snapshot.outcome.as_ref().unwrap_err().effect_unknown);
+            ack["principal_id"] = json!("alice");
+            if let Some(seq) = seq {
+                ack["seqs"] = json!([seq - 1]);
+                state.on_acked(&config, &ack);
+                assert!(
+                    state.unsettled.is_some(),
+                    "an older signal with the same ID is unrelated"
+                );
+                ack["seqs"] = json!([seq]);
+            }
+            state.on_acked(&config, &ack);
+            assert!(state.unsettled.is_none());
+            assert_no_sends(&listener);
+        }
     }
 
     #[test]
@@ -3640,6 +3682,41 @@ mod tests {
         assert_eq!(other["ok"], true);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         worker.join().unwrap();
+    }
+    #[test]
+    fn addressed_start_requires_the_current_verified_bot() {
+        let mut runtime = Runtime {
+            outbound: Outbound::new(OutboundState::default()),
+            config: json!({"botToken":"111:first"}),
+            inbound_mode: "primary".into(),
+            cursor: 0,
+            last_update_ms: 0,
+            pending: VecDeque::new(),
+            reply_chats: HashMap::new(),
+            pair_chats: HashMap::new(),
+        };
+        let message = |suffix: &str, code: &str| json!({"message":{"chat":{"id":9,"type":"private"},"from":{"id":9},"text":format!("/start@{suffix} {code}")}});
+        for bot in [None, Some("222"), Some("111")] {
+            if let Some(bot) = bot {
+                runtime
+                    .outbound
+                    .state
+                    .lock()
+                    .unwrap()
+                    .set_bot_username(bot.into(), "ExampleBot".into());
+            }
+            for code in ["", "cito-pair"] {
+                for suffix in ["", "other", "ExampleBot@other", "examplebot"] {
+                    let accepted = bot == Some("111") && suffix == "examplebot";
+                    assert_eq!(
+                        runtime.update(&message(suffix, code), 1).unwrap().is_some(),
+                        accepted
+                    );
+                }
+            }
+        }
+        assert_eq!(runtime.pair_chats.len(), 1);
+        assert_eq!(runtime.reply_chats.len(), 1);
     }
     #[test]
     fn idempotent_pairing_receipt_and_one_week_update_id_rollover() {

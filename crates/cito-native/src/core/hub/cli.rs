@@ -115,9 +115,9 @@ fn hub_cli(args: &[String]) -> Result<(), String> {
             "0.0.0.0".into()
         }
     });
-    if bind.parse::<std::net::IpAddr>().is_err() {
-        return Err("CITO_HUB_BIND must be an IP address".into());
-    }
+    let bind = bind
+        .parse::<std::net::IpAddr>()
+        .map_err(|_| "CITO_HUB_BIND must be an IP address")?;
     let mut auth = HubAuth::new(
         &mode,
         value("CITO_HUB_TOKEN"),
@@ -135,10 +135,12 @@ fn hub_cli(args: &[String]) -> Result<(), String> {
     )?;
     let raw = policy("CITO_HUB_DATA_DIR")?.unwrap_or_else(|| "~/.cito/hub".into());
     let data_dir = crate::core::plugins::expand_home_dir(&raw, "CITO_HUB_DATA_DIR", None)?;
+    // Engine open starts supervision, so reserve both exclusive resources first.
+    let _lock = crate::support::FileLock::try_acquire_exclusive(&data_dir.join("hub.lock"))?
+        .ok_or("Hub data directory is already in use")?;
+    let listener = PreparedHubServer::prepare((bind, port).into(), Arc::new(auth), None)?;
     let engine = HubEngine::open_with_auth_mode(&data_dir, &mode)?;
-    let server = engine
-        .start_server(&bind, port, auth)
-        .inspect_err(|_| engine.shutdown())?;
+    let server = listener.start(&engine);
     eprintln!("cito hub: ready on http://{} (auth={mode})", server.address);
     let url = if server.address.ip().is_unspecified() {
         format!("http://<host>:{}", server.port())
@@ -166,4 +168,34 @@ fn hub_cli(args: &[String]) -> Result<(), String> {
     SIGNAL_WRITE.store(-1, Ordering::SeqCst);
     engine.shutdown_before(|| server.shutdown());
     result
+}
+
+#[cfg(test)]
+#[test]
+fn standalone_contention_never_opens_the_database() {
+    let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let run = || {
+        hub_cli(&[
+            "--data-dir".into(),
+            dir.display().to_string(),
+            "--auth".into(),
+            "none".into(),
+            "--bind".into(),
+            address.ip().to_string(),
+            "--port".into(),
+            address.port().to_string(),
+        ])
+    };
+    let lock = crate::support::FileLock::acquire(&dir.join("hub.lock")).unwrap();
+    assert!(run().unwrap_err().contains("already in use"));
+    drop(lock);
+    assert!(run().unwrap_err().contains("Cannot bind"));
+    assert!(!dir.join("hub.sqlite").exists());
+    assert!(
+        crate::support::FileLock::try_acquire_exclusive(&dir.join("hub.lock"))
+            .unwrap()
+            .is_some()
+    );
 }

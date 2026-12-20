@@ -12,6 +12,15 @@ pub(super) fn kv_wire(row: &Value) -> Result<Value, String> {
 fn kv_entry(key: &str, revision: i64, now: i64, raw: &[u8]) -> Value {
     json!({"key":key,"revision":revision,"created_ms":now,"value_b64":B64.encode(raw),"operation":"PUT"})
 }
+fn check_entry_budget(entry: &Value) -> Result<(), String> {
+    if PAGE_OVERHEAD + entry.to_string().len() + 1 + entry["key"].to_string().len()
+        > MAX_SNAPSHOT_BYTES
+    {
+        return Err("INVALID_INPUT: Registration exceeds snapshot page budget".into());
+    }
+    Ok(())
+}
+
 pub(super) fn write_kv(
     c: &Connection,
     key: &str,
@@ -22,11 +31,7 @@ pub(super) fn write_kv(
 ) -> Result<Value, String> {
     let revision = next_revision(c)?;
     let mut entry = kv_entry(key, revision, now, raw);
-    if PAGE_OVERHEAD + entry.to_string().len() + 1 + entry["key"].to_string().len()
-        > MAX_SNAPSHOT_BYTES
-    {
-        return Err("INVALID_INPUT: Registration exceeds snapshot page budget".into());
-    }
+    check_entry_budget(&entry)?;
     c.execute(&format!("INSERT INTO hub_kv(key,revision,created_ms,value,principal_id,scope) VALUES(?,?,?,{},?,?) ON CONFLICT(key) DO UPDATE SET revision=excluded.revision,created_ms=excluded.created_ms,value=excluded.value,principal_id=excluded.principal_id,scope=excluded.scope",blob_literal(raw)),&[json!(key),json!(revision),json!(now),owner.clone(),json!(scope.as_str())])?;
     entry["type"] = json!("kv");
     entry["principal_id"] = owner.clone();
@@ -66,6 +71,103 @@ pub(super) fn save_registration(
     )
 }
 
+// Check the next lazy reconciliation before admitting the private image. Visibility
+// and the revision still change only when discovery actually reconciles this row.
+pub(super) fn check_reconciled_budget(
+    key: &str,
+    reg: &mut Value,
+    owner: &Value,
+    default_scope: &str,
+    now: i64,
+) -> Result<(), String> {
+    if normalize_agent_scope(reg, owner, default_scope, now) {
+        check_entry_budget(&kv_entry(
+            key,
+            i64::MAX,
+            i64::MAX,
+            reg.to_string().as_bytes(),
+        ))?;
+        reg["scope"] = json!("self");
+    }
+    Ok(())
+}
+
+fn normalize_agent_scope(reg: &mut Value, owner: &Value, default_scope: &str, now: i64) -> bool {
+    if default_scope == "workspace"
+        && reg["scope"] == "self"
+        && reg["scope_explicit"] != true
+        && !s(reg, "harness").is_empty()
+        && reg["harness"] != "human"
+        && !oidc(Some(reg))
+        && !oidc(Some(owner))
+        && authoritative_lease(reg, now.max(0) as u64) == "ACTIVE"
+    {
+        reg["scope"] = json!(default_scope);
+        true
+    } else {
+        false
+    }
+}
+
+pub(super) fn validate_client_registration(
+    key: &str,
+    reg: &Value,
+    previous: &Value,
+    caller: Option<&Value>,
+) -> Result<(), String> {
+    use crate::core::identity::{canonical_node_id, listener_id_candidates, public_listener_id};
+    if reg["host_id"] == "hub"
+        || reg["channels"].as_object().is_some_and(|channels| {
+            channels
+                .iter()
+                .any(|(id, ch)| id.starts_with("hub:") || ch["host_id"] == "hub")
+        })
+    {
+        return Err("FORBIDDEN: Reserved Hub channel".into());
+    }
+    if reg.get("channels").is_some_and(|channels| {
+        !channels.is_object()
+            || channels
+                .as_object()
+                .is_some_and(|m| m.is_empty() && reg["state"] != "UNLISTENED")
+    }) || previous.get("channels").is_some() && reg.get("channels").is_none()
+    {
+        return Err("INVALID_INPUT: Invalid registration attachments".into());
+    }
+    let Some(caller) = caller.filter(|_| oidc(caller)) else {
+        return Ok(());
+    };
+    let canonical = canonical_node_id(key).is_ok();
+    if !canonical && reg.get("listener_id").is_none() && reg.get("public_id").is_none() {
+        return Ok(());
+    }
+    let harness = required(reg, "harness")?;
+    let session = required(reg, "session_id")?;
+    let pid = required(caller, "principal_id")?;
+    // Never mint a legacy (delimiter-ambiguous) digest. Re-enrollment may keep
+    // one only after the prior owner and exact tuple have been checked.
+    let valid_key = key == listener_id(pid, harness, session)
+        || (previous["harness"] == harness
+            && previous["session_id"] == session
+            && principal_matches(s(previous, "principal_id"), caller)
+            && listener_id_candidates(caller, harness, session)
+                .iter()
+                .any(|id| id == key));
+    if !valid_key
+        || reg["listener_id"] != key
+        || !principal_matches(s(reg, "principal_id"), caller)
+        || reg
+            .get("owner_user")
+            .is_some_and(|user| user != &caller["owner_user"])
+        || reg
+            .get("public_id")
+            .is_some_and(|id| id != &public_listener_id(s(caller, "owner_user"), key))
+    {
+        return Err("PERMISSIONS_VIOLATION: registration identity mismatch".into());
+    }
+    Ok(())
+}
+
 pub(super) fn reconcile_directory_row(
     c: &Connection,
     row: Value,
@@ -76,16 +178,7 @@ pub(super) fn reconcile_directory_row(
     let key = s(&row, "key");
     if reg["harness"] != "human" {
         let now = now_ms();
-        if default_scope == "workspace"
-            && row["scope"] == "self"
-            && reg["scope"] == "self"
-            && reg["scope_explicit"] != true
-            && !s(&reg, "harness").is_empty()
-            && !oidc(Some(&reg))
-            && !oidc(Some(&row))
-            && authoritative_lease(&mut reg, now.max(0) as u64) == "ACTIVE"
-        {
-            reg["scope"] = json!(default_scope);
+        if row["scope"] == "self" && normalize_agent_scope(&mut reg, &row, default_scope, now) {
             events.push(write_kv(
                 c,
                 key,

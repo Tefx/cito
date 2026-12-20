@@ -37,7 +37,7 @@ impl HubEngine {
                 return Err("INVALID_INPUT: signal_id exceeds 128 bytes".into());
             }
             return self.inner.db.read(|c| {
-                let row = one(c, "SELECT signal_id,seq,sender_principal_id FROM hub_signals WHERE signal_id=? ORDER BY seq LIMIT 1", &[json!(id)])?;
+                let row = one(c, "SELECT signal_id,seq,sender_principal_id FROM hub_signals WHERE signal_id=? AND created_ms>=? ORDER BY seq LIMIT 1", &[json!(id),json!(signal_cutoff(&stream_config(c,SIGNALS)?,now_ms()))])?;
                 Ok(row.filter(|r| owns_principal(s(r, "sender_principal_id"), principal))
                     .map(|r| json!({"signal_id":r["signal_id"],"seq":r["seq"]}))
                     .unwrap_or(Value::Null))
@@ -55,7 +55,7 @@ impl HubEngine {
             return Err(format!("CONTROL_REVISION_CONFLICT: {}", result));
         }
         if op == "signal_ack" {
-            if let Err(error) = self.notify_ack(params) {
+            if let Err(error) = self.notify_ack(&result) {
                 eprintln!("Post-commit acknowledgment notification failed: {error}");
             }
         }
@@ -210,17 +210,20 @@ impl HubEngine {
                 if s(p, "stream") != SIGNALS {
                     return Err("10037: no message found".into());
                 }
+                let cutoff = json!(signal_cutoff(&stream_config(c, SIGNALS)?, now_ms()));
                 if let Some(seqs) = p.get("seqs") {
                     let seqs = seqs
                         .as_array()
                         .filter(|s| !s.is_empty() && s.len() <= 128 && s.iter().all(valid_seq))
                         .ok_or("INVALID_INPUT: seqs must contain 1..128 sequence numbers")?;
                     let placeholders = vec!["?"; seqs.len()].join(",");
+                    let mut params = seqs.clone();
+                    params.push(cutoff);
                     let mut messages = Vec::new();
                     let mut bytes = PAGE_OVERHEAD;
                     c.query_while(
-                        &format!("SELECT seq,subject,signal_id,acked_at_ms,sender_principal_id FROM hub_signals WHERE seq IN ({placeholders}) ORDER BY seq"),
-                        seqs, |row| {
+                        &format!("SELECT seq,subject,signal_id,acked_at_ms,sender_principal_id FROM hub_signals WHERE seq IN ({placeholders}) AND created_ms>=? ORDER BY seq"),
+                        &params, |row| {
                         if !signal_readable(c, &row, caller)? {
                             return Err("FORBIDDEN: signal is private".into());
                         }
@@ -239,8 +242,8 @@ impl HubEngine {
                 }
                 let row = one(
                     c,
-                    &format!("{SIGNAL_SELECT} WHERE seq=?"),
-                    &[p["seq"].clone()],
+                    &format!("{SIGNAL_SELECT} WHERE seq=? AND created_ms>=?"),
+                    &[p["seq"].clone(), cutoff],
                 )?
                 .ok_or("10037: no message found")?;
                 if !signal_readable(c, &row, caller)? {
@@ -370,7 +373,8 @@ impl HubEngine {
                 let existing = kv_row(c, key)?;
                 if oidc(caller)
                     && existing.as_ref().is_some_and(|r| {
-                        !s(r, "principal_id").is_empty()
+                        (!s(r, "principal_id").is_empty()
+                            || crate::core::identity::canonical_node_id(key).is_ok())
                             && !owns_principal(s(r, "principal_id"), caller)
                     })
                 {
@@ -442,6 +446,16 @@ impl HubEngine {
                     }
                 }
                 let now = now_ms();
+                if op != "kv_delete" {
+                    validate_client_registration(key, &data, &previous, caller)?;
+                    if let Some(fields) = data.as_object_mut() {
+                        fields.remove("server_now_ms");
+                    }
+                    if data["state"] == "ACTIVE" && data.get("channels").is_none() {
+                        data["updated_at_ms"] =
+                            json!(data["updated_at_ms"].as_i64().unwrap_or(now).min(now));
+                    }
+                }
                 // Only changed attachments renew. Unmodified siblings retain their leases.
                 let mut renewed = false;
                 if let Some(channels) = data.get_mut("channels").and_then(Value::as_object_mut) {
@@ -473,6 +487,13 @@ impl HubEngine {
                 .any(|k| data.get(k).is_some())
                 {
                     data["remote_ingress"] = json!(context.remote_ingress);
+                    check_reconciled_budget(
+                        key,
+                        &mut data,
+                        caller.unwrap_or(&Value::Null),
+                        self.inner.default_human_scope,
+                        now,
+                    )?;
                     raw = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
                 }
                 let owner = if op == "kv_delete" {
@@ -546,8 +567,25 @@ impl HubEngine {
                     ));
                 }
                 let data = payload_metadata(&raw);
-                let result =
-                    publish_payload(c, subject, &data, Some(&raw), msg_id, context, events)?;
+                let msg_id = msg_id.map(|id| {
+                    let pid = principal_id(caller);
+                    let canonical = crate::core::identity::normalize_legacy_principal(pid);
+                    format!(
+                        "rpc-idem:{}",
+                        hash(
+                            &json!([canonical.as_deref().unwrap_or(pid), subject, id]).to_string()
+                        )
+                    )
+                });
+                let result = publish_payload(
+                    c,
+                    subject,
+                    &data,
+                    Some(&raw),
+                    msg_id.as_deref(),
+                    context,
+                    events,
+                )?;
                 Ok(if op == "nc_publish" {
                     json!({"ok":true})
                 } else {
@@ -664,8 +702,11 @@ impl HubEngine {
                     }
                     let sig = one(
                         c,
-                        "SELECT subject FROM hub_signals WHERE seq=?",
-                        &[p["seq"].clone()],
+                        "SELECT subject FROM hub_signals WHERE seq=? AND created_ms>=?",
+                        &[
+                            p["seq"].clone(),
+                            json!(signal_cutoff(&stream_config(c, SIGNALS)?, now_ms())),
+                        ],
                     )?
                     .ok_or("NOT_FOUND: signal not found")?;
                     if !matches(s(&sig, "subject"), s(&row, "filter_subject"))
@@ -688,7 +729,7 @@ impl HubEngine {
                 }
             }
             "send_reply_from_human" => {
-                return publish_human_reply(c, context, "human", p, events);
+                return publish_human_reply(c, context, "human", p, None, events);
             }
             "signal_claim_dispatch" => claim(c, p, caller),
             "signal_ack" => ack(c, p, caller, events),

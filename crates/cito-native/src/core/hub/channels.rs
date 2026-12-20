@@ -198,7 +198,7 @@ impl HubEngine {
                     if identity_changed {
                         let cleared = identity.is_some_and(|key| s(&config, key).is_empty());
                         if let Some(m) = config.as_object_mut() {
-                            for key in ["_external_chat_id", "_external_user_id"] {
+                            for key in ["_external_chat_id", "_external_user_id", "_paired"] {
                                 if patch.get(key).is_none() || cleared {
                                     m.remove(key);
                                 }
@@ -210,12 +210,14 @@ impl HubEngine {
                 if let Some(identity) = identity {
                     if identity_changed && !s(&config, identity).is_empty() {
                         let private = private_identity(&plugin, &config);
-                        config["_external_chat_id"] = json!(private);
-                        config["_external_user_id"] = json!(private);
                         label = match private {
-                            Some(id) => json!(plugin.channel.pairing["privateIdentityLabelPrefix"]
-                                .as_str()
-                                .map(|prefix| format!("{prefix}{id}"))),
+                            Some(id) => {
+                                config["_external_chat_id"] = json!(id);
+                                config["_external_user_id"] = json!(id);
+                                json!(plugin.channel.pairing["privateIdentityLabelPrefix"]
+                                    .as_str()
+                                    .map(|prefix| format!("{prefix}{id}")))
+                            }
                             None => json!("Outbound only"),
                         };
                     }

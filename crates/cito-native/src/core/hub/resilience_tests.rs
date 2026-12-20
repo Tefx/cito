@@ -39,7 +39,7 @@ fn legacy_oidc_agent_reenrollment_preserves_tuple_boundaries() -> Result<(), Str
         assert_eq!(remote["channels"]["first-host:fixture"]["state"], "ACTIVE");
         assert_eq!(remote["channels"]["second-host:fixture"]["state"], "ACTIVE");
         assert_eq!(remote["session_id"], "opaque|session ");
-        let mut row = json!({"principal_id":"https://id.example.com#alice","harness":"fixture|agent","session_id":"session","channels":{}});
+        let mut row = json!({"principal_id":"https://id.example.com#alice","harness":"fixture|agent","session_id":"session","state":"UNLISTENED","channels":{}});
         hub.rpc(
             "kv_create",
             &json!({"key":"agent","data":row.to_string()}),

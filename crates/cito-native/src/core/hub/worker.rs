@@ -35,6 +35,11 @@ impl HubEngine {
         self.inner.db.transaction(|c| {
             let mut fenced = Vec::new();
             for plugin in plugins {
+                // Earlier writers inferred inbound identity from manual destinations. Without
+                // a redemption proof, retain outbound settings but require re-pairing.
+                if plugin.channel.pairing["manualOutboundOnly"] == true {
+                    c.execute("UPDATE hub_human_channels SET user_config_json=json_remove(user_config_json,'$._external_chat_id','$._external_user_id'),binding_generation=binding_generation+1 WHERE plugin_id=? AND json_extract(user_config_json,'$._paired') IS NOT 1 AND (json_extract(user_config_json,'$._external_chat_id') IS NOT NULL OR json_extract(user_config_json,'$._external_user_id') IS NOT NULL)", &[json!(plugin.id)])?;
+                }
                 let (mut cfg, _) = service(c, &plugin.id)?;
                 let old = cfg.clone();
                 for field in &plugin.fields {

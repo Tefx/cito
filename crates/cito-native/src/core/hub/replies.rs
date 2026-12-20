@@ -29,6 +29,9 @@ impl HubEngine {
             merge_channel_config(&plugin, "user", &mut config, &f["user_config_patch"], false);
             config["_external_chat_id"] = json!(chat);
             config["_external_user_id"] = json!(user);
+            if plugin.channel.pairing["manualOutboundOnly"] == true {
+                config["_paired"] = json!(true);
+            }
             let updated_ms = retire_channel_warnings(c, id, binding_pid, None)?;
             let (service_cfg, _) = service(c, id)?;
             let active = ready(&plugin, &service_cfg, "hub") && ready(&plugin, &config, "user");
@@ -126,7 +129,7 @@ impl HubEngine {
         let (binding, target) = channel_return(c, id, chat, user, thread, now_ms())?;
         let request=json!({"to":required(&target,"from_listener_id")?,"message":required(f,"text")?,"in_reply_to":target["signal_id"],"in_reply_to_is_raw":true,"pruned_parent_receipt":true});
         let context = Caller { principal: Some(&binding), remote_ingress: stored_remote_ingress(&binding) };
-        let (reply, request)=publish_human_reply(c,context,id,&request,&mut events)?;
+        let (reply, request)=publish_human_reply(c,context,id,&request,Some(n(&target,"seq")),&mut events)?;
         if let Some(request)=request { ack_frames=Self::ack_frames(c,&request)?; }
         record_processed_reply(c, id, update)?;
         Ok(json!({"op":"reply_ack","update_id":update,"ok":true,"signal_id":reply["signal_id"],"error":null}))
@@ -163,10 +166,10 @@ pub(super) fn channel_return(
         for binding in bindings {
             // A stale or broken mapping must not select a different delivery.
             let parts = c.query(
-                "SELECT m.signal_id,m.from_listener_id,d.from_listener_id AS delivery_sender,
+                "SELECT m.seq,m.signal_id,m.from_listener_id,d.from_listener_id AS delivery_sender,
                         d.status,d.outcome_ms
                  FROM hub_channel_delivery_msgs m LEFT JOIN hub_channel_deliveries d
-                 USING (plugin_id,principal_id,signal_id)
+                 USING (plugin_id,principal_id,seq,signal_id)
                  WHERE m.plugin_id=? AND m.principal_id=? AND m.external_msg_id=? LIMIT 2",
                 &[json!(plugin), binding["principal_id"].clone(), json!(ext)],
             )?;
@@ -200,7 +203,7 @@ pub(super) fn channel_return(
     }
     let latest = one(
         c,
-        "SELECT signal_id,from_listener_id FROM hub_channel_deliveries
+        "SELECT seq,signal_id,from_listener_id FROM hub_channel_deliveries
          WHERE plugin_id=? AND principal_id=? AND status='delivered' AND outcome_ms>=?
          ORDER BY outcome_ms DESC,rowid DESC LIMIT 1",
         &[
@@ -221,6 +224,7 @@ pub(super) fn publish_human_reply(
     context: Caller<'_>,
     channel: &str,
     p: &Value,
+    parent_seq: Option<i64>,
     events: &mut Vec<Value>,
 ) -> Result<(Value, Option<Value>), String> {
     let sender = context
@@ -277,8 +281,39 @@ pub(super) fn publish_human_reply(
     let raw_target = destination.map_or(target, |(_, id)| id);
     // The daemon and channel delivery mappings already supply the raw source ID.
     let in_reply_to = source.map(|(_, id)| id).or(in_reply_to);
+    let text = crate::core::identity::sanitize_message(text)?;
+    let host_id = p["host_id"].as_str().unwrap_or("hub");
+    let host_name = p["host_name"].as_str().unwrap_or(channel);
+    let canonical = crate::core::identity::canonical_node_id(raw_target).ok();
+    let key = canonical.as_deref().unwrap_or(raw_target);
+    let msg_id = p
+        .get("msg_id")
+        .filter(|v| !v.is_null())
+        .map(|_| required(p, "msg_id"))
+        .transpose()?
+        .map(|key_id| hash(&json!([pid, host_id, "human", key, key_id]).to_string()));
+    let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now_ms());
+    // Receipt lookup must not depend on the current route or re-ack a reused parent ID.
+    if let Some(mid) = &msg_id {
+        if let Some(row) = one(c,"SELECT seq,signal_id,subject,created_ms,sender_principal_id,CAST(data AS TEXT) AS data FROM hub_signals WHERE msg_id=? AND created_ms>=?",&[json!(mid), json!(duplicate_cutoff(&stream_config(c,SIGNALS)?,now_ms()))])? {
+            let stored = parse(&row,"data");
+            if !principal_matches(s(&row,"sender_principal_id"),sender) || row["subject"] != format!("cito.signal.{key}") || stored["from"]["host_id"] != host_id || stored["from"]["harness"] != "human" || stored["message"] != text || stored["in_reply_to"] != json!(in_reply_to) {
+                return Err("IDEMPOTENCY_CONFLICT: reply payload differs".into());
+            }
+            let mut receipt = json!({"ok":true,"seq":row["seq"],"signal_id":row["signal_id"],"acked_at_ms":null,"error":null});
+            if let Some(parent) = in_reply_to {
+                let (human,_) = find_human(c,sender)?;
+                if let Some(source) = one(c,"SELECT acked_at_ms FROM hub_signals WHERE signal_id=? AND subject=? AND seq<? AND created_ms>=? AND acked_at_ms IS NOT NULL",&[json!(parent),json!(format!("cito.signal.{human}")),row["seq"].clone(),json!(cutoff)])? {
+                    receipt["acked_at_ms"] = source["acked_at_ms"].clone();
+                } else {
+                    receipt[if p["pruned_parent_receipt"] == true {"parent_pruned_at_ms"} else {"acked_at_ms"}] = row["created_ms"].clone();
+                }
+            }
+            return Ok((receipt,None));
+        }
+    }
     let target_row =
-        resolve_registration(c, raw_target)?.ok_or("LISTENER_NOT_FOUND: reply target not found")?;
+        resolve_registration(c, key)?.ok_or("LISTENER_NOT_FOUND: reply target not found")?;
     if s(&target_row, "scope") == "self"
         && !principal_matches(s(&target_row, "principal_id"), sender)
     {
@@ -291,7 +326,6 @@ pub(super) fn publish_human_reply(
     ) {
         return Err("LISTENER_NOT_FOUND: reply target is inactive or expired".into());
     }
-    let text = crate::core::identity::sanitize_message(text)?;
     let (human, _) = find_human(c, sender)?;
     let target_id = s(&target_row, "key");
     if human == target_id {
@@ -300,8 +334,8 @@ pub(super) fn publish_human_reply(
     let source_retained = if let Some(source) = in_reply_to {
         if let Some(row) = one(
             c,
-            "SELECT subject,CAST(data AS TEXT) AS data FROM hub_signals WHERE signal_id=?",
-            &[json!(source)],
+            "SELECT subject,CAST(data AS TEXT) AS data FROM hub_signals WHERE signal_id=?1 AND created_ms>=?2 AND (?3 IS NULL OR seq=?3)",
+            &[json!(source),json!(cutoff),json!(parent_seq)],
         )? {
             let data = parse(&row, "data");
             let from = s(&data["from"], "listener_id");
@@ -329,14 +363,9 @@ pub(super) fn publish_human_reply(
             .to_owned(),
         None => random_id("sig_")?,
     };
-    let host_id = p["host_id"].as_str().unwrap_or("hub");
-    let host_name = p["host_name"].as_str().unwrap_or(channel);
-    if sig.starts_with("mcp-idem:") {
-        return Err("FORBIDDEN: Reserved Hub MCP message ID".into());
+    if sig.starts_with("mcp-idem:") || sig.starts_with("rpc-idem:") {
+        return Err("FORBIDDEN: Reserved Hub message ID".into());
     }
-    let msg_id = p["msg_id"]
-        .as_str()
-        .map(|key| hash(&json!([pid, host_id, "human", target_id, key]).to_string()));
     let payload = json!({"signal_id":sig,"to":target_id,"target_generation":registration["binding_generation"],"sender_endpoint_key":format!("{pid}|{host_id}|human|default"),"from":{"principal_id":pid,"user":owner,"host_id":host_id,"host_name":host_name,"harness":"human","listener_id":crate::core::identity::public_listener_id(owner, &human),"title":"Human","about":"Human channel"},"message":text,"in_reply_to":in_reply_to});
     let published = publish_payload(
         c,
@@ -347,32 +376,14 @@ pub(super) fn publish_human_reply(
         context,
         events,
     )?;
-    // A retry must return the committed signal ID, not the newly generated candidate.
-    let signal_id = if published["duplicate"] == true {
-        let row = one(
-            c,
-            "SELECT signal_id, CAST(data AS TEXT) AS data FROM hub_signals WHERE seq=?",
-            &[published["seq"].clone()],
-        )?
-        .ok_or("Published reply missing")?;
-        if msg_id.is_some() {
-            let stored = parse(&row, "data");
-            if stored["message"] != payload["message"]
-                || stored["in_reply_to"] != payload["in_reply_to"]
-            {
-                return Err("IDEMPOTENCY_CONFLICT: reply payload differs".into());
-            }
-        }
-        row["signal_id"].clone()
-    } else {
-        json!(sig)
-    };
+    let signal_id = &published["signal_id"];
     let (ack_request, acked_at_ms) = if let Some(source) = in_reply_to {
         let request = json!({"node_id":human,"signal_ids":[source],"channel_id":format!("{host_id}:{channel}")});
         if source_retained {
             // The retained source was already checked against this human inbox and target.
             let acked = ack_with_audit(c, &request, None, pid, events)?;
-            (Some(request), acked["acked_at_ms"].clone())
+            let at = acked["acked_at_ms"].clone();
+            (Some(acked), at)
         } else {
             (None, Value::Null)
         }
