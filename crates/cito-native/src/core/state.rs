@@ -1,3 +1,4 @@
+use super::primitives::same_canonical_hub_endpoint;
 use super::{
     auth::principal_ids_equal,
     config::HubTrust,
@@ -7,7 +8,7 @@ use super::{
         string,
     },
 };
-use crate::plugins::{now_ms, same_canonical_hub_endpoint};
+use crate::support::now_ms;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -127,7 +128,7 @@ impl DetachTarget {
             id: string(row, "listener_id").into(),
             endpoint: url
                 .as_str()
-                .and_then(|url| crate::plugins::canonical_hub_endpoint(url).ok()),
+                .and_then(|url| crate::core::primitives::canonical_hub_endpoint(url).ok()),
             principal: string(row, "principal_id").into(),
             generation: row["binding_generation"].as_u64().unwrap_or(0),
             owner: string(row, "owner_token").into(),
@@ -311,7 +312,7 @@ impl LocalState {
             }
             c.execute("CREATE TABLE IF NOT EXISTS local_instance(singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS signals_activity_page ON local_signals(activity_hidden,created_at DESC,signal_id,hub,listener_id,hub_url,principal_id,acknowledged_at_ms)", &[])?;
-            c.execute("INSERT OR IGNORE INTO local_instance VALUES(1,?)", &[json!(crate::plugins::random_uuid_v4())])?;
+            c.execute("INSERT OR IGNORE INTO local_instance VALUES(1,?)", &[json!(crate::support::random_uuid_v4())])?;
             // Opening another handle must never steal a live dispatch lease. Frozen
             // rows recover after lease expiry, or the daemon's explicit startup hook.
             ensure_human_context(c)
@@ -393,7 +394,7 @@ impl LocalState {
         session: &str,
         title: &str,
     ) -> Result<(), String> {
-        super::registration::validate_title(title)?;
+        crate::core::primitives::validate_title(title)?;
         self.db
             .transaction(|c| Self::write_custom_title(c, harness, session, title))
     }
@@ -574,7 +575,10 @@ impl LocalState {
             )?
             .iter()
             .any(|row| {
-                crate::plugins::same_canonical_hub_endpoint(string(row, "route_url"), endpoint)
+                crate::core::primitives::same_canonical_hub_endpoint(
+                    string(row, "route_url"),
+                    endpoint,
+                )
             }))
     }
 
@@ -668,7 +672,7 @@ impl LocalState {
                 let card_trust = json!(trust(first).as_str());
                 (rows, batch, expires, card, card_trust)
             };
-            let token = json!(crate::plugins::random_uuid_v4());
+            let token = json!(crate::support::random_uuid_v4());
             c.execute("UPDATE local_listeners SET dispatcher_token=?,lease_until_ms=? WHERE hub=? AND listener_id=?", &[token.clone(), json!(now+30_000), json!(hub), json!(id)])?;
             for row in &rows {
                 c.execute("UPDATE local_signals SET state='DISPATCHING',batch_id=?,batch_card=?,card_trust=?,batch_expires_at_ms=?,dispatcher_token=? WHERE hub=? AND signal_id=?", &[batch.clone(), json!(card), card_trust.clone(), json!(expires), token.clone(), json!(hub), row["signal_id"].clone()])?;

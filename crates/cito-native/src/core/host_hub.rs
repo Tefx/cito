@@ -1,89 +1,16 @@
-use super::DaemonService;
+//! Shared Hub endpoint and invite admission for setup and the daemon.
 use crate::core::{
-    auth::HubAuth,
     config::{
         available_hub_name, canonicalize_hub_aliases, merge_hub_config, normalize_saved_hub_auth,
         unique_hub_at_endpoint, valid_advertised_name, validate_hub_draft, HubNameUse,
     },
-    hub::{HubServer, PreparedHubServer},
-    identity::{normalize_slug, os_host_name, resolve_explicit_hub_name, string},
+    identity::{os_host_name, resolve_explicit_hub_name, string},
 };
 use serde_json::{json, Value};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
-
-pub(super) fn prepare_host_hub_server(
-    current: Option<&HubServer>,
-    settings: Option<(IpAddr, u16, Arc<HubAuth>)>,
-) -> Result<Option<PreparedHubServer>, String> {
-    settings
-        .map(|(ip, port, auth)| {
-            PreparedHubServer::prepare(SocketAddr::new(ip, port), auth, current)
-        })
-        .transpose()
-}
-
-pub(super) fn host_hub_server_config(
-    host: &Value,
-) -> Result<Option<(IpAddr, u16, Arc<HubAuth>)>, String> {
-    if !host.is_null() && !host.is_object() {
-        return Err("INVALID_INPUT: Host hub must be an object".into());
-    }
-    if host.get("enabled").is_some_and(|v| !v.is_boolean()) {
-        return Err("INVALID_INPUT: Host hub enabled must be a boolean".into());
-    }
-    if host.get("token").is_some_and(|v| !v.is_string()) {
-        return Err("INVALID_INPUT: Host hub token must be a string".into());
-    }
-    let bind = match host.get("bind") {
-        Some(value) => value
-            .as_str()
-            .filter(|bind| !bind.trim().is_empty())
-            .ok_or("INVALID_INPUT: Host hub bind must be a non-empty string")?,
-        None => "0.0.0.0",
-    };
-    let bind = bind
-        .parse::<IpAddr>()
-        .map_err(|_| "INVALID_INPUT: Invalid host hub bind address")?;
-    let port = match host.get("port") {
-        Some(value) => value
-            .as_u64()
-            .and_then(|p| u16::try_from(p).ok())
-            .ok_or("INVALID_INPUT: Host hub port must be an integer from 0 to 65535")?,
-        None => 4291,
-    };
-    let mode = host_hub_auth_mode(host);
-    if host.get("auth_mode").is_some_and(|v| !v.is_string()) || !matches!(mode, "none" | "token") {
-        return Err("INVALID_INPUT: Host hub auth_mode must be none or token".into());
-    }
-    if host["enabled"] != true {
-        return Ok(None);
-    }
-    if mode == "token"
-        && string(host, "token")
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err(
-            "INVALID_INPUT: Host hub token cannot contain whitespace or control characters".into(),
-        );
-    }
-    let mut auth = HubAuth::new(mode, host["token"].as_str().map(str::to_string), None, None)?;
-    auth.advertise_name(None)?;
-    Ok(Some((bind, port, Arc::new(auth))))
-}
-
-pub(super) fn host_hub_auth_mode(host: &Value) -> &str {
-    host["auth_mode"].as_str().unwrap_or_else(|| {
-        if string(host, "token").is_empty() {
-            "none"
-        } else {
-            "token"
-        }
-    })
-}
 
 pub(super) fn tailscale_host_from_status(status: &Value) -> Option<String> {
     if status["BackendState"] != "Running" || status["Self"]["Online"] == Value::Bool(false) {
@@ -197,7 +124,7 @@ pub(super) fn tailscale_advertised_host() -> Option<String> {
                 if let Ok(mut cached) = CACHE.lock() {
                     cached.1 = retain_confirmed_host(cached.1.take(), probe);
                 }
-                super::wake_daemon();
+                super::signals::wake_daemon();
             });
     }
     cached.1.clone()
@@ -286,7 +213,7 @@ pub(super) fn is_own_host_hub_url(url_str: &str, address: Option<SocketAddr>) ->
         return false;
     }
     #[cfg(test)]
-    if let Some(ip) = super::tests::resolve_self_join_host(host, port) {
+    if let Some(ip) = super::daemon::tests::resolve_self_join_host(host, port) {
         return reaches(ip);
     }
     (host, port)
@@ -295,7 +222,7 @@ pub(super) fn is_own_host_hub_url(url_str: &str, address: Option<SocketAddr>) ->
 }
 
 pub(super) fn remote_endpoint(hub: &Value) -> Option<String> {
-    crate::plugins::canonical_hub_endpoint(string(hub, "url"))
+    crate::core::primitives::canonical_hub_endpoint(string(hub, "url"))
         .ok()
         .filter(|endpoint| endpoint != "local://")
 }
@@ -311,7 +238,8 @@ pub(crate) fn validate_hub_edit(
     live_port: Option<u16>,
     edited: Option<&str>,
 ) -> Result<(), String> {
-    let (_, hubs, rest) = crate::plugins::try_normalize_existing_config(Some(&raw.to_string()))?;
+    let (_, hubs, rest) =
+        crate::core::config::try_normalize_existing_config(Some(&raw.to_string()))?;
     let host = rest.get("host_hub").unwrap_or(&Value::Null);
     let address = if live_port.is_some() || host["enabled"] == true {
         host["bind"]
@@ -341,7 +269,7 @@ pub(super) fn validate_hub_endpoints(
     address: Option<SocketAddr>,
     edited: Option<&str>,
 ) -> Result<(), String> {
-    let (_, hubs, _) = crate::plugins::try_normalize_existing_config(Some(&raw.to_string()))?;
+    let (_, hubs, _) = crate::core::config::try_normalize_existing_config(Some(&raw.to_string()))?;
     validate_endpoints(raw, hubs, address, edited)
 }
 
@@ -384,51 +312,6 @@ fn validate_endpoints(
         }
     }
     Ok(())
-}
-
-pub(crate) fn domain_slug(host: &str) -> Option<String> {
-    let host = host.trim_end_matches('.');
-    let mut labels = host
-        .split('.')
-        .filter(|s| s.bytes().any(|b| b.is_ascii_alphanumeric()))
-        .peekable();
-    let mut label = labels.next()?;
-    if !host.ends_with(".local") && !host.ends_with(".ts.net") {
-        while matches!(
-            label,
-            "cito" | "auth" | "sso" | "id" | "login" | "internal" | "corp" | "www"
-        ) {
-            let Some(next) = labels.next() else { break };
-            if labels.peek().is_none() {
-                break;
-            }
-            label = next;
-        }
-    }
-    Some(normalize_slug(label))
-}
-
-pub(crate) fn hub_name_from_url(raw: &str) -> String {
-    url::Url::parse(raw.trim())
-        .ok()
-        .and_then(|url| match url.host()? {
-            url::Host::Domain(host) => domain_slug(host),
-            url::Host::Ipv4(ip) => {
-                let octets = ip.octets();
-                Some(
-                    if ip.is_private() {
-                        "lan"
-                    } else if octets[0] == 100 && (64..=127).contains(&octets[1]) {
-                        "tailscale"
-                    } else {
-                        "remote"
-                    }
-                    .into(),
-                )
-            }
-            _ => None,
-        })
-        .unwrap_or_else(|| "remote".into())
 }
 
 pub(super) fn parse_hub_invite(raw: &str) -> Result<Value, String> {
@@ -509,7 +392,7 @@ fn normalize_hub_invite(mut value: Value) -> Result<Value, String> {
         return Err(invalid());
     }
     canonicalize_hub_aliases(&mut value);
-    let url = crate::plugins::validate_nats_url(
+    let url = crate::core::primitives::validate_nats_url(
         value["url"]
             .as_str()
             .ok_or("INVALID_INPUT: Hub URL must be a string")?,
@@ -576,7 +459,10 @@ pub(super) fn admit_invite_review<'a>(
             .as_object()
             .ok_or("INVALID_INPUT: Invalid invite changes")?;
         if let Some(url) = changes.get("url").and_then(Value::as_str) {
-            if !crate::plugins::same_canonical_hub_endpoint(fields["url"].as_str().unwrap(), url) {
+            if !crate::core::primitives::same_canonical_hub_endpoint(
+                fields["url"].as_str().unwrap(),
+                url,
+            ) {
                 fields.remove("token");
             }
         }
@@ -597,7 +483,7 @@ pub(super) fn admit_invite_review<'a>(
 }
 
 pub(super) fn check_token_url(bound: &Value, draft: &Value) -> Result<(), String> {
-    if !crate::plugins::same_canonical_hub_endpoint(
+    if !crate::core::primitives::same_canonical_hub_endpoint(
         bound.as_str().unwrap_or_default(),
         string(draft, "url"),
     ) {
@@ -688,104 +574,6 @@ impl HubInvite<'_> {
 
     pub(in crate::core) fn summary(&self, raw: &Value) -> Value {
         json!({"resolved_name":self.resolved_name(raw, None),"auth_mode":self.auth_mode(),"trust":self.draft["trust"]})
-    }
-}
-
-impl DaemonService {
-    pub(super) fn install_host_server(&mut self, prepared: Option<PreparedHubServer>) {
-        // Finish all workers using old credentials before accepting on the new generation.
-        self.host_server.take();
-        self.host_server = prepared.map(|server| server.start(&self.local));
-        self.reconcile_local_channels_active();
-    }
-
-    pub(super) fn host_socket_unchanged(&self, host: &Value) -> bool {
-        self.applied_host_config.as_ref().is_some_and(|applied| {
-            ["enabled", "bind", "port", "auth_mode", "token"]
-                .iter()
-                .all(|key| applied[*key] == host[*key])
-                && (host["enabled"] != true
-                    || self.host_server.as_ref().is_some_and(HubServer::is_running))
-        })
-    }
-
-    pub(super) fn sync_host_hub(&mut self, host: &Value) -> Result<(), String> {
-        if self.closing {
-            return Ok(());
-        }
-        let trust = crate::plugins::HubTrust::from_config(host.get("trust"), false)?;
-        for slot in self.slots.values().filter(|slot| slot.local.is_some()) {
-            slot.set_route_trust(trust);
-        }
-        let running = self.host_server.as_ref().is_some_and(HubServer::is_running);
-        if !running && self.host_server.is_some() {
-            self.install_host_server(None);
-        }
-        let advertised_config = self
-            .applied_host_config
-            .as_ref()
-            .filter(|_| running)
-            .unwrap_or(host);
-        if self.active_settings_hub.is_some()
-            && matches!(string(advertised_config, "bind"), "" | "0.0.0.0" | "::")
-        {
-            // Poll maintenance also runs when the probe wakes the daemon. A
-            // changed advertisement must invalidate an otherwise unchanged
-            // Settings frame (including a confirmed transition to offline).
-            let observed = tailscale_advertised_host();
-            let projected = self.last_ui_frame.lock().ok().and_then(|frame| {
-                let value = frame.as_ref()?["settings"]["host_hub"].get("tailscale_url")?;
-                Some(value.as_str().and_then(|url| url::Url::parse(url).ok()))
-            });
-            if projected.is_some_and(|url| {
-                match (
-                    url.as_ref().and_then(url::Url::host_str),
-                    observed.as_deref(),
-                ) {
-                    (None, None) => false,
-                    (Some(old), Some(new)) => !old.eq_ignore_ascii_case(new),
-                    _ => true,
-                }
-            }) {
-                if let Ok(mut revision) = self.last_ui_revision.lock() {
-                    *revision = None;
-                }
-            }
-        }
-        if self.host_socket_unchanged(host) {
-            self.applied_host_config = Some(host.clone());
-            // Restoring the applied config resolves reload errors, not rejected UI actions.
-            if matches!(self.host_hub_error, Some(super::HostHubError::Reload(_))) {
-                self.host_hub_error = None;
-            }
-            return Ok(());
-        }
-        // Pinning the port chosen for an ephemeral bind leaves the live socket and credentials unchanged.
-        if let (Some(server), Some(applied)) = (&self.host_server, &self.applied_host_config) {
-            let mut pinned = applied.clone();
-            if pinned.is_object() && pinned["port"] == 0 {
-                pinned["port"] = json!(server.port());
-                if &pinned == host {
-                    self.applied_host_config = Some(pinned);
-                    self.host_hub_error = None;
-                    return Ok(());
-                }
-            }
-        }
-        match host_hub_server_config(host)
-            .and_then(|settings| prepare_host_hub_server(self.host_server.as_ref(), settings))
-        {
-            Ok(prepared) => {
-                self.install_host_server(prepared);
-                self.applied_host_config = Some(host.clone());
-                self.host_hub_error = None;
-                Ok(())
-            }
-            Err(error) => {
-                self.host_hub_error = Some(super::HostHubError::Reload(error.clone()));
-                Err(error)
-            }
-        }
     }
 }
 

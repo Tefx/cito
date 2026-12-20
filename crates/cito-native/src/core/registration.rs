@@ -1,4 +1,6 @@
 //! Shared registration serializes background enrollment with explicit local intent.
+use super::http_boundary::{coded_error, ErrorCode};
+pub use super::primitives::validate_title;
 use super::{
     auth::{principal_ids_equal, principal_matches},
     hub::{configured_auth_mode, default_registration_scope},
@@ -10,8 +12,9 @@ use super::{
     state::LocalState,
     transport::HubClient,
 };
-use crate::plugins::{now_ms, random_uuid_v4};
+use crate::support::{now_ms, random_uuid_v4};
 use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 /// Shared by captured requests and the daemon. The lock covers local commits,
@@ -49,13 +52,6 @@ impl HostName {
         *current = Some(name);
         Ok(true)
     }
-}
-
-pub fn validate_title(title: &str) -> Result<(), String> {
-    if title.trim().is_empty() || title.chars().count() > 128 {
-        return Err("INVALID_INPUT: title must contain 1..128 characters".into());
-    }
-    Ok(())
 }
 
 /// Reconcile durable naming intent without replacing another host's binding.
@@ -160,6 +156,138 @@ pub(super) fn remote_matches_listener(remote: &Value, row: &Value, channel: &str
             .is_some_and(|owner| row["owner_token"] == owner)
 }
 
+// Callers hold the Hub registration lock across the authoritative read/write
+// and projection, so an older snapshot cannot overwrite a newer policy result.
+pub(super) fn reconcile_human_scope(
+    state: &LocalState,
+    client: &HubClient,
+    host_id: &str,
+    remote: &Value,
+) -> Result<(), String> {
+    if remote["harness"] == "human" {
+        reconcile_directory_scope(state, client, host_id, remote)?;
+    }
+    Ok(())
+}
+
+pub(super) fn reconcile_directory_scope(
+    state: &LocalState,
+    client: &HubClient,
+    host_id: &str,
+    remote: &Value,
+) -> Result<(), String> {
+    if client.closed.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let Some(row) = state.listener(&client.name, string(remote, "listener_id"))? else {
+        return Ok(());
+    };
+    project_listener_scope(
+        state,
+        client,
+        &format!("{host_id}:{}", string(&row, "harness")),
+        &row,
+        remote,
+    )
+}
+
+pub(super) fn project_listener_scope(
+    state: &LocalState,
+    client: &HubClient,
+    channel: &str,
+    row: &Value,
+    remote: &Value,
+) -> Result<(), String> {
+    if row["status"] != "ACTIVE"
+        || row["harness"] != remote["harness"]
+        || !client.matches_endpoint(string(row, "hub_url"))
+        || !principal_ids_equal(
+            string(row, "principal_id"),
+            string(&client.identity, "principal_id"),
+        )
+        || !remote_matches_listener(remote, row, channel)
+        || (row["harness"] != "human" && remote["channels"][channel]["state"] != "ACTIVE")
+    {
+        return Ok(());
+    }
+    let scope = match remote["scope"].as_str() {
+        Some("self")
+            if row["harness"] != "human"
+                && remote["scope_explicit"] != true
+                && default_registration_scope(
+                    configured_auth_mode(&client.config).unwrap_or_default(),
+                ) == "workspace" =>
+        {
+            "workspace"
+        }
+        Some(scope @ ("self" | "workspace")) => scope,
+        _ => return Ok(()),
+    };
+    if row["harness"] == "human" || row["scope"] != scope {
+        state.db.transaction(|db| {
+            client.check_current()?;
+            db.execute("UPDATE local_listeners SET scope=? WHERE hub=? AND listener_id=? AND status='ACTIVE' AND binding_generation=? AND owner_token=?", &[json!(scope),row["hub"].clone(),row["listener_id"].clone(),row["binding_generation"].clone(),row["owner_token"].clone()])?;
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+pub(super) fn settle_hard_exit(
+    c: &super::database::Connection,
+    row: &Value,
+    reason: &str,
+) -> Result<(), String> {
+    let target = [row["hub"].clone(), row["listener_id"].clone()];
+    c.execute(
+        "DELETE FROM wake_retries WHERE hub=? AND listener_id=?",
+        &target,
+    )?;
+    c.execute("UPDATE local_signals SET state='STORED_PASSIVE',held_reason=?,dispatcher_token=NULL WHERE hub=? AND listener_id=? AND state IN ('RECEIVED','DISPATCHING')", &[json!(reason),target[0].clone(),target[1].clone()])?;
+    c.execute("INSERT INTO pending_hub_detaches(hub,listener_id,hub_url) SELECT hub,listener_id,hub_url FROM local_listeners WHERE hub=? AND listener_id=? ON CONFLICT(hub,listener_id) DO UPDATE SET hub_url=excluded.hub_url", &target)?;
+    Ok(())
+}
+
+pub fn detach_channel_expected(
+    client: &HubClient,
+    id: &str,
+    channel: &str,
+    captured: &Value,
+) -> Result<(), String> {
+    if channel.ends_with(":human") {
+        client.human_request("human_device_detach", &json!({"node_id":id,"channel_id":channel,"binding_generation":captured["binding_generation"],"owner_token":captured["owner_token"]}))?;
+        return Ok(());
+    }
+    for _ in 0..3 {
+        let Some((mut remote, revision)) = client.kv_get(id)? else {
+            return Ok(());
+        };
+        if !remote.is_object() {
+            return Err("INVALID_INPUT: Listener must be an object".into());
+        }
+        if !remote_matches_listener(&remote, captured, channel) {
+            return Err("STALE_GENERATION: Listener changed during channel detach".into());
+        }
+        if let Some(ch) = remote["channels"]
+            .as_object_mut()
+            .and_then(|c| c.get_mut(channel))
+        {
+            ch.as_object_mut()
+                .ok_or("INVALID_INPUT: Listener channel must be an object")?
+                .insert("state".into(), json!("UNLISTENED"));
+        }
+        reconcile_registration_state(&mut remote, client.server_now());
+        match client.kv_save(id, &remote, Some(revision)) {
+            Ok(_) => return Ok(()),
+            Err(error)
+                if ErrorCode::from_wire(coded_error(&error).0)
+                    == Some(ErrorCode::KvRevisionConflict) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err("STALE_GENERATION: Channel detach CAS retries exhausted".into())
+}
+
 /// Endpoint switch settlement shares the enrollment lock with registration.
 /// A failed secondary retirement must preserve the already committed binding.
 /// Only token-fenced remote detaches can outlive this exclusion interval.
@@ -235,10 +363,20 @@ fn retire_previous_endpoints(
         .filter(|r| principal_matches(string(r, "principal_id"), &client.identity))
     {
         c.execute("UPDATE local_listeners SET status='UNLISTENED',retirement_reason='hard_exit',dispatcher_token=NULL,lease_until_ms=0,updated_at=? WHERE hub=? AND listener_id=?", &[json!(now_ms()),row["hub"].clone(),row["listener_id"].clone()])?;
-        super::receiver::settle_hard_exit(c, row, "unlistened")?;
+        settle_hard_exit(c, row, "unlistened")?;
         changed = true;
     }
     Ok(changed)
+}
+
+/// Whether an available session has an autogenerated title that should fall back.
+pub(crate) fn available_session_uses_title_fallback(
+    row: &Value,
+    user: &str,
+    home_basename: &str,
+) -> bool {
+    row["custom_title"] != true
+        && is_generic_session_label(string(row, "title"), user, home_basename)
 }
 
 pub(super) fn is_generic_session_label(label: &str, user: &str, home_basename: &str) -> bool {
@@ -426,7 +564,7 @@ pub(super) fn register_human_device(
         Ok(())
     })).inspect_err(|_| {
         if reuse.is_none() {
-            let _ = super::receiver::detach_channel_expected(client, id, &channel, &json!({"binding_generation":generation,"owner_token":token}));
+            let _ = detach_channel_expected(client, id, &channel, &json!({"binding_generation":generation,"owner_token":token}));
         }
     })?;
     Ok(
@@ -468,7 +606,7 @@ fn register_locked(
     }
     let harness = string(caller, "harness");
     let session = string(caller, "session_id");
-    if !crate::plugins::validate_harness_id(harness)
+    if !crate::core::primitives::validate_harness_id(harness)
         || session.trim().is_empty()
         || (harness == "human" && session != "default")
     {
@@ -737,7 +875,7 @@ fn register_locked(
             Ok(RegistrationCommit::Committed { concurrent_title })
         })).inspect_err(|_| {
             if same_binding.is_none() {
-                let _ = super::receiver::detach_channel_expected(client, &id, &channel, &json!({"binding_generation":generation,"owner_token":owner}));
+                let _ = detach_channel_expected(client, &id, &channel, &json!({"binding_generation":generation,"owner_token":owner}));
             }
         })?;
         let concurrent_title = match committed {
@@ -745,7 +883,7 @@ fn register_locked(
             RegistrationCommit::StaleDiscovery => {
                 // Drop the database lock before IO; fence cleanup to this channel's token.
                 state.invalidate_discovery(harness)?;
-                if super::receiver::detach_channel_expected(
+                if detach_channel_expected(
                     client,
                     &id,
                     &channel,
@@ -1031,12 +1169,7 @@ mod tests {
             );
             assert_ne!(final_row["owner_token"], probed["owner_token"]);
             let before_detach = client.kv_get(&id)?;
-            let stale = super::super::receiver::detach_channel_expected(
-                &client,
-                &id,
-                "host:fixture",
-                &probed,
-            );
+            let stale = detach_channel_expected(&client, &id, "host:fixture", &probed);
             assert!(stale.is_err_and(|error| error.starts_with("STALE_GENERATION:")));
             assert_eq!(
                 client.kv_get(&id)?,
@@ -1379,12 +1512,7 @@ mod tests {
             assert_eq!(record["human_paused"], true);
             assert_eq!(record["human_control_revision"], 2);
             let first_row = first.listener("work", id)?.ok_or("Missing device")?;
-            super::super::receiver::detach_channel_expected(
-                &client,
-                id,
-                "first-host:human",
-                &first_row,
-            )?;
+            detach_channel_expected(&client, id, "first-host:human", &first_row)?;
             assert!(first.pause_listener_for(&first_row)?);
             client.human_request(
                 "human_inbox_update",

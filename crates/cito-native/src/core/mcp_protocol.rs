@@ -1,5 +1,6 @@
 //! Pure MCP protocol primitives shared by the daemon and Hub.
 
+use super::primitives::{validate_harness_id, validate_hub_name};
 use super::{
     config::HubTrust,
     identity::{
@@ -7,7 +8,6 @@ use super::{
         signal_reference, string, valid_raw_id, InboxAckSelector,
     },
 };
-use crate::plugins::{validate_harness_id, validate_hub_name};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, hint::black_box, ops::Range, sync::LazyLock};
@@ -187,7 +187,7 @@ pub fn validate_tool_input(name: &str, args: &Value) -> Result<(), String> {
         return Err("INVALID_INPUT: about must contain 1..500 characters".into());
     }
     if let Some(title) = args["title"].as_str() {
-        super::registration::validate_title(title)?;
+        crate::core::primitives::validate_title(title)?;
     }
     if let Some(scope) = args["scope"].as_str() {
         if !matches!(scope, "self" | "workspace") {

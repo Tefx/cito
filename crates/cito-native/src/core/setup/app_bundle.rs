@@ -3,9 +3,10 @@ use super::{
     copy_dir_recursive, ensure_cli_shims_native, plugin_source_only, publish_directory,
     resolve_app_bundle_path, Candidate,
 };
+use crate::core::primitives::CITO_VERSION;
 use crate::plugins::{
     distribution_roots, load_plugins_from_roots, resolve_package_root, valid_plugin_command,
-    LoadedPlugins, CITO_VERSION,
+    LoadedPlugins,
 };
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::{

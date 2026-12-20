@@ -211,7 +211,7 @@ impl Drop for CompletionNotice {
             .unwrap_or_else(|error| error.into_inner());
         *version = version.wrapping_add(1);
         self.completion.1.notify_all();
-        super::daemon::wake_daemon();
+        crate::core::signals::wake_daemon();
     }
 }
 impl SessionActivity {

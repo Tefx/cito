@@ -1,8 +1,8 @@
 //! Durable, principal-scoped event subscriptions. Transport acceptance is not an inbox ACK.
 use super::*;
 use crate::core::{
+    http_client::{redacted_egress_url, EgressClient, EgressResponse},
     mcp_protocol as protocol,
-    transport::{redacted_egress_url, EgressClient, EgressResponse},
 };
 use std::{collections::HashSet, io, time::Instant};
 use url::Url;
@@ -421,7 +421,7 @@ pub(super) fn dispatch_request(
     let result = (|| {
         if method == "server/discover" {
             return Ok(
-                json!({"resultType":"complete","serverInfo":{"name":"cito-hub","version":crate::plugins::CITO_VERSION},"capabilities":{"events":{},"extensions":{EXT:{}},"tools":{}}}),
+                json!({"resultType":"complete","serverInfo":{"name":"cito-hub","version":crate::core::primitives::CITO_VERSION},"capabilities":{"events":{},"extensions":{EXT:{}},"tools":{}}}),
             );
         }
         if !beta && !core {

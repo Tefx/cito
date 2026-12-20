@@ -62,7 +62,7 @@ fn push_cli(dir: &Path, args: &[&str]) -> Result<Value, String> {
                 _ => None,
             })
         },
-        crate::core::transport::EgressClient::default(),
+        crate::core::http_client::EgressClient::default(),
     )
 }
 

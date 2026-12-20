@@ -320,48 +320,7 @@ fn authority(value: &str) -> Option<Url> {
     .then_some(url)
 }
 
-impl super::auth::HubAuth {
-    /// `local` should be the accepted socket's local address, not a forwarded host.
-    /// For wildcard listeners without a resolved local IP, only loopback is trusted.
-    pub fn validate_mcp_request(
-        &self,
-        local: SocketAddr,
-        method: &str,
-        headers: &HashMap<String, String>,
-    ) -> Result<(), (u16, &'static str)> {
-        let host = headers
-            .get("host")
-            .filter(|s| !s.contains(['/', '?', '#', '@', '\\']))
-            .and_then(|s| strict_url(&format!("http://{s}")))
-            .ok_or((403, "Forbidden Host"))?;
-        let local_host = host.port_or_known_default() == Some(local.port())
-            && match host.host() {
-                Some(Host::Ipv4(ip)) if local.ip().is_unspecified() => ip.is_loopback(),
-                Some(Host::Ipv6(ip)) if local.ip().is_unspecified() => ip.is_loopback(),
-                _ => host_matches_ip(&host, local),
-            };
-        if self.mode == "none" && !local_host {
-            return Err((403, "Forbidden Host"));
-        }
-        if let Some(origin) = headers.get("origin") {
-            let allowed = strict_url(origin).is_some_and(|url| {
-                url.path() == "/"
-                    && url.query().is_none()
-                    && url.fragment().is_none()
-                    && (self
-                        .mcp_url()
-                        .is_some_and(|public| url.origin() == public.origin())
-                        || local_host && url.origin() == host.origin())
-            });
-            if !allowed {
-                return Err((403, "Forbidden Origin"));
-            }
-        }
-        validate_content_type(method, headers.get("content-type").map(String::as_str))
-    }
-}
-
-fn host_matches_ip(host: &Url, local: SocketAddr) -> bool {
+pub(super) fn host_matches_ip(host: &Url, local: SocketAddr) -> bool {
     match host.host() {
         Some(Host::Ipv4(ip)) => local.ip() == ip,
         Some(Host::Ipv6(ip)) => local.ip() == ip,
@@ -403,7 +362,7 @@ pub(super) fn validate_hub(
     validate_content_type(method, content_type)
 }
 
-fn validate_content_type(
+pub(super) fn validate_content_type(
     method: &str,
     content_type: Option<&str>,
 ) -> Result<(), (u16, &'static str)> {

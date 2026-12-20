@@ -1,3 +1,7 @@
+use super::http_client::{http_request, HttpDeadline, HTTP_TLS};
+use super::primitives;
+pub use super::primitives::validate_user;
+use crate::oidc_constants::OIDC_DEFAULT_SCOPES;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::fs;
@@ -47,7 +51,7 @@ pub(super) fn configured_hub_url(cfg: &Value) -> &str {
 
 pub fn hub_authority_url(config: &Value) -> String {
     let url = configured_hub_url(config);
-    crate::plugins::canonical_hub_endpoint(url).unwrap_or_else(|_| url.to_owned())
+    primitives::canonical_hub_endpoint(url).unwrap_or_else(|_| url.to_owned())
 }
 
 pub fn same_effective_hub_config(a: &Value, b: &Value) -> bool {
@@ -59,7 +63,7 @@ pub fn same_effective_hub_config_ignoring_trust(a: &Value, b: &Value) -> bool {
         return false;
     };
     let other_fields = |key: &str| !matches!(key, "url" | "natsUrl" | "trust");
-    crate::plugins::same_canonical_hub_endpoint(configured_hub_url(a), configured_hub_url(b))
+    primitives::same_canonical_hub_endpoint(configured_hub_url(a), configured_hub_url(b))
         && a_fields
             .iter()
             .all(|(key, value)| !other_fields(key) || b_fields.get(key) == Some(value))
@@ -102,11 +106,11 @@ pub fn resolve_hub_trust(
     destination: &str,
     choice: Option<&Value>,
 ) -> Result<HubTrust, String> {
-    let endpoint = crate::plugins::canonical_hub_endpoint(destination)?;
+    let endpoint = primitives::canonical_hub_endpoint(destination)?;
     let choice = choice.or_else(|| {
         saved
             .filter(|profile| {
-                crate::plugins::canonical_hub_endpoint(configured_hub_url(profile)).as_ref()
+                primitives::canonical_hub_endpoint(configured_hub_url(profile)).as_ref()
                     == Ok(&endpoint)
             })
             .and_then(|profile| profile.get("trust"))
@@ -471,15 +475,6 @@ pub fn write_launch_at_login(config: &mut Map<String, Value>, preference: Option
     }
 }
 
-pub fn validate_user(user: &str) -> bool {
-    !user.is_empty()
-        && !user.eq_ignore_ascii_case("self")
-        && user.len() <= 64
-        && user
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
 fn valid_profile_user(value: &Value) -> bool {
     value.is_null() || value.as_str().is_some_and(validate_user)
 }
@@ -560,6 +555,100 @@ pub(super) fn redirect_port(config: &Value) -> Result<Option<u16>, String> {
         .transpose()
 }
 
+pub(super) struct OidcSettings {
+    pub(super) issuer: String,
+    pub(super) client: String,
+    pub(super) port: u16,
+    scopes: Option<String>,
+}
+impl OidcSettings {
+    pub(super) fn new(config: &Value) -> Result<Self, String> {
+        let mut config = config.clone();
+        canonicalize_hub_aliases(&mut config);
+        let issuer = config
+            .get("issuer")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("INVALID_INPUT: issuer required")?;
+        primitives::validate_oidc_url(issuer, true)
+            .map_err(|error| format!("INVALID_INPUT: {error}"))?;
+        let client = config
+            .get("clientId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("INVALID_INPUT: clientId required")?;
+        if !primitives::valid_client_id(client) {
+            return Err("INVALID_INPUT: Invalid clientId".into());
+        }
+        let port = match redirect_port(&config)? {
+            Some(port) => port,
+            None => primitives::parse_redirect_port(
+                std::env::var("CITO_OIDC_REDIRECT_PORT").ok().as_deref(),
+            )?
+            .unwrap_or(0),
+        };
+        let scopes = config
+            .get("scopes")
+            .map(|value| {
+                let scopes: Vec<_> = value
+                    .as_array()
+                    .ok_or("INVALID_INPUT: scopes must be an array")?
+                    .iter()
+                    .map(|scope| {
+                        scope
+                            .as_str()
+                            .filter(|scope| {
+                                !scope.is_empty()
+                                    && scope
+                                        .bytes()
+                                        .all(|b| matches!(b, 0x21 | 0x23..=0x5b | 0x5d..=0x7e))
+                            })
+                            .ok_or("INVALID_INPUT: Invalid OIDC scope")
+                    })
+                    .collect::<Result<_, _>>()?;
+                if !scopes.contains(&"openid") {
+                    return Err("INVALID_INPUT: OIDC scopes must include openid");
+                }
+                Ok(scopes.join(" "))
+            })
+            .transpose()?;
+        Ok(Self {
+            issuer: issuer.to_owned(),
+            client: client.to_owned(),
+            port,
+            scopes,
+        })
+    }
+    pub(super) fn scopes(&self, discovery: &Value) -> Result<String, String> {
+        let supported = discovery
+            .get("scopes_supported")
+            .map(|value| {
+                value
+                    .as_array()
+                    .and_then(|values| values.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+                    .ok_or("AUTH_UNAVAILABLE: Invalid scopes_supported")
+            })
+            .transpose()?;
+        if supported
+            .as_ref()
+            .is_some_and(|values| !values.contains(&"openid"))
+        {
+            return Err("AUTH_UNAVAILABLE: OIDC provider does not support openid".into());
+        }
+        Ok(self.scopes.clone().unwrap_or_else(|| {
+            OIDC_DEFAULT_SCOPES
+                .into_iter()
+                .filter(|scope| {
+                    supported
+                        .as_ref()
+                        .is_none_or(|values| values.contains(scope))
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        }))
+    }
+}
+
 /// Check both saved references before projecting multiple embedded profiles to one.
 pub(super) fn validate_default_hub_refs(config: &Map<String, Value>) -> Result<(), String> {
     let hubs = config.get("hubs").and_then(Value::as_object);
@@ -582,6 +671,10 @@ pub(super) fn validate_default_hub_refs(config: &Map<String, Value>) -> Result<(
 }
 
 pub type NormalizedConfig = (String, Map<String, Value>, Map<String, Value>);
+
+pub(super) fn read_normalized_config(path: &Path) -> Result<NormalizedConfig, String> {
+    read_config_text(path).and_then(|raw| try_normalize_existing_config(raw.as_deref()))
+}
 
 pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConfig, String> {
     let mut obj = match raw {
@@ -613,7 +706,7 @@ pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConf
                 .ok_or("INVALID_INPUT: Hub URL must be a string")?,
             None => "local://",
         };
-        let url = crate::plugins::saved_hub_url(url)?.to_owned();
+        let url = primitives::saved_hub_url(url)?.to_owned();
         if hm.get("user").is_some_and(|user| !valid_profile_user(user)) {
             return Err(format!("Invalid user for hub {name}"));
         }
@@ -728,7 +821,7 @@ pub fn merge_hub_config(base: &Value, patch: &Value) -> Result<Value, String> {
     canonicalize_hub_aliases(&mut base);
     canonicalize_hub_aliases(&mut patch);
     if let Some(url) = patch.get_mut("url") {
-        *url = json!(crate::plugins::validate_nats_url(
+        *url = json!(primitives::validate_nats_url(
             url.as_str()
                 .ok_or("INVALID_INPUT: Hub URL must be a string")?
         )?);
@@ -737,7 +830,7 @@ pub fn merge_hub_config(base: &Value, patch: &Value) -> Result<Value, String> {
     }
     let mut merged = base.as_object().cloned().unwrap_or_default();
     if patch.get("url").is_some()
-        && !crate::plugins::same_canonical_hub_endpoint(
+        && !primitives::same_canonical_hub_endpoint(
             configured_hub_url(&base),
             configured_hub_url(&patch),
         )
@@ -781,7 +874,7 @@ pub fn merge_hub_config(base: &Value, patch: &Value) -> Result<Value, String> {
 }
 
 pub(super) fn valid_advertised_name(name: &str) -> bool {
-    name != "local" && crate::plugins::validate_hub_name(name)
+    name != "local" && primitives::validate_hub_name(name)
 }
 
 /// An unnamed rejoin may inherit credentials only from one matching account.
@@ -795,7 +888,7 @@ pub(super) fn unique_hub_at_endpoint<'a>(
         return Ok(None);
     }
     let mut matching = hubs.into_iter().flatten().filter(|(_, saved)| {
-        if !crate::plugins::same_canonical_hub_endpoint(configured_hub_url(saved), url) {
+        if !primitives::same_canonical_hub_endpoint(configured_hub_url(saved), url) {
             return false;
         }
         let mut saved = (*saved).clone();
@@ -831,7 +924,7 @@ pub(super) fn available_hub_name(
     usage: HubNameUse<'_>,
 ) -> String {
     let base = base.unwrap_or_else(|| {
-        super::daemon::host_hub::hub_name_from_url(url.as_str().unwrap_or_default())
+        crate::core::identity::hub_name_from_url(url.as_str().unwrap_or_default())
     });
     let mut name = base.clone();
     let mut suffix = 2;
@@ -848,7 +941,7 @@ pub(super) fn available_hub_name(
                 Some((saved, existing))
                     if (matches!(usage, HubNameUse::Automatic)
                         || matches!(usage, HubNameUse::Rejoin) && name == base)
-                        && crate::plugins::same_canonical_hub_endpoint(
+                        && primitives::same_canonical_hub_endpoint(
                             configured_hub_url(existing),
                             url.as_str().unwrap_or_default(),
                         ) =>
@@ -868,13 +961,6 @@ pub(super) fn available_hub_name(
     }
 }
 
-/// Bounded, credential-free discovery. Only commit-time admission verifies a shared token.
-pub fn discover_hub_config(mut config: Value) -> Result<Value, String> {
-    validate_hub_draft(&mut config)?;
-    let health = probe_hub_health(configured_hub_url(&config), hub_enabled(&config));
-    apply_hub_auth(config, &health)
-}
-
 fn prepare_hub_metadata(config: &mut Value) -> Result<(), String> {
     if !valid_profile_user(&config["user"]) {
         return Err("INVALID_INPUT: User must contain 1-64 ASCII letters, numbers, dots, underscores or hyphens".into());
@@ -884,7 +970,7 @@ fn prepare_hub_metadata(config: &mut Value) -> Result<(), String> {
     if let Some(fields) = config.as_object_mut() {
         fields.remove("discovered_name");
     }
-    crate::plugins::validate_nats_url(config["url"].as_str().unwrap_or_default())?;
+    primitives::validate_nats_url(config["url"].as_str().unwrap_or_default())?;
     Ok(())
 }
 
@@ -917,7 +1003,7 @@ pub(super) fn admit_hub_config(
     if !rediscover
         && health.is_none()
         && base.is_object()
-        && crate::plugins::same_canonical_hub_endpoint(
+        && primitives::same_canonical_hub_endpoint(
             configured_hub_url(&base),
             configured_hub_url(&config),
         )
@@ -1014,21 +1100,20 @@ impl HubProbeOutcome {
     }
 }
 
-fn probe_deadline() -> super::transport::HttpDeadline<'static> {
+fn probe_deadline() -> HttpDeadline<'static> {
     use std::time::{Duration, Instant};
     let now = Instant::now();
-    super::transport::HttpDeadline {
+    HttpDeadline {
         connect_at: Some(now + Duration::from_secs(1)),
-        ..super::transport::HttpDeadline::uncancelled(now + Duration::from_secs(2))
+        ..HttpDeadline::uncancelled(now + Duration::from_secs(2))
     }
 }
 
 pub fn probe_hub_health(base: &str, enabled: bool) -> HubProbeOutcome {
-    use super::transport::{http_request, HTTP_TLS};
     if !enabled || base == "local://" {
         return HubProbeOutcome::Skipped;
     }
-    let url = match crate::plugins::hub_endpoint_url(base, "/health") {
+    let url = match primitives::hub_endpoint_url(base, "/health") {
         Ok(url) => url,
         Err(error) => return HubProbeOutcome::InvalidHubResponse(error),
     };
@@ -1062,7 +1147,7 @@ pub fn probe_hub_health(base: &str, enabled: bool) -> HubProbeOutcome {
             let mcp_enabled = health["mcp_enabled"].as_bool();
             let mcp_url = match (mcp_enabled, &health["mcp_url"]) {
                 (Some(true), Value::Null) if mode != "oidc" => {
-                    crate::plugins::hub_endpoint_url(base, "/mcp")
+                    primitives::hub_endpoint_url(base, "/mcp")
                         .ok()
                         .map(|url| url.to_string())
                 }
@@ -1089,8 +1174,7 @@ pub fn probe_hub_health(base: &str, enabled: bool) -> HubProbeOutcome {
 }
 
 fn probe_shared_token(url: &str, token: &str) -> Result<Option<&'static str>, String> {
-    use super::transport::{http_request, HTTP_TLS};
-    let rpc = crate::plugins::hub_endpoint_url(url, "/v1/rpc")?;
+    let rpc = primitives::hub_endpoint_url(url, "/v1/rpc")?;
     let auth = format!("Bearer {token}");
     let result = http_request(
         &rpc,
@@ -1170,10 +1254,14 @@ fn apply_hub_auth(mut config: Value, health: &HubProbeOutcome) -> Result<Value, 
         return Err("INVALID_INPUT: A shared access token is required.".into());
     }
     if mode == "oidc" {
-        super::login::Settings::new(&config)?;
+        OidcSettings::new(&config)?;
     }
     Ok(config)
 }
+
+// The out-of-tree auth cases are compiled as unit tests and still use this spelling.
+#[cfg(test)]
+pub(crate) use tests::preview as discover_hub_config;
 
 #[cfg(test)]
 mod tests {
@@ -1187,8 +1275,8 @@ mod tests {
         assert_eq!(hubs["personal"]["trust"], "trusted");
         assert_eq!(hubs[&long]["trust"], "untrusted");
         assert_eq!(rest["host_hub"]["trust"], "untrusted");
-        assert!(crate::plugins::validate_hub_name(&long[..32]));
-        assert!(!crate::plugins::validate_hub_name(&long));
+        assert!(primitives::validate_hub_name(&long[..32]));
+        assert!(!primitives::validate_hub_name(&long));
         crate::plugins::validate_saved_profile(&hubs, raw.as_object().unwrap()).unwrap();
         raw["hubs"]["personal"]["trust"] = json!("untrusted");
         assert!(try_normalize_existing_config(Some(&raw.to_string()))
@@ -1424,6 +1512,12 @@ mod tests {
         }
     }
 
+    pub(crate) fn preview(mut config: Value) -> Result<Value, String> {
+        validate_hub_draft(&mut config)?;
+        let health = probe_hub_health(configured_hub_url(&config), hub_enabled(&config));
+        apply_hub_auth(config, &health)
+    }
+
     #[test]
     fn discovery_preserves_overrides_and_rejects_incomplete_auth() {
         use std::io::{BufRead, BufReader, Write};
@@ -1476,56 +1570,53 @@ mod tests {
                 .unwrap();
             }
         });
-        let found = discover_hub_config(json!({"url":format!("{url}/team")})).unwrap();
+        let found = preview(json!({"url":format!("{url}/team")})).unwrap();
         assert_eq!(found["authMode"], "oidc");
         assert_eq!(found["clientId"], "discovered");
         assert_eq!(found["redirectPort"], 4280);
-        let override_config = discover_hub_config(json!({"url":format!("{url}/team/"),"authMode":"oidc","issuer":"https://override.example.com","clientId":"explicit","redirectPort":0})).unwrap();
+        let override_config = preview(json!({"url":format!("{url}/team/"),"authMode":"oidc","issuer":"https://override.example.com","clientId":"explicit","redirectPort":0})).unwrap();
         assert_eq!(override_config["url"], format!("{url}/team/"));
         assert_eq!(override_config["issuer"], "https://override.example.com");
         assert_eq!(override_config["clientId"], "explicit");
         assert_eq!(override_config["redirectPort"], 0);
-        assert!(discover_hub_config(json!({"url":format!("{url}/team//")}))
+        assert!(preview(json!({"url":format!("{url}/team//")}))
             .unwrap_err()
             .starts_with("INVALID_INPUT:"));
         let authenticated =
-            discover_hub_config(json!({"url":format!("{url}/team-other//."),"token":"configured"}))
-                .unwrap();
+            preview(json!({"url":format!("{url}/team-other//."),"token":"configured"})).unwrap();
         assert_eq!(authenticated["url"], format!("{url}/team-other//."));
         assert_eq!(authenticated["token"], "configured");
         assert_eq!(authenticated["trust"], "untrusted");
         for _ in 0..2 {
-            let found = discover_hub_config(json!({"url":url})).unwrap();
+            let found = preview(json!({"url":url})).unwrap();
             assert_eq!(found["authMode"], "none");
             assert!(found.get("discovered_name").is_none());
         }
         server.join().unwrap();
         let unreachable = "http://127.0.0.1:1";
         assert_eq!(
-            discover_hub_config(json!({"url":unreachable})).unwrap()["authMode"],
+            preview(json!({"url":unreachable})).unwrap()["authMode"],
             "none"
         );
-        assert!(discover_hub_config(json!({"url":unreachable,"authMode":"oidc"})).is_err());
+        assert!(preview(json!({"url":unreachable,"authMode":"oidc"})).is_err());
         assert_eq!(
-            discover_hub_config(
+            preview(
                 json!({"url":unreachable,"issuer":"https://id.example.com","clientId":"client"})
             )
             .unwrap()["authMode"],
             "oidc"
         );
         assert_eq!(
-            discover_hub_config(json!({"url":"local://","token":"secret"})).unwrap()["authMode"],
+            preview(json!({"url":"local://","token":"secret"})).unwrap()["authMode"],
             "none"
         );
         assert_eq!(
-            discover_hub_config(
-                json!({"url":"local://","authMode":"oidc","issuer":"https://id.example.com"})
-            )
-            .unwrap()["authMode"],
+            preview(json!({"url":"local://","authMode":"oidc","issuer":"https://id.example.com"}))
+                .unwrap()["authMode"],
             "none"
         );
         for port in [json!(-1), json!(65536), json!("4280")] {
-            assert!(discover_hub_config(json!({"url":"local://","redirectPort":port})).is_err());
+            assert!(preview(json!({"url":"local://","redirectPort":port})).is_err());
         }
     }
 
@@ -1724,8 +1815,8 @@ mod tests {
         }
         for invalid in [Value::Null, json!(true), json!(42)] {
             let patch = json!({"url":"local://","token":invalid});
-            let merged = merge_hub_config(&base, &patch).unwrap();
-            assert!(discover_hub_config(merged)
+            let mut merged = merge_hub_config(&base, &patch).unwrap();
+            assert!(validate_hub_draft(&mut merged)
                 .unwrap_err()
                 .contains("must be a string"));
             let raw = json!({"hubs":{"work":patch}}).to_string();
@@ -1768,10 +1859,10 @@ mod tests {
     fn hub_tokens_are_limited_by_encoded_bytes() {
         let mut token = "é".repeat(16 * 1024);
         for admitted in [true, false] {
-            let config = json!({"authMode":"token","token":token,"url":"local://"});
+            let mut config = json!({"authMode":"token","token":token,"url":"local://"});
             let raw = json!({"hubs":{"work":config}}).to_string();
             assert_eq!(try_normalize_existing_config(Some(&raw)).is_ok(), admitted);
-            assert_eq!(discover_hub_config(config).is_ok(), admitted);
+            assert_eq!(validate_hub_draft(&mut config).is_ok(), admitted);
             assert_eq!(
                 super::super::auth::HubAuth::new("token", Some(token.clone()), None, None).is_ok(),
                 admitted

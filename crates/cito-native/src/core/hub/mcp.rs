@@ -42,7 +42,7 @@ pub(super) fn dispatch(
         "initialize" => json!({
             "protocolVersion": if params["protocolVersion"] == "2025-06-18" { "2025-06-18" } else { "2025-11-25" },
             "capabilities": {"tools": {}, "resources": {}, "events": {}, "extensions":{event_push::EXT:{}}},
-            "serverInfo": {"name": "cito-hub", "version": crate::plugins::CITO_VERSION}
+            "serverInfo": {"name": "cito-hub", "version": crate::core::primitives::CITO_VERSION}
         }),
         "events/list" | "events/subscribe" | "events/unsubscribe" | "server/discover" => return Some(event_push::dispatch_request(engine, auth, principal, id, &method, &params)),
         "ping" => json!({}),

@@ -1,6 +1,12 @@
 use super::*;
-use std::net::{TcpListener, TcpStream};
+use crate::core::http_client::{
+    http_request, public_egress_ip, read_response, socket_ready, SocketIo,
+};
+use std::io::{Read, Write};
+use std::net::{IpAddr, TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
 use std::path::PathBuf;
+use std::sync::mpsc;
 
 #[test]
 fn rpc_and_sse_use_canonical_hub_request_paths() {
@@ -20,14 +26,14 @@ fn rpc_and_sse_use_canonical_hub_request_paths() {
         let client = HubClient::new("work".into(), json!({"url":url}), "alice", None);
         let endpoint = client.endpoint();
         assert_eq!(
-            crate::plugins::canonical_hub_endpoint(endpoint).unwrap(),
+            crate::core::primitives::canonical_hub_endpoint(endpoint).unwrap(),
             endpoint
         );
         for path in ["/v1/rpc", "/v1/events", "/health", "/.well-known/cito-hub"] {
             let released =
                 url::Url::parse(&format!("{}{path}", url.trim_end_matches('/'))).unwrap();
             assert_eq!(
-                crate::plugins::hub_endpoint_url(endpoint, path).unwrap(),
+                crate::core::primitives::hub_endpoint_url(endpoint, path).unwrap(),
                 released
             );
         }
@@ -342,7 +348,7 @@ fn renewal_shares_authority_observations_and_updates_existing_rpc_clients() {
     renewed.set_credentials(Some(token.clone()), old_expires_at + 300);
     renewed.inherit_authority(&old);
     assert!(Arc::ptr_eq(&old.closed, &renewed.closed));
-    assert_eq!(old.route_trust(), crate::plugins::HubTrust::Trusted);
+    assert_eq!(old.route_trust(), crate::core::config::HubTrust::Trusted);
     assert!(Arc::ptr_eq(&old.event_revision, &renewed.event_revision));
     assert!(Arc::ptr_eq(&old.event_wait, &renewed.event_wait));
     assert!(Arc::ptr_eq(&old.directory_cache, &renewed.directory_cache));
@@ -1032,17 +1038,14 @@ fn slot_close_fences_http_write_on_an_already_connected_socket() {
         connect_at: None,
         cancelled: Some(&cancelled),
     };
-    let socket = connect(listener.local_addr().unwrap(), deadline).unwrap();
+    let mut transport = SocketIo::open(deadline, Some(&client.event_wait.0), |_| {
+        Ok(vec![listener.local_addr()?])
+    })
+    .unwrap();
     let (mut server, _) = listener.accept().unwrap();
     server
         .set_read_timeout(Some(Duration::from_secs(1)))
         .unwrap();
-    let mut transport = SocketIo {
-        socket,
-        deadline,
-        write_gate: Some(&client.event_wait.0),
-        streaming: false,
-    };
     client.close();
     assert_eq!(
         transport

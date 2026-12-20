@@ -1,0 +1,253 @@
+//! Shared value grammars and release identity. No dependencies on core services.
+pub const CITO_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// Only the numeric release tuple determines daemon compatibility. Validate SemVer
+// suffixes before ignoring them so a malformed health response cannot claim a release.
+pub(crate) fn parse_semver(version: &str) -> Option<[(usize, &str); 3]> {
+    let identifiers = |text: &str, prerelease: bool| {
+        text.split('.').all(|id| {
+            !id.is_empty()
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !(prerelease
+                    && id.len() > 1
+                    && id.starts_with('0')
+                    && id.bytes().all(|b| b.is_ascii_digit()))
+        })
+    };
+    let mut core = version;
+    if let Some((prefix, build)) = core.split_once('+') {
+        identifiers(build, false).then_some(())?;
+        core = prefix;
+    }
+    if let Some((prefix, pre)) = core.split_once('-') {
+        identifiers(pre, true).then_some(())?;
+        core = prefix;
+    }
+    let mut parts = core.split('.');
+    let mut tuple = [(0, ""); 3];
+    for part in &mut tuple {
+        let digits = parts.next()?;
+        if digits.is_empty()
+            || (digits.len() > 1 && digits.starts_with('0'))
+            || !digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        // Length then lexicographic order compares canonical decimal integers without overflow.
+        *part = (digits.len(), digits);
+    }
+    parts.next().is_none().then_some(tuple)
+}
+
+pub fn validate_harness_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.is_empty() || bytes.len() > 32 {
+        return false;
+    }
+    if !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit() {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+pub fn validate_hub_name(name: &str) -> bool {
+    name == "local"
+        || (!name.eq_ignore_ascii_case("local")
+            && name.len() <= 32
+            && name
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
+}
+
+pub fn validate_nats_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if matches!(trimmed, "local" | "local://") {
+        return Ok("local://".into());
+    }
+    parse_remote_hub_url(trimmed)?;
+    Ok(trimmed.to_owned())
+}
+
+pub(super) const UNRESOLVED_HUB_URL_ERROR: &str = "INVALID_INPUT: Invalid Hub URL:";
+
+fn parse_remote_hub_url(trimmed: &str) -> Result<(), String> {
+    validate_remote_base(trimmed)?;
+    url::Url::parse(&format!("{}/v1/rpc", trimmed.trim_end_matches('/')))
+        .map_err(|e| format!("{UNRESOLVED_HUB_URL_ERROR} {e}"))?;
+    Ok(())
+}
+
+// Released profiles validated the base alone but joined requests to the raw spelling.
+// Keep that read contract independent of admission for newly submitted URLs.
+pub(super) fn saved_hub_url(raw: &str) -> Result<&str, String> {
+    let trimmed = raw.trim();
+    if matches!(trimmed, "local" | "local://") {
+        return Ok("local://");
+    }
+    validate_remote_base(trimmed)?;
+    Ok(raw)
+}
+
+fn validate_remote_base(trimmed: &str) -> Result<(), String> {
+    let invalid = "INVALID_INPUT: Hub URL must use local://, http:// or https:// without credentials, query or fragment";
+    let url = url::Url::parse(trimmed).map_err(|_| invalid.to_owned())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.port() == Some(0)
+        || trimmed.chars().any(char::is_whitespace)
+        || trimmed.contains('\\')
+    {
+        return Err(invalid.into());
+    }
+    Ok(())
+}
+
+/// Destination identity, not the user's saved URL spelling. URL serialization already
+/// normalizes the scheme, host, default port and dot segments; keep the base path.
+pub fn canonical_hub_endpoint(raw: &str) -> Result<String, String> {
+    match raw.trim() {
+        "local" | "local://" => Ok("local://".into()),
+        _ => {
+            let rpc = hub_endpoint_url(raw, "/v1/rpc").map_err(|error| {
+                if error.starts_with("INVALID_INPUT:") {
+                    error
+                } else {
+                    format!("{UNRESOLVED_HUB_URL_ERROR} {error}")
+                }
+            })?;
+            let prefix = rpc
+                .as_str()
+                .strip_suffix("/v1/rpc")
+                .ok_or("Invalid Hub RPC path")?;
+            // A final dot protects the last empty path segment from the transport's slash trim.
+            Ok(if prefix.ends_with('/') {
+                format!("{prefix}/.")
+            } else {
+                prefix.to_owned()
+            })
+        }
+    }
+}
+
+/// Join before URL normalization, as in the released RPC and SSE transports.
+pub fn hub_endpoint_url(base: &str, path: &str) -> Result<url::Url, String> {
+    let trimmed = base.trim();
+    if matches!(trimmed, "local" | "local://") {
+        return Err("INVALID_INPUT: An embedded Hub has no HTTP endpoint".into());
+    }
+    validate_remote_base(trimmed)?;
+    url::Url::parse(&format!("{}{path}", base.trim_end_matches('/')))
+        .map_err(|error| error.to_string())
+}
+
+pub fn same_canonical_hub_endpoint(a: &str, b: &str) -> bool {
+    canonical_hub_endpoint(a).is_ok_and(|a| canonical_hub_endpoint(b).as_ref() == Ok(&a))
+}
+
+/// Validate OIDC issuer or resource URLs without changing their canonical bytes.
+pub fn validate_oidc_url(raw: &str, issuer: bool) -> Result<url::Url, String> {
+    let url = url::Url::parse(raw).map_err(|_| "Invalid OIDC URL")?;
+    let loopback = url.host_str() == Some("127.0.0.1");
+    if raw != raw.trim()
+        || url.host().is_none()
+        || !(url.scheme() == "https" || url.scheme() == "http" && loopback)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || issuer && (url.query().is_some() || raw.contains(['#', '|']))
+    {
+        return Err("OIDC URL must use HTTPS (HTTP 127.0.0.1 is allowed for tests), without credentials or fragment; issuers cannot contain a query or a vertical bar".into());
+    }
+    Ok(url)
+}
+
+pub fn parse_redirect_port(value: Option<&str>) -> Result<Option<u16>, String> {
+    value
+        .map(|raw| {
+            raw.trim()
+                .parse::<u16>()
+                .ok()
+                .filter(|p| *p != 0)
+                .ok_or_else(|| {
+                    "INVALID_INPUT: CITO_OIDC_REDIRECT_PORT must be an integer in 1..65535".into()
+                })
+        })
+        .transpose()
+}
+
+pub(super) fn valid_client_id(id: &str) -> bool {
+    !id.is_empty() && id.trim() == id && !id.chars().any(char::is_control)
+}
+
+pub fn validate_user(user: &str) -> bool {
+    !user.is_empty()
+        && !user.eq_ignore_ascii_case("self")
+        && user.len() <= 64
+        && user
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+pub fn validate_title(title: &str) -> Result<(), String> {
+    if title.trim().is_empty() || title.chars().count() > 128 {
+        return Err("INVALID_INPUT: title must contain 1..128 characters".into());
+    }
+    Ok(())
+}
+
+pub(super) fn clean_host_display(os_name: &str) -> &str {
+    os_name.strip_suffix(".local").unwrap_or(os_name)
+}
+
+pub(super) fn reserved_cli_flag(flag: &str) -> bool {
+    matches!(
+        flag,
+        "hub"
+            | "team"
+            | "scope"
+            | "only-me"
+            | "everyone"
+            | "self"
+            | "workspace"
+            | "tag"
+            | "title"
+            | "all"
+            | "json"
+            | "harness"
+            | "session"
+            | "help"
+            | "version"
+            | "setup"
+            | "to"
+            | "message"
+            | "reply-to"
+            | "reply-to-encoded"
+            | "in-reply-to"
+            | "idempotency-key"
+            | "wake"
+            | "user"
+            | "host"
+            | "repo"
+            | "query"
+            | "limit"
+            | "unread"
+            | "peek"
+            | "no-ack"
+            | "ack-all"
+            | "ack"
+            | "ack-encoded"
+            | "ack-on-delivery"
+            | "keep-unread"
+            | "about"
+    )
+}

@@ -69,7 +69,7 @@ pub(super) struct ActivityScope {
 impl ActivityScope {
     pub(super) fn new() -> Self {
         Self {
-            epoch: crate::plugins::random_uuid_v4(),
+            epoch: crate::support::random_uuid_v4(),
             authorities: None,
         }
     }
@@ -89,7 +89,7 @@ impl ActivityScope {
     }
 
     fn invalidate_activity_snapshots(&mut self) {
-        self.epoch = crate::plugins::random_uuid_v4();
+        self.epoch = crate::support::random_uuid_v4();
     }
 }
 

@@ -1,7 +1,8 @@
+pub use super::registration::detach_channel_expected;
 use super::{
     http_boundary::{coded_error, ErrorCode},
     identity::{format_signal_reference, iso, string},
-    registration::remote_matches_listener,
+    registration::{remote_matches_listener, settle_hard_exit},
     state::{
         check_listener, current_listener, isolate_foreign_work, mark_signal_acknowledged,
         reconcile_wake_retry, LocalState,
@@ -11,40 +12,6 @@ use super::{
 use crate::plugins::{now_ms, PluginDescriptor};
 use serde_json::{json, Value};
 use std::time::Duration;
-
-// LocalState operations such as admit and finish_wake_batch own their SQLite
-// transactions. Fence those short commits against slot retirement without ever
-// draining the network registration lock.
-impl HubClient {
-    pub(super) fn with_current<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, String>,
-    ) -> Result<T, String> {
-        let _guard = self
-            .commit_gate
-            .lock()
-            .map_err(|_| "STATE_ERROR: Local commit lock poisoned")?;
-        self.check_current()?;
-        f()
-    }
-    pub(super) fn check_current(&self) -> Result<(), String> {
-        if self.closed.load(std::sync::atomic::Ordering::Acquire) {
-            Err("STALE_GENERATION: Hub authority replaced".into())
-        } else {
-            Ok(())
-        }
-    }
-    pub(super) fn close_and_drain(&self) -> Result<(), String> {
-        self.close();
-        // A writer admitted before close must finish before replacement/purge.
-        drop(
-            self.commit_gate
-                .lock()
-                .map_err(|_| "STATE_ERROR: Local commit lock poisoned")?,
-        );
-        Ok(())
-    }
-}
 
 pub fn plugin_request(
     plugin: &PluginDescriptor,
@@ -76,7 +43,7 @@ fn plugin_request_owned(
     let mut last_renew = Duration::ZERO;
     let mut checked_remote = false;
     let mut progress = |elapsed: Duration| {
-        if super::daemon::shutdown_requested() {
+        if crate::core::signals::shutdown_requested() {
             return Err("Daemon is shutting down".into());
         }
         if let Some((client, _)) = renew {
@@ -271,7 +238,7 @@ pub fn poll_listener(
         None => (client.server_now(), std::time::Instant::now()),
     };
     if row["harness"] == "human" {
-        super::daemon::DaemonService::reconcile_human_scope(
+        crate::core::registration::reconcile_human_scope(
             local,
             client,
             string(row, "host_id"),
@@ -407,21 +374,6 @@ pub fn poll_listener(
         state_dir,
         Duration::from_secs(10),
     )
-}
-
-pub(super) fn settle_hard_exit(
-    c: &super::database::Connection,
-    row: &Value,
-    reason: &str,
-) -> Result<(), String> {
-    let target = [row["hub"].clone(), row["listener_id"].clone()];
-    c.execute(
-        "DELETE FROM wake_retries WHERE hub=? AND listener_id=?",
-        &target,
-    )?;
-    c.execute("UPDATE local_signals SET state='STORED_PASSIVE',held_reason=?,dispatcher_token=NULL WHERE hub=? AND listener_id=? AND state IN ('RECEIVED','DISPATCHING')", &[json!(reason),target[0].clone(),target[1].clone()])?;
-    c.execute("INSERT INTO pending_hub_detaches(hub,listener_id,hub_url) SELECT hub,listener_id,hub_url FROM local_listeners WHERE hub=? AND listener_id=? ON CONFLICT(hub,listener_id) DO UPDATE SET hub_url=excluded.hub_url", &target)?;
-    Ok(())
 }
 
 pub(super) fn apply_probe(
@@ -768,46 +720,6 @@ fn dispatch_listener(
     }
     Ok(())
 }
-pub fn detach_channel_expected(
-    client: &HubClient,
-    id: &str,
-    channel: &str,
-    captured: &Value,
-) -> Result<(), String> {
-    if channel.ends_with(":human") {
-        client.human_request("human_device_detach", &json!({"node_id":id,"channel_id":channel,"binding_generation":captured["binding_generation"],"owner_token":captured["owner_token"]}))?;
-        return Ok(());
-    }
-    for _ in 0..3 {
-        let Some((mut remote, revision)) = client.kv_get(id)? else {
-            return Ok(());
-        };
-        if !remote.is_object() {
-            return Err("INVALID_INPUT: Listener must be an object".into());
-        }
-        if !remote_matches_listener(&remote, captured, channel) {
-            return Err("STALE_GENERATION: Listener changed during channel detach".into());
-        }
-        if let Some(ch) = remote["channels"]
-            .as_object_mut()
-            .and_then(|c| c.get_mut(channel))
-        {
-            ch.as_object_mut()
-                .ok_or("INVALID_INPUT: Listener channel must be an object")?
-                .insert("state".into(), json!("UNLISTENED"));
-        }
-        super::lease::reconcile_registration_state(&mut remote, client.server_now());
-        match client.kv_save(id, &remote, Some(revision)) {
-            Ok(_) => return Ok(()),
-            Err(error)
-                if ErrorCode::from_wire(coded_error(&error).0)
-                    == Some(ErrorCode::KvRevisionConflict) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Err("STALE_GENERATION: Channel detach CAS retries exhausted".into())
-}
-
 fn qualify_reply_ids(state_dir: &std::path::Path, hub: &str) -> Result<bool, String> {
     let path = crate::plugins::env_path("CITO_CONFIG_PATH")?
         .unwrap_or_else(|| state_dir.join("config.json"));
@@ -819,7 +731,8 @@ fn qualify_reply_ids(state_dir: &std::path::Path, hub: &str) -> Result<bool, Str
 }
 
 fn qualify_on_hub(hub: &str, config: Option<&str>, selected: Option<&str>) -> bool {
-    let Ok((configured_default, hubs, _)) = super::config::try_normalize_existing_config(config)
+    let Ok((configured_default, hubs, _)) =
+        crate::core::config::try_normalize_existing_config(config)
     else {
         return true;
     };

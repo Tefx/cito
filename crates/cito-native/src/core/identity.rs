@@ -1,3 +1,4 @@
+use super::primitives::clean_host_display;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -37,10 +38,6 @@ pub(super) fn host_name_status(configured: Option<&str>, applied: Option<&str>) 
     json!({"effective":effective,"configured":configured,"os_default":os_default,"environment":environment})
 }
 
-pub(super) fn clean_host_display(os_name: &str) -> &str {
-    os_name.strip_suffix(".local").unwrap_or(os_name)
-}
-
 fn resolve_host_name(
     env_host_name: Option<&str>,
     config_host_name: Option<&str>,
@@ -71,12 +68,12 @@ pub(super) fn resolve_explicit_hub_name(raw: &str) -> Option<String> {
     if name.chars().count() > 32 {
         return None;
     }
-    if crate::plugins::validate_hub_name(name) {
+    if crate::core::primitives::validate_hub_name(name) {
         return Some(name.to_owned());
     }
     // Only an explicit `local` can select the reserved Hub; callers enforce its URL rules.
     normalize_hub_name(name)
-        .filter(|name| name != "local" && crate::plugins::validate_hub_name(name))
+        .filter(|name| name != "local" && crate::core::primitives::validate_hub_name(name))
 }
 
 pub(super) fn normalize_hub_name(raw: &str) -> Option<String> {
@@ -96,6 +93,51 @@ pub(super) fn normalize_hub_name(raw: &str) -> Option<String> {
     }
     (!out.is_empty()).then_some(out)
 }
+pub(crate) fn domain_slug(host: &str) -> Option<String> {
+    let host = host.trim_end_matches('.');
+    let mut labels = host
+        .split('.')
+        .filter(|s| s.bytes().any(|b| b.is_ascii_alphanumeric()))
+        .peekable();
+    let mut label = labels.next()?;
+    if !host.ends_with(".local") && !host.ends_with(".ts.net") {
+        while matches!(
+            label,
+            "cito" | "auth" | "sso" | "id" | "login" | "internal" | "corp" | "www"
+        ) {
+            let Some(next) = labels.next() else { break };
+            if labels.peek().is_none() {
+                break;
+            }
+            label = next;
+        }
+    }
+    Some(normalize_slug(label))
+}
+
+pub(crate) fn hub_name_from_url(raw: &str) -> String {
+    url::Url::parse(raw.trim())
+        .ok()
+        .and_then(|url| match url.host()? {
+            url::Host::Domain(host) => domain_slug(host),
+            url::Host::Ipv4(ip) => {
+                let octets = ip.octets();
+                Some(
+                    if ip.is_private() {
+                        "lan"
+                    } else if octets[0] == 100 && (64..=127).contains(&octets[1]) {
+                        "tailscale"
+                    } else {
+                        "remote"
+                    }
+                    .into(),
+                )
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| "remote".into())
+}
+
 fn legacy_digest(principal: &str, harness: &str, session: &str) -> [u8; 32] {
     Sha256::digest(format!("cito-v2|{principal}|{harness}|{session}")).into()
 }
@@ -173,8 +215,8 @@ pub fn readable_alias(raw: &str) -> Option<(&str, Option<&str>, &str)> {
     let (user, harness) = owner
         .split_once('/')
         .map_or((owner, None), |(u, h)| (u, Some(h)));
-    if !super::config::validate_user(user)
-        || harness.is_some_and(|h| !crate::plugins::validate_harness_id(h))
+    if !crate::core::primitives::validate_user(user)
+        || harness.is_some_and(|h| !crate::core::primitives::validate_harness_id(h))
     {
         return None;
     }
@@ -221,7 +263,7 @@ pub fn display_address(hub: &str, default_hub: &str, row: &Value, peers: &[Value
                             && string(p, "harness") == harness
                             && is_live_peer(
                                 p,
-                                super::lease::registration_now(p, crate::plugins::now_ms()),
+                                super::lease::registration_now(p, crate::support::now_ms()),
                             )
                             && string(p, "listener_id")
                                 .strip_prefix("c_")
@@ -259,7 +301,7 @@ pub(super) fn qualify_address(hub: &str, address: String) -> String {
 
 pub(super) fn normalize_legacy_principal(id: &str) -> Option<String> {
     let (issuer, subject) = id.split_once('#')?;
-    (!issuer.contains('|') && crate::plugins::validate_oidc_url(issuer, true).is_ok())
+    (!issuer.contains('|') && crate::core::primitives::validate_oidc_url(issuer, true).is_ok())
         .then(|| format!("oidc:{issuer}|{subject}"))
 }
 
@@ -297,7 +339,7 @@ pub(super) fn valid_raw_id(id: &str) -> bool {
 fn split_hub(reference: &str) -> Option<(&str, &str)> {
     reference
         .split_once(':')
-        .filter(|(hub, _)| crate::plugins::validate_hub_name(hub))
+        .filter(|(hub, _)| crate::core::primitives::validate_hub_name(hub))
 }
 
 /// Distinguishes an invalid marked ID from a reference that is not marked.
@@ -490,7 +532,7 @@ mod tests {
 
     #[test]
     fn host_name_precedence_only_strips_the_os_fallback() {
-        let (_, _, rest) = super::super::config::try_normalize_existing_config(Some(
+        let (_, _, rest) = crate::core::config::try_normalize_existing_config(Some(
             r#"{"host_name":" Workstation.local "}"#,
         ))
         .unwrap();

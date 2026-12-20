@@ -1,8 +1,6 @@
 use super::{
-    host_hub::{
-        advertised_hub_host, host_hub_auth_mode, hub_name_from_url, lan_advertised_host,
-        tailscale_advertised_host,
-    },
+    host_hub::{advertised_hub_host, lan_advertised_host, tailscale_advertised_host},
+    host_server::host_hub_auth_mode,
     DaemonService, HubAccess,
 };
 use crate::core::{
@@ -10,8 +8,8 @@ use crate::core::{
     config::ordered_hub_names,
     hub::{configured_auth_mode, HubServer},
     identity::{
-        canonical_node_id, hash, host_name_status, is_live_peer, iso, same_node_id, string,
-        ReferenceClass,
+        canonical_node_id, hash, host_name_status, hub_name_from_url, is_live_peer, iso,
+        same_node_id, string, ReferenceClass,
     },
     lease::{attachment_availability, attachments, evaluate_node_lease, registration_now},
     mcp_protocol::{DirectoryMembership, HubConstraintError},
@@ -370,7 +368,7 @@ impl HubAccess {
     pub(super) fn hub_projection_config(&self) -> (Vec<String>, Map<String, Value>, Value) {
         let raw = self.raw_config().unwrap_or_default();
         let (_, mut hubs, mut rest) =
-            crate::plugins::try_normalize_existing_config(Some(&raw.to_string()))
+            crate::core::config::try_normalize_existing_config(Some(&raw.to_string()))
                 .unwrap_or_default();
         // Keep the live projection available if the file cannot be read or normalized.
         for (name, slot) in &self.slots {
@@ -452,7 +450,7 @@ impl DaemonService {
         let trust = self.hub_trust(name, config);
         let auth_mode = configured_auth_mode(config);
         let oidc = auth_mode == Some("oidc");
-        let mut hub = json!({"name":name,"authority_epoch":self.hub_authority_epoch(name),"url":config["url"],"endpoint":crate::plugins::canonical_hub_endpoint(string(config, "url")).ok(),"trust":trust,"auth_mode":auth_mode,"enabled":enabled,
+        let mut hub = json!({"name":name,"authority_epoch":self.hub_authority_epoch(name),"url":config["url"],"endpoint":crate::core::primitives::canonical_hub_endpoint(string(config, "url")).ok(),"trust":trust,"auth_mode":auth_mode,"enabled":enabled,
             "redirect_port":config["redirectPort"],"issuer":config["issuer"],"client_id":config["clientId"],
             "auto_listen":config["autoListen"].as_bool().unwrap_or(false),"status":status,"connected":enabled && status == "connected",
             "is_default":name==self.config.default_hub,"is_builtin":builtin,"supports_workspace_scope":oidc,
@@ -872,7 +870,7 @@ impl DaemonService {
         let lan_invite_command = invite(&lan_url);
         let mcp = |base: &str| {
             (host["enabled"] == true && running)
-                .then(|| crate::plugins::hub_endpoint_url(base, "/mcp").ok())
+                .then(|| crate::core::primitives::hub_endpoint_url(base, "/mcp").ok())
                 .flatten()
                 .map(String::from)
         };
@@ -993,7 +991,7 @@ impl DaemonService {
                 ));
                 if row["in_reply_to"].is_string() {
                     if let Ok(parent) = self.state.activity_message(hub, &row["in_reply_to"], None) {
-                        if crate::plugins::same_canonical_hub_endpoint(string(&row,"hub_url"),string(&parent,"hub_url")) && principal_ids_equal(string(&row,"principal_id"), string(&parent,"principal_id")) {
+                        if crate::core::primitives::same_canonical_hub_endpoint(string(&row,"hub_url"),string(&parent,"hub_url")) && principal_ids_equal(string(&row,"principal_id"), string(&parent,"principal_id")) {
                             let body = string(&parent,"message");
                             row["reply_preview"] = json!(message_preview(body).unwrap_or_else(|| body.to_owned()));
                         }

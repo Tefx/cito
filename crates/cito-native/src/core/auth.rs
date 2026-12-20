@@ -1,12 +1,16 @@
 //! HTTP authentication. Only cryptographically verified OIDC principals enter the engine.
-use super::transport::{http_request, HttpDeadline, HTTP_TLS};
+use super::http_boundary::{host_matches_ip, strict_url, validate_content_type};
+use super::http_client::{http_request, HttpDeadline, HTTP_TLS};
+use super::primitives::{valid_client_id, CITO_VERSION};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use jsonwebtoken::{decode, decode_header, jwk::JwkSet, Algorithm, DecodingKey, Validation};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+use url::Host;
 
 pub fn env_value(key: &str) -> Option<String> {
     let value = std::env::var(key).ok()?;
@@ -42,7 +46,7 @@ pub(super) fn account_status(principal: &Value, can_configure_hub: bool) -> Valu
 }
 
 fn validate_oidc_endpoint(value: &str, setting: &str, issuer: bool) -> Result<(), String> {
-    crate::plugins::validate_oidc_url(value, issuer)
+    crate::core::primitives::validate_oidc_url(value, issuer)
         .map(|_| ())
         .map_err(|error| {
             format!("{setting} must use HTTPS with valid OIDC URL components: {error}")
@@ -108,10 +112,6 @@ fn validate_token_times(claims: &Value, now: u64) -> Result<(), String> {
         return Err("AUTHORIZATION_VIOLATION: token is expired or not yet valid".into());
     }
     Ok(())
-}
-
-pub(super) fn valid_client_id(id: &str) -> bool {
-    !id.is_empty() && id.trim() == id && !id.chars().any(char::is_control)
 }
 
 pub struct OidcVerifier {
@@ -670,6 +670,45 @@ impl HubAuth {
         Ok(())
     }
 
+    /// `local` should be the accepted socket's local address, not a forwarded host.
+    /// For wildcard listeners without a resolved local IP, only loopback is trusted.
+    pub fn validate_mcp_request(
+        &self,
+        local: SocketAddr,
+        method: &str,
+        headers: &HashMap<String, String>,
+    ) -> Result<(), (u16, &'static str)> {
+        let host = headers
+            .get("host")
+            .filter(|s| !s.contains(['/', '?', '#', '@', '\\']))
+            .and_then(|s| strict_url(&format!("http://{s}")))
+            .ok_or((403, "Forbidden Host"))?;
+        let local_host = host.port_or_known_default() == Some(local.port())
+            && match host.host() {
+                Some(Host::Ipv4(ip)) if local.ip().is_unspecified() => ip.is_loopback(),
+                Some(Host::Ipv6(ip)) if local.ip().is_unspecified() => ip.is_loopback(),
+                _ => host_matches_ip(&host, local),
+            };
+        if self.mode == "none" && !local_host {
+            return Err((403, "Forbidden Host"));
+        }
+        if let Some(origin) = headers.get("origin") {
+            let allowed = strict_url(origin).is_some_and(|url| {
+                url.path() == "/"
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+                    && (self
+                        .mcp_url()
+                        .is_some_and(|public| url.origin() == public.origin())
+                        || local_host && url.origin() == host.origin())
+            });
+            if !allowed {
+                return Err((403, "Forbidden Origin"));
+            }
+        }
+        validate_content_type(method, headers.get("content-type").map(String::as_str))
+    }
+
     pub fn mcp_url(&self) -> Option<&url::Url> {
         self.mcp_url.as_ref()
     }
@@ -729,13 +768,13 @@ impl HubAuth {
                 .verifier
                 .as_ref()
                 .and_then(|v| url::Url::parse(&v.issuer).ok())
-                .and_then(|url| super::daemon::host_hub::domain_slug(url.domain()?))
+                .and_then(|url| crate::core::identity::domain_slug(url.domain()?))
                 .filter(|s| super::config::valid_advertised_name(s)),
         };
         Ok(())
     }
     pub fn health(&self) -> Value {
-        let mut health = json!({"ok":true,"pid":std::process::id(),"version":env!("CARGO_PKG_VERSION"),"auth_mode":self.mode});
+        let mut health = json!({"ok":true,"pid":std::process::id(),"version":CITO_VERSION,"auth_mode":self.mode});
         health["mcp_enabled"] = json!(self.mode != "oidc" || self.mcp_url.is_some());
         health["mcp_url"] = json!(self.mcp_url().map(url::Url::as_str));
         if let Some(name) = &self.name {
@@ -752,7 +791,7 @@ impl HubAuth {
     pub fn authenticate(&self, headers: &HashMap<String, String>) -> Result<Value, String> {
         let user = headers
             .get("x-cito-user")
-            .filter(|s| super::config::validate_user(s))
+            .filter(|s| crate::core::primitives::validate_user(s))
             .map(String::as_str)
             .unwrap_or("local")
             .to_lowercase();

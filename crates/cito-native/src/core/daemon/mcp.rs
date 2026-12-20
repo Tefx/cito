@@ -869,7 +869,7 @@ pub(super) fn default_session_title(
 }
 
 pub(super) fn validate_agent_session(harness: &str, session: &str) -> Result<(), String> {
-    if !crate::plugins::validate_harness_id(harness)
+    if !crate::core::primitives::validate_harness_id(harness)
         || harness == "human"
         || session.trim().is_empty()
     {
@@ -1288,7 +1288,7 @@ impl HubAccess {
             // still identifies the only target a deferred detach may affect.
             let raw = self.raw_config()?;
             let (_, hubs, _) =
-                crate::plugins::try_normalize_existing_config(Some(&raw.to_string()))?;
+                crate::core::config::try_normalize_existing_config(Some(&raw.to_string()))?;
             hubs.get(hub)
                 .map(|h| crate::core::config::configured_hub_url(h).to_owned())
         } else {
@@ -1923,7 +1923,7 @@ impl DaemonService {
 // authority for namespace, legacy ambiguity and raw ID validation.
 fn reference_qualifier(reference: &str) -> Option<&str> {
     let (name, _) = reference.split_once(':')?;
-    crate::plugins::validate_hub_name(name).then_some(name)
+    crate::core::primitives::validate_hub_name(name).then_some(name)
 }
 
 enum QualifierResolution {
@@ -1988,7 +1988,8 @@ impl HubAccess {
                 if owner.replace(target).is_some_and(|prior| prior != target) {
                     return Ok(QualifierResolution::StaleHistorical);
                 }
-                let route = crate::plugins::canonical_hub_endpoint(string(row, "route_url"));
+                let route =
+                    crate::core::primitives::canonical_hub_endpoint(string(row, "route_url"));
                 if self.slots.get(target).map_or_else(
                     || {
                         configs.get(target).is_some_and(|cfg| {
@@ -2045,7 +2046,7 @@ fn legacy_route_aliases(
         &[],
     )?;
     aliases.retain(|row| {
-        crate::plugins::canonical_hub_endpoint(string(row, "route_url")).as_deref()
+        crate::core::primitives::canonical_hub_endpoint(string(row, "route_url")).as_deref()
             == Ok(slot.endpoint())
     });
     Ok(aliases)

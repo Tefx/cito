@@ -492,7 +492,7 @@ fn main() {
             return;
         }
         Ok(None) => {}
-        Err(error) => plugins::exit_cli_error("cito", &error),
+        Err(error) => cli::exit_cli_error("cito", &error),
     }
     match args.get(1).map(String::as_str) {
         Some("--version" | "-v") => println!("cito v{CITO_VERSION}"),
@@ -500,33 +500,31 @@ fn main() {
         Some("--apply-staged-update") => {
             if let Err(error) = cito_native::core::updater::apply_staged_update(&args[2..]) {
                 let _ = writeln!(std::io::stdout().lock(), "{error}");
-                plugins::exit_cli_error("cito update", &error);
+                cli::exit_cli_error("cito update", &error);
             }
         }
         Some("setup") => setup::run_setup_cli(&args[2..]),
         Some("hub") => hub::run_hub_cli(&args[2..]),
         Some("daemon") => {
             let (config, plugins) =
-                load_native_config().unwrap_or_else(|e| plugins::exit_cli_error("cito daemon", &e));
+                load_native_config().unwrap_or_else(|e| cli::exit_cli_error("cito daemon", &e));
             daemon::run_daemon(&config, &plugins);
         }
         Some("listen" | "unlisten" | "rename" | "status" | "find" | "send" | "inbox") => {
             let (config, plugins) =
-                load_native_config().unwrap_or_else(|e| plugins::exit_cli_error("cito", &e));
+                load_native_config().unwrap_or_else(|e| cli::exit_cli_error("cito", &e));
             daemon::run_cli_command(&args[1], &args[2..], &config, &plugins);
         }
         Some("mcp-stdio") | None => {
             if argv0 == "Cito" && args.get(1).is_none() {
-                let (config, plugins) = load_native_config()
-                    .unwrap_or_else(|e| plugins::exit_cli_error("cito daemon", &e));
+                let (config, plugins) =
+                    load_native_config().unwrap_or_else(|e| cli::exit_cli_error("cito daemon", &e));
                 daemon::run_daemon(&config, &plugins);
             } else {
-                run_mcp_stdio().unwrap_or_else(|e| plugins::exit_cli_error("cito-mcp", &e))
+                run_mcp_stdio().unwrap_or_else(|e| cli::exit_cli_error("cito-mcp", &e))
             }
         }
-        Some(other) => {
-            plugins::exit_cli_error("cito-native", &format!("unknown subcommand '{other}'"))
-        }
+        Some(other) => cli::exit_cli_error("cito-native", &format!("unknown subcommand '{other}'")),
     }
 }
 

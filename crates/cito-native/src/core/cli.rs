@@ -24,6 +24,39 @@ Commands:
 Use --help, -h, or help for usage. With no arguments and non-terminal
 standard input, cito runs mcp-stdio.";
 
+const SETUP_USAGE: &str = "Usage: cito setup [options]
+
+  --status                         Inspect saved configuration and app integrations
+  (no options)                    Set up or repair stable app integrations
+  --print-mcp-url [--hub <name>]    Print the credential-free MCP URL for an enabled Hub
+  --host-name <name>               Set this host's display name; pass an empty string to clear
+  --url <url> [--hub <name>]        Add or update a Hub
+    [--default] [--user <user>] [--auth none|token|oidc] [--token <token>]
+    [--issuer <url>] [--client-id <id>] [--redirect-port <port>]
+    Auth mode 'none' means No Auth.
+  --trust trusted|untrusted        Set remote trust with --url or --hub <existing>
+  --enable-hub <name> | --disable-hub <name> | --remove-hub <name>
+  --enable <id> | --disable <id>    Connect or disconnect an app integration
+  --share-hub | --no-share-hub      Enable or disable sharing the local Hub
+  --share-port <port>              Set the local Hub sharing port
+  --share-trust trusted|untrusted  Set trust for Share This Mac HTTP ingress
+  --login-item | --no-login-item    Enable or disable launch at login
+  --invite <invite> | --print-invite
+  --build-app [path] | --open-app
+  --disconnect-all                 Stop local agent listeners and remove their integrations
+  --uninstall                      Also stop the daemon and remove Cito-managed runtime files
+    [--purge-data]                  Explicitly delete local history, inbox data, and credentials
+
+Disconnect and uninstall retain local data unless you pass --purge-data.
+Use the package manager to uninstall a package-managed app.
+Use --enable <id> again to repair one integration, or --force to replace a
+conflicting registration. Mutating setup can migrate legacy configuration.
+CITO_STATE_DIR and CITO_CONFIG_PATH select the profile; CITO_PLUGIN_PATH and
+CITO_PLUGIN_DIR override plugin discovery. CITO_HOST_NAME overrides the saved name.
+A saved change does not confirm a live reload. Follow the app's reload guidance.
+
+Other options: --dry-run (preview, no writes or daemon startup), --force, --json";
+
 pub fn command_usage(command: &str) -> Option<&'static str> {
     Some(match command {
         "status" => {
@@ -81,7 +114,7 @@ Pause/resume changes Human delivery, not this device's attachment.
 Scope, description and delivery-read policy can be edited separately.
 --ack-on-delivery marks read on external delivery; --keep-unread does not."
         }
-        "setup" => super::setup::USAGE,
+        "setup" => SETUP_USAGE,
         "hub" => super::hub::USAGE,
         "daemon" => "Usage: cito daemon\nRun the local Cito daemon in the foreground.",
         "mcp-stdio" => "Usage: cito mcp-stdio\nServe MCP over standard input and output.",
@@ -127,8 +160,7 @@ pub fn parse_cli(
         }
         if let Some(plugin) = plugins.agent_plugins().into_iter().find(|p| {
             p.cli_flag
-                && !matches!(flag, "--ack-encoded" | "--reply-to-encoded")
-                && !super::plugins::reserved_cli_flag(flag.trim_start_matches('-'))
+                && !crate::core::primitives::reserved_cli_flag(flag.trim_start_matches('-'))
                 && flag == format!("--{}", p.id)
         }) {
             if let Some(old) = meta.get("expected_harness") {
@@ -330,7 +362,7 @@ pub fn parse_cli(
     }
     if let Some(h) = meta.get("expected_harness").and_then(Value::as_str) {
         if cmd == "find" {
-            if !super::plugins::validate_harness_id(h) {
+            if !crate::core::primitives::validate_harness_id(h) {
                 return Err(format!("INVALID_INPUT: Invalid harness ID: {h}"));
             }
         } else if h != "human" && plugins.find_by_id(h).is_none() {
@@ -376,7 +408,7 @@ pub fn parse_cli(
             return Err("rename requires a title".into());
         }
         let title = positionals.join(" ");
-        super::registration::validate_title(&title)?;
+        crate::core::primitives::validate_title(&title)?;
         input.insert("title".into(), json!(title));
     } else if !positionals.is_empty() {
         return Err(format!("Unexpected argument: {}", positionals[0]));
@@ -398,7 +430,7 @@ pub fn parse_cli(
         }
     }
     if let Some(title) = input.get("title").and_then(Value::as_str) {
-        super::registration::validate_title(title)?;
+        crate::core::primitives::validate_title(title)?;
     }
     if input.get("all") == Some(&json!(true))
         && (input
@@ -430,6 +462,12 @@ pub fn parse_cli(
     );
     Ok((Value::Object(input), Value::Object(meta)))
 }
+
+pub fn exit_cli_error(command: &str, error: &str) -> ! {
+    eprintln!("{command}: {}", presentation_error(error));
+    std::process::exit(1)
+}
+
 pub(super) fn presentation_error(raw: &str) -> String {
     format_presentation_error(raw, false)
 }
@@ -906,7 +944,7 @@ pub fn format_status(payload: &Value) -> String {
         let harness = row["harness"].as_str().unwrap_or("");
         let compact_id;
         let title = if title.is_empty()
-            || crate::core::daemon::companion_projection::available_session_uses_title_fallback(
+            || crate::core::registration::available_session_uses_title_fallback(
                 row,
                 user,
                 home_basename,
@@ -1422,7 +1460,8 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
             };
             let payload = control_request(config, &action)?;
             if cmd == "status" {
-                let (_, _, rest) = super::setup::read_normalized_config(&config.config_path)?;
+                let (_, _, rest) =
+                    crate::core::config::read_normalized_config(&config.config_path)?;
                 project_status(
                     payload,
                     input.get("hub"),

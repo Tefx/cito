@@ -6,18 +6,20 @@ use crate::core::{
         probe_hub_health, repair_default_hub, same_effective_hub_config,
         same_effective_hub_config_ignoring_trust, ConfigSnapshot, HubProbeOutcome,
     },
+    host_hub,
     hub::HubEngine,
     identity::{effective_host_name, format_signal_reference, os_host_name, string},
-    receiver::{detach_channel_expected, poll_listener},
-    registration::{self, HostName},
+    primitives::{
+        canonical_hub_endpoint, same_canonical_hub_endpoint, CITO_VERSION, UNRESOLVED_HUB_URL_ERROR,
+    },
+    receiver::poll_listener,
+    registration::{self, detach_channel_expected, HostName},
+    signals::{handle_daemon_sig, request_shutdown, shutdown_requested, wake_daemon, SIGNAL_PIPE},
     state::LocalState,
     transport::HubClient,
     updater::{self, InstallOwnership, UpdateState},
 };
-use crate::plugins::{
-    canonical_hub_endpoint, now_ms, random_uuid_v4, same_canonical_hub_endpoint, LoadedPlugins,
-    NativeConfig, CITO_VERSION, UNRESOLVED_HUB_URL_ERROR,
-};
+use crate::plugins::{now_ms, random_uuid_v4, LoadedPlugins, NativeConfig};
 use crate::setup::ensure_cli_shims_native;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -25,7 +27,7 @@ use std::fs;
 use std::net::TcpListener;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::PermissionsExt;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,50 +35,16 @@ mod channels;
 pub(crate) mod companion_projection;
 #[cfg(test)]
 mod event_tests;
-pub(crate) mod host_hub;
+mod host_server;
 mod http_actions;
 mod mcp;
 mod projection;
 pub use companion_projection::project_companion_frame;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 #[cfg(test)]
 use super::identity::listener_id;
 mod ui_ipc;
-
-static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
-
-static SIGNAL_PIPE: AtomicI32 = AtomicI32::new(-1);
-
-extern "C" fn handle_daemon_sig(_: libc::c_int) {
-    SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
-    let fd = SIGNAL_PIPE.load(Ordering::Relaxed);
-    if fd >= 0 {
-        // SAFETY: write is async-signal-safe; the nonblocking self-pipe stays open
-        // until all handlers are restored at shutdown. No locks or allocations occur.
-        unsafe {
-            libc::write(fd, b"x".as_ptr().cast(), 1);
-        }
-    }
-}
-
-fn request_shutdown() {
-    SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
-}
-
-pub(crate) fn wake_daemon() {
-    let fd = SIGNAL_PIPE.load(Ordering::SeqCst);
-    if fd >= 0 {
-        // SAFETY: the daemon owns this nonblocking descriptor until its workers join.
-        unsafe {
-            libc::write(fd, [1u8].as_ptr().cast(), 1);
-        }
-    }
-}
-
-pub(crate) fn shutdown_requested() -> bool {
-    SHUTDOWN_REQUESTED.load(Ordering::SeqCst)
-}
 
 fn try_registration(lock: &Mutex<()>) -> Result<Option<std::sync::MutexGuard<'_, ()>>, String> {
     match lock.try_lock() {
@@ -359,7 +327,7 @@ impl DaemonUpdates {
             InstallOwnership::StandaloneManaged => "standalone_managed",
         });
         fn major(s: &str) -> Option<(usize, &str)> {
-            crate::plugins::parse_semver(s).map(|v| v[0])
+            crate::core::primitives::parse_semver(s).map(|v| v[0])
         }
         let restart_request = match &self.phase {
             UpdatePhase::Staged(_, Some(request)) => Some(&request.id),
@@ -542,8 +510,7 @@ fn run_daemon_inner(
     service.record_owner()?;
     let ui_demand = service.ui_launch.clone();
     let service = Arc::new(Mutex::new(service));
-    SHUTDOWN_REQUESTED.store(false, Ordering::SeqCst);
-    SIGNAL_PIPE.store(write_pipe.as_raw_fd(), Ordering::SeqCst);
+    super::signals::start(write_pipe.as_raw_fd());
     let previous_term = unsafe {
         libc::signal(
             libc::SIGTERM,
@@ -952,7 +919,7 @@ impl DaemonService {
             .filter(|s| !s.trim().is_empty())
             .or_else(|| raw["user"].as_str().map(str::to_string))
             .unwrap_or_else(|| self.config.user.clone());
-        if !crate::plugins::validate_user(&user) {
+        if !crate::core::primitives::validate_user(&user) {
             return Err("INVALID_INPUT: Invalid user".into());
         }
         Ok(user.to_ascii_lowercase())
@@ -1203,7 +1170,7 @@ impl DaemonService {
             .retain(|recovery| !recovery.worker.is_finished());
         let raw = self.raw_config()?;
         let (default, hubs, rest) =
-            crate::plugins::try_normalize_existing_config(Some(&raw.to_string()))?;
+            crate::core::config::try_normalize_existing_config(Some(&raw.to_string()))?;
         let map = raw
             .as_object()
             .ok_or("INVALID_INPUT: Config must be an object")?;
@@ -1340,7 +1307,7 @@ impl DaemonService {
                     && same_effective_hub_config_ignoring_trust(&slot.config, &hub)
                 {
                     if slot.config["trust"] != hub["trust"] && slot.local.is_none() {
-                        slot.set_route_trust(crate::plugins::HubTrust::from_config(
+                        slot.set_route_trust(crate::core::config::HubTrust::from_config(
                             hub.get("trust"),
                             false,
                         )?);
@@ -1365,7 +1332,7 @@ impl DaemonService {
             let auth = string(&hub, "authMode");
             let user = match &hub["user"] {
                 Value::Null => access.config.user.clone(),
-                Value::String(user) if crate::plugins::validate_user(user) => {
+                Value::String(user) if crate::core::primitives::validate_user(user) => {
                     user.to_ascii_lowercase()
                 }
                 _ => return Err(format!("Invalid user for hub {name}")),
@@ -1458,7 +1425,7 @@ impl DaemonService {
                 }
             }
             if client.local.is_some() {
-                client.set_route_trust(crate::plugins::HubTrust::from_config(
+                client.set_route_trust(crate::core::config::HubTrust::from_config(
                     host.get("trust"),
                     false,
                 )?);
@@ -1761,83 +1728,6 @@ impl DaemonService {
             }
         }
         clear()
-    }
-
-    // Callers hold the Hub registration lock across the authoritative read/write
-    // and projection, so an older snapshot cannot overwrite a newer policy result.
-    pub(super) fn reconcile_human_scope(
-        state: &LocalState,
-        client: &HubClient,
-        host_id: &str,
-        remote: &Value,
-    ) -> Result<(), String> {
-        if remote["harness"] == "human" {
-            Self::reconcile_directory_scope(state, client, host_id, remote)?;
-        }
-        Ok(())
-    }
-
-    fn reconcile_directory_scope(
-        state: &LocalState,
-        client: &HubClient,
-        host_id: &str,
-        remote: &Value,
-    ) -> Result<(), String> {
-        if client.closed.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        let Some(row) = state.listener(&client.name, string(remote, "listener_id"))? else {
-            return Ok(());
-        };
-        Self::project_listener_scope(
-            state,
-            client,
-            &format!("{host_id}:{}", string(&row, "harness")),
-            &row,
-            remote,
-        )
-    }
-
-    fn project_listener_scope(
-        state: &LocalState,
-        client: &HubClient,
-        channel: &str,
-        row: &Value,
-        remote: &Value,
-    ) -> Result<(), String> {
-        if row["status"] != "ACTIVE"
-            || row["harness"] != remote["harness"]
-            || !client.matches_endpoint(string(row, "hub_url"))
-            || !super::auth::principal_ids_equal(
-                string(row, "principal_id"),
-                string(&client.identity, "principal_id"),
-            )
-            || !super::registration::remote_matches_listener(remote, row, channel)
-            || (row["harness"] != "human" && remote["channels"][channel]["state"] != "ACTIVE")
-        {
-            return Ok(());
-        }
-        let scope = match remote["scope"].as_str() {
-            Some("self")
-                if row["harness"] != "human"
-                    && remote["scope_explicit"] != true
-                    && super::hub::default_registration_scope(
-                        super::hub::configured_auth_mode(&client.config).unwrap_or_default(),
-                    ) == "workspace" =>
-            {
-                "workspace"
-            }
-            Some(scope @ ("self" | "workspace")) => scope,
-            _ => return Ok(()),
-        };
-        if row["harness"] == "human" || row["scope"] != scope {
-            state.db.transaction(|db| {
-                client.check_current()?;
-                db.execute("UPDATE local_listeners SET scope=? WHERE hub=? AND listener_id=? AND status='ACTIVE' AND binding_generation=? AND owner_token=?", &[json!(scope),row["hub"].clone(),row["listener_id"].clone(),row["binding_generation"].clone(),row["owner_token"].clone()])?;
-                Ok(())
-            })?;
-        }
-        Ok(())
     }
 
     fn sync_local_host_name(&mut self, configured: Option<&str>) -> Result<(), String> {
@@ -2263,7 +2153,9 @@ impl DaemonService {
                             // A Human policy write may have advanced the cache while we
                             // waited. Project its current record, not the earlier RPC result.
                             for remote in slot.cached_directory() {
-                                Self::reconcile_directory_scope(&state, &slot, &host_id, &remote)?;
+                                registration::reconcile_directory_scope(
+                                    &state, &slot, &host_id, &remote,
+                                )?;
                             }
                             Ok(())
                         })();
@@ -2529,7 +2421,7 @@ impl DaemonService {
                 slot.with_current(|| state.fence_listener_for(&row, "fenced_before_dispatch"))?;
                 return Ok(false);
             }
-            Self::project_listener_scope(state, slot, channel, &row, &remote)?;
+            registration::project_listener_scope(state, slot, channel, &row, &remote)?;
             let host_name = &row["host_name"];
             let mode = row["listen_mode"].as_str().unwrap_or("manual");
             let mut changed = false;
@@ -2708,7 +2600,7 @@ impl DaemonService {
         hub: &str,
     ) -> Result<Option<Value>, String> {
         let (_, mut hubs, _) =
-            crate::plugins::try_normalize_existing_config(Some(&raw.to_string()))?;
+            crate::core::config::try_normalize_existing_config(Some(&raw.to_string()))?;
         hubs.remove(hub)
             .map(|mut profile| {
                 crate::plugins::apply_hub_url_override(
@@ -3219,7 +3111,7 @@ impl DaemonService {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let target = crate::support::publication_target(&self.config.config_path)?;
-        crate::plugins::with_config_lock(&target, || {
+        crate::core::config::with_config_lock(&target, || {
             let mut raw = match fs::read_to_string(&target) {
                 Ok(text) => serde_json::from_str(&text)
                     .map_err(|e| format!("INVALID_INPUT: Invalid config: {e}"))?,
@@ -3230,11 +3122,14 @@ impl DaemonService {
                 let map = config
                     .as_object()
                     .ok_or("INVALID_INPUT: Config must be an object")?;
-                crate::plugins::try_normalize_existing_config(Some(&config.to_string()))
+                crate::core::config::try_normalize_existing_config(Some(&config.to_string()))
                     .and_then(|(_, hubs, _)| crate::plugins::validate_saved_profile(&hubs, map))
                     .map_err(|error| format!("INVALID_INPUT: {error}"))?;
                 if let Some(user) = map.get("user").filter(|user| !user.is_null()) {
-                    if !user.as_str().is_some_and(crate::plugins::validate_user) {
+                    if !user
+                        .as_str()
+                        .is_some_and(crate::core::primitives::validate_user)
+                    {
                         return Err("INVALID_INPUT: User must contain 1-64 ASCII letters, numbers, dots, underscores or hyphens".into());
                     }
                 }

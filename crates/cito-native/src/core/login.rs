@@ -1,10 +1,10 @@
 //! OIDC browser authorization and refresh. Only verified identities enter the token cache.
 use super::{
     auth::OidcVerifier,
+    config::OidcSettings as Settings,
+    http_client::{http_request, HttpDeadline, HttpResponse, HTTP_TLS},
     identity::hash,
-    transport::{http_request, HttpDeadline, HttpResponse, HTTP_TLS},
 };
-use crate::oidc_constants::OIDC_DEFAULT_SCOPES;
 use crate::support::FileLock;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::{json, Value};
@@ -164,102 +164,8 @@ impl Drop for BrowserGuard {
     }
 }
 
-pub(super) struct Settings {
-    issuer: String,
-    client: String,
-    port: u16,
-    scopes: Option<String>,
-}
-impl Settings {
-    pub(super) fn new(config: &Value) -> Result<Self, String> {
-        let mut config = config.clone();
-        super::config::canonicalize_hub_aliases(&mut config);
-        let issuer = config
-            .get("issuer")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .ok_or("INVALID_INPUT: issuer required")?;
-        crate::plugins::validate_oidc_url(issuer, true)
-            .map_err(|error| format!("INVALID_INPUT: {error}"))?;
-        let client = config
-            .get("clientId")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .ok_or("INVALID_INPUT: clientId required")?;
-        if !super::auth::valid_client_id(client) {
-            return Err("INVALID_INPUT: Invalid clientId".into());
-        }
-        let port = match super::config::redirect_port(&config)? {
-            Some(port) => port,
-            None => crate::plugins::parse_redirect_port(
-                std::env::var("CITO_OIDC_REDIRECT_PORT").ok().as_deref(),
-            )?
-            .unwrap_or(0),
-        };
-        let scopes = config
-            .get("scopes")
-            .map(|value| {
-                let scopes: Vec<_> = value
-                    .as_array()
-                    .ok_or("INVALID_INPUT: scopes must be an array")?
-                    .iter()
-                    .map(|scope| {
-                        scope
-                            .as_str()
-                            .filter(|scope| {
-                                !scope.is_empty()
-                                    && scope
-                                        .bytes()
-                                        .all(|b| matches!(b, 0x21 | 0x23..=0x5b | 0x5d..=0x7e))
-                            })
-                            .ok_or("INVALID_INPUT: Invalid OIDC scope")
-                    })
-                    .collect::<Result<_, _>>()?;
-                if !scopes.contains(&"openid") {
-                    return Err("INVALID_INPUT: OIDC scopes must include openid");
-                }
-                Ok(scopes.join(" "))
-            })
-            .transpose()?;
-        Ok(Self {
-            issuer: issuer.to_owned(),
-            client: client.to_owned(),
-            port,
-            scopes,
-        })
-    }
-    fn scopes(&self, discovery: &Value) -> Result<String, String> {
-        let supported = discovery
-            .get("scopes_supported")
-            .map(|value| {
-                value
-                    .as_array()
-                    .and_then(|values| values.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
-                    .ok_or("AUTH_UNAVAILABLE: Invalid scopes_supported")
-            })
-            .transpose()?;
-        if supported
-            .as_ref()
-            .is_some_and(|values| !values.contains(&"openid"))
-        {
-            return Err("AUTH_UNAVAILABLE: OIDC provider does not support openid".into());
-        }
-        Ok(self.scopes.clone().unwrap_or_else(|| {
-            OIDC_DEFAULT_SCOPES
-                .into_iter()
-                .filter(|scope| {
-                    supported
-                        .as_ref()
-                        .is_none_or(|values| values.contains(scope))
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-        }))
-    }
-}
-
 fn cache_path(dir: &Path, hub: &str) -> Result<PathBuf, String> {
-    if !crate::plugins::validate_hub_name(hub) {
+    if !crate::core::primitives::validate_hub_name(hub) {
         return Err("INVALID_INPUT: Invalid hub name".into());
     }
     Ok(dir.join(format!("oidc-token-{hub}.json")))
@@ -309,7 +215,7 @@ fn read_cache(path: &Path, settings: &Settings) -> std::io::Result<Option<Value>
 fn fresh(cache: &Value) -> bool {
     cache["expires_at"]
         .as_f64()
-        .is_some_and(|expires| expires > (crate::plugins::now_ms() / 1000 + 60) as f64)
+        .is_some_and(|expires| expires > (crate::support::now_ms() / 1000 + 60) as f64)
 }
 fn verify_cache(
     cache: &Value,
@@ -342,7 +248,7 @@ fn endpoint(value: &Value, key: &str) -> Result<String, String> {
     let raw = value[key]
         .as_str()
         .ok_or_else(|| format!("AUTH_UNAVAILABLE: Missing {key}"))?;
-    crate::plugins::validate_oidc_url(raw, false)
+    crate::core::primitives::validate_oidc_url(raw, false)
         .map_err(|error| format!("AUTH_UNAVAILABLE: {key}: {error}"))?;
     Ok(raw.into())
 }
@@ -437,7 +343,7 @@ fn publish(path: &Path, cache: &Value, deadline: &Deadline<'_>) -> Result<(), St
     write_cache(path, cache, deadline, || {
         if cache["expires_at"]
             .as_f64()
-            .is_none_or(|exp| exp <= crate::plugins::now_ms() as f64 / 1000.0)
+            .is_none_or(|exp| exp <= crate::support::now_ms() as f64 / 1000.0)
         {
             return Err("UNAUTHORIZED: OIDC id_token already expired".into());
         }

@@ -373,7 +373,7 @@ with socket.create_connection(('127.0.0.1', {}), timeout=5) as control:
                     let stream = crate::core::http_boundary::accept_test_client(&http).unwrap();
                     http_actions::handle_http(stream, shared, Arc::new(json!({})));
                 });
-                let disable = crate::plugins::with_config_lock(&config_path, || {
+                let disable = crate::core::config::with_config_lock(&config_path, || {
                     let request = threads.spawn(move || {
                         crate::plugins::http_post_json(
                             port,
@@ -1261,7 +1261,7 @@ fn invite_join_settles_each_request_and_records_its_saved_hub() -> Result<(), St
         service: service.clone(),
     };
     let derived_url = "http://127.0.0.1:1";
-    let derived = super::host_hub::hub_name_from_url(derived_url);
+    let derived = crate::core::identity::hub_name_from_url(derived_url);
     for (request, target) in [
         ("parse", "work"),
         ("existing", "work"),
@@ -2692,7 +2692,7 @@ thread_local! {
     static HOST_LOOKUPS: std::cell::RefCell<Option<mpsc::Sender<HostLookup>>> = const { std::cell::RefCell::new(None) };
 }
 
-pub(super) fn resolve_self_join_host(host: &str, port: u16) -> Option<IpAddr> {
+pub(in crate::core) fn resolve_self_join_host(host: &str, port: u16) -> Option<IpAddr> {
     HOST_LOOKUPS.with_borrow(|lookups| {
         let requests = lookups.as_ref()?;
         let (answer, reply) = mpsc::channel();
@@ -3186,7 +3186,10 @@ fn disabled_hub_does_not_probe_or_trust_a_submitted_discovery_name() {
     ] {
         profile["url"] = json!(url);
         profile["discovered_name"] = json!("forged");
-        let cfg = crate::core::config::discover_hub_config(profile).unwrap();
+        let (cfg, _, outcome) =
+            crate::core::config::admit_hub_config(&Value::Null, profile, false, true, None)
+                .unwrap();
+        assert!(matches!(outcome, HubProbeOutcome::Skipped));
         assert!(cfg.get("discovered_name").is_none());
         assert_eq!(
             listener.accept().unwrap_err().kind(),
@@ -3310,7 +3313,7 @@ fn hub_discovery_releases_service_and_config_locks_and_fences_concurrent_edits(
             let s = service
                 .try_lock()
                 .map_err(|_| "Discovery held the service mutex")?;
-            crate::plugins::with_config_lock(&config.config_path, || Ok(()))?;
+            crate::core::config::with_config_lock(&config.config_path, || Ok(()))?;
             if concurrent {
                 s.mutate_config(|raw| {
                     raw["theme"] = json!(target);
@@ -3588,7 +3591,7 @@ fn updater_admits_off_loop_and_settles_only_the_requesting_mailbox() -> Result<(
         assert_eq!(terminal["update"], s.ui_revision(None)?["update"]);
         assert_ne!(s.ui_revision(None)?["update"], running["update"]);
     }
-    let cache = s.config.state_dir.join(updater::CACHE);
+    let cache = s.config.state_dir.join(crate::core::update_work::CACHE);
     fs::write(&cache, "old cache").unwrap();
     s.action(&json!({"op":"check_for_updates","request_id":"retired"}))?;
     let replacement = Arc::new(UiMailbox::default());
@@ -3637,7 +3640,7 @@ fn staged_helper_exit_releases_update_admission_and_preserves_the_diagnostic() -
     use std::process::{Command, Stdio};
     let (_dir, mut s) = TestService::local()?;
     let dir = s.config.state_dir.clone();
-    let work = dir.join(updater::WORK);
+    let work = dir.join(crate::core::update_work::WORK);
     fs::create_dir(&work).unwrap();
     for detail in [Some("Handover identity changed"), None] {
         let child = Command::new("/bin/sh").current_dir(&work).args(["-c", "echo staged; read detail; if [ -n \"$detail\" ]; then printf %s \"$detail\" > handover-error; fi; exit 1"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
@@ -9811,7 +9814,7 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
             expected["trust"] = json!("trusted");
             service.action(&json!({"op":"set_host_hub","target":"trust","trust":"trusted"}))?;
             assert_eq!(service.raw_config()?["host_hub"], expected);
-            assert_eq!(local.route_trust(), crate::plugins::HubTrust::Trusted);
+            assert_eq!(local.route_trust(), crate::core::config::HubTrust::Trusted);
             write!(pending, "Host: {address}\r\n\r\n").unwrap();
             assert_eq!(
                 crate::plugins::read_http_response(&mut pending)?.status,

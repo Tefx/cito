@@ -5242,7 +5242,7 @@ fn hub_cli(args: &[String]) -> Result<(), String> {
             event_push::admin_cli(
                 &args[1..],
                 cli_env,
-                crate::core::transport::EgressClient::default()
+                crate::core::http_client::EgressClient::default()
             )?
         );
         return Ok(());
@@ -5284,8 +5284,9 @@ fn hub_cli(args: &[String]) -> Result<(), String> {
         policy("CITO_OIDC_MCP_AUDIENCES")?.as_deref(),
     )?;
     auth.advertise_name(value("CITO_HUB_NAME").as_deref())?;
-    auth.redirect_port =
-        crate::plugins::parse_redirect_port(policy("CITO_OIDC_REDIRECT_PORT")?.as_deref())?;
+    auth.redirect_port = crate::core::primitives::parse_redirect_port(
+        policy("CITO_OIDC_REDIRECT_PORT")?.as_deref(),
+    )?;
     let raw = policy("CITO_HUB_DATA_DIR")?.unwrap_or_else(|| "~/.cito/hub".into());
     let data_dir = super::plugins::expand_home_dir(&raw, "CITO_HUB_DATA_DIR", None)?;
     let engine = HubEngine::open_with_auth_mode(&data_dir, &mode)?;

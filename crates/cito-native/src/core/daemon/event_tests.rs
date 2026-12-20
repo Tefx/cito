@@ -446,7 +446,7 @@ fn session_actions_validate_selectors_titles_and_retained_sessions() -> Result<(
 
 #[test]
 fn trust_is_local_destination_bound_and_updates_existing_slot_clones() -> Result<(), String> {
-    use crate::plugins::HubTrust;
+    use crate::core::config::HubTrust;
     let mut f = Fixture::new()?;
     let s = &mut f.service;
     let url = format!("http://{}", f.work.address);

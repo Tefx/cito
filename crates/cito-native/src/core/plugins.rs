@@ -1,5 +1,13 @@
-pub use super::config::*;
-use super::transport::{http_request, HttpDeadline, HTTP_TLS, RPC_BODY_LIMIT};
+use super::config::{
+    canonical_auth_mode, read_config_text, resolve_hub_trust, try_normalize_existing_config,
+    valid_hub_token, HubTrust,
+};
+use super::http_client::{http_request, HttpDeadline, HTTP_TLS, RPC_BODY_LIMIT};
+pub use super::primitives::{
+    canonical_hub_endpoint, hub_endpoint_url, parse_redirect_port, same_canonical_hub_endpoint,
+    validate_harness_id, validate_hub_name, validate_nats_url, validate_oidc_url, CITO_VERSION,
+};
+use super::primitives::{parse_semver, reserved_cli_flag, saved_hub_url, validate_user};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::env;
@@ -14,8 +22,6 @@ use std::process::{Command, Stdio};
 #[cfg(test)]
 use std::thread;
 use std::time::{Duration, Instant};
-
-pub const CITO_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Debug)]
 pub struct PluginDescriptor {
@@ -308,138 +314,6 @@ pub(crate) fn state_dir_from_env() -> Result<PathBuf, String> {
     }
 }
 
-pub fn validate_harness_id(id: &str) -> bool {
-    let bytes = id.as_bytes();
-    if bytes.is_empty() || bytes.len() > 32 {
-        return false;
-    }
-    if !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit() {
-        return false;
-    }
-    bytes
-        .iter()
-        .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
-}
-
-pub fn validate_hub_name(name: &str) -> bool {
-    name == "local"
-        || (!name.eq_ignore_ascii_case("local")
-            && name.len() <= 32
-            && name
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_alphanumeric)
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
-}
-
-pub fn validate_nats_url(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if matches!(trimmed, "local" | "local://") {
-        return Ok("local://".into());
-    }
-    parse_remote_hub_url(trimmed)?;
-    Ok(trimmed.to_owned())
-}
-
-pub(super) const UNRESOLVED_HUB_URL_ERROR: &str = "INVALID_INPUT: Invalid Hub URL:";
-
-fn parse_remote_hub_url(trimmed: &str) -> Result<(), String> {
-    validate_remote_base(trimmed)?;
-    url::Url::parse(&format!("{}/v1/rpc", trimmed.trim_end_matches('/')))
-        .map_err(|e| format!("{UNRESOLVED_HUB_URL_ERROR} {e}"))?;
-    Ok(())
-}
-
-// Released profiles validated the base alone but joined requests to the raw spelling.
-// Keep that read contract independent of admission for newly submitted URLs.
-pub(super) fn saved_hub_url(raw: &str) -> Result<&str, String> {
-    let trimmed = raw.trim();
-    if matches!(trimmed, "local" | "local://") {
-        return Ok("local://");
-    }
-    validate_remote_base(trimmed)?;
-    Ok(raw)
-}
-
-fn validate_remote_base(trimmed: &str) -> Result<(), String> {
-    let invalid = "INVALID_INPUT: Hub URL must use local://, http:// or https:// without credentials, query or fragment";
-    let url = url::Url::parse(trimmed).map_err(|_| invalid.to_owned())?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || url.port() == Some(0)
-        || trimmed.chars().any(char::is_whitespace)
-        || trimmed.contains('\\')
-    {
-        return Err(invalid.into());
-    }
-    Ok(())
-}
-
-/// Destination identity, not the user's saved URL spelling. URL serialization already
-/// normalizes the scheme, host, default port and dot segments; keep the base path.
-pub fn canonical_hub_endpoint(raw: &str) -> Result<String, String> {
-    match raw.trim() {
-        "local" | "local://" => Ok("local://".into()),
-        _ => {
-            let rpc = hub_endpoint_url(raw, "/v1/rpc").map_err(|error| {
-                if error.starts_with("INVALID_INPUT:") {
-                    error
-                } else {
-                    format!("{UNRESOLVED_HUB_URL_ERROR} {error}")
-                }
-            })?;
-            let prefix = rpc
-                .as_str()
-                .strip_suffix("/v1/rpc")
-                .ok_or("Invalid Hub RPC path")?;
-            // A final dot protects the last empty path segment from the transport's slash trim.
-            Ok(if prefix.ends_with('/') {
-                format!("{prefix}/.")
-            } else {
-                prefix.to_owned()
-            })
-        }
-    }
-}
-
-/// Join before URL normalization, as in the released RPC and SSE transports.
-pub fn hub_endpoint_url(base: &str, path: &str) -> Result<url::Url, String> {
-    let trimmed = base.trim();
-    if matches!(trimmed, "local" | "local://") {
-        return Err("INVALID_INPUT: An embedded Hub has no HTTP endpoint".into());
-    }
-    validate_remote_base(trimmed)?;
-    url::Url::parse(&format!("{}{path}", base.trim_end_matches('/')))
-        .map_err(|error| error.to_string())
-}
-
-pub fn same_canonical_hub_endpoint(a: &str, b: &str) -> bool {
-    canonical_hub_endpoint(a).is_ok_and(|a| canonical_hub_endpoint(b).as_ref() == Ok(&a))
-}
-
-/// Validate OIDC issuer or resource URLs without changing their canonical bytes.
-pub fn validate_oidc_url(raw: &str, issuer: bool) -> Result<url::Url, String> {
-    let url = url::Url::parse(raw).map_err(|_| "Invalid OIDC URL")?;
-    let loopback = url.host_str() == Some("127.0.0.1");
-    if raw != raw.trim()
-        || url.host().is_none()
-        || !(url.scheme() == "https" || url.scheme() == "http" && loopback)
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || issuer && (url.query().is_some() || raw.contains(['#', '|']))
-    {
-        return Err("OIDC URL must use HTTPS (HTTP 127.0.0.1 is allowed for tests), without credentials or fragment; issuers cannot contain a query or a vertical bar".into());
-    }
-    Ok(url)
-}
-
 /// Apply a process-local endpoint override only to the selected Hub.
 pub fn apply_hub_url_override(name: &str, selected: &str, hub: &mut Value) -> Result<(), String> {
     if name == selected {
@@ -451,6 +325,41 @@ pub fn apply_hub_url_override(name: &str, selected: &str, hub: &mut Value) -> Re
         }
     }
     Ok(())
+}
+
+pub(super) const RELOCATION_LOCK: &str = "runtime/relocate.lock";
+
+pub fn resolve_state_and_config_paths() -> Result<(PathBuf, PathBuf, PathBuf), String> {
+    let home_dir = expand_home_dir("~", "HOME", None)?;
+    env_path("CITO_PLUGIN_DIR")?;
+    let state_dir = state_dir_from_env()?;
+    let config_path =
+        env_path("CITO_CONFIG_PATH")?.unwrap_or_else(|| state_dir.join("config.json"));
+    let resolve = |p: &Path| crate::support::profile_target(p, |_| {});
+    let target = resolve(&config_path)?;
+    let mut writer = target.as_os_str().to_owned();
+    writer.push(".lock");
+    let writer = resolve(Path::new(&writer))?;
+    let state = resolve(&state_dir)?;
+    let overlaps = |lock: &Path| {
+        [&target, &writer]
+            .iter()
+            .any(|p| p.starts_with(lock) || lock.starts_with(p))
+    };
+    for name in [
+        "daemon.lock",
+        "runtime/staging.lock",
+        RELOCATION_LOCK,
+        crate::core::update_work::LOCK,
+        crate::core::update_work::CACHE,
+        crate::core::update_work::WORK,
+    ] {
+        let lock = state.join(name);
+        if overlaps(&lock) || resolve(&lock).is_ok_and(|p| overlaps(&p)) {
+            return Err("Config path conflicts with an ownership lock".into());
+        }
+    }
+    Ok((state_dir, config_path, home_dir))
 }
 
 fn is_checked_cito_env_key(key: &str) -> bool {
@@ -595,47 +504,6 @@ fn read_manifest(dir: &Path) -> Result<Value, String> {
 
 pub fn parse_manifest_dir(dir: &Path, is_builtin: bool) -> Result<PluginDescriptor, String> {
     parse_manifest(dir, is_builtin, &read_manifest(dir)?)
-}
-
-pub(super) fn reserved_cli_flag(flag: &str) -> bool {
-    matches!(
-        flag,
-        "hub"
-            | "team"
-            | "scope"
-            | "only-me"
-            | "everyone"
-            | "self"
-            | "workspace"
-            | "tag"
-            | "title"
-            | "all"
-            | "json"
-            | "harness"
-            | "session"
-            | "help"
-            | "version"
-            | "setup"
-            | "to"
-            | "message"
-            | "reply-to"
-            | "in-reply-to"
-            | "idempotency-key"
-            | "wake"
-            | "user"
-            | "host"
-            | "repo"
-            | "query"
-            | "limit"
-            | "unread"
-            | "peek"
-            | "no-ack"
-            | "ack-all"
-            | "ack"
-            | "ack-on-delivery"
-            | "keep-unread"
-            | "about"
-    )
 }
 
 fn env_identifier(name: &str) -> bool {
@@ -1185,11 +1053,6 @@ pub(super) fn load_plugins_from_roots(
     }
 }
 
-pub fn exit_cli_error(command: &str, error: &str) -> ! {
-    eprintln!("{command}: {}", super::cli::presentation_error(error));
-    std::process::exit(1)
-}
-
 pub(crate) fn validate_saved_profile(
     hubs: &serde_json::Map<String, Value>,
     map: &serde_json::Map<String, Value>,
@@ -1198,7 +1061,7 @@ pub(crate) fn validate_saved_profile(
         let url = saved_hub_url(hub["url"].as_str().unwrap_or(""))?;
         HubTrust::from_config(hub.get("trust"), url == "local://")?;
         if hub["authMode"] == "oidc" {
-            super::login::Settings::new(hub)?;
+            crate::core::config::OidcSettings::new(hub)?;
         }
     }
     if let Some(host) = map.get("host_hub").or_else(|| map.get("hostHub")) {
@@ -1213,20 +1076,6 @@ pub(crate) fn validate_saved_profile(
         return Err("Invalid user in config.json".into());
     }
     Ok(())
-}
-
-pub fn parse_redirect_port(value: Option<&str>) -> Result<Option<u16>, String> {
-    value
-        .map(|raw| {
-            raw.trim()
-                .parse::<u16>()
-                .ok()
-                .filter(|p| *p != 0)
-                .ok_or_else(|| {
-                    "INVALID_INPUT: CITO_OIDC_REDIRECT_PORT must be an integer in 1..65535".into()
-                })
-        })
-        .transpose()
 }
 
 pub fn load_native_config() -> Result<(NativeConfig, LoadedPlugins), String> {
@@ -1292,12 +1141,12 @@ pub fn load_native_config_only() -> Result<NativeConfig, String> {
         return Err("CITO_OIDC_CLIENT_ID is required with an OIDC issuer".to_string());
     }
     if let Some(ref cid) = client_env {
-        if !super::auth::valid_client_id(cid) {
+        if !crate::core::primitives::valid_client_id(cid) {
             return Err("CITO_OIDC_CLIENT_ID must be a non-empty trimmed string".to_string());
         }
     }
 
-    let (state_dir, config_path, home_dir) = super::setup::resolve_state_and_config_paths()?;
+    let (state_dir, config_path, home_dir) = resolve_state_and_config_paths()?;
 
     if let Ok(id) = fs::read_to_string(state_dir.join("host-id")) {
         if !crate::is_valid_transcript_uuid(id.trim()) {
@@ -1414,7 +1263,7 @@ pub fn plugin_request_with_progress(
             let plugin_dir = if plugin.is_builtin {
                 let state_dir = match request["state_dir"].as_str() {
                     Some(path) => PathBuf::from(path),
-                    None => super::setup::resolve_state_and_config_paths()?.0,
+                    None => resolve_state_and_config_paths()?.0,
                 };
                 selected_plugin_dir(&state_dir, plugin)
             } else {
@@ -1512,11 +1361,11 @@ pub struct HttpResponse {
 
 #[cfg(test)]
 pub fn read_http_response(stream: &mut impl Read) -> Result<HttpResponse, String> {
-    daemon_response(super::transport::read_response(stream).map_err(|e| e.to_string())?)
+    daemon_response(crate::core::http_client::read_response(stream).map_err(|e| e.to_string())?)
 }
 
 fn daemon_response(
-    response: super::transport::HttpResponse<impl std::io::Read>,
+    response: crate::core::http_client::HttpResponse<impl std::io::Read>,
 ) -> Result<HttpResponse, String> {
     let status = response.status;
     let body = if status == 202 {
@@ -1648,44 +1497,6 @@ pub fn stop_daemon(config: &NativeConfig, health: &DaemonHealth) -> Result<(), S
     Ok(())
 }
 
-// Only the numeric release tuple determines daemon compatibility. Validate SemVer
-// suffixes before ignoring them so a malformed health response cannot claim a release.
-pub(crate) fn parse_semver(version: &str) -> Option<[(usize, &str); 3]> {
-    let identifiers = |text: &str, prerelease: bool| {
-        text.split('.').all(|id| {
-            !id.is_empty()
-                && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                && !(prerelease
-                    && id.len() > 1
-                    && id.starts_with('0')
-                    && id.bytes().all(|b| b.is_ascii_digit()))
-        })
-    };
-    let mut core = version;
-    if let Some((prefix, build)) = core.split_once('+') {
-        identifiers(build, false).then_some(())?;
-        core = prefix;
-    }
-    if let Some((prefix, pre)) = core.split_once('-') {
-        identifiers(pre, true).then_some(())?;
-        core = prefix;
-    }
-    let mut parts = core.split('.');
-    let mut tuple = [(0, ""); 3];
-    for part in &mut tuple {
-        let digits = parts.next()?;
-        if digits.is_empty()
-            || (digits.len() > 1 && digits.starts_with('0'))
-            || !digits.bytes().all(|b| b.is_ascii_digit())
-        {
-            return None;
-        }
-        // Length then lexicographic order compares canonical decimal integers without overflow.
-        *part = (digits.len(), digits);
-    }
-    parts.next().is_none().then_some(tuple)
-}
-
 pub fn daemon_version_satisfies(running: Option<&str>, required: &str) -> bool {
     running == Some(required)
         || running
@@ -1709,7 +1520,7 @@ pub(super) fn handover_stale_daemon(config: &NativeConfig) -> Result<DaemonAdmis
     {
         return Ok(DaemonAdmission::Reuse);
     }
-    let gate = super::updater::admit_start(&config.state_dir, CITO_VERSION)?;
+    let gate = crate::core::update_work::admit_start(&config.state_dir, CITO_VERSION)?;
     if let Some(existing) = existing {
         if let Err(error) = stop_daemon(config, &existing) {
             // A peer can complete the handover between either health probe and SIGTERM.
@@ -1894,7 +1705,7 @@ mod tests {
         assert_eq!(saved_hub_url(legacy), Ok(legacy));
         assert!(validate_nats_url(legacy)
             .unwrap_err()
-            .starts_with(UNRESOLVED_HUB_URL_ERROR));
+            .starts_with(crate::core::primitives::UNRESOLVED_HUB_URL_ERROR));
         for local in ["local", "local://"] {
             assert_eq!(canonical_hub_endpoint(local).as_deref(), Ok("local://"));
             assert!(hub_endpoint_url(local, "/health").is_err());
@@ -2049,6 +1860,7 @@ mod tests {
             "to",
             "message",
             "reply-to",
+            "reply-to-encoded",
             "in-reply-to",
             "idempotency-key",
             "wake",
@@ -2062,6 +1874,7 @@ mod tests {
             "no-ack",
             "ack-all",
             "ack",
+            "ack-encoded",
             "ack-on-delivery",
             "keep-unread",
             "about",

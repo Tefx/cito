@@ -161,7 +161,7 @@ pub fn attachments(reg: &Value, local_host: &str, now: u64) -> Vec<Value> {
             .filter(|name| !name.is_empty())
             .or_else(|| {
                 (!hub && !host.is_empty() && reg["host_id"] == host)
-                    .then(|| super::identity::string(reg, "host_name"))
+                    .then(|| reg["host_name"].as_str().unwrap_or_default())
                     .filter(|name| !name.is_empty())
             })
             .map(|name| {
@@ -169,7 +169,7 @@ pub fn attachments(reg: &Value, local_host: &str, now: u64) -> Vec<Value> {
                     && id.ends_with(":human")
                     && raw_machine_name(&channel["os_host_name"]).is_none()
                 {
-                    super::identity::clean_host_display(name)
+                    crate::core::primitives::clean_host_display(name)
                 } else {
                     name
                 }
@@ -185,7 +185,7 @@ pub fn attachments(reg: &Value, local_host: &str, now: u64) -> Vec<Value> {
             if reg["harness"] == "human" {
                 if let Some(plugin) = id
                     .strip_prefix("hub:")
-                    .filter(|id| crate::plugins::validate_harness_id(id))
+                    .filter(|id| crate::core::primitives::validate_harness_id(id))
                 {
                     attachment["plugin_id"] = json!(plugin);
                 }

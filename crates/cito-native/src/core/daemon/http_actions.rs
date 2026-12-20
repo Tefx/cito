@@ -1,15 +1,14 @@
 use super::{
     channels::{channel_action_kind, dispatch_channel_action},
     companion_projection::correlate_receipt,
-    host_hub::{
-        admit_hub_invite, admit_invite_review, host_hub_server_config, prepare_host_hub_server,
-        validate_hub_endpoints,
-    },
+    host_hub::{admit_hub_invite, admit_invite_review, validate_hub_endpoints},
+    host_server::{host_hub_server_config, prepare_host_hub_server},
     mcp::{run_captured, Detaches, SendMode, ToolCall},
     request_shutdown, same_profile_authority, shutdown_requested, wake_daemon, ConfigSnapshot,
-    DaemonService, HubWorker, SHUTDOWN_REQUESTED,
+    DaemonService, HubWorker,
 };
 use crate::core::mcp_protocol::{self, validate_tool_input};
+use crate::core::primitives::{canonical_hub_endpoint, same_canonical_hub_endpoint};
 use crate::core::{
     config::{
         apply_host_hub_patch, available_hub_name, configured_hub_url, hub_enabled,
@@ -20,9 +19,7 @@ use crate::core::{
     http_boundary::{coded_error, ErrorCode},
     identity::{listener_id, resolve_explicit_hub_name, string},
 };
-use crate::plugins::{
-    apply_hub_url_override, canonical_hub_endpoint, now_ms, same_canonical_hub_endpoint,
-};
+use crate::plugins::{apply_hub_url_override, now_ms};
 use crate::setup::{apply_plugin_setup, ensure_single_plugin_staged, set_launch_at_login};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -191,7 +188,7 @@ fn configured_hubs(snapshot: &ConfigSnapshot) -> Result<Map<String, Value>, Stri
 }
 
 fn check_last_enabled_hub(raw: &Value, replaced: &str) -> Result<(), String> {
-    let (_, hubs, _) = crate::plugins::try_normalize_existing_config(Some(&raw.to_string()))?;
+    let (_, hubs, _) = crate::core::config::try_normalize_existing_config(Some(&raw.to_string()))?;
     // Match CLI setup: reject a transition to zero, not a legacy pre-image
     // that already has no enabled Hub. Count the same implicit Hub as readers.
     if hubs.get(replaced).is_some_and(hub_enabled)
@@ -919,9 +916,7 @@ fn save_hub_base(
             let expected = expected
                 .as_str()
                 .ok_or("INVALID_INPUT: expected_url must be a string")?;
-            if !(expected == current
-                || crate::plugins::same_canonical_hub_endpoint(expected, current))
-            {
+            if !(expected == current || same_canonical_hub_endpoint(expected, current)) {
                 return Err(
                     "INVALID_INPUT: Hub URL changed while editing; reopen and confirm".into(),
                 );
@@ -1188,7 +1183,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         if let Some(worker) = worker {
             let _ = worker.join();
         }
-        let lock = super::updater::try_lock(&dir);
+        let lock = crate::core::update_work::try_lock(&dir);
         guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
         let s = (*guard).borrow_mut();
         s.purging = false;
@@ -1702,7 +1697,8 @@ pub(super) fn hub_control(
     }
     let human_update = |params: Value| {
         let result = slot.human_request("human_inbox_update", &params)?;
-        let projection = DaemonService::reconcile_human_scope(state, slot, host, &result["record"]);
+        let projection =
+            crate::core::registration::reconcile_human_scope(state, slot, host, &result["record"]);
         Ok(committed_projection(result, projection))
     };
     if action["op"] == "human_inbox_update" {
@@ -1821,8 +1817,9 @@ impl DaemonService {
     }
 
     fn validate_configured_hub(&self, hub: &str, allow_disabled: bool) -> Result<(), String> {
-        let (_, hubs, _) =
-            crate::plugins::try_normalize_existing_config(Some(&self.raw_config()?.to_string()))?;
+        let (_, hubs, _) = crate::core::config::try_normalize_existing_config(Some(
+            &self.raw_config()?.to_string(),
+        ))?;
         if hubs
             .get(hub)
             .is_some_and(|cfg| allow_disabled || hub_enabled(cfg))
@@ -1895,9 +1892,8 @@ impl DaemonService {
         let before_effective = before_profile
             .as_ref()
             .and_then(|profile| profile["url"].as_str().map(str::to_owned));
-        let canonical_endpoint = |url: Option<&str>| {
-            url.and_then(|url| crate::plugins::canonical_hub_endpoint(url).ok())
-        };
+        let canonical_endpoint =
+            |url: Option<&str>| url.and_then(|url| canonical_hub_endpoint(url).ok());
         let before_endpoint = canonical_endpoint(before_effective.as_deref());
         let mut renamed_order = None;
         let mut saved_config = Value::Null;
@@ -1919,7 +1915,7 @@ impl DaemonService {
                 .ok_or("INVALID_INPUT: Hubs must be an object")?;
             let source_exists = hubs.get(&original).is_some_and(Value::is_object);
             let name = target.name.clone();
-            if !crate::plugins::validate_hub_name(&name) {
+            if !crate::core::primitives::validate_hub_name(&name) {
                 return Err("INVALID_INPUT: Invalid hub name".into());
             }
             if editing && original == "local" && name != "local" {
@@ -1999,7 +1995,7 @@ impl DaemonService {
                             other != &original
                         } else {
                             other != &name
-                                || !crate::plugins::same_canonical_hub_endpoint(
+                                || !same_canonical_hub_endpoint(
                                     configured_hub_url(existing),
                                     &destination,
                                 )
@@ -2084,7 +2080,7 @@ impl DaemonService {
             repair_default_hub(v);
             if editing {
                 let (default, hubs, _) =
-                    crate::plugins::try_normalize_existing_config(Some(&v.to_string()))?;
+                    crate::core::config::try_normalize_existing_config(Some(&v.to_string()))?;
                 let after_default_hub = std::env::var("CITO_HUB")
                     .ok()
                     .filter(|hub| !hub.trim().is_empty())
@@ -2310,7 +2306,7 @@ impl DaemonService {
             }
             s.purging = true;
             drop(guard);
-            let removed = crate::plugins::with_config_lock(&target, || {
+            let removed = crate::core::config::with_config_lock(&target, || {
                 before.check_current(&config.config_path)?;
                 if crate::support::publication_target(&config.config_path)? != target {
                     return Err(
@@ -2721,7 +2717,7 @@ impl DaemonService {
         let id = action["harness"].as_str();
         let harness = match action.get("harness_mode").map(Value::as_str) {
             Some(Some("plugin")) => Some(
-                id.filter(|id| crate::plugins::validate_harness_id(id))
+                id.filter(|id| crate::core::primitives::validate_harness_id(id))
                     .ok_or("INVALID_INPUT: A valid plugin harness ID is required")?,
             ),
             Some(Some("human")) => Some("human"),
@@ -3222,7 +3218,7 @@ impl DaemonService {
                     }
                     repair_default_hub(v);
                     let (default, hubs, _) =
-                        crate::plugins::try_normalize_existing_config(Some(&v.to_string()))?;
+                        crate::core::config::try_normalize_existing_config(Some(&v.to_string()))?;
                     after_default = std::env::var("CITO_HUB")
                         .ok()
                         .filter(|h| !h.trim().is_empty())
@@ -3246,7 +3242,7 @@ impl DaemonService {
                 let hub = action_hub(action)?;
                 self.mutate_config(|v| {
                     let (_, hubs, _) =
-                        crate::plugins::try_normalize_existing_config(Some(&v.to_string()))?;
+                        crate::core::config::try_normalize_existing_config(Some(&v.to_string()))?;
                     // Use the inventory Settings displayed, including the implicit local Hub.
                     let mut order =
                         ordered_hub_names(&hubs, v.get("hub_order"), &self.config.default_hub);
@@ -3335,7 +3331,7 @@ impl DaemonService {
                 // to a different profile if that Hub is no longer available.
                 let explicit_title = action.get("title").filter(|v| !v.is_null());
                 if let Some(title) = explicit_title {
-                    crate::core::registration::validate_title(
+                    crate::core::primitives::validate_title(
                         title
                             .as_str()
                             .ok_or("INVALID_INPUT: title must be a string")?,
@@ -3409,7 +3405,7 @@ impl DaemonService {
                 let mut applied = None;
                 let result = self.mutate_config(|v| {
                     let (_, _, rest) =
-                        crate::plugins::try_normalize_existing_config(Some(&v.to_string()))?;
+                        crate::core::config::try_normalize_existing_config(Some(&v.to_string()))?;
                     let base = &rest["host_hub"];
                     v["host_hub"] = if action.get("trust").is_some()
                         && ["enabled", "port", "bind", "auth_mode", "token"]
@@ -3419,7 +3415,7 @@ impl DaemonService {
                         // No socket provisioning on a policy edit (including older,
                         // tokenless profiles that intentionally use anonymous access).
                         let mut host = base.clone();
-                        host["trust"] = json!(crate::plugins::HubTrust::from_config(
+                        host["trust"] = json!(crate::core::config::HubTrust::from_config(
                             action.get("trust"),
                             false
                         )?

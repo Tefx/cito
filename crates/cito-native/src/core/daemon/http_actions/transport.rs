@@ -6,7 +6,7 @@ use crate::core::http_boundary::DeadlineStream;
 use crate::core::mcp_protocol::{
     classify_json_rpc, tools_list, RpcEnvelope, UNTRUSTED_SAFETY_WARNING,
 };
-use crate::plugins::CITO_VERSION;
+use crate::core::primitives::CITO_VERSION;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::AtomicUsize;
@@ -409,7 +409,7 @@ fn handle_http_request(
     let Ok(s) = service.lock() else {
         return false;
     };
-    if s.closing || SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+    if s.closing || shutdown_requested() {
         respond(stream, 503, &json!({"error":"Shutting down"}));
         return false;
     }

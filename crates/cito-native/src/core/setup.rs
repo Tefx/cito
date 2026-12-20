@@ -1,10 +1,11 @@
+use super::config::read_normalized_config;
+pub use super::plugins::resolve_state_and_config_paths;
+use super::primitives::{validate_harness_id, validate_hub_name, validate_nats_url, CITO_VERSION};
 #[cfg(test)]
 use crate::plugins::random_hex;
-use crate::plugins::CITO_VERSION;
 use crate::plugins::{
     expand_home_dir, resolve_package_root, selected_plugin_dir, stable_path, staged_plugins_dir,
-    try_random_hex, valid_plugin_command, validate_harness_id, validate_hub_name,
-    validate_nats_url, LoadedPlugins, PluginDescriptor,
+    try_random_hex, valid_plugin_command, LoadedPlugins, PluginDescriptor, RELOCATION_LOCK,
 };
 use crate::support::shell_quote;
 use serde_json::{json, Map, Value};
@@ -142,39 +143,6 @@ pub(super) fn contains_plugin_files(source: &Path, target: &Path, compare_conten
         }
     }
     staged_entries.count() == count
-}
-
-pub fn resolve_state_and_config_paths() -> Result<(PathBuf, PathBuf, PathBuf), String> {
-    let home_dir = expand_home_dir("~", "HOME", None)?;
-    super::plugins::env_path("CITO_PLUGIN_DIR")?;
-    let state_dir = super::plugins::state_dir_from_env()?;
-    let config_path = super::plugins::env_path("CITO_CONFIG_PATH")?
-        .unwrap_or_else(|| state_dir.join("config.json"));
-    let resolve = |p: &Path| crate::support::profile_target(p, |_| {});
-    let target = resolve(&config_path)?;
-    let mut writer = target.as_os_str().to_owned();
-    writer.push(".lock");
-    let writer = resolve(Path::new(&writer))?;
-    let state = resolve(&state_dir)?;
-    let overlaps = |lock: &Path| {
-        [&target, &writer]
-            .iter()
-            .any(|p| p.starts_with(lock) || lock.starts_with(p))
-    };
-    for name in [
-        "daemon.lock",
-        "runtime/staging.lock",
-        RELOCATION_LOCK,
-        super::updater::LOCK,
-        super::updater::CACHE,
-        super::updater::WORK,
-    ] {
-        let lock = state.join(name);
-        if overlaps(&lock) || resolve(&lock).is_ok_and(|p| overlaps(&p)) {
-            return Err("Config path conflicts with an ownership lock".into());
-        }
-    }
-    Ok((state_dir, config_path, home_dir))
 }
 
 pub fn ensure_cli_shims_native(
@@ -528,13 +496,13 @@ where
     F: FnOnce(Option<&str>) -> Result<(String, Option<String>, String), String>,
 {
     // Validate before acquiring the shared mutation lock or creating directories.
-    crate::plugins::read_config_text(path)?;
+    crate::core::config::read_config_text(path)?;
     let mut detail = String::new();
     let mut conflict = false;
     let canonical = crate::support::publication_target(path)?;
     // Share the daemon's canonical .lock while retaining plugin mutation's
     // private backups and .cito.lock protocol inside this exclusion boundary.
-    let action = crate::plugins::with_config_lock_mode(&canonical, dry_run, || {
+    let action = crate::core::config::with_config_lock_mode(&canonical, dry_run, || {
         crate::support::mutate_with_mode(
             &json!({"op":"setup_apply","dry_run":dry_run}),
             target,
@@ -811,19 +779,18 @@ pub fn inspect_setup_json(
 }
 
 use super::config::ConfigSnapshot;
-use crate::plugins::try_normalize_existing_config;
+use crate::core::config::try_normalize_existing_config;
 
 mod app_bundle;
 #[cfg(target_os = "macos")]
 pub(crate) mod bundle_install;
 #[cfg(target_os = "macos")]
 mod relocation;
-#[cfg(target_os = "macos")]
-pub use relocation::handle_bundle_launch;
-const RELOCATION_LOCK: &str = "runtime/relocate.lock";
 #[cfg(test)]
 use app_bundle::build_mac_app_bundle_from_root;
 pub use app_bundle::build_mac_app_bundle_native;
+#[cfg(target_os = "macos")]
+pub use relocation::handle_bundle_launch;
 fn resolve_app_bundle_path(dest_dir: Option<&str>, state_dir: &Path) -> Result<PathBuf, String> {
     let base_dest = match dest_dir {
         Some(dest) => expand_home_dir(dest, "destDir", None)?,
@@ -834,13 +801,6 @@ fn resolve_app_bundle_path(dest_dir: Option<&str>, state_dir: &Path) -> Result<P
     } else {
         base_dest.join("Cito.app")
     })
-}
-
-pub(super) fn read_normalized_config(
-    path: &Path,
-) -> Result<super::config::NormalizedConfig, String> {
-    crate::plugins::read_config_text(path)
-        .and_then(|raw| try_normalize_existing_config(raw.as_deref()))
 }
 
 fn daemon_control_config(
@@ -921,7 +881,7 @@ pub(super) fn finish_data_purge(dir: &Path, database: Result<(), String>) -> Res
         database,
         tokens,
         activity,
-        super::updater::purge_locked(dir),
+        crate::core::update_work::purge_locked(dir),
     ]
     .into_iter()
     .filter_map(Result::err)
@@ -996,9 +956,9 @@ pub(super) fn validate_purge_target(
     let state = crate::support::profile_target(&config.state_dir, |_| {})?;
     let deletes_config = |path: &Path| {
         path.starts_with(state.join("activity"))
-            || path.starts_with(state.join(super::updater::WORK))
-            || path == state.join(super::updater::CACHE)
-            || path == state.join(super::updater::LOCK)
+            || path.starts_with(state.join(crate::core::update_work::WORK))
+            || path == state.join(crate::core::update_work::CACHE)
+            || path == state.join(crate::core::update_work::LOCK)
             || (path.parent() == Some(&state)
                 && path.file_name().is_some_and(|name| {
                     let name = name.as_encoded_bytes();
@@ -1022,12 +982,14 @@ fn disconnect_offline(
     purge: bool,
 ) -> Result<Value, String> {
     let dir = &config.state_dir;
-    let _update = purge.then(|| super::updater::try_lock(dir)).transpose()?;
+    let _update = purge
+        .then(|| crate::core::update_work::try_lock(dir))
+        .transpose()?;
     let _owner = acquire_daemon_owner(dir)?;
     // An absent matching health response can also mean a foreign or unhealthy listener.
     let _endpoint = std::net::TcpListener::bind(("127.0.0.1", config.daemon_port))
         .map_err(|e| format!("Cannot reserve daemon endpoint for disconnect: {e}"))?;
-    crate::plugins::with_config_lock(target, || {
+    crate::core::config::with_config_lock(target, || {
         before.check_current(&config.config_path)?;
         if crate::support::publication_target(&config.config_path)? != target {
             return Err("STALE_GENERATION: Configuration target changed during disconnect".into());
@@ -1076,7 +1038,7 @@ pub fn uninstall_setup_native(
     let _relocating =
         crate::support::FileLock::try_acquire_exclusive(&state_dir.join(RELOCATION_LOCK))?
             .ok_or("Application relocation in progress; try uninstall again after it finishes")?;
-    let _updating = super::updater::try_lock(state_dir)?;
+    let _updating = crate::core::update_work::try_lock(state_dir)?;
     let mut before = ConfigSnapshot::read(config_path)?;
     let config = daemon_control_config(state_dir, config_path, home_dir, Some(&before))?;
     let default_hub = config.default_hub.clone();
@@ -1140,9 +1102,9 @@ pub fn uninstall_setup_native(
         state.join("daemon.lock"),
         staging.clone(),
         state.join(RELOCATION_LOCK),
-        state.join(super::updater::LOCK),
+        state.join(crate::core::update_work::LOCK),
         // Only clear_work may remove this tree, even if a plugin has the same ID.
-        state.join(super::updater::WORK),
+        state.join(crate::core::update_work::WORK),
     ];
     for target in &config_targets {
         let mut name = target.as_os_str().to_owned();
@@ -1284,10 +1246,11 @@ pub fn uninstall_setup_native(
             }
             if state_dir.exists() {
                 // Do not recurse into a failed updater mount or unlink its active lock early.
-                let work = super::updater::clear_work(&state);
+                let work = crate::core::update_work::clear_work(&state);
                 let cleanup = remove_except(&state, &keep).map_err(|e| e.to_string());
                 work.and(cleanup)?;
-                fs::remove_file(state.join(super::updater::LOCK)).map_err(|e| e.to_string())?;
+                fs::remove_file(state.join(crate::core::update_work::LOCK))
+                    .map_err(|e| e.to_string())?;
                 actions.push(SetupAction {
                     target: "cito".to_string(),
                     path: state_dir.to_string_lossy().to_string(),
@@ -1301,9 +1264,9 @@ pub fn uninstall_setup_native(
 
         Ok((default_hub, actions))
     };
-    crate::plugins::with_config_lock_mode(&config_targets[0], false, || {
+    crate::core::config::with_config_lock_mode(&config_targets[0], false, || {
         match config_targets.get(1) {
-            Some(other) => crate::plugins::with_config_lock_mode(other, false, remove),
+            Some(other) => crate::core::config::with_config_lock_mode(other, false, remove),
             None => remove(),
         }
     })
@@ -1429,39 +1392,6 @@ fn setup_mcp_url(
     }
 }
 
-pub(super) const USAGE: &str = "Usage: cito setup [options]
-
-  --status                         Inspect saved configuration and app integrations
-  (no options)                    Set up or repair stable app integrations
-  --print-mcp-url [--hub <name>]    Print the credential-free MCP URL for an enabled Hub
-  --host-name <name>               Set this host's display name; pass an empty string to clear
-  --url <url> [--hub <name>]        Add or update a Hub
-    [--default] [--user <user>] [--auth none|token|oidc] [--token <token>]
-    [--issuer <url>] [--client-id <id>] [--redirect-port <port>]
-    Auth mode 'none' means No Auth.
-  --trust trusted|untrusted        Set remote trust with --url or --hub <existing>
-  --enable-hub <name> | --disable-hub <name> | --remove-hub <name>
-  --enable <id> | --disable <id>    Connect or disconnect an app integration
-  --share-hub | --no-share-hub      Enable or disable sharing the local Hub
-  --share-port <port>              Set the local Hub sharing port
-  --share-trust trusted|untrusted  Set trust for Share This Mac HTTP ingress
-  --login-item | --no-login-item    Enable or disable launch at login
-  --invite <invite> | --print-invite
-  --build-app [path] | --open-app
-  --disconnect-all                 Stop local agent listeners and remove their integrations
-  --uninstall                      Also stop the daemon and remove Cito-managed runtime files
-    [--purge-data]                  Explicitly delete local history, inbox data, and credentials
-
-Disconnect and uninstall retain local data unless you pass --purge-data.
-Use the package manager to uninstall a package-managed app.
-Use --enable <id> again to repair one integration, or --force to replace a
-conflicting registration. Mutating setup can migrate legacy configuration.
-CITO_STATE_DIR and CITO_CONFIG_PATH select the profile; CITO_PLUGIN_PATH and
-CITO_PLUGIN_DIR override plugin discovery. CITO_HOST_NAME overrides the saved name.
-A saved change does not confirm a live reload. Follow the app's reload guidance.
-
-Other options: --dry-run (preview, no writes or daemon startup), --force, --json";
-
 pub fn run_setup_cli(args: &[String]) {
     let run = || -> Result<bool, String> {
         if args == ["--open-app"] {
@@ -1470,7 +1400,7 @@ pub fn run_setup_cli(args: &[String]) {
                 return Ok(false);
             }
             let (config, plugins) = crate::plugins::load_native_config()?;
-            crate::plugins::with_config_lock(&config.config_path, || {
+            crate::core::config::with_config_lock(&config.config_path, || {
                 let (_, _, rest) = read_normalized_config(&config.config_path)?;
                 if super::config::read_launch_at_login(rest.get("launch_at_login"))? == Some(true)
                     && !launch_agent_plist_path(&config.home_dir)
@@ -1578,8 +1508,8 @@ pub fn run_setup_cli(args: &[String]) {
                 arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag)
             {
                 let (value, next_i) = read_val(arg, i, flag)?;
-                let trust =
-                    super::config::HubTrust::from_config(Some(&json!(value)), false)?.as_str();
+                let trust = crate::core::config::HubTrust::from_config(Some(&json!(value)), false)?
+                    .as_str();
                 if flag == "--trust" {
                     hub_trust = Some(trust);
                 } else {
@@ -1615,14 +1545,14 @@ pub fn run_setup_cli(args: &[String]) {
                 i = next_i;
             } else if arg == "--user" || arg.starts_with("--user=") {
                 let (v, next_i) = read_val(arg, i, "--user")?;
-                if !crate::plugins::validate_user(&v) {
+                if !crate::core::primitives::validate_user(&v) {
                     return Err("INVALID_INPUT: Invalid user".into());
                 }
                 hub_user = Some(v);
                 i = next_i;
             } else if arg == "--auth" || arg.starts_with("--auth=") {
                 let (v, next_i) = read_val(arg, i, "--auth")?;
-                hub_auth = Some(crate::plugins::canonical_auth_mode(&v)?);
+                hub_auth = Some(crate::core::config::canonical_auth_mode(&v)?);
                 i = next_i;
             } else if arg == "--token" || arg.starts_with("--token=") {
                 let (v, next_i) = read_val(arg, i, "--token")?;
@@ -1784,7 +1714,7 @@ pub fn run_setup_cli(args: &[String]) {
                         "configPath":config_path,"stateDir":state_dir});
                     let detail = if let Some(invite) = action["invite"].as_str() {
                         let (raw, _) = ConfigSnapshot::read(&config_path)?.invite_config()?;
-                        let admitted = super::daemon::host_hub::admit_hub_invite(invite, &raw)?;
+                        let admitted = crate::core::host_hub::admit_hub_invite(invite, &raw)?;
                         receipt["config"] = admitted.summary(&raw);
                         "Import an invite into this profile; live availability not checked"
                     } else {
@@ -1982,7 +1912,7 @@ pub fn run_setup_cli(args: &[String]) {
             );
             return Ok(false);
         }
-        let raw_config = crate::plugins::read_config_text(&config_path)?;
+        let raw_config = crate::core::config::read_config_text(&config_path)?;
         let (default_hub, existing_hubs, rest) =
             try_normalize_existing_config(raw_config.as_deref())?;
         let refresh_apps =
@@ -2138,7 +2068,7 @@ pub fn run_setup_cli(args: &[String]) {
                     .as_ref()
                     .is_none_or(|selected| selected == *name)
                     && url.as_deref().is_none_or(|url| {
-                        crate::plugins::same_canonical_hub_endpoint(
+                        crate::core::primitives::same_canonical_hub_endpoint(
                             url,
                             super::identity::string(profile, "url"),
                         )
@@ -2314,7 +2244,7 @@ pub fn run_setup_cli(args: &[String]) {
                 && super::config::hub_enabled(&entry)
             {
                 // Check the selected endpoint before sending a submitted credential.
-                super::daemon::host_hub::validate_hub_edit(
+                crate::core::host_hub::validate_hub_edit(
                     &json!({"host_hub":host,"hubs":{&name:{"url":url}}}),
                     live_port,
                     Some(&name),
@@ -2419,7 +2349,7 @@ pub fn run_setup_cli(args: &[String]) {
             }
             let mut next = Value::Object(next_obj);
             if editing_endpoints {
-                super::daemon::host_hub::validate_hub_edit(
+                crate::core::host_hub::validate_hub_edit(
                     &next,
                     live_port,
                     validated_hub
@@ -2599,7 +2529,7 @@ pub fn run_setup_cli(args: &[String]) {
             let _ = crate::plugins::load_native_config();
         }
         Ok(false) => {}
-        Err(err) => crate::plugins::exit_cli_error("cito setup", &err),
+        Err(err) => super::cli::exit_cli_error("cito setup", &err),
     }
 }
 
