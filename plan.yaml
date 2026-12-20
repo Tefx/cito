@@ -92164,7 +92164,7 @@ phases:
     agent: gate-reviewer
 - id: v119
   name: 'V119 First-Class CLI-Only Linux Support — Phase 1: Pi Only'
-  status: in_progress
+  status: done
   gate: 'All v119 Linux CLI-only (Phase 1: Pi Only) deliverables (M1..M4 + Docs/Boundaries)
     closed on ux/experience-rebuild (version 0.32.0 unchanged; v1..v118 preserved
     with no backward edges): (M1) non-macOS headless daemon (ui_retry=None & fast-fail
@@ -92909,7 +92909,7 @@ phases:
   - id: v119.gate
     name: 'Phase Gate (FULL): Verify V119 Linux CLI-Only Support (M1..M4, Docs & Guardrails)
       (no_repo_change)'
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent `PHASE_GATE / FULL` (`gate.report.v2`, 0 exemptions, `effect_class:\
       \ no_repo_change`) auditing all v119 obligations (`M1..M4 + Docs/Boundaries`)\
@@ -92971,6 +92971,26 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-20T19:27:26.964199Z'
+    done_at: '2026-12-20T19:33:24.481155+00:00'
+    evidence: "## Independent Gate Verdict (v119.gate) — PASS (`PHASE_GATE / DELTA`,\
+      \ 0 exemptions)\n- Target SHA: `b8b540f39780200206b0e8b3dadcbb4490f1218b`\n\
+      - Report path: `/tmp/cito-v119-gate.delta-b8b540f3.report.json` (validator:\
+      \ `valid:true`, `binding_checked:true`, `kind:gate`, `schema_version:gate.report.v2`,\
+      \ `evidence_disposition:POSITIVE_GATE_EVIDENCE`, `errors:[]`).\n- Prior reports:\
+      \ `/tmp/cito-v119-gate.full-e01f1b71.report.json`, `/tmp/cito-v119-gate.delta-6456c50e.report.json`,\
+      \ peer `/tmp/cito-v119-blind-verify-6456c50e.report.json` (`POSITIVE_EVIDENCE`,\
+      \ `B1..B3 PROVEN`).\n- `G1..G3`: PASS, 0 exemptions, 0 blocking findings.\n\
+      \  - 9-line fix at `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs:5256`\
+      \ closes the sole prior Linux failure while preserving all MCP, companion, and\
+      \ macOS CLI assertions.\n  - Targeted suite passed: macOS ARM64 (8 tests) &\
+      \ Linux ARM64 Docker (7 tests); formatting, Clippy `-D warnings`, and `git diff\
+      \ --check` passed.\n  - Reused FULL/DELTA proofs at `e01f1b71` & `6456c50e`:\
+      \ 744/744 full native nextest, 888/888 lib+bins, 72/72 Python, 42/42 Node, real\
+      \ `aarch64` glibc 2.36 Linux release tarball (SHA-256 `cffcbe5a6f5099d0337b9e112376b2a262a382dd41dc3b5ed908cea42b605240`),\
+      \ real Pi 1.10.0 relocated PTY E2E (`7.851s`, `/cito on` without HTTP 401, restart\
+      \ + 2nd distinct persisted wake), zero Pi hardcoding in `core/`/`setup.rs`,\
+      \ `version = \"0.32.0\"` unchanged, clean `git status --porcelain`, no repo\
+      \ `target/` left behind."
   - id: v119.fix-gate-1
     name: 'Fix Gate-1 Findings: Login Health Isolation, Caller-Env Browser Launch,
       Non-macOS Status Guidance & Docs Parity (F1–F3, B1, B3)'
