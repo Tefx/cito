@@ -866,10 +866,10 @@ test('hosting environment tables match production environment reads', () => {
     }
   }
   // The Hub CLI resolves flags through their environment-key mapping before env_value.
-  const hub = coreSource('hub.rs');
-  for (const [, name] of hub.matchAll(/^\s*"--[\w-]+"\s*=>\s*"(CITO_[A-Z0-9_]+)"/gm)) expected.add(name);
+  const hubCli = coreSource('hub/cli.rs');
+  for (const [, name] of hubCli.matchAll(/^\s*"--[\w-]+"\s*=>\s*"(CITO_[A-Z0-9_]+)"/gm)) expected.add(name);
   // Follow the literal-key lookups through the standalone and push CLI helpers.
-  for (const [, name] of hub.matchAll(/\b(?:policy|value)\(\s*"(CITO_[A-Z0-9_]+)"/g)) expected.add(name);
+  for (const [, name] of hubCli.matchAll(/\b(?:policy|value)\(\s*"(CITO_[A-Z0-9_]+)"/g)) expected.add(name);
   for (const [, name] of coreSource('hub/event_push.rs').matchAll(/(?<![.\w])(?:env\(\s*|setting\(\s*"--[\w-]+",\s*)"(CITO_[A-Z0-9_]+)"/g)) expected.add(name);
   for (const name of internalEnv) expected.delete(name);
 
@@ -877,7 +877,8 @@ test('hosting environment tables match production environment reads', () => {
   // manifest-declared Hub-scoped fields (including the uppercase legacy alias).
   const family = 'CITO_PLUGIN_<ID>_<KEY>';
   const seedKeys = new Set();
-  if (hub.includes('env_value(&format!("CITO_PLUGIN_{prefix}_{snake}"))')) {
+  const worker = coreSource('hub/worker.rs');
+  if (worker.includes('env_value(&format!("CITO_PLUGIN_{prefix}_{snake}"))')) {
     expected.add(family);
     for (const {id, kind, fields} of manifests) {
       if (kind !== 'human-channel') continue;
@@ -885,7 +886,7 @@ test('hosting environment tables match production environment reads', () => {
         if (scope !== 'hub') continue;
         const prefix = `CITO_PLUGIN_${id.replaceAll('-', '_').toUpperCase()}_`;
         seedKeys.add(prefix + key.replace(/(?!^)[A-Z]/g, letter => `_${letter}`).toUpperCase());
-        if (hub.includes('env_value(&format!("CITO_PLUGIN_{prefix}_{}", key.to_uppercase()))')) {
+        if (worker.includes('env_value(&format!("CITO_PLUGIN_{prefix}_{}", key.to_uppercase()))')) {
           seedKeys.add(prefix + key.toUpperCase());
         }
       }
@@ -910,9 +911,9 @@ test('hosting environment tables match production environment reads', () => {
 });
 
 const flags = text => new Set(text.match(/(?<![\w-])-{1,2}[a-z][\w-]*/g));
-const usage = text => {
-  const body = text.match(/\bconst USAGE:\s*&str\s*=\s*"([^"]+)";/)?.[1];
-  assert.ok(body, 'Missing Rust USAGE literal');
+const usage = (text, name = 'USAGE') => {
+  const body = new RegExp(String.raw`\bconst ${name}:\s*&str\s*=\s*"([^"]+)";`).exec(text)?.[1];
+  assert.ok(body, `Missing Rust ${name} literal`);
   return body;
 };
 
@@ -949,8 +950,8 @@ test('architecture CLI synopsis flags match Rust usage', () => {
       selectorSynopsis.set(name, normalize(literal.split(/\n(?=[A-Z])/)[0].replace(/^Usage: /, '')));
     }
   }
-  const hubUsage = usage(coreSource('hub.rs')).split(/\n(?=\S)/)[0].replace(/^Usage: /, '');
-  const setupUsage = usage(coreSource('setup.rs'));
+  const hubUsage = usage(coreSource('hub/cli.rs')).split(/\n(?=\S)/)[0].replace(/^Usage: /, '');
+  const setupUsage = usage(cli, 'SETUP_USAGE');
   expected.set('hub', flags(hubUsage));
   expected.set('setup', flags(setupUsage));
   const sourceCommands = new Set([...expected.keys()].filter(key => key !== 'cito').map(key => key.split(' ')[0]));

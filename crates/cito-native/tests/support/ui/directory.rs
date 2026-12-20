@@ -3130,7 +3130,7 @@ fn fitting_reload_hint_has_no_tooltip_and_activity_reset_requeries() {
 #[test]
 fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_details() {
     let (f, p) = ui_fixture();
-    send_companion(&f, p, state());
+    send_ui_fixture(&f, p, state());
     control(&f, p, "open_directory");
     for (title, about, expected_title, expected_about) in [
         ("", "Human", "@bob", ""),
@@ -3181,7 +3181,7 @@ fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_d
         .as_array_mut()
         .unwrap()
         .push(json!({"name":"local","status":"connected","auth_mode":"none","user":"bob"}));
-    send_companion(&f, p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let mut agent = peer("home");
     agent["session_id"] = json!("home-session");
     agent["title"] = json!("bob");
@@ -3197,7 +3197,7 @@ fn appkit_directory_human_labels_normalize_legacy_defaults_and_preserve_custom_d
     let mut remote_agent = agent.clone();
     remote_agent["is_self_principal"] = json!(true);
     frame["remote_fleet_fixture"] = json!([remote_agent]);
-    send_companion(&f, p, frame);
+    send_ui_fixture(&f, p, frame);
     let remote_snap = inspect(&f, p);
     let remote_detail = remote_snap.menu("session_detail:remote:personal:home");
     assert_eq!(remote_detail["text"], "laptop — ~");
@@ -3945,7 +3945,7 @@ fn retained_activity_details_recover_disabled_and_missing_hubs_only_for_the_curr
     cfg["hubs"][1]["enabled"] = json!(false);
     let mut frame = state_with_settings(cfg.clone());
     frame["hubs"].as_array_mut().unwrap().pop();
-    send_companion(&f, p, frame);
+    send_ui_fixture(&f, p, frame);
     f.send(
         p,
         json!({"op":"test_open_panel","surface":"directory","mode":"activity"}),
@@ -4054,7 +4054,7 @@ fn retained_activity_details_recover_disabled_and_missing_hubs_only_for_the_curr
     let mut changed_live = state();
     changed_live["hubs"].as_array_mut().unwrap().pop();
     changed_live["hubs"][0]["principal_id"] = json!("new-account");
-    send_companion(&f, p, changed_live);
+    send_ui_fixture(&f, p, changed_live);
     assert_eq!(inspect(&f, p).directory(recover)["enabled"], true);
     control(&f, p, recover);
     assert_eq!(inspect(&f, p)["settings_open"], false);
@@ -4074,13 +4074,13 @@ fn retained_activity_details_recover_disabled_and_missing_hubs_only_for_the_curr
     let mut added = cfg["hubs"][1].clone();
     added["name"] = json!("cloud");
     cfg["hubs"].as_array_mut().unwrap().push(added);
-    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
     control(&f, p, recover);
     assert_eq!(inspect(&f, p)["settings_open"], false);
     send_fixture(&f, p, page);
     details("work");
     cfg["hubs"][1]["enabled"] = json!(true);
-    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
     control(&f, p, recover);
     assert_eq!(inspect(&f, p)["settings_open"], false);
     assert_eq!(f.frames_for(p, "setup_toggle_hub").count(), 0);
@@ -4850,7 +4850,7 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
     send_ui_fixture(&f, p, frame.clone());
     assert_eq!(inspect(&f, p).menu("available_scroll")["content_y"], 48);
     control(&f, p, "open_directory");
-    send_companion(
+    send_ui_fixture(
         &f,
         p,
         json!({"op":"error","source_op":"listen_session","error":"BRIDGE_UNAVAILABLE: Retry listening"}),
@@ -4870,7 +4870,7 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
         .unwrap()
         .contains("work"));
     assert_eq!(warned.directory("directory_scroll")["height"], 270);
-    send_companion(
+    send_ui_fixture(
         &f,
         p,
         json!({"op":"error","source_op":"query_directory","error":"CONNECTION_FAILED: Remote Hub unavailable (os error 61)"}),
@@ -6267,7 +6267,7 @@ fn v29_full_message_copy_is_correlated_and_never_copies_a_preview() {
     for invalid_receipt in [false, true] {
         let request = begin_copy();
         let delayed = copy_receipt(request.clone());
-        send_companion(
+        send_ui_fixture(
             &f,
             l.ui,
             if invalid_receipt {
@@ -6664,7 +6664,7 @@ fn show_more_reports_only_the_current_rows_failure_or_timeout() {
         latest(&f, p, "read_activity_message")
     };
     let fail = |request: &Value, message: &str| {
-        send_companion(
+        send_ui_fixture(
             &f,
             p,
             json!({"op":"error","source_op":"read_activity_message","request_id":request["request_id"],"error":message}),

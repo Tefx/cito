@@ -3078,7 +3078,7 @@ fn oracle_detects_fixed_height_native_field_clipping_above_the_crush_threshold()
 fn add_hub_errors_wrap_below_fields_and_above_actions() {
     let (f, p) = ui_fixture();
     let frame = state_with_settings(settings());
-    send_companion(&f, p, frame);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:hubs");
     control(&f, p, "open_add_hub");
@@ -3089,7 +3089,7 @@ fn add_hub_errors_wrap_below_fields_and_above_actions() {
     let clean =
         "The Hub is unavailable. Check its address and network connection before trying again. "
             .repeat(3);
-    send_companion(
+    send_ui_fixture(
         &f,
         p,
         json!({"op":"error","source_op":"setup_save_hub","request_id":submitted["request_id"],"error":format!("10071: {clean}")}),
@@ -3133,7 +3133,7 @@ fn text_and_exterior_keyboard_focus_keep_contrast_in_both_appearances() {
     let mut remote = peer("Review");
     remote["is_self_principal"] = json!(true);
     frame["remote_fleet_fixture"] = json!([remote]);
-    send_companion(&f, p, frame);
+    send_ui_fixture(&f, p, frame);
     let capture = |surface: &str, name: &str, size| {
         if let Some(dir) = std::env::var_os("CITO_TEST_SNAPSHOT_DIR") {
             for appearance in ["light", "dark"] {
@@ -3276,7 +3276,7 @@ fn empty_secure_and_dynamic_placeholders_are_checked_for_contrast_and_width() {
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     cfg["host_name"] = json!({"effective":"Studio", "os_default":"Studio"});
-    send_companion(&f, p, state_with_settings(cfg));
+    send_ui_fixture(&f, p, state_with_settings(cfg));
     for id in [
         "open_settings",
         "settings_tab:hubs",
@@ -6599,7 +6599,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     frame["listeners"] = json!([agent, human]);
     frame["available"] = json!([{"harness":apps[1]["id"],"session_id":"review","title":"api-server","cwd":"~/Projects/acme/service","branch":"main"}]);
     frame["unread_count"] = json!(2);
-    send_companion(&f, p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let s = inspect(&f, p);
     assert_eq!(s["count"], 1);
     assert_eq!(s.menu(&agent_icon)["tint"], json!([]));
@@ -6642,7 +6642,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     compact_menu["hubs"][0]["auto_listen"] = json!(true);
     compact_menu["listeners"][0]["listen_mode"] = json!("manual");
     compact_menu["listeners"][0]["title"] = json!("Release review");
-    send_companion(&f, p, compact_menu);
+    send_ui_fixture(&f, p, compact_menu);
     let site = inspect(&f, p);
     assert_eq!(
         site.menu("toggle_available")["text"],
@@ -6652,7 +6652,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     assert_eq!(site.menu("toggle_auto_listen")["text"], "Auto-Listen: On");
     assert!(site.menu("available_empty_target").is_null());
     capture("menu", "menu_site");
-    send_companion(&f, p, frame);
+    send_ui_fixture(&f, p, frame);
 
     let mut remote_agent = peer("review");
     remote_agent["hub"] = json!("local");
@@ -6949,7 +6949,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     super::settlement::input(&f, p, "settings_hub_user", "bob");
     control(&f, p, "submit_add_hub");
     let request = latest(&f, p, "setup_save_hub");
-    send_companion(
+    send_ui_fixture(
         &f,
         p,
         json!({"op":"error","source_op":"setup_save_hub","request_id":request["request_id"],"error":"INVALID_INPUT: Username is invalid"}),
@@ -7252,7 +7252,7 @@ fn generate_site_screenshots() {
     frame["remote_fleet_fixture"] = json!([remote_fleet]);
     f.send(p, json!({"op":"test_tile_scroll_views","style":"legacy"}));
     f.send(p, json!({"op":"test_appearance","appearance":"dark"}));
-    send_companion(&f, p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     f.send(p, json!({"op":"test_status_click"}));
     control(&f, p, "toggle_available");
     let menu = inspect_as(&f, p, Some("dark"));
@@ -7338,7 +7338,7 @@ fn generate_site_screenshots() {
             f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
             for (count, name, text) in [(100, "99-plus", "99+"), (0, "zero", "")] {
                 overflow["unread_count"] = json!(count);
-                send_companion(&f, p, overflow.clone());
+                send_ui_fixture(&f, p, overflow.clone());
                 let s = inspect(&f, p);
                 let badge = s.menu("activity_unread_badge");
                 assert_eq!(badge["text"], text);
@@ -7359,7 +7359,7 @@ fn generate_site_screenshots() {
                 );
             }
         }
-        send_companion(&f, p, frame.clone());
+        send_ui_fixture(&f, p, frame.clone());
     }
 
     let peers: Vec<_> = [
@@ -7887,7 +7887,7 @@ fn generate_site_screenshots() {
             hub["has_saved_token"] = json!(true);
             hub["endpoint"] = json!("https://cito.example.com");
         }
-        send_companion(&f, p, edit);
+        send_ui_fixture(&f, p, edit);
         control(&f, p, "hub_options:work");
         control(&f, p, "edit_hub:work");
         let help = || inspect(&f, p).settings("hub_token_instructions")["text"].clone();
@@ -7922,7 +7922,7 @@ fn generate_site_screenshots() {
                 status,
                 Some("1.2.3"),
             );
-            send_companion(&f, p, update);
+            send_ui_fixture(&f, p, update);
             control(&f, p, "open_updates");
             assert_eq!(inspect(&f, p).settings(action)["enabled"], true);
             capture("settings", name, false);
@@ -7931,14 +7931,14 @@ fn generate_site_screenshots() {
         let mut signed_out = frame.clone();
         signed_out["hubs"][1]["status"] = json!("auth_required");
         signed_out["hubs"][1]["can_login"] = json!(true);
-        send_companion(&f, p, signed_out);
+        send_ui_fixture(&f, p, signed_out);
         control(&f, p, "settings_tab:channels");
         pick(&f, p, "channel_hub_picker", "work");
         assert_eq!(inspect(&f, p).settings("sign_in_inbox")["enabled"], true);
         capture("settings", "settings-channels-oidc-recovery", false);
 
         // Use the daemon's local Hub frames for device, policy and destination states.
-        send_companion(&f, p, paired);
+        send_ui_fixture(&f, p, paired);
         control(&f, p, "settings_tab:channels");
         assert_eq!(
             inspect(&f, p).settings("this_mac_attachment")["text"],
@@ -7985,7 +7985,7 @@ fn generate_site_screenshots() {
                 "Resume",
             ),
         ]) {
-            send_companion(&f, p, state);
+            send_ui_fixture(&f, p, state);
             assert_eq!(inspect(&f, p).settings(id)["text"], text);
             capture("settings", name, false);
         }

@@ -49,6 +49,7 @@ struct ProviderState {
     nonce: String,
     stall: String,
     stall_reached: Option<std::sync::mpsc::Sender<()>>,
+    token_gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
 }
 struct Provider {
     issuer: String,
@@ -191,6 +192,12 @@ impl Provider {
                                     reply(&mut stream,302,"",Some(callback.as_str()));
                                 }
                                 "/token" => {
+                                    let gate = state.lock().unwrap().token_gate.take();
+                                    if let Some((arrived, release)) = gate {
+                                        if arrived.send(()).is_err() || release.recv_timeout(Duration::from_secs(8)).is_err() {
+                                            return;
+                                        }
+                                    }
                                     let params: HashMap<_,_> = url::form_urlencoded::parse(&body).into_owned().collect();
                                     let mut state = state.lock().unwrap();
                                     if params["grant_type"] == "refresh_token" {
@@ -1203,10 +1210,29 @@ fn fixed_port_serializes_independent_state_directories() {
     one["redirectPort"] = json!(port);
     let mut two = second.config();
     two["redirectPort"] = json!(port);
-    let one_process = worker(&a.0, &one, None, 3000);
-    let two_process = worker(&b.0, &two, None, 3000);
+    let (arrived, exchange) = std::sync::mpsc::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    first.state.lock().unwrap().token_gate = Some((arrived, gate));
+    let one_process = worker(&a.0, &one, None, 10_000);
+    exchange.recv_timeout(Duration::from_secs(4)).unwrap();
+
+    // The owner has already closed its callback listener. Prove a second login
+    // can bind now, so a bind collision cannot be mistaken for serialization.
+    drop(TcpListener::bind(("127.0.0.1", port)).unwrap());
+    let queued = result(&b.0, worker(&b.0, &two, None, 800));
+    assert!(
+        queued["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("OIDC_LOGIN_TIMEOUT:")),
+        "{queued}"
+    );
+    assert_eq!(second.state.lock().unwrap().authorization_requests, 0);
+    assert!(!b.0.join("browser.py.pid").exists());
+    assert!(!cache_path(&b.0, "work").unwrap().exists());
+
+    release.send(()).unwrap();
     let one = result(&a.0, one_process);
-    let two = result(&b.0, two_process);
+    let two = result(&b.0, worker(&b.0, &two, None, 4000));
     assert!(one.get("error").is_none(), "{one}");
     assert!(two.get("error").is_none(), "{two}");
     assert_eq!(first.state.lock().unwrap().authorization_requests, 1);

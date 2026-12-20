@@ -25,6 +25,22 @@ process.env.CITO_STATE_DIR=state;
 process.env.CITO_PI_HOME=join(root,'.pi','agent');
 process.env.CITO_CONFIG_PATH=join(state,'config.json');
 process.env.CITO_PI_ALLOW_HEADLESS_DISCOVERY='1';
+const sessionKey = Symbol.for('cito.pi.sessionState');
+function hostState() {
+ const globals = Object.getOwnPropertyDescriptors(globalThis);
+ // The one documented reload handoff is intentionally process-global.
+ delete globals[sessionKey];
+ return {globals, env:{...process.env}, cwd:process.cwd(), argv:[...process.argv]};
+}
+function assertHostUnchanged(before, phase) {
+ const {globals, ...state} = hostState();
+ const {globals: previous, ...expected} = before;
+ assert.deepEqual(state,expected,`${phase}: host process state`);
+ assert.deepEqual(Reflect.ownKeys(globals),Reflect.ownKeys(previous),`${phase}: global keys`);
+ for (const key of Reflect.ownKeys(previous)) {
+  assert.deepEqual(globals[key],previous[key],`${phase}: global ${String(key)}`);
+ }
+}
 const handlers=new Map(), messages=[], badges=[], notices=[], registrations=[], calls=[];
 let session='session-a', renderer, toolRenderer, command, attempts=0, failSend=false, stallHttp=false, holdHttp=false, heldArrival;
 const held=[];
@@ -93,6 +109,8 @@ syncBuiltinESMExports();
 t.after(()=>{fs.watch=originalWatch;syncBuiltinESMExports();});
 try {
  mkdirSync(join(state,'sockets'),{recursive:true});execFileSync('python3',['-c','import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.close()',path]);
+ const initialHost = hostState();
+ assert.equal(Object.hasOwn(globalThis,sessionKey),false);
  bridge(api);
  // Startup must recover an F58 stale socket, even before session_start.
  await waitForSocket();
@@ -155,6 +173,7 @@ try {
  assert.equal((await request(early)).deduplicated,true);assert.equal(messages.length,1,'Repeated session_start must retain batch deduplication');
  session='session-a';await handlers.get('session_tree')({},context);assert.equal(badges.at(-1),undefined);
  messages.length=0;
+ assertHostUnchanged(initialHost,'Registration and socket requests');
  assert.equal(attempts,2);assert.deepEqual(registrations,[{name:'cito',config:{command:join(state,'bin/cito-mcp'),args:[]}}]);assert.equal(statSync(path).mode&0o777,0o600);assert.equal(statSync(join(state,'sockets')).mode&0o777,0o700);
  assert.deepEqual(await request({op:'ping'}),{ok:true});assert.equal((await request({op:'identify'})).session_id,'session-a');
  async function checkBadge(badge, ...writes) {
@@ -505,11 +524,14 @@ try {
  holdHttp=true;
  const acrossReload=await begin('on Pending reload');
  const reloadCallCount=calls.length;
+ const beforeReloadHost = hostState();
  await handlers.get('session_shutdown')({reason:'reload'},context);
+ assert.ok(Object.hasOwn(globalThis,sessionKey),'Reload must retain the session handoff');
  const reloaded=await import('../../../../plugins/pi/cito-bridge.ts?reload');
  reloaded.default(api);
  await waitForSocket();
  const current=await request({op:'identify'});
+ assertHostUnchanged(beforeReloadHost,'Reload');
  assert.deepEqual([current.session_id,current.cwd,current.session_name,current.about,current.about_version,current.badge],[session,'/repo','Work',about,3,'Retained badge']);
  context.sessionManager.getBranch().find(row=>row.message?.role==='user').message.content='Review after reload';
  await handlers.get('session_start')({reason:'reload'},context);
@@ -597,6 +619,7 @@ try {
 } finally {await handlers.get('session_shutdown')?.({},context);server.closeAllConnections();if(server.listening)await new Promise(r=>server.close(r));}
 assert.equal(existsSync(path),false);
 assert.equal(existsSync(sentinel),false);
+assert.equal(Object.hasOwn(globalThis,sessionKey),false,'Final shutdown must remove the reload handoff');
 
 process.env.CITO_STATE_DIR='';
 assert.throws(()=>bridge({...api,registerMcpServer:()=>assert.fail('Empty state directory reached MCP setup')}),/CITO_STATE_DIR must not be empty/);

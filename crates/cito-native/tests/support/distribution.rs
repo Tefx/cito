@@ -49,6 +49,12 @@ fn listener_app_fences_reordered_host_messages_and_binding_loss() {
         .unwrap()
         .into_json()
         .unwrap();
+    let resource = &resource["result"]["contents"][0];
+    assert_eq!(resource["mimeType"], "text/html;profile=mcp-app");
+    assert_eq!(
+        resource["_meta"]["ui"]["csp"],
+        json!({"connectDomains":[],"resourceDomains":[]})
+    );
     let file = root().join("crates/cito-native/tests/support/mcp-app.mjs");
     let (ok, out, err) = f.command(
         "node",
@@ -58,7 +64,7 @@ fn listener_app_fences_reordered_host_messages_and_binding_loss() {
             &format!("http://127.0.0.1:{}/mcp", other.port()),
             f.dir.join("hub/hub.sqlite").to_str().unwrap(),
         ],
-        resource["result"]["contents"][0]["text"].as_str().unwrap(),
+        resource["text"].as_str().unwrap(),
     );
     other.shutdown();
     server.shutdown();
@@ -826,25 +832,38 @@ fn relocation_consent_worker() {
     std::env::set_current_dir(&source).unwrap();
     let mut expected = String::new();
     std::io::stdin().read_line(&mut expected).unwrap();
-    let notification = std::cell::Cell::new(None);
+    let alerts = std::cell::RefCell::new(Vec::new());
+    let expected = expected.trim();
     let result = cito_native::setup::handle_bundle_launch(
         &source,
         &home.join("Applications"),
-        |mode, _, _| match mode {
-            "writable" => Ok("move".into()),
-            "error" | "installed" => {
-                notification.set(Some(mode.to_owned()));
-                Ok("quit".into())
+        |mode, _, _| {
+            assert_ne!(
+                expected, "contended",
+                "Contended launch attempted a modal {mode} alert"
+            );
+            alerts.borrow_mut().push(mode.to_owned());
+            match mode {
+                "writable" => Ok("move".into()),
+                "error" | "installed" => Ok("quit".into()),
+                other => panic!("Unexpected alert: {other}"),
             }
-            other => panic!("Unexpected alert: {other}"),
         },
     );
-    assert_eq!(
-        notification.take().as_deref().unwrap_or("success"),
-        expected.trim(),
-        "{result:?}"
-    );
-    assert_eq!(result.is_ok(), expected.trim() == "success");
+    match expected {
+        "contended" => {
+            assert!(alerts.into_inner().is_empty());
+            assert_eq!(result, Ok(true));
+        }
+        "success" => {
+            assert_eq!(alerts.into_inner(), ["writable"]);
+            assert_eq!(result, Ok(true));
+        }
+        notice => {
+            assert_eq!(alerts.into_inner(), ["writable", notice]);
+            assert!(result.is_err(), "{result:?}");
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -876,8 +895,29 @@ fn finder_setup_relocation_hands_off_only_to_the_installed_bundle() {
         f.env
             .insert(key.into(), source.join(path).display().to_string());
     }
-    // Exercise the real non-headless Finder entry before any daemon exists.
-    // A second launch while another prompt owns the lock must not publish shims.
+    let consent = |f: &Fixture, expect: &str| {
+        let (ok, out, err) = f.command(
+            std::env::current_exe().unwrap().to_str().unwrap(),
+            &[
+                "--ignored",
+                "--exact",
+                "distribution::relocation_consent_worker",
+                "--nocapture",
+            ],
+            expect,
+        );
+        assert!(ok, "{out} {err}");
+        assert!(fs::read_dir(installed.parent().unwrap())
+            .unwrap()
+            .all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".Cito-")));
+    };
+    // A second Finder launch must signal the existing owner without opening
+    // a modal, publishing shims or starting a daemon. The injected alert
+    // fails immediately if the real relocation handler tries to open one.
     let shim = f.state.join("bin/cito-mcp");
     fs::remove_file(&shim).unwrap();
     let lock_path = f.state.join("runtime/relocate.lock");
@@ -902,9 +942,9 @@ fn finder_setup_relocation_hands_off_only_to_the_installed_bundle() {
             .trim()
             == format!("{topic} 1")
     });
-    f.env.insert("CITO_UI_HEADLESS".into(), "0".into());
-    let (ok, out, err) = f.command(launcher.to_str().unwrap(), &[], "");
-    assert!(ok && !shim.exists(), "{out} {err}");
+    consent(&f, "contended\n");
+    assert!(!shim.exists());
+    assert!(!installed.exists());
     wait(|| f.exited(observer) && f.output(observer, false).lines().any(|line| line == topic));
     assert!(std::net::TcpStream::connect(("127.0.0.1", f.port)).is_err());
     drop(prompt);
@@ -913,26 +953,6 @@ fn finder_setup_relocation_hands_off_only_to_the_installed_bundle() {
     f.env.insert("CITO_UI_HEADLESS".into(), "1".into());
     let (ok, out, err) = f.command(launcher.to_str().unwrap(), &[], "");
     assert!(ok, "{out} {err}");
-    let consent = |f: &Fixture, expect: &str| {
-        let (ok, out, err) = f.command(
-            std::env::current_exe().unwrap().to_str().unwrap(),
-            &[
-                "--ignored",
-                "--exact",
-                "distribution::relocation_consent_worker",
-                "--nocapture",
-            ],
-            expect,
-        );
-        assert!(ok, "{out} {err}");
-        assert!(fs::read_dir(installed.parent().unwrap())
-            .unwrap()
-            .all(|e| !e
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with(".Cito-")));
-    };
     // Bad signed resources must not stop the source daemon or publish a candidate.
     let initial_pid = http(f.port, "/health", None).1["pid"].clone();
     let icon = source.join("Contents/Resources/AppIcon.icns");

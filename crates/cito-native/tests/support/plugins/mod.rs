@@ -3581,6 +3581,41 @@ fn telegram_persistent_pair_reply_cursor_and_unicode_chunk_contract() {
             format!("Telegram sendMessage HTTP {status}: Telegram rejected the request")
         );
     }
+    let send_calls = || {
+        fs::read_to_string(f.home.join("api-methods.jsonl"))
+            .unwrap()
+            .lines()
+            .filter(|line| *line == "\"sendMessage\"")
+            .count()
+    };
+    let before = send_calls();
+    // Use the running plugin's NDJSON configure handler, not a direct call to
+    // the delivery function with an unchanged in-memory OutboundState.
+    f.send(
+        p,
+        json!({"op":"configure","hub_config":config,"bindings":[],"cursor":"16"}),
+    );
+    for (delivery_id, chat) in [
+        ("cooldown-after-save", "status:429"),
+        ("unrelated-after-save", "unrelated"),
+    ] {
+        f.send(p,json!({"op":"deliver","delivery_id":delivery_id,"claim_until_ms":cito_native::plugins::now_ms()+60_000,"config":{"chatId":chat},"signal":{"message":"Review after save"}}));
+    }
+    let cooled = outcome("cooldown-after-save");
+    assert_eq!(cooled["ok"], false);
+    assert_eq!(cooled["retryable"], true);
+    assert!(
+        cooled["retry_after"]
+            .as_u64()
+            .is_some_and(|delay| (1..=7).contains(&delay)),
+        "{cooled}"
+    );
+    assert_eq!(outcome("unrelated-after-save")["ok"], true);
+    assert_eq!(
+        send_calls(),
+        before + 1,
+        "Only the unrelated destination may hit Telegram"
+    );
     f.send(p,json!({"op":"deliver","delivery_id":"uncertain","claim_until_ms":cito_native::plugins::now_ms()+60_000,"config":{"chatId":"uncertain"},"signal":{"message":"Review"}}));
     let frame = outcome("uncertain");
     assert_eq!(frame["effect_unknown"], true);

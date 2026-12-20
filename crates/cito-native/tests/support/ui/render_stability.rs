@@ -623,14 +623,14 @@ fn v45_settings_dedup_scroll_editor_and_inventory_diagnostics() {
     let (f, p) = ui_fixture();
     let mut cfg = settings();
     let frame = state_with_settings(cfg.clone());
-    send_companion(&f, p, frame);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:hubs");
     control(&f, p, "open_add_hub");
     f.send(p, json!({"op":"test_settings_scroll","offset":80}));
     let before = inspect(&f, p);
     let scroll = before.settings("settings_hubs_tab");
-    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
     let same = inspect(&f, p);
     assert_eq!(
         same.settings("settings_hubs_tab")["instance"],
@@ -638,13 +638,13 @@ fn v45_settings_dedup_scroll_editor_and_inventory_diagnostics() {
     );
     cfg["hubs"][0]["human_paused"] = json!(true);
     cfg["hubs"][0]["human_control_revision"] = json!(4);
-    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
     assert_eq!(
         inspect(&f, p).settings("settings_hubs_tab")["instance"],
         scroll["instance"]
     );
     cfg["launch_at_login"] = json!(true);
-    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
     let changed = inspect(&f, p);
     assert_eq!(
         changed.settings("settings_hubs_tab")["content_y"],
@@ -664,7 +664,7 @@ fn v45_settings_dedup_scroll_editor_and_inventory_diagnostics() {
     assert_eq!(editor["attached"], true);
     assert_eq!(editor["can_undo"], true);
     cfg["host_hub"]["token"] = json!("changed");
-    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
     let refreshed = inspect(&f, p);
     for key in [
         "instance",
@@ -684,7 +684,7 @@ fn v45_settings_dedup_scroll_editor_and_inventory_diagnostics() {
     f.send(p, json!({"op":"test_end_editing"}));
     control(&f, p, "settings_tab:channels");
     cfg["channel_inventory_error"] = json!("Channel inventory temporarily unavailable. Try again.");
-    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
     let diagnostic = inspect(&f, p);
     assert_eq!(diagnostic.settings("toggle_inbox")["text"], "Resume Inbox");
     assert!(!diagnostic.settings("channel_inventory_error").is_null());
@@ -698,7 +698,7 @@ fn v45_settings_dedup_scroll_editor_and_inventory_diagnostics() {
         1
     );
     cfg["channel_inventory_error"] = Value::Null;
-    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
     assert!(inspect(&f, p).settings("channel_inventory_error").is_null());
 }
 
@@ -711,7 +711,7 @@ fn settings_errors_cap_banner_previews_but_keep_the_full_form_error_during_editi
         let (f, p) = ui_fixture();
         let mut cfg = settings();
         cfg["host_hub"]["enabled"] = json!(true);
-        send_companion(&f, p, state_with_settings(cfg.clone()));
+        send_ui_fixture(&f, p, state_with_settings(cfg.clone()));
         control(&f, p, "open_settings");
         control(&f, p, "settings_tab:hubs");
         control(&f, p, "toggle_host_hub");
@@ -756,7 +756,7 @@ fn settings_errors_cap_banner_previews_but_keep_the_full_form_error_during_editi
         assert_eq!(preview["tooltip"], message);
 
         cfg["host_hub"]["error"] = json!(message);
-        send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+        send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
         let host = inspect(&f, p).settings("host_hub_error");
         assert_eq!(host["maximum_lines"], 0);
         assert_eq!(host["wraps"], true);

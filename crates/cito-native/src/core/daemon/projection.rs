@@ -62,6 +62,10 @@ const FLEET_NODE_FIELDS: &[&str] = &[
     "repo",
     "branch",
     "scope",
+    "can_pin",
+    "can_rename",
+    "can_stop",
+    "can_set_scope",
 ];
 const ACTIVITY_FIELDS: &[&str] = &[
     "hub",
@@ -1404,6 +1408,34 @@ impl DaemonService {
             .collect()
     }
 
+    /// Project one resolved Fleet node/device pair onto the companion wire.
+    #[doc(hidden)]
+    pub fn project_fleet_device(
+        mut entry: Value,
+        mut attachment: Value,
+        listen_mode: &str,
+        effective_host_name: &str,
+        auth_valid: bool,
+        local_binding: bool,
+    ) -> Value {
+        let is_local = attachment["is_local"] == true;
+        if is_local {
+            attachment["display_name"] = json!(effective_host_name);
+            attachment["host_name"] = json!(effective_host_name);
+        }
+        entry["host_id"] = attachment["host_id"].clone();
+        entry["host_name"] = attachment["host_name"].clone();
+        entry["availability"] = attachment["availability"].clone();
+        entry["is_local"] = json!(is_local);
+        entry["listen_mode"] = json!(listen_mode);
+        entry["can_message"] = json!(!is_local && entry["harness"] != "human" && auth_valid);
+        for key in ["can_pin", "can_rename", "can_stop", "can_set_scope"] {
+            entry[key] = json!(local_binding && entry[key] == true);
+        }
+        entry["attachments"] = json!([attachment]);
+        entry
+    }
+
     fn fleet(
         &self,
         order: &[String],
@@ -1433,7 +1465,7 @@ impl DaemonService {
             // Node/device pairs are scoped to their Hub route, as are copy history
             // and controls. Keep the same pair on a different Hub independently addressable.
             let mut devices = BTreeMap::new();
-            let project_node = |row: &Value, local_session: bool| {
+            let project_node = |row: &Value| {
                 let mut entry = project_fields(row, FLEET_NODE_FIELDS);
                 let scoped_id = format!("{hub}:{}", string(row, "public_id"));
                 entry["hub"] = json!(hub);
@@ -1446,9 +1478,6 @@ impl DaemonService {
                     row,
                     &addresses[hub.as_str()],
                 ));
-                for key in ["can_pin", "can_rename", "can_stop", "can_set_scope"] {
-                    entry[key] = json!(local_session && row[key] == true);
-                }
                 if let Some((rank, at)) = mru.get(scoped_id.as_str()) {
                     entry["mru_rank"] = json!(rank);
                     entry["last_referenced_at_ms"] = (*at).clone();
@@ -1456,21 +1485,15 @@ impl DaemonService {
                 entry
             };
             let auth_valid = sample.capabilities.auth_valid();
-            let project_device = |mut entry: Value, mut attachment: Value, listen_mode: &str| {
-                let is_local = attachment["is_local"] == true;
-                if is_local {
-                    attachment["display_name"] = json!(effective_host_name);
-                    attachment["host_name"] = json!(effective_host_name);
-                }
-                entry["host_id"] = attachment["host_id"].clone();
-                entry["host_name"] = attachment["host_name"].clone();
-                entry["availability"] = attachment["availability"].clone();
-                entry["is_local"] = json!(is_local);
-                entry["listen_mode"] = json!(listen_mode);
-                entry["can_message"] =
-                    json!(!is_local && entry["harness"] != "human" && auth_valid);
-                entry["attachments"] = json!([attachment]);
-                entry
+            let project_device = |entry, attachment, mode: &str, local_binding| {
+                Self::project_fleet_device(
+                    entry,
+                    attachment,
+                    mode,
+                    effective_host_name,
+                    auth_valid,
+                    local_binding,
+                )
             };
             for row in &sample.directory {
                 if !principal_ids_equal(
@@ -1493,10 +1516,10 @@ impl DaemonService {
                             .as_str()
                             .or_else(|| row["listen_mode"].as_str())
                             .unwrap_or("manual");
-                        let common = common.get_or_insert_with(|| project_node(row, false));
+                        let common = common.get_or_insert_with(|| project_node(row));
                         devices.insert(
                             (node, host),
-                            project_device(common.clone(), attachment, mode),
+                            project_device(common.clone(), attachment, mode, false),
                         );
                     }
                 } else {
@@ -1513,9 +1536,10 @@ impl DaemonService {
                         devices.insert(
                             (node, host.to_owned()),
                             project_device(
-                                project_node(row, false),
+                                project_node(row),
                                 attachment,
                                 row["listen_mode"].as_str().unwrap_or("manual"),
+                                false,
                             ),
                         );
                     }
@@ -1539,9 +1563,10 @@ impl DaemonService {
                 devices.insert(
                     key,
                     project_device(
-                        project_node(row, true),
+                        project_node(row),
                         attachment,
                         row["listen_mode"].as_str().unwrap_or("manual"),
+                        true,
                     ),
                 );
             }

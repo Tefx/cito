@@ -2723,14 +2723,15 @@ fn reloading_disabled_defaults_selects_enabled_hubs_unless_overridden() {
         assert_eq!(fs::read_to_string(&f.config).unwrap(), config.to_string());
     }
     f.stop(daemon);
-    let overridden = f.daemon(&[("CITO_HUB", "work")]);
-    assert_eq!(f.snapshot()["hub"], "work");
+    // Seed the remote before the replacement daemon can cache its first sample.
     let id = "c_0123456789abcdef";
     rpc(
         remote_port,
         "kv_create",
         json!({"key":id,"data":{"listener_id":id,"public_id":"bob-0123456789abcdef","principal_id":"none#bob","owner_user":"bob","harness":"agent","session_id":"remote","scope":"workspace","state":"ACTIVE","binding_generation":1}}),
     );
+    let overridden = f.daemon(&[("CITO_HUB", "work")]);
+    assert_eq!(f.snapshot()["hub"], "work");
     let found = f.tool(
         "cito_find",
         json!({"query":"hub:shared","harness":"agent"}),

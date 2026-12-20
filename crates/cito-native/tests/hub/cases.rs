@@ -4769,6 +4769,14 @@ fn reservations_retry_holes_and_record_all_chunks() {
     let node = listener_id("none#alice", "human", "default");
     send(&e, &node, "historical");
     e.rpc("human_channels_configure",&json!({"plugin_id":"fixture","enabled":true,"hub_config":{"credential":"test-only"},"user_config":{"address":"room"}}),Some(&owner)).unwrap();
+    let policy = e
+        .rpc(
+            "human_inbox_update",
+            &json!({"node_id":node,"expected_control_revision":1,"ack_on_delivery":false}),
+            Some(&owner),
+        )
+        .unwrap();
+    assert_eq!(policy["record"]["human_ack_on_delivery"], false);
     send(&e, &node, "fail-once");
     send(&e, &node, "later");
     wait_for(|| {
@@ -4796,31 +4804,35 @@ fn reservations_retry_holes_and_record_all_chunks() {
         .unwrap()[0]["last_delivered_seq"]
         .clone();
     assert_eq!(boundary, 1);
-    e.rpc(
-        "signal_ack",
-        &json!({"node_id":node,"signal_ids":["later"]}),
-        None,
-    )
-    .unwrap();
+    let receipt = e
+        .rpc(
+            "signal_ack",
+            &json!({"node_id":node,"signal_ids":["later"]}),
+            Some(&owner),
+        )
+        .unwrap();
+    assert_eq!(receipt["acked_count"], 1);
     wait_for(|| {
         std::fs::read_to_string(root.join("fixture/frames.jsonl"))
             .unwrap_or_default()
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .any(|f| {
-                f["op"] == "on_acked"
-                    && f["external_msg_ids"]
-                        .as_array()
-                        .is_some_and(|a| a.len() == 2)
-            })
+            .any(|f| f["op"] == "on_acked" && f["signal_ids"] == json!(["later"]))
     });
     e.shutdown();
-    let frames = std::fs::read_to_string(root.join("fixture/frames.jsonl")).unwrap();
-    let sends: Vec<Value> = frames
+    let frames: Vec<Value> = std::fs::read_to_string(root.join("fixture/frames.jsonl"))
+        .unwrap()
         .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .filter(|f: &Value| f["op"] == "deliver")
+        .map(|line| serde_json::from_str(line).unwrap())
         .collect();
+    let acks: Vec<_> = frames.iter().filter(|f| f["op"] == "on_acked").collect();
+    assert_eq!(acks.len(), 1, "{acks:?}");
+    assert_eq!(acks[0]["signal_ids"], json!(["later"]));
+    assert_eq!(acks[0]["principal_id"], "none#alice");
+    let mut ids = acks[0]["external_msg_ids"].as_array().unwrap().clone();
+    ids.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    assert_eq!(ids, vec![json!("later-1"), json!("later-2")]);
+    let sends: Vec<_> = frames.iter().filter(|f| f["op"] == "deliver").collect();
     assert_eq!(
         sends
             .iter()
@@ -4984,6 +4996,14 @@ fn human_reply_rpc_notifies_bound_channels_with_source_message_ids() {
     )
     .unwrap();
     let human = listener_id("none#alice", "human", "default");
+    let policy = e
+        .rpc(
+            "human_inbox_update",
+            &json!({"node_id":human,"expected_control_revision":1,"ack_on_delivery":false}),
+            Some(&owner),
+        )
+        .unwrap();
+    assert_eq!(policy["record"]["human_ack_on_delivery"], false);
     put(&e, "target", "none#bob", "workspace");
     send_from(&e, &human, "source", "none#bob", "target");
     wait_for(|| {
@@ -5014,11 +5034,14 @@ fn human_reply_rpc_notifies_bound_channels_with_source_message_ids() {
         .unwrap()[0]["acked_at_ms"]
         .is_number());
     let frames = std::fs::read_to_string(root.join("fixture/frames.jsonl")).unwrap();
-    let ack = frames
+    let acks: Vec<_> = frames
         .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .find(|f| f["op"] == "on_acked" && f["signal_ids"] == json!(["source"]))
-        .unwrap();
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|f| f["op"] == "on_acked")
+        .collect();
+    assert_eq!(acks.len(), 1, "{acks:?}");
+    let ack = &acks[0];
+    assert_eq!(ack["signal_ids"], json!(["source"]));
     assert_eq!(ack["principal_id"], "none#alice");
     let mut external = ack["external_msg_ids"].as_array().unwrap().clone();
     external.sort_by(|a, b| a.as_str().cmp(&b.as_str()));

@@ -435,7 +435,7 @@ fn errors_unwrap_protocol_diagnostics_preserve_word_boundaries_and_expand_discov
     ] {
         let mut frame = state();
         frame["hubs"][0]["error"] = json!(raw);
-        send_companion(&f, p, frame);
+        send_ui_fixture(&f, p, frame);
         let s = inspect(&f, p);
         assert_eq!(
             s.menu("hub_error:personal")["text"],
@@ -448,7 +448,7 @@ fn errors_unwrap_protocol_diagnostics_preserve_word_boundaries_and_expand_discov
     for [raw, expected] in vectors {
         let mut frame = state();
         frame["hubs"][0]["error"] = json!(raw);
-        send_companion(&f, p, frame);
+        send_ui_fixture(&f, p, frame);
         let s = inspect(&f, p);
         if expected.trim().is_empty() {
             assert!(s.menu("drawer:personal").is_null(), "{raw}");
@@ -464,7 +464,7 @@ fn errors_unwrap_protocol_diagnostics_preserve_word_boundaries_and_expand_discov
     for appearance in ["light", "dark"] {
         let mut frame = state();
         frame["discovery"] = json!([{"harness":"fixture","status":"error","error":format!("fixture: Discovery rejected: 10071: {clean}")}]);
-        send_companion(&f, p, frame);
+        send_ui_fixture(&f, p, frame);
         let s = inspect_as(&f, p, Some(appearance));
         let row = s.menu("discovery:fixture");
         let label = nodes(&row["children"])
@@ -490,7 +490,7 @@ fn hub_drawer_renders_the_presented_error_as_visible_text() {
     let (f, ui) = ui_fixture();
     let mut frame = state();
     frame["hubs"][0]["error"] = json!("personal: FAILED: Port already in use (os error 48)");
-    send_companion(&f, ui, frame);
+    send_ui_fixture(&f, ui, frame);
     let snapshot = inspect(&f, ui);
     let drawer = snapshot.menu("drawer:personal");
     assert_eq!(drawer["hidden"], false);
@@ -499,7 +499,7 @@ fn hub_drawer_renders_the_presented_error_as_visible_text() {
         .any(|n| n["text"] == "personal · Port already in use" && n["hidden"] != true));
     let mut frame = state();
     frame["hubs"][0]["error"] = json!("INVALID_INPUT: Hub URL must use HTTP or HTTPS");
-    send_companion(&f, ui, frame);
+    send_ui_fixture(&f, ui, frame);
     let snapshot = inspect(&f, ui);
     assert_eq!(
         snapshot.menu("hub_error:personal")["text"],
@@ -511,7 +511,7 @@ fn unrelated_operation_with_matching_copy_is_not_owned_by_the_recovery_drawer() 
     let (f, p) = ui_fixture();
     let mut frame = state();
     frame["hubs"][1]["status"] = json!("disconnected");
-    send_companion(&f, p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     pick(&f, p, "menu_hub_picker", "work");
     let guidance = "Check the Hub access settings in Settings → Hubs & Network.";
     for (status, error, expected) in [
@@ -520,8 +520,8 @@ fn unrelated_operation_with_matching_copy_is_not_owned_by_the_recovery_drawer() 
     ] {
         frame["hubs"][1]["status"] = json!(status);
         frame["hubs"][1]["error"] = json!(error);
-        send_companion(&f, p, frame.clone());
-        send_companion(
+        send_ui_fixture(&f, p, frame.clone());
+        send_ui_fixture(
             &f,
             p,
             json!({"op":"error","source_op":"set_auto_listen","error":error.unwrap_or(expected)}),
@@ -538,7 +538,7 @@ fn unrelated_operation_with_matching_copy_is_not_owned_by_the_recovery_drawer() 
         assert!(s.menu("menu_recovery_error:work").is_null());
     }
     control(&f, p, "dismiss_hub_attention:work");
-    send_companion(
+    send_ui_fixture(
         &f,
         p,
         json!({"op":"error","source_op":"set_auto_listen","error":"bearer token required"}),
@@ -559,14 +559,14 @@ fn work_sign_in_banner_is_not_owned_by_the_personal_drawer() {
     frame["hubs"][1]["status"] = json!("auth_required");
     frame["hubs"][1]["auth_mode"] = json!("oidc");
     frame["hubs"][1]["can_login"] = json!(true);
-    send_companion(&f, p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     pick(&f, p, "menu_hub_picker", "work");
     control(&f, p, "login:work");
     let receipt = settlement::rejected_work_sign_in(&f, p);
     let error = receipt["error"].as_str().unwrap();
 
     frame["hubs"][0]["error"] = json!(error);
-    send_companion(&f, p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     send_ui_fixture(&f, p, receipt.clone());
     inspect(&f, p);
     control(&f, p, "other_hub_attention:personal");
@@ -590,7 +590,7 @@ fn work_sign_in_banner_is_not_owned_by_the_personal_drawer() {
     assert!(foreign.menu("menu_recovery_error:personal").is_null());
 
     frame["hubs"][1]["error"] = json!(error);
-    send_companion(&f, p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let blocked = inspect(&f, p);
     assert!(nodes(&blocked.menu("drawer:work")["children"])
         .iter()
@@ -599,7 +599,7 @@ fn work_sign_in_banner_is_not_owned_by_the_personal_drawer() {
     // The matching readiness copy is not a sign-in receipt. Once the sign-in
     // control is absent, the operation failure moves back to the banner.
     frame["hubs"][1]["status"] = json!("connected");
-    send_companion(&f, p, frame);
+    send_ui_fixture(&f, p, frame);
     let own = inspect(&f, p);
     assert!(drawer_has_error(&own, "personal"));
     assert!(drawer_has_error(&own, "work"));
@@ -622,12 +622,12 @@ fn work_sign_in_banner_is_not_owned_by_the_personal_drawer() {
     let mut recovered = state();
     recovered["hubs"][0]["error"] = json!(error);
     recovered["hubs"][1]["auth_mode"] = json!("oidc");
-    send_companion(&f, p, recovered.clone());
+    send_ui_fixture(&f, p, recovered.clone());
     assert!(inspect(&f, p).menu("drawer:work").is_null());
     recovered["hubs"][1]["status"] = json!("auth_required");
     recovered["hubs"][1]["error"] = json!(error);
     recovered["hubs"][1]["can_login"] = json!(true);
-    send_companion(&f, p, recovered);
+    send_ui_fixture(&f, p, recovered);
     assert!(
         nodes(&inspect(&f, p).menu("drawer:work")["children"])
             .iter()
@@ -1585,7 +1585,7 @@ fn v41_menu_pid_bound_group_counts_discovery_and_scoped_pending_stop() {
     frame["harnesses"][0]["pid_bound"] = json!(false);
     frame["available"] =
         json!([{"harness":"fixture","session_id":"recent","title":"Recent session","cwd":"/tmp"}]);
-    send_companion(&f, p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "toggle_available");
     let s = inspect(&f, p);
     assert_eq!(s.menu("toggle_group:fixture")["text"], "Fixture · 1 open");
@@ -1601,7 +1601,7 @@ fn v41_menu_pid_bound_group_counts_discovery_and_scoped_pending_stop() {
         json!({"harness":"fixture","session_id":"older","title":"Older session","cwd":"/tmp"}),
     );
     frame["discovery"] = json!([{"harness":"fixture","status":"scanning"}]);
-    send_companion(&f, p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let s = inspect(&f, p);
     assert_eq!(
         s.menu("toggle_group:fixture")["text"],
@@ -1612,7 +1612,7 @@ fn v41_menu_pid_bound_group_counts_discovery_and_scoped_pending_stop() {
         .any(|n| n["text"] == "Fixture · Scanning sessions…"));
     frame["available"] = json!([]);
     frame["discovery"] = json!([{"harness":"fixture","status":"error","error":"personal: PLUGIN_EXEC_FAILED: Cannot scan (os error 13)"}]);
-    send_companion(&f, p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let s = inspect(&f, p);
     assert!(s.menu("available_empty_target").is_null());
     assert!(nodes(&s.menu("discovery:fixture")["children"])
@@ -1626,7 +1626,7 @@ fn v41_menu_pid_bound_group_counts_discovery_and_scoped_pending_stop() {
     assert_eq!(action["hub"], "personal");
     frame["source_op"] = json!("unlisten_all");
     frame["request_id"] = action["request_id"].clone();
-    send_companion(&f, p, frame);
+    send_ui_fixture(&f, p, frame);
     assert_eq!(inspect(&f, p).menu("stop_all")["enabled"], true);
 }
 
@@ -2008,7 +2008,7 @@ fn dynamic_identity_and_error_labels_keep_full_tooltips_without_layout_overflow(
         frame["harnesses"][0]["display_name"] = json!(display_name);
         frame["available"] =
             json!([{"harness":"fixture","session_id":"s2","title":"Session","cwd":"/tmp"}]);
-        send_companion(&f, p, frame.clone());
+        send_ui_fixture(&f, p, frame.clone());
         control(&f, p, "toggle_available");
         // Extreme input intentionally truncates. The strict V29 oracle must detect it
         // while every geometry, contrast, jargon, and address invariant stays intact.
@@ -2038,8 +2038,8 @@ fn dynamic_identity_and_error_labels_keep_full_tooltips_without_layout_overflow(
         let mut active = listener();
         active["hub"] = json!(hub);
         frame["listeners"] = json!([active]);
-        send_companion(&f, p, frame.clone());
-        send_companion(&f, p, json!({"op":"error","error":error}));
+        send_ui_fixture(&f, p, frame.clone());
+        send_ui_fixture(&f, p, json!({"op":"error","error":error}));
         let s = stress_inspect();
         assert!(nodes(&s.menu("menu_error_row")["children"])
             .iter()
@@ -2073,7 +2073,7 @@ fn dynamic_identity_and_error_labels_keep_full_tooltips_without_layout_overflow(
         let title = expanded.settings("stratum_user_title:channel");
         assert_eq!(title["text"], format!("Personal Account (@{handle})"));
         assert_eq!(title["tooltip"], title["text"]);
-        send_companion(&f, p, json!({"op":"error","error":error}));
+        send_ui_fixture(&f, p, json!({"op":"error","error":error}));
         let s = stress_inspect();
         tooltip(&s, "settings_items", &clean_error);
         control(&f, p, "open_directory");
@@ -2093,7 +2093,7 @@ fn dynamic_identity_and_error_labels_keep_full_tooltips_without_layout_overflow(
             "{hub}:{}",
             remote["display_address"].as_str().unwrap()
         ));
-        send_companion(
+        send_ui_fixture(
             &f,
             p,
             json!({"op":"directory","request_id":request["request_id"],"query":request["query"],"scope":request["scope"],"harness":request["harness"],"peers":[remote]}),
@@ -2106,7 +2106,7 @@ fn dynamic_identity_and_error_labels_keep_full_tooltips_without_layout_overflow(
         control(&f, p, "composer_send");
         stress_inspect();
         let submitted = f.frames_for(p, "send_signal").next().unwrap();
-        send_companion(
+        send_ui_fixture(
             &f,
             p,
             json!({"op":"composer_result","ok":false,"committed":false,"outcome_unknown":false,"request_id":submitted["request_id"],"error":error}),
@@ -2294,8 +2294,8 @@ fn menu_hub_shortcuts_reach_every_option_without_closing_the_menu_or_stealing_re
 fn attention_drawers_identify_the_hub_even_with_only_one_hub() {
     let (f, p) = ui_fixture();
     for (mode, status, detail) in [
-        ("none", "disconnected", "Offline"),
-        ("token", "disconnected", "Offline"),
+        ("none", "disconnected", "Hub unavailable."),
+        ("token", "disconnected", "Hub unavailable."),
         ("oidc", "auth_required", "Sign-in required"),
     ] {
         for multiple in [true, false] {
@@ -2314,9 +2314,12 @@ fn attention_drawers_identify_the_hub_even_with_only_one_hub() {
                 let snapshot = inspect_as(&f, p, Some(appearance));
                 let drawer = snapshot.menu("drawer:personal");
                 assert_eq!(drawer["hidden"], false);
-                assert!(nodes(&drawer["children"])
-                    .iter()
-                    .any(|node| node["text"] == expected));
+                assert!(
+                    nodes(&drawer["children"])
+                        .iter()
+                        .any(|node| node["text"] == expected),
+                    "{expected}: {drawer}"
+                );
                 if status == "auth_required" && !snapshot.menu("header_subtitle").is_null() {
                     assert_eq!(snapshot.menu("header_subtitle")["text"], detail);
                 }
@@ -2335,16 +2338,14 @@ fn fleet_host_labels_reserve_all_and_literal_suffixes() {
         ("second", "laptop", "laptop (3)"),
         ("literal", "laptop (1)", "laptop (1)"),
     ];
-    let fleet: Vec<_> = hosts
-        .iter()
-        .map(|(id, name, _)| {
-            let mut row = peer(id);
-            row["host_id"] = json!(id);
-            row["host_name"] = json!(name);
-            fixture_fleet_route(&row, false)
-        })
-        .collect();
-    frame["fleet"] = json!(fleet);
+    frame["listeners"] = json!([]);
+    frame["remote_fleet_fixture"] = json!(hosts.map(|(id, name, _)| {
+        let mut row = peer(id);
+        row["host_id"] = json!(id);
+        row["host_name"] = json!(name);
+        row["is_self_principal"] = json!(true);
+        row
+    }));
     send_ui_fixture(&f, p, frame);
     let initial = inspect(&f, p);
     assert_eq!(
@@ -2392,21 +2393,18 @@ fn fleet_device_filter_preserves_recency_while_tracking() {
         local("auto", "auto", Some(1)),
     ];
     frame["listeners"] = json!(local_rows);
-    let mut fleet: Vec<_> = local_rows
-        .iter()
-        .map(|row| fixture_fleet_route(row, true))
-        .collect();
-    for (id, name) in [("z", "Zeta"), ("a", "Alpha")] {
+    frame["remote_fleet_fixture"] = json!([("z", "Zeta"), ("a", "Alpha")].map(|(id, name)| {
         let mut row = peer(id);
         row["host_id"] = json!(id);
         row["host_name"] = json!(name);
+        row["is_self_principal"] = json!(true);
         if id == "a" {
             row["availability"] = json!("DISCONNECTED_RETAINED");
         }
-        fleet.push(fixture_fleet_route(&row, false));
-    }
-    frame["fleet"] = json!(fleet);
-    f.send(p, frame.clone());
+        row
+    }));
+    complete_fixture_fleet(&mut frame);
+    send_ui_fixture(&f, p, frame.clone());
     f.send(p, json!({"op":"test_menu_open"}));
     let start = inspect(&f, p);
     let order = |snapshot: &Value, prefix: &str| {
@@ -3026,7 +3024,7 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     remote["is_self_principal"] = json!(true);
     initial["remote_fleet_fixture"] = json!([remote, other_network]);
     initial["available"] = json!([{"harness":"fixture","session_id":"candidate","title":"alice","cwd":"/tmp","endpoint_pid":4242}]);
-    send_companion(&f, p, initial);
+    send_ui_fixture(&f, p, initial);
     let flat = inspect(&f, p);
     assert!(flat.menu("toggle_fleet_host:remote").is_null());
     assert!(flat.menu("session:remote:personal:remote").is_object());
@@ -3065,7 +3063,7 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     initial["committed"] = json!(true);
     initial["request_id"] = listen["request_id"].clone();
     initial["available"] = json!([{"harness":"fixture","session_id":"candidate","title":"alice","custom_title":true,"cwd":"/tmp","endpoint_pid":4242}]);
-    send_companion(&f, p, initial);
+    send_ui_fixture(&f, p, initial);
     let custom = inspect(&f, p);
     assert_eq!(
         custom.menu("candidate_title:fixture:candidate")["text"],
@@ -3132,7 +3130,7 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     let local_overflow = "more:personal:repo-abcdefghijkl";
     pick(&f, p, local_overflow, "copy");
     let before_rebuild = inspect(&f, p);
-    send_companion(&f, p, next.clone());
+    send_ui_fixture(&f, p, next.clone());
     let s = inspect(&f, p);
     assert_ne!(
         s.menu(local_overflow)["instance"],
@@ -3158,7 +3156,7 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     pick(&f, p, local_overflow, "copy");
     assert_eq!(inspect(&f, p)["clipboard"], "alice/fixture#abcd");
     next["hubs"][1]["supports_workspace_scope"] = json!(false);
-    send_companion(&f, p, next.clone());
+    send_ui_fixture(&f, p, next.clone());
     pick(&f, p, "menu_hub_picker", "work");
     assert!(!inspect(&f, p)
         .menu("session:work:repo-workabcdefgh")
@@ -3175,14 +3173,14 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
         "Stop only this session and keep it stopped. Auto-Listen on work stays unchanged."
     );
     next["hubs"][1]["auth_mode"] = json!("token");
-    send_companion(&f, p, next.clone());
+    send_ui_fixture(&f, p, next.clone());
     assert!(inspect(&f, p).menu(scope_id).option("workspace").is_null());
     let mut other = next["listeners"][1].clone();
     other["user"] = json!("bob");
     other["listener_id"] = json!("c_other");
     other["scoped_id"] = json!("work:other");
     next["listeners"].as_array_mut().unwrap().push(other);
-    send_companion(&f, p, next.clone());
+    send_ui_fixture(&f, p, next.clone());
     assert!(
         inspect(&f, p).menu(scope_id).option("workspace").is_null(),
         "Other users cannot grant a Hub capability"
@@ -3190,7 +3188,7 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     next["listeners"].as_array_mut().unwrap().pop();
     next["hubs"][1]["auth_mode"] = json!("oidc");
     next["hubs"][1]["supports_workspace_scope"] = json!(true);
-    send_companion(&f, p, next.clone());
+    send_ui_fixture(&f, p, next.clone());
     let before = inspect(&f, p).menu(scope_id);
     assert_eq!(before["kind"], "popup");
     assert!(before["tooltip"]
@@ -3219,7 +3217,7 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     receipt["ok"] = json!(true);
     receipt["committed"] = json!(true);
     receipt["hub"] = json!("work");
-    send_companion(&f, p, receipt);
+    send_ui_fixture(&f, p, receipt);
     let shared = inspect(&f, p).menu(scope_id);
     assert!(shared["tooltip"]
         .as_str()
@@ -3254,7 +3252,7 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     next["listeners"].as_array_mut().unwrap().push(sibling);
     next["available"] = json!([{"harness":"fixture","session_id":"rename-candidate","title":"Other session","cwd":"/tmp","endpoint_pid":4242}]);
     next["unread_count"] = json!(1);
-    send_companion(&f, p, next);
+    send_ui_fixture(&f, p, next);
     let refreshed = inspect(&f, p);
     assert_eq!(refreshed.menu("activity_unread_badge")["text"], "1");
     // AppKit may close its automatic undo group between command deliveries.
@@ -3342,7 +3340,7 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     short_addresses["listeners"] = json!([human]);
     short_addresses["settings"] = settings();
     short_addresses["settings"]["hubs"][0]["name"] = json!("local");
-    send_companion(&f, p, short_addresses);
+    send_ui_fixture(&f, p, short_addresses);
     assert!(inspect(&f, p).menu("session:local:human:default").is_null());
     control(&f, p, "open_directory");
     let mut person = peer("human:default");
@@ -3382,7 +3380,7 @@ fn appkit_card_tree_geometry_icon_hover_copy_and_multi_hub_identity() {
     let mut addresses = state_with_settings(settings());
     addresses["listeners"] = json!([long]);
     addresses["remote_fleet_fixture"] = json!([remote.clone()]);
-    send_companion(&f, p, addresses);
+    send_ui_fixture(&f, p, addresses);
     pick(&f, p, "menu_hub_picker", "work");
     render_png(&f, p, "menu", "r2_long_address_menu.png");
     for id in ["more:work:long", "more:remote:work:long-remote"] {

@@ -713,7 +713,7 @@ fn work_banner_is_not_owned_by_the_personal_channel_diagnostic() {
 
     cfg["channel_inventory_error"] = json!(error);
     cfg["settings_hub"] = json!("personal");
-    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
     let personal = inspect(&f, p);
     assert_eq!(personal["settings_channel_hub"], "personal");
     assert_eq!(personal.settings(inventory_error)["text"], error);
@@ -725,14 +725,14 @@ fn work_banner_is_not_owned_by_the_personal_channel_diagnostic() {
     assert_eq!(foreign.settings(inventory_error)["text"], error);
     assert_eq!(foreign.settings(banner)["text"], error);
 
-    send_companion(&f, p, json!({"op":"error","error":error}));
+    send_ui_fixture(&f, p, json!({"op":"error","error":error}));
     let unscoped = inspect(&f, p);
     assert_eq!(unscoped.settings(inventory_error)["text"], error);
     assert_eq!(unscoped.settings(banner)["text"], error);
 
     pick(&f, p, "channel_hub_picker", "work");
     cfg["settings_hub"] = json!("work");
-    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
     send_ui_fixture(&f, p, receipt);
     let own = inspect(&f, p);
     assert_eq!(own["settings_channel_hub"], "work");
@@ -2212,7 +2212,7 @@ fn inbox_recovery_keeps_compact_geometry_and_reveals_the_affected_hub() {
             "Authentication required — This Hub requires authentication — check Access in Edit.",
             Some("settings_hub_url"),
         ),
-        ("none", None, "Hub unavailable", "Hub unavailable", None),
+        ("none", None, "Hub unavailable", "Hub unavailable.", None),
     ] {
         for hub in [&mut cfg["hubs"][1], &mut frame["hubs"][1]] {
             hub["auth_mode"] = json!(mode);
@@ -2242,7 +2242,10 @@ fn inbox_recovery_keeps_compact_geometry_and_reveals_the_affected_hub() {
         let summary = inbox.settings("inbox_control_summary");
         assert_eq!(summary["text"], label);
         assert_eq!(summary["tooltip"], guidance);
-        assert_eq!(summary["accessibility_label"], guidance);
+        assert_eq!(
+            summary["accessibility_label"],
+            if field.is_some() { guidance } else { label }
+        );
         assert!(
             summary["label_measured_width"].as_f64().unwrap()
                 <= summary["label_width"].as_f64().unwrap(),
@@ -3601,14 +3604,14 @@ fn v39_live_channel_health_overrides_stored_test_success_and_recovers() {
     cfg["channels"][0]["fields"][1]["configured"] = json!(true);
     cfg["channels"][0]["fields"][1]["value"] = json!("42");
     let frame = state_with_settings(cfg.clone());
-    send_companion(&f, p, frame);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:channels");
     control(&f, p, "test_channel:channel");
     inspect(&f, p);
     assert!(f.frames_for(p, "channel_test").next().is_some());
     let tested = "Test message accepted by the channel";
-    send_companion(
+    send_ui_fixture(
         &f,
         p,
         json!({"op":"channel_test_result","channel_id":"channel","ok":true,"detail":tested}),
@@ -3633,7 +3636,7 @@ fn v39_live_channel_health_overrides_stored_test_success_and_recovers() {
     ] {
         cfg["channels"][0]["warning"] = json!(true);
         cfg["channels"][0]["detail"] = json!(detail);
-        send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+        send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
         let s = inspect(&f, p);
         assert_eq!(
             s.settings("settings_channel_detail:channel")["text"],
@@ -3650,7 +3653,7 @@ fn v39_live_channel_health_overrides_stored_test_success_and_recovers() {
         cfg["channels"][0]["status"] = json!("ready");
         cfg["channels"][0]["warning"] = json!(false);
         cfg["channels"][0]["detail"] = json!("Connected");
-        send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+        send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
         let s = inspect(&f, p);
         assert_eq!(
             s.settings("settings_channel_status:channel")["text"],
@@ -3749,7 +3752,7 @@ fn delivery_uncertainty_wraps_at_the_default_channel_width() {
     for (style, raw_style) in [("overlay", 1), ("legacy", 0)] {
         let (f, p) = ui_fixture();
         let mut cfg = settings();
-        send_companion(&f, p, state_with_settings(cfg.clone()));
+        send_ui_fixture(&f, p, state_with_settings(cfg.clone()));
         control(&f, p, "open_settings");
         control(&f, p, "settings_tab:channels");
         f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
@@ -3780,9 +3783,9 @@ fn delivery_uncertainty_wraps_at_the_default_channel_width() {
         };
         check_resting_viewport(&inspect(&f, p), 330);
         cfg["hubs"][1]["enabled"] = json!(false);
-        send_companion(&f, p, state_with_settings(cfg.clone()));
+        send_ui_fixture(&f, p, state_with_settings(cfg.clone()));
         check_resting_viewport(&inspect(&f, p), 368);
-        send_companion(
+        send_ui_fixture(
             &f,
             p,
             json!({"op":"error","source_op":"set_launch_at_login","error":"Could not update login preference."}),
@@ -3798,7 +3801,7 @@ fn delivery_uncertainty_wraps_at_the_default_channel_width() {
 
         cfg["channels"][0]["warning"] = json!(true);
         cfg["channels"][0]["detail"] = json!(detail);
-        send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+        send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
         let s = inspect(&f, p);
         assert_eq!(s.settings(tab)["scroller_style"], raw_style);
         let label = s.settings(id);
@@ -3818,7 +3821,7 @@ fn delivery_uncertainty_wraps_at_the_default_channel_width() {
         assert_eq!(before["field_editors"][0]["id"], field);
         let longer = format!("{detail}. {detail}. {detail}.");
         cfg["channels"][0]["detail"] = json!(longer);
-        send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+        send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
         let mounted = inspect(&f, p);
         let preview = mounted.settings(id);
         assert_eq!(preview["instance"], label["instance"]);
@@ -3882,7 +3885,7 @@ fn sibling_channel_diagnostic_retiles_document_without_replacing_the_editor() {
     for warning in [true, false] {
         cfg["channels"][1]["warning"] = json!(warning);
         cfg["channels"][1]["detail"] = json!("Check the destination before sending another alert.");
-        send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+        send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
         let mounted = inspect(&f, p);
         assert_eq!(mounted["settings_rebuild_deferred"], true);
         for key in [
@@ -3992,7 +3995,7 @@ fn shared_human_inbox_survives_local_detach_and_disables_mutations_while_offline
     frame["hubs"][1]["principal_id"] = json!("principal-work");
     frame["available"] =
         json!([{"harness":"fixture","session_id":"s2","title":"Session","cwd":"/tmp"}]);
-    send_companion(&f, p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let active = inspect(&f, p);
     assert!(active.menu("human_inbox_card").is_null());
     assert!(active.menu("inbox_paused_notice").is_null());
@@ -4011,7 +4014,7 @@ fn shared_human_inbox_survives_local_detach_and_disables_mutations_while_offline
     assert_eq!(selected.settings("toggle_inbox")["text"], "Resume Inbox");
     frame["hubs"][1]["status"] = json!("disconnected");
     frame["settings"]["hubs"][1]["status"] = json!("disconnected");
-    send_companion(&f, p, frame.clone());
+    send_ui_fixture(&f, p, frame.clone());
     let offline = inspect(&f, p);
     assert_eq!(offline.settings("toggle_inbox")["enabled"], false);
     assert_eq!(offline.menu("header_subtitle")["text"], "Hub unavailable");
@@ -4021,7 +4024,7 @@ fn shared_human_inbox_survives_local_detach_and_disables_mutations_while_offline
     assert_eq!(f.frames_for(p, "human_inbox_update").count(), before);
     frame["hubs"][1]["status"] = json!("connected");
     frame["settings"]["hubs"][1]["status"] = json!("connected");
-    send_companion(&f, p, frame);
+    send_ui_fixture(&f, p, frame);
     control(&f, p, "toggle_inbox");
     let pending = inspect(&f, p);
     assert_eq!(pending.settings("toggle_inbox")["text"], "Resuming…");

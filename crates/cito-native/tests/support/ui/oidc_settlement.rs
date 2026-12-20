@@ -692,15 +692,37 @@ fn url_only_oidc_edit_discovers_destination_metadata_and_preserves_overrides() {
     control(&f, p, "edit_hub:personal");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
+    listener.set_nonblocking(true).unwrap();
     let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        assert_eq!(
-            read_mock_request(&stream).unwrap().line,
-            "GET /health HTTP/1.1"
-        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut stream = loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "No Hub health request"
+            );
+            match listener.accept() {
+                Ok((stream, _)) => match read_mock_request(&stream) {
+                    Ok(request) => {
+                        assert_eq!(request.line, "GET /health HTTP/1.1");
+                        break stream;
+                    }
+                    // An empty preflight connection is not the discovery request.
+                    Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => continue,
+                    Err(error) => panic!("Hub health request: {error}"),
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(error) => panic!("Hub health listener: {error}"),
+            }
+        };
+        stream
+            .set_write_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
         let body = json!({"ok":true,"auth_mode":"oidc","oidc":{"issuer":"https://new-id.example.com","client_id":"new-client","redirect_port":8500}}).to_string();
         reply_mock_http(&mut stream, "200 OK", "application/json", body.as_bytes()).unwrap();
     });
+    drop(std::net::TcpStream::connect(url.strip_prefix("http://").unwrap()).unwrap());
     input(&f, p, "settings_hub_url", &url);
     input(&f, p, "settings_hub_redirect_port", " 8400 ");
     control(&f, p, "submit_add_hub");

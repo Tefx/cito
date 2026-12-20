@@ -97,7 +97,10 @@ pub fn read_mock_request(stream: &TcpStream) -> io::Result<MockRequest> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut reader = BufReader::new(stream);
     let mut lines = reader.by_ref().take(LIMIT as u64).lines();
-    let line = lines.next().ok_or_else(invalid)??;
+    let line = lines
+        .next()
+        .transpose()?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "No fixture HTTP request"))?;
     let mut headers = BTreeMap::new();
     loop {
         let header = lines.next().ok_or_else(invalid)??;
@@ -766,6 +769,53 @@ fn fixture_teardown_settles_children_and_preserves_primary_failures() {
     }
 }
 
+#[test]
+fn fixture_teardown_escalates_for_a_detached_daemon_that_ignores_term() {
+    use std::os::unix::process::ExitStatusExt;
+    let fixture = Fixture::new(json!({}));
+    let command = r#"
+import http.server, json, os, signal, sys
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+signal.alarm(12)
+class Health(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        assert self.path == '/health'
+        body = json.dumps({'ok': True, 'pid': os.getpid(), 'stateDir': sys.argv[2]}).encode()
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+http.server.HTTPServer(('127.0.0.1', int(sys.argv[1])), Health).serve_forever()
+"#;
+    // This daemon is intentionally not registered with Fixture::children.
+    let mut child = fixture
+        .command_builder(
+            "python3",
+            &[
+                "-c",
+                command,
+                &fixture.port.to_string(),
+                fixture.state.to_str().unwrap(),
+            ],
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let reaper = std::thread::spawn(move || child.wait().unwrap());
+    wait_for(Duration::from_secs(2), || {
+        TcpStream::connect(("127.0.0.1", fixture.port)).is_ok()
+            && try_http(fixture.port, "/health", None).is_ok_and(|(_, health)| health["pid"] == pid)
+    });
+    let started = Instant::now();
+    drop(fixture);
+    assert!(started.elapsed() >= Duration::from_secs(3));
+    assert_eq!(reaper.join().unwrap().signal(), Some(libc::SIGKILL));
+    assert!(!cito_native::support::alive(pid));
+}
+
 /// The display name changes on refresh; the verified subject does not.
 pub fn renewable_oidc_issuer(f: &Fixture) -> String {
     let keys = root().join("crates/cito-native/tests/hub/fixtures");
@@ -872,18 +922,33 @@ impl Drop for Fixture {
             }
             let h = health.map(|(_, value)| value).unwrap_or(Value::Null);
             if h["stateDir"] == json!(self.state) {
-                if let Some(pid) = h["pid"].as_i64().filter(|p| *p > 1) {
-                    unsafe {
-                        libc::kill(pid as i32, libc::SIGTERM);
+                if let Some(pid) = h["pid"]
+                    .as_u64()
+                    .and_then(|pid| i32::try_from(pid).ok())
+                    .filter(|&pid| pid > 1)
+                {
+                    use cito_native::support::{alive, process_start};
+                    let started = process_start(pid as u32);
+                    let same_owner = || started.is_some() && process_start(pid as u32) == started;
+                    if started.is_none() && alive(pid as u32) {
+                        failures.push(format!("Cannot verify detached daemon PID {pid}"));
                     }
-                    let until = Instant::now() + Duration::from_secs(3);
-                    while TcpStream::connect(("127.0.0.1", self.port)).is_ok()
-                        && Instant::now() < until
-                    {
-                        std::thread::sleep(Duration::from_millis(10));
+                    for signal in [libc::SIGTERM, libc::SIGKILL] {
+                        if !same_owner() {
+                            break;
+                        }
+                        // The health response names our sandbox; the start time
+                        // also prevents targeting a reused PID on escalation.
+                        unsafe { libc::kill(pid, signal) };
+                        let until = Instant::now() + Duration::from_secs(3);
+                        while same_owner() && Instant::now() < until {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
                     }
-                    if TcpStream::connect(("127.0.0.1", self.port)).is_ok() {
-                        failures.push("detached daemon did not stop".into());
+                    if same_owner() {
+                        failures.push(format!(
+                            "Detached daemon PID {pid} did not stop after SIGKILL"
+                        ));
                     }
                 }
             }

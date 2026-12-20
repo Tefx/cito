@@ -3,6 +3,13 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 const html = readFileSync(0, 'utf8');
+const policies = [...html.matchAll(/<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]+)"\s*>/gi)];
+assert.equal(policies.length, 1);
+assert.ok(policies[0].index < html.indexOf('<script>'), 'CSP must precede executable content');
+assert.deepEqual(policies[0][1].split(';').map(s => s.trim()).filter(Boolean).sort(), [
+  "base-uri 'none'", "default-src 'none'", "form-action 'none'",
+  "script-src 'unsafe-inline'", "style-src 'unsafe-inline'",
+]);
 let activeElement;
 class Element {
   children = []; textContent = ''; disabled = false;
@@ -19,17 +26,40 @@ const el = id => elements.get(id);
 const frames = [];
 let receive, tick, resolveCopy, rejectCopy, requestTimeout;
 const waitForHost = () => new Promise(setImmediate);
-const parent = {postMessage: f => frames.push(f)};
-const boot = () => vm.runInNewContext(html.match(/<script>([\s\S]+?)<\/script>/)[1], {
+const hostOrigin = 'https://host.example.com';
+let expectedTarget;
+const parent = {postMessage(frame, target) {
+  assert.equal(target, expectedTarget, frame.method ?? `reply ${frame.id}`);
+  frames.push(frame);
+}};
+const boot = () => {
+  expectedTarget = '*';
+  return vm.runInNewContext(html.match(/<script>([\s\S]+?)<\/script>/)[1], {
   window:{parent, addEventListener:(_,cb) => {receive = cb;}},
   document:{getElementById:el,createElement:() => new Element()}, Option:Element,
   navigator:{clipboard:{writeText:() => new Promise((resolve,reject) => {resolveCopy = resolve; rejectCopy = reject;})}},
   setTimeout(cb){ requestTimeout = cb; }, clearTimeout(){}, setInterval(cb){ tick = cb; }, clearInterval(){ tick = null; }
-});
+  });
+};
 boot();
-const emit = f => receive({source:parent,origin:'https://host.example.com',data:{jsonrpc:'2.0',...f}});
-const reply = async (request, result) => { emit({id:request.id,result}); await waitForHost(); };
-await reply(frames.shift(), {hostCapabilities:{message:{}}});
+const emit = (f, envelope = {}) => receive({source:parent,origin:hostOrigin,data:{jsonrpc:'2.0',...f},...envelope});
+const reply = async (request, result) => {
+  if (request.method === 'ui/initialize') expectedTarget = hostOrigin;
+  emit({id:request.id,result}); await waitForHost();
+};
+const init = frames.shift();
+assert.equal(init.method,'ui/initialize');
+const fakeHost = {id:init.id,result:{hostCapabilities:{}}};
+const foreign = 'https://other.example.com';
+// A sibling window cannot finish initialization, and an unrelated reply from
+// the parent cannot establish its origin before the correlated initialize reply.
+emit(fakeHost,{source:{},origin:foreign});
+emit({...fakeHost,id:999},{origin:foreign});
+emit({...fakeHost,jsonrpc:'1.0'},{origin:foreign});
+await waitForHost();
+assert.deepEqual(frames,[]);
+assert.equal(tick,undefined);
+await reply(init, {hostCapabilities:{message:{}}});
 assert.equal(frames.shift().method,'ui/notifications/initialized');
 const nodes = ['A','B'].map(session => ({session,listener_id:session,binding_generation:1,
   scoped_id:'work:c_'+session,display_address:'work:alice/mcp#'+session}));
@@ -41,6 +71,17 @@ const choose = session => { el('sessions').value = session; el('sessions').oncha
 const second = choose('B'), third = choose('A');
 const state = text => ({structuredContent:{acked_signal_ids:[],expired_signal_ids:[],unread_signals:[{seq:1,signal_ref:text,
   message:text,wake_prompt:'Wake: '+text,trust:'untrusted'}],total_unread_count:1,route_trust:'untrusted'}});
+const beforeUntrusted = el('summary').textContent;
+for (const envelope of [{origin:foreign},{origin:'null'},{source:{}}]) {
+  emit({id:third.id,result:state('foreign result')},envelope);
+  emit({method:'ui/notifications/tool-result',params:{structuredContent:{ok:true,nodes,session:'B'}}},envelope);
+  emit({id:99,method:'ui/resource-teardown'},envelope);
+}
+await waitForHost();
+assert.deepEqual(frames,[]);
+assert.equal(el('summary').textContent,beforeUntrusted);
+assert.equal(el('signals').children.length,0);
+assert.equal(el('sessions').value,'A');
 await reply(third,state('current'));
 await reply(first,state('stale A'));
 await reply(second,state('stale B'));

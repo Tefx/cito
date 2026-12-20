@@ -637,12 +637,22 @@ fn update_recovery_retries_the_failed_operation_and_delivery_mode_requires_resta
     control(&f, p, "settings_tab:channels");
     control(&f, p, "edit_hub_service:channel");
     pick(&f, p, "channel_delivery_mode:channel", "outbound_only");
+    assert_eq!(
+        inspect(&f, p).settings("channel_delivery_mode:channel")["selected_id"],
+        "outbound_only"
+    );
     control(&f, p, "settings_tab:apps");
     update["progress"] = json!("staged");
     update["restart_request"] = json!("approval");
     push(&update);
-    assert!(inspect(&f, p).settings("update_confirmation").is_object());
-    assert_eq!(f.frames_for(p, "confirm_staged_restart").count(), 0);
+    let staged = inspect(&f, p);
+    assert_eq!(
+        f.frames_for(p, "confirm_staged_restart")
+            .collect::<Vec<_>>(),
+        Vec::<Value>::new(),
+        "A delivery-mode draft must not be discarded by automatic restart approval"
+    );
+    assert!(staged.settings("update_confirmation").is_object());
     control(&f, p, "close_updates");
     assert_eq!(
         inspect(&f, p).settings("open_updates")["text"],
@@ -1311,7 +1321,9 @@ fn verify_late_lookup_settlement(transition: &str) {
         caller,
     );
     wait(|| !f.rows("SELECT signal_id FROM local_signals").is_empty());
-    let ui = f.spawn(test_ui_binary(), &[], &[("CITO_UI_RECEIPT_TIMEOUT", "1.0")]);
+    // Leave time to observe the pending receipt under nextest's default load.
+    // The independent composer clock still drives the 30-minute boundary.
+    let ui = f.spawn(test_ui_binary(), &[], &[("CITO_UI_RECEIPT_TIMEOUT", "3")]);
     let live = f.snapshot();
     f.send(ui, live.clone());
     f.send(ui, json!({"op":"test_open_panel","mode":"activity"}));
@@ -3087,7 +3099,7 @@ fn identical_channel_and_operation_diagnostics_keep_separate_owners() {
     ] {
         let text = &mounted.settings(id)["text"];
         assert!(text.as_str().is_some_and(|s| !s.is_empty()));
-        send_companion(
+        send_ui_fixture(
             &f,
             p,
             json!({"op":"error","source_op":"set_launch_at_login","error":text}),
@@ -3099,7 +3111,7 @@ fn identical_channel_and_operation_diagnostics_keep_separate_owners() {
     // The delivery summary is not evidence of an inventory read, even with identical copy.
     cfg["channel_inventory_error"] = mounted.settings("inbox_control_summary")["text"].clone();
     cfg["channels"][0]["warning"] = json!(false);
-    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
     let changed = inspect(&f, p);
     assert_eq!(
         changed.settings("channel_inventory_error")["text"],

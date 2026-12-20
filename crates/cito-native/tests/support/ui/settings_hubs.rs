@@ -1807,8 +1807,8 @@ fn passive_hub_readiness_never_claims_an_operation_banner_by_wording() {
         });
         work["error"] = json!(reason.map(|_| "Access denied"));
         work["capabilities"] = json!({"auth_reason":reason});
-        send_companion(&f, p, json!({"op":"settings","settings":cfg}));
-        send_companion(
+        send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
+        send_ui_fixture(
             &f,
             p,
             json!({"op":"error","source_op":"hub_action","hub":"work","error":detail}),
@@ -1835,7 +1835,7 @@ fn passive_hub_readiness_never_claims_an_operation_banner_by_wording() {
         form.settings("settings_error_label")["text"],
         "Hub unavailable."
     );
-    send_companion(
+    send_ui_fixture(
         &f,
         p,
         json!({"op":"error","source_op":"setup_save_hub","error":"Hub unavailable."}),
@@ -1872,7 +1872,7 @@ fn work_sign_in_banner_is_not_owned_by_the_personal_settings_row() {
     let suffix = format!(" · {error}");
 
     cfg["hubs"][0]["error"] = json!(error);
-    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
     send_ui_fixture(&f, p, receipt.clone());
     let foreign = inspect(&f, p);
     let row_has_error = |view: &Value, hub: &str| {
@@ -1887,7 +1887,7 @@ fn work_sign_in_banner_is_not_owned_by_the_personal_settings_row() {
     assert_eq!(foreign.settings("settings_error_label")["text"], error);
 
     cfg["hubs"][1]["error"] = json!(error);
-    send_companion(&f, p, json!({"op":"settings","settings":cfg}));
+    send_ui_fixture(&f, p, json!({"op":"settings","settings":cfg}));
     let blocked = inspect(&f, p);
     assert!(blocked.settings("settings_hub_status:work")["text"]
         .as_str()
@@ -1902,7 +1902,7 @@ fn work_sign_in_banner_is_not_owned_by_the_personal_settings_row() {
     assert_ne!(receipt["request_id"], auto["request_id"]);
     cfg["hubs"][1]["status"] = json!("connected");
     cfg["hubs"][1]["auto_listen"] = auto["enabled"].clone();
-    send_companion(
+    send_ui_fixture(
         &f,
         p,
         json!({"op":"settings","settings":cfg,"hub":"work","source_op":"set_auto_listen",

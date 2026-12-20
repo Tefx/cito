@@ -237,7 +237,9 @@ impl<'a> ClosedLoop<'a> {
     }
     #[track_caller]
     fn until(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(24);
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_secs(24);
+        let mut interval = Duration::from_millis(15);
         loop {
             let s = self.inspect();
             if predicate(&s) {
@@ -255,7 +257,10 @@ impl<'a> ClosedLoop<'a> {
                 s.settings("add_hub_error")["text"],
                 s.settings("settings_error_label")["text"]
             );
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            // Most frames arrive immediately. Back off when waiting on a daemon
+            // refresh rather than continuously traversing the AppKit view tree.
+            std::thread::sleep(interval.min(deadline.saturating_duration_since(Instant::now())));
+            interval = (interval * 2).min(Duration::from_millis(100));
         }
     }
     fn control(&mut self, id: &str) {
@@ -600,19 +605,14 @@ fn send_fixture(f: &Fixture, p: usize, mut frame: Value) {
             }
         }
     }
-    send_companion(f, p, frame);
+    send_ui_fixture(f, p, frame);
 }
 
-fn send_companion(f: &Fixture, p: usize, mut frame: Value) {
-    complete_fixture_fleet(&mut frame);
-    cito_native::daemon::project_companion_frame(&mut frame, &f.home);
-    f.send(p, frame);
-}
-
-/// Complete synthetic state fixtures at the Fleet wire seam, not in the companion.
-/// Daemon relay and closed-loop tests continue to use unmodified producer frames.
+/// Route synthetic daemon inputs through the production companion presentation.
+/// Relay and closed-loop tests already receive projected producer frames.
 fn send_ui_fixture(f: &Fixture, p: usize, mut frame: Value) {
     complete_fixture_fleet(&mut frame);
+    cito_native::daemon::project_companion_frame(&mut frame, &f.home);
     f.send(p, frame);
 }
 
@@ -638,45 +638,30 @@ fn complete_fixture_fleet(frame: &mut Value) {
                 .map(|row| (row, false)),
         )
         .filter(|(row, _)| row["harness"] != "human" && row["is_self_principal"] != false)
-        .map(|(row, local)| fixture_fleet_route(row, local))
+        .map(|(row, local)| {
+            // Fill omitted source coordinates in the terse UI scenarios; the
+            // daemon's device projector owns the resulting companion fields.
+            let mut node = row.clone();
+            let hub = row["hub"].as_str().unwrap_or("personal");
+            node["hub"] = json!(hub);
+            let id = row["scoped_id"].as_str().or(row["public_id"].as_str()).unwrap_or_default();
+            let prefix = format!("{hub}:");
+            node["scoped_id"] = json!(format!("{prefix}{}", id.strip_prefix(&prefix).unwrap_or(id)));
+            node["is_self_principal"] = json!(true);
+            for key in ["can_pin", "can_rename", "can_stop", "can_set_scope"] {
+                if node.get(key).is_none() {
+                    node[key] = json!(true);
+                }
+            }
+            let host = if local { "this-mac" } else { row["host_id"].as_str().unwrap_or("remote") };
+            let name = row["host_name"].as_str().unwrap_or(if local { "This Mac" } else { "Laptop" });
+            let attachment = json!({"channel_id":format!("{host}:{}", row["harness"].as_str().unwrap_or_default()),"location":"device","host_id":host,"host_name":name,"display_name":name,"availability":row["availability"].as_str().unwrap_or("ACTIVE"),"is_local":local});
+            cito_native::daemon::DaemonService::project_fleet_device(
+                node, attachment, row["listen_mode"].as_str().unwrap_or("manual"), name, row["can_message"] != false, local,
+            )
+        })
         .collect();
     frame["fleet"] = json!(fleet);
-}
-
-fn fixture_fleet_route(row: &Value, local: bool) -> Value {
-    let hub = row["hub"].as_str().unwrap_or("personal");
-    let public_id = row["scoped_id"]
-        .as_str()
-        .unwrap_or_else(|| row["public_id"].as_str().unwrap_or_default());
-    let scoped_id = if public_id.starts_with(&format!("{hub}:")) {
-        public_id.to_owned()
-    } else {
-        format!("{hub}:{public_id}")
-    };
-    let mut entry = row.clone();
-    entry["hub"] = json!(hub);
-    entry["scoped_id"] = json!(scoped_id);
-    entry["host_id"] = json!(if local {
-        "this-mac"
-    } else {
-        row["host_id"].as_str().unwrap_or("remote")
-    });
-    entry["host_name"] =
-        json!(row["host_name"]
-            .as_str()
-            .unwrap_or(if local { "This Mac" } else { "Laptop" }));
-    entry["listen_mode"] = json!(row["listen_mode"].as_str().unwrap_or("manual"));
-    entry["is_local"] = json!(local);
-    entry["is_self_principal"] = json!(true);
-    entry["availability"] = json!(row["availability"].as_str().unwrap_or("ACTIVE"));
-    entry["attachments"] = row["attachments"]
-        .as_array()
-        .map_or(json!([]), |_| row["attachments"].clone());
-    entry["can_message"] = json!(!local && row["can_message"] != false);
-    for key in ["can_pin", "can_rename", "can_stop", "can_set_scope"] {
-        entry[key] = json!(local && row[key] != false);
-    }
-    entry
 }
 fn peer(id: &str) -> Value {
     json!({"hub":"personal","listener_id":format!("c_{id}"),"display_address":format!("bob/fixture#{}", &cito_native::core::identity::hash(id)[..4]),"public_id":id,"scoped_id":format!("personal:{id}"),"user":"bob","host_id":"remote","host_name":"laptop","harness":"fixture","title":id,"about":"Schema work","repo":"acme/service","branch":"main","scope":"workspace","last_seen_at":"2030-01-01T00:00:00Z","is_self_principal":false,"channels":["laptop"]})
