@@ -90924,7 +90924,7 @@ phases:
   - id: v115.daemon-liveness-and-mutations
     name: Harden Daemon Mutations, Lock-Free Teardown, Bounded Projections/Mailboxes
       & Fallible Threads (B1-13, B1-17..B1-19 Daemon)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-13 Daemon Mutations & Recovery]:\n  1. Persist\
       \ Hub rename intent so interrupted renames complete SQLite and credential migration\
@@ -90982,6 +90982,33 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-20T19:34:02.882619Z'
+    done_at: '2026-12-20T20:10:12.251330+00:00'
+    evidence: "## Deliverables & Receipts (v115.daemon-liveness-and-mutations)\n-\
+      \ Commit SHA: `cd17d1246a4a8309820f7969099a1681f00c145d` (fast-forwarded onto\
+      \ ux/experience-rebuild; worktree and branch removed, RECLAIMED_KB=2920188;\
+      \ CodeGraph synced).\n- diffstat: 25 files changed, 1621 insertions, 572 deletions\
+      \ (incl. pre-authorized disjoint single-authority edits: main.rs, core/config.rs,\
+      \ core/registration.rs, core/host_hub.rs). Version unchanged at 0.32.0.\n- Findings\
+      \ closed (B1-13/17/18/19 Daemon):\n  - B1-13: journaled Hub rename recovery,\
+      \ case-safe credential removal, damaged-config recovery (reset_hubs_locked),\
+      \ decoupled disconnect_all/stop_sharing, strict boolean admission (validate_hub_flags),\
+      \ partial-purge committed:true receipts.\n  - B1-17: bounded accept & wake processing;\
+      \ DNS, plugin teardown, and shared-listener drain outside DaemonService lock.\n\
+      \  - B1-18: escaped-wire byte budget for cito_find, bounded UiMailbox, unknown-Hub\
+      \ diagnostic map rejection.\n  - B1-19: fallible thread::Builder::spawn (0 bare\
+      \ thread::spawn calls), token-fenced remote registration compensation, Auto-Listen\
+      \ retirement & revision fences, nonblocking open_settings refresh.\n  - Cross-wave\
+      \ integration: cancellable MCP POST transport (http_post_mcp_cancellable), read-only\
+      \ CLI loading & snapshots, canonical ensure_host_id provisioning, self-send\
+      \ rejection before implicit enrollment. Preserved v119 config-first commit_login_item,\
+      \ read-only login load, and caller-env browser behavior.\n- Verification commands\
+      \ & results (senior-engineer c40b9287):\n  - `cargo fmt --check && git diff\
+      \ --check`: PASS (2.609s)\n  - `cargo clippy --workspace --all-targets -- -D\
+      \ warnings`: PASS (10.090s)\n  - Requested workspace lib cone: 230 passed, 0\
+      \ failed, 1 ignored (11.944s)\n  - `cargo test --locked --bin cito-native`:\
+      \ 9 passed (3.254s)\n  - v119 compat (login/systemd/LaunchAgent/host-id/loopback):\
+      \ 10 passed (0.288s); 0 bare thread::spawn.\n- Gaps / notes: live Linux systemd\
+      \ service-manager execution not run here (macOS host)."
   - id: v115.domain-b-tests-and-consolidation
     name: Add Domain B Integration Tests (B1-13, B1-14, B1-17..B1-19) & Run V115 Consolidation
       Barrier
