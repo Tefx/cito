@@ -93071,7 +93071,7 @@ phases:
       \ `site-clipboard.mjs`): 42 passed, 0 failed."
   - id: v119.fix-gate-2
     name: Fix Gate-2 Linux CLI Status Test Expectation in mcp_and_inbox.rs (v119)
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -93135,3 +93135,5 @@ phases:
     depends_on:
     - v119.fix-gate-1
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-20T19:21:39.342834Z'
