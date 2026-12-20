@@ -91182,7 +91182,85 @@ phases:
     - src/macos/MessageReaderView.swift
     depends_on:
     - v115.domain-b-tests-and-consolidation
+    - v115.fix-consolidation-1
     agent: gate-reviewer
+  - id: v115.fix-consolidation-1
+    name: Fix CLI Hub Removal Ordering & Gate CITO_UI_HEADLESS Out of Release 0.32.0
+      Binaries
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [F1 — CLI Hub Removal Reconciliation (`crates/cito-native/src/core/setup/cli.rs:1215`,
+      `crates/cito-native/src/core/daemon/http_actions/prepare.rs:431`)]: Reconcile
+      config-save and daemon `setup_remove_hub` ordering/resolution so CLI Hub removal
+      purges only the removed Hub across daemon reload and restart and allows dual-default-hub
+      alias CLI removal and restart without `Unknown hub` errors; `cli_removal_purges_only_removed_hub_across_reload_and_restart`
+      and `dual_default_hub_aliases_allow_cli_removal_and_restart` pass cleanly with
+      zero weakened assertions.
+
+      - [F2 — Release Marker Exclusion & 0.32.0 Release Re-Staging (`crates/cito-native/src/core/host_hub.rs:106`,
+      `crates/cito-native/src/core/setup/relocation.rs:122`)]: Gate `CITO_UI_HEADLESS`
+      out of release binaries (`#[cfg(any(test, debug_assertions))]`), rebuild release
+      `0.32.0` artifacts (`bin/cito-native-darwin-arm64`, `bin/cito-ui-darwin-arm64`,
+      `plugins/*/bin/**`), and verify `0/0` `CITO_UI_HEADLESS`, `0/0` `HeadlessOracle`,
+      `0/0` `CITO_UI_RECEIPT_TIMEOUT`, `0/0` `CITO_ALLOW_HTTP_OIDC_LOOPBACK`, `8/8`
+      strict `codesign`, and isolated signed-package smoke.
+
+
+      Boundary:
+
+      - Owner: senior-engineer on branch `ux/experience-rebuild` only (version `0.32.0`
+      unchanged; `v1..v114` and `v116..v119` untouched).
+
+      - scope.allowed_paths: ["crates/cito-native/src/core/setup/cli.rs", "crates/cito-native/src/core/daemon/http_actions/prepare.rs",
+      "crates/cito-native/src/core/host_hub.rs", "crates/cito-native/src/core/setup/relocation.rs",
+      "crates/cito-native/src/core/setup/tests.rs", "crates/cito-native/src/core/daemon/tests.rs",
+      "bin/cito-native-darwin-arm64", "bin/cito-ui-darwin-arm64", "plugins/*/bin/**"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.toml",
+      "src/macos/**", "packaging/**"]
+
+      - Rollback class: git revert of worktree commit.
+
+
+      Admit:
+
+      - Both targeted CLI Hub removal native tests and unit tests in `setup::tests`
+      / `daemon::tests` pass with zero weakened assertions; `cargo fmt --check`, `git
+      diff --check`, and `cargo clippy --workspace --all-targets -- -D warnings` pass;
+      rebuilt release `0.32.0` artifacts verify `0/0` `CITO_UI_HEADLESS`, `0/0` `HeadlessOracle`,
+      `0/0` `CITO_UI_RECEIPT_TIMEOUT`, `0/0` `CITO_ALLOW_HTTP_OIDC_LOOPBACK`, `8/8`
+      strict `codesign`, and isolated signed-package smoke.
+
+
+      Recovery:
+
+      - Stop and report exact counterexamples if either fix requires modifying paths
+      outside `scope.allowed_paths` or conflicts with `v115` invariants.'
+    verification: cargo fmt --check && git diff --check && cargo clippy --workspace
+      --all-targets -- -D warnings && cargo test --locked --workspace --lib --bins
+      core::setup::tests core::daemon::tests && cargo nextest run --locked --test
+      native -E 'test(cli_removal_purges_only_removed_hub_across_reload_and_restart)
+      | test(dual_default_hub_aliases_allow_cli_removal_and_restart)' && cargo build
+      --locked --release && verify 0/0 CITO_UI_HEADLESS/HeadlessOracle/CITO_UI_RECEIPT_TIMEOUT/CITO_ALLOW_HTTP_OIDC_LOOPBACK,
+      8/8 strict codesign, and isolated signed-package smoke
+    refs:
+    - crates/cito-native/src/core/setup/cli.rs
+    - crates/cito-native/src/core/daemon/http_actions/prepare.rs
+    - crates/cito-native/src/core/host_hub.rs
+    - crates/cito-native/src/core/setup/relocation.rs
+    - crates/cito-native/src/core/setup/tests.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    depends_on:
+    - v115.domain-b-tests-and-consolidation
+    agent: senior-engineer
 - id: v116
   name: 'V116 Domain C Remediation: Channels, Telegram, Webhooks & Built-in Plugins
     (B1-15, B1-16) [REQUIRES_SKILL: dse-closure]'
