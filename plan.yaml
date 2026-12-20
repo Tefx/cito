@@ -88591,7 +88591,7 @@ phases:
   - id: v113.core-scc-breakup
     name: Break 19-Module core/ Production SCC, Extract Leaf Primitives & Remove discover_hub_config
       Facade (B2-01, B2-03 cliFlag, B2-06 partial)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B2-01 DECOUPLE] Break the 19-module crates/cito-native/src/core/\
       \ production SCC (`core/plugins.rs:1-2,1189-1712`, `daemon/host_hub.rs:393`,\
@@ -88648,6 +88648,43 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-20T08:23:11.495386Z'
+    done_at: '2026-12-20T08:39:05.996243+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 7432419a81889d611b4832e3da543fc7eb5b8de7 (fast-forwarded onto ux/experience-rebuild;
+      worktree .vectl/worktrees/v113-core-scc-breakup and branch v113-core-scc-breakup
+      removed, RECLAIMED_KB=2068988).
+
+
+      Changes verified via git diff 07b8b36d..7432419a:
+
+      - B2-01 / B2-03: Extracted core/primitives.rs (CITO_VERSION, parse_semver, URL/name
+      validation, single shared cliFlag reserved-word predicate), core/http_client.rs,
+      core/signals.rs, core/update_work.rs, core/daemon/host_server.rs; relocated
+      core/daemon/host_hub.rs -> core/host_hub.rs; removed `pub use super::config::*`
+      from core/plugins.rs and replaced wildcard re-exports with explicit acyclic
+      imports across 26 modules / 42 files.
+
+      - B2-06 partial: Removed production `discover_hub_config` facade from core/config.rs
+      (kept #[cfg(test)] pub(crate) re-export at core/config.rs:1264 solely because
+      tests/hub/auth_cases.rs:924 is compiled via #[path] in unit tests).
+
+
+      Verification (senior-engineer bd844318):
+
+      - Python Tree-sitter AST SCC check: 0 production SCCs > 1 (down from 19-module
+      SCC; 26 modules, 42 files, 88 use edges / 128 qualified edges).
+
+      - cargo fmt --check: PASS.
+
+      - cargo clippy --workspace --all-targets -- -D warnings: PASS (0 warnings).
+
+      - cargo test --locked --workspace --lib -- core::: 712 passed, 6 ignored, 0
+      failed.
+
+      - cargo test --locked --test native --no-run: PASS.
+
+      - Scope & git diff --check: PASS, clean working tree.'
   - id: v113.swift-monoliths-and-state
     name: Split 5 Swift Monoliths, Fold Swift Flag Soup/Ghost States & Coalesce UI
       Hot-Paths (B2-02 Swift, B2-04 Swift, B2-05 Swift)
