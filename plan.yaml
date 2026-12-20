@@ -91027,7 +91027,7 @@ phases:
   - id: v115.domain-b-tests-and-consolidation
     name: Add Domain B Integration Tests (B1-13, B1-14, B1-17..B1-19) & Run V115 Consolidation
       Barrier
-    status: pending
+    status: claimed
     description: 'step_type: consolidation
 
       repo_change_policy: modifies_repo
@@ -91102,6 +91102,8 @@ phases:
     - v115.swift-reader-linear-pass
     - v115.daemon-liveness-and-mutations
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-20T20:10:54.892636Z'
   - id: v115.gate
     name: 'Phase Gate (FULL): Verify Domain B Remediation (B1-13, B1-14, B1-17..B1-19)
       & Protected Invariants (no_repo_change)'
