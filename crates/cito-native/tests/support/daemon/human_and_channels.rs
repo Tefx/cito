@@ -2463,15 +2463,15 @@ fn ui_ipc_actions_mutate_real_state_and_only_sandbox_host_services() {
         })
     });
     f.action_ok(json!({"op":"set_launch_at_login","enabled":true}));
-    assert!(f
-        .home
-        .join("Library/LaunchAgents/com.tefx.cito.daemon.plist")
-        .exists());
+    #[cfg(target_os = "macos")]
+    let items = [cito_native::setup::launch_agent_plist_path(&f.home)];
+    #[cfg(target_os = "linux")]
+    let items = login_unit(&f.home.join(".config"));
+    assert!(items.iter().all(|path| path.is_file()));
     f.action_ok(json!({"op":"set_launch_at_login","enabled":false}));
-    assert!(!f
-        .home
-        .join("Library/LaunchAgents/com.tefx.cito.daemon.plist")
-        .exists());
+    assert!(items
+        .iter()
+        .all(|path| !path.exists() && !path.is_symlink()));
     let p = port();
     f.action_ok(
         json!({"op":"set_host_hub","enabled":true,"port":p,"bind":"127.0.0.1","auth_mode":"none"}),

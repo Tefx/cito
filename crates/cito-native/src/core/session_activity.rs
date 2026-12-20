@@ -1093,12 +1093,45 @@ impl SessionActivity {
                 intent.badge = None;
                 (badge.sent.as_ref() != Some(&intent)).then(|| {
                     (
-                        badge.plugin.clone(),
+                        &badge.plugin,
                         badge_request(&self.state_dir, &self.env, &intent),
                     )
                 })
             })
             .collect();
+        Self::clear_badges(&clears)
+    }
+
+    /// Offline retirement has no running receivers. Clear once per endpoint,
+    /// using the newest binding first, without starting discovery or retries.
+    pub(super) fn clear_retired_badges(&self, retired: &[Value]) -> Result<(), String> {
+        let mut seen = std::collections::BTreeSet::new();
+        let clears: Vec<_> = retired
+            .iter()
+            .filter_map(|row| {
+                let target = Target::of(row);
+                let provider = self
+                    .discovery
+                    .iter()
+                    .find(|p| p.plugin.id == target.harness)?;
+                if !provider.plugin.supports_badges() || !seen.insert(target) {
+                    return None;
+                }
+                let intent = Intent {
+                    session_id: string(row, "session_id").into(),
+                    endpoint_pid: endpoint_pid(row),
+                    badge: None,
+                };
+                Some((
+                    &provider.plugin,
+                    badge_request(&self.state_dir, &self.env, &intent),
+                ))
+            })
+            .collect();
+        Self::clear_badges(&clears)
+    }
+
+    fn clear_badges(clears: &[(&PluginDescriptor, Value)]) -> Result<(), String> {
         let mut errors = Vec::new();
         let deadline = Instant::now() + BADGE_TIMEOUT;
         for chunk in clears.chunks(MAX_WORKERS) {

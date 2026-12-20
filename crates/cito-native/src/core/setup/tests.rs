@@ -16,16 +16,15 @@ use std::{
     time::Duration,
 };
 
+const SAMPLE_DRIVER: &str =
+    "#!/bin/sh\nread -r request\nprintf '{\"ok\":true,\"actions\":[]}\\n'\n";
+
 fn fixture() -> (PathBuf, LoadedPlugins) {
     let root = env::temp_dir().join(format!("cito-setup-test-{}", random_hex(8)));
     let plugin_dir = root.join("plugins/sample");
     fs::create_dir_all(plugin_dir.join("bin")).unwrap();
     fs::write(plugin_dir.join("plugin.json"), r#"{"id":"sample","kind":"agent-harness","displayName":"Sample","command":["./bin/sample"]}"#).unwrap();
-    fs::write(
-        plugin_dir.join("bin/sample"),
-        "#!/bin/sh\nprintf '{\"ok\":true,\"actions\":[]}\\n'\n",
-    )
-    .unwrap();
+    fs::write(plugin_dir.join("bin/sample"), SAMPLE_DRIVER).unwrap();
     fs::set_permissions(
         plugin_dir.join("bin/sample"),
         fs::Permissions::from_mode(0o755),
@@ -68,7 +67,7 @@ fn setup_status_projects_only_public_hub_settings() {
 #[test]
 fn setup_status_reports_inspection_errors_instead_of_false_absence() {
     let (root, plugins) = fixture();
-    fs::write(plugins.plugins[0].plugin_dir.join("bin/sample"), "#!/bin/sh\nprintf '%s\\n' '{\"ok\":false,\"error_code\":\"PLUGIN_EXEC_FAILED\",\"message\":\"Inspection timed out (os error 60)\"}'\n").unwrap();
+    fs::write(plugins.plugins[0].plugin_dir.join("bin/sample"), "#!/bin/sh\nread -r request\nprintf '%s\\n' '{\"ok\":false,\"error_code\":\"PLUGIN_EXEC_FAILED\",\"message\":\"Inspection timed out (os error 60)\"}'\n").unwrap();
     let result = cli_child(&root, &root, &["--status"]);
     let output = String::from_utf8_lossy(&result.stdout);
     assert!(result.status.success(), "{:?}", result);
@@ -92,10 +91,14 @@ fn setup_status_reports_inspection_errors_instead_of_false_absence() {
     ] {
         let mut response = json!({"ok":true,"installed":true,"configured":false,"paths":[]});
         response[key] = value;
-        fs::write(&driver, format!("#!/bin/sh\necho '{response}'\n")).unwrap();
+        fs::write(
+            &driver,
+            format!("#!/bin/sh\nread -r request\necho '{response}'\n"),
+        )
+        .unwrap();
         assert!(try_inspect_plugin_setup(plugin).unwrap_err().contains(key));
     }
-    fs::write(&driver,"#!/bin/sh\necho '{\"ok\":true,\"actions\":[{\"target\":\"sample\",\"status\":\"warning\",\"path\":\"settings\",\"detail\":\"fixture\"}]}'\n").unwrap();
+    fs::write(&driver,"#!/bin/sh\nread -r request\necho '{\"ok\":true,\"actions\":[{\"target\":\"sample\",\"status\":\"warning\",\"path\":\"settings\",\"detail\":\"fixture\"}]}'\n").unwrap();
     assert!(remove_plugin_setup(plugin).unwrap_err().contains("status"));
     fs::remove_dir_all(root).unwrap();
 }
@@ -365,6 +368,7 @@ fn cli_child(home_dir: &Path, state_dir: &Path, args: &[&str]) -> std::process::
         .unwrap()
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn app_bundle_permissions_are_public_under_private_umask() {
     let (root, _) = fixture();
@@ -545,6 +549,7 @@ fn moved_bundle_daemon_remains_verifiable_through_rebuild() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn app_bundle_rejects_invalid_signing_identity() {
     let (root, _) = fixture();
@@ -601,6 +606,7 @@ fn app_bundle_preview_rejects_unreadable_inputs_and_non_directory_destinations()
     fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn app_bundle_rejects_plugin_copy_failure() {
     let (root, _) = fixture();
@@ -656,7 +662,9 @@ fn cli_dry_run_guards_build_uninstall_and_disable() {
             "--json",
             "--dry-run",
             "--status",
+            #[cfg(target_os = "macos")]
             "--build-app",
+            #[cfg(target_os = "macos")]
             "unreachable.app",
         ],
     );
@@ -664,6 +672,7 @@ fn cli_dry_run_guards_build_uninstall_and_disable() {
     let text = String::from_utf8(status.stdout).unwrap();
     assert!(text.contains("configExists") && !text.contains("unreachable.app"));
     for args in [
+        #[cfg(target_os = "macos")]
         vec!["--dry-run", "--build-app"],
         vec!["--dry-run", "--uninstall", "--purge-data"],
         vec!["--dry-run", "--disable", "sample"],
@@ -684,8 +693,9 @@ fn cli_rejects_conflicting_setup_operations_before_writes() {
     let (root, _) = fixture();
     let state = root.join("state");
     for args in [
-        ["--build-app", "--uninstall"].as_slice(),
-        &["--dry-run", "--status", "--uninstall"],
+        #[cfg(target_os = "macos")]
+        &["--build-app", "--uninstall"][..],
+        &["--dry-run", "--status", "--uninstall"][..],
         &["--login-item", "--no-login-item"],
         &["--no-share-hub", "--share-hub"],
         &["--enable=sample", "--disable=sample"],
@@ -705,6 +715,7 @@ fn cli_rejects_conflicting_setup_operations_before_writes() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn cli_build_app_matches_dry_run_with_separate_home_and_state() {
     let (root, _) = fixture();
@@ -799,7 +810,10 @@ fn cli_uninstall_covers_state_and_home_bundles_without_duplicate_actions() {
                     if symlink {
                         std::os::unix::fs::symlink(&outside, target).unwrap();
                     } else {
-                        // Purge requires a real, signed Cito bundle rather than just the name.
+                        // Only macOS can establish ownership with a signed bundle.
+                        #[cfg(not(target_os = "macos"))]
+                        fs::create_dir(target).unwrap();
+                        #[cfg(target_os = "macos")]
                         build_mac_app_bundle_native(
                             target.to_str(),
                             &state,
@@ -831,13 +845,14 @@ fn cli_uninstall_covers_state_and_home_bundles_without_duplicate_actions() {
                 assert_eq!(backup.exists(), !purge);
                 assert!(lock.exists(), "Keep the config writer inode");
                 for target in &targets {
-                    assert_eq!(fs::symlink_metadata(target).is_err(), symlink || purge);
+                    let removed = cfg!(target_os = "macos") && (symlink || purge);
+                    assert_eq!(fs::symlink_metadata(target).is_err(), removed);
                     assert_eq!(
                         actions
                             .iter()
                             .filter(|a| a["path"] == json!(target))
                             .count(),
-                        usize::from(symlink || purge)
+                        usize::from(removed)
                     );
                 }
                 assert_eq!(
@@ -1269,7 +1284,7 @@ fn shim_install_stages_only_builtins_and_preserves_external_sources() {
     assert!(is_staged_plugin_intact(&installed, &external));
     assert_eq!(
         fs::read(external.plugin_dir.join("bin/sample")).unwrap(),
-        b"#!/bin/sh\nprintf '{\"ok\":true,\"actions\":[]}\\n'\n"
+        SAMPLE_DRIVER.as_bytes()
     );
     let mut names = fs::read_dir(installed.join("bin"))
         .unwrap()
@@ -1759,6 +1774,7 @@ fn staging_and_purge_protect_profile_identity_and_foreign_bundles() {
     let app = state.join("Applications/Cito.app");
     fs::create_dir_all(&app).unwrap();
     fs::write(app.join("sentinel"), "foreign").unwrap();
+    #[cfg(target_os = "macos")]
     assert!(build_mac_app_bundle_native(None, &state, &plugins).is_err());
     std::os::unix::fs::symlink(&state, state.join("runtime")).unwrap();
     assert!(uninstall_setup_native(&state, &profile, &root, &plugins, true).is_err());

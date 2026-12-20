@@ -105,8 +105,17 @@ jobs:
           python3 packaging/release.py check
           python3 -m unittest discover -s packaging -p 'test_*.py' -v
       - name: Lint and test the Linux workspace
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: bin/cito-test-runner
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: bin/cito-test-runner
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
+          # Tests exercise the checkout's bundled manifests. Stage native drivers
+          # in this disposable runner instead of executing the checked-in Mach-O files.
+          cargo test --workspace --locked --no-run
+          for driver in plugins/*/bin/cito-*; do
+            install -m 755 "target/debug/${driver##*/}" "$driver"
+          done
           cargo test --workspace --locked
       - name: Build the Linux release tarball
         run: python3 packaging/release.py build-linux "$RELEASE_ARCH" dist

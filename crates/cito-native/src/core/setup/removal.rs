@@ -128,11 +128,14 @@ fn retire_offline(
                         AND l.status='ACTIVE' AND l.harness<>'human' AND local_signals.binding_generation<=l.binding_generation)", &[])?;
         db.execute("DELETE FROM wake_retries WHERE (hub,listener_id) IN (
                     SELECT hub,listener_id FROM local_listeners WHERE status='ACTIVE' AND harness<>'human')", &[])?;
-        let retired = db.execute("UPDATE local_listeners SET status='UNLISTENED',updated_at=?,retirement_reason='disconnected',dispatcher_token=NULL,lease_until_ms=0
-                                  WHERE status='ACTIVE' AND harness<>'human'", &[json!(crate::plugins::now_ms())])?;
-        Ok(retired != 0)
+        let retired = db.query("SELECT harness,session_id,endpoint_pid FROM local_listeners
+                                WHERE status='ACTIVE' AND harness<>'human'
+                                ORDER BY binding_generation DESC,hub,listener_id", &[])?;
+        db.execute("UPDATE local_listeners SET status='UNLISTENED',updated_at=?,retirement_reason='disconnected',dispatcher_token=NULL,lease_until_ms=0
+                    WHERE status='ACTIVE' AND harness<>'human'", &[json!(crate::plugins::now_ms())])?;
+        Ok(retired)
     })?;
-    if !retired {
+    if retired.is_empty() {
         return Ok(Vec::new());
     }
     let mut warnings = vec![cleanup_warning(
@@ -140,12 +143,8 @@ fn retire_offline(
         dir,
         "Local bindings stopped; Hub detach could not be confirmed offline",
     )];
-    // With no live receivers, the canonical badge reconciler only clears
-    // persisted endpoints. Always settle its workers before driver removal.
-    let mut activity = SessionActivity::new(config, plugins);
-    let tick = activity.tick(&state, &[]);
-    let shutdown = activity.shutdown();
-    for error in [tick.err(), shutdown.err()].into_iter().flatten() {
+    // Settle only the newly retired endpoints before removing their drivers.
+    if let Err(error) = SessionActivity::new(config, plugins).clear_retired_badges(&retired) {
         warnings.push(cleanup_warning(
             "cito",
             dir,
@@ -370,6 +369,7 @@ pub fn uninstall_setup_native(
         actions.extend(IntegrationRemoval::preflight(plugins).apply());
 
         // Keep paths use physical parent directories, but retain symlink leaves.
+        #[cfg(target_os = "macos")]
         let physical_leaf = |p: &Path| -> Result<PathBuf, String> {
             Ok(
                 fs::canonicalize(p.parent().ok_or("Missing parent directory")?)
@@ -439,10 +439,15 @@ pub fn uninstall_setup_native(
             }
         }
 
+        // A headless installation cannot establish ownership of a macOS bundle.
+        #[cfg(not(target_os = "macos"))]
+        keep.push(resolve_app_bundle_path(None, &state)?);
+        #[cfg(target_os = "macos")]
         let app_targets = [
             resolve_app_bundle_path(None, state_dir)?,
             resolve_app_bundle_path(None, home_dir)?,
         ];
+        #[cfg(target_os = "macos")]
         for (index, app_target) in app_targets.iter().enumerate() {
             if app_targets[..index].contains(app_target) {
                 continue;
@@ -464,9 +469,7 @@ pub fn uninstall_setup_native(
                 });
             } else if purge_data && app_target.exists() {
                 let path = physical_leaf(app_target)?;
-                #[cfg(target_os = "macos")]
                 let _lock = super::bundle_install::lock_destination(path.parent().unwrap())?;
-                #[cfg(target_os = "macos")]
                 if let Err(error) = super::bundle_install::managed_target(&path) {
                     actions.push(cleanup_warning("cito", &path, &error));
                     keep.push(path);

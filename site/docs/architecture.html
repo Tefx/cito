@@ -96,6 +96,7 @@
       <nav class="task-strip" aria-label="Architecture and reference tasks">
         <a href="#addressing">Resolve a recipient</a><a href="#read-sync">Understand read state</a>
         <a href="#tool-reference">Look up MCP tools</a><a href="#cli-commands">Look up CLI syntax</a>
+        <a href="#cmd-login">Sign in to a Hub</a>
       </nav>
       <figure class="docs-figure">
         <picture>
@@ -234,6 +235,14 @@
         <div class="code-block">
         <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
         <pre tabindex="0"><code>cito status [--hub &lt;hub&gt;] [--json]</code></pre>
+        </div>
+      </article>
+      <article class="reference-card">
+        <h4 id="cmd-login"><code>cito login</code><a class="heading-anchor" href="#cmd-login" aria-label="Link to cito login">#</a></h4>
+        <p>Sign in to an enabled OIDC Hub. Omit <code>--hub</code> to use the default Hub. Use <code>--switch-account</code> to request the identity provider’s account picker. <code>--headless</code> prints a sign-in link instead of opening a browser. Linux selects this mode automatically when no display or browser override is set. See <a class="text-link" href="./guide.html#linux-cli">headless sign-in and callback forwarding</a>.</p>
+        <div class="code-block">
+          <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+          <pre tabindex="0"><code>cito login [--hub &lt;name&gt;] [--switch-account] [--headless]</code></pre>
         </div>
       </article>
       <article class="reference-card">

@@ -1,10 +1,10 @@
 use super::support::*;
 use serde_json::{json, Value};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::fs;
+#[cfg(target_os = "macos")]
+use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "macos")]
 pub(crate) fn bundled_manifests(plugins: &Path) -> Vec<(PathBuf, Value)> {
     let mut manifests: Vec<_> = fs::read_dir(plugins)
         .unwrap()
@@ -83,6 +83,7 @@ fn website_contracts_match_runtime_and_published_references() {
     let (ok, out, err) = f.command("node", &["--test", file.to_str().unwrap()], "");
     assert!(ok, "{out}\n{err}");
 }
+#[cfg(target_os = "macos")]
 #[test]
 fn release_linker_stages_production_binaries_but_never_libtest_harnesses() {
     let mut f = Fixture::new(json!({}));
@@ -265,6 +266,7 @@ fn release_linker_stages_production_binaries_but_never_libtest_harnesses() {
         .to_string_lossy()
         .contains(".tmp.")));
 }
+#[cfg(target_os = "macos")]
 #[test]
 fn debug_ui_build_reuses_fresh_output_and_release_always_rebuilds() {
     use std::{
@@ -408,7 +410,7 @@ fn release_python(f: &Fixture) -> &'static str {
 }
 
 #[test]
-fn distribution_versions_native_manifests_cask_and_signed_ui() {
+fn distribution_versions_native_manifests_and_cask() {
     let f = Fixture::new(json!({}));
     let r = root();
     let producer = r.join("packaging/release.py");
@@ -442,7 +444,13 @@ fn distribution_versions_native_manifests_cask_and_signed_ui() {
     assert_eq!(v["pi"]["extensions"], json!(["./cito-bridge.ts"]));
     assert!(v.get("dependencies").is_none());
     assert!(v.get("devDependencies").is_none());
-    let ui = r.join("bin/cito-ui-darwin-arm64");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn distribution_signed_ui() {
+    let f = Fixture::new(json!({}));
+    let ui = root().join("bin/cito-ui-darwin-arm64");
     let bytes = fs::read(&ui).unwrap();
     assert_eq!(&bytes[..4], &[0xcf, 0xfa, 0xed, 0xfe]);
     assert_eq!(&bytes[4..8], &[12, 0, 0, 1]);
@@ -512,6 +520,7 @@ fn repository_wrappers_dispatch_relocatably_and_test_runner_isolates_environment
     );
     assert_eq!(env["CITO_UI_HEADLESS"], "1");
 }
+#[cfg(target_os = "macos")]
 #[test]
 fn relocatable_signed_app_and_installed_shims_work_without_node() {
     let _desktop = desktop_serial();
@@ -625,6 +634,13 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
     fs::write(&bundled, "relocated source").unwrap();
     let obsolete = app.join("Contents/Resources/obsolete");
     fs::write(&obsolete, "retired bundle file").unwrap();
+    // Seal this fixture generation after adding its package-specific resources.
+    let (ok, out, err) = f.command(
+        "/usr/bin/codesign",
+        &["--force", "--sign", "-", app.to_str().unwrap()],
+        "",
+    );
+    assert!(ok, "{out} {err}");
     let obsolete_plugin = f.state.join("runtime/plugins/pi/obsolete");
     fs::write(&obsolete_plugin, "retired staged file").unwrap();
     let rebuild = |app: &Path, old_pid| {
@@ -1074,6 +1090,7 @@ fn finder_setup_relocation_hands_off_only_to_the_installed_bundle() {
 
 #[test]
 fn website_diagram_is_accessible_and_png_assets_decode() {
+    #[cfg(target_os = "macos")]
     let f = Fixture::new(json!({}));
     let site = root().join("site");
     let architecture = fs::read_to_string(site.join("docs/architecture.html")).unwrap();
@@ -1113,32 +1130,35 @@ fn website_diagram_is_accessible_and_png_assets_decode() {
             assert_eq!(bytes[25], 6, "Social card must be RGBA");
         }
         // Decode the pixel payload, not just the PNG metadata, through the native codec.
-        let decoded = f.dir.join("decoded.bmp");
-        let (ok, out, err) = f.command(
-            "/usr/bin/sips",
-            &[
-                "-s",
-                "format",
-                "bmp",
-                site.join(path).to_str().unwrap(),
-                "--out",
-                decoded.to_str().unwrap(),
-            ],
-            "",
-        );
-        assert!(ok, "{path}: {out}\n{err}");
-        let bitmap = fs::read(&decoded).unwrap();
-        assert_eq!(&bitmap[..2], b"BM", "{path}");
-        assert_eq!(
-            u32::from_le_bytes(bitmap[18..22].try_into().unwrap()),
-            width
-        );
-        assert_eq!(
-            i32::from_le_bytes(bitmap[22..26].try_into().unwrap()).unsigned_abs(),
-            height
-        );
-        assert!(bitmap.len() >= (width * height * 3) as usize, "{path}");
-        fs::remove_file(decoded).unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            let decoded = f.dir.join("decoded.bmp");
+            let (ok, out, err) = f.command(
+                "/usr/bin/sips",
+                &[
+                    "-s",
+                    "format",
+                    "bmp",
+                    site.join(path).to_str().unwrap(),
+                    "--out",
+                    decoded.to_str().unwrap(),
+                ],
+                "",
+            );
+            assert!(ok, "{path}: {out}\n{err}");
+            let bitmap = fs::read(&decoded).unwrap();
+            assert_eq!(&bitmap[..2], b"BM", "{path}");
+            assert_eq!(
+                u32::from_le_bytes(bitmap[18..22].try_into().unwrap()),
+                width
+            );
+            assert_eq!(
+                i32::from_le_bytes(bitmap[22..26].try_into().unwrap()).unsigned_abs(),
+                height
+            );
+            assert!(bitmap.len() >= (width * height * 3) as usize, "{path}");
+            fs::remove_file(decoded).unwrap();
+        }
     }
     assert!(site.join(".nojekyll").exists());
     assert!(!site.join("CNAME").exists());

@@ -54,7 +54,8 @@ print(json.dumps(result))
     install_builtin_override(
         &f,
         "fixture",
-        json!({"id":"fixture","displayName":"Fixture","command":[driver],"cliFlag":true,"order":-999}),
+        json!({"id":"fixture","displayName":"Fixture","command":[driver],"cliFlag":true,"order":-999,
+            "callerEnv":["CODEX_THREAD_ID","CLAUDE_SESSION_ID","ANTIGRAVITY_CONVERSATION_ID"]}),
     );
     f.daemon(&[
         ("CODEX_THREAD_ID", "daemon-thread"),
@@ -1654,7 +1655,7 @@ fn hub_ingress_trust_tracks_discovery_inbox_and_wake_checkpoints() {
         "{status_text}"
     );
     assert!(
-        status_text.contains("Share This Mac HTTP ingress [trust: untrusted]"),
+        status_text.contains("Local Hub HTTP ingress [trust: untrusted]"),
         "{status_text}"
     );
     let shared_port = host["port"].as_u64().unwrap();

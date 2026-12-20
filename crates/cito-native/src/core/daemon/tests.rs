@@ -8824,18 +8824,21 @@ fn same_title_review_trace_keeps_work_references_and_refuses_an_unavailable_sele
         "work":{"url":format!("http://{}",server.address)},"local":{"url":"local://"}}}),
     );
     let mut service = TestService::open(&config, &test_plugins(vec![]))?;
-    let requester = json!({"harness":"pi","session_id":"requester","title":"Review"});
-    let reviewer = json!({"harness":"codex","session_id":"reviewer","title":"Review"});
+    let requester = json!({"harness":"author","session_id":"requester","title":"Review"});
+    let reviewer = json!({"harness":"reviewer","session_id":"reviewer","title":"Review"});
     let listen = |hub, agent| service.listen(hub, &json!({"about":"Review"}), agent);
-    let pi = listen("work", &requester)?;
-    let codex = listen("work", &reviewer)?;
+    let author = listen("work", &requester)?;
+    let peer = listen("work", &reviewer)?;
     let sibling = listen("local", &reviewer)?;
-    assert_eq!(pi["title"], "Review");
-    assert_eq!(pi["title"], codex["title"]);
-    assert_ne!(pi["canonical_listener_id"], codex["canonical_listener_id"]);
+    assert_eq!(author["title"], "Review");
+    assert_eq!(author["title"], peer["title"]);
+    assert_ne!(
+        author["canonical_listener_id"],
+        peer["canonical_listener_id"]
+    );
     assert_eq!(
         sibling["canonical_listener_id"],
-        codex["canonical_listener_id"]
+        peer["canonical_listener_id"]
     );
     let send = |caller: &Value, to: &Value, text: &str, parent: &Value| {
         service.send_from(
@@ -8847,11 +8850,11 @@ fn same_title_review_trace_keeps_work_references_and_refuses_an_unavailable_sele
     };
     let a = send(
         &requester,
-        &codex["listener_id"],
+        &peer["listener_id"],
         "Review the release",
         &Value::Null,
     )?;
-    let b = send(&reviewer, &pi["listener_id"], "Review started", &a)?;
+    let b = send(&reviewer, &author["listener_id"], "Review started", &a)?;
     let c = send(
         &reviewer,
         &json!("work:@self"),
@@ -8859,10 +8862,10 @@ fn same_title_review_trace_keeps_work_references_and_refuses_an_unavailable_sele
         &Value::Null,
     )?;
     let d = service.action(
-        &json!({"op":"send_signal","hub":"work","to":codex["listener_id"],
+        &json!({"op":"send_signal","hub":"work","to":peer["listener_id"],
         "message":"Wait for tomorrow's test run.","in_reply_to":c["signal_id"]}),
     )?;
-    let e = service.send_from("work", &json!({"to":pi["listener_id"],"message":"Holding for the test","in_reply_to":a["signal_id"]}), Some(reviewer), SendMode::Publish)?;
+    let e = service.send_from("work", &json!({"to":author["listener_id"],"message":"Holding for the test","in_reply_to":a["signal_id"]}), Some(reviewer), SendMode::Publish)?;
     let work = crate::core::database::Database::open(&dir.join("work/hub.sqlite"))?;
     let rows = work.query(
         "SELECT signal_id, CAST(data AS TEXT) AS payload FROM hub_signals ORDER BY seq",
@@ -8870,11 +8873,11 @@ fn same_title_review_trace_keeps_work_references_and_refuses_an_unavailable_sele
     )?;
     assert_eq!(rows.len(), 5);
     for (row, (receipt, parent, sender, target)) in rows.iter().zip([
-        (&a, None, "pi", &codex),
-        (&b, Some(&a), "codex", &pi),
-        (&c, None, "codex", &Value::Null),
-        (&d, Some(&c), "human", &codex),
-        (&e, Some(&a), "codex", &pi),
+        (&a, None, "author", &peer),
+        (&b, Some(&a), "reviewer", &author),
+        (&c, None, "reviewer", &Value::Null),
+        (&d, Some(&c), "human", &peer),
+        (&e, Some(&a), "reviewer", &author),
     ]) {
         let payload: Value = serde_json::from_str(string(row, "payload")).unwrap();
         assert_eq!(
@@ -8899,7 +8902,7 @@ fn same_title_review_trace_keeps_work_references_and_refuses_an_unavailable_sele
     let error = service
         .send_from(
             "work",
-            &json!({"to":codex["listener_id"],"message":"Follow up"}),
+            &json!({"to":peer["listener_id"],"message":"Follow up"}),
             Some(requester),
             SendMode::Publish,
         )

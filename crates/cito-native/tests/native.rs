@@ -5,6 +5,7 @@ mod distribution;
 #[path = "support/plugins/mod.rs"]
 mod plugins;
 mod support;
+#[cfg(target_os = "macos")]
 #[path = "support/ui/mod.rs"]
 mod ui;
 

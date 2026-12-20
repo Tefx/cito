@@ -35,6 +35,7 @@ pub fn discovery_serial() -> MutexGuard<'static, ()> {
     DISCOVERY.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+#[cfg(target_os = "macos")]
 pub fn desktop_serial() -> MutexGuard<'static, ()> {
     static DESKTOP: Mutex<()> = Mutex::new(());
     DESKTOP.lock().unwrap_or_else(|p| p.into_inner())
@@ -42,6 +43,7 @@ pub fn desktop_serial() -> MutexGuard<'static, ()> {
 
 // Nextest uses a separate process and may also use a different fixture TMPDIR.
 // Acquire after desktop_serial and before constructing the fixture.
+#[cfg(target_os = "macos")]
 pub fn desktop_process_lock() -> cito_native::support::FileLock {
     // SAFETY: geteuid only reads the effective user ID of the test process.
     let uid = unsafe { libc::geteuid() };
@@ -50,6 +52,22 @@ pub fn desktop_process_lock() -> cito_native::support::FileLock {
     )))
     .expect("Cannot acquire the cross-process desktop test lock")
 }
+#[cfg(target_os = "linux")]
+pub fn login_unit(config_home: &Path) -> [PathBuf; 2] {
+    let units = config_home.join("systemd/user");
+    let mut services = fs::read_dir(&units)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "service"));
+    let unit = services.next().expect("Missing login unit");
+    assert!(services.next().is_none(), "Duplicate login units");
+    let link = units
+        .join("default.target.wants")
+        .join(unit.file_name().unwrap());
+    assert_eq!(link.canonicalize().unwrap(), unit);
+    [unit, link]
+}
+
 pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }

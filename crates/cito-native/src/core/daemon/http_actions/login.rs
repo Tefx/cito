@@ -162,13 +162,32 @@ pub(super) fn run_login(
         let force_account_select = s.slot(&hub).is_ok_and(|slot| {
             same_profile_authority(config, &slot.config) && slot.rejection().is_some()
         });
-        if !same_effective_hub_config_ignoring_trust(config, &login_profile(&config_path, &hub)?) {
-            return Err("STALE_GENERATION: Hub changed during login".into());
-        }
-        if !hub_enabled(config) {
+        let check_profile = || {
+            if !same_effective_hub_config_ignoring_trust(
+                config,
+                &login_profile(&config_path, &hub)?,
+            ) {
+                return Err("STALE_GENERATION: Hub changed during login".to_string());
+            }
+            Ok(())
+        };
+        if hub_enabled(config) {
+            check_profile()?;
+        } else if cli {
             return Err(
                 "HUB_DISABLED: Hub is disabled. Enable it explicitly before signing in.".into(),
             );
+        } else {
+            // The companion's explicit Sign In action also enables the Hub.
+            s.mutate_config(|raw| {
+                check_profile()?;
+                set_profile_enabled(
+                    raw,
+                    &hub,
+                    true,
+                    s.host_server.as_ref().map(|server| server.address),
+                )
+            })?;
         }
         s.reload_slots()?;
         if !same_profile_authority(config, &s.slot(&hub)?.config) {

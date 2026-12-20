@@ -111,13 +111,14 @@ fn cold_start_client_waits_for_peer_after_its_daemon_loses_the_owner_lock() {
     use std::os::fd::AsRawFd;
     let f = Fixture::new(json!({}));
     let lock = fs::File::create(f.state.join("daemon.lock")).unwrap();
-    lock.try_lock().unwrap();
     let endpoint = std::net::TcpListener::bind(("127.0.0.1", f.port)).unwrap();
     let caller = f.spawn(NATIVE, &["mcp-stdio"], &[]);
     reply_health(health_probe(&endpoint), &Value::Null);
     // The client and its daemon now both have an outstanding probe. Observe
     // the actual child's exit before allowing the real peer to take the lock.
     let pending = [health_probe(&endpoint), health_probe(&endpoint)];
+    // Acquire after the client's owner preflight but before the daemon's own attempt.
+    lock.try_lock().unwrap();
     let child = f
         .command_builder("pgrep", &["-P", &f.pid(caller).to_string()])
         .output()
@@ -1891,7 +1892,7 @@ fn setup_uses_republished_command_and_reports_skipped_inspection_failure() {
     )
     .unwrap();
     let broken = f.state.join("plugins/sample");
-    script(&broken.join("driver"), "#!/bin/sh\nprintf '%s\\n' '{\"ok\":false,\"message\":\"SQLITE_ERROR: no such table: private_name\"}'\n");
+    script(&broken.join("driver"), "#!/bin/sh\nread -r request\nprintf '%s\\n' '{\"ok\":false,\"message\":\"SQLITE_ERROR: no such table: private_name\"}'\n");
     fs::write(
         broken.join("plugin.json"),
         json!({"id":"sample","displayName":"Sample","command":["./driver"]}).to_string(),
@@ -1935,6 +1936,7 @@ fn setup_uses_republished_command_and_reports_skipped_inspection_failure() {
     assert!(!obsolete.exists());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn app_built_through_another_profiles_shim_includes_unstaged_builtins() {
     let a = Fixture::new(json!({}));
@@ -1994,7 +1996,7 @@ fn setup_rejects_padded_inline_issuer_and_exits_on_remove_conflicts() {
         );
     }
     let plugin = f.state.join("plugins/sample");
-    script(&plugin.join("driver"), "#!/bin/sh\nprintf '%s\\n' '{\"ok\":true,\"actions\":[{\"target\":\"sample\",\"path\":\"settings\",\"status\":\"conflict\",\"detail\":\"Settings changed\"}]}'\n");
+    script(&plugin.join("driver"), "#!/bin/sh\nread -r request\nprintf '%s\\n' '{\"ok\":true,\"actions\":[{\"target\":\"sample\",\"path\":\"settings\",\"status\":\"conflict\",\"detail\":\"Settings changed\"}]}'\n");
     fs::write(
         plugin.join("plugin.json"),
         json!({"id":"sample","displayName":"Sample","command":["./driver"]}).to_string(),
@@ -2128,8 +2130,12 @@ fn setup_reports_only_committed_config_on_disconnect_apply_and_login_failure() {
         let f = Fixture::new(json!({}));
         let mut args = vec!["setup", "--no-share-hub", operation];
         if operation == "--login-item" {
-            fs::create_dir_all(f.home.join("Library")).unwrap();
-            fs::write(f.home.join("Library/LaunchAgents"), b"occupied").unwrap();
+            #[cfg(target_os = "macos")]
+            let dir = f.home.join("Library/LaunchAgents");
+            #[cfg(target_os = "linux")]
+            let dir = f.home.join(".config/systemd/user");
+            fs::create_dir_all(dir.parent().unwrap()).unwrap();
+            fs::write(dir, b"occupied").unwrap();
         } else {
             args.push("sample");
             let plugin = install_builtin_override(
@@ -2139,7 +2145,7 @@ fn setup_reports_only_committed_config_on_disconnect_apply_and_login_failure() {
             );
             script(
                 &plugin.join("driver"),
-                "#!/bin/sh\nprintf '%s\\n' '{\"ok\":false,\"message\":\"Sample setup refused\"}'\n",
+                "#!/bin/sh\nread -r request\nprintf '%s\\n' '{\"ok\":false,\"message\":\"Sample setup refused\"}'\n",
             );
             if operation == "--disable" {
                 fs::write(f.state.join("host-id"), b"invalid").unwrap();
@@ -2430,22 +2436,25 @@ s=socketserver.TCPServer(('127.0.0.1',int(os.environ['CITO_DAEMON_PORT'])),Handl
             );
         }
     }
-    fs::remove_file(f.dir.join("reject-refresh")).unwrap();
-    fs::write(f.dir.join("stale"), "").unwrap();
-    let app = f.dir.join("Apps/Cito.app");
-    let (ok, out, err) = f.command(
-        NATIVE,
-        &["setup", "--build-app", app.to_str().unwrap(), "--json"],
-        "",
-    );
-    assert!(!ok && out.is_empty(), "{out} {err}");
-    assert!(err.contains("Application built; daemon update incomplete: Cannot verify daemon process ownership and executable"), "{err}");
-    assert!(app.join("Contents/Helpers/cito-native").is_file());
-    assert!(!f.exited(daemon), "Setup signaled the Python process");
-    let (status, health) = http(f.port, "/health", None);
-    assert_eq!(status, 200);
-    assert_eq!(health["pid"], f.pid(daemon));
-    assert_eq!(health["version"], "0.0.0");
+    #[cfg(target_os = "macos")]
+    {
+        fs::remove_file(f.dir.join("reject-refresh")).unwrap();
+        fs::write(f.dir.join("stale"), "").unwrap();
+        let app = f.dir.join("Apps/Cito.app");
+        let (ok, out, err) = f.command(
+            NATIVE,
+            &["setup", "--build-app", app.to_str().unwrap(), "--json"],
+            "",
+        );
+        assert!(!ok && out.is_empty(), "{out} {err}");
+        assert!(err.contains("Application built; daemon update incomplete: Cannot verify daemon process ownership and executable"), "{err}");
+        assert!(app.join("Contents/Helpers/cito-native").is_file());
+        assert!(!f.exited(daemon), "Setup signaled the Python process");
+        let (status, health) = http(f.port, "/health", None);
+        assert_eq!(status, 200);
+        assert_eq!(health["pid"], f.pid(daemon));
+        assert_eq!(health["version"], "0.0.0");
+    }
 }
 
 #[test]
@@ -2863,13 +2872,14 @@ const registered=new Map();
 bridge({on:(name,fn)=>registered.set(name,fn),registerCommand:(name,cmd)=>registered.set(name,cmd)});
 for (const name of ['session_start','cito','session_shutdown']) assert(registered.has(name),name);
 await registered.get('session_shutdown')();
-process.env.CITO_PI_ALLOW_HEADLESS_DISCOVERY='0';
 process.env.CITO_STATE_DIR=originalState;
+writeFileSync(`${originalState}/daemon.secret`,'a'.repeat(64),{mode:0o600});
 for (const reject of [false,true]) {
   let run, shutdown, settle, urls=[], ui=[];
+  const started=Promise.withResolvers();
   bridge({on:(name,fn)=>{if(name==='session_shutdown') shutdown=fn},registerCommand:(_,cmd)=>run=cmd.handler});
   const ctx={cwd:'/repo',sessionManager:{getSessionId:()=>'test',getSessionName:()=>'Test'},ui:{notify:(...v)=>ui.push(v),setStatus:(...v)=>ui.push(v)}};
-  globalThis.fetch=(url)=>{urls.push(url);return new Promise((yes,no)=>{settle=()=>reject?no(Error('late failure')):yes(new Response(JSON.stringify({result:{content:[{type:'text',text:JSON.stringify({listener_id:'test',scope:'self'})}]}})))})};
+  globalThis.fetch=(url)=>{urls.push(url);started.resolve();return new Promise((yes,no)=>{settle=()=>reject?no(Error('late failure')):yes(new Response(JSON.stringify({result:{content:[{type:'text',text:JSON.stringify({listener_id:'test',scope:'self'})}]}})))})};
   for (const invalid of [[], {daemonPort:0}]) {
     writeFileSync(process.env.CITO_CONFIG_PATH,JSON.stringify(invalid));
     const result=run('on',ctx);
@@ -2877,7 +2887,9 @@ for (const reject of [false,true]) {
     await result; assert.equal(ui.at(-1)[1],'error');
   }
   writeFileSync(process.env.CITO_CONFIG_PATH,JSON.stringify({daemonPort:4321}));
-  const pending=run('on',ctx); assert.deepEqual(urls,['http://127.0.0.1:4321/mcp']);
+  const pending=run('on',ctx);
+  await Promise.race([started.promise,pending]);
+  assert.deepEqual(urls,['http://127.0.0.1:4321/mcp']);
   await shutdown(); const before=ui.length; settle(); await pending; assert.equal(ui.length,before);
 }
 "#;

@@ -835,7 +835,15 @@ class LinuxInstalledTests(unittest.TestCase):
             return None
 
         def wait_for_wake(address, message):
-            sent = json.loads(self.command(self.cito, "send", "--to", address, "--message", message, "--json"))
+            # This process is not an agent session. Publish as the local Human
+            # through the authenticated daemon, not as the receiving Pi process.
+            with contextlib.closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)) as conn:
+                conn.request("POST", "/control", json.dumps({"op": "send_signal", "to": address, "message": message}),
+                             {"Content-Type": "application/json",
+                              "x-cito-daemon-secret": (self.state / "daemon.secret").read_text().strip()})
+                response = conn.getresponse()
+                sent = json.load(response)
+                self.assertEqual(response.status, 200, sent)
             self.assertTrue(sent.get("signal_id"), sent)
             rows = wait_for(f"persisted notification: {message}", lambda: [row for row in session_rows()
                 if row.get("type") == "custom_message" and row.get("customType") == "cito-notification"
@@ -870,6 +878,7 @@ class LinuxInstalledTests(unittest.TestCase):
                         and "Smoke response" in str(row["message"].get("content")) for row in session_rows())))
             os.write(master, b"/cito on Release smoke\r")
             wait_for("/cito on notification", lambda: b"Cito listening as " in transcript or b"Error:" in transcript)
+            self.assertNotIn(b"HTTP 401", transcript)
             self.assertTrue(b"Cito listening as " in transcript, transcript[-3000:].decode(errors="replace"))
             address = wait_for("online Pi route", online_pi_address)
             first = wait_for_wake(address, "Inbound smoke signal one")

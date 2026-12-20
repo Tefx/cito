@@ -1113,7 +1113,7 @@ pub fn format_status(payload: &Value) -> String {
     }
     let sharing = trust_label(&payload["host_hub"]["trust"]);
     if !sharing.is_empty() {
-        let _ = writeln!(text, "  Share This Mac HTTP ingress{sharing}");
+        let _ = writeln!(text, "  Local Hub HTTP ingress{sharing}");
     }
     if let Some(host) = payload.get("host_name") {
         text.push('\n');

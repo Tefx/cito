@@ -172,7 +172,7 @@ fn cli_status_uses_daemon_auth_reason_and_lists_disabled_profiles() {
         "  local · Disabled [trust: trusted]\n",
         "  work · Access token required [trust: untrusted]",
         "  personal · Sign-in required [trust: untrusted]",
-        "  Share This Mac HTTP ingress [trust: untrusted]\n",
+        "  Local Hub HTTP ingress [trust: untrusted]\n",
     ] {
         assert!(hubs.contains(row), "Missing {row:?} in {hubs}");
     }
@@ -1160,15 +1160,7 @@ fn setup_systemd_login_item_settles_without_user_bus_on_live_purge_and_uninstall
         assert!(advisory.contains(r#"loginctl enable-linger "$USER""#));
         assert!(advisory.contains("not reloaded"));
         assert_eq!(read_json(&f.config)["launch_at_login"], true);
-        let units = xdg.join("systemd/user");
-        let unit = fs::read_dir(&units)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .find(|path| path.extension().is_some_and(|ext| ext == "service"))
-            .unwrap();
-        let link = units
-            .join("default.target.wants")
-            .join(unit.file_name().unwrap());
+        let [unit, link] = login_unit(&xdg);
         let contents = fs::read_to_string(&link).unwrap();
         for line in [
             format!("ExecStart={}/bin/cito daemon", f.state.display()),
@@ -1426,12 +1418,13 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
     let ambiguous = Err("Multiple saved Hub profiles match this URL. Specify a Hub name.");
     let preserve = json!({"url":token_url,"token":""}).to_string();
     let reenable =
-        json!({"url":token_url,"token":"","disabled":null,"redirectPort":null}).to_string();
+        json!({"url":token_url,"token":"","disabled":false,"redirectPort":null}).to_string();
     cases.extend([
         (two.clone(), json!({"url":token_url}).to_string(), ambiguous),
         (two.clone(), preserve.clone(), ambiguous),
         (one.clone(), preserve.clone(), rejoin),
         (one.clone(), reenable.clone(), rejoin),
+        (one.clone(), json!({"url":token_url,"token":"","disabled":null,"redirectPort":null}).to_string(), Err("disabled must be a boolean")),
         (one.clone(), json!({"url":token_url,"token":null}).to_string(), Err("token must be a string")),
         (one.clone(), json!({"url":token_url,"user":"bob","token":""}).to_string(), empty),
         (two.clone(), json!({"url":token_url,"hub":"work","token":""}).to_string(), rejoin),
@@ -1588,8 +1581,7 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
                 assert_eq!(profile["clientSecret"], secret);
                 assert!(profile.get("disabled").is_none());
                 if reenabled {
-                    // Clearing disabled restores the implicit default, not a submitted enabled field.
-                    assert!(profile.get("enabled").is_none());
+                    assert_eq!(profile["enabled"], true);
                     assert!(profile.get("redirectPort").is_none());
                     assert_eq!(saved["default_hub"], name);
                 } else {
@@ -2942,8 +2934,13 @@ fn bundled_plugin_sources_survive_user_root_and_child_symlinks() {
     fs::create_dir_all(executable.parent().unwrap()).unwrap();
     fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
     let source = package.join("plugins");
-    for id in ["telegram", "pi"] {
-        fs::create_dir_all(source.join(id)).unwrap();
+    for (id, driver) in [("telegram", TELEGRAM), ("pi", PI)] {
+        fs::create_dir_all(source.join(id).join("bin")).unwrap();
+        fs::copy(
+            driver,
+            source.join(id).join(format!("bin/cito-plugin-{id}")),
+        )
+        .unwrap();
         fs::copy(
             root().join("plugins").join(id).join("plugin.json"),
             source.join(id).join("plugin.json"),
