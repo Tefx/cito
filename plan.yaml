@@ -89436,7 +89436,7 @@ phases:
   - id: v113.fix-gate-g1
     name: 'Fix V113 Gate G1 Findings: Shared HostHubConfig Parser (B2-03) & Remove
       discover_hub_config Shadow Pipeline (B2-06)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- Close the 2 G1 `UNCLOSED_ORIGINAL` findings reported\
       \ by `v113.gate` (`PHASE_GATE / FULL` at `2b3a4058`, `/tmp/cito-v113-gate.full-2b3a4058.report.json`):\n\
@@ -89497,6 +89497,48 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-20T10:45:09.034488Z'
+    done_at: '2026-12-20T11:01:36.887931+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 7bfafdb6b2a4058849fb329ae5bcb6434d47ed6d (fast-forwarded onto ux/experience-rebuild;
+      worktree .vectl/worktrees/v113-fix-gate-g1 and branch removed, RECLAIMED_KB=2418996).
+
+
+      Changes verified via git diff --stat (14 files strictly within allowed_paths):
+
+      - V113-G1-01 (B2-03): Consolidated persisted Host Hub field parsing into one
+      acyclic schema in crates/cito-native/src/core/config.rs used across apply_host_hub_patch,
+      core/setup/cli.rs, core/daemon/http_actions/prepare.rs, and core/daemon/host_server.rs
+      (credential provisioning strictly on listener writes; verified legacy anonymous
+      reload, trust-only edits, same-port provisioning, and listener survival on rejected
+      bind/port).
+
+      - V113-G1-02 (B2-06): Deleted #[cfg(test)] discover_hub_config re-export and
+      tests::preview shadow pipeline; updated auth_cases.rs and config.rs tests to
+      exercise production admission directly; git grep ''discover_hub_config'' outside
+      plan.yaml/docs = 0 matches.
+
+      - Refreshed all 8 release-staged binaries at unchanged 0.32.0.
+
+
+      Verification (senior-engineer 85259e37):
+
+      - cargo fmt --check && git diff --check -> PASS.
+
+      - cargo clippy --workspace --all-targets -- -D warnings -> PASS (0 warnings).
+
+      - Production Rust AST SCC census -> 26 layers, 76 modules, 129 edges, 0 SCCs
+      > 1.
+
+      - cargo test --locked --workspace --lib -- core::config core::daemon core::setup
+      hub::auth_cases -> 244 passed, 2 ignored.
+
+      - cargo test --locked --workspace --lib -- core::auth::tests -> 22 passed.
+
+      - Targeted native nextest Host Hub/reload/trust/token suite -> 10 passed.
+
+      - cargo build --locked --release (0.32.0) -> PASS; 8/8 strict codesign; 0/0
+      HeadlessOracle (nm + strings).'
 - id: v114
   name: 'V114 Domain A Remediation: Security, Auth, Identity, Hub, SQLite & Protocol
     Boundaries (B1-01..B1-12) [REQUIRES_SKILL: dse-closure]'
