@@ -92107,3 +92107,649 @@ phases:
     depends_on:
     - v118.milestone-consolidation
     agent: gate-reviewer
+- id: v119
+  name: 'V119 First-Class CLI-Only Linux Support — Phase 1: Pi Only'
+  status: locked
+  gate: 'All v119 Linux CLI-only (Phase 1: Pi Only) deliverables (M1..M4 + Docs/Boundaries)
+    closed on ux/experience-rebuild (version 0.32.0 unchanged; v1..v118 preserved
+    with no backward edges): (M1) non-macOS headless daemon (ui_retry=None & fast-fail
+    reopen_ui when CITO_UI_BINARY unset), non-macOS rejection of --build-app/--open-app
+    (incl. dry-run/status/combined forms), supervisor-agnostic setsid()+/health SemVer
+    handover (zero systemctl), platform login-item abstraction preserving macOS LaunchAgents
+    KeepAlive=false and adding Linux systemd user unit with non-default CITO_STATE_DIR
+    hash suffix, ExecStart, CITO_DISABLE_UI=1, explicit env overrides, Restart=no,
+    default.target.wants symlink, best-effort daemon-reload with clean bus-absent
+    degradation & linger hint, config committed before login-item/daemon mutation,
+    safe uninstall/live-purge without self-exit wait; (M2) single-authority daemon
+    OIDC cito login [--hub] [--switch-account] [--headless] with desktop timeout >
+    LOGIN_TIMEOUT, 180s headless loopback+TTY paste race (echo disabled, termios restored,
+    no --callback-url argv flag), state/nonce/PKCE S256 validation, slow-HTTP anti-starvation,
+    and separate credential/daemon/Hub reporting; (M3) macOS-gated peer_pid returning
+    None on non-macOS with zero /proc/net/tcp or lsof assumptions and hint-only _meta.endpoint_pid/$PPID;
+    (M4) conservative-glibc Linux x86_64/aarch64 tarballs + .sha256 containing strictly
+    bin/cito, bin/cito-mcp, share/cito/plugins/pi/*, parameterized packaging/release.py
+    + verify_linux_tarball, atomic draft-upload-verify-promote release.yml, Linux
+    CI Clippy/workspace tests/tarball verify/real PTY Pi E2E, and clean Linux cargo
+    test --workspace compilation; (Docs & Boundaries) zero Pi hardcoding in core/
+    or setup.rs, headless this host & OIDC role-denial strings, Pi headless guidance
+    preserving macOS + Listen, English-only vendor-/distro-neutral docs, zero tags/releases/Pages/Homebrew//Applications
+    mutations, and peer v119.blind-verify + v119.gate PASS (gate.report.v2, 0 exemptions).'
+  context: 'Architect contract: local:sig_76ea6d9d1c0c486b88295afeae971ca1 on branch
+    ux/experience-rebuild (version 0.32.0 unchanged). Depends ONLY on v115; v1..v118
+    strictly untouched with zero backward edges from v116..v118 into v119. Scope:
+    First-class CLI-only Linux support (x86_64 & aarch64) with Phase 1 bundled Pi
+    plugin ONLY. Hard Guardrails: (1) ZERO Pi-specific logic in crates/cito-native/src/core/
+    or setup.rs — Phase 1 Pi-only scoping lives strictly in Linux tarball packaging
+    contents and documentation; (2) ux/experience-rebuild only (main untouched), Cargo.toml
+    & manifest version 0.32.0 unchanged; (3) zero Git tags, GitHub Releases, Pages,
+    Homebrew tap, or /Applications mutations; (4) preserve macOS Cito.app, LaunchAgents,
+    AppKit UI, signing/notarization/Cask, and unified HubEngine; (5) English-only,
+    vendor- and distro-neutral prose and examples.'
+  depends_on:
+  - v115
+  steps:
+  - id: v119.headless-daemon-and-login-item
+    name: 'M1 & M3: Headless Daemon, Platform Login Item (launchd/systemd), Setup
+      Admission & Local Attribution'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [M1-01] `core/daemon/{runtime.rs,http_actions.rs,ui_ipc.rs}`: On non-macOS
+      when `CITO_UI_BINARY` is unset, keep `ui_retry = None` and fail `reopen_ui`
+      fast without spawning UI or waiting.
+
+      - [M1-02] `core/setup/cli.rs`: On non-macOS, reject `--build-app` and `--open-app`
+      (including `--dry-run`, `--status`, `--json`, and combined forms) at CLI admission
+      pointing to `cito daemon` / `cito setup --login-item`, without touching plist
+      or app bundle.
+
+      - [M1-03] `core/plugins.rs`: Keep `ensure_daemon` and `handover_stale_daemon`
+      supervisor-agnostic (`setsid()` + `/health` SemVer handover, never invoking
+      `systemctl`), working on containers/WSL/systemd-less hosts.
+
+      - [M1-04] `core/setup/{launch_agent.rs,mod/setup.rs}`: Platform login-item abstraction
+      preserving macOS `~/Library/LaunchAgents/com.tefx.cito.daemon.plist` (`KeepAlive=false`)
+      and managing Linux `$XDG_CONFIG_HOME/systemd/user/cito-daemon.service` (fallback
+      `~/.config/systemd/user/cito-daemon.service`, deterministic hash suffix for
+      non-default `CITO_STATE_DIR`) with `ExecStart=<state_dir>/bin/cito daemon`,
+      `Environment=CITO_DISABLE_UI=1`, explicit env entries for non-default `CITO_STATE_DIR`/`CITO_CONFIG_PATH`/`CITO_DAEMON_PORT`,
+      `Restart=no`, `default.target.wants/` symlink, no interactive `PATH` reliance,
+      best-effort `systemctl --user daemon-reload` when user bus exists, clean degradation
+      when absent (never blocking sandbox/uninstall/purge or falsely reporting `disabled`),
+      and `loginctl enable-linger "$USER"` hint when linger is unconfirmed.
+
+      - [M1-05] `core/setup/{cli.rs,removal.rs}`: Commit config BEFORE modifying login
+      item or starting daemon; route uninstall and live purge through platform login-item
+      abstraction; never synchronously wait on self-exit inside a live daemon.
+
+      - [M1-06] `core/setup/cli.rs`, `core/{host_hub.rs,daemon/mcp.rs,daemon/http_actions/registration.rs}`,
+      `core/setup/removal.rs`: Update `cito setup --help` for Linux CLI-only boundaries
+      and replace headless `this Mac` copy with `this host` (leaving `src/macos/*.swift`
+      untouched); ZERO Pi-specific hardcoding in `core/` or `setup.rs`.
+
+      - [M3-01] `core/daemon/http_actions/transport.rs`: Verify/preserve `#[cfg(target_os
+      = "macos")]` gating on HTTP peer-PID attribution (`peer_pid` / `owns_http_peer_socket`);
+      non-macOS returns `None` with zero `/proc/net/tcp` scanning or `/usr/sbin/lsof`/`/usr/bin/lsof`
+      assumptions; `_meta.endpoint_pid`/`$PPID` remains a session hint only.
+
+
+      Implementation Notes (Non-Binding):
+
+      - `transport.rs` already replaced `/usr/sbin/lsof` with `#[cfg(target_os = "macos")]`
+      `libproc` `peer_pid` and `#[cfg(not(target_os = "macos"))] fn peer_pid(...)
+      -> Option<u32> { None }`; add targeted unit coverage verifying non-macOS fallback
+      and hint-only PID semantics.
+
+      - Keep systemd unit generation/removal testable on macOS via pure helper/path
+      parameterization so unit tests cover both macOS plist and Linux systemd unit
+      formatting, hashing, symlink creation/cleanup, and bus-absent degradation.
+
+
+      Boundary:
+
+      - Owner: software-engineer (`modifies_repo`).
+
+      - scope.allowed_paths: ["crates/cito-native/src/core/daemon/runtime.rs", "crates/cito-native/src/core/daemon/ui_ipc.rs",
+      "crates/cito-native/src/core/daemon/http_actions.rs", "crates/cito-native/src/core/daemon/http_actions/transport.rs",
+      "crates/cito-native/src/core/daemon/http_actions/registration.rs", "crates/cito-native/src/core/daemon/mcp.rs",
+      "crates/cito-native/src/core/daemon/tests.rs", "crates/cito-native/src/core/host_hub.rs",
+      "crates/cito-native/src/core/plugins.rs", "crates/cito-native/src/core/setup.rs",
+      "crates/cito-native/src/core/setup/*.rs", "crates/cito-native/tests/support/daemon/discovery_and_setup.rs",
+      "crates/cito-native/tests/support/daemon/human_and_channels.rs", "crates/cito-native/tests/support/daemon/config_and_hubs.rs",
+      "crates/cito-native/tests/support/plugins/mod.rs"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.lock",
+      "bin/**"]
+
+      - Rollback class: git-revertable worktree commit.
+
+
+      Admit:
+
+      - Targeted unit & integration tests prove M1-01..M1-06 and M3-01 on macOS plus
+      Linux systemd unit generation/degradation helpers; `cargo fmt --check`, `cargo
+      clippy --workspace --all-targets --locked -- -D warnings`, and reverse-dependency
+      setup/daemon test cone pass; zero Pi hardcoding in `core/` or `setup.rs`.
+
+
+      Recovery:
+
+      - Revert partial edits on failed invariants; report blocking contradictions
+      without widening blocked paths.'
+    verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked --lib -- setup:: daemon:: &&
+      cargo test --locked --test native -- setup launch_agent reopen_ui handover_stale_daemon
+      own_hub'
+    evidence_template: 'Commands + exit codes + summary: (1) cargo fmt --all -- --check;
+      (2) cargo clippy --workspace --all-targets --locked -- -D warnings; (3) targeted
+      setup/daemon/transport unit & integration test cone; (4) grep confirmation of
+      zero Pi hardcoding in core/ & setup.rs and zero lsof/proc-net-tcp in transport.rs.'
+    refs:
+    - crates/cito-native/src/core/daemon/runtime.rs
+    - crates/cito-native/src/core/daemon/ui_ipc.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/http_actions/transport.rs
+    - crates/cito-native/src/core/daemon/http_actions/registration.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/host_hub.rs
+    - crates/cito-native/src/core/plugins.rs
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/src/core/setup/launch_agent.rs
+    - crates/cito-native/src/core/setup/cli.rs
+    - crates/cito-native/src/core/setup/removal.rs
+    - crates/cito-native/src/core/setup/tests.rs
+    agent: software-engineer
+  - id: v119.packaging-release-and-ci
+    name: 'M4: Linux Tarball Packaging, Parameterized release.py, Atomic Multi-Platform
+      release.yml & Linux CI'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [M4-01] `packaging/release.py`: Add Linux tarball build command producing
+      `cito-linux-x86_64.tar.gz` and `cito-linux-aarch64.tar.gz` + `.sha256` against
+      a conservative glibc baseline (Ubuntu 22.04 glibc 2.35 / Debian 12 glibc 2.36),
+      dynamically linking standard `libsqlite3.so.0` (no `-devel` needed at runtime).
+
+      - [M4-02] Strict Linux tarball contents ONLY: `bin/cito` ELF, `bin/cito-mcp`
+      relative symlink or tested POSIX shim (preserving no-arg `mcp-stdio` and `CITO_ENDPOINT_PID="${CITO_ENDPOINT_PID:-$PPID}"`),
+      and `share/cito/plugins/pi/{plugin.json,package.json,cito-bridge.ts,bin/cito-plugin-pi}`.
+      Never include Darwin repo `bin/cito`, `.rs`/README sources, or other plugins;
+      ensure prefix is relocatable before setup.
+
+      - [M4-03] `packaging/release.py`: Parameterize `verify_checksum`, `existing_assets`,
+      `verify_remote_assets`, `publish`, and `check_pages_release` across macOS DMG
+      + both Linux tarballs and `.sha256` files.
+
+      - [M4-04] `packaging/release.py` & `packaging/test_release.py`: Implement concise
+      `verify_linux_tarball` checking archive layout, ELF `e_machine`, file permissions,
+      Pi manifest version == `Cargo.toml`, and `cito --version`, with thorough unit
+      tests in `packaging/test_release.py`.
+
+      - [M4-05] `.github/workflows/release.yml`: Run parallel Linux `x86_64`/`aarch64`
+      builds alongside macOS signing/notarization/Cask; publish ALL assets into a
+      single draft release -> upload all -> verify all remote assets -> single promote;
+      keep partial draft retries idempotent; preserve macOS signing, notarization,
+      and Homebrew Cask flow intact.
+
+      - [M4-06] `.github/workflows/ci.yml`: Add Linux CI job(s) running Clippy (`-D
+      warnings`), `cargo test --workspace`, extracted tarball verification (`verify_linux_tarball`),
+      and real PTY Pi E2E (`cito setup --enable pi` -> `cito daemon` -> Pi loads staged
+      bridge -> `/cito on` -> inbound signal persisted to session JSONL -> daemon
+      restart -> second wake; plus `systemd --user` check when user bus exists).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Verify YAML syntax and workflow expression integrity; keep `Cargo.toml` version
+      at `0.32.0` and never invoke live GitHub Release, tag, Pages, or Homebrew tap
+      mutations.
+
+      - Use synthetic ELF header fixtures in `packaging/test_release.py` so `verify_linux_tarball`
+      layout, `e_machine` (`EM_X86_64` / `EM_AARCH64`), permissions, forbidden-file
+      rejection, and version parity are tested hermetically on macOS and Linux.
+
+
+      Boundary:
+
+      - Owner: devops-engineer (`modifies_repo`).
+
+      - scope.allowed_paths: ["packaging/release.py", "packaging/test_release.py",
+      ".github/workflows/ci.yml", ".github/workflows/release.yml"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.lock",
+      "packaging/homebrew/cito.rb", "bin/**"]
+
+      - Rollback class: git-revertable worktree commit.
+
+
+      Admit:
+
+      - `python3 packaging/release.py check`, `python3 -m unittest discover -s packaging
+      -p ''test_*.py'' -v`, and workflow YAML checks pass with zero live release/tag/tap/Pages
+      mutations.
+
+
+      Recovery:
+
+      - Revert on failed packaging tests; never touch tags, remote releases, or Homebrew
+      tap.'
+    verification: python3 packaging/release.py check && python3 -m unittest discover
+      -s packaging -p 'test_*.py' -v && python3 -c "import yaml, pathlib; [yaml.safe_load(pathlib.Path(p).read_text())
+      for p in ('.github/workflows/ci.yml', '.github/workflows/release.yml')]"
+    evidence_template: 'Commands + exit codes + summary: (1) python3 packaging/release.py
+      check; (2) python3 -m unittest discover -s packaging -p ''test_*.py'' -v; (3)
+      YAML parse validation of .github/workflows/{ci,release}.yml; (4) test summary
+      covering verify_linux_tarball, atomic draft-upload-verify-promote, and idempotent
+      retry.'
+    refs:
+    - packaging/release.py
+    - packaging/test_release.py
+    - .github/workflows/ci.yml
+    - .github/workflows/release.yml
+    - crates/cito-native/Cargo.toml
+    agent: devops-engineer
+  - id: v119.oidc-cli-login
+    name: 'M2: Single-Authority Daemon OIDC Login (cito login, Desktop & Headless
+      Loopback/TTY Race) & CLI Copy'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [M2-01] `main.rs`, `core/cli.rs`: Add `cito login [--hub <name>] [--switch-account]
+      [--headless]`, defaulting to enabled default Hub; emit clear error for non-OIDC
+      Hubs; never implicitly enable a disabled Hub; CLI never reconstructs token exchange.
+
+      - [M2-02] `core/login.rs`, `core/daemon/{mod.rs,slots.rs,http_actions.rs,http_actions/login.rs,http_actions/prepare.rs}`:
+      Preserve daemon as sole interactive OIDC authority — single-flight `InteractiveLogin`,
+      `OidcRecovery` cancel/join, cross-process config commit fence, `0600` atomic
+      cache, `prompt=select_account`, and stale-principal listener fencing.
+
+      - [M2-03] Desktop mode: macOS, or Linux with `DISPLAY` / `WAYLAND_DISPLAY` /
+      `CITO_BROWSER_BIN` set and not `--headless`. Thin CLI calls `ensure_daemon`
+      + daemon `hub_action` with HTTP timeout strictly `> LOGIN_TIMEOUT` (fixing `30s
+      < 45s` timeout truncation).
+
+      - [M2-04] Headless mode: explicit `--headless` or Linux with all three display/browser
+      env vars unset (even if `xdg-open` is installed). Daemon starts a `180s` session
+      listening on `127.0.0.1:<port>` (configured fixed or random `redirect_port`)
+      without launching a browser; CLI prints daemon-generated `authorization_url`
+      and exact `ssh -L <port>:127.0.0.1:<port> <host>` hint.
+
+      - [M2-05] Callback race & TTY hygiene: Race loopback HTTP callback and CLI TTY
+      pasted redirect callback URL to settle the same daemon session; TTY disables
+      echo and unconditionally restores termios on exit/SIGINT; NO `--callback-url`
+      argv flag.
+
+      - [M2-06] Validation & anti-starvation: Both loopback HTTP and TTY paste channels
+      validate `state`, `nonce`, and PKCE `S256`, ignore unrelated/malformed noise,
+      distinguish genuine IdP denial, and ensure slow HTTP reads cannot starve TTY
+      paste.
+
+      - [M2-07] Honest outcome reporting & CLI copy (`core/cli.rs`): Report credential
+      saved, daemon adopted, and Hub authorized separately and honestly; update CLI
+      strings (`this Mac` -> `this host`, OIDC role denial points to `cito login --hub
+      <name> --switch-account`).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Keep desktop `control_request` login timeout strictly greater than `LOGIN_TIMEOUT`
+      (e.g. `LOGIN_TIMEOUT + 15s`) and headless wait/poll requests bounded without
+      starving cancellation or daemon lock.
+
+      - Add comprehensive unit & integration tests covering desktop/headless mode
+      selection, `30s < 45s` fix, loopback-vs-TTY race, slow-HTTP anti-starvation,
+      malformed noise, IdP `access_denied`, disabled Hub rejection, non-OIDC Hub rejection,
+      `--callback-url` rejection, termios restore, and separate three-stage outcome
+      reporting.
+
+
+      Boundary:
+
+      - Owner: software-engineer (`modifies_repo`).
+
+      - scope.allowed_paths: ["crates/cito-native/src/main.rs", "crates/cito-native/src/core/cli.rs",
+      "crates/cito-native/src/core/login.rs", "crates/cito-native/src/core/daemon/mod.rs",
+      "crates/cito-native/src/core/daemon/slots.rs", "crates/cito-native/src/core/daemon/http_actions.rs",
+      "crates/cito-native/src/core/daemon/http_actions/login.rs", "crates/cito-native/src/core/daemon/http_actions/prepare.rs",
+      "crates/cito-native/src/core/daemon/tests.rs", "crates/cito-native/tests/hub/login_cases.rs",
+      "crates/cito-native/tests/hub/auth_cases.rs", "crates/cito-native/tests/support/daemon/config_and_hubs.rs",
+      "crates/cito-native/tests/support/diagnostics.json"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.lock",
+      "bin/**"]
+
+      - Rollback class: git-revertable worktree commit.
+
+
+      Admit:
+
+      - Unit & integration tests prove M2-01..M2-07 including headless loopback/TTY
+      race, slow-HTTP non-starvation, no `--callback-url` argv flag, timeout `> LOGIN_TIMEOUT`,
+      and daemon single-authority invariants; `cargo fmt --check`, Clippy `-D warnings`,
+      and affected login/cli/daemon test cones pass.
+
+
+      Recovery:
+
+      - Revert on failed OIDC/concurrency invariants without loosening PKCE, state/nonce,
+      or daemon single-authority guards.'
+    verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked --lib -- login:: cli:: daemon::
+      && cargo test --locked --test hub -- login auth'
+    evidence_template: 'Commands + exit codes + summary: (1) cargo fmt --all -- --check;
+      (2) cargo clippy --workspace --all-targets --locked -- -D warnings; (3) cargo
+      test --locked --lib -- login:: cli:: daemon::; (4) cargo test --locked --test
+      hub -- login auth && cargo test --locked --test native -- config_and_hubs login.'
+    refs:
+    - crates/cito-native/src/main.rs
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/login.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/slots.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/http_actions/login.rs
+    - crates/cito-native/src/core/daemon/http_actions/prepare.rs
+    - crates/cito-native/tests/hub/login_cases.rs
+    - crates/cito-native/tests/hub/auth_cases.rs
+    - crates/cito-native/tests/support/diagnostics.json
+    depends_on:
+    - v119.headless-daemon-and-login-item
+    agent: software-engineer
+  - id: v119.docs-and-pi-headless-guidance
+    name: 'Docs & Pi Headless Guidance: Pi Bridge/Manifest Hints & Linux CLI-Only
+      Documentation'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [D-01] `plugins/pi/cito-bridge.ts`, `plugins/pi/plugin.json`, `crates/cito-native/tests/support/pi-bridge.mjs`:
+      Provide headless `/reload` and `/cito on` guidance while preserving macOS `+
+      Listen` copy and behavior; keep `plugin.json` version at `0.32.0`.
+
+      - [D-02] `README.md`, `docs/DESIGN.md`, `docs/RELEASING.md`, `site/docs/guide.html`
+      (and sync `crates/cito-native/tests/support/site-clipboard.mjs` if guide assertions
+      change): Document Linux CLI-only support (`x86_64` / `aarch64`), Phase 1 bundled
+      Pi only (explicitly no Linux GUI, no auto-updater, no Homebrew Cask; `claude`/`codex`/`antigravity`
+      not yet bundled), and packaging-only Phase 1 scoping (zero Pi hardcoding in
+      `core/` or `setup.rs`).
+
+      - [D-03] Explicitly document Linux operational prerequisites and boundaries:
+      kernel >= 5.3, glibc floor (2.35/2.36), runtime `libsqlite3.so.0` (no `-devel`),
+      short `CITO_STATE_DIR` under the 107-byte UDS path limit, one profile per `CITO_PI_HOME`
+      in Phase 1, interactive TTY requirement, optional `systemd --user` & `loginctl
+      enable-linger "$USER"`, relocatable before setup (moving an already-configured
+      prefix requires re-running setup), and headless `cito login` (`--headless`,
+      `ssh -L`, TTY paste, OIDC role-denial `--switch-account`).
+
+      - [D-04] Keep all prose English-only and strictly vendor- and distro-neutral;
+      keep `site/docs/guide.html` version metadata at `0.32.0` (`packaging/release.py
+      check` passing).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Preserve existing macOS guide sections, screenshots, and `site-clipboard.mjs`
+      invariants while adding the Linux CLI-only section cleanly.
+
+      - Do not bump version `0.32.0` or modify `site/` build/deploy workflows.
+
+
+      Boundary:
+
+      - Owner: software-engineer (`modifies_repo`).
+
+      - scope.allowed_paths: ["plugins/pi/cito-bridge.ts", "plugins/pi/plugin.json",
+      "crates/cito-native/tests/support/pi-bridge.mjs", "crates/cito-native/tests/support/site-clipboard.mjs",
+      "README.md", "docs/DESIGN.md", "docs/RELEASING.md", "site/docs/guide.html"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.lock",
+      "bin/**"]
+
+      - Rollback class: git-revertable worktree commit.
+
+
+      Admit:
+
+      - `node --test crates/cito-native/tests/support/pi-bridge.mjs crates/cito-native/tests/support/site-clipboard.mjs`
+      and `python3 packaging/release.py check` pass; all D-01..D-04 items verified
+      in English-only, vendor-/distro-neutral prose.
+
+
+      Recovery:
+
+      - Revert on failed bridge/site tests or metadata check mismatches.'
+    verification: node --test crates/cito-native/tests/support/pi-bridge.mjs crates/cito-native/tests/support/site-clipboard.mjs
+      && python3 packaging/release.py check
+    evidence_template: 'Commands + exit codes + summary: (1) node --test crates/cito-native/tests/support/pi-bridge.mjs
+      crates/cito-native/tests/support/site-clipboard.mjs; (2) python3 packaging/release.py
+      check; (3) checklist verifying D-01..D-04 coverage and English-only/vendor-neutral
+      prose.'
+    refs:
+    - plugins/pi/cito-bridge.ts
+    - plugins/pi/plugin.json
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - README.md
+    - docs/DESIGN.md
+    - docs/RELEASING.md
+    - site/docs/guide.html
+    depends_on:
+    - v119.headless-daemon-and-login-item
+    - v119.packaging-release-and-ci
+    agent: software-engineer
+  - id: v119.linux-test-parity-and-consolidate
+    name: Linux Test Parity, PTY Pi E2E Wiring & Full V119 Consolidation Barrier
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [T-01] `crates/cito-native/tests/{native.rs,support/distribution.rs,support/ui/**,support/daemon/**,support/plugins/**}`:
+      Narrow `#[cfg(target_os = "macos")]` strictly to tests genuinely requiring macOS
+      binaries/tools (UI companion, bundle/codesign/plutil, `--build-app`), and parameterize
+      login-item integration tests for macOS plist vs Linux systemd user unit so `cargo
+      test --workspace` compiles cleanly on Linux without weakening macOS coverage.
+
+      - [T-02] Reconcile any cross-branch CLI/daemon `this Mac` -> `this host` or
+      `cito login` assertions across shared integration tests without altering macOS
+      AppKit UI labels or regressing macOS UI tests.
+
+      - [T-03] Verify the real PTY Pi E2E test/harness wired in Linux CI (`cito setup
+      --enable pi` -> `cito daemon` -> Pi loads staged bridge -> `/cito on` -> inbound
+      signal persisted to session JSONL -> daemon restart -> second wake; plus `systemd
+      --user` when user bus exists) and run Linux cross-compile/container verification
+      if available on host (recording exact capability/receipts).
+
+      - [T-04] Run the full v119 consolidation barrier: `cargo fmt --all -- --check`,
+      `git diff --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+      `cargo test --locked --workspace --lib --bins`, `cargo nextest run --locked
+      --test native`, `cargo test --locked --test hub`, `python3 packaging/release.py
+      check`, `python3 -m unittest discover -s packaging -p ''test_*.py'' -v`, and
+      `node --test crates/cito-native/tests/support/pi-bridge.mjs crates/cito-native/tests/support/site-clipboard.mjs`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Never gate pure daemon, Hub, CLI, OIDC login, or Pi plugin tests behind `#[cfg(target_os
+      = "macos")]`; keep the cfg boundary tight around `CITO_TEST_BUILT_UI`, `/usr/bin/codesign`,
+      `/usr/bin/plutil`, `/usr/sbin/lsof`, and `--build-app` fixtures.
+
+      - Preserve `version = "0.32.0"` and clean `git status --porcelain`.
+
+
+      Boundary:
+
+      - Owner: software-engineer (`modifies_repo`).
+
+      - scope.allowed_paths: ["crates/cito-native/tests/**", "crates/cito-native/src/core/**",
+      ".github/workflows/ci.yml", "packaging/release.py", "packaging/test_release.py"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.lock",
+      "bin/**"]
+
+      - Rollback class: git-revertable worktree commit.
+
+
+      Admit:
+
+      - Full consolidation barrier passes with zero skipped/weakened macOS assertions,
+      narrow macOS cfg boundaries verified, zero Pi hardcoding in `core/` or `setup.rs`,
+      and clean `git status`.
+
+
+      Recovery:
+
+      - Fix cross-branch regressions in place; do not weaken assertions or broaden
+      macOS cfg gates to hide Linux compilation failures.'
+    verification: cargo fmt --all -- --check && git diff --check && cargo clippy --workspace
+      --all-targets --locked -- -D warnings && cargo test --locked --workspace --lib
+      --bins && cargo nextest run --locked --test native && cargo test --locked --test
+      hub && python3 packaging/release.py check && python3 -m unittest discover -s
+      packaging -p 'test_*.py' -v && node --test crates/cito-native/tests/support/pi-bridge.mjs
+      crates/cito-native/tests/support/site-clipboard.mjs
+    evidence_template: 'Commands + exit codes + pass counts: (1) cargo fmt --all --
+      --check & git diff --check; (2) cargo clippy --workspace --all-targets --locked
+      -- -D warnings; (3) cargo test --locked --workspace --lib --bins; (4) cargo
+      nextest run --locked --test native & cargo test --locked --test hub; (5) python3
+      packaging/release.py check & packaging unittest; (6) node --test pi-bridge.mjs
+      & site-clipboard.mjs; (7) Linux compile/E2E verification receipt (or explicit
+      host capability note).'
+    refs:
+    - crates/cito-native/tests/native.rs
+    - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    - .github/workflows/ci.yml
+    - packaging/release.py
+    depends_on:
+    - v119.oidc-cli-login
+    - v119.docs-and-pi-headless-guidance
+    - v119.packaging-release-and-ci
+    agent: software-engineer
+  - id: v119.blind-verify
+    name: 'Black-Box Verification (Mode A): Public CLI, Packaging & Docs Contract
+      (no_repo_change)'
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
+      Deliver:\n- Black-box Mode A public-surface verification (`no_repo_change`,\
+      \ without reading `crates/cito-native/src/**`):\n  1. [B1 — Public CLI Surface]:\
+      \ Exercise built `cito --help`, `cito login --help`, and `cito setup --help`;\
+      \ verify `cito login [--hub <name>] [--switch-account] [--headless]` discoverability,\
+      \ explicit rejection of `--callback-url` argv flag, clear rejection of non-OIDC\
+      \ and disabled Hubs, and truthful error/status copy without macOS-only `this\
+      \ Mac` wording on CLI/headless surfaces.\n  2. [B2 — Packaging CLI & Tarball\
+      \ Contract]: Run `python3 packaging/release.py --help`, `check`, and `verify_linux_tarball`\
+      \ black-box probes on valid and malformed synthetic tarballs (extra plugin,\
+      \ missing Pi file, wrong ELF `e_machine`, bad permissions, version mismatch).\n\
+      \  3. [B3 — Public Docs & Guide Parity]: Verify `README.md`, `docs/DESIGN.md`,\
+      \ `docs/RELEASING.md`, and `site/docs/guide.html` accurately match the observed\
+      \ CLI flags, Linux prerequisites (kernel >= 5.3, glibc floor, `libsqlite3.so.0`,\
+      \ 107-byte UDS limit, one profile per `CITO_PI_HOME`, relocatable-before-setup,\
+      \ optional `systemd --user`/linger, headless `cito login`), and English-only\
+      \ vendor-/distro-neutral policy.\n\nBoundary:\n- Owner: blind-tester (`verification`,\
+      \ `no_repo_change`, `effect_class: no_repo_change`).\n- scope.allowed_paths:\
+      \ []\n- scope.blocked_paths: [\"plan.yaml\", \"**\"]\n- Rollback class: read-only.\n\
+      \nAdmit:\n- Structured black-box verification report (`PASS` or exact reproducible\
+      \ CLI/packaging counterexamples) with zero repository mutations.\n\nRecovery:\n\
+      - On FAIL, emit exact failing commands, outputs, and public-contract discrepancies\
+      \ without modifying files."
+    verification: Exercise built cito --help, cito login --help / flag combinations
+      (incl. --callback-url rejection), cito setup --help, packaging/release.py check
+      & verify_linux_tarball black-box probes, and public doc parity checks without
+      reading src/**.
+    evidence_template: Black-box CLI/packaging commands run + outputs + PASS/FAIL
+      verdict across B1..B3 (zero src/** reads, zero repo mutations).
+    refs:
+    - README.md
+    - docs/DESIGN.md
+    - docs/RELEASING.md
+    - site/docs/guide.html
+    - packaging/release.py
+    depends_on:
+    - v119.linux-test-parity-and-consolidate
+    agent: blind-tester
+  - id: v119.gate
+    name: 'Phase Gate (FULL): Verify V119 Linux CLI-Only Support (M1..M4, Docs & Guardrails)
+      (no_repo_change)'
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Independent `PHASE_GATE / FULL` (`gate.report.v2`, 0 exemptions, `effect_class:\
+      \ no_repo_change`) auditing all v119 obligations (`M1..M4 + Docs/Boundaries`)\
+      \ on `v115..HEAD`:\n  1. [G1 — M1..M4 Closure]: Independently verify every M1\
+      \ (headless daemon, non-macOS CLI admission, supervisor-agnostic handover, macOS\
+      \ plist & Linux systemd user unit + bus-absent degradation + linger hint, commit-before-mutation,\
+      \ safe uninstall/live-purge), M2 (`cito login` single-authority daemon OIDC,\
+      \ desktop timeout > `LOGIN_TIMEOUT`, 180s headless loopback/TTY race with echo-off/termios\
+      \ restore & no `--callback-url`, PKCE/state/nonce/noise/IdP-denial/anti-starvation,\
+      \ separate 3-stage reporting), M3 (macOS-gated `peer_pid`, `None` on non-macOS,\
+      \ zero `/proc/net/tcp` or `lsof`), and M4 (tarball layout/glibc/`libsqlite3.so.0`,\
+      \ parameterized `release.py` + `verify_linux_tarball`, atomic draft-upload-verify-promote\
+      \ `release.yml`, Linux CI + PTY Pi E2E, narrow macOS test cfg gates).\n  2.\
+      \ [G2 — Architectural & Boundary Invariants]: Verify ZERO Pi-specific hardcoding\
+      \ in `crates/cito-native/src/core/` or `setup.rs`, English-only vendor-/distro-neutral\
+      \ prose, `ux/experience-rebuild` only (`main` untouched), `version = \"0.32.0\"\
+      ` unchanged, zero tags/releases/Pages/Homebrew/`/Applications` mutations, and\
+      \ `v1..v118` preserved with no backward edges.\n  3. [G3 — Full Verification\
+      \ Barrier]: Independently verify `cargo fmt --all -- --check`, `git diff --check`,\
+      \ `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test\
+      \ --locked --workspace --lib --bins`, `cargo nextest run --locked --test native`,\
+      \ `cargo test --locked --test hub`, `python3 packaging/release.py check`, `packaging/test_release.py`,\
+      \ `node --test` for `pi-bridge.mjs` & `site-clipboard.mjs`, peer `v119.blind-verify`\
+      \ receipts, and clean `git status --porcelain`.\n\nBoundary:\n- Owner: gate-reviewer\
+      \ (`PHASE_GATE / FULL`, `no_repo_change`, `effect_class: no_repo_change`).\n\
+      - scope.allowed_paths: []\n- scope.blocked_paths: [\"plan.yaml\", \"**\"]\n\
+      - Rollback class: read-only.\n\nAdmit:\n- Independent `gate.report.v2` `PASS`\
+      \ (`0` exemptions) with complete G1..G3 receipts on the exact same `HEAD` as\
+      \ peer `v119.blind-verify`.\n\nRecovery:\n- On FAIL, emit structured finding\
+      \ ledger with exact `path:line` counterexamples without mutating the repo."
+    verification: Independently audit M1..M4, Docs/Boundaries, zero Pi hardcoding
+      in core/ or setup.rs, version 0.32.0 & branch/release guardrails; run cargo
+      fmt --all -- --check, git diff --check, cargo clippy --workspace --all-targets
+      --locked -- -D warnings, cargo test --locked --workspace --lib --bins, cargo
+      nextest run --locked --test native, cargo test --locked --test hub, python3
+      packaging/release.py check, packaging unittest, and node --test pi-bridge.mjs
+      & site-clipboard.mjs.
+    evidence_template: Independent gate.report.v2 verdict (PASS/FAIL, 0 exemptions)
+      with G1..G3 audit receipts, command outputs, HEAD SHA, and clean git status
+      verification.
+    refs:
+    - crates/cito-native/src/core/daemon/runtime.rs
+    - crates/cito-native/src/core/daemon/http_actions/transport.rs
+    - crates/cito-native/src/core/setup/launch_agent.rs
+    - crates/cito-native/src/core/setup/cli.rs
+    - crates/cito-native/src/core/login.rs
+    - crates/cito-native/src/core/cli.rs
+    - packaging/release.py
+    - .github/workflows/ci.yml
+    - .github/workflows/release.yml
+    - plugins/pi/cito-bridge.ts
+    - README.md
+    - docs/DESIGN.md
+    - site/docs/guide.html
+    depends_on:
+    - v119.linux-test-parity-and-consolidate
+    agent: gate-reviewer
