@@ -91286,7 +91286,7 @@ phases:
   - id: v115.fix-gate-1-rust
     name: Fix Gate Findings V115-01/02/04/05 (CLI Partial-Purge Receipt, Dead LaunchAgent
       Helper, Updater Fallible Thread & Test Races)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -91367,6 +91367,31 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-20T21:30:41.850909Z'
+    done_at: '2026-12-20T21:44:57.934998+00:00'
+    evidence: '- Commit SHA: 593438c1d6f5f552da96ff2e24dd6cd71bb6a837 (fast-forwarded
+      onto ux/experience-rebuild; worktree and branch removed, RECLAIMED_KB=2505792;
+      CodeGraph synced). 11 allowlisted files changed, 315 insertions, 114 deletions
+      (`bin/**` untouched until `v115.fix-gate-1-stage`).
+
+      - V115-01: offline and live `--disconnect-all --purge-data --json` emit `ok:false,
+      committed:true` with cleanup error and exit nonzero when reset commits but cleanup
+      fails; failed config write emits neither commit nor deletes credentials.
+
+      - V115-02: deleted dead duplicate `with_launch_at_login` (0 references remain);
+      re-targeted tests to real config-first `commit_login_item` (profile isolation,
+      symlink rejection, unchanged plist on failed config commit, Linux systemd contract).
+
+      - V115-04: updater uses named fallible reaper (`thread::Builder::spawn`), closing
+      approval and terminating/reaping helper on spawn failure while preserving diagnostic;
+      0 bare `thread::spawn` remain in production `core/` or `main.rs`.
+
+      - V115-05: login CLI tests join both output readers before asserting; OIDC matrix
+      waits for enabled visible controls without weakening auth assertions. Both desktop
+      role-denial and OIDC matrix tests pass.
+
+      - Verification (software-engineer 856a6f7e): 279 lib passed / 1 ignored, 11/11
+      targeted native + 14/14 purge/recovery (2 overlap), Clippy `-D warnings`, rustfmt,
+      git diff --check PASS.'
   - id: v115.fix-gate-1-swift
     name: Fix Gate Finding V115-03 (Linear O(N) Quoted Link Paragraphs in MessageReaderView
       & Render Stability Coverage)
