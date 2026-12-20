@@ -88543,3 +88543,537 @@ phases:
       Spec link:
 
       - Architect ruling local:sig_80550ad6b0714358a3324595d7111153.'
+- id: v113
+  name: 'V113 Prerequisite Structural Remediation: core/ SCC Breakup, 11 Monolith
+    Splits, Shared Primitives, Swift State Tightening, Hot-Path Fixes & Gate 1/3 Test-Harness
+    Repair (B2-01..B2-06, B1-25) [REQUIRES_SKILL: dse-closure]'
+  status: pending
+  gate: 'All B2-01..B2-06 and B1-25 obligations implemented on ux/experience-rebuild
+    (pinned base_commit 35299cc271880e3a5a9289a419ac5f48e1eaf9eb, version 0.32.0 unchanged;
+    v1..v112 DONE history and v110.gate skipped strictly preserved): core/ has 0 circular
+    SCCs across layered acyclic modules; all 11 Rust/Swift mixed-lifecycle monoliths
+    split cleanly with 0 test_* hooks in production Swift; shared primitives consolidated
+    (FileLock daemon owner, HostHubConfig::from_value, http_boundary::finish_http,
+    unified Hub KV write sequence, in-process libproc macOS peer_pid dropping lsof
+    + structured action-result encoding, unified Telegram try_emit/emit, standard
+    Codex WebSocket/SHA-1 codec, single in-memory plist parse replacing plutil forks,
+    single cliFlag reserved-word predicate, batched signal_ack); Swift flag soup/ghost
+    states/dead code eliminated; hot-path/no-op overhead fixed; shadow fixtures &
+    Gate 1/3 test-harness defects (B2-06, B1-25) closed; zero integration-specific
+    logic in core/ or src/macos/; all v110/v111 Inbox contracts and v112 velocity/build
+    invariants preserved; full barrier passes (cargo fmt --check, git diff --check,
+    cargo clippy --workspace --all-targets -- -D warnings, Swift debug+release -warnings-as-errors,
+    cargo test --locked --workspace --lib --bins, cargo nextest run --locked --test
+    native, packaging/test_release.py, cargo build --locked --release @ 0.32.0, 8/8
+    strict codesign, 0/0 HeadlessOracle, isolated packaged smoke) and independent
+    gate-reviewer emits PHASE_GATE / FULL PASS (gate.report.v2, 0 exemptions).'
+  context: 'Pinned base_commit: 35299cc271880e3a5a9289a419ac5f48e1eaf9eb on branch
+    ux/experience-rebuild (version 0.32.0). Prerequisite structural phase executing
+    BEFORE Domain A..D (v114..v117) so core/ SCC breakup (B2-01), 11 monolith splits
+    (B2-02), shared primitive consolidations (B2-03), Swift flag/ghost-state de-bloat
+    (B2-04), hot-path/no-op overhead fixes (B2-05), shadow fixture rewrites (B2-06),
+    and Gate 1/3 test-harness repairs (B1-25) land first and prevent merge storms.
+    Hard Guardrails: ux/experience-rebuild only (main untouched); version stays 0.32.0;
+    zero Git tags, releases, Pages, /Applications/Cito.app, or Homebrew Cask changes;
+    zero integration-specific logic (claude/codex/telegram/pi/antigravity) in crates/cito-native/src/core/
+    or src/macos/; preserve unified SQLite WAL HubEngine, symmetric Node <-> Hub <->
+    Channels, v110/v111 Inbox contracts (reading never auto-marks-read, scoped Mark
+    All Read confirmation, Foundation Markdown boundary-fence/image proof, ProtectedActivityBulk.supported,
+    PendingComposerSend.ReplyAck, legacy ack_signals(ack_all:true), clear_activity_history(bulk:true)),
+    and v112 build/test velocity (nextest preferred, scoped discovery_serial/desktop_serial
+    only, build.rs -O with -warnings-as-errors, HeadlessOracle.swift excluded from
+    release, [profile.dev.package."*"] opt-level = 2, Python >=3.11 resolution, zero
+    CARGO_BUILD_JOBS=3 or --test-threads=1); English-only UI/code/docs with vendor-neutral
+    examples; v1..v112 history strictly untouched.'
+  depends_on:
+  - v112
+  steps:
+  - id: v113.core-scc-breakup
+    name: Break 19-Module core/ Production SCC, Extract Leaf Primitives & Remove discover_hub_config
+      Facade (B2-01, B2-03 cliFlag, B2-06 partial)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [B2-01 DECOUPLE] Break the 19-module crates/cito-native/src/core/\
+      \ production SCC (`core/plugins.rs:1-2,1189-1712`, `daemon/host_hub.rs:393`,\
+      \ `daemon/mod.rs:67`, `core/http_boundary.rs:323`, `core/registration.rs:54`):\n\
+      \  1. Extract leaf primitives (`CITO_VERSION`, `parse_semver`, URL/name validation,\
+      \ and the single shared `cliFlag` reserved-word predicate from `core/plugins.rs:600`\
+      \ [B2-03]) out of `core/plugins.rs` into a leaf `core/primitives` module (keeping\
+      \ public re-exports where external/crate callers expect `CITO_VERSION` without\
+      \ creating reverse edges).\n  2. Remove `pub use super::config::*;` from `core/plugins.rs`\
+      \ and replace implicit wildcard re-exports with explicit acyclic imports across\
+      \ `core/`.\n  3. Relocate `domain_slug`, `hub_name_from_url`, `validate_title`,\
+      \ `shutdown_requested`, and `validate_mcp_request` into proper acyclic layers\
+      \ (`primitives -> config/identity/http_boundary -> auth/transport/state/hub\
+      \ -> daemon/setup/cli`) so the production `core/` module import graph has 0\
+      \ strongly connected components of size > 1.\n- [B2-06 partial] Delete the test-only\
+      \ `discover_hub_config` facade in `crates/cito-native/src/core/config.rs:872`\
+      \ (keeping unit test callers under `crates/cito-native/src/` updated; integration\
+      \ test callers under `crates/cito-native/tests/` will be updated in `v113.test-harness-and-consolidation`\
+      \ or retained cleanly if none remain).\n- Hard Guardrails: zero integration-specific\
+      \ logic (`claude`/`codex`/`telegram`/`pi`/`antigravity`) in `core/`; preserve\
+      \ unified `HubEngine`, `v110/v111` Inbox contracts, and `version = \"0.32.0\"\
+      `.\n\nBoundary:\n- Owner: senior-engineer on branch ux/experience-rebuild only.\n\
+      - scope.allowed_paths: [\"crates/cito-native/src/core/**\", \"crates/cito-native/src/lib.rs\"\
+      , \"crates/cito-native/src/main.rs\"]\n- scope.blocked_paths: [\"plan.yaml\"\
+      , \"src/macos/**\", \"plugins/**\", \"crates/cito-native/tests/**\", \"crates/cito-native/Cargo.toml\"\
+      , \"Cargo.toml\", \"Cargo.lock\", \"bin/**\", \"packaging/**\"]\n- Rollback\
+      \ class: git revert of worktree commit.\n\nAdmit:\n- Production `core/` module\
+      \ dependency graph is strictly acyclic (0 SCCs of size > 1, verified via explicit\
+      \ import-graph check); `pub use super::config::*` removed; single shared `cliFlag`\
+      \ predicate; `discover_hub_config` facade removed; `cargo fmt --check`, `cargo\
+      \ clippy --workspace --all-targets -- -D warnings`, and affected `cargo test\
+      \ --locked --workspace --lib` pass with 0 warnings.\n\nRecovery:\n- If an external\
+      \ integration test under `crates/cito-native/tests/` references `discover_hub_config`\
+      \ directly, verify via `grep` first and either keep a temporary non-cyclic bridge\
+      \ strictly until `v113.test-harness-and-consolidation` deletes it or confirm\
+      \ zero callers outside `src/`."
+    verification: 'cargo fmt --check && cargo clippy --workspace --all-targets --
+      -D warnings && cargo test --locked --workspace --lib -- core::'
+    evidence_template: "## Deliverables & Receipts (v113.core-scc-breakup)\n- Commit\
+      \ SHA: `<sha>`\n- Acyclic `core/` SCC verification command + output (0 SCCs\
+      \ > 1): `<cmd + output>`\n- Affected verification commands & pass/fail counts:\n\
+      \  - `cargo fmt --check`: `<result>`\n  - `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`: `<result>`\n  - `cargo test --locked --workspace --lib --\
+      \ core::`: `<passed/failed>`\n- Gaps / notes: `<none or explicit list>`"
+    refs:
+    - crates/cito-native/src/core/mod.rs
+    - crates/cito-native/src/core/plugins.rs
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/http_boundary.rs
+    - crates/cito-native/src/core/registration.rs
+    - crates/cito-native/src/core/daemon/host_hub.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/lib.rs
+    agent: senior-engineer
+  - id: v113.swift-monoliths-and-state
+    name: Split 5 Swift Monoliths, Fold Swift Flag Soup/Ghost States & Coalesce UI
+      Hot-Paths (B2-02 Swift, B2-04 Swift, B2-05 Swift)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [B2-02 DECOUPLE — Swift Monolith Splits]: Split\
+      \ the 5 mixed-lifecycle Swift monoliths (`src/macos/Companion.swift`, `src/macos/DirectorySurface.swift`,\
+      \ `src/macos/HeadlessOracle.swift`, `src/macos/SettingsChannelsTab.swift`, `src/macos/SettingsHubsTab.swift`)\
+      \ into clean cohesive Swift files under `src/macos/` (automatically discovered\
+      \ by `crates/cito-native/build.rs`). Extract `GlobalHotKeyState`, `DiagnosticBannerStore`,\
+      \ and `DirectoryQueryState` from `Companion.swift`; move `testPanelFocus` back\
+      \ into `HeadlessOracle.swift` (`!release`-only) so ZERO `test_*` hooks remain\
+      \ in production Swift files.\n- [B2-04 TIGHTEN / DELETE — Swift Flag Soup, Ghost\
+      \ States & Dead Code]:\n  1. Fold `ChannelUiState.testResultIsLatest` / `deliveryMode`\
+      \ / legacy `pairing*` setters (`Models.swift:1158`, `SettingsChannelsTab.swift:66,532`)\
+      \ into minimal authoritative state.\n  2. Fold `HubFormState` 17 flat fields\
+      \ into an active enum payload (`SurfaceStates.swift:26`).\n  3. Remove `DirectorySessionMode`\
+      \ (`Companion.swift:68`), duplicate `SettingsPresentation.thisMacHuman` (`SettingsChannelsTab.swift:827`),\
+      \ and dead `compactSessionPath` (`PaletteAndMetrics.swift:171`).\n  4. Replace\
+      \ `DirectoryCell` ID-prefix/title string policy checks (`DirectoryCell.swift:87`)\
+      \ with a typed action enum.\n  5. Stop sending unused personal form fields on\
+      \ `Pair` and remove `\"Service Token Required\"` field-type string assumption.\n\
+      - [B2-05 TIGHTEN — Swift Hot-Path & No-Op Overhead]:\n  1. Coalesce duplicate\
+      \ `SettingsSurface` layout and `setShortcut` repaint.\n  2. Preserve `UpdateSurface`\
+      \ scroll position across refreshes.\n  3. Bound `Companion.controlDiagnostics`\
+      \ growth.\n- Hard Guardrails: zero integration-specific logic (`claude`/`codex`/`telegram`/`pi`/`antigravity`)\
+      \ in `src/macos/`; preserve `v110/v111` Inbox UX contracts (reading never auto-marks-read,\
+      \ scoped `Mark All Read` confirmation, Foundation Markdown boundary-fence/image\
+      \ proof, `ProtectedActivityBulk.supported`, `PendingComposerSend.ReplyAck`);\
+      \ keep `HeadlessOracle` strictly excluded from release binary (`0/0 HeadlessOracle`\
+      \ symbols); English-only UI/code with vendor-neutral examples.\n\nBoundary:\n\
+      - Owner: frontend-engineer on branch ux/experience-rebuild only.\n- scope.allowed_paths:\
+      \ [\"src/macos/**\"]\n- scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/**\"\
+      , \"plugins/**\", \"bin/**\", \"packaging/**\"]\n- Rollback class: git revert\
+      \ of worktree commit.\n\nAdmit:\n- Zero `test_*` hooks in production `src/macos/*.swift`\
+      \ (verified via grep); both Swift `-O -warnings-as-errors` typechecks (with\
+      \ `-DCITO_HEADLESS_ORACLE` and release without it) pass with 0 warnings; targeted\
+      \ UI tests (`ui::directory`, `ui::settings_hubs`, `ui::settings_channels`, `ui::render_stability`)\
+      \ pass with 0 regressions.\n\nRecovery:\n- Keep all changes within `src/macos/**`\
+      \ and compatible with existing daemon NDJSON wire schema; coordinate new file\
+      \ names cleanly under `src/macos/` (`SettingsHubsTab*.swift`, `SettingsChannelsTab*.swift`,\
+      \ `DirectorySurface*.swift`, `Companion*.swift`, `HeadlessOracle*.swift`) so\
+      \ `v117` globs match deterministically."
+    verification: cargo test --locked --test native -- ui::directory ui::settings_hubs
+      ui::settings_channels ui::render_stability
+    evidence_template: "## Deliverables & Receipts (v113.swift-monoliths-and-state)\n\
+      - Commit SHA: `<sha>`\n- Split Swift files created/updated & `test_*` grep proof\
+      \ (0 production hits): `<list + grep output>`\n- Verification commands & results:\n\
+      \  - Swift `-O -warnings-as-errors` typecheck (debug `-DCITO_HEADLESS_ORACLE`\
+      \ & release): `<result>`\n  - Targeted UI tests (`cargo nextest run --locked\
+      \ --test native -E 'test(ui::directory) | test(ui::settings_hubs) | test(ui::settings_channels)\
+      \ | test(ui::render_stability)'`): `<passed/failed>`\n- Gaps / notes: `<none\
+      \ or explicit list>`"
+    refs:
+    - src/macos/Companion.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/DirectoryCell.swift
+    - src/macos/HeadlessOracle.swift
+    - src/macos/Models.swift
+    - src/macos/PaletteAndMetrics.swift
+    - src/macos/SettingsChannelsTab.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/SettingsSurface.swift
+    - src/macos/SurfaceStates.swift
+    - src/macos/UpdateSurface.swift
+    agent: frontend-engineer
+  - id: v113.rust-hub-and-state
+    name: Split core/hub.rs Monolith, Unify KV Writes, Optimize Hub/Activity Hot-Paths
+      & Fix Core Unit Test Gates (B2-02..B2-06, B1-25 Hub/State)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [B2-02 DECOUPLE — Hub Monolith]: Split `crates/cito-native/src/core/hub.rs`\
+      \ mixed-lifecycle monolith into cohesive submodules under `crates/cito-native/src/core/hub/`\
+      \ preserving the acyclic `core/` layer boundary from `v113.core-scc-breakup`.\n\
+      - [B2-03 CONSOLIDATE — Hub KV Sequence]: Unify `save_human` / `save_reg` / `update_node`\
+      \ KV write sequence (`core/hub.rs:4778`) into one shared transactional helper.\n\
+      - [B2-04 DELETE]: Remove unused `initial_human_scope` write (`core/hub.rs:531`).\n\
+      - [B2-05 DECOUPLE / TIGHTEN — Hub & State Hot-Paths]:\n  1. Use read-only SQLite\
+      \ transactions without maintenance side effects for `cito_status` and `cito_find`\
+      \ (`core/hub/mcp.rs:253`).\n  2. Set `consumer_next` fetch limit to `1` (`core/hub.rs:1457`).\n\
+      \  3. Use narrow-column `query_activity` filtering `hub:` before body fetch\
+      \ (`core/state/activity.rs:96,237`), preserving `v110/v111` Inbox contracts\
+      \ (`ProtectedActivityBulk.supported`, legacy shims).\n  4. Bound inactive `mcp_app`\
+      \ DOM stacking (`core/hub/mcp_app.rs`).\n- [B2-06 REWRITE_TEST — Real HubEngine]:\
+      \ Strengthen `core/transport_tests.rs` and `core/receiver_tests.rs` to drive\
+      \ real `HubEngine` instead of synthetic stubs.\n- [B1-25 REWRITE_TEST — Gate\
+      \ 1/3 Unit Tests]: Fix vacuously-passing ACK assertion in `core/hub/regression_tests.rs:2245`\
+      \ and handle EOF `Ok(0)` + explicit deadlines in `core/transport_tests.rs:115,499,942`.\n\
+      - Hard Guardrails: preserve unified SQLite WAL `HubEngine`, symmetric `Node\
+      \ <-> Hub <-> Channels`, zero integration-specific logic in `core/`, and SQLite\
+      \ `PRAGMA user_version` compatibility.\n\nBoundary:\n- Owner: senior-engineer\
+      \ on branch ux/experience-rebuild only.\n- scope.allowed_paths: [\"crates/cito-native/src/core/hub.rs\"\
+      , \"crates/cito-native/src/core/hub/**\", \"crates/cito-native/src/core/state.rs\"\
+      , \"crates/cito-native/src/core/state/**\", \"crates/cito-native/src/core/state_tests.rs\"\
+      , \"crates/cito-native/src/core/transport_tests.rs\", \"crates/cito-native/src/core/receiver_tests.rs\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/src/core/daemon/**\"\
+      , \"crates/cito-native/src/core/setup*\", \"crates/cito-native/src/plugin_support*\"\
+      , \"src/macos/**\", \"plugins/**\", \"crates/cito-native/tests/**\", \"bin/**\"\
+      ]\n- Rollback class: git revert of worktree commit.\n\nAdmit:\n- `core/hub.rs`\
+      \ split cleanly with 0 new SCCs; all B2-03/04/05/06/B1-25 Hub/State items verified;\
+      \ `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,\
+      \ and `cargo test --locked --workspace --lib -- core::hub core::state core::transport_tests\
+      \ core::receiver_tests` pass with 0 warnings.\n\nRecovery:\n- Keep all edits\
+      \ strictly within allowed Hub/State/test paths and do not alter public `HubEngine`\
+      \ wire semantics outside the specified fixes."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && cargo test --locked --workspace --lib -- core::hub core::state core::transport_tests
+      core::receiver_tests
+    evidence_template: "## Deliverables & Receipts (v113.rust-hub-and-state)\n- Commit\
+      \ SHA: `<sha>`\n- Submodules created under `core/hub/`: `<list>`\n- Verification\
+      \ commands & results:\n  - `cargo fmt --check`: `<result>`\n  - `cargo clippy\
+      \ --workspace --all-targets -- -D warnings`: `<result>`\n  - `cargo test --locked\
+      \ --workspace --lib -- core::hub core::state core::transport_tests core::receiver_tests`:\
+      \ `<passed/failed>`\n- Gaps / notes: `<none or explicit list>`"
+    refs:
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/src/core/transport_tests.rs
+    - crates/cito-native/src/core/receiver_tests.rs
+    depends_on:
+    - v113.core-scc-breakup
+    agent: senior-engineer
+  - id: v113.rust-daemon-monoliths
+    name: Split Daemon Monoliths, Consolidate libproc peer_pid/HostHubConfig/Batched
+      signal_ack & Tighten Daemon Hot-Paths (B2-02..B2-06 Daemon)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [B2-02 DECOUPLE — Daemon Monoliths]: Split `crates/cito-native/src/core/daemon/{http_actions,mcp,mod}.rs`\
+      \ into cohesive submodules under `crates/cito-native/src/core/daemon/`, maintaining\
+      \ the acyclic `core/` boundary.\n- [B2-03 CONSOLIDATE — Daemon Primitives]:\n\
+      \  1. Consolidate `host_hub_server_config` / `apply_host_hub_patch` onto `HostHubConfig::from_value`\
+      \ (`daemon/host_hub.rs:28`).\n  2. Replace stacked `/usr/sbin/lsof` spawning\
+      \ with a single macOS `peer_pid` resolver using in-process `libproc`, and use\
+      \ structured action-result encoding (`daemon/http_actions/transport.rs:37`,\
+      \ `daemon/http_actions.rs:388`).\n  3. Batch `signal_ack` per node instead of\
+      \ issuing up to 256 serial RPCs (`daemon/mcp.rs:3353`).\n- [B2-04 DELETE]: Remove\
+      \ unreachable inbound `in_reply_to_is_raw` (`daemon/mcp.rs:2510`).\n- [B2-05\
+      \ TIGHTEN — Daemon Hot-Paths]:\n  1. Skip embedded channel inventory when Settings\
+      \ window is closed (`daemon/projection.rs:443,561`).\n  2. Prune retired slot\
+      \ retry entries in `flush_acks` (`daemon/mcp.rs:3310`).\n- [B2-06 REWRITE_TEST]:\
+      \ Strengthen `core/daemon/tests.rs` with a real `dispatch_action` burst test.\n\
+      - Hard Guardrails: zero integration-specific logic in `core/daemon/`; preserve\
+      \ `v110/v111` Inbox contracts (`daemon/tests.rs:7536-7600`, `8624-8631`, `ProtectedActivityBulk.supported`,\
+      \ `PendingComposerSend.ReplyAck`, legacy `ack_signals(ack_all:true)`, `clear_activity_history(bulk:true)`).\n\
+      \nBoundary:\n- Owner: senior-engineer on branch ux/experience-rebuild only.\n\
+      - scope.allowed_paths: [\"crates/cito-native/src/core/daemon/**\"]\n- scope.blocked_paths:\
+      \ [\"plan.yaml\", \"crates/cito-native/src/core/hub*\", \"crates/cito-native/src/core/setup*\"\
+      , \"crates/cito-native/src/core/state*\", \"crates/cito-native/src/plugin_support*\"\
+      , \"src/macos/**\", \"plugins/**\", \"crates/cito-native/tests/**\", \"bin/**\"\
+      ]\n- Rollback class: git revert of worktree commit.\n\nAdmit:\n- `daemon/{http_actions,mcp,mod}.rs`\
+      \ split cleanly; zero `/usr/sbin/lsof` calls in `peer_pid`; `signal_ack` batched\
+      \ per node; real `dispatch_action` burst test added; `cargo fmt --check`, `cargo\
+      \ clippy --workspace --all-targets -- -D warnings`, and `cargo test --locked\
+      \ --workspace --lib -- core::daemon` pass with 0 warnings.\n\nRecovery:\n- Keep\
+      \ all edits strictly within `crates/cito-native/src/core/daemon/**` and preserve\
+      \ every protected `daemon/tests.rs` contract verbatim."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && cargo test --locked --workspace --lib -- core::daemon
+    evidence_template: "## Deliverables & Receipts (v113.rust-daemon-monoliths)\n\
+      - Commit SHA: `<sha>`\n- Submodules created under `core/daemon/`: `<list>`\n\
+      - Verification commands & results:\n  - `cargo fmt --check`: `<result>`\n  -\
+      \ `cargo clippy --workspace --all-targets -- -D warnings`: `<result>`\n  - `cargo\
+      \ test --locked --workspace --lib -- core::daemon`: `<passed/failed>`\n- Gaps\
+      \ / notes: `<none or explicit list>`"
+    refs:
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/http_actions/transport.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/host_hub.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    depends_on:
+    - v113.core-scc-breakup
+    agent: senior-engineer
+  - id: v113.rust-setup-login-activity
+    name: Split core/setup.rs Monolith, Consolidate FileLock/finish_http & Add Manifest-Driven
+      Badge Capability (B2-02..B2-05 Setup/Login/Activity)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [B2-02 DECOUPLE — Setup Monolith]: Split `crates/cito-native/src/core/setup.rs`\
+      \ mixed-lifecycle monolith into cohesive submodules under `crates/cito-native/src/core/setup/`.\n\
+      - [B2-03 CONSOLIDATE — Setup & Login Primitives]:\n  1. Replace `acquire_daemon_owner`\
+      \ with shared `FileLock` (`core/setup.rs:879`).\n  2. Route `core/login.rs:905`\
+      \ through `http_boundary::finish_http`.\n- [B2-05 TIGHTEN — Setup & Session\
+      \ Activity Hot-Paths]:\n  1. Skip full `bin` directory copy on no-op repair\
+      \ (`core/setup.rs:213`).\n  2. Declare explicit badge capability in `plugins/*/plugin.json`\
+      \ manifests (data-driven, zero integration-specific hardcoding in `core/`) so\
+      \ Antigravity and Codex stop spawning badge subprocesses, and invalidate badge\
+      \ cache per provider (`core/session_activity.rs:700,717`).\n  3. Stop writing\
+      \ custom titles back into the discovery cache (`core/session_activity.rs`).\n\
+      - Hard Guardrails: zero integration-specific logic (`claude`/`codex`/`telegram`/`pi`/`antigravity`)\
+      \ in `core/`; badge capability MUST be read generically from plugin manifest\
+      \ JSON via `core/plugins.rs` / `core/session_activity.rs`.\n\nBoundary:\n- Owner:\
+      \ software-engineer on branch ux/experience-rebuild only.\n- scope.allowed_paths:\
+      \ [\"crates/cito-native/src/core/setup.rs\", \"crates/cito-native/src/core/setup/**\"\
+      , \"crates/cito-native/src/core/login.rs\", \"crates/cito-native/src/core/session_activity.rs\"\
+      , \"crates/cito-native/src/core/plugins.rs\", \"plugins/*/plugin.json\"]\n-\
+      \ scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/src/core/daemon/**\"\
+      , \"crates/cito-native/src/core/hub*\", \"crates/cito-native/src/core/updater.rs\"\
+      , \"crates/cito-native/src/plugin_support*\", \"plugins/*/native.rs\", \"src/macos/**\"\
+      , \"crates/cito-native/tests/**\", \"bin/**\"]\n- Rollback class: git revert\
+      \ of worktree commit.\n\nAdmit:\n- `core/setup.rs` split cleanly; `acquire_daemon_owner`\
+      \ uses `FileLock`; `login.rs` uses `http_boundary::finish_http`; badge capability\
+      \ declared in `plugins/*/plugin.json` and honored generically with per-provider\
+      \ cache invalidation; custom titles not written into discovery cache; `cargo\
+      \ fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and\
+      \ affected `cargo test --locked --workspace --lib -- core::setup core::login\
+      \ core::session_activity core::plugins` pass.\n\nRecovery:\n- Keep all plugin\
+      \ capability parsing strictly manifest-driven and default-safe for out-of-tree\
+      \ `~/.cito/plugins/<id>/plugin.json`."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && cargo test --locked --workspace --lib -- core::setup core::login
+      core::session_activity core::plugins
+    evidence_template: "## Deliverables & Receipts (v113.rust-setup-login-activity)\n\
+      - Commit SHA: `<sha>`\n- Submodules created under `core/setup/` & manifest capability\
+      \ fields updated: `<list>`\n- Verification commands & results:\n  - `cargo fmt\
+      \ --check`: `<result>`\n  - `cargo clippy --workspace --all-targets -- -D warnings`:\
+      \ `<result>`\n  - `cargo test --locked --workspace --lib -- core::setup core::login\
+      \ core::session_activity core::plugins`: `<passed/failed>`\n- Gaps / notes:\
+      \ `<none or explicit list>`"
+    refs:
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/src/core/setup/app_bundle.rs
+    - crates/cito-native/src/core/setup/bundle_install.rs
+    - crates/cito-native/src/core/setup/relocation.rs
+    - crates/cito-native/src/core/login.rs
+    - crates/cito-native/src/core/session_activity.rs
+    - crates/cito-native/src/core/plugins.rs
+    - plugins/antigravity/plugin.json
+    - plugins/codex/plugin.json
+    - plugins/claude/plugin.json
+    - plugins/pi/plugin.json
+    - plugins/telegram/plugin.json
+    depends_on:
+    - v113.core-scc-breakup
+    agent: software-engineer
+  - id: v113.plugin-support-and-codecs
+    name: Split plugin_support.rs, Replace Bespoke Codex WebSocket/SHA-1 & plutil
+      Forks, Unify Telegram emit & Bound wake_pipe (B2-02..B2-06 Plugins/Updater)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [B2-02 DECOUPLE — plugin_support Monolith]: Split\
+      \ `crates/cito-native/src/plugin_support.rs` into cohesive submodules under\
+      \ `crates/cito-native/src/plugin_support/`.\n- [B2-03 CONSOLIDATE — Drop Bespoke\
+      \ Secondary Stacks]:\n  1. Unify Telegram `try_emit` / `emit` (`plugins/telegram/native.rs:1347`).\n\
+      \  2. Replace Codex bespoke RFC 6455 WebSocket + SHA-1 (`plugins/codex/native.rs:857`)\
+      \ with a standard crate/codec (e.g., `tungstenite` without heavy TLS bloat if\
+      \ local loopback, or standard RFC 6455/SHA-1 crate; keep `crates/cito-native/Cargo.toml`\
+      \ package `version = \"0.32.0\"` strictly unchanged!).\n  3. Replace repeated\
+      \ `plutil` subprocess forks in `crates/cito-native/src/core/updater.rs:458`\
+      \ with a single in-memory plist parse (standard `plist` crate or native macOS\
+      \ CoreFoundation).\n- [B2-04 DELETE]: Remove unused `Rollback::InFlight` (`plugin_support.rs:83`).\n\
+      - [B2-05 TIGHTEN]: Avoid cloning the full `consumed` map per Codex poll (`plugins/codex/native.rs`).\n\
+      - [B2-06 REWRITE_TEST / CONSOLIDATE]: Enforce bounded `wake_pipe` polling in\
+      \ `plugin_support`.\n- Hard Guardrails: `crates/cito-native/Cargo.toml` version\
+      \ MUST remain `\"0.32.0\"`; do not alter `[profile.dev.package.\"*\"] opt-level\
+      \ = 2` or `[profile.release]`; zero integration-specific logic in `core/updater.rs`\
+      \ or `plugin_support`.\n\nBoundary:\n- Owner: software-engineer on branch ux/experience-rebuild\
+      \ only.\n- scope.allowed_paths: [\"crates/cito-native/src/plugin_support.rs\"\
+      , \"crates/cito-native/src/plugin_support/**\", \"crates/cito-native/src/core/updater.rs\"\
+      , \"plugins/telegram/native.rs\", \"plugins/codex/native.rs\", \"crates/cito-native/Cargo.toml\"\
+      , \"Cargo.lock\"]\n- scope.blocked_paths: [\"plan.yaml\", \"Cargo.toml\", \"\
+      crates/cito-native/src/core/daemon/**\", \"crates/cito-native/src/core/hub*\"\
+      , \"crates/cito-native/src/core/setup*\", \"src/macos/**\", \"crates/cito-native/tests/**\"\
+      , \"bin/**\"]\n- Rollback class: git revert of worktree commit.\n\nAdmit:\n\
+      - `plugin_support.rs` split cleanly; bespoke Codex RFC 6455 + SHA-1 deleted;\
+      \ repeated `plutil` forks in `updater.rs` replaced with single in-memory plist\
+      \ parse; `Rollback::InFlight` deleted; `Cargo.toml` version remains `0.32.0`;\
+      \ `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,\
+      \ and `cargo test --locked --workspace --lib --bins` pass with 0 warnings.\n\
+      \nRecovery:\n- Keep any added Cargo dependency minimal, pure-Rust, MIT/Apache-2.0\
+      \ licensed, and compatible with offline `--locked` builds (`Cargo.lock` committed\
+      \ cleanly)."
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && cargo test --locked --workspace --lib --bins
+    evidence_template: "## Deliverables & Receipts (v113.plugin-support-and-codecs)\n\
+      - Commit SHA: `<sha>`\n- Submodules created under `plugin_support/` & standard\
+      \ crates/codecs adopted: `<list>`\n- Verification commands & results:\n  - `cargo\
+      \ fmt --check`: `<result>`\n  - `cargo clippy --workspace --all-targets -- -D\
+      \ warnings`: `<result>`\n  - `cargo test --locked --workspace --lib --bins`:\
+      \ `<passed/failed>`\n- Gaps / notes: `<none or explicit list>`"
+    refs:
+    - crates/cito-native/src/plugin_support.rs
+    - crates/cito-native/src/core/updater.rs
+    - plugins/telegram/native.rs
+    - plugins/codex/native.rs
+    - crates/cito-native/Cargo.toml
+    - Cargo.lock
+    depends_on:
+    - v113.core-scc-breakup
+    agent: software-engineer
+  - id: v113.test-harness-and-consolidation
+    name: Fix Gate 1/3 Test-Harness Defects, Rewrite Shadow Fixtures & Run V113 Consolidation
+      Barrier (B1-25, B2-06)
+    status: pending
+    description: "step_type: consolidation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [B1-25 REWRITE_TEST — Blocking Gate 1/3 Integration\
+      \ Test Fixes]:\n  1. `Fixture::drop` (`crates/cito-native/tests/support/mod.rs:737`):\
+      \ escalate standalone daemon cleanup from `SIGTERM` to `SIGKILL` after 3s so\
+      \ leaked test daemons never outlive fixtures.\n  2. Fix vacuously-passing ACK\
+      \ assertions in `crates/cito-native/tests/hub/cases.rs:4968`.\n  3. Make fixed-port\
+      \ serialization test in `crates/cito-native/tests/hub/login_cases.rs:1192` genuinely\
+      \ fail without the lock.\n  4. Handle EOF `Ok(0)` + explicit deadlines in `crates/cito-native/tests/support/ui/oidc_settlement.rs:682`.\n\
+      - [B2-06 REWRITE_TEST / CONSOLIDATE — Shadow Fixtures & Weak Test Gates]:\n\
+      \  1. Route `send_ui_fixture` through real `project_companion_frame` (delete\
+      \ hand-written `fixture_fleet_route`) and lighten `ClosedLoop::until` polling\
+      \ (`crates/cito-native/tests/support/ui/mod.rs:205,514`).\n  2. Strengthen `crates/cito-native/tests/support/mcp-app.mjs`\
+      \ origin/CSP checks, `crates/cito-native/tests/support/pi-bridge.mjs` non-global-mutating\
+      \ assertions, `crates/cito-native/tests/support/distribution.rs` non-modal assertions,\
+      \ and real `configure` cooldown test in Telegram tests (`crates/cito-native/tests/support/daemon/human_and_channels.rs`\
+      \ / `tests/support/plugins/**`).\n  3. Update any remaining integration test\
+      \ callers of the deleted `discover_hub_config` facade (`B2-06`).\n- [V113 Consolidation\
+      \ Barrier]: Execute full `v113` verification gradient once all structural steps\
+      \ are integrated:\n  - `cargo fmt --check`, `git diff --check`, `cargo clippy\
+      \ --workspace --all-targets -- -D warnings`\n  - Swift `-O -warnings-as-errors`\
+      \ typechecks (with and without `-DCITO_HEADLESS_ORACLE`)\n  - `cargo test --locked\
+      \ --workspace --lib --bins`\n  - `cargo nextest run --locked --test native`\
+      \ (preserving `v112` parallel velocity; zero blanket `serial()`)\n  - `packaging/test_release.py`\
+      \ (Python >=3.11)\n  - `cargo build --locked --release` (at unchanged `0.32.0`),\
+      \ `8/8` strict `codesign --verify --deep --strict`, `0/0 HeadlessOracle` symbols\
+      \ in `bin/cito-ui-darwin-arm64`, and isolated packaged `0.32.0` `daemon <->\
+      \ AppKit` smoke.\n\nBoundary:\n- Owner: software-engineer on branch ux/experience-rebuild\
+      \ only.\n- scope.allowed_paths: [\"crates/cito-native/tests/**\", \"crates/cito-native/src/core/daemon/projection.rs\"\
+      , \"bin/cito-native-darwin-arm64\", \"bin/cito-ui-darwin-arm64\", \"plugins/*/bin/**\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/Cargo.toml\"\
+      , \"Cargo.toml\", \"src/macos/**\", \"docs/**\", \"site/**\", \"packaging/**\"\
+      ]\n- Rollback class: git revert of worktree commit.\n\nAdmit:\n- Every B1-25\
+      \ and B2-06 integration test obligation closed with zero weakened assertions;\
+      \ full consolidation barrier passes with 0 failures/warnings, 8/8 strict codesign,\
+      \ 0/0 HeadlessOracle, and clean `git status --porcelain`.\n\nRecovery:\n- If\
+      \ the full barrier exposes a regression from a Wave 1/2 structural split, report\
+      \ exact file:line counterexample and fix via targeted repair rather than weakening\
+      \ any test assertion."
+    verification: cargo fmt --check && git diff --check && cargo clippy --workspace
+      --all-targets -- -D warnings && cargo test --locked --workspace --lib --bins
+      && cargo nextest run --locked --test native && /opt/homebrew/bin/python3.11
+      packaging/test_release.py
+    evidence_template: "## Deliverables & Receipts (v113.test-harness-and-consolidation)\n\
+      - Commit SHA: `<sha>`\n- B1-25 & B2-06 test fixes verified: `<list>`\n- Full\
+      \ Consolidation Barrier Receipts:\n  - `cargo fmt --check` & `git diff --check`:\
+      \ `<result>`\n  - `cargo clippy --workspace --all-targets -- -D warnings`: `<result>`\n\
+      \  - Swift debug & release `-O -warnings-as-errors`: `<result>`\n  - `cargo\
+      \ test --locked --workspace --lib --bins`: `<passed/failed, wall>`\n  - `cargo\
+      \ nextest run --locked --test native`: `<passed/failed, wall>`\n  - `packaging/test_release.py`:\
+      \ `<passed/failed>`\n  - `cargo build --locked --release` + `8/8` strict `codesign`\
+      \ + `0/0 HeadlessOracle` + isolated packaged smoke: `<result>`\n- Gaps / notes:\
+      \ `<none or explicit list>`"
+    refs:
+    - crates/cito-native/tests/support/mod.rs
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/tests/hub/login_cases.rs
+    - crates/cito-native/tests/support/ui/mod.rs
+    - crates/cito-native/tests/support/ui/oidc_settlement.rs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    depends_on:
+    - v113.swift-monoliths-and-state
+    - v113.rust-hub-and-state
+    - v113.rust-daemon-monoliths
+    - v113.rust-setup-login-activity
+    - v113.plugin-support-and-codecs
+    agent: software-engineer
+  - id: v113.gate
+    name: 'Phase Gate (FULL): Verify V113 Structural Remediation (B2-01..B2-06, B1-25)
+      & Protected Invariants (no_repo_change)'
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Independent `PHASE_GATE / FULL` (`gate.report.v2`, 0 exemptions, immutable\
+      \ per-SHA report `/tmp/cito-v113-gate.full-<sha8>.report.json`) auditing cumulative\
+      \ `35299cc271880e3a5a9289a419ac5f48e1eaf9eb..HEAD` across `B2-01..B2-06` and\
+      \ `B1-25`:\n  1. [G1 — Structural Closure]: Verify 0 circular SCCs in `core/`\
+      \ production modules (`B2-01`), all 11 Rust/Swift monoliths split cleanly with\
+      \ 0 `test_*` hooks in production Swift (`B2-02`), all shared primitive consolidations\
+      \ & bespoke stack deletions (`B2-03`), Swift/Rust flag soup & dead code removal\
+      \ (`B2-04`), hot-path/no-op fixes (`B2-05`), shadow fixture & Gate 1/3 test-harness\
+      \ repairs (`B2-06`, `B1-25`).\n  2. [G2 — Protected Invariants]: Verify zero\
+      \ integration-specific logic in `core/` or `src/macos/`, unified SQLite WAL\
+      \ `HubEngine`, symmetric `Node <-> Hub <-> Channels`, `v110/v111` Inbox contracts\
+      \ & shims intact, `v112` parallel test velocity & `build.rs` `-O`/`-warnings-as-errors`\
+      \ preserved, English-only/vendor-neutral prose.\n  3. [G3 — Executable Verification\
+      \ Barrier]: Independently verify `cargo fmt --check`, `git diff --check`, `cargo\
+      \ clippy --workspace --all-targets -- -D warnings`, Swift debug+release `-O\
+      \ -warnings-as-errors`, `cargo test --locked --workspace --lib --bins`, `cargo\
+      \ nextest run --locked --test native`, `packaging/test_release.py`, `8/8` strict\
+      \ `codesign`, `0/0 HeadlessOracle` in `bin/cito-ui-darwin-arm64`, isolated packaged\
+      \ `0.32.0` smoke, and clean `git status --porcelain`.\n  4. [G4 — Branch & Release\
+      \ Boundaries]: Verify branch `ux/experience-rebuild` only (`main` untouched),\
+      \ version `0.32.0` unchanged, `v1..v112` preserved (`v110.gate` skipped), zero\
+      \ tags/releases/Pages/Homebrew/`/Applications` mutations.\n\nBoundary:\n- Owner:\
+      \ gate-reviewer (`PHASE_GATE / FULL`, strictly `no_repo_change`).\n- scope.allowed_paths:\
+      \ []\n- scope.blocked_paths: [\"plan.yaml\", \"**\"]\n- Rollback class: read-only.\n\
+      \nAdmit:\n- Independent `gate.report.v2` `PASS` (`0` exemptions, `0` `[REPAIR_REGRESSION]`)\
+      \ with fresh executable receipts for G1..G4.\n\nRecovery:\n- On FAIL, emit structured\
+      \ finding ledger with exact `path:line` counterexamples without mutating the\
+      \ repository so Orchestrator can schedule a targeted repair step before starting\
+      \ `v114`."
+    verification: Independently audit 35299cc2..HEAD against B2-01..B2-06 + B1-25
+      and protected invariants; run cargo fmt --check, git diff --check, cargo clippy
+      --workspace --all-targets -- -D warnings, Swift debug+release typechecks, cargo
+      test --locked --workspace --lib --bins, cargo nextest run --locked --test native,
+      packaging/test_release.py, 8/8 strict codesign, 0/0 HeadlessOracle, and isolated
+      packaged 0.32.0 smoke.
+    evidence_template: '## Independent Gate Verdict (v113.gate)
+
+      - Target SHA: `<sha>`
+
+      - Report path: `/tmp/cito-v113-gate.full-<sha8>.report.json`
+
+      - Verdict: `PASS | FAIL` (`0` exemptions)
+
+      - G1..G4 receipts & timings: `<summary>`'
+    refs:
+    - crates/cito-native/src/core/mod.rs
+    - crates/cito-native/src/core/plugins.rs
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/setup.rs
+    - crates/cito-native/src/plugin_support.rs
+    - src/macos/Companion.swift
+    - src/macos/HeadlessOracle.swift
+    - crates/cito-native/tests/support/mod.rs
+    - crates/cito-native/tests/support/ui/mod.rs
+    depends_on:
+    - v113.test-harness-and-consolidation
+    agent: gate-reviewer
