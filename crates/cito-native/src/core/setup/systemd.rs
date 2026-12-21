@@ -208,22 +208,24 @@ pub(super) fn user_bus_available(runtime: Option<&Path>, address: Option<&OsStr>
 
 pub(super) fn refresh_advice(
     enabled: bool,
-    bus_available: bool,
-    run: impl Fn(&str, &[&str]) -> Option<Vec<u8>>,
+    user_bus_available: bool,
+    euid: libc::uid_t,
+    mut run: impl FnMut(&str, &[&str]) -> Option<Vec<u8>>,
 ) -> impl Iterator<Item = &'static str> {
-    let reloaded = bus_available
+    let reloaded = user_bus_available
         && run(
             "systemctl",
             &["--user", "--no-ask-password", "daemon-reload"],
         )
         .is_some();
+    // loginctl queries logind on the system bus, independently of the user manager.
     let lingering = enabled
-        && bus_available
         && run(
             "loginctl",
             &[
                 "--no-ask-password",
                 "show-user",
+                &euid.to_string(),
                 "--property=Linger",
                 "--value",
             ],
@@ -245,7 +247,9 @@ pub(super) fn refresh_user_manager(enabled: bool) {
     let runtime = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     let address = env::var_os("DBUS_SESSION_BUS_ADDRESS");
     let bus = user_bus_available(runtime.as_deref(), address.as_deref());
-    for advice in refresh_advice(enabled, bus, |program, args| {
+    // SAFETY: geteuid takes no arguments and only reads the caller's effective UID.
+    let euid = unsafe { libc::geteuid() };
+    for advice in refresh_advice(enabled, bus, euid, |program, args| {
         let mut command = Command::new(program);
         command
             .args(args)

@@ -1764,35 +1764,72 @@ fn setup_systemd_user_unit_scopes_profiles_and_publishes_after_config() {
 }
 
 #[test]
-fn setup_systemd_user_manager_advises_without_a_bus_or_confirmed_linger() {
-    use super::systemd::{refresh_advice, user_bus_available};
+fn setup_systemd_user_bus_detects_runtime_socket() {
+    use super::systemd::user_bus_available;
     let (root, _) = fixture();
     let _cleanup = Candidate(root.clone());
     assert!(!user_bus_available(Some(&root), None));
-    for enabled in [true, false] {
-        let notices = refresh_advice(enabled, false, |_, _| panic!("no bus means no commands"))
-            .collect::<Vec<_>>();
-        assert!(notices[0].contains("not reloaded"));
-        assert_eq!(
-            notices
-                .get(1)
-                .is_some_and(|msg| msg.contains(r#"loginctl enable-linger "$USER""#)),
-            enabled
-        );
-    }
-    let socket = std::os::unix::net::UnixListener::bind(root.join("bus")).unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(root.join("bus")).unwrap();
     assert!(user_bus_available(Some(&root), None));
-    drop(socket);
-    let noticed = refresh_advice(true, true, |program, args| match program {
-        "systemctl" => {
-            assert_eq!(args, ["--user", "--no-ask-password", "daemon-reload"]);
-            Some(vec![])
+}
+
+#[test]
+fn setup_systemd_linger_uses_effective_uid_independently_of_user_bus() {
+    use super::systemd::refresh_advice;
+    for (user_bus, reload_succeeds) in [(false, false), (true, false), (true, true)] {
+        for (enabled, linger_output, linger_unconfirmed) in [
+            (true, Some(&b"yes\n"[..]), false),
+            (true, Some(&b"yes"[..]), false),
+            (true, Some(&b"no\n"[..]), true),
+            (true, Some(&b""[..]), true),
+            (true, Some(&b"yes\nno\n"[..]), true),
+            (true, None, true),
+            (false, None, false),
+        ] {
+            let mut reloads = 0;
+            let mut probes = 0;
+            let notices: Vec<_> =
+                refresh_advice(enabled, user_bus, 1234, |program, args| match program {
+                    "systemctl" => {
+                        reloads += 1;
+                        assert_eq!(args, ["--user", "--no-ask-password", "daemon-reload"]);
+                        reload_succeeds.then(Vec::new)
+                    }
+                    "loginctl" => {
+                        probes += 1;
+                        assert_eq!(
+                            args,
+                            [
+                                "--no-ask-password",
+                                "show-user",
+                                "1234",
+                                "--property=Linger",
+                                "--value",
+                            ]
+                        );
+                        linger_output.map(<[u8]>::to_vec)
+                    }
+                    _ => panic!("unexpected program: {program}"),
+                })
+                .collect();
+            assert_eq!(reloads, usize::from(user_bus));
+            assert_eq!(probes, usize::from(enabled));
+            assert_eq!(
+                notices.iter().any(|msg| msg.contains("not reloaded")),
+                !reload_succeeds
+            );
+            assert_eq!(
+                notices
+                    .iter()
+                    .any(|msg| msg.contains(r#"loginctl enable-linger "$USER""#)),
+                linger_unconfirmed
+            );
+            assert_eq!(
+                notices.len(),
+                usize::from(!reload_succeeds) + usize::from(linger_unconfirmed)
+            );
         }
-        "loginctl" => Some(b"yes\n".to_vec()),
-        _ => panic!("unexpected program: {program}"),
-    });
-    assert_eq!(noticed.count(), 0);
-    assert_eq!(refresh_advice(true, true, |_, _| None).count(), 2);
+    }
 }
 
 #[test]
