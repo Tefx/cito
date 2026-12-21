@@ -479,7 +479,7 @@ Native surfaces use AppKit semantic colors, standard selection, separators and n
 
 ### 8.1 Verification (`MUST`)
 
-`CITO_UI_HEADLESS=1` keeps the macOS companion on a private pasteboard and suppresses daemon Tailscale probing even in release. Release builds omit `HeadlessOracle.swift` and the `CITO_HEADLESS_ORACLE` Swift compilation flag, so that environment setting cannot enable the test oracle in the shipped companion.
+In debug builds, `CITO_UI_HEADLESS=1` enables the macOS test oracle, selects a private pasteboard, and suppresses daemon Tailscale probing. Release builds do not honor this override: the companion uses the system pasteboard and the daemon retains its normal Tailscale probing behavior.
 
 Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release` (zero warnings), `node crates/cito-native/tests/support/site-clipboard.mjs`, `python3 packaging/release.py check`, and `python3 -m unittest discover -s packaging`. Use targeted tests during iteration and consolidated broad checks after convergence. Inspect changed brand assets and screenshots, and verify the language and plugin-boundary rules in §1.2.
 
