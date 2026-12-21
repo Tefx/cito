@@ -92919,7 +92919,7 @@ phases:
 - id: v117
   name: 'V117 Domain D Remediation: macOS AppKit Companion, Authority Fences & UI/UX/A11y
     (B1-20..B1-24) [REQUIRES_SKILL: dse-closure]'
-  status: pending
+  status: in_progress
   gate: 'All Domain D findings (B1-20..B1-24) closed on ux/experience-rebuild (version
     0.32.0 unchanged; v1..v116 preserved): opaque row/profile/binding/service-config
     authority generation carried and re-verified under write/registration lock across
@@ -92972,7 +92972,7 @@ phases:
   - id: v117.rust-authority-and-projection
     name: Implement Backend Authority-Generation Fences, Activity Pagination/Dedup,
       Pairing Expiry & Invalidation Projections (B1-20..B1-23 Rust)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-20 Rust Authority Fences]: Emit and re-verify\
       \ opaque row/profile/binding/service-config authority generation under write/registration\
@@ -93039,6 +93039,8 @@ phases:
     - crates/cito-native/src/core/hub.rs
     - crates/cito-native/src/core/hub/mcp_app.rs
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-21T04:09:40.767226Z'
   - id: v117.swift-core-models-and-companion
     name: Wire Swift Authority Models, Pending-Send Map, Quit/Update/Icon/UTF-8 Lifecycle
       & Menu A11y (B1-20, B1-22..B1-24 Core Swift)
