@@ -91961,7 +91961,7 @@ phases:
   - id: v116.plugin-substrate-and-wake-lease
     name: Harden Plugin Substrate, Subprocess PGID/UDS/Argv Guards & 30s Wake Lease
       Lifecycle (B1-16 Substrate)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-16 Shared Plugin Substrate, Subprocess & Wake\
       \ Lease]:\n  1. Fsync parent directory in `atomic_write_checked` (`crates/cito-native/src/plugin_support*`).\n\
@@ -92017,6 +92017,23 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-21T00:35:25.205608Z'
+    done_at: '2026-12-21T00:58:01.579231+00:00'
+    evidence: "- Artifact: 319615559eda9bfc5ed0c906666ef15cc8fd5ba9 (fast-forwarded\
+      \ onto ux/experience-rebuild; worktree and branch removed, RECLAIMED_KB=2627164).\
+      \ 11 files changed, +892/-159 (`core/plugins.rs`, `core/receiver.rs`, `core/receiver_tests.rs`,\
+      \ `core/state.rs`, `core/state_tests.rs`, `plugin_support/{endpoint,files,ipc,process,projection}.rs`,\
+      \ `support/subprocess.rs`).\n- Verification (senior-engineer 1e3c3e49):\n  -\
+      \ `cargo fmt --check`, touched-file `rustfmt --check`, `git diff --check`: PASS.\n\
+      \  - `cargo clippy --workspace --all-targets -- -D warnings`: PASS.\n  - Prescribed\
+      \ lib filter (`plugin_support support::subprocess core::receiver core::state`):\
+      \ 110 passed, 0 failed.\n  - Complementary `support::` and `core::plugins`:\
+      \ 73 passed, 0 failed, 1 pre-existing ignored.\n  - Targeted native integration\
+      \ tests: 7 passed, 0 failed.\n  - SQLite `user_version = 7`, `state/activity.rs`,\
+      \ `plan.yaml`, blocked paths untouched.\n- Wave 2 handoffs (logged for dispatch):\
+      \ `plugins/claude/native.rs:941` (`deliver_uds` remaining deadline) -> `v116.plugin-claude`;\
+      \ `plugins/codex/native.rs:955,1037` (remove manual `.process_group(0)` + `teardown_child_group`)\
+      \ -> `v116.plugin-codex`.\n- Note: `crates/cito-native/src/core/plugins.rs`\
+      \ added under explicit zero-overlap scope amendment (`:678-754`, `:1167`, `:1332`)."
   - id: v116.telegram-and-webhooks
     name: Harden Telegram Delivery/Reply/Batching, human_rpc Worker Fencing, Webhooks
       & HTTP 1xx Skipping (B1-15)
