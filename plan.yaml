@@ -93428,8 +93428,7 @@ phases:
     - crates/cito-native/tests/support/ui/oracle_e2e.rs
     - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
     depends_on:
-    - v117.swift-directory-inbox-reader
-    - v117.swift-settings-surfaces
+    - v117.cross-file-seam-fixes
     agent: software-engineer
   - id: v117.gate
     name: 'Phase Gate (FULL): Verify Domain D Remediation (B1-20..B1-24) & Protected
@@ -93486,6 +93485,115 @@ phases:
     depends_on:
     - v117.domain-d-tests-and-consolidation
     agent: gate-reviewer
+  - id: v117.cross-file-seam-fixes
+    name: Close Wave 1..3 Cross-File Seams (invalid_grant Diagnostic, Receipt UTF-8,
+      Menu Hover Press, Reopened Draft Intent & Legacy Reply Row Generation)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      Close the exact 5 cross-file seams discovered across Waves 1..3B before the
+      consolidation barrier and `v117.gate`:
+
+      1. [B1-23 `invalid_grant` Diagnostic]: `crates/cito-native/src/core/daemon/companion_projection.rs:96`
+      — stop rewriting prose diagnostics containing a Hub named `invalid_grant` into
+      `"Sign in to this Hub again in Cito."`; rely on structured OIDC error status/code
+      rather than bare word matching in diagnostic prose.
+
+      2. [B1-22 Receipt UTF-8]: `src/macos/CompanionReceipts.swift` — compare payload-free
+      save/reset receipt values strictly by UTF-8 `Data` bytes (matching Settings
+      Channels byte-exact draft comparison).
+
+      3. [B1-24 Menu Hover Press]: `src/macos/MenuSurface.swift:773-776` — hover-deferred
+      sibling refresh must NOT invalidate clicks on unchanged `Message` / `Human Channels…`
+      buttons.
+
+      4. [B1-22 Reopened Draft Intent]: `src/macos/WorkspaceState.swift` — a separately
+      reopened draft must NOT inherit an older unresolved send intent (`ui::directory::appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers`
+      must pass).
+
+      5. [B1-20 / `v110/v111` `ReplyAck` Legacy Reply Row Generation]: `ui::directory::reply_route_survives_real_hub_membership_changes_and_legacy_spelling`
+      — reconcile legacy reply ACK settlement vs. `row_generation` fence cleanly WITHOUT
+      weakening the stale `Mark Read` generation fence (preserve `v110/v111` `PendingComposerSend.ReplyAck`
+      contract).
+
+      - Hard Guardrails: `ux/experience-rebuild` only (`main` untouched); version
+      `0.32.0` unchanged; zero integration-specific logic in `core/` or `src/macos/`;
+      zero `test_*` hooks in production Swift; preserve `v110/v111` Inbox & Foundation
+      Markdown contracts/shims; English-only/vendor-neutral copy.
+
+
+      Boundary:
+
+      - Owner: senior-engineer on branch ux/experience-rebuild only.
+
+      - scope.allowed_paths: ["crates/cito-native/src/core/daemon/companion_projection.rs",
+      "crates/cito-native/src/core/daemon/http_actions/**", "crates/cito-native/src/core/daemon/projection.rs",
+      "crates/cito-native/src/core/daemon/tests.rs", "crates/cito-native/src/core/daemon/event_tests.rs",
+      "src/macos/CompanionReceipts.swift", "src/macos/MenuSurface.swift", "src/macos/WorkspaceState.swift",
+      "src/macos/DirectorySurface*.swift", "src/macos/CompanionProjection.swift",
+      "crates/cito-native/tests/support/ui/directory.rs"]
+
+      - scope.blocked_paths: ["plan.yaml", "plugins/**", "bin/**"]
+
+      - Rollback class: git revert of worktree commit.
+
+
+      Admit:
+
+      - Both Swift `-O -warnings-as-errors` typechecks (debug `-DCITO_HEADLESS_ORACLE`
+      & release), `cargo fmt --check`, `cargo clippy --workspace --all-targets --
+      -D warnings`, `cargo test --locked --workspace --lib -- core::daemon`, and `cargo
+      test --locked --test native -- ui::directory ui::menu ui::settings_hubs ui::settings_channels
+      ui::settlement ui::render_stability` pass with 0 failures.
+
+
+      Recovery:
+
+      - Keep edits strictly scoped to the 5 cross-file seams without weakening the
+      stale `Mark Read` row-generation fence or the `v110/v111` `PendingComposerSend.ReplyAck`
+      contract.'
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && cargo test --locked --workspace --lib -- core::daemon && cargo test
+      --locked --test native -- ui::directory ui::menu ui::settings_hubs ui::settings_channels
+      ui::settlement ui::render_stability
+    evidence_template: "## Deliverables & Receipts (v117.cross-file-seam-fixes)\n\
+      - Commit SHA: `<sha>`\n- 5 Cross-File Seams Closed:\n  1. `companion_projection.rs:96`\
+      \ (`B1-23` structured OIDC diagnostic): `<summary>`\n  2. `CompanionReceipts.swift`\
+      \ (`B1-22` UTF-8 `Data` byte equality): `<summary>`\n  3. `MenuSurface.swift:773-776`\
+      \ (`B1-24` hover-deferred sibling refresh click stability): `<summary>`\n  4.\
+      \ `WorkspaceState.swift` (`B1-22` reopened draft intent isolation): `<summary>`\n\
+      \  5. Legacy `ReplyAck` vs. `row_generation` fence (`B1-20` / `v110/v111` preserved):\
+      \ `<summary>`\n- Verification commands & results:\n  - Swift `-O -warnings-as-errors`\
+      \ typecheck (debug & release): `<result>`\n  - `cargo fmt --check` & `cargo\
+      \ clippy --workspace --all-targets -- -D warnings`: `<result>`\n  - `cargo test\
+      \ --locked --workspace --lib -- core::daemon`: `<passed/failed>`\n  - `cargo\
+      \ test --locked --test native -- ui::directory ui::menu ui::settings_hubs ui::settings_channels\
+      \ ui::settlement ui::render_stability`: `<passed/failed>`\n- Gaps / notes: `<none\
+      \ or explicit list>`"
+    refs:
+    - crates/cito-native/src/core/daemon/companion_projection.rs
+    - crates/cito-native/src/core/daemon/http_actions/directory.rs
+    - crates/cito-native/src/core/daemon/http_actions/receipts.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - src/macos/CompanionReceipts.swift
+    - src/macos/CompanionProjection.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/WorkspaceState.swift
+    - src/macos/DirectorySurface.swift
+    - crates/cito-native/tests/support/ui/directory.rs
+    depends_on:
+    - v117.swift-directory-inbox-reader
+    - v117.swift-settings-surfaces
+    agent: senior-engineer
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
