@@ -3,11 +3,18 @@ use cito_native::is_valid_transcript_uuid;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::net::Shutdown;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+mod setup;
+#[cfg(test)]
+mod tests;
+use setup::{setup, EVENTS};
 fn matches_process(command: &str) -> bool {
     agent_harness(command) == Some("claude")
 }
@@ -64,149 +71,6 @@ fn interactive_candidate(req: &Value, p: u32) -> bool {
                 .is_some_and(|kind| kind.is_attached(p))
     })
 }
-use std::time::Duration;
-const EVENTS: [&str; 3] = ["Stop", "SessionStart", "UserPromptSubmit"];
-fn clean_hooks(v: &mut Value) {
-    if let Some(events) = v.get_mut("hooks").and_then(Value::as_object_mut) {
-        events.retain(|_, groups| {
-            if let Some(a) = groups.as_array_mut() {
-                a.retain_mut(|g| {
-                    if let Some(hooks) = g.get_mut("hooks").and_then(Value::as_array_mut) {
-                        hooks.retain(|h| {
-                            h["type"] != "command"
-                                || !str_at(h, "command").is_some_and(|command| {
-                                    let path = command.trim_matches(['\'', '"']);
-                                    path == "cito-claude-hook"
-                                        || path.ends_with("/cito-claude-hook")
-                                })
-                        });
-                        !hooks.is_empty()
-                    } else {
-                        true
-                    }
-                });
-                !a.is_empty()
-            } else {
-                true
-            }
-        });
-        if events.is_empty() {
-            v.as_object_mut().map(|o| o.remove("hooks"));
-        }
-    }
-}
-fn setup(req: &Value) -> Result<Value> {
-    let dir = config_home(req, "CITO_CLAUDE_HOME", "~/.claude");
-    let path = dir.join("settings.json");
-    let registration = home(req).join(".claude.json");
-    let op = str_at(req, "op").unwrap_or("");
-    let command = state(req).join("bin/cito-mcp");
-    let hook = raw_str_at(req, "plugin_dir")
-        .map(|s| expand(req, s))
-        .unwrap_or_else(|| state(req).join("runtime/plugins/claude"))
-        .join("bin/cito-claude-hook");
-    let hook = hook.to_str().ok_or("Hook path must be valid UTF-8")?;
-    let hook_command = if hook
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"/_-.@%+=:,".contains(&b))
-    {
-        hook.to_owned()
-    } else {
-        shell_quote(hook)
-    };
-    let desired =
-        json!({"type":"stdio","command":command,"args":[],"env":{"CITO_CLAUDE_CHANNEL":"1"}});
-    if op == "setup_inspect" {
-        let v = read_json(&path)?;
-        let hooks_ok = EVENTS.iter().all(|e| {
-            v["hooks"][e]
-                .as_array()
-                .map(|groups| {
-                    groups.iter().any(|g| {
-                        g["hooks"]
-                            .as_array()
-                            .map(|h| {
-                                h.iter().any(|entry| {
-                                    entry["type"] == "command" && entry["command"] == hook_command
-                                })
-                            })
-                            .unwrap_or(false)
-                    })
-                })
-                .unwrap_or(false)
-        });
-        let scoped = read_json(&registration)?;
-        return Ok(
-            json!({"ok":true,"installed":dir.exists() || registration.exists(),"configured":scoped["mcpServers"]["cito"]==desired&&hooks_ok,"paths":[registration,path]}),
-        );
-    }
-    let remove = op == "setup_remove";
-    let owned = |entry: &Value| {
-        str_at(entry, "command").is_some_and(|cmd| {
-            Some(cmd) == command.to_str()
-                || (entry["env"]["CITO_CLAUDE_CHANNEL"] == "1" && is_cito_mcp_command(cmd, true))
-        })
-    };
-    let remove_owned = |v: &mut Value| {
-        if let Some(servers) = v.get_mut("mcpServers").and_then(Value::as_object_mut) {
-            if servers.get("cito").is_some_and(owned) {
-                servers.remove("cito");
-                if servers.is_empty() {
-                    v.as_object_mut().map(|o| o.remove("mcpServers"));
-                }
-            }
-        }
-    };
-    let server_action = json_mutate(req, "claude", &registration, |v| {
-        if remove {
-            remove_owned(v);
-        } else {
-            if v.get("mcpServers").is_none() {
-                v["mcpServers"] = json!({});
-            }
-            let servers = v["mcpServers"]
-                .as_object_mut()
-                .ok_or("mcpServers must be an object")?;
-            check_mcp_command(
-                req,
-                servers
-                    .get("cito")
-                    .filter(|entry| !owned(entry))
-                    .map(|_| ""),
-                command.to_str().ok_or("MCP command must be valid UTF-8")?,
-            )?;
-            servers.insert("cito".into(), desired);
-        }
-        Ok(())
-    })?;
-    if server_action["status"] == "conflict" {
-        return Ok(json!({"ok":true,"actions":[server_action]}));
-    }
-    let hook_action = json_mutate(req, "claude", &path, |v| {
-        clean_hooks(v);
-        remove_owned(v);
-        if !remove {
-            if v.get("hooks").is_none() {
-                v["hooks"] = json!({})
-            }
-            if !v["hooks"].is_object() {
-                return Err("hooks must be an object".into());
-            }
-            for e in EVENTS {
-                if v["hooks"].get(e).is_none() {
-                    v["hooks"][e] = json!([])
-                }
-                let groups = v["hooks"][e]
-                    .as_array_mut()
-                    .ok_or("Hook groups must be arrays")?;
-                groups.push(json!({"hooks":[{"type":"command","command":hook_command}]}));
-            }
-        }
-        Ok(())
-    })?;
-    remove_setup_runtime(req, "claude", Some("claude-pid-"))?;
-    Ok(json!({"ok":true,"actions":[server_action,hook_action]}))
-}
 fn queue(req: &Value, sid: &str) -> Result<PathBuf> {
     Ok(state(req)
         .join("claude/wakes")
@@ -229,6 +93,12 @@ fn append_wake(req: &Value, sid: &str, wake: &Value, deadline: Option<u64>) -> R
     if expired(deadline) {
         return Ok(WakeRoute::Expired);
     }
+    let row = queue_row(wake);
+    let tracked = wake_requires_db(&row);
+    let row = format!("{row}\n");
+    if !tracked {
+        make_standalone_room(req, sid, row.len())?;
+    }
     let path = queue(req, sid)?;
     let mut f = OpenOptions::new()
         .create(true)
@@ -246,11 +116,7 @@ fn append_wake(req: &Value, sid: &str, wake: &Value, deadline: Option<u64>) -> R
             separator = "\n";
         }
     }
-    let signals = wake["signals"].as_array();
-    let tracked =
-        signals.is_some_and(|signals| signals.iter().any(|s| raw_str_at(s, "hub").is_some()));
-    let row = json!({"batch_id":wake["batch_id"],"content":wake["text"],"wake":wake["wake"]!=false,"created_at_ms":now_ms(),"expected_ack_count":signals.map_or(1, |signals| signals.len().max(1)),"tracked":tracked});
-    let row = format!("{separator}{row}\n");
+    let row = format!("{separator}{row}");
     if expired(deadline) {
         return Ok(WakeRoute::Expired);
     }
@@ -284,6 +150,76 @@ fn wake_queue_paths(req: &Value, sid: &str) -> Result<Vec<PathBuf>> {
     paths.push(path);
     Ok(paths)
 }
+const STANDALONE_LIMIT: usize = 128;
+const STANDALONE_BYTE_LIMIT: usize = 8 * 1024 * 1024;
+
+fn queue_row(wake: &Value) -> Value {
+    let signals = wake["signals"].as_array();
+    let tracked =
+        signals.is_some_and(|signals| signals.iter().any(|s| raw_str_at(s, "hub").is_some()));
+    json!({"batch_id":wake["batch_id"],"content":wake["text"],"wake":wake["wake"]!=false,"created_at_ms":now_ms(),"expected_ack_count":signals.map_or(1, |signals| signals.len().max(1)),"tracked":tracked})
+}
+
+fn immediate_wake_allowed(req: &Value, sid: &str, wake: &Value) -> bool {
+    if wake["wake"] == false {
+        return false;
+    }
+    let mut row = queue_row(wake);
+    row["ack_session"] = json!(sid);
+    !check_hook_wakes(req, vec![row]).0.is_empty()
+}
+
+// Called under the queue lock. Keep undelivered rows; only reclaim older
+// output markers when a new standalone delivery needs space.
+fn make_standalone_room(req: &Value, sid: &str, new_bytes: usize) -> Result<()> {
+    if new_bytes > STANDALONE_BYTE_LIMIT {
+        return Err("Standalone Claude wake exceeds 8 MiB".into());
+    }
+    let mut count = 1;
+    let mut total_bytes = new_bytes;
+    let mut delivered = Vec::new();
+    for path in wake_queue_paths(req, sid)? {
+        let Some(bytes) = read_optional_bytes(&path)? else {
+            continue;
+        };
+        for line in bytes
+            .split_inclusive(|&b| b == b'\n')
+            .filter(|line| line.ends_with(b"\n"))
+        {
+            if let Ok(row) = serde_json::from_slice::<Value>(line) {
+                if let Some(batch) = str_at(&row, "batch_id")
+                    .filter(|_| !wake_requires_db(&row) && row["content"].is_string())
+                {
+                    count += 1;
+                    total_bytes += line.len();
+                    if row["output_delivered"] == true {
+                        delivered.push((
+                            row["created_at_ms"].as_u64(),
+                            batch.to_owned(),
+                            line.len(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let fits = |count, bytes| count <= STANDALONE_LIMIT && bytes <= STANDALONE_BYTE_LIMIT;
+    if fits(count, total_bytes) {
+        return Ok(());
+    }
+    delivered.sort_by_key(|row| row.0);
+    let mut ids = HashSet::new();
+    for (_, batch, bytes) in &delivered {
+        ids.insert((sid, batch.as_str()));
+        count -= 1;
+        total_bytes -= bytes;
+        if fits(count, total_bytes) {
+            return rewrite_wakes(req, sid, &ids, true, true);
+        }
+    }
+    Err("Standalone Claude wake queue is full".into())
+}
+
 fn already_queued(req: &Value, sid: &str, batch: &str) -> Result<bool> {
     for path in wake_queue_paths(req, sid)? {
         if read_optional_bytes(&path)?.is_some_and(|bytes| {
@@ -342,6 +278,9 @@ fn settle_wakes(req: &Value, sessions: &[String], wakes: &[Value], retire: bool)
         .iter()
         .filter_map(|w| Some((raw_str_at(w, "ack_session")?, str_at(w, "batch_id")?)))
         .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
     let mut sessions = sessions.to_vec();
     sessions.sort();
     sessions.dedup();
@@ -350,30 +289,41 @@ fn settle_wakes(req: &Value, sessions: &[String], wakes: &[Value], retire: bool)
         .map(|sid| queue_lock(req, sid))
         .collect::<Result<Vec<_>>>()?;
     for sid in sessions {
-        for path in wake_queue_paths(req, &sid)? {
-            let Some(content) = read_optional_bytes(&path)? else {
-                continue;
-            };
-            let mut retained = Vec::new();
-            for line in content.split_inclusive(|&byte| byte == b'\n') {
-                if line.ends_with(b"\n") {
-                    if let Ok(mut value) = serde_json::from_slice::<Value>(line) {
-                        if str_at(&value, "batch_id")
-                            .is_some_and(|id| ids.contains(&(sid.as_str(), id)))
-                        {
-                            if !retire {
-                                value["output_delivered"] = json!(true);
-                                writeln!(retained, "{value}").map_err(|e| e.to_string())?;
-                            }
-                            continue;
+        rewrite_wakes(req, &sid, &ids, retire, false)?;
+    }
+    Ok(())
+}
+
+fn rewrite_wakes(
+    req: &Value,
+    sid: &str,
+    ids: &HashSet<(&str, &str)>,
+    retire: bool,
+    markers_only: bool,
+) -> Result<()> {
+    for path in wake_queue_paths(req, sid)? {
+        let Some(content) = read_optional_bytes(&path)? else {
+            continue;
+        };
+        let mut retained = Vec::new();
+        for line in content.split_inclusive(|&byte| byte == b'\n') {
+            if line.ends_with(b"\n") {
+                if let Ok(mut value) = serde_json::from_slice::<Value>(line) {
+                    if (!markers_only
+                        || (!wake_requires_db(&value) && value["output_delivered"] == true))
+                        && str_at(&value, "batch_id").is_some_and(|id| ids.contains(&(sid, id)))
+                    {
+                        if !retire {
+                            value["output_delivered"] = json!(true);
+                            writeln!(retained, "{value}").map_err(|e| e.to_string())?;
                         }
+                        continue;
                     }
                 }
-                retained.extend_from_slice(line);
             }
-            if retained == content {
-                continue;
-            }
+            retained.extend_from_slice(line);
+        }
+        if retained != content {
             if retained.is_empty() {
                 fs::remove_file(&path).map_err(|e| e.to_string())?;
             } else {
@@ -535,13 +485,18 @@ fn record_binding(req: &Value, p: u32, sid: &str, cwd: &str) -> Result<Option<Va
             .unwrap_or(Value::Null)
     };
     v["entrypoint"] = field("entrypoint", "CLAUDE_CODE_ENTRYPOINT");
-    v["messaging_socket"] = field("messaging_socket", "CLAUDE_CODE_MESSAGING_SOCKET");
-    v["messaging_token"] =
-        if prior.is_some_and(|old| old["messaging_socket"] != v["messaging_socket"]) {
-            json!(env_value(req, "CLAUDE_CODE_MESSAGING_TOKEN").filter(|s| !s.is_empty()))
-        } else {
-            field("messaging_token", "CLAUDE_CODE_MESSAGING_TOKEN")
-        };
+    if let Some(hook) = prior.filter(|old| channel && old["source"] == "hook") {
+        v["messaging_socket"] = hook["messaging_socket"].clone();
+        v["messaging_token"] = hook["messaging_token"].clone();
+    } else {
+        v["messaging_socket"] = field("messaging_socket", "CLAUDE_CODE_MESSAGING_SOCKET");
+        v["messaging_token"] =
+            if prior.is_some_and(|old| old["messaging_socket"] != v["messaging_socket"]) {
+                json!(env_value(req, "CLAUDE_CODE_MESSAGING_TOKEN").filter(|s| !s.is_empty()))
+            } else {
+                field("messaging_token", "CLAUDE_CODE_MESSAGING_TOKEN")
+            };
+    }
     if !channel || previous.as_ref() != Some(&v) {
         atomic_write_with_mode(&path, v.to_string().as_bytes(), Some(0o600))?;
     }
@@ -750,40 +705,29 @@ fn resolve_session(
 }
 fn title(req: &Value, sid: &str, cwd: &str) -> Option<String> {
     let p = transcript_dir(req, cwd).join(format!("{sid}.jsonl"));
-    let value = cached_file_projection(req, "claude/transcript-cache", &p, || {
-        let mut f = fs::File::open(&p).map_err(|e| e.to_string())?;
-        let size = f.metadata().map_err(|e| e.to_string())?.len();
-        let start = size.saturating_sub(128 * 1024);
-        f.seek(SeekFrom::Start(start.saturating_sub(1)))
-            .map_err(|e| e.to_string())?;
-        let mut bytes = Vec::new();
-        f.take(size - start + u64::from(start > 0))
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        let lines = if start == 0 {
-            &bytes[..]
-        } else {
-            bytes
-                .iter()
-                .position(|b| *b == b'\n')
-                .map_or(&[][..], |i| &bytes[i + 1..])
-        };
-        let title: Option<String> = String::from_utf8_lossy(lines)
-            .lines()
-            .rev()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .find_map(|v| {
-                (v["type"] == "custom-title")
-                    .then(|| {
-                        str_at(&v, "customTitle").map(|s| {
-                            s.chars()
-                                .map(|c| if c.is_control() { ' ' } else { c })
-                                .take(200)
-                                .collect()
-                        })
-                    })
-                    .flatten()
-            });
+    let value = cached_file_projection(req, "claude/transcript-title-cache", &p, || {
+        let file = fs::File::open(&p).map_err(|e| e.to_string())?;
+        let size = file.metadata().map_err(|e| e.to_string())?.len();
+        let mut reader = BufReader::new(file.take(size));
+        let mut line = Vec::new();
+        let mut title: Option<String> = None;
+        while reader
+            .read_until(b'\n', &mut line)
+            .map_err(|e| e.to_string())?
+            != 0
+        {
+            if let Ok(v) = serde_json::from_slice::<Value>(&line) {
+                if let Some(s) = str_at(&v, "customTitle").filter(|_| v["type"] == "custom-title") {
+                    title = Some(
+                        s.chars()
+                            .map(|c| if c.is_control() { ' ' } else { c })
+                            .take(200)
+                            .collect(),
+                    );
+                }
+            }
+            line.clear();
+        }
         Ok(json!(title))
     })
     .ok()?;
@@ -851,11 +795,11 @@ fn transcript_tail_only_projects_complete_records() {
     }
     fs::remove_dir_all(root).unwrap();
 }
-fn badge(req: &Value, sid: &str) -> Result<()> {
+fn badge(req: &Value, sid: &str, label: Option<&str>) -> Result<()> {
     let path = state(req)
         .join("claude/badges")
         .join(validate_session(sid)?);
-    if let Some(s) = req["badge"].as_str() {
+    if let Some(s) = label {
         atomic_write(&path, format!("{s}\n").as_bytes())
     } else {
         match fs::remove_file(path) {
@@ -922,9 +866,7 @@ fn clear_unread_badge(req: &Value, sid: &str) {
                 .strip_suffix(')')
                 .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
             {
-                let mut req = req.clone();
-                req["badge"] = json!(label);
-                let _ = badge(&req, sid);
+                let _ = badge(req, sid, Some(label));
             }
         }
     }
@@ -938,6 +880,70 @@ fn unavailable(error: &std::io::Error) -> bool {
 fn expired(deadline: Option<u64>) -> bool {
     deadline.is_some_and(|deadline| now_ms() >= deadline)
 }
+fn uds_ready(stream: &UnixStream, events: libc::c_short, deadline: Instant) -> bool {
+    Instant::now() < deadline
+        && poll_until(
+            &mut [libc::pollfd {
+                fd: stream.as_raw_fd(),
+                events,
+                revents: 0,
+            }],
+            Some(deadline),
+        )
+        .unwrap_or(false)
+        && Instant::now() < deadline
+}
+
+// The provider speaks auth/user NDJSON and confirms by EOF, not the shared
+// bridge JSON reply protocol. Use the same monotonic poll budget across both.
+fn connect_uds(socket: &str, deadline: Instant) -> std::io::Result<UnixStream> {
+    // SAFETY: sockaddr_un consists of integer fields and starts zero-filled.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    let path = socket.as_bytes();
+    if path.is_empty() || path.contains(&0) || path.len() >= addr.sun_path.len() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    addr.sun_family = libc::AF_UNIX as _;
+    for (dst, src) in addr.sun_path.iter_mut().zip(path) {
+        *dst = *src as _;
+    }
+    let len =
+        (std::mem::offset_of!(libc::sockaddr_un, sun_path) + path.len() + 1) as libc::socklen_t;
+    #[cfg(target_os = "macos")]
+    {
+        addr.sun_len = len as _;
+    }
+    // SAFETY: socket creates a fresh descriptor, owned by stream from here on.
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: fd is a valid, exclusively owned Unix stream descriptor.
+    let stream = unsafe { UnixStream::from_raw_fd(fd) };
+    // SAFETY: fd remains live; setting FD_CLOEXEC prevents inheritance.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    stream.set_nonblocking(true)?;
+    if Instant::now() >= deadline {
+        return Err(ErrorKind::TimedOut.into());
+    }
+    // SAFETY: addr has len initialized bytes and a NUL-terminated pathname.
+    if unsafe { libc::connect(fd, (&addr as *const libc::sockaddr_un).cast(), len) } < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EINPROGRESS) {
+            return Err(error);
+        }
+        if !uds_ready(&stream, libc::POLLOUT, deadline) {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        if let Some(error) = stream.take_error()? {
+            return Err(error);
+        }
+    }
+    Ok(stream)
+}
+
 fn deliver_uds(
     req: &Value,
     sid: &str,
@@ -949,7 +955,26 @@ fn deliver_uds(
 ) -> Result<WakeRoute> {
     let batch = str_at(wake, "batch_id").ok_or("Batch ID is required")?;
     let content = wake["text"].as_str().ok_or("Wake text is required")?;
-    let _lock = queue_lock(req, sid)?;
+    if wake["wake"] == false {
+        return Ok(WakeRoute::Unavailable);
+    }
+    let budget = deadline.map_or(Duration::from_secs(2), |end| {
+        Duration::from_millis(end.saturating_sub(now_ms()))
+    });
+    let end = Instant::now()
+        .checked_add(budget)
+        .ok_or("Invalid Claude delivery deadline")?;
+    let lock = queue(req, sid)?.with_extension("lock");
+    let _lock = loop {
+        let remaining = end.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(WakeRoute::Expired);
+        }
+        if let Some(lock) = FileLock::try_acquire_exclusive(&lock)? {
+            break lock;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(5)));
+    };
     let (path, mut ledger) = receipts(req, sid)?;
     if let Some(route) = receipt_route(&ledger, batch) {
         return Ok(route);
@@ -957,6 +982,9 @@ fn deliver_uds(
     // A retry must not promote an existing legacy hook delivery into a second route.
     if already_queued(req, sid, batch)? {
         return Ok(WakeRoute::Queued { appended: false });
+    }
+    if !immediate_wake_allowed(req, sid, wake) {
+        return Ok(WakeRoute::Unavailable);
     }
     let metadata = match fs::symlink_metadata(socket) {
         Ok(metadata) => metadata,
@@ -967,21 +995,14 @@ fn deliver_uds(
     if !metadata.file_type().is_socket() || metadata.uid() != unsafe { libc::geteuid() } {
         return Err("Invalid Claude messaging socket owner or type".into());
     }
-    if expired(deadline) {
-        return Ok(WakeRoute::Expired);
-    }
-    let mut stream = match UnixStream::connect(socket) {
+    let mut stream = match connect_uds(socket, end) {
         Ok(stream) => stream,
-        Err(error) if unavailable(&error) => return Ok(WakeRoute::Unavailable),
+        Err(error) if unavailable(&error) || error.kind() == ErrorKind::WouldBlock => {
+            return Ok(WakeRoute::Unavailable)
+        }
+        Err(error) if error.kind() == ErrorKind::TimedOut => return Ok(WakeRoute::Expired),
         Err(_) => return Err("Cannot connect to Claude messaging socket".into()),
     };
-    let timeout = Duration::from_secs(2);
-    stream
-        .set_write_timeout(Some(timeout))
-        .map_err(|e| e.to_string())?;
-    stream
-        .set_read_timeout(Some(timeout))
-        .map_err(|e| e.to_string())?;
     // After any bytes may have been sent, neither a lost reply nor a process crash
     // licenses replay. Persist the reservation before exposing bytes to Claude.
     let dir = path.parent().ok_or("Invalid Claude UDS receipts path")?;
@@ -1009,18 +1030,37 @@ fn deliver_uds(
         Some(token) => format!("{}\n{message}\n", json!({"type":"auth","token":token})),
         None => format!("{message}\n"),
     };
-    if expired(deadline) {
+    if !uds_ready(&stream, libc::POLLOUT, end) {
         ledger.rollback(batch, evicted);
         persist(&ledger)?;
         return Ok(WakeRoute::Expired);
     }
-    let clean_eof = (|| -> std::io::Result<bool> {
-        stream.write_all(frame.as_bytes())?;
-        stream.shutdown(Shutdown::Write)?;
-        Ok(stream.read(&mut [0u8; 1])? == 0)
-    })();
-    if !matches!(clean_eof, Ok(true)) {
+    let mut rest = frame.as_bytes();
+    loop {
+        match stream.write(rest) {
+            Ok(n) if n > 0 => rest = &rest[n..],
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+            _ => return Ok(WakeRoute::Unknown),
+        }
+        if rest.is_empty() {
+            break;
+        }
+        if !uds_ready(&stream, libc::POLLOUT, end) {
+            return Ok(WakeRoute::Unknown);
+        }
+    }
+    if stream.shutdown(Shutdown::Write).is_err() {
         return Ok(WakeRoute::Unknown);
+    }
+    loop {
+        if !uds_ready(&stream, libc::POLLIN, end) {
+            return Ok(WakeRoute::Unknown);
+        }
+        match stream.read(&mut [0u8; 1]) {
+            Ok(0) => break,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+            _ => return Ok(WakeRoute::Unknown),
+        }
     }
     ledger.confirm(batch);
     // If settlement fails, the persisted reservation still prevents replay.
@@ -1178,10 +1218,10 @@ fn wake(req: &Value) -> Result<Value> {
     let socket = record
         .as_ref()
         .and_then(|r| raw_str_at(r, "messaging_socket"));
-    let mut request = json!({"op":"deliver_uds","session_id":sid,"batch_id":batch,"content":content,"wake":req["wake"]!=false});
-    if endpoint["uds"] == true || socket.is_some() {
+    let mut request = json!({"op":"deliver_uds","session_id":sid,"batch_id":batch,"content":content,"wake":req["wake"]!=false,"signals":req["signals"]});
+    if req["wake"] != false && (endpoint["uds"] == true || socket.is_some()) {
         request["messaging_socket"] = json!(socket);
-        // The provider is allowed two seconds to close; the ordinary bridge budget is 750 ms.
+        // Provider I/O shares this bridge deadline instead of restarting a timeout at each stage.
         let timeout = Duration::from_secs(5);
         request["deadline_ms"] = json!(now_ms() + timeout.as_millis() as u64);
         match bridge_call_with_timeout(&path, &request, timeout) {
@@ -1219,7 +1259,6 @@ fn wake(req: &Value) -> Result<Value> {
     }
     request["op"] = json!("deliver");
     request["deadline_ms"] = json!(now_ms() + 750);
-    request["signals"] = req["signals"].clone();
     match bridge_call(&path, &request) {
         Ok(reply) if reply["error"] == "SESSION_MISMATCH" => Ok(switched()),
         Ok(reply) if reply["via"] == "uds" && reply["ok"] == true => {
@@ -1252,9 +1291,7 @@ fn binding_projection(req: &Value, p: u32, binding: &Value, identity: &Value) ->
     if binding["start"] != identity["started_at"] {
         return Err("Endpoint identity changed".into());
     }
-    let name = str_at(binding, "session_name")
-        .map(str::to_owned)
-        .or_else(|| title(req, sid, cwd));
+    let name = title(req, sid, cwd).or_else(|| str_at(binding, "session_name").map(str::to_owned));
     let updated = binding["updated_at_ms"]
         .as_u64()
         .or_else(|| transcript_time(&transcript_dir(req, cwd).join(format!("{sid}.jsonl"))));
@@ -1625,7 +1662,7 @@ fn check_hook_wakes(req: &Value, wakes: Vec<Value>) -> (Vec<Value>, Vec<Value>) 
             return Ok(Vec::new());
         }
         ReadOnlySqlite::open(&path, Duration::from_millis(500))?.rows_params(
-            "SELECT s.batch_id,s.acknowledged_at_ms,s.hub_url,l.hub_url AS target_url,s.principal_id,l.principal_id AS target_principal,s.binding_generation,l.binding_generation AS target_generation,l.session_id,l.status FROM local_signals s JOIN local_listeners l ON s.hub=l.hub AND s.listener_id=l.listener_id WHERE s.batch_id IN (SELECT value FROM json_each(?)) AND l.harness='claude'",
+            "SELECT s.batch_id,s.state,s.acknowledged_at_ms,s.hub_url,l.hub_url AS target_url,s.principal_id,l.principal_id AS target_principal,s.binding_generation,l.binding_generation AS target_generation,l.session_id,l.status FROM local_signals s JOIN local_listeners l ON s.hub=l.hub AND s.listener_id=l.listener_id WHERE s.batch_id IN (SELECT value FROM json_each(?)) AND l.harness='claude'",
             &[&json!(batches).to_string()],
         )
     })();
@@ -1669,7 +1706,8 @@ fn check_hook_wakes(req: &Value, wakes: Vec<Value>) -> (Vec<Value>, Vec<Value>) 
         let unread = !rows.is_empty()
             && rows.len() as u64 == wake["expected_ack_count"].as_u64().unwrap_or(1)
             && rows.iter().all(|row| {
-                row["acknowledged_at_ms"].is_null()
+                row["state"] != "EXPIRED_UNSENT"
+                    && row["acknowledged_at_ms"].is_null()
                     && row["status"] == "ACTIVE"
                     && row["session_id"] == wake["ack_session"]
                     && str_at(row, "hub_url").is_some()
@@ -1707,6 +1745,45 @@ fn standalone_hook_wake_skips_unreadable_membership() {
     assert_eq!(current.len(), 1);
     assert_eq!(current[0]["tracked"], false);
     assert_eq!(current[0]["content"], "standalone context");
+}
+
+fn eligible_hook_wakes(
+    req: &Value,
+    sessions: &[&str],
+    event: &str,
+) -> Result<(Vec<Value>, Vec<Value>)> {
+    let mut wakes = drain_wakes(req, sessions)?;
+    if event == "Stop" {
+        wakes.retain(|wake| wake["wake"] != false || wake["output_delivered"] == true);
+    }
+    Ok(check_hook_wakes(req, wakes))
+}
+
+fn local_hook_acks(req: &Value, wakes: Vec<Value>) -> Vec<Value> {
+    let dir = state(req);
+    wakes
+        .into_iter()
+        .filter(|wake| {
+            if !wake_requires_db(wake) {
+                return false;
+            }
+            let Some(key) = raw_str_at(wake, "ack_session").zip(str_at(wake, "batch_id")) else {
+                return false;
+            };
+            // The shared transaction fences one batch. A revoked batch must not
+            // short-circuit a different batch's durable ACK.
+            acknowledge_queued_batches(&dir, "claude", [key]).is_ok()
+        })
+        .collect()
+}
+
+fn clear_session_badges(req: &Value, sid: &str, p: u32) -> Result<()> {
+    badge(req, sid, None)?;
+    let alias = published_session(req, sid, p)?;
+    if alias != sid {
+        badge(req, &alias, None)?;
+    }
+    Ok(())
 }
 
 fn hook_ack_confirmed(response: &Value, expected: usize) -> bool {
@@ -1769,6 +1846,10 @@ pub fn hook_main() {
                 Err(e) => return Err(e),
             },
         };
+        if event == "SessionEnd" {
+            clear_session_badges(&req, &sid, p)?;
+            return Ok(json!({}));
+        }
         req["endpoint_pid"] = json!(p);
         let previous = record_binding(&req, p, &sid, raw_str_at(&req, "cwd").unwrap_or(""))?;
         let fallback = format!("claude-{p}");
@@ -1803,12 +1884,8 @@ pub fn hook_main() {
                 &queue(&req, session)?.with_extension("delivery.lock"),
             )?);
         }
-        let mut wakes = drain_wakes(&req, &sessions)?;
         let owned_sessions = sessions.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        if event == "Stop" {
-            wakes.retain(|wake| wake["wake"] != false);
-        }
-        let (wakes, stale) = check_hook_wakes(&req, wakes);
+        let (wakes, stale) = eligible_hook_wakes(&req, &sessions, event)?;
         if !stale.is_empty() {
             settle_wakes(&req, &owned_sessions, &stale, true)?;
         }
@@ -1840,7 +1917,7 @@ pub fn hook_main() {
             let expected = wakes.iter().filter(|wake| wake["ack_session"] == *session)
                 .map(|wake| wake["expected_ack_count"].as_u64().unwrap_or(1).max(1) as usize)
                 .fold(0usize, usize::saturating_add);
-            Some((expected, json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cito_inbox","arguments":{"ack_all":false,"ack_ids":ids},"_meta":{"claudeSessionId":session,"cwd":req["cwd"]}}})))
+            Some((session.to_string(), expected, json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cito_inbox","arguments":{"ack_all":false,"ack_ids":ids},"_meta":{"claudeSessionId":session,"cwd":req["cwd"]}}})))
         }).collect();
         continuation = Some((req.clone(), owned_sessions, wakes, port, acks));
         if content.is_empty() {
@@ -1861,43 +1938,32 @@ pub fn hook_main() {
             {
                 return;
             }
-            if let Some((req, sessions, mut wakes, port, acks)) = continuation {
+            if let Some((req, sessions, wakes, port, acks)) = continuation {
                 if let Err(error) = settle_wakes(&req, &sessions, &wakes, false) {
                     eprintln!("cito-claude-hook: {error}");
                     return;
                 }
-                let mut confirmed = true;
-                for (expected, ack) in acks {
+                let mut confirmed = HashSet::new();
+                for (session, expected, ack) in acks {
                     let response =
                         http_post_mcp(port, &ack.to_string(), Duration::from_millis(500))
                             .ok()
                             .filter(|r| r.status == 200)
                             .and_then(|r| serde_json::from_str::<Value>(&r.body).ok());
-                    confirmed &= response
+                    if response
                         .as_ref()
-                        .is_some_and(|r| hook_ack_confirmed(r, expected));
-                }
-                if !confirmed {
-                    // Standalone wakes have no local batch to acknowledge. Leave their
-                    // delivery markers in place until the daemon confirms the ACK.
-                    wakes.retain(wake_requires_db);
-                    if wakes.is_empty()
-                        || acknowledge_queued_batches(
-                            &state(&req),
-                            "claude",
-                            wakes.iter().map(|wake| {
-                                (
-                                    raw_str_at(wake, "ack_session").unwrap_or(""),
-                                    wake["batch_id"].as_str().unwrap_or(""),
-                                )
-                            }),
-                        )
-                        .is_err()
+                        .is_some_and(|r| hook_ack_confirmed(r, expected))
                     {
-                        return;
+                        confirmed.insert(session);
                     }
                 }
-                if let Err(error) = settle_wakes(&req, &sessions, &wakes, true) {
+                let (mut settled, pending): (Vec<_>, Vec<_>) =
+                    wakes.into_iter().partition(|wake| {
+                        raw_str_at(wake, "ack_session")
+                            .is_some_and(|session| confirmed.contains(session))
+                    });
+                settled.extend(local_hook_acks(&req, pending));
+                if let Err(error) = settle_wakes(&req, &sessions, &settled, true) {
                     eprintln!("cito-claude-hook: {error}");
                 }
             }
@@ -2271,9 +2337,7 @@ fn sidecar(req: Value) -> Result<()> {
                 if guard.0 {
                     return Ok(json!({"ok":false,"error":"BRIDGE_CLOSED"}));
                 }
-                let mut status = req.clone();
-                status["badge"] = v["badge"].clone();
-                badge(&status, &current)?;
+                badge(&req, &current, v["badge"].as_str())?;
                 let badge_path = state(&req).join("claude/badges").join(&current);
                 if let Ok(m) = fs::metadata(&badge_path) {
                     guard.1.insert(badge_path, (m.dev(), m.ino()));
@@ -2303,22 +2367,17 @@ fn sidecar(req: Value) -> Result<()> {
                     // A PID alias without its canonical session is not a Claude wire ID.
                     return Ok(json!({"ok":true,"unavailable":true}));
                 }
-                let socket = env_socket
-                    .as_deref()
-                    .or_else(|| raw_str_at(&v, "messaging_socket"))
-                    .or(bound_socket);
+                let socket = bound_socket
+                    .or(env_socket.as_deref())
+                    .or_else(|| raw_str_at(&v, "messaging_socket"));
                 let Some(socket) = socket else {
                     return Ok(json!({"ok":true,"unavailable":true}));
                 };
                 // Never send a stored credential to a different pathname supplied over IPC.
-                let token = if env_socket.as_deref() == Some(socket) {
-                    env_token.as_deref().or_else(|| {
-                        (bound_socket == Some(socket))
-                            .then(|| raw_str_at(&endpoint, "messaging_token"))
-                            .flatten()
-                    })
-                } else if bound_socket == Some(socket) {
+                let token = if bound_socket == Some(socket) {
                     raw_str_at(&endpoint, "messaging_token")
+                } else if env_socket.as_deref() == Some(socket) {
+                    env_token.as_deref()
                 } else {
                     None
                 };
@@ -2350,7 +2409,8 @@ fn sidecar(req: Value) -> Result<()> {
                 WakeRoute::Expired => return Ok(expired_reply()),
                 WakeRoute::Unavailable => return Ok(json!({"ok":true,"unavailable":true})),
             };
-            if appended {
+            if appended && immediate_wake_allowed(&req, &current, &wake) && !expired(Some(deadline))
+            {
                 last_active = now_ms();
                 let (submitted_tx, submitted_rx) = std::sync::mpsc::sync_channel(1);
                 let message = json!({"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":v["content"],"meta":{"origin":"cito","batch_id":batch}}}).to_string();
