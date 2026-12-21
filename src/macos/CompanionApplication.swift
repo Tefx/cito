@@ -48,7 +48,7 @@ extension Companion {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         switch quitState {
-        case .daemonClosedPipe: return .terminateNow
+        case .terminating: return .terminateNow
         case .awaitingDaemon: return .terminateLater
         case .running:
             quitState = .awaitingDaemon
@@ -56,7 +56,8 @@ extension Companion {
             // Quit follows queued actions; the fallback stays live even behind a blocked pipe.
             writeFrame(Data("{\"op\":\"quit\"}\n".utf8))
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                guard self?.quitState == .awaitingDaemon else { return }
+                guard let self, quitState == .awaitingDaemon else { return }
+                quitState = .terminating
                 sender.reply(toApplicationShouldTerminate: true)
             }
             return .terminateLater
@@ -64,13 +65,15 @@ extension Companion {
     }
 
     private func finishAfterDaemonEOF() {
+        guard quitState != .terminating else { return }
         let wasWaiting = quitState == .awaitingDaemon
-        quitState = .daemonClosedPipe
+        quitState = .terminating
         if wasWaiting { NSApp.reply(toApplicationShouldTerminate: true) }
         else { NSApp.terminate(nil) }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        guard quitState == .running else { return false }
         let openWindows = [settingsVisible ? settingsPanel : nil, directoryVisible ? directoryPanel : nil].compactMap { $0 }
         let ordered = [sender.keyWindow, sender.mainWindow].compactMap { $0 } + sender.orderedWindows
         if let window = ordered.compactMap({ $0 as? KeyWindow }).first(where: { openWindows.contains($0) }) ?? openWindows.first {
@@ -86,6 +89,7 @@ extension Companion {
     }
 
     func presentPanel(_ window: KeyWindow, focus: (() -> NSView?)? = nil) {
+        guard quitState == .running else { return }
         if !headless && window.isMiniaturized { window.deminiaturize(nil) }
         func orderFront() {
             // Headless panels use the same focus passes without taking over the desktop.
@@ -103,12 +107,14 @@ extension Companion {
         orderFront()
         // A popover can restore its previous key window as it closes.
         DispatchQueue.main.async { [weak self] in
-            guard let self,
+            guard let self, quitState == .running,
                   (window === self.settingsPanel && self.settingsVisible) ||
                   (window === self.directoryPanel && self.directoryVisible) else { return }
             orderFront()
         }
     }
+
+    func windowDidEndSheet(_ notification: Notification) { resumeUpdateAfterSheet() }
 
     func windowDidResize(_ notification: Notification) {
         guard let window = notification.object as? KeyWindow else { return }
@@ -244,7 +250,7 @@ extension Companion {
         updateStatusItem()
         startNDJSONReader(
             fd: STDIN_FILENO,
-            onLine: { companion, line in companion.receive(line) },
+            onTimedLine: { companion, line, receivedAt in companion.receive(line, receivedAt: receivedAt) },
             onEOF: { companion in companion.finishAfterDaemonEOF() }
         )
         #if CITO_HEADLESS_ORACLE
@@ -259,8 +265,8 @@ extension Companion {
                 cancelSessionRename(); rebuild(); return true
             }
             if commandSelector == #selector(NSResponder.insertNewline(_:)), NSApp.currentEvent?.isRepeatedKeyDown == true { return true }
-            if commandSelector == #selector(NSResponder.insertNewline(_:)), let key = renamingSessionKey,
-               let listener = listeners.first(where: { $0.scoped_id == key && $0.hub == effectiveTargetHub && $0.can_rename == true }) {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)), let draft = sessionRenameDraft,
+               control === renameField, isCurrentMenuRename(draft) {
                 let newTitle = textView.string
                 guard !newTitle.trimmedWhitespace.isEmpty, newTitle.unicodeScalars.count <= 128 else {
                     menuBannerError = "Title must contain 1 to 128 characters."
@@ -269,7 +275,7 @@ extension Companion {
                     renameField?.setAccessibilityHelp(menuBannerError)
                     rebuild(preservingEditor: true); return true
                 }
-                emit(["op":"rename_session", "hub":listener.hub, "harness":listener.harness, "session_id":listener.session_id, "title":newTitle])
+                submitMenuRename(draft, title: newTitle)
                 cancelSessionRename(); rebuild(); return true
             }
             return false

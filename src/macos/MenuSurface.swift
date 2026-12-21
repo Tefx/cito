@@ -6,6 +6,16 @@ struct MenuState {
     var rebuildDeferred = false
     var frozenFleetOrder: [Companion.FleetRoute]?
     var inspectedOtherHub: String?
+    var iconVersions: [String: PluginIconVersion] = [:]
+}
+
+struct MenuRenameDraft {
+    let key: String
+    let initialTitle: String
+    var text: String
+    let hub: Hub
+    let listener: Listener
+    let binding: LocalBinding?
 }
 
 final class StatusPopover: NSPopover, NSMenuDelegate {
@@ -62,10 +72,6 @@ final class StatusPopover: NSPopover, NSMenuDelegate {
 private final class MenuAutoListenButton: NSButton {
     var toggle: (() -> Void)?
     @objc func toggleDisplayedValue() { toggle?() }
-}
-
-private final class MenuRenameField: EntryField {
-    var origin: LocalBinding?
 }
 
 private extension NSTextField {
@@ -150,7 +156,7 @@ extension Companion: NSPopoverDelegate {
 
     func uniqueSessionCount(for hub: String = "") -> Int {
         Dictionary(grouping: listeners.filter { $0.harness != "human" && (hub.isEmpty || $0.hub == hub) }, by: \.harness)
-            .values.reduce(0) { $0 + Set($1.map { $0.session_id }).count }
+            .values.reduce(0) { $0 + Set($1.map { OpaqueString(wrappedValue: $0.session_id) }).count }
     }
     var humanListening: Bool { hubs.first { $0.name == effectiveTargetHub }?.human_availability == "ACTIVE" }
 
@@ -281,6 +287,7 @@ extension Companion: NSPopoverDelegate {
         action["hub"] = hub.name
         action["expected_authority"] = hub.action_authority?.wireValue
         action["expected_binding"] = binding?.wireValue
+        if fields["op"] as? String == "hub_action" { action["expected_profile_generation"] = hub.profile_generation }
         emit(action, from: .menu)
     }
 
@@ -322,7 +329,7 @@ extension Companion: NSPopoverDelegate {
             menuState.dirty = true
         }
         if renamingSessionKey != nil {
-            if draftRestartRequest != nil || draftEditFenceActive || mountedUpdates?.isConfirmingInstall == true {
+            if draftRestartRequest != nil || deferredUpdatePresentation != nil || draftEditFenceActive || mountedUpdates?.isConfirmingInstall == true {
                 if let field = renameField { syncLiveDraftEditors(only: field) }
             } else {
                 cancelSessionRename()
@@ -365,6 +372,23 @@ extension Companion: NSPopoverDelegate {
         renameField?.removeFromSuperview()
         renameField = nil
         menuState.rebuildDeferred = false
+    }
+
+    func isCurrentMenuRename(_ draft: MenuRenameDraft) -> Bool {
+        isCurrentMenuHub(draft.hub) && listeners.contains {
+            $0.hub == draft.hub.name && $0.listener_id == draft.listener.listener_id && $0.can_rename == true &&
+                $0.local_binding == draft.binding && $0.harness == draft.listener.harness &&
+                $0.session_id.utf8.elementsEqual(draft.listener.session_id.utf8)
+        }
+    }
+
+    func submitMenuRename(_ draft: MenuRenameDraft, title: String) {
+        guard isCurrentMenuRename(draft) else { return }
+        var action: [String: Any] = ["op":"rename_session", "harness":draft.listener.harness,
+            "session_id":draft.listener.session_id, "title":title]
+        // Legacy daemons without a binding accept the session coordinate alone.
+        if let binding = draft.binding { action["listener_id"] = binding.listener_id }
+        emitMenuAction(action, on: draft.hub, binding: draft.binding)
     }
 
     private enum SessionScope: String, CaseIterable {
@@ -420,11 +444,15 @@ extension Companion: NSPopoverDelegate {
             if owner.copyText(listener.display_address) { owner.recordDirectoryReference(scopedID: listener.scoped_id) }
         }
         if listener.is_local && listener.can_rename {
-            command("Rename", "rename", enabled: !draftEditFenceActive && renamingSessionKey != id) { owner in
-                guard localTargetIsCurrent(owner), !owner.draftEditFenceActive else { return }
-                owner.cancelSessionRename()
+            let binding = listener.local_binding ?? local?.local_binding
+            let complete = (hub?.action_authority != nil) == (binding != nil)
+            command("Rename", "rename", enabled: complete && !draftEditFenceActive && renamingSessionKey != id) { owner in
+                guard complete, localTargetIsCurrent(owner), let hub, let local, !owner.draftEditFenceActive else { return }
                 let initial = listener.title ?? title
-                owner.sessionRenameDraft = (id, initial, initial)
+                let draft = MenuRenameDraft(key: id, initialTitle: initial, text: initial, hub: hub, listener: local, binding: binding)
+                guard owner.isCurrentMenuRename(draft) else { return }
+                owner.cancelSessionRename()
+                owner.sessionRenameDraft = draft
                 owner.rebuild(revealSession: id)
             }
         }
@@ -553,6 +581,7 @@ extension Companion: NSPopoverDelegate {
     struct MenuInputs: Equatable {
         struct Drawer: Equatable {
             let name: String
+            let profileGeneration: String?
             let authority: ControlAuthority
             let readiness: HubReadiness
             let authentication: HubReadiness.Recovery?
@@ -578,7 +607,9 @@ extension Companion: NSPopoverDelegate {
         let listeners: [Listener]
         let fleet: [FleetEntry]
         struct MenuCandidate: Equatable {
-            let harness, session_id, cwd: String
+            let harness, cwd: String
+            @OpaqueString var session_id: String
+            var controlID: String { "\(harness):" + OpaqueString(wrappedValue: session_id).controlComponent }
             let title, branch: String?
             let endpoint_pid: Int?
             let needs_reload: Bool
@@ -587,7 +618,7 @@ extension Companion: NSPopoverDelegate {
             init?(_ row: Candidate, on hub: String) {
                 guard hub.isEmpty || row.listening_hubs?.contains(hub) != true else { return nil }
                 harness = row.harness
-                session_id = row.session_id
+                _session_id = .init(wrappedValue: row.session_id)
                 cwd = row.cwd
                 title = row.generic_title == true || row.title_fallback_hubs?.contains(hub) == true ? nil : row.title
                 branch = row.branch
@@ -613,7 +644,7 @@ extension Companion: NSPopoverDelegate {
     var menuInputs: MenuInputs {
         let target = effectiveTargetHub
         func drawer(_ hub: Hub) -> MenuInputs.Drawer {
-            .init(name: hub.name, authority: ControlAuthority(hub), readiness: hub.readiness,
+            .init(name: hub.name, profileGeneration: hub.profile_generation, authority: ControlAuthority(hub), readiness: hub.readiness,
                   authentication: hub.authenticationAction, diagnostic: hub.error)
         }
         let map = harnessMap
@@ -714,6 +745,13 @@ extension Companion: NSPopoverDelegate {
         control.setHelp("Quick Search (⌘K in Cito · \(global))")
     }
 
+    private var menuIconVersions: [String: PluginIconVersion] {
+        let paths = Set(harnesses.compactMap(\.icon_path))
+        return paths.reduce(into: [:]) { $0[$1] = PluginIconVersion(path: $1) }
+    }
+
+    var menuIconsChanged: Bool { menuState.isOpen && menuState.iconVersions != menuIconVersions }
+
     func rebuild(preservingEditor: Bool = false, scrollerStyle: NSScroller.Style? = nil,
                  revealSession: String? = nil, allowMovingTrackedActions: Bool = false) {
         updateStatusItem()
@@ -725,8 +763,7 @@ extension Companion: NSPopoverDelegate {
             menuState.inspectedOtherHub = nil
         }
         let targetHub = effectiveTargetHub
-        if let field = renameField as? MenuRenameField, let key = renamingSessionKey,
-           !listeners.contains(where: { $0.hub == targetHub && $0.scoped_id == key && $0.can_rename == true && $0.local_binding == field.origin }) {
+        if let draft = sessionRenameDraft, !isCurrentMenuRename(draft) {
             // An editor belongs to the binding it opened on, even if a replacement
             // session reuses that row's identifier while hover defers the rebuild.
             cancelSessionRename()
@@ -747,6 +784,7 @@ extension Companion: NSPopoverDelegate {
             menuHostFilter = nil
         }
         guard menuState.isOpen || renderingForInspection else { return }
+        menuState.iconVersions = menuIconVersions
         let map = harnessMap
         let localListeners = menuLocalListeners(for: targetHub)
         let localSessionIDs = localListeners.mapValues(\.scoped_id)
@@ -936,7 +974,7 @@ extension Companion: NSPopoverDelegate {
             let buttonFrame = NSRect(x: 0, y: 0, width: 0, height: 22)
             if let authentication = hub.authenticationAction, readiness != .connected || account || signingIn {
                 let login = makeHubRecoveryControl(hub: hub.name, recovery: authentication, id: "login:\(hub.name)", frame: buttonFrame, from: .menu,
-                    isCurrent: { [weak self] in self?.isCurrentMenuHub(hub, selected: false) == true })
+                    displayedHub: hub, isCurrent: { [weak self] in self?.isCurrentMenuHub(hub, selected: false) == true })
                 if !signingIn && readiness.requiresAuthentication { login.style = .prominent }
                 drawer.addSubview(login); controls.append(login)
             }
@@ -1048,8 +1086,7 @@ extension Companion: NSPopoverDelegate {
             channels.identifier = NSUserInterfaceItemIdentifier("paused_inbox_channels")
             channels.pressed = { [weak self] in
                 guard let self, isCurrentMenuHub(hub) else { return }
-                closeStatusPopover()
-                openSettingsPanel(tab: .channels, channelHub: hub.name)
+                configureHumanChannels(on: hub.name)
             }
             row.addSubview(notice); row.addSubview(resume); row.addSubview(channels)
             layoutBar(in: row, y: 4, height: 22, flexible: notice, trailing: [resume, channels])
@@ -1196,9 +1233,7 @@ extension Companion: NSPopoverDelegate {
                 if let existingRenameField {
                     field = existingRenameField
                 } else {
-                    let entry = MenuRenameField(string: draft.text)
-                    entry.origin = localListeners[listener.listener_id]?.local_binding
-                    field = entry
+                    field = EntryField(string: draft.text)
                     field.focusRingType = .none
                     field.bezelStyle = .roundedBezel
                     field.cell?.usesSingleLineMode = true
@@ -1234,6 +1269,8 @@ extension Companion: NSPopoverDelegate {
                 let label = textLabel(title, NSRect(x: titleX, y: titleY, width: titleWidth, height: 0),
                     size: CitoMetrics.rowText, weight: .semibold)
                 label.identifier = NSUserInterfaceItemIdentifier("session_title:\(id)")
+                let app = resolveHarnessVisual(listener.harness, harnesses: map).name
+                label.setAccessibilityLabel(listener.use_app_title == true ? title : "\(title), \(app)")
                 label.showMenuOverflow()
                 row.addSubview(label)
                 for (index, indicator) in indicators.enumerated() {
@@ -1303,7 +1340,7 @@ extension Companion: NSPopoverDelegate {
                 card.addSubview(apps)
                 let channels = MenuControl("Human Channels…", frame:NSRect(x:0,y:8,width:0,height:22), paddingX: 7)
                 channels.identifier=NSUserInterfaceItemIdentifier("empty_open_channels")
-                channels.pressed={ [weak self] in self?.closeStatusPopover(); self?.openSettingsPanel(tab: .channels, channelHub: targetHub) }
+                channels.pressed={ [weak self] in self?.configureHumanChannels(on: targetHub) }
                 card.addSubview(channels)
                 layoutBar(in: card, insetLeft: 44, y: 8, height: 22, leading: [apps, channels])
                 row.addSubview(card); host(row, id: "empty")
@@ -1491,24 +1528,24 @@ extension Companion: NSPopoverDelegate {
                         let info = textLabel(candidateTitle, NSRect(x: 46, y: location.frame.maxY + CitoMetrics.inlineGap, width: textWidth, height: 0),
                                              size: CitoMetrics.rowText, weight: .medium)
                         location.lineBreakMode = .byTruncatingMiddle
-                        location.identifier = NSUserInterfaceItemIdentifier("candidate_cwd:\(c.harness):\(c.session_id)")
+                        location.identifier = NSUserInterfaceItemIdentifier("candidate_cwd:\(c.controlID)")
                         row.addSubview(location)
-                        info.identifier=NSUserInterfaceItemIdentifier("candidate_title:\(c.harness):\(c.session_id)")
+                        info.identifier=NSUserInterfaceItemIdentifier("candidate_title:\(c.controlID)")
                         row.addSubview(info)
-                        availableRows.append((id: "candidate:\(c.harness):\(c.session_id)", view: row))
+                        availableRows.append((id: "candidate:\(c.controlID)", view: row))
                         if let hintText {
                             let hint = textLabel(hintText, NSRect(x: 46, y: CitoMetrics.inlineGap, width: textWidth, height: hintHeight),
                                                  size: CitoMetrics.supportingText, color: CitoPalette.warningText)
                             hint.maximumNumberOfLines = 0; hint.lineBreakMode = .byWordWrapping; hint.cell?.wraps = true
                             info.showMenuOverflow()
                             location.showMenuOverflow(c.cwd + branchSuffix)
-                            hint.identifier=NSUserInterfaceItemIdentifier("candidate_hint:\(c.harness):\(c.session_id)")
+                            hint.identifier=NSUserInterfaceItemIdentifier("candidate_hint:\(c.controlID)")
                             row.addSubview(hint)
                             guard let command = c.reloadCommand(in: map) else { continue }
                             let reload = MenuControl(command, frame: NSRect(x: actionRight - reloadWidth, y: floor((rowHeight-22)/2), width: reloadWidth, height: 22), leadingSymbol: "doc.on.doc", paddingX: actionPadding)
                             reload.reservedTitles = [(command, "doc.on.doc"), ("✓ Copied", nil)]
                             reload.label.font = reloadFont; reload.layoutContents()
-                            let reloadID = "reload:\(c.harness):\(c.session_id)"
+                            let reloadID = "reload:\(c.controlID)"
                             let copyKey = TransientFeedbackStore.Key(.menuCopy, reloadID, authority: targetHub)
                             reload.identifier = NSUserInterfaceItemIdentifier(reloadID)
                             reload.toolTip = "Copy \(command) to paste in \(visual.name)"
@@ -1524,7 +1561,7 @@ extension Companion: NSPopoverDelegate {
                         let listenBtn = MenuControl("Listen", frame: NSRect(x: actionRight - listenWidth, y: floor((rowHeight-22)/2), width: listenWidth, height: 22), leadingSymbol: "plus", paddingX: listenPadding)
                         listenBtn.reservedTitles = listenTitles
                         listenBtn.autoresizingMask.insert(.minXMargin)
-                        listenBtn.identifier = NSUserInterfaceItemIdentifier("listen:\(c.harness):\(c.session_id)")
+                        listenBtn.identifier = NSUserInterfaceItemIdentifier("listen:\(c.controlID)")
                         listenBtn.isEnabled = candidateCanListen(c)
                         if targetReadiness.requiresAuthentication {
                             listenBtn.toolTip = targetReadiness.detail
@@ -1657,8 +1694,7 @@ extension Companion: NSPopoverDelegate {
         channels.style = .subtleHeader
         channels.pressed = { [weak self] in
             guard let self, isCurrentMenuHub(hub) else { return }
-            closeStatusPopover()
-            openSettingsPanel(tab: .channels, channelHub: hub.name)
+            configureHumanChannels(on: hub.name)
         }
         var controls = [channels]
         if let device = hub.this_mac_human, device.state != .unknown {

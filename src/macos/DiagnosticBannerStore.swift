@@ -3,7 +3,10 @@ import AppKit
 struct DiagnosticBannerStore {
     var settingsBanner: Companion.Diagnostic?
     var menuBanner: Companion.Diagnostic?
-    var updateFailure: Companion.Diagnostic?
+    var updateFailure: Companion.Diagnostic? {
+        didSet { if oldValue != updateFailure || updateFailure == nil { dismissedMenuUpdateFailure = false } }
+    }
+    var dismissedMenuUpdateFailure = false
     fileprivate var directoryNotice: Companion.Diagnostic?
     private var controls: [Companion.Diagnostic] = []
     private static let controlLimit = 128
@@ -37,16 +40,21 @@ extension Companion {
     var menuBannerError: String? {
         get { visibleMenuBanner?.message }
         set {
-            if newValue == nil, let visible = visibleMenuBanner, visible.owner?.control != nil {
-                banners.removeControls { $0.owner == visible.owner && $0.advisory == visible.advisory }
+            if newValue == nil, let visible = visibleMenuBanner {
+                if visible == menuUpdateFailure { banners.dismissedMenuUpdateFailure = true }
+                else if visible.owner?.control != nil {
+                    banners.removeControls { $0.owner == visible.owner && $0.advisory == visible.advisory }
+                } else { banners.menuBanner = nil }
             } else {
-                if newValue == nil, banners.menuBanner == nil, menuUpdateFailure != nil { banners.updateFailure = nil }
                 banners.menuBanner = newValue.map { Diagnostic($0, owner: bannerOwner(surface: .menu)) }
             }
         }
     }
     var updateOperationError: String? { banners.updateFailure?.message }
-    var updateInstallFailed: Bool { banners.updateFailure?.owner?.op == "install_update" }
+    var updateInstallFailed: Bool {
+        if let operation = banners.updateFailure?.owner?.op { return operation == "install_update" || operation == "confirm_staged_restart" }
+        return [.installing, .verifying, .staged].contains(failedUpdateStage)
+    }
 
     func dismissSettingsBanner() {
         if let visible = visibleSettingsBanner, visible.owner?.control != nil {
@@ -80,7 +88,7 @@ extension Companion {
             banners.settingsBanner.flatMap { settingsProjectionRepresents($0) ? nil : $0 }
     }
     private var menuUpdateFailure: Diagnostic? {
-        guard mountedUpdates == nil, let failure = banners.updateFailure,
+        guard !banners.dismissedMenuUpdateFailure, mountedUpdates == nil, let failure = banners.updateFailure,
               case .menu = failure.owner?.scope else { return nil }
         return failure
     }

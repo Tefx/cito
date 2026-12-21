@@ -21,6 +21,24 @@ struct UpdateCandidate: Equatable {
 }
 
 extension Companion {
+    enum DeferredUpdatePresentation {
+        case install(UpdateCandidate), restart(String)
+    }
+
+    func resumeUpdateAfterSheet() {
+        guard deferredUpdatePresentation != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, quitState == .running, let deferred = deferredUpdatePresentation else { return }
+            deferredUpdatePresentation = nil
+            switch deferred {
+            case .install(let candidate):
+                if UpdateCandidate(updateState) == candidate && !updateBusy { showUpdates(openSettings: true, confirmingDraftsFor: candidate) }
+            case .restart(let request):
+                if draftRestartRequest == request { showUpdates(openSettings: true) }
+            }
+        }
+    }
+
     var pendingUpdateProgress: UpdateState.Progress? {
         if isPending("install_update") { return .installing }
         if isPending("check_for_updates") { return .checking }
@@ -36,8 +54,14 @@ extension Companion {
     }
 
     func showUpdates(openSettings: Bool = false, confirmingDraftsFor candidate: UpdateCandidate? = nil) {
+        guard quitState == .running else { return }
+        if confirmationSheet != nil || directoryRenameSheet != nil || settingsPanel?.attachedSheet != nil || directoryPanel?.attachedSheet != nil {
+            if let request = draftRestartRequest { deferredUpdatePresentation = .restart(request) }
+            else if let candidate { deferredUpdatePresentation = .install(candidate) }
+            return
+        }
         if openSettings { ensureSettingsPanel() }
-        guard let window = settingsPanel, let root = window.contentView, confirmationSheet == nil else { return }
+        guard let window = settingsPanel, let root = window.contentView else { return }
         syncLiveDraftEditors()
         guard window.makeFirstResponder(nil) else { return }
         let wasRecording = recordingGlobalHotKey
@@ -257,6 +281,7 @@ final class UpdateSurface: NSView {
 
         let progress: UpdateState.Progress
         switch state?.progress {
+        case .staged where companion.updateOperationError != nil: progress = .failed
         case .staged: progress = .staged
         case .verifying: progress = .verifying
         case .installing: progress = .installing

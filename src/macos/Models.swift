@@ -28,15 +28,21 @@ struct ComposerDraft {
     var displayTarget: String
     let acknowledgeReply: Bool
     var authority: Hub?
-    // A new edit is a new intent. Retries share the original reservation deadline.
+    var replyRowGeneration: String? = nil
+    // A new payload is a new intent. Retries share the original reservation deadline.
     struct Intent {
         enum Publication {
             case fresh
             case unresolved(requests: Set<String>, since: Date)
             case accepted
         }
-        let key = UUID().uuidString
-        let text: String
+        let key: String
+        var text: String
+
+        init(text: String, key: String = UUID().uuidString) {
+            self.text = text
+            self.key = key
+        }
         var publication = Publication.fresh
 
         var isUnresolved: Bool {
@@ -270,6 +276,8 @@ struct Hub: Decodable, Equatable {
     }
     var hasDefaultMarker: Bool { wireDefault != nil }
     var url: String { wireURL ?? "" }
+    @OptionalProjection var saved_url: String?
+    @OptionalProjection var profile_generation: String?
     private(set) var endpoint: String? = nil
     var has_saved_token: Bool? = nil
     // Older or synthetic projections without an endpoint can match only by spelling.
@@ -331,13 +339,14 @@ struct Hub: Decodable, Equatable {
              human_listener_id, human_can_set_scope, human_control_revision, human_availability,
              available_count, needs_reload_count, fleet_active_count, fleet_offline_count,
              human_scope, human_state_status, attachments, is_builtin,
-             supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id, established, sub, can_configure_hub, authority_epoch, action_authority, this_mac_human, trust, endpoint, capabilities, mcp_enabled, mcp_url
+             supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id, established, sub, can_configure_hub, authority_epoch, action_authority, this_mac_human, trust, endpoint, capabilities, mcp_enabled, mcp_url, saved_url, profile_generation
         case wireEnabled = "enabled", wireDefault = "is_default", wireURL = "url"
     }
 }
 struct Listener: Decodable, Equatable {
     let hub: String, listener_id: String, scoped_id: String
-    let harness: String, session_id: String, title: String, cwd: String, scope: String
+    let harness: String, title: String, cwd: String, scope: String
+    @OpaqueString var session_id: String
     let about: String?, repo: String?, branch: String?
     let custom_title: Bool?
     let listen_mode: String?
@@ -355,7 +364,8 @@ struct Listener: Decodable, Equatable {
     var display_about: String? = nil
 }
 struct Candidate: Decodable, Equatable {
-    let harness: String, session_id: String, title: String, cwd: String
+    let harness: String, title: String, cwd: String
+    @OpaqueString var session_id: String
     let branch: String?, endpoint_pid: Int?
     let listening_hubs: [String]?
     let custom_title: Bool?
@@ -366,7 +376,8 @@ struct Candidate: Decodable, Equatable {
     var title_fallback_hubs: [String]? = nil
 }
 struct DirectoryCandidate: Decodable, Equatable {
-    let harness: String, harness_label: String, session_id: String, title: String, cwd: String
+    let harness: String, harness_label: String, title: String, cwd: String
+    @OpaqueString var session_id: String
     let repo: String, branch: String, hub: String
     let endpoint_pid: UInt64?, ready_to_listen: Bool, needs_reload: Bool
     let hub_ready: Bool?, endpoint_ready: Bool?
@@ -415,6 +426,7 @@ extension GlobalHotKey.Preference: Decodable {
 
 /// Carbon registration is process-local; a failed bind never changes the daemon preference.
 struct ShortcutRegistration {
+    // The last locally applied choice is not the daemon's saved preference.
     private(set) var preference: GlobalHotKey.Preference?
     private(set) var activeBinding: GlobalHotKey.Binding?
     private(set) var conflict: String?
@@ -423,23 +435,29 @@ struct ShortcutRegistration {
     mutating func apply(_ next: GlobalHotKey.Preference, force: Bool = false,
                         bind: (GlobalHotKey.Binding?) -> Bool) -> Bool {
         guard next != preference || force else { return true }
-        let binding = next.binding
+        guard replaceBinding(next.binding, bind: bind) else { return false }
+        preference = next
+        return true
+    }
+
+    private mutating func replaceBinding(_ binding: GlobalHotKey.Binding?, bind: (GlobalHotKey.Binding?) -> Bool) -> Bool {
         let sameChord = activeBinding?.keyCode == binding?.keyCode && activeBinding?.modifiers == binding?.modifiers
         guard sameChord || bind(binding) else {
             conflict = binding.map { "\($0.title) is unavailable. Choose another shortcut." }
             return false
         }
         activeBinding = binding
-        preference = next
         conflict = nil
         return true
+    }
+
+    mutating func restore(_ previous: Self, bind: (GlobalHotKey.Binding?) -> Bool) {
+        if replaceBinding(previous.activeBinding, bind: bind) { self = previous }
     }
 
     mutating func purge(bind: (GlobalHotKey.Binding?) -> Bool) {
         _ = bind(nil)
         activeBinding = nil
-        // The reset clears the persisted preference. Passive default replay
-        // must not register the shortcut again in this process.
         preference = .default
         conflict = nil
     }
@@ -459,7 +477,8 @@ struct RemotePeer: Decodable, Equatable {
     let hub: String?
     let listener_id: String, scoped_id: String
     let user: String, host_name: String, harness: String
-    var session_id: String? = nil
+    @OptionalOpaqueString var session_id: String?
+    @OptionalProjection var scope_generation: String?
     let display_address: String
     var copy_address: String? = nil
     var directoryCopyAddress: String { copy_address ?? display_address }
@@ -483,7 +502,10 @@ struct FleetEntry: Codable, Equatable {
     // listener_id identifies the Node; host_id identifies this device on the route.
     let hub: String, listener_id: String, scoped_id: String
     let host_id: String, host_name: String, harness: String, listen_mode: String
-    let session_id: String?, user: String?, title: String?, about: String?
+    @OptionalOpaqueString var session_id: String?
+    var local_binding: LocalBinding? = nil
+    var scope_generation: String? = nil
+    let user: String?, title: String?, about: String?
     let custom_title: Bool?, cwd: String?, repo: String?, branch: String?, scope: String?
     let display_address: String
     let availability: String
@@ -503,7 +525,7 @@ struct FleetEntry: Codable, Equatable {
 // Swift String equality folds canonically equivalent spellings. The Hub and
 // SQLite distinguish those bytes, including in synthesized projection equality.
 @propertyWrapper
-struct OpaqueSignalID: Decodable, Hashable {
+struct OpaqueString: Codable, Hashable {
     let wrappedValue: String
 
     init(wrappedValue: String) { self.wrappedValue = wrappedValue }
@@ -511,17 +533,55 @@ struct OpaqueSignalID: Decodable, Hashable {
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.wrappedValue.utf8.elementsEqual(rhs.wrappedValue.utf8) }
     func hash(into hasher: inout Hasher) { hasher.combine(Data(wrappedValue.utf8)) }
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(wrappedValue)
+    }
+
+    var controlComponent: String {
+        let allowed = CharacterSet.urlPathAllowed.union(CharacterSet(charactersIn: ":"))
+        return wrappedValue.addingPercentEncoding(withAllowedCharacters: allowed)!
+    }
+}
+
+typealias OpaqueSignalID = OpaqueString
+
+@propertyWrapper
+struct OptionalOpaqueString: Codable, Equatable {
+    private var value: OpaqueString?
+    var wrappedValue: String? {
+        get { value?.wrappedValue }
+        set { value = newValue.map(OpaqueString.init(wrappedValue:)) }
+    }
+
+    init(wrappedValue: String? = nil) { value = wrappedValue.map(OpaqueString.init(wrappedValue:)) }
+    init(from decoder: Decoder) throws { value = try decoder.singleValueContainer().decode(OpaqueString?.self) }
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(value)
+    }
+}
+
+extension KeyedDecodingContainer {
+    func decode(_ type: OptionalOpaqueString.Type, forKey key: Key) throws -> OptionalOpaqueString {
+        try decodeIfPresent(type, forKey: key) ?? .init()
+    }
 }
 
 struct ActivityIdentity: Hashable {
     let hub: String
     @OpaqueSignalID var signalID: String
 
+    func acknowledgement(expectedRowGeneration: String?) -> [String: Any] {
+        var action: [String: Any] = ["op":"ack_signals", "hub":hub, "signal_id":signalID]
+        action["expected_row_generation"] = expectedRowGeneration
+        return action
+    }
+
     // Hub names are ASCII without colons. Escape the opaque suffix (including
     // literal percent signs) only at String-keyed AppKit and feedback boundaries.
     var controlID: String {
-        let allowed = CharacterSet.urlPathAllowed.union(CharacterSet(charactersIn: ":"))
-        return "\(hub):" + signalID.addingPercentEncoding(withAllowedCharacters: allowed)!
+        return "\(hub):" + OpaqueString(wrappedValue: signalID).controlComponent
     }
 }
 
@@ -542,6 +602,7 @@ struct ActivityItem: Decodable, Equatable {
     let held_reason: String?
     let created_at: String
     var unread: Bool
+    @OptionalProjection var row_generation: String?
     var can_reply: Bool? = nil
     var display_from_title: String? = nil
     @OptionalProjection var in_reply_to: OpaqueSignalID?
@@ -549,6 +610,11 @@ struct ActivityItem: Decodable, Equatable {
     @OptionalProjection var target_display_address: String?
     @OptionalProjection var target_scoped_id: String?
     @OptionalProjection var outbound: Bool?
+
+    var unreadAcknowledgement: [String: Any]? {
+        guard isUnreadHuman, let row_generation else { return nil }
+        return activityIdentity.acknowledgement(expectedRowGeneration: row_generation)
+    }
 }
 struct ChannelFieldItem: Decodable, Equatable {
     let key: String
@@ -636,6 +702,8 @@ struct ChannelSetupItem: Decodable, Equatable {
     var service_identity: String? = nil
     var channel_authority: ChannelAuthority? = nil
     var channel_binding_revision: String? = nil
+    @OptionalProjection var service_config_generation: String?
+    @OptionalProjection var expires_at_ms: UInt64?
     var service_save_label: String? = nil
     var service_change_label: String? = nil
     var service_clear_label: String? = nil
@@ -688,6 +756,7 @@ struct HubFormProfile: Equatable {
     var name: String
     let url: String, endpoint: String?, auth: HubFormAuthMode, user: String, issuer: String, clientId: String, redirectPort: String
     let trust: HubTrust
+    var profileGeneration: String? = nil
 
     func matches(url: String, endpoint: String?) -> Bool {
         if let own = self.endpoint, let endpoint { return own == endpoint }
@@ -701,7 +770,7 @@ extension Hub {
          is_builtin: Bool?, can_login: Bool?, redirect_port: Int? = nil, principal_id: String? = nil,
          sub: String? = nil, can_configure_hub: Bool? = nil, authority_epoch: UInt64? = nil,
          trust: String? = nil, endpoint: String? = nil, capabilities: Capabilities? = nil,
-         mcp_enabled: Bool? = nil, mcp_url: String? = nil) {
+         mcp_enabled: Bool? = nil, mcp_url: String? = nil, saved_url: String? = nil, profile_generation: String? = nil) {
         self.name = name
         self.wireURL = url
         self.endpoint = endpoint
@@ -724,6 +793,8 @@ extension Hub {
         self.principal_id = principal_id
         self.sub = sub
         self.can_configure_hub = can_configure_hub
+        self.saved_url = saved_url
+        self.profile_generation = profile_generation
     }
 
     var advertisedMCPURL: String? {
@@ -746,9 +817,10 @@ extension Hub {
         return principal != nil || user == other.user
     }
     var formProfile: HubFormProfile {
-        HubFormProfile(name: name, url: url, endpoint: endpoint, auth: HubFormAuthMode(rawValue: auth_mode) ?? .none, user: user ?? "",
+        HubFormProfile(name: name, url: saved_url ?? url, endpoint: saved_url.map { $0.utf8.elementsEqual(url.utf8) } == false ? nil : endpoint,
+                       auth: HubFormAuthMode(rawValue: auth_mode) ?? .none, user: user ?? "",
                        issuer: issuer ?? "", clientId: client_id ?? "", redirectPort: redirect_port.map(String.init) ?? "",
-                       trust: HubTrust(projected: trust))
+                       trust: HubTrust(projected: trust), profileGeneration: profile_generation)
     }
 }
 struct HostNameSettings: Codable, Equatable {
@@ -850,7 +922,8 @@ struct HubInviteConfig: Decodable, Equatable {
     let redirect_port: InvitePort?, redirectPort: InvitePort?, oidcRedirectPort: InvitePort?
 }
 struct ReceiptTarget: Decodable, Equatable {
-    var hub: String?, action: String?, channel_id: String?, harness: String?, session_id: String?, listener_id: String?
+    var hub: String?, action: String?, channel_id: String?, harness: String?, listener_id: String?
+    @OptionalOpaqueString var session_id: String?
     var signal_id: String?, scoped_id: String?, to: String?, in_reply_to: String?, scope: String?
     var name: String?, original_name: String?, port: Int?
     var attach: Bool?
@@ -860,7 +933,7 @@ struct ReceiptTarget: Decodable, Equatable {
         action = fields["action"] as? String
         channel_id = fields["channel_id"] as? String
         harness = fields["harness"] as? String
-        session_id = fields["session_id"] as? String
+        _session_id = .init(wrappedValue: fields["session_id"] as? String)
         listener_id = fields["listener_id"] as? String
         signal_id = fields["signal_id"] as? String
         scoped_id = fields["scoped_id"] as? String
@@ -893,6 +966,13 @@ struct ReceiptAuthority: Decodable, Equatable {
 }
 
 struct ReceiptEnvelope: Decodable {
+    enum ErrorCode: String, Decodable {
+        case staleGeneration = "STALE_GENERATION"
+        case channelAuthorityMismatch = "CHANNEL_AUTHORITY_MISMATCH"
+        case invalidInput = "INVALID_INPUT"
+        case resourceLimit = "RESOURCE_LIMIT"
+    }
+    @OptionalProjection var error_code: ErrorCode?
     let op: String
     let request_id: String?
     var source_op: String?
@@ -906,7 +986,7 @@ struct ReceiptEnvelope: Decodable {
 
     private enum CodingKeys: String, CodingKey {
         case op, request_id, source_op, hub, action, channel, channel_id, scoped_id, display_address, signal_id,
-             ok, committed, outcome_unknown, authority_changed, error, warning, maintenance_warning, target, receipt_authority, origin_authority
+             ok, committed, outcome_unknown, authority_changed, error, error_code, warning, maintenance_warning, target, receipt_authority, origin_authority
         case operationField = "operation"
     }
 
@@ -1009,7 +1089,13 @@ struct ComposerReference: Equatable {
 
 // A legacy activity_snapshot is not evidence: older daemons may ignore new fields.
 struct ProtectedActivityBulk: Decodable, Equatable {
+    struct Account: Decodable, Equatable {
+        let hub: String, user: String, principal_id: String
+    }
+
     let version: Int
+    @OptionalProjection var mark_read_accounts: [Account]?
+    @OptionalProjection var clear_history_accounts: [Account]?
     @OptionalProjection var mark_read_snapshot: String?
     @OptionalProjection var clear_history_snapshot: String?
     @OptionalProjection var mark_read_count: Int?
@@ -1040,6 +1126,7 @@ struct FrameProjection: Decodable {
     let instruction: String?
     let pairing_command: String?
     let pairing_url: String?
+    @OptionalProjection var expires_at_ms: UInt64?
     let detail: String?
     let hubs: [Hub]?
     let listeners: [Listener]?
@@ -1069,6 +1156,8 @@ struct FrameProjection: Decodable {
     let activity_filter: String?
     let activity_query: String?
     let activity_snapshot: String?
+    @OptionalProjection var activity_offset: UInt64?
+    @OptionalProjection var activity_next_offset: UInt64?
     @OptionalProjection var activity_bulk: ProtectedActivityBulk?
     let message: String?
 }
@@ -1169,6 +1258,7 @@ struct ChannelUiState: Equatable {
         var instruction = ""
         var command: String?
         var url: String?
+        var expiresAtMs: UInt64?
     }
     var pairing: Pairing?
     var waitingForPairCode: Bool { if case .requested = pairing?.origin { return true }; return false }

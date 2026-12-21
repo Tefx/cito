@@ -10,12 +10,14 @@ struct GlobalHotKeyState {
 
     fileprivate struct Change {
         let request: String
-        let previous: GlobalHotKey.Preference
+        let submitted: GlobalHotKey.Preference
+        let previousRegistration: ShortcutRegistration
         let migration: Bool
     }
 
     fileprivate static let defaultsKey = "CitoDirectoryHotKey"
     fileprivate var hotKey: GlobalHotKey?
+    fileprivate var savedPreference: GlobalHotKey.Preference?
     fileprivate var registration = ShortcutRegistration()
     fileprivate var change: Change?
     var recording = false
@@ -26,7 +28,7 @@ struct GlobalHotKeyState {
 }
 
 extension Companion {
-    var globalHotKeyPreference: GlobalHotKey.Preference { globalShortcut.change?.previous ?? globalShortcut.registration.preference ?? .default }
+    var globalHotKeyPreference: GlobalHotKey.Preference { globalShortcut.savedPreference ?? .default }
     var activeGlobalHotKeyBinding: GlobalHotKey.Binding? { globalShortcut.registration.activeBinding }
     var globalHotKeyRegistrationConflict: String? { globalShortcut.registration.conflict }
     var globalHotKeyError: String? { globalShortcut.recordingError ?? globalHotKeyRegistrationConflict }
@@ -67,6 +69,9 @@ extension Companion {
             globalShortcut.change = nil
             UserDefaults.standard.removeObject(forKey: GlobalHotKeyState.defaultsKey)
             let bind = shortcutBinder()
+            // The reset clears the persisted preference without re-registering
+            // the default in this process when its projection is replayed.
+            globalShortcut.savedPreference = .default
             globalShortcut.registration.purge(bind: bind)
             globalShortcut.recordingError = nil
             recordingGlobalHotKey = false
@@ -74,10 +79,11 @@ extension Companion {
             if matched?.op == "set_global_shortcut", let change = globalShortcut.change, envelope.request_id == change.request {
                 globalShortcut.change = nil
                 if committed {
+                    globalShortcut.savedPreference = change.submitted
                     if change.migration { UserDefaults.standard.removeObject(forKey: GlobalHotKeyState.defaultsKey) }
                 } else {
                     let bind = shortcutBinder()
-                    globalShortcut.registration.apply(change.previous, force: true, bind: bind)
+                    globalShortcut.registration.restore(change.previousRegistration, bind: bind)
                 }
             }
             if globalShortcut.change == nil, envelope.authority_changed != true,
@@ -89,12 +95,13 @@ extension Companion {
     }
 
     private func applyShortcut(_ preference: GlobalHotKey.Preference, explicit: Bool) {
-        let first = globalShortcut.registration.preference == nil
-        let changed = globalShortcut.registration.preference != preference || explicit
+        let first = globalShortcut.savedPreference == nil
+        guard globalShortcut.savedPreference != preference || explicit else { return }
+        globalShortcut.savedPreference = preference
         let bind = shortcutBinder()
-        globalShortcut.registration.apply(preference, force: explicit, bind: bind)
-        if changed { globalShortcut.recordingError = nil }
-        guard first, globalShortcut.registration.preference == .default, let data = UserDefaults.standard.data(forKey: GlobalHotKeyState.defaultsKey),
+        globalShortcut.registration.apply(preference, force: true, bind: bind)
+        globalShortcut.recordingError = nil
+        guard first, preference == .default, let data = UserDefaults.standard.data(forKey: GlobalHotKeyState.defaultsKey),
               let legacy = try? JSONDecoder().decode(GlobalHotKey.Binding.self, from: data),
               let binding = try? GlobalHotKey.Binding(keyCode: legacy.keyCode, modifiers: legacy.modifiers) else { return }
         setShortcut(.custom(binding), migration: true)
@@ -103,14 +110,14 @@ extension Companion {
     private func setShortcut(_ preference: GlobalHotKey.Preference, migration: Bool = false) {
         guard !shortcutControlsBlocked else { return }
         recordingGlobalHotKey = false; globalShortcut.recordingError = nil
-        let previous = globalHotKeyPreference
+        let previous = globalShortcut.registration
         let bind = shortcutBinder()
         guard globalShortcut.registration.apply(preference, force: true, bind: bind) else {
             if !migration { rebuildSettingsPanel(preservingEditor: true, tabs: [.apps]) }
             return
         }
         let request = UUID().uuidString
-        globalShortcut.change = .init(request: request, previous: previous, migration: migration)
+        globalShortcut.change = .init(request: request, submitted: preference, previousRegistration: previous, migration: migration)
         if !migration { refreshMenuDirectoryShortcut() }
         emit(["op":"set_global_shortcut", "global_shortcut":preference.wireValue,
               "if_default":migration, "request_id":request], from: .settings)

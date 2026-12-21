@@ -234,7 +234,7 @@ extension Companion {
         if let field = composerInputField, ending == nil || ending === field, let editor = field.currentEditor(),
            (editor as? NSTextInputClient)?.hasMarkedText() != true, !editor.string.utf8.elementsEqual(field.stringValue.utf8) {
             field.stringValue = editor.string
-            composerDraftEdited()
+            reconcileComposerDraftEdit()
         }
         for (field, text) in liveSettingsDrafts where ending == nil || ending === field {
             guard let id = field.identifier?.rawValue else { continue }
@@ -305,6 +305,11 @@ extension Companion {
                 row.scrollToVisible(row.bounds)
             }
         }
+    }
+
+    func configureHumanChannels(on hub: String) {
+        closeStatusPopover()
+        openSettingsPanel(tab: .channels, channelHub: hub.isEmpty ? nil : hub)
     }
 
     func normalizeHubName(_ raw: String) -> String {
@@ -381,7 +386,7 @@ extension Companion {
             }
             return
         }
-        if let field = obj.object as? NSTextField, field === composerInputField { composerDraftEdited() }
+        if let field = obj.object as? NSTextField, field === composerInputField { reconcileComposerDraftEdit() }
         if let field = obj.object as? NSTextField, field.identifier?.rawValue == "host_hub_port" {
             editHostPort(field.stringValue)
         }

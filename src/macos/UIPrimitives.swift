@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 
 final class ActionMenuItem: NSMenuItem {
     var selected: (() -> Void)?
@@ -39,7 +40,7 @@ extension Companion {
 
     func makeHubRecoveryControl(hub: String, recovery: HubReadiness.Recovery, id: String,
                                 frame: NSRect, paddingX: CGFloat = 11, from surface: ActionSurface,
-                                isCurrent: @escaping () -> Bool = { true }) -> MenuControl {
+                                displayedHub: Hub? = nil, isCurrent: @escaping () -> Bool = { true }) -> MenuControl {
         let control = MenuControl(recovery.title, frame: frame, radius: 6, paddingX: paddingX)
         control.identifier = NSUserInterfaceItemIdentifier(id)
         if recovery.hubAction != nil {
@@ -49,7 +50,9 @@ extension Companion {
         control.pressed = { [weak self] in
             guard let self, isCurrent() else { return }
             if let action = recovery.hubAction {
-                self.emit(["op":"hub_action", "hub":hub, "action":action], from: surface)
+                var fields: [String: Any] = ["op":"hub_action", "hub":hub, "action":action]
+                fields["expected_profile_generation"] = displayedHub?.profile_generation
+                self.emit(fields, from: surface)
             } else {
                 if surface == .menu { self.closeStatusPopover() }
                 else if surface == .directory { self.closeDirectoryPanel() }
@@ -664,18 +667,37 @@ func measureTextWidth(_ text: String, font: NSFont) -> CGFloat {
     return ceil(label.fittingSize.width)
 }
 
-private let pluginIconCache: NSCache<NSString, NSImage> = {
-    let cache = NSCache<NSString, NSImage>()
+struct PluginIconVersion: Equatable {
+    private let device: dev_t, inode: ino_t, size: off_t
+    private let modifiedSeconds: Int, modifiedNanos: Int, changedSeconds: Int, changedNanos: Int
+
+    init?(path: String) {
+        var info = stat()
+        guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        (device, inode, size) = (info.st_dev, info.st_ino, info.st_size)
+        (modifiedSeconds, modifiedNanos) = (info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec)
+        (changedSeconds, changedNanos) = (info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec)
+    }
+}
+
+private final class PluginIcon {
+    let image: NSImage
+    let version: PluginIconVersion
+    init(_ image: NSImage, version: PluginIconVersion) { self.image = image; self.version = version }
+}
+
+private let pluginIconCache: NSCache<NSString, PluginIcon> = {
+    let cache = NSCache<NSString, PluginIcon>()
     cache.countLimit = 64
     return cache
 }()
 
 private func pluginIconImage(at path: String?) -> NSImage? {
-    guard let path, FileManager.default.isReadableFile(atPath: path) else { return nil }
+    guard let path, let version = PluginIconVersion(path: path) else { return nil }
     let key = path as NSString
-    if let image = pluginIconCache.object(forKey: key) { return image }
+    if let cached = pluginIconCache.object(forKey: key), cached.version == version { return cached.image }
     guard let image = NSImage(contentsOfFile: path), image.isValid else { return nil }
-    pluginIconCache.setObject(image, forKey: key)
+    if PluginIconVersion(path: path) == version { pluginIconCache.setObject(PluginIcon(image, version: version), forKey: key) }
     return image
 }
 

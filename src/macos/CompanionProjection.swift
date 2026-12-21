@@ -1,17 +1,28 @@
 import AppKit
 
 extension Companion {
-    func receive(_ data: Data) {
+    func receive(_ data: Data, receivedAt: DispatchTime = .now()) {
         #if CITO_HEADLESS_ORACLE
         if handleHeadlessTestCommand(data) { return }
         #endif
-        do { try Frame.read(data, receive: receive) }
+        do { try Frame.read(data) { self.receive($0, receivedAt: receivedAt, decodeProjection: $1) } }
         catch { diagnostic("invalid frame envelope") }
     }
 
-    func receive(_ envelope: ReceiptEnvelope, decodeProjection: () -> Frame?) {
+    func receive(_ envelope: ReceiptEnvelope, receivedAt: DispatchTime = .now(), decodeProjection: () -> Frame?) {
+        guard quitState == .running else { return }
+        if envelope.op == "reopen_ui" {
+            // The daemon owns the actual end-to-end 5-second wait (including
+            // attachment); also bound any local main-loop or output-queue delay.
+            let deadline = receivedAt + .seconds(5)
+            guard DispatchTime.now() < deadline, let id = decodeProjection()?.reopen_id, !id.isEmpty else { return }
+            _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+            sendReopenAcknowledgement(id, before: deadline)
+            return
+        }
         let previousSettings = settingsPanel == nil ? nil : settingsPresentation()
         let previousMenuBanner = visibleMenuBanner
+        let previousStandaloneMenu = envelope.op == "settings" ? menuInputs : nil
         let expectedProjection = nextControlProjection
         nextControlProjection = nil
         let pendingReceipt = envelope.request_id.flatMap { pendingControls[$0] }
@@ -22,8 +33,13 @@ extension Companion {
                   envelope.hub == subscription.hub, (projection?.settings?.settings_hub ?? subscription.hub) == subscription.hub else { return }
             failedSubscription = envelope.failed || projection?.settings == nil
             let error = projection?.settings?.inventoryFailure == nil
-                ? envelope.error ?? "Could not load external channels. Refresh Settings to retry." : nil
+                ? envelope.error ?? "Could not load Settings. Reopen Settings to retry." : nil
             settingsChannels.subscription?.phase = failedSubscription ? .failed(error) : .observing
+            if failedSubscription, settingsVisible, activeSettingsTab != .channels {
+                let owner = bannerOwner(surface: .settings, op: "open_settings", hub: subscription.hub, requestID: request)
+                updateActionBanner(envelope.error ?? projection?.settings?.inventoryFailure?.message ??
+                    "Could not load Settings. Reopen Settings to retry.", owner: owner)
+            }
             receiptTimers.removeValue(forKey: request)?.invalidate()
         }
         let matched = takeControlReceipt(envelope, projection: projection)
@@ -80,7 +96,12 @@ extension Companion {
         let nextUpdate = projection?.update ?? projection?.settings?.update
         let previousUpdate = updateState
         if let nextUpdate {
-            if nextUpdate != previousUpdate, nextUpdate.error == nil, nextUpdate.progress == .idle { banners.updateFailure = nil }
+            if nextUpdate.progress == .failed, previousUpdate?.progress != .failed {
+                failedUpdateStage = previousUpdate?.progress
+            } else if nextUpdate.progress != .failed, nextUpdate != previousUpdate {
+                failedUpdateStage = nil
+                if nextUpdate.error == nil && nextUpdate.progress == .idle { banners.updateFailure = nil }
+            }
             updateState = nextUpdate
         }
         if purged || nextUpdate?.progress == .failed || nextUpdate?.progress == .idle ||
@@ -88,6 +109,12 @@ extension Companion {
              envelope.request_id == approvedRestart && envelope.failed) {
             approvedRestart = nil
             draftRestartRequest = nil
+            if case .restart = deferredUpdatePresentation { deferredUpdatePresentation = nil }
+            if envelope.operation == "confirm_staged_restart", envelope.failed {
+                failedUpdateStage = .staged
+                let owner = bannerOwner(surface: .settings, op: "confirm_staged_restart", requestID: envelope.request_id)
+                banners.updateFailure = .init(envelope.error ?? "Cito could not restart to finish the update.", owner: owner)
+            }
         } else if let nextUpdate, nextUpdate.restart_request != previousUpdate?.restart_request {
             if let request = nextUpdate.restart_request, request != approvedRestart { approvedRestart = nil }
             draftRestartRequest = nil
@@ -177,13 +204,6 @@ extension Companion {
             if !failedSubscription, settleReceipt(envelope, pending: matched, projectionUnavailable: true) {
                 rebuild(preservingEditor: true)
                 refreshDirectoryViews()
-            }
-            return
-        }
-        if frame.op == "reopen_ui" {
-            _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
-            if let id = frame.reopen_id {
-                emit(["op": "reopen_ack", "reopen_id": id], userInitiated: false)
             }
             return
         }
@@ -289,7 +309,9 @@ extension Companion {
         revealHubError = hubForm.error != hubErrorBefore && hubForm.isOpen
         if envelope.failed && frame.op != "channel_test_result" ||
            ["activity_message", "activity_message_body", "composer_result"].contains(frame.op) {
-            if settled { rebuild(preservingEditor: true) }
+            if settled || (previousStandaloneMenu.map { $0 != menuInputs } ?? false) || menuIconsChanged {
+                rebuild(preservingEditor: true)
+            }
             return
         }
         // A committed action can omit the state projection.
@@ -306,7 +328,8 @@ extension Companion {
                frame.request_id == nil || !Self.trackedOps.contains(frame.source_op ?? "") {
                 showStandaloneBanner(warning, surface: .settings, op: frame.source_op ?? "settings", hub: frame.hub, advisory: true)
             }
-            if !settingsChanges.isEmpty || matched?.op == "hub_action" || updateChanged || updateReceipt || visibleMenuBanner != previousMenuBanner {
+            if !settingsChanges.isEmpty || matched?.op == "hub_action" || updateChanged || updateReceipt ||
+               visibleMenuBanner != previousMenuBanner || previousStandaloneMenu != menuInputs || menuIconsChanged {
                 rebuild(preservingEditor: true)
             }
             return
@@ -318,7 +341,7 @@ extension Companion {
                   pending.op == "channel_pair", pending.hub == hub, pending.target == id,
                   pending.channelEditor == key, var ui = settingsChannels.editors[key], ui.pairing?.origin == .requested(request) else { return }
             ui.pairing = .init(origin: .displayed(request), instruction: frame.instruction ?? frame.code ?? "",
-                               command: frame.pairing_command ?? frame.instruction, url: frame.pairing_url)
+                               command: frame.pairing_command ?? frame.instruction, url: frame.pairing_url, expiresAtMs: frame.expires_at_ms)
             if hub == effectiveChannelHub, let command = frame.pairing_command {
                 copyText(command, key: .init(.channelPair, key))
             }
@@ -384,7 +407,7 @@ extension Companion {
             supportsComposerReconciliation = supportsReconciliation
             if frame.authority_changed != true, capabilityChanged || !composerAttempts.awaitingAuthority.isEmpty {
                 composerAttempts.didReceiveLiveState()
-                layoutComposer()
+                updateComposerPendingPresentation()
                 updateDirectoryWarnings()
             }
             showStateBanner()
@@ -418,7 +441,7 @@ extension Companion {
                 $0.bannerOwner.scope.surface == .menu || $0.op == "hub_action" ||
                     $0.op == "human_inbox_update" || Self.sessionControlOps.contains($0.op)
             } ?? false
-            if !hasRenderedState || updateChanged || menuReceipt || visibleMenuBanner != previousMenuBanner || previousMenu != menuInputs {
+            if !hasRenderedState || updateChanged || menuReceipt || visibleMenuBanner != previousMenuBanner || previousMenu != menuInputs || menuIconsChanged {
                 hasRenderedState = true
                 rebuild(preservingEditor: true)
             } else if activityChanged { refreshMenuActivity() }

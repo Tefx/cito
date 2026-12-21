@@ -112,6 +112,8 @@ struct ActivityProjection {
     var serverActivityFilter: ActivityFilter?
     var serverActivityQuery: String = ""
     var activitySnapshot: String?
+    var activityOffset: UInt64?
+    var activityNextOffset: UInt64?
     var protectedBulk: ProtectedActivityBulk?
 
     func applying(_ frame: Frame, in navigation: WorkspaceNavigation) -> (projection: Self, changed: Bool)? {
@@ -130,28 +132,41 @@ struct ActivityProjection {
                         activityUnreadCount: frame.activity_unread_count ?? 0, serverActivityHub: hub,
                         serverActivityFilter: frame.activity_filter.flatMap(ActivityFilter.init(rawValue:)),
                         serverActivityQuery: query, activitySnapshot: frame.activity_snapshot,
+                        activityOffset: frame.activity_offset, activityNextOffset: frame.activity_next_offset,
                         protectedBulk: frame.activity_bulk.flatMap { $0.supported ? $0 : nil })
         let changed = scopeRevision != next.scopeRevision || visit != next.visit || activityAllItems != items || activityTotal != next.activityTotal || activityUnreadCount != next.activityUnreadCount ||
             serverActivityHub != hub || serverActivityFilter != next.serverActivityFilter || !serverActivityQuery.utf8.elementsEqual(query.utf8) ||
-            activitySnapshot != next.activitySnapshot || protectedBulk != next.protectedBulk
+            activitySnapshot != next.activitySnapshot || activityOffset != next.activityOffset ||
+            activityNextOffset != next.activityNextOffset || protectedBulk != next.protectedBulk
         return (next, changed)
     }
 }
 
 struct ComposerAttempts {
-    // A retry has its own request even when it reuses the draft's idempotency key.
-    private enum Attempt {
-        case pending(Companion.PendingComposerSend), uncertain(Companion.PendingComposerSend)
-        var submission: Companion.PendingComposerSend {
-            switch self {
-            case .pending(let send), .uncertain(let send): return send
-            }
+    // Only one request occupies the composer, but independent payloads may
+    // still owe receipts. Never evict a live reservation to admit another.
+    private static let receiptLimit = 32
+    private static let requestsPerIntent = 64
+    private var receipts: [String: Companion.PendingComposerSend] = [:]
+    var pending: Companion.PendingComposerSend?
+
+    mutating func admit(_ submission: Companion.PendingComposerSend, now: Date) -> Bool {
+        let key = submission.intent.key
+        receipts = receipts.filter { entry in
+            entry.key == key || entry.value.protectionDeadline.map { now < $0 } == true
         }
+        guard receipts[key] != nil || receipts.count < Self.receiptLimit,
+              case .unresolved(let requests, _) = submission.intent.publication,
+              requests.count <= Self.requestsPerIntent else { return false }
+        receipts[key] = submission
+        return true
     }
-    private var attempt: Attempt?
-    var pending: Companion.PendingComposerSend? {
-        get { if case .pending(let send) = attempt { return send }; return nil }
-        set { attempt = newValue.map(Attempt.pending) }
+
+    func unresolvedIntent(for draft: ComposerDraft, text: String) -> ComposerDraft.Intent? {
+        receipts.values.first { send in
+            send.owner.hub == draft.hub && send.authority.sharesChannelAuthority(with: draft.authority) &&
+                send.payload?.matches(draft, text: text) == true
+        }?.intent
     }
     struct ScopedReference {
         let value: ComposerReference
@@ -183,16 +198,18 @@ struct ComposerAttempts {
         switch event {
         case let .timeout(request, deadline):
             guard now >= deadline, let pending, pending.requestId == request else { return (self, nil) }
-            next.attempt = .uncertain(pending)
+            next.pending = nil
             return (next, .unknown(pending))
         case let .receipt(receipt, hubs):
             guard let request = receipt.request_id,
                   receipt.operation == nil || receipt.operation == "send_signal" else { return (self, nil) }
             // A state refresh is not a send receipt, even with the same request ID.
             guard receipt.failed || receipt.op == "composer_result" else { return (self, nil) }
-            guard var submission = attempt?.submission,
-                  case .unresolved(let requests, _) = submission.intent.publication,
-                  requests.contains(request) else { return (self, nil) }
+            guard var submission = receipts.values.first(where: { send in
+                if case .unresolved(let requests, _) = send.intent.publication { return requests.contains(request) }
+                return false
+            }), case .unresolved(let requests, _) = submission.intent.publication else { return (self, nil) }
+            let key = submission.intent.key
             let hub = submission.owner.hub
             let current = hubs.first { $0.name == hub && $0.enabled }
             guard receipt.target?.hub == nil || receipt.target?.hub == hub else { return (self, nil) }
@@ -213,7 +230,7 @@ struct ComposerAttempts {
                 guard sameAuthority, receipt.committed == true, !receipt.failed,
                       reference != nil else { return (self, nil) }
             }
-            next.attempt = nil
+            if next.pending?.intent.key == key { next.pending = nil }
             let message = (receipt.error ?? receipt.advisoryText).flatMap { $0.isEmpty ? nil : $0 }
             guard sameAuthority, let current else {
                 next.invalidate(hub: hub)
@@ -224,15 +241,13 @@ struct ComposerAttempts {
                 // A receipt timeout does not supersede the initial request.
                 if requests.count == 1, receipt.op == "composer_result",
                    receipt.ok == false, receipt.committed == false, receipt.outcome_unknown == false {
+                    next.receipts.removeValue(forKey: key)
                     return (next, .rejected(submission, message))
                 }
-                next.attempt = .uncertain(submission)
                 return (next, .unknown(submission, requests.count == 1 ? message : nil))
             }
-            if receipt.signal_id != nil, reference == nil {
-                next.attempt = .uncertain(submission)
-                return (next, .unknown(submission))
-            }
+            if receipt.signal_id != nil, reference == nil { return (next, .unknown(submission)) }
+            next.receipts.removeValue(forKey: key)
             // Only legacy acceptance without a publication receipt needs a local ACK.
             if receipt.committed != nil || receipt.signal_id != nil || receipt.hub != nil ||
                 current.human_listener_id != submission.authority.human_listener_id { submission.replyAck = nil }
@@ -244,9 +259,10 @@ struct ComposerAttempts {
     @discardableResult
     mutating func invalidate(hub: String) -> String? {
         if reference?.value.hub == hub { reference = nil }
-        guard attempt?.submission.owner.hub == hub else { return nil }
+        receipts = receipts.filter { $0.value.owner.hub != hub }
+        guard pending?.owner.hub == hub else { return nil }
         let request = pending?.requestId
-        attempt = nil
+        pending = nil
         return request
     }
 }
@@ -350,7 +366,11 @@ extension Companion {
         get { activityProjection.activitySnapshot }
         set {
             activityProjection.activitySnapshot = newValue
-            if newValue == nil { activityProjection.protectedBulk = nil }
+            if newValue == nil {
+                activityProjection.protectedBulk = nil
+                activityProjection.activityOffset = nil
+                activityProjection.activityNextOffset = nil
+            }
         }
     }
     struct PendingMessageCopy {
@@ -379,6 +399,16 @@ extension Companion {
             let identity: ActivityIdentity
             let listenerID: String
             let target: String
+            var rowGeneration: String? = nil
+        }
+        struct Payload {
+            let target: String
+            let reply: ActivityIdentity?
+            let text: String
+
+            func matches(_ draft: ComposerDraft, text: String) -> Bool {
+                target.utf8.elementsEqual(draft.target.utf8) && reply == draft.replyIdentity && self.text.utf8.elementsEqual(text.utf8)
+            }
         }
         // Capture the unresolved intent, including this request and any earlier lookups.
         let intent: ComposerDraft.Intent
@@ -387,6 +417,11 @@ extension Companion {
         var replyAck: ReplyAck?
         let authority: Hub
         let scopeRevision: Int
+        var payload: Payload? = nil
+        var protectionDeadline: Date? {
+            if case .unresolved(_, let since) = intent.publication { return since.addingTimeInterval(ComposerDraft.Intent.protectionWindow) }
+            return nil
+        }
     }
     private func ownsComposerDraft(_ submission: PendingComposerSend) -> Bool {
         composerState.draft?.intent.key == submission.intent.key
@@ -401,17 +436,78 @@ extension Companion {
     var pendingComposer: PendingComposerSend? {
         get { composerAttempts.pending }
         set {
-            composerAttempts.pending = newValue
+            var submission = newValue
+            if let draft = composerState.draft, submission?.intent.key == draft.intent.key {
+                submission?.payload = .init(target: draft.target, reply: draft.replyIdentity, text: draft.intent.text.trimmedWhitespace)
+                submission?.replyAck?.rowGeneration = draft.replyRowGeneration
+            }
+            composerAttempts.pending = submission
             updateComposerPendingPresentation()
         }
+    }
+
+    func rejectUnsentComposer(_ request: String, message: String) {
+        guard let submission = pendingComposer, submission.requestId == request else { return }
+        if ownsComposerDraft(submission) {
+            if let draft = composerState.draft,
+               let earlier = composerAttempts.unresolvedIntent(for: draft, text: draft.intent.text.trimmedWhitespace) {
+                composerState.draft?.intent.publication = earlier.publication
+            } else {
+                composerExpiryTimer?.invalidate()
+                composerState.draft?.intent.publication = .fresh
+            }
+        }
+        pendingComposer = nil
+        showComposerFailure(message, for: submission)
+    }
+
+    var checkingComposerSendStatus: Bool {
+        guard pendingComposer == nil, supportsComposerReconciliation, let draft = composerState.draft,
+              case .unresolved(_, let since) = draft.intent.publication,
+              let hub = hubs.first(where: { $0.name == draft.hub && $0.enabled }),
+              hub.authority_epoch != nil, hub.authenticatedPrincipal != nil,
+              draft.authority?.sharesChannelAuthority(with: hub) == true else { return false }
+        let now = composerNow()
+        return since <= now && now < since.addingTimeInterval(ComposerDraft.Intent.protectionWindow)
+    }
+
+    func reconcileComposerDraftEdit() {
+        guard var draft = composerState.draft,
+              (composerInputField?.currentEditor() as? NSTextInputClient)?.hasMarkedText() != true else { return }
+        let text = composerDraftText
+        let payload = text.trimmedWhitespace
+        if payload.utf8.elementsEqual(draft.intent.text.trimmedWhitespace.utf8) {
+            draft.intent.text = text
+            composerState.draft = draft
+            composerDraftEdited()
+        } else if let recovered = composerAttempts.unresolvedIntent(for: draft, text: payload) {
+            draft.intent = recovered
+            draft.intent.text = text
+            draft.error = "Send outcome unknown. Check Send Status before sending again."
+            composerState.draft = draft
+            composerExpiryTimer?.invalidate()
+            if case .unresolved(_, let since) = recovered.publication {
+                let remaining = since.addingTimeInterval(ComposerDraft.Intent.protectionWindow).timeIntervalSince(composerNow())
+                if remaining > 0 {
+                    let timer = Timer(timeInterval: remaining, repeats: false) { [weak self] _ in
+                        self?.updateComposerPendingPresentation()
+                    }
+                    composerExpiryTimer = timer
+                    RunLoop.main.add(timer, forMode: .common)
+                }
+            }
+        } else { composerDraftEdited() }
+        updateComposerPendingPresentation()
     }
 
     func updateComposerPendingPresentation() {
         if let send = composerSendButton {
             send.reservedTitles = [("Send ⏎", nil), ("Sending…", nil), ("✓ Sent", nil)]
+            if checkingComposerSendStatus { send.reservedTitles.append(("Check Send Status", nil)) }
             if pendingComposer == nil {
                 // layoutComposer owns availability, including authority revocation.
-                send.clearFeedback(title: "Send ⏎", accessibilityLabel: "Send message (Return)")
+                send.clearFeedback(title: checkingComposerSendStatus ? "Check Send Status" : "Send ⏎",
+                                   accessibilityLabel: checkingComposerSendStatus ? "Check Send Status (Return)" : "Send message (Return)")
             } else {
                 send.setPending("Sending…")
                 send.toolTip = "Sending message…"
@@ -420,6 +516,10 @@ extension Companion {
             send.frame.size.width = send.reservedWidth
         }
         layoutComposer()
+        if checkingComposerSendStatus, composerSendButton?.isEnabled == true {
+            composerSendButton?.toolTip = "Check Send Status (Return)"
+        }
+        updateDirectoryWarnings()
     }
     var currentComposerReference: ComposerReference? {
         guard let reference = composerAttempts.reference,
@@ -463,7 +563,7 @@ extension Companion {
         let (state, effect) = composerAttempts.reducing(event, now: now)
         guard let effect else { return false }
         composerAttempts = state
-        updateComposerPendingPresentation()
+        defer { updateComposerPendingPresentation() }
         switch effect {
         case .unknown(let submission, let message):
             showComposerFailure(message ?? "Send outcome unknown. Check Activity before retrying.", for: submission)
@@ -486,9 +586,10 @@ extension Companion {
             if let ack = submission.replyAck, activityAllItems.contains(where: {
                 $0.activityIdentity == ack.identity && $0.listener_id == ack.listenerID &&
                     (submission.authority.human_listener_id == nil || $0.listener_id == submission.authority.human_listener_id) &&
-                    Self.sameReplyTarget($0.replyTarget, ack.target, in: ack.identity.hub) && $0.isUnreadHuman
+                    Self.sameReplyTarget($0.replyTarget, ack.target, in: ack.identity.hub) && $0.isUnreadHuman &&
+                    $0.row_generation == ack.rowGeneration
             }) {
-                emit(["op":"ack_signals", "hub":ack.identity.hub, "signal_id":ack.identity.signalID], userInitiated: false, from: .directory)
+                emit(ack.identity.acknowledgement(expectedRowGeneration: ack.rowGeneration), userInitiated: false, from: .directory)
             }
             if ownsComposerDraft(submission) {
                 composerExpiryTimer?.invalidate()

@@ -199,7 +199,7 @@ extension Companion {
                 let activeRequest = pendingComposer?.requestId
                 if advanceComposer(.receipt(receipt, hubs: composerAuthorities)) {
                     // A verified older receipt can settle the currently pending lookup.
-                    if let activeRequest, activeRequest != request {
+                    if let activeRequest, activeRequest != request, pendingComposer?.requestId != activeRequest {
                         receiptTimers.removeValue(forKey: activeRequest)?.invalidate()
                     }
                     return true

@@ -2,7 +2,7 @@ import AppKit
 import Darwin
 
 final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSWindowDelegate, NSApplicationDelegate, NSMenuItemValidation {
-    enum QuitState { case running, awaitingDaemon, daemonClosedPipe }
+    enum QuitState { case running, awaitingDaemon, terminating }
     var quitState = QuitState.running
     let outputQueue = DispatchQueue(label: "cito.ui.output")
     var globalShortcut = GlobalHotKeyState()
@@ -69,7 +69,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var harnesses: [HarnessMeta] = []
     var harnessMap: [String: HarnessMeta] { Dictionary(uniqueKeysWithValues: harnesses.map { ($0.id, $0) }) }
     var selectedTargetHub: String = "" { didSet { discardOutOfScopeBanners() } }
-    var sessionRenameDraft: (key: String, initialTitle: String, text: String)?
+    var sessionRenameDraft: MenuRenameDraft?
     var renamingSessionKey: String? { sessionRenameDraft?.key }
     weak var renameField: NSTextField?
     var availableCollapsed = true
@@ -156,7 +156,9 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var testStatusAnchor: NSPanel?
     var testWorkspaceSheet: (alert: NSAlert, finish: (NSApplication.ModalResponse) -> Void)?
     #endif
-    var directoryRenameSheet: DirectoryRenameSheet?
+    var directoryRenameSheet: DirectoryRenameSheet? {
+        didSet { if oldValue != nil && directoryRenameSheet == nil { resumeUpdateAfterSheet() } }
+    }
     var directoryVisible = false
     #if CITO_HEADLESS_ORACLE
     var directoryMode: String { activeDirectoryMode.rawValue }
@@ -233,7 +235,13 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var composerTargetPill: SurfaceView?
     var composerTargetLabel: NSTextField?
     var composerSendButton: MenuControl?
-    var composerState = ComposerState.closed
+    var composerState = ComposerState.closed {
+        didSet {
+            guard let reply = composerState.draft?.replyIdentity, reply != oldValue.draft?.replyIdentity,
+                  let displayed = selectedActivity, displayed.activityIdentity == reply else { return }
+            composerState.draft?.replyRowGeneration = displayed.row_generation
+        }
+    }
     var composerInputField: NSTextField?
     #if CITO_HEADLESS_ORACLE
     var composerTarget: String { composerState.draft?.target ?? "" }
@@ -255,6 +263,8 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     }
 
     var updateState: UpdateState?
+    var failedUpdateStage: UpdateState.Progress?
+    var deferredUpdatePresentation: DeferredUpdatePresentation?
     // Keep the decision's identity even after the daemon consumes restart_request.
     var approvedRestart: String? {
         willSet {
@@ -321,10 +331,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var hostPort = HostHubPortState()
     var confirmationSheet: ConfirmationSheet? {
         didSet {
-            guard let oldValue, confirmationSheet == nil, oldValue.parent === settingsPanel else { return }
-            // UIPrimitives restores the invoker synchronously now; replace any
-            // deferred tab only after AppKit has finished dismissing the sheet.
-            DispatchQueue.main.async { [weak self] in self?.flushDeferredSettings() }
+            guard let oldValue, confirmationSheet == nil else { return }
+            // Wait for native dismissal and focus restoration before mounting another surface.
+            if oldValue.parent === settingsPanel { DispatchQueue.main.async { [weak self] in self?.flushDeferredSettings() } }
+            resumeUpdateAfterSheet()
         }
     }
     var settingsChannels = SettingsChannelsState() { didSet { discardOutOfScopeBanners() } }

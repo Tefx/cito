@@ -38,7 +38,7 @@ extension Companion {
             }
             token?.stringValue = ""
             hubForm.token = ""
-            if let replacement, !initial.matches(url: replacement.url, endpoint: replacement.endpoint) {
+            if let replacement, !initial.matches(url: replacement.formProfile.url, endpoint: replacement.formProfile.endpoint) {
                 hubForm.error = .init("Hub URL changed while editing. Cancel and reopen the Hub to review its new address.")
             } else {
                 hubForm.error = nil
@@ -134,7 +134,7 @@ extension Companion {
         RunLoop.main.add(timer, forMode: .eventTracking)
     }
     func isPending(_ op: String, hub: String = "", target: String = "") -> Bool {
-        pendingControls.values.contains { $0.op == op && $0.hub == hub && $0.target == target }
+        pendingControls.values.contains { $0.op == op && $0.hub == hub && $0.target.utf8.elementsEqual(target.utf8) }
     }
     func hubSignInPending(_ hub: String) -> Bool {
         pendingControls.values.contains { $0.hub == hub && $0.bannerOwner.control?.object == .signIn }
@@ -215,9 +215,18 @@ extension Companion {
         if tracked.contains(operation) || directoryActionOps.contains(operation) || operation == "open_settings" {
             outgoing["request_id"] = (action["request_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString
         }
-        guard let data = try? JSONSerialization.data(withJSONObject: outgoing, options: [.sortedKeys]), data.count <= 1_048_576 else {
-            let message = "This action is too large to send. Shorten the input and try again."
-            if deletion != nil {
+        let data = JSONSerialization.isValidJSONObject(outgoing)
+            ? try? JSONSerialization.data(withJSONObject: outgoing, options: [.sortedKeys]) : nil
+        guard let data, data.count <= 1_048_576 else {
+            let message = data == nil ? "This action could not be prepared. Refresh and try again."
+                : "This action is too large to send. Shorten the input and try again."
+            if Self.directoryQueryOps.contains(operation), let request = outgoing["request_id"] as? String,
+               request == directoryQueryState.owner?.requestID {
+                directoryQueryState.attempt.start(request, in: workspaceNavigation)
+                _ = directoryQueryState.attempt.fail(request, retryable: false)
+                _ = settleDirectoryQueryFailure(message, request: request)
+                return
+            } else if deletion != nil {
                 showDirectoryActionError(message)
                 loadVisibleActivityBody()
             } else if operation == "setup_save_hub" { hubForm.failSave(message) }
@@ -237,10 +246,18 @@ extension Companion {
                     updateActionBanner(message, owner: owner)
                 }
             }
-            else if operation == "send_signal" { pendingComposer = nil; setComposerStatus(message) }
+            else if operation == "send_signal", let request = outgoing["request_id"] as? String {
+                rejectUnsentComposer(request, message: message)
+                return
+            }
             else if surface == .settings { settingsBannerError = message }
             else { menuBannerError = message }
             rebuild(preservingEditor: true); if settingsPanel != nil { rebuildSettingsPanel(preservingEditor: true) }
+            return
+        }
+        if operation == "send_signal", let submission = pendingComposer, let request = submission.requestId,
+           request == outgoing["request_id"] as? String, !composerAttempts.admit(submission, now: composerNow()) {
+            rejectUnsentComposer(request, message: "Too many unresolved sends. Wait for confirmations or check Activity before sending again.")
             return
         }
         if tracked.contains(operation) && !isParsePreview, let request = outgoing["request_id"] as? String {
@@ -272,7 +289,7 @@ extension Companion {
             var owner = bannerOwner(surface: surface, op: operation, hub: hub, target: bannerTarget,
                                     requestID: request, inlineTarget: inlineTarget)
             owner.control = targetIdentity
-            if Self.updateOps.contains(operation) { banners.updateFailure = nil }
+            if Self.updateOps.contains(operation) { banners.updateFailure = nil; failedUpdateStage = nil }
             else { clearBannerForRetry(owner) }
             let editor = channel.map { channelEditorKey(hub: hub, channel: $0) }
             var pending = PendingControl(op: operation, hub: hub, target: target, appCheck: appCheck, bannerOwner: owner,
@@ -351,8 +368,9 @@ extension Companion {
         if operation == "open_settings", let hub = outgoing["hub"] as? String, let request = outgoing["request_id"] as? String {
             let previousError = settingsChannels.subscribedHub == hub ? settingsChannels.subscription?.error : nil
             endChannelSettingsSubscription()
+            if banners.settingsBanner?.owner?.op == operation { banners.settingsBanner = nil }
             settingsChannels.subscription = .init(hub: hub, phase: .waiting(request, previousError: previousError))
-            if activeSettingsTab == .channels { scheduleReceiptExpiry(request: request, operation: operation) }
+            scheduleReceiptExpiry(request: request, operation: operation)
         }
         if let request = outgoing["request_id"] as? String, Self.directoryQueryOps.contains(operation) {
             directoryQueryState.attempt.start(request, in: workspaceNavigation)
@@ -362,6 +380,8 @@ extension Companion {
            (tracked.contains(operation) && !isParsePreview) || directoryActionOps.contains(operation) || ["send_signal", "set_host_name", "paste_hub_invite"].contains(operation) {
             scheduleReceiptExpiry(request: request, operation: operation)
         }
-        writeFrame(data + Data([10]), directoryRequest: directoryActionOps.contains(operation) ? outgoing["request_id"] as? String : nil)
+        let directoryRequest = (Self.directoryQueryOps.contains(operation) || directoryActionOps.contains(operation))
+            ? outgoing["request_id"] as? String : nil
+        writeFrame(data + Data([10]), directoryRequest: directoryRequest)
     }
 }
