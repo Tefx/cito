@@ -93790,7 +93790,7 @@ phases:
       1 passed, 0 failed.'
   - id: v117.update-staged-precedence-fix
     name: Fix B1-23 Staged Update Precedence Over Stale check_for_updates Timeout
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -93861,6 +93861,8 @@ phases:
     depends_on:
     - v117.transport-revision-omit-null
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-21T07:29:26.561339Z'
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
