@@ -94288,7 +94288,7 @@ phases:
   - id: v118.milestone-consolidation
     name: Cumulative 35299cc2..HEAD Cross-Domain Consolidation, Release Staging &
       Full Verification Barrier
-    status: pending
+    status: claimed
     description: "step_type: consolidation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [Cross-Domain Parity & Architecture Hygiene Check\
       \ (`35299cc2..HEAD`)]:\n  1. Verify all 31 ledger items (`B2-01..B2-06`, `B1-25`,\
@@ -94345,6 +94345,8 @@ phases:
     depends_on:
     - v118.pre-gate-polish
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-21T10:43:09.557028Z'
   - id: v118.milestone-gate
     name: Independent FULL MILESTONE_GATE & COMPLETION_REVIEW (Cumulative 35299cc2..HEAD,
       no_repo_change)
