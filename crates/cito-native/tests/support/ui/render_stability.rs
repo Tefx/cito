@@ -1144,6 +1144,7 @@ fn activity_reader_scales_across_html_and_quoted_rule_boundaries() {
     let malformed =
         "> [one](https://example.com)[]()\n[](<https://example.com> \"a\n    ***\nb\")\n    ---";
     let source = format!("{malformed}\n3. [three](https://example.com)\n>\n>    ***");
+    let witness = format!("{malformed}\n3. three\n\n⸻");
     let reader = show_reader_message(&f, p, "lazy", &source);
     assert_eq!(
         reader["text"]
@@ -1152,7 +1153,7 @@ fn activity_reader_scales_across_html_and_quoted_rule_boundaries() {
             .split_once("\n\n")
             .unwrap()
             .1,
-        format!("{malformed}\n3. three\n\n⸻")
+        witness
     );
     let links = reader_links(&reader);
     assert_eq!(links.len(), 1);
@@ -1166,7 +1167,7 @@ fn activity_reader_scales_across_html_and_quoted_rule_boundaries() {
     let quoted = ("> ", "▎ ");
     let nested = (">> ", "▎ ");
     let plain = ("", "");
-    for (family, before, (prefix, rendered_prefix), separator, rendered_separator, after) in [
+    let families = [
         ("standalone", "", plain, "\n***\n", rule, ""),
         ("quoted", "", quoted, "\n\n", "\n\n", ""),
         ("nested", "", nested, "\n>>\n", "\n\n", ""),
@@ -1193,20 +1194,38 @@ fn activity_reader_scales_across_html_and_quoted_rule_boundaries() {
             "",
         ),
         ("setext", "", quoted, "\n> ---\n", "\n", ""),
-    ] {
+    ];
+    let c5 = [("c5-prefix", 0), ("c5-middle", 1), ("c5-suffix", 2)];
+    let series = families.into_iter().map(|case| (case, None)).chain(
+        c5.into_iter()
+            .map(|(name, half)| ((name, "", quoted, "\n\n", "\n\n", ""), Some(half))),
+    );
+    for (case, halves_before_c5) in series {
+        let (family, before, (prefix, rendered_prefix), separator, rendered_separator, after) =
+            case;
         let times = [128, 512, 1024].map(|n| {
             let id = format!("{family}-{n}");
-            let blocks: Vec<_> = (0..n)
+            let at = halves_before_c5.map(|halves| n * halves / 2);
+            let mut blocks: Vec<_> = (0..n)
                 .map(|i| format!("{prefix}[link{i}](https://id.example.com/{i})"))
                 .collect();
-            let message = format!("{before}{}{after}", blocks.join(separator));
-            let rendered: Vec<_> = (0..n)
+            let mut rendered: Vec<_> = (0..n)
                 .map(|i| format!("{rendered_prefix}link{i}"))
                 .collect();
+            if let Some(index) = at {
+                blocks.insert(index, source.clone());
+                rendered.insert(index, witness.clone());
+            }
+            let message = format!("{before}{}{after}", blocks.join(separator));
             let expected = format!("{before}{}{after}", rendered.join(rendered_separator));
             let start = f.with_output(p, true, str::len);
             let reader = show_reader_message(&f, p, &id, &message);
-            let links = reader_links(&reader);
+            let mut links = reader_links(&reader);
+            if let Some(index) = at {
+                let three = links.remove(index);
+                assert_eq!(three["text"], "three", "{id}");
+                assert_eq!(three["link"], "https://example.com", "{id}");
+            }
             assert_eq!(links.len(), n, "{family}");
             for (i, link) in links.into_iter().enumerate() {
                 assert_eq!(link["text"], format!("link{i}"));
@@ -1222,7 +1241,7 @@ fn activity_reader_scales_across_html_and_quoted_rule_boundaries() {
             let rules = if rendered_separator.contains('⸻') {
                 n - 1
             } else {
-                0
+                usize::from(at.is_some())
             };
             assert_eq!(text.matches('⸻').count(), rules, "{id}");
             control(&f, p, &format!("reader_copy:personal:{id}"));

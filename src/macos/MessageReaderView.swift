@@ -572,13 +572,18 @@ final class MessageReaderView: NSView {
             return result
         }
         lazy var baseline = signatures(of: normalized, throughBlock: .max)
-        // Foundation can fold an elided multiline title into one logical line
-        // in a lazy continuation. A column outside the physical line is not a
-        // safe place to compose otherwise independent document probes.
-        lazy var canBatch = runs.allSatisfy { run in
-            guard let position = run.markdownSourcePosition else { return true }
-            return lines.indices.contains(position.endLine - 1) &&
-                position.endColumn <= lines[position.endLine - 1].utf8.count
+        // Foundation can fold an elided multiline title into one logical line.
+        // Probe that block individually, including any shared fence at the
+        // suspect endpoint, without disqualifying unrelated blocks.
+        var invalidBlocks = Set<PresentationIntent?>()
+        var invalidLines = Set<Int>()
+        for (run, extent) in zip(runs, positions) {
+            guard let position = run.markdownSourcePosition else { continue }
+            if !lines.indices.contains(position.endLine - 1) || position.endColumn > lines[position.endLine - 1].utf8.count {
+                invalidBlocks.insert(run.presentationIntent)
+                invalidLines.insert(position.endLine)
+                if let extent { invalidLines.insert(extent.upperBound) }
+            }
         }
         struct Fence: Hashable {
             let line, block, depth: Int
@@ -690,12 +695,12 @@ final class MessageReaderView: NSView {
             if literalBlocks.contains(intent) { literalBlockEndLine[intent] = closeLine }
         }
         lazy var provenBatchFences: Set<Fence> = {
-            guard canBatch else { return [] }
-            // Physical line order, with only conflicting placements excluded.
+            // Physical line order, excluding uncertain or conflicting placements.
             var candidates = [Set<Fence>](repeating: [], count: lines.count)
-            for block in checks where block.intent.components.dropFirst().allSatisfy({ $0.kind == .blockQuote }) {
-                if let upper = block.upper { candidates[upper.line].insert(upper) }
-                if let lower = block.lower { candidates[lower.line].insert(lower) }
+            for block in checks where !invalidBlocks.contains(block.intent) &&
+                block.intent.components.dropFirst().allSatisfy({ $0.kind == .blockQuote }) {
+                if let upper = block.upper, !invalidLines.contains(upper.line) { candidates[upper.line].insert(upper) }
+                if let lower = block.lower, !invalidLines.contains(lower.line) { candidates[lower.line].insert(lower) }
             }
             let fences = candidates.compactMap { $0.count == 1 ? $0.first : nil }
             let maxProbes = 32
@@ -717,7 +722,7 @@ final class MessageReaderView: NSView {
         }()
         for block in checks {
             func preservesBlock(_ fence: Fence?) -> Bool {
-                guard let fence, !provenBatchFences.contains(fence) else { return true }
+                guard let fence, invalidBlocks.contains(block.intent) || !provenBatchFences.contains(fence) else { return true }
                 guard let check = fenceProbe(afterLine: fence.line, quoteDepth: fence.depth) else { return false }
                 return signatures(of: check, throughBlock: block.ordinal, beforeFence: fence.line == block.closeLine)
                     .elementsEqual(baseline.prefix { $0.block <= block.ordinal })
@@ -794,7 +799,8 @@ final class MessageReaderView: NSView {
             guard !unboundedLiteralPending, lastLine < end else { return nil }
             // A top-level marker at the first unclaimed nonblank line has
             // no intervening reference opener. Do not rescan a run of rules.
-            if canBatch, containers.isEmpty, let next = (lastLine..<end).first(where: { !blank(lines[$0]) }) {
+            if containers.isEmpty, !invalidLines.contains(lastLine),
+               let next = (lastLine..<end).first(where: { !blank(lines[$0]) }), !invalidLines.contains(next + 1) {
                 let raw = lines[next]
                 let indent = raw.prefix { $0 == " " }
                 if indent.count <= 3, ruleMarker(raw[indent.endIndex...]) { return next }
