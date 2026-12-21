@@ -78,7 +78,7 @@ impl DaemonService {
                             .is_some_and(|token| *expected == token)
                 })
             {
-                return Err(mcp::STALE_HUB.into());
+                return Err(action::STALE_HUB.into());
             }
         }
         Ok(())

@@ -601,7 +601,7 @@ impl HubAccess {
         if ui_filters.is_none() {
             // Leave room for the largest request ID and the JSON-RPC envelope.
             let cap = crate::core::http_client::RPC_BODY_LIMIT as usize
-                - super::super::ui_ipc::REQUEST_LIMIT
+                - super::super::REQUEST_LIMIT
                 - 1024;
             fit_find_page(&mut result, &mut rows, cap)?;
         }

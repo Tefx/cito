@@ -1,12 +1,13 @@
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-use super::staging::ensure_cli_shims_native;
 #[cfg(target_os = "macos")]
-use crate::plugins::stable_path;
-use crate::plugins::{expand_home_dir, LoadedPlugins};
-use std::env;
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
-use std::fs;
+use super::{
+    publication::{publish_login_item, LoginItemUpdate},
+    staging::ensure_cli_shims_native,
+};
+#[cfg(target_os = "macos")]
+use crate::plugins::{stable_path, LoadedPlugins};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::{env, fs};
 
 pub fn launch_agent_plist_path(home_dir: &Path) -> PathBuf {
     home_dir
@@ -15,30 +16,9 @@ pub fn launch_agent_plist_path(home_dir: &Path) -> PathBuf {
         .join("com.tefx.cito.daemon.plist")
 }
 
-pub fn inspect_launch_at_login(home_dir: &Path) -> bool {
-    crate::plugins::state_dir_from_env().is_ok_and(|state| {
-        config_path(&state, home_dir).is_ok_and(|config| inspect_profile(&state, &config, home_dir))
-    })
-}
-
-pub(in crate::core) fn inspect_profile(state: &Path, config: &Path, home: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    return profile_agent(state, config, home).is_ok_and(|agent| agent.previous.is_some());
-    #[cfg(target_os = "linux")]
-    {
-        let _ = config; // A systemd unit belongs to the state directory, not a config spelling.
-        user_unit(state, home).is_ok_and(|unit| unit.enabled())
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (state, config, home);
-        false
-    }
-}
-
-pub(in crate::core) struct LoginItemUpdate {
-    pub(super) path: PathBuf,
-    pub(super) changed: bool,
+#[cfg(target_os = "macos")]
+pub(super) fn enabled(state: &Path, config: &Path, home: &Path) -> bool {
+    profile_agent(state, config, home).is_ok_and(|agent| agent.previous.is_some())
 }
 
 #[cfg(target_os = "macos")]
@@ -46,13 +26,6 @@ struct Agent {
     path: PathBuf,
     label: String,
     previous: Option<Vec<u8>>,
-}
-
-fn config_path(state: &Path, home: &Path) -> Result<PathBuf, String> {
-    match env::var("CITO_CONFIG_PATH") {
-        Ok(raw) => expand_home_dir(&raw, "CITO_CONFIG_PATH", Some(&home.to_string_lossy())),
-        Err(_) => Ok(state.join("config.json")),
-    }
 }
 
 // Retain an existing profile's legacy label. A second profile must use a distinct
@@ -124,15 +97,6 @@ fn profile_agent(state: &Path, config: &Path, home: &Path) -> Result<Agent, Stri
     vacant.ok_or_else(|| "No available LaunchAgent label".into())
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
-pub(super) fn publish(path: &Path, data: Option<&[u8]>) -> Result<(), String> {
-    if let Some(bytes) = data {
-        crate::support::atomic_write_target(path, bytes, Some(0o644), || Ok(()))
-    } else {
-        crate::core::update_work::if_present(fs::remove_file(path))
-    }
-}
-
 #[cfg(target_os = "macos")]
 pub(super) fn escape_xml(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -142,37 +106,8 @@ pub(super) fn escape_xml(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-pub fn set_launch_at_login(
-    enabled: bool,
-    state_dir: &Path,
-    home_dir: &Path,
-    plugins: &LoadedPlugins,
-) -> Result<PathBuf, String> {
-    let ((), update) = commit_login_item(
-        enabled,
-        state_dir,
-        &config_path(state_dir, home_dir)?,
-        home_dir,
-        plugins,
-        || Ok(()),
-    )?;
-    update.map(|update| update.path)
-}
-
-pub(in crate::core) fn remove_login_item(
-    state: &Path,
-    config: &Path,
-    home: &Path,
-    plugins: &LoadedPlugins,
-) -> Result<Option<PathBuf>, String> {
-    let ((), update) = commit_login_item(false, state, config, home, plugins, || Ok(()))?;
-    update.map(|update| update.changed.then_some(update.path))
-}
-
-/// Called under the config lock. Preflight takes the login-item lock in that
-/// order; a failed commit never touches the item. The nested result describes
-/// publication after a successful config commit and must not mask that commit.
-pub(in crate::core) fn commit_login_item<T>(
+#[cfg(target_os = "macos")]
+pub(super) fn change_after<T>(
     enabled: bool,
     state: &Path,
     config: &Path,
@@ -180,85 +115,37 @@ pub(in crate::core) fn commit_login_item<T>(
     plugins: &LoadedPlugins,
     commit: impl FnOnce() -> Result<T, String>,
 ) -> Result<(T, Result<LoginItemUpdate, String>), String> {
-    #[cfg(target_os = "macos")]
-    {
-        let base = launch_agent_plist_path(home);
-        let parent = base.parent().unwrap();
-        if home.join("Library").is_symlink() || parent.is_symlink() {
-            return Err("LaunchAgent path cannot be a symlink".into());
-        }
-        if enabled {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let _lock = parent
-            .is_dir()
-            .then(|| super::publication::lock_destination(parent))
-            .transpose()?;
-        let agent = profile_agent(state, config, home)?;
-        let rendered = enabled
-            .then(|| render(state, config, home, plugins, &agent.label))
-            .transpose()?;
-        let next = rendered.as_deref().map(str::as_bytes);
-        let committed = commit()?;
-        let changed = agent.previous.as_deref() != next;
-        let update = if changed || next.is_some() {
-            publish(&agent.path, next)
-        } else {
-            Ok(())
-        };
-        Ok((
-            committed,
-            update.map(|()| LoginItemUpdate {
-                path: agent.path,
-                changed,
-            }),
-        ))
+    let base = launch_agent_plist_path(home);
+    let parent = base.parent().unwrap();
+    if home.join("Library").is_symlink() || parent.is_symlink() {
+        return Err("LaunchAgent path cannot be a symlink".into());
     }
-    #[cfg(target_os = "linux")]
-    {
-        let unit = user_unit(state, home)?;
-        let contents = if enabled {
-            let port = env::var("CITO_DAEMON_PORT").ok();
-            let port = port
-                .as_deref()
-                .filter(|port| !port.trim().is_empty())
-                .map(|port| crate::support::resolve_daemon_port(Some(port), None))
-                .transpose()?;
-            let contents = unit.render(config, port)?;
-            ensure_cli_shims_native(state, plugins)?;
-            Some(contents)
-        } else {
-            None
-        };
-        let (committed, update) = unit.change_after(contents.as_deref(), commit)?;
-        if update
-            .as_ref()
-            .is_ok_and(|update| enabled || update.changed)
-        {
-            super::systemd::refresh_user_manager(enabled);
-        }
-        Ok((committed, update))
+    if enabled {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (state, config, home, plugins);
-        if enabled {
-            return Err("Login items are not supported on this platform; use `cito daemon`".into());
-        }
-        Ok((
-            commit()?,
-            Ok(LoginItemUpdate {
-                path: PathBuf::new(),
-                changed: false,
-            }),
-        ))
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn user_unit(state: &Path, home: &Path) -> Result<super::systemd::UserUnit, String> {
-    let xdg = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-    super::systemd::UserUnit::new(state, home, xdg.as_deref())
+    let _lock = parent
+        .is_dir()
+        .then(|| super::publication::lock_destination(parent))
+        .transpose()?;
+    let agent = profile_agent(state, config, home)?;
+    let rendered = enabled
+        .then(|| render(state, config, home, plugins, &agent.label))
+        .transpose()?;
+    let next = rendered.as_deref().map(str::as_bytes);
+    let committed = commit()?;
+    let changed = agent.previous.as_deref() != next;
+    let update = if changed || next.is_some() {
+        publish_login_item(&agent.path, next)
+    } else {
+        Ok(())
+    };
+    Ok((
+        committed,
+        update.map(|()| LoginItemUpdate {
+            path: agent.path,
+            changed,
+        }),
+    ))
 }
 
 #[cfg(target_os = "macos")]

@@ -9560,7 +9560,7 @@ fn queued_composer_send_cannot_publish_under_a_replaced_profile() -> Result<(), 
         let mut action = json!({"op":"send_signal","hub":"local","to":target["listener_id"],"message":"Wait",
                                 "request_id":field,"expected_authority":authority});
         action["expected_authority"][field] = other;
-        assert_eq!(service.action(&action).unwrap_err(), mcp::STALE_HUB);
+        assert_eq!(service.action(&action).unwrap_err(), action::STALE_HUB);
         assert!(!mailbox.pending.lock().unwrap().is_empty());
         let receipt: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
         assert_eq!(receipt["op"], "composer_result");
@@ -9623,7 +9623,7 @@ fn composer_reconciliation_requires_the_original_request_and_live_authority() ->
         assert!(service.action(&incomplete).is_err(), "{field}");
     }
     send["expected_authority"]["epoch"] = json!(0);
-    assert_eq!(service.action(&send).unwrap_err(), mcp::STALE_HUB);
+    assert_eq!(service.action(&send).unwrap_err(), action::STALE_HUB);
     assert_eq!(
         service
             .state

@@ -304,7 +304,7 @@ pub(super) fn publish_payload(
     }
     let mcp_reg = registration.as_ref().filter(|reg| reg["harness"] == "mcp");
     if let Some(reg) = mcp_reg {
-        mcp::admit_signal(reg, data, sender)?;
+        mcp_node::admit_signal(reg, data, sender)?;
     }
     let mcp_target = mcp_reg.is_some();
     // Versioned signals come from discovery and must not cross an attachment replacement.
@@ -318,7 +318,7 @@ pub(super) fn publish_payload(
         ) {
             return Err("LISTENER_NOT_FOUND: target is inactive or expired".into());
         }
-        if !mcp_target && !mcp::matches_generation(data, reg) {
+        if !mcp_target && !mcp_node::matches_generation(data, reg) {
             return Err("STALE_GENERATION: target registration was replaced".into());
         }
     }
@@ -332,7 +332,7 @@ pub(super) fn publish_payload(
     let seq =
         one(c, "SELECT last_insert_rowid() AS seq", &[])?.unwrap_or(Value::Null)["seq"].clone();
     if let Some(id) = signal_id.filter(|_| mcp_target) {
-        event_push::enqueue(c, target, id, &data["target_generation"], now)?;
+        c.execute("INSERT INTO hub_event_deliveries(subscription_id,signal_id,event_id,status,next_retry_ms,created_at_ms,updated_at_ms) SELECT subscription_id,?,'msg_'||lower(hex(randomblob(16))),'pending',?,?,? FROM hub_event_subscriptions WHERE node_id=? AND binding_generation=? AND status='active' AND expires_at_ms>?", &[json!(id),json!(now),json!(now),json!(now),json!(target),data["target_generation"].clone(),json!(now)])?;
     }
     audit(c, principal_id(caller), "send", target, &json!({"seq":seq}))?;
     events.push(json!({"type":"signal","seq":seq,"subject":subject,"created_ms":now,"data_b64":B64.encode(&bytes),"acked_at_ms":null,"remote_ingress":context.remote_ingress}));

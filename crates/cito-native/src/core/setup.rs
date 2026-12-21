@@ -7,6 +7,7 @@ mod cli;
 mod config_write;
 mod integration;
 mod launch_agent;
+mod login_item;
 mod publication;
 #[cfg(target_os = "macos")]
 mod relocation;
@@ -28,8 +29,9 @@ pub use integration::{
     apply_plugin_setup, inspect_setup_json, remove_plugin_setup, should_setup_harness,
     try_inspect_plugin_setup,
 };
-pub(super) use launch_agent::{commit_login_item, inspect_profile as inspect_profile_login_item};
-pub use launch_agent::{inspect_launch_at_login, launch_agent_plist_path, set_launch_at_login};
+pub use launch_agent::launch_agent_plist_path;
+pub(super) use login_item::{commit_login_item, inspect_profile as inspect_profile_login_item};
+pub use login_item::{inspect_launch_at_login, set_launch_at_login};
 #[cfg(target_os = "macos")]
 pub(crate) use publication::Candidate;
 #[cfg(target_os = "macos")]

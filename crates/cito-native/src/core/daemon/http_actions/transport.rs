@@ -1,6 +1,6 @@
 //! Local HTTP framing, MCP transport, and peer-process attribution.
 use super::super::mcp::dispatch_validated_tool;
-use super::super::ui_ipc::REQUEST_LIMIT;
+use super::super::REQUEST_LIMIT;
 use super::*;
 use crate::core::http_boundary::DeadlineStream;
 use crate::core::mcp_protocol::{

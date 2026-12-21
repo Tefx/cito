@@ -1,6 +1,6 @@
 use super::{
     http_actions::{dispatch_action, dispatch_login, interactive_login, LoginRequest},
-    wake_daemon, DaemonService,
+    ui_launch_enabled, wake_daemon, DaemonService, REQUEST_LIMIT,
 };
 use crate::core::identity::string;
 use serde_json::{json, Value};
@@ -10,8 +10,6 @@ use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-
-pub(super) const REQUEST_LIMIT: usize = 1_048_576;
 
 // The daemon loop owns process creation. Reopen workers can expedite an existing
 // retry and sleep on the service's actual mailbox predicate without holding it.
@@ -131,11 +129,6 @@ pub(super) struct UiChild {
     pub(super) child: Child,
     pub(super) reader: thread::JoinHandle<()>,
     pub(super) writer: thread::JoinHandle<()>,
-}
-
-pub(super) fn ui_launch_enabled() -> bool {
-    std::env::var("CITO_DISABLE_UI").as_deref() != Ok("1")
-        && (cfg!(target_os = "macos") || std::env::var_os("CITO_UI_BINARY").is_some())
 }
 
 #[cfg(any(target_os = "macos", test))]

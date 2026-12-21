@@ -123,7 +123,7 @@ impl ChannelInventory {
             .as_str()
             .filter(|_| action["op"] == "channel_test" && result["ok"] != false);
         if let Err(error) = self.fetch_locked(slot, test_request) {
-            super::mcp::add_warning(&mut result, "maintenance_warning", &error);
+            super::action::add_warning(&mut result, "maintenance_warning", &error);
         }
         Ok(result)
     }
@@ -667,7 +667,7 @@ fn after_channel_action(
         if value["ok"] == true {
             value["committed"] = json!(true);
         }
-        super::mcp::add_warning(&mut value, "maintenance_warning", &error);
+        super::action::add_warning(&mut value, "maintenance_warning", &error);
         value
     })
 }

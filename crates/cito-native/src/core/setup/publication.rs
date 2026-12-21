@@ -3,6 +3,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(in crate::core) struct LoginItemUpdate {
+    pub(super) path: PathBuf,
+    pub(super) changed: bool,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+pub(super) fn publish_login_item(path: &Path, data: Option<&[u8]>) -> Result<(), String> {
+    if let Some(bytes) = data {
+        crate::support::atomic_write_target(path, bytes, Some(0o644), || Ok(()))
+    } else {
+        crate::core::update_work::if_present(fs::remove_file(path))
+    }
+}
+
 // The stable parent inode serializes publication even across different profiles.
 pub(crate) struct DestinationLock(fs::File);
 

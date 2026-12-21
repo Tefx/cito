@@ -163,15 +163,16 @@ impl<'a> SubscriptionKey<'a> {
         })
     }
     fn admit(&self, c: &Connection, mode: &str) -> Result<(Value, Option<Value>), Error> {
-        let (_, mut reg) = mcp::read_node(c, self.pid, s(&self.args, "session")).map_err(|e| {
-            if e.starts_with("FORBIDDEN:") {
-                Error::Forbidden
-            } else {
-                Error::Internal
-            }
-        })?;
+        let (_, mut reg) =
+            mcp_node::read_node(c, self.pid, s(&self.args, "session")).map_err(|e| {
+                if e.starts_with("FORBIDDEN:") {
+                    Error::Forbidden
+                } else {
+                    Error::Internal
+                }
+            })?;
         if reg["binding_generation"].as_i64().is_none_or(|g| g < 1)
-            || !mcp::available(authoritative_lease(&mut reg, now_ms() as u64))
+            || !mcp_node::available(authoritative_lease(&mut reg, now_ms() as u64))
         {
             return Err(Error::Forbidden);
         }
@@ -456,16 +457,6 @@ pub(super) fn dispatch_request(
     }
 }
 
-pub(super) fn enqueue(
-    c: &Connection,
-    node: &str,
-    signal: &str,
-    generation: &Value,
-    now: i64,
-) -> Result<(), String> {
-    c.execute("INSERT INTO hub_event_deliveries(subscription_id,signal_id,event_id,status,next_retry_ms,created_at_ms,updated_at_ms) SELECT subscription_id,?,'msg_'||lower(hex(randomblob(16))),'pending',?,?,? FROM hub_event_subscriptions WHERE node_id=? AND binding_generation=? AND status='active' AND expires_at_ms>?", &[json!(signal),json!(now),json!(now),json!(now),json!(node),generation.clone(),json!(now)])?;
-    Ok(())
-}
 // Both the reservation and its timer use precisely the same eligibility predicates.
 const DUE: &str = "FROM hub_event_deliveries d
     JOIN hub_event_subscriptions s USING(subscription_id)
@@ -702,7 +693,7 @@ fn deliver(hub: &HubEngine, job: &Value) -> Result<(), String> {
     })?;
     let Some(row) = snap else { return Ok(()) };
     let signal = parse(&row, "data");
-    if !mcp::matches_generation(&signal, &row) {
+    if !mcp_node::matches_generation(&signal, &row) {
         return Ok(());
     }
     let message = s(&signal, "message");

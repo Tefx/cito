@@ -51,12 +51,12 @@ impl LoginRequest {
                 if action.get("expected_profile_generation").is_some()
                     && action_error_code(&error) == Some(ErrorCode::NotFound) =>
             {
-                return Err(super::super::mcp::STALE_HUB.into())
+                return Err(STALE_HUB.into())
             }
             other => other?,
         };
         if profile["authMode"] != "oidc" && action.get("expected_profile_generation").is_some() {
-            return Err(super::super::mcp::STALE_HUB.into());
+            return Err(STALE_HUB.into());
         }
         if profile["authMode"] != "oidc" {
             return Err("INVALID_INPUT: Hub does not use OIDC sign-in".into());

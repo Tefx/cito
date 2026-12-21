@@ -220,7 +220,7 @@ fn directory_forbidden_warnings_do_not_request_credential_refresh() -> Result<()
             "unavailable",
         ),
     ] {
-        assert!(!super::super::mcp::requires_auth_retry(&error));
+        assert!(!super::super::action::requires_auth_retry(&error));
         fixture.service.directory_result(
             &json!({"request_id":"search"}),
             None,

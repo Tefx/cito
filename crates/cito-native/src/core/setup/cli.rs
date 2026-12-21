@@ -5,9 +5,9 @@ use super::integration::{
     apply_plugin_setup, inspect_setup_json, plugin_setup_actions, should_setup_harness,
     try_inspect_plugin_setup, IntegrationRemoval,
 };
-use super::launch_agent::commit_login_item;
+use super::login_item::commit_login_item;
 #[cfg(target_os = "macos")]
-use super::launch_agent::{inspect_profile, set_launch_at_login};
+use super::login_item::{inspect_profile, set_launch_at_login};
 #[cfg(target_os = "macos")]
 use super::relocation;
 use super::removal::{

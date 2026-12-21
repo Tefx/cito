@@ -1,5 +1,5 @@
 //! On-disk systemd user login items; the daemon does not depend on a user manager.
-use super::launch_agent::{publish, LoginItemUpdate};
+use super::publication::{publish_login_item, LoginItemUpdate};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::OsStr,
@@ -135,11 +135,11 @@ impl UserUnit {
             if let Some(contents) = next {
                 fs::create_dir_all(wants).map_err(|e| e.to_string())?;
                 if previous.as_deref() != next {
-                    publish(&self.path, Some(contents))?;
+                    publish_login_item(&self.path, Some(contents))?;
                 }
                 if !linked {
                     if let Err(error) = symlink(self.relative_target(), &self.link) {
-                        return Err(match publish(&self.path, previous.as_deref()) {
+                        return Err(match publish_login_item(&self.path, previous.as_deref()) {
                             Ok(()) => error.to_string(),
                             Err(rollback) => {
                                 format!("{error}; systemd unit rollback failed: {rollback}")
@@ -152,7 +152,7 @@ impl UserUnit {
                     crate::core::update_work::if_present(fs::remove_file(&self.link))?;
                 }
                 if previous.is_some() {
-                    publish(&self.path, None)?;
+                    publish_login_item(&self.path, None)?;
                 }
             }
             Ok(LoginItemUpdate {

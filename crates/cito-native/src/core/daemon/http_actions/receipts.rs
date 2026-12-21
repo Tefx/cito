@@ -240,7 +240,7 @@ impl DaemonService {
                         .into_iter()
                         .filter(|a| matches!(a.status.as_str(), "warning" | "conflict"))
                     {
-                        super::super::mcp::add_warning(
+                        add_warning(
                             value,
                             "warning",
                             &format!("{}: {}", action.target, action.detail),
@@ -284,11 +284,7 @@ impl DaemonService {
                         &s.config, &s.plugins,
                     ));
                     if let (Err(error), Ok(value)) = (shutdown, &mut result) {
-                        super::super::mcp::add_warning(
-                            value,
-                            "warning",
-                            &format!("Badge cleanup failed: {error}"),
-                        );
+                        add_warning(value, "warning", &format!("Badge cleanup failed: {error}"));
                     }
                     let database = s.finish_purge();
                     drop(guard);

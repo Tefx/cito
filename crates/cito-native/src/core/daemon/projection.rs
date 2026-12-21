@@ -2015,7 +2015,7 @@ impl DaemonService {
                 searched.push(hub);
                 match warnings.get(hub.as_str()).copied() {
                     Some(detail)
-                        if super::mcp::requires_auth_retry(detail)
+                        if super::action::requires_auth_retry(detail)
                             || crate::core::http_boundary::is_oidc_role_denial(detail) =>
                     {
                         (AuthRequired, Some(detail))
@@ -2324,7 +2324,7 @@ impl DaemonService {
             })
             .map(|action| {
                 let mut receipt = json!({"op":"state","ok":true,"request_id":action["request_id"],"source_op":action["op"]});
-                if super::http_actions::mutating_action(action) {
+                if super::action::mutating_action(action) {
                     receipt["committed"] = json!(true);
                 }
                 super::companion_projection::correlate_receipt(&mut receipt, action, action["hub"].as_str(), Value::Null);
@@ -2340,7 +2340,7 @@ impl DaemonService {
         let fallback = |error: &str| {
             if let Some(mut receipt) = receipt.clone() {
                 if receipt["committed"] == true {
-                    super::mcp::add_warning(
+                    super::action::add_warning(
                         &mut receipt,
                         "maintenance_warning",
                         &format!("State refresh failed: {error}"),

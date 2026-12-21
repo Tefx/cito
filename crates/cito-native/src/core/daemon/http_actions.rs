@@ -1,4 +1,5 @@
 use super::{
+    action::{action_error_code, add_warning, committed_projection, mutating_action, STALE_HUB},
     channels::{channel_action_kind, dispatch_channel_action},
     companion_projection::correlate_receipt,
     host_hub::{admit_hub_invite, admit_invite_review},
@@ -17,7 +18,7 @@ use crate::core::{
     },
     database::Connection,
     http_boundary::{coded_error, ErrorCode},
-    identity::{listener_id, resolve_explicit_hub_name, string},
+    identity::{resolve_explicit_hub_name, string},
 };
 use crate::plugins::{apply_hub_url_override, now_ms};
 use crate::setup::{apply_plugin_setup, ensure_single_plugin_staged};
@@ -46,22 +47,9 @@ pub(super) use profiles::{
     prune_hub_aliases, remove_hub_alias_owner, repoint_hub_aliases, retire_reused_aliases,
 };
 use receipts::settle_action;
-pub(super) use registration::hub_control;
 
 mod transport;
 pub(super) use transport::{handle_http, respond, HttpEndpoint};
-
-fn action_error_code(error: &str) -> Option<ErrorCode> {
-    // Action APIs still carry legacy diagnostics. Decode once at classification sites.
-    ErrorCode::from_wire(error).or_else(|| {
-        let (code, detail) = coded_error(error);
-        if detail == error {
-            None
-        } else {
-            ErrorCode::from_wire(code)
-        }
-    })
-}
 
 fn configured_hubs(snapshot: &ConfigSnapshot) -> Result<Map<String, Value>, String> {
     snapshot.normalized().map(|(_, hubs, _)| hubs)
@@ -92,23 +80,7 @@ pub(super) fn interactive_login(action: &Value) -> bool {
         && matches!(action["action"].as_str(), Some("login" | "switch_account"))
 }
 
-/// Authoritative success survives failures rebuilding a secondary local view.
-fn committed_projection(mut result: Value, projection: Result<(), String>) -> Value {
-    if result["ok"] != false {
-        result["ok"] = json!(true);
-        result["committed"] = json!(true);
-        if let Err(error) = projection {
-            let warning = format!("Saved successfully; local refresh failed: {error}");
-            result["warning"] = json!(match result["warning"].as_str() {
-                Some(previous) => format!("{previous}; {warning}"),
-                None => warning,
-            });
-        }
-    }
-    result
-}
-
-pub(super) fn check_setup_actions(actions: Vec<crate::setup::SetupAction>) -> Result<(), String> {
+fn check_setup_actions(actions: Vec<crate::setup::SetupAction>) -> Result<(), String> {
     if let Some(action) = actions.into_iter().find(|a| a.status == "conflict") {
         return Err(format!(
             "SETUP_CONFLICT: {}: {}",
@@ -412,7 +384,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         validate_action_flags(action)?;
     }
     if op == "reopen_ui" {
-        let wait = super::ui_ipc::ui_launch_enabled().then_some(Duration::from_secs(5));
+        let wait = super::ui_launch_enabled().then_some(Duration::from_secs(5));
         return reopen_ui(owner, action.get("request_id"), ui, wait);
     }
     if matches!(op, "setup_toggle_hub" | "hub_action") {
@@ -806,9 +778,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         Ok((ToolCall::Ready(value), _)) => (Ok(value), false),
         Err(error) => (Err(error), false),
         // The dispatcher may have reloaded a different profile since submission.
-        Ok(_) if send && !s.composer_authority_current(action) => {
-            (Err(super::mcp::STALE_HUB.into()), true)
-        }
+        Ok(_) if send && !s.composer_authority_current(action) => (Err(STALE_HUB.into()), true),
         Ok((work, directory_scope)) => {
             // Capture the same stamp as the displayed row before releasing the
             // service lock. A reload during work can change both epoch and slot.
@@ -868,7 +838,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                     }
                     s.directory_result(action, harness.as_deref(), Some(&scope), result)
                 } else if stale {
-                    work.degraded(result, super::mcp::STALE_HUB)
+                    work.degraded(result, STALE_HUB)
                 } else {
                     result
                 }
@@ -904,40 +874,6 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         lifecycle.as_ref(),
         result,
     )
-}
-
-pub(super) fn mutating_action(action: &Value) -> bool {
-    (action["op"] == "paste_hub_invite" && action["parse_only"] != true)
-        || matches!(
-            string(action, "op"),
-            "setup_save_hub"
-                | "set_host_hub"
-                | "setup_apply"
-                | "setup_remove_app"
-                | "setup_disconnect_all"
-                | "setup_remove_hub"
-                | "setup_reorder_hub"
-                | "setup_set_default_hub"
-                | "setup_toggle_hub"
-                | "hub_action"
-                | "set_launch_at_login"
-                | "set_global_shortcut"
-                | "set_auto_listen"
-                | "set_scope"
-                | "set_listen_mode"
-                | "human_inbox_update"
-                | "listen_session"
-                | "rename_session"
-                | "cli_rename"
-                | "cli_human_device"
-                | "set_human_device"
-                | "unlisten_session"
-                | "unlisten_all"
-                | "ack_signals"
-                | "clear_activity_history"
-                | "mark_activity_read"
-                | "clear_activity_history_protected"
-        )
 }
 
 fn authority_bound_action(action: &Value) -> bool {

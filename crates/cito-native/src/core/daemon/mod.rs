@@ -45,12 +45,14 @@ use updates::{DaemonUpdates, UpdatePhase};
 #[cfg(test)]
 use updates::{UpdateCommand, UpdateOutcome};
 
+mod action;
 mod channels;
 pub(crate) mod companion_projection;
 #[cfg(test)]
 mod event_tests;
 mod host_server;
 mod http_actions;
+mod hub_control;
 mod mcp;
 mod projection;
 pub use companion_projection::project_companion_frame;
@@ -59,6 +61,14 @@ pub(super) mod tests;
 #[cfg(test)]
 use super::identity::listener_id;
 mod ui_ipc;
+
+// Local HTTP and companion requests share the same frame budget.
+const REQUEST_LIMIT: usize = 1_048_576;
+
+fn ui_launch_enabled() -> bool {
+    std::env::var("CITO_DISABLE_UI").as_deref() != Ok("1")
+        && (cfg!(target_os = "macos") || std::env::var_os("CITO_UI_BINARY").is_some())
+}
 
 fn spawn_worker<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,

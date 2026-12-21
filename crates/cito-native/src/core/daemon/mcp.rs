@@ -1,5 +1,7 @@
 use super::{
-    projection::directory_identity, shutdown_requested, DaemonService, HubAccess, HubWorker,
+    action::{add_warning, legacy_code, requires_auth_retry, STALE_HUB},
+    projection::directory_identity,
+    shutdown_requested, DaemonService, HubAccess, HubWorker,
 };
 use crate::core::{
     cli::hub_auth_copy,
@@ -48,20 +50,6 @@ impl std::fmt::Write for TextBudget {
             .ok_or(std::fmt::Error)?;
         Ok(())
     }
-}
-
-pub(super) const STALE_HUB: &str = "STALE_GENERATION: Request authority changed";
-
-// Decode the legacy String error interface once before making tool decisions.
-fn legacy_code(error: &str) -> Option<ErrorCode> {
-    ErrorCode::from_wire(coded_error(error).0)
-}
-
-pub(super) fn requires_auth_retry(error: &str) -> bool {
-    matches!(
-        legacy_code(error),
-        Some(ErrorCode::Unauthorized | ErrorCode::AuthorizationViolation)
-    )
 }
 
 // An emitted 12-character legacy alias denotes the exact ID if that ID is
@@ -316,13 +304,7 @@ impl ToolCall {
                 string(caller, "session_id"),
                 title,
             ),
-            Self::HubControl { hub, action } => super::http_actions::hub_control(
-                snapshot.slot(hub)?,
-                &snapshot.state,
-                &snapshot.host_id,
-                &snapshot.host_name,
-                action,
-            ),
+            Self::HubControl { hub, action } => snapshot.execute_hub_control(hub, action),
             Self::Unlisten {
                 hubs,
                 caller,
@@ -432,12 +414,6 @@ impl ToolCall {
             Self::Unlisten { hubs, .. } => hubs.iter().any(|hub| hub == name),
         }
     }
-}
-pub(super) fn add_warning(value: &mut Value, key: &str, message: &str) {
-    value[key] = json!(value[key]
-        .as_str()
-        .filter(|old| !old.is_empty())
-        .map_or_else(|| message.to_owned(), |old| format!("{old}; {message}")));
 }
 
 pub(super) fn dispatch_validated_tool<S: std::borrow::BorrowMut<DaemonService>>(
@@ -551,7 +527,7 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
             (*service.lock().map_err(|_| "Daemon lock poisoned")?)
                 .borrow_mut()
                 .invalidate_setup(id);
-            super::http_actions::check_setup_actions(removed?)?;
+            removed?;
         }
         // Take the per-hub guards in sorted order, outside service. Only local
         // intent/config commits run under both; detach I/O follows their release.

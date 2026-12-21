@@ -20,6 +20,7 @@ mod event_push;
 mod http;
 mod mcp;
 mod mcp_app;
+mod mcp_node;
 mod replies;
 mod rpc;
 mod storage;

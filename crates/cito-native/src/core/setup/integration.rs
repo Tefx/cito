@@ -1,5 +1,5 @@
 use super::action::{cleanup_warning, SetupAction};
-use super::launch_agent::inspect_profile;
+use super::login_item::inspect_profile;
 use crate::core::{
     config::{self, ConfigSnapshot},
     identity,

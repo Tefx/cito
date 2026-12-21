@@ -1,7 +1,7 @@
 use super::action::{cleanup_warning, SetupAction};
 use super::app_bundle::resolve_app_bundle_path;
 use super::integration::IntegrationRemoval;
-use super::launch_agent::remove_login_item;
+use super::login_item::remove_login_item;
 use crate::core::{
     cli,
     config::{read_normalized_config, ConfigSnapshot},
