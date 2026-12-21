@@ -93344,7 +93344,7 @@ phases:
   - id: v117.domain-d-tests-and-consolidation
     name: Add Domain D UI/Oracle & Daemon Tests (B1-20..B1-24) & Run V117 Consolidation
       Barrier
-    status: claimed
+    status: done
     description: 'step_type: consolidation
 
       repo_change_policy: modifies_repo
@@ -93432,6 +93432,30 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-21T08:25:24.822578Z'
+    done_at: '2026-12-21T08:40:49.040006+00:00'
+    evidence: "## Deliverables & Receipts (v117.domain-d-tests-and-consolidation)\n\
+      - Commit SHA: `655ce7b509848e005e3e1f080c29cbf9b7a35d80` (fast-forwarded onto\
+      \ ux/experience-rebuild; worktree & branch removed, RECLAIMED_KB=3546536, CodeGraph\
+      \ synced 13 files). 16 files changed, +244/-17 (8 test/oracle files + 8 freshly\
+      \ staged `0.32.0` executables).\n- Domain D UI & daemon tests added/updated:\
+      \ daemon-backed 82-row Activity pagination & reset, truncated-preview links,\
+      \ Markdown fence closers, unread status after `unlisten`, UTF-8 credential receipt\
+      \ isolation, paused Save, shortcut recording, Hub Options mid-click refresh,\
+      \ 480pt untruncated summary + full shortcut tooltip/AXValue, staged-update timeout\
+      \ regression.\n- Full Consolidation Barrier Receipts:\n  - `cargo fmt --check`,\
+      \ `git diff --check`, Clippy `--workspace --all-targets -- -D warnings`, Swift\
+      \ debug & release `-O -warnings-as-errors`: PASS (`/tmp/cito-v117-consolidation-static-green.log`).\n\
+      \  - `cargo test --locked --workspace --lib --bins`: **980 passed, 0 failed,\
+      \ 7 ignored** (`/tmp/cito-v117-consolidation-backtrace.log`, reused — zero Rust\
+      \ `src/` changes since `5de948bc`).\n  - `python3.12 -B packaging/test_release.py`:\
+      \ **74 run, 0 failures, 2 skipped** (`/tmp/cito-v117-consolidation-final-packaging.log`,\
+      \ reused).\n  - `cargo build --locked --release` (0.32.0): PASS; **8/8** strict\
+      \ `codesign`; **0/0 `HeadlessOracle`** symbols/strings in `bin/cito-ui-darwin-arm64`;\
+      \ isolated signed-package smoke `@self 0→1→0` + persisted ACK in both SQLite\
+      \ stores (`/tmp/cito-v117-consolidation-release-green.log`, `/tmp/cito-v117-consolidation-smoke-green.log`).\n\
+      \  - `cargo nextest run --locked --test native --no-fail-fast`: **758 passed,\
+      \ 0 failed, 5 skipped** (401.357s; `/tmp/cito-v117-consolidation-native-green.log`).\
+      \ All 8 prior failures + staged-update timeout PASS."
   - id: v117.gate
     name: 'Phase Gate (FULL): Verify Domain D Remediation (B1-20..B1-24) & Protected
       Invariants (no_repo_change)'
