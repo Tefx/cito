@@ -93172,7 +93172,7 @@ phases:
   - id: v117.swift-directory-inbox-reader
     name: Close Directory, Inbox & MessageReaderView Authority, Markdown, Pagination
       & UX/A11y Contracts (B1-20..B1-22, B1-24 Workspace Swift)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-20 Directory Authority]: Pass opaque authority\
       \ generation on `Mark Read`, Directory Rename, and Directory scope edit (`DirectorySurface*.swift`).\n\
@@ -93229,10 +93229,12 @@ phases:
     depends_on:
     - v117.swift-core-models-and-companion
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-21T05:12:58.184349Z'
   - id: v117.swift-settings-surfaces
     name: Close Settings Hubs/Channels/Apps Authority, Byte-Exact Drafts, Clipboard
       Expiry & Escape Contracts (B1-20, B1-22..B1-24 Settings Swift)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-20 Settings Authority]: Carry opaque authority\
       \ generation on Hub remove/toggle/default/reorder/reconnect/login (`SettingsHubsTab*.swift`)\
@@ -93284,6 +93286,8 @@ phases:
     depends_on:
     - v117.swift-core-models-and-companion
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-21T05:12:58.184766Z'
   - id: v117.domain-d-tests-and-consolidation
     name: Add Domain D UI/Oracle & Daemon Tests (B1-20..B1-24) & Run V117 Consolidation
       Barrier
