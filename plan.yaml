@@ -94554,7 +94554,7 @@ phases:
       - `cargo test --locked --workspace --lib -- systemd`: **3 passed, 0 failed**.'
   - id: v118.break-nested-sccs
     name: Break All Non-Test Nested Production Module SCCs in core/setup and core/daemon
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- Break **ALL** non-test production module SCCs\
       \ reported in `/tmp/cito-v118-milestone-gate.full-fb9e3274.scc.log` via pure\
@@ -94629,6 +94629,8 @@ phases:
     depends_on:
     - v118.milestone-consolidation
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-21T11:33:57.606552Z'
 - id: v119
   name: 'V119 First-Class CLI-Only Linux Support — Phase 1: Pi Only'
   status: done
