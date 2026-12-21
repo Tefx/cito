@@ -94342,6 +94342,8 @@ phases:
     - crates/cito-native/Cargo.toml
     - packaging/test_release.py
     - bin/cito-test-runner
+    depends_on:
+    - v118.pre-gate-polish
     agent: software-engineer
   - id: v118.milestone-gate
     name: Independent FULL MILESTONE_GATE & COMPLETION_REVIEW (Cumulative 35299cc2..HEAD,
@@ -94413,6 +94415,73 @@ phases:
     depends_on:
     - v118.milestone-consolidation
     agent: gate-reviewer
+  - id: v118.pre-gate-polish
+    name: 'Pre-Consolidation Polish: Systemd Linger EUID/Bus Gating & OS-Neutral DESIGN.md
+      Wording'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [P1] crates/cito-native/src/core/setup/systemd.rs:refresh_advice / refresh_user_manager
+      — pass the explicit numeric `<euid>` argument to `loginctl --no-ask-password
+      show-user <euid> --property=Linger --value`, and review/fix `bus_available`
+      gating so Linux hosts (including Fedora 45 `x86_64` + SELinux Enforcing + `systemd
+      --user`) accurately confirm linger without falsely emitting `Linger is unconfirmed`.
+      Add/update discriminating unit test(s) covering the generated `loginctl` argv
+      (including `<euid>`) and linger output / bus-gating parsing.
+
+      - [P2] docs/DESIGN.md:143 — update `"this Mac"` to `"this host"` on the `cito
+      unlisten --all [--hub <name>]` row (plus any adjacent OS-neutral wording on
+      that line).
+
+
+      Implementation Notes (Non-Binding):
+
+      - `crates/cito-native/src/core/setup/systemd.rs:209-258` currently omits `<euid>`
+      from `loginctl --no-ask-password show-user --property=Linger --value` and gates
+      the `loginctl` probe on `bus_available` (user session bus). Note that `loginctl`
+      queries `systemd-logind` rather than requiring the user session bus; keep `systemctl
+      --user --no-ask-password daemon-reload` user-bus gating accurate and keep `setup_systemd_user_manager_advises_without_a_bus_or_confirmed_linger`
+      in `crates/cito-native/src/core/setup/tests.rs:1767-1796` aligned with the updated
+      `refresh_advice` contract. `libc::geteuid()` is already available in `crates/cito-native`.
+
+
+      Boundary:
+
+      - Owner: software-engineer on branch ux/experience-rebuild only (`main` untouched,
+      version `0.32.0` unchanged).
+
+      - scope.allowed_paths: ["crates/cito-native/src/core/setup/systemd.rs", "crates/cito-native/src/core/setup/tests.rs",
+      "docs/DESIGN.md"]
+
+      - scope.blocked_paths: ["plan.yaml", "src/macos/**", "plugins/**", "bin/**"]
+
+      - Rollback class: git revert of worktree commit.
+
+
+      Admit:
+
+      - `cargo fmt --check`, `git diff --check`, `cargo clippy --workspace --all-targets
+      -- -D warnings`, and `cargo test --locked --workspace --lib -- systemd` pass
+      with 0 failures and 0 warnings; unit tests discriminate explicit `<euid>` in
+      `loginctl` argv and linger parsing.
+
+
+      Recovery:
+
+      - If an unexpected caller outside `allowed_paths` requires edits, stop and report
+      exact `path:line` without modifying blocked paths.'
+    verification: cargo fmt --check && git diff --check && cargo clippy --workspace
+      --all-targets -- -D warnings && cargo test --locked --workspace --lib -- systemd
+    refs:
+    - crates/cito-native/src/core/setup/systemd.rs
+    - crates/cito-native/src/core/setup/tests.rs
+    - docs/DESIGN.md
+    agent: software-engineer
 - id: v119
   name: 'V119 First-Class CLI-Only Linux Support — Phase 1: Pi Only'
   status: done
