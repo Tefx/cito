@@ -94379,7 +94379,7 @@ phases:
   - id: v118.milestone-gate
     name: Independent FULL MILESTONE_GATE & COMPLETION_REVIEW (Cumulative 35299cc2..HEAD,
       no_repo_change)
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent `MILESTONE_GATE / FULL` + `COMPLETION_REVIEW` (`gate.report.v2`,\
       \ `0` exemptions, immutable per-SHA report `/tmp/cito-v118-milestone-gate.full-<sha8>.report.json`)\
@@ -94446,6 +94446,8 @@ phases:
     depends_on:
     - v118.milestone-consolidation
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-21T11:07:32.568923Z'
   - id: v118.pre-gate-polish
     name: 'Pre-Consolidation Polish: Systemd Linger EUID/Bus Gating & OS-Neutral DESIGN.md
       Wording'
