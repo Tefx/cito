@@ -93077,7 +93077,7 @@ phases:
   - id: v117.swift-core-models-and-companion
     name: Wire Swift Authority Models, Pending-Send Map, Quit/Update/Icon/UTF-8 Lifecycle
       & Menu A11y (B1-20, B1-22..B1-24 Core Swift)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-20 Shared Models/Menu/UIPrimitives]: Carry\
       \ opaque row/profile/binding/service-config authority generation through Swift\
@@ -93139,6 +93139,8 @@ phases:
     depends_on:
     - v117.rust-authority-and-projection
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-21T04:45:43.649149Z'
   - id: v117.swift-directory-inbox-reader
     name: Close Directory, Inbox & MessageReaderView Authority, Markdown, Pagination
       & UX/A11y Contracts (B1-20..B1-22, B1-24 Workspace Swift)
