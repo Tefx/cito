@@ -94418,7 +94418,7 @@ phases:
   - id: v118.pre-gate-polish
     name: 'Pre-Consolidation Polish: Systemd Linger EUID/Bus Gating & OS-Neutral DESIGN.md
       Wording'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -94484,6 +94484,25 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-21T10:36:04.334043Z'
+    done_at: '2026-12-21T10:42:59.645698+00:00'
+    evidence: 'Artifact:
+
+      - Commit: `08886f8f1f9244ceced60d9acd5cb77781d5f1a6` (fast-forwarded onto ux/experience-rebuild;
+      worktree & branch removed, RECLAIMED_KB=1268596). 3 files (`systemd.rs`, `setup/tests.rs`,
+      `docs/DESIGN.md`), +71/-30.
+
+      - `loginctl --no-ask-password show-user <euid> --property=Linger --value` now
+      passes explicit EUID and runs independently of user-bus check (which still gates
+      `systemctl --user daemon-reload`). Only successful `yes` confirms linger. `docs/DESIGN.md:143`
+      updated `"this Mac"` -> `"this host"`.
+
+
+      Verification (macOS arm64; live Fedora 45 SELinux enforcing not re-run):
+
+      - `cargo fmt --check`, `git diff --check`, Clippy `--workspace --all-targets
+      -- -D warnings`: PASS.
+
+      - `cargo test --locked --workspace --lib -- systemd`: **3 passed, 0 failed**.'
 - id: v119
   name: 'V119 First-Class CLI-Only Linux Support — Phase 1: Pi Only'
   status: done
