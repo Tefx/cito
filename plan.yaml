@@ -92439,22 +92439,27 @@ phases:
       \ C Closure]: Independently verify every sub-item of `B1-15` and `B1-16` across\
       \ `plugin_support`, `subprocess`, `receiver`, `hub`, `transport`, `telegram`,\
       \ `claude`, `antigravity`, `codex`, and `pi` with zero `[REPAIR_REGRESSION]`\
-      \ or `[UNCLOSED_ORIGINAL]`.\n  2. [G2 — Protected Invariants]: Verify zero integration-specific\
-      \ logic leaked into `core/` or `src/macos/`, 0-SCC `core/` graph preserved,\
-      \ `v110/v111` Inbox contracts & `v112` velocity intact.\n  3. [G3 — Full Verification\
-      \ Barrier]: Independently verify `cargo fmt --check`, `git diff --check`, `cargo\
-      \ clippy --workspace --all-targets -- -D warnings`, Swift debug+release `-O\
-      \ -warnings-as-errors`, `cargo test --locked --workspace --lib --bins`, `cargo\
-      \ nextest run --locked --test native`, `packaging/test_release.py`, `8/8` strict\
-      \ `codesign`, `0/0 HeadlessOracle`, isolated packaged `0.32.0` smoke, and clean\
-      \ `git status --porcelain`.\n  4. [G4 — Boundaries]: Verify `ux/experience-rebuild`\
-      \ only (`main` untouched), version `0.32.0`, `v1..v115` preserved, zero external\
-      \ release/deploy mutations.\n\nBoundary:\n- Owner: gate-reviewer (`PHASE_GATE\
-      \ / FULL`, strictly `no_repo_change`).\n- scope.allowed_paths: []\n- scope.blocked_paths:\
-      \ [\"plan.yaml\", \"**\"]\n- Rollback class: read-only.\n\nAdmit:\n- Independent\
-      \ `gate.report.v2` `PASS` (`0` exemptions, `0` `[REPAIR_REGRESSION]`) with complete\
-      \ G1..G4 receipts.\n\nRecovery:\n- On FAIL, emit structured finding ledger with\
-      \ exact `path:line` counterexamples without mutating the repo."
+      \ or `[UNCLOSED_ORIGINAL]`.\n     - Explicit `SCOPE_BOUNDARY_CLOSE` exclusion\
+      \ (Architect binding ruling `local:sig_659b7e15c2cf42488d13f6407830cdb8`, Option\
+      \ 1): an undated *new*-generation callback at `update_id >= legacy_cursor` arriving\
+      \ before any dated new update reaches `legacy_cursor` is information-theoretically\
+      \ indistinguishable on Telegram Bot API and explicitly excluded.\n  2. [G2 —\
+      \ Protected Invariants]: Verify zero integration-specific logic leaked into\
+      \ `core/` or `src/macos/`, 0-SCC `core/` graph preserved, `v110/v111` Inbox\
+      \ contracts & `v112` velocity intact.\n  3. [G3 — Full Verification Barrier]:\
+      \ Independently verify `cargo fmt --check`, `git diff --check`, `cargo clippy\
+      \ --workspace --all-targets -- -D warnings`, Swift debug+release `-O -warnings-as-errors`,\
+      \ `cargo test --locked --workspace --lib --bins`, `cargo nextest run --locked\
+      \ --test native`, `packaging/test_release.py`, `8/8` strict `codesign`, `0/0\
+      \ HeadlessOracle`, isolated packaged `0.32.0` smoke, and clean `git status --porcelain`.\n\
+      \  4. [G4 — Boundaries]: Verify `ux/experience-rebuild` only (`main` untouched),\
+      \ version `0.32.0`, `v1..v115` preserved, zero external release/deploy mutations.\n\
+      \nBoundary:\n- Owner: gate-reviewer (`PHASE_GATE / FULL`, strictly `no_repo_change`).\n\
+      - scope.allowed_paths: []\n- scope.blocked_paths: [\"plan.yaml\", \"**\"]\n\
+      - Rollback class: read-only.\n\nAdmit:\n- Independent `gate.report.v2` `PASS`\
+      \ (`0` exemptions, `0` `[REPAIR_REGRESSION]`) with complete G1..G4 receipts.\n\
+      \nRecovery:\n- On FAIL, emit structured finding ledger with exact `path:line`\
+      \ counterexamples without mutating the repo."
     verification: Independently audit Domain C (B1-15, B1-16) and protected invariants;
       run cargo fmt --check, git diff --check, cargo clippy --workspace --all-targets
       -- -D warnings, Swift debug+release typechecks, cargo test --locked --workspace
@@ -92480,9 +92485,7 @@ phases:
     - crates/cito-native/src/support/subprocess.rs
     - crates/cito-native/src/core/hub/event_push.rs
     depends_on:
-    - v116.domain-c-tests-and-consolidation
-    - v116.fix-gate-1
-    - v116.fix-gate-2
+    - v116.fix-gate-3
     agent: gate-reviewer
   - id: v116.fix-gate-1
     name: 'Fix V116 Gate Findings (V116-01..04): Telegram Rollover Cutoff, Hub Worker-Stop
@@ -92785,6 +92788,90 @@ phases:
       \ `codesign --verify --strict`: **8/8**. Six forbidden markers: **0/48 hits**.\
       \ Isolated signed-package smoke: PASS.\n  - `cargo nextest run --locked --test\
       \ native`: **753 passed, 0 failed, 5 skipped** (391.423s; `/tmp/cito-v116-g2-native.kxLy48`)."
+  - id: v116.fix-gate-3
+    name: 'Fix V116 Delta Gate Finding V116-01: Persist legacy_cursor Alongside cutoff_ms
+      & Clean Rollover Retirement'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- Implement upstream Architect binding ruling `local:sig_659b7e15c2cf42488d13f6407830cdb8`\
+      \ (**Option 1**) to close `V116-01` cleanly while preserving `V116-02`, `V116-03`,\
+      \ `V116-04`, all already-closed `V116-01` traces, and zero Telegram-specific\
+      \ logic in `core/`:\n  1. **Rollover Capture, Generic Persistence & Restore\
+      \ (`plugins/telegram/native.rs`, `crates/cito-native/src/core/hub/worker.rs`)**:\n\
+      \     - On rollover (`generation_start.is_some()`), capture `old_cursor = self.cursor`\
+      \ BEFORE resetting `self.cursor = 0`; set `self.legacy_cursor = Some(self.legacy_cursor.map_or(old_cursor,\
+      \ |prev| prev.min(old_cursor)))` alongside `self.cutoff_ms = Some(start - 1)`.\n\
+      \     - Persist optional `legacy_cursor` alongside `cutoff_ms` via the existing\
+      \ generic channel cursor checkpoint in `crates/cito-native/src/core/hub/worker.rs`\
+      \ (zero Telegram-specific branches in `core/`) and restore both on `configure`\
+      \ (clearing both on `token_changed`).\n  2. **Undated Old-Generation Filtering\
+      \ & Clean Rollover Retirement (`plugins/telegram/native.rs`, `crates/cito-native/src/core/hub/worker.rs`)**:\n\
+      \     - While `cutoff_ms` is active, drop any update where `date_ms(u).is_some_and(|d|\
+      \ d <= cutoff)` OR `(date_ms(u).is_none() && self.legacy_cursor.is_some_and(|floor|\
+      \ n >= floor))` (also reading `u[\"callback_query\"][\"message\"][\"date\"]`\
+      \ if present is optional/helpful while `legacy_cursor` handles truly undated\
+      \ callbacks).\n     - Once a **dated** update passes (`date_ms(u).is_some_and(|d|\
+      \ d > cutoff)`) with `self.legacy_cursor.is_some_and(|floor| n >= floor)`, clear\
+      \ **both** `self.legacy_cursor = None` and `self.cutoff_ms = None`.\n     -\
+      \ Ensure `crates/cito-native/src/core/hub/worker.rs` clears persisted `cursor_cutoff_ms`\
+      \ / `cursor_legacy_cursor` whenever a `cursor_save` frame omits or nulls them\
+      \ (never leaving stale rollover markers in SQLite after retirement).\n  3. **Discriminating\
+      \ Regression Tests (`crates/cito-native/src/core/hub/regression_tests.rs`, `crates/cito-native/tests/support/plugins/mod.rs`)**:\n\
+      \     - (a) Rollover with undated old `501` (`callback_query`) + new reply `13`\
+      \ (with and without restart);\n     - (b) 25 undated new callbacks `13..37 <\
+      \ 500` advancing to reply `38` while dropping old undated `501`;\n     - (c)\
+      \ Retirement when a dated new update reaches `>= 500`, clearing persisted rollover\
+      \ markers and allowing subsequent new undated callbacks at `501+`.\n     - Preserve\
+      \ all prior `V116-01` traces (dated old `501` 1s after saved observation, retry/restart\
+      \ offset sequences, single-commit reply dedup) and `V116-02..04` invariants.\n\
+      \  4. **Re-Stage `0.32.0` & Full Verification**:\n     - Run `cargo fmt --check`,\
+      \ `git diff --check`, `cargo clippy --workspace --all-targets -- -D warnings`,\
+      \ `cargo test --locked --workspace --lib --bins` (`0` failures), `cargo build\
+      \ --locked --release` (`0.32.0`, staging all 8 executables), `8/8` strict `codesign`,\
+      \ `0/48` marker hits (`HeadlessOracle`, `CITO_UI_HEADLESS`, `CITO_UI_RECEIPT_TIMEOUT`,\
+      \ `CITO_ALLOW_HTTP_OIDC_LOOPBACK`, `CITO_UI_READER_TRACE`, `reader-show-ns`\
+      \ across all 8 executables), isolated signed-package `0.32.0` smoke, and complete\
+      \ zero-failure `cargo nextest run --locked --test native` on the final committed\
+      \ candidate.\n\nBoundary:\n- Owner: senior-engineer on branch `ux/experience-rebuild`\
+      \ only (`main` untouched; version `0.32.0` unchanged; `v1..v115` and all DONE\
+      \ steps strictly untouched; zero tags/releases/Pages/Homebrew/`/Applications`\
+      \ mutations; zero Telegram-specific or integration-specific logic in `core/`\
+      \ or `src/macos/`; `0` circular SCCs in `core/`).\n- scope.allowed_paths: [\"\
+      plugins/telegram/native.rs\", \"crates/cito-native/src/core/hub/worker.rs\"\
+      , \"crates/cito-native/src/core/hub/regression_tests.rs\", \"crates/cito-native/tests/support/plugins/mod.rs\"\
+      , \"bin/cito-native-darwin-arm64\", \"bin/cito-ui-darwin-arm64\", \"plugins/*/bin/**\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"docs/**\"]\n- Rollback class: git\
+      \ revert of worktree commit.\n\nAdmit:\n- `V116-01` closed per Architect binding\
+      \ ruling `local:sig_659b7e15c2cf42488d13f6407830cdb8` (Option 1) with all 3\
+      \ regression scenarios (a, b, c) passing, persisted `cursor_cutoff_ms`/`cursor_legacy_cursor`\
+      \ cleanly cleared on retirement, `V116-02..04` preserved, zero Telegram-specific\
+      \ logic in `core/`, zero weakened assertions, and zero `[REPAIR_REGRESSION]`.\n\
+      - `cargo fmt --check`, `git diff --check`, `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`, `cargo test --locked --workspace --lib --bins` (`0` failures),\
+      \ `cargo build --locked --release` (`0.32.0`, 8 staged executables), `8/8` strict\
+      \ `codesign`, `0/48` marker hits (all 6 markers across all 8 executables), isolated\
+      \ signed-package `0.32.0` smoke, complete zero-failure `cargo nextest run --locked\
+      \ --test native`, and clean `git status --porcelain`.\n\nRecovery:\n- If any\
+      \ counterexample requires edits outside `scope.allowed_paths` or inside `scope.blocked_paths`,\
+      \ pause dependent work and report the exact `path:line` counterexample without\
+      \ mutating disallowed paths."
+    verification: Regression tests for (a) rollover with undated old 501 + new reply
+      13 (with/without restart), (b) 25 undated new callbacks 13..37 < 500 advancing
+      to reply 38 while dropping old undated 501, and (c) retirement when a dated
+      new update reaches >= 500 allowing subsequent new undated callbacks at 501+
+      and clearing persisted cursor_cutoff_ms/cursor_legacy_cursor && cargo fmt --check
+      && git diff --check && cargo clippy --workspace --all-targets -- -D warnings
+      && cargo test --locked --workspace --lib --bins && cargo build --locked --release
+      (0.32.0) && 8/8 strict codesign && 0/48 marker hits && isolated signed-package
+      0.32.0 smoke && cargo nextest run --locked --test native
+    refs:
+    - plugins/telegram/native.rs
+    - crates/cito-native/src/core/hub/worker.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    depends_on:
+    - v116.fix-gate-2
+    agent: senior-engineer
 - id: v117
   name: 'V117 Domain D Remediation: macOS AppKit Companion, Authority Fences & UI/UX/A11y
     (B1-20..B1-24) [REQUIRES_SKILL: dse-closure]'
