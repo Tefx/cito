@@ -92431,7 +92431,7 @@ phases:
   - id: v116.gate
     name: 'Phase Gate (FULL): Verify Domain C Remediation (B1-15, B1-16) & Protected
       Invariants (no_repo_change)'
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent `PHASE_GATE / FULL` (`gate.report.v2`, 0 exemptions, immutable\
       \ per-SHA report `/tmp/cito-v116-gate.full-<sha8>.report.json`) auditing all\
@@ -92483,8 +92483,6 @@ phases:
     - v116.domain-c-tests-and-consolidation
     - v116.fix-gate-1
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-21T02:45:26.170737Z'
   - id: v116.fix-gate-1
     name: 'Fix V116 Gate Findings (V116-01..04): Telegram Rollover Cutoff, Hub Worker-Stop
       Race, Stale-Socket Inode Guard, Codex Fixed-Revision User Turn & 0.32.0 Re-Stage'
