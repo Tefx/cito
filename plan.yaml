@@ -94014,7 +94014,7 @@ phases:
   - id: v117.fix-gate-1
     name: Close All 5 V117 FULL Gate Findings (B1-20..B1-24), Add Discriminating Regressions
       & Re-Stage 0.32.0
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -94181,6 +94181,8 @@ phases:
     depends_on:
     - v117.domain-d-tests-and-consolidation
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-21T08:55:53.125027Z'
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
