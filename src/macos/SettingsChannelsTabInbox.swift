@@ -43,25 +43,8 @@ extension Companion {
             choices: hubs.map { .init($0, $0) }, selected: renderedHub) { [weak self] name in
             guard let self, effectiveChannelHub != name, enabledChannelHubs.contains(name),
                   let window = settingsPanel else { return }
-            let leaving = effectiveChannelHub
-            let mounted = mountedChannelsSettings
-            if let editor = window.firstResponder as? NSTextView,
-               let secure = editor.delegate as? NSSecureTextField,
-               let mounted, secure.isDescendant(of: mounted) {
-                editor.unmarkText()
-                editor.string = ""
-                editor.undoManager?.removeAllActions()
-                secure.stringValue = ""
-            }
             guard window.makeFirstResponder(nil) else { return }
             disarmSettingsConfirmations()
-            let retiring = mounted.flatMap { $0.hub == leaving ? $0.channels : nil } ?? settingsChannels.inventory[leaving] ?? []
-            for channel in retiring {
-                let key = channelEditorKey(hub: leaving, channel: channel.id)
-                for field in channel.fields where field.type == "secret" {
-                    settingsChannels.editors[key]?.drafts.removeValue(forKey: channelDraftKey(scope: field.scope, key: field.key))
-                }
-            }
             settingsChannels.selectedHub = name
             emit(["op": "open_settings", "hub": name])
             rebuildSettingsPanel(preservingEditor: false, tabs: [.channels])
@@ -142,6 +125,7 @@ extension Companion {
         }
         var recoveryButton: MenuControl?
         var recoveryKind: HubReadiness.Recovery?
+        var recoveryGeneration: String?
         let scope = inbox.scopeListener.map { makeInboxScopeControl(id: $0, inbox: inbox, document: document) }
         if let scope { bar.addSubview(scope) }
         bar.addSubview(toggle)
@@ -217,14 +201,18 @@ extension Companion {
             let editUsername = recovery == nil && channelHubMetadata(hub).map { $0.auth_mode != "oidc" } == true
             let recoveryID = recovery.map { $0.hubAction != nil ? "sign_in_inbox" : $0 == .editHub ? "edit_inbox_hub" : "open_inbox_hub_settings" }
                 ?? (editUsername ? "edit_inbox_handle" : nil)
-            if recoveryID != recoveryButton?.identifier?.rawValue || recoveryKind != recovery {
+            let recoveryHub = channelHubMetadata(hub)
+            let generation = recovery?.hubAction == nil ? nil : recoveryHub?.profile_generation
+            if recoveryID != recoveryButton?.identifier?.rawValue || recoveryKind != recovery || recoveryGeneration != generation {
                 recoveryButton?.removeFromSuperview()
                 recoveryButton = nil
                 recoveryKind = recovery
+                recoveryGeneration = generation
                 if let recoveryID {
                     let control = makeHubRecoveryControl(hub: hub, recovery: recovery ?? .editHub, id: recoveryID,
-                        frame: NSRect(x: 0, y: 0, width: 0, height: buttonHeight), from: .settings) { [weak self] in
+                        frame: NSRect(x: 0, y: 0, width: 0, height: buttonHeight), from: .settings, displayedHub: recoveryHub) { [weak self] in
                             self?.effectiveChannelHub == hub && self?.channelHubReadiness(hub).recovery == recovery &&
+                                (recovery?.hubAction == nil || self?.channelHubMetadata(hub)?.profile_generation == generation) &&
                                 self?.draftEditFenceActive == false
                         }
                     if editUsername { control.clearFeedback(title: "Edit Username…", accessibilityLabel: "Edit Inbox Username") }

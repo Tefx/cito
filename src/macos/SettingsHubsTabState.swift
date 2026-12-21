@@ -111,6 +111,7 @@ extension Companion {
         var isOpen: Bool { if case .active = state { return true }; return clipboardSource != nil }
         var isEditing: Bool { initialHub != nil }
         var originalName: String { initialHub?.name ?? "" }
+        private(set) var overriddenURL: String?
         var initialHub: HubFormProfile? { if case .edit(let hub) = draft.context { return hub }; return nil }
         var error: HubInlineError? {
             get { review.error }
@@ -157,7 +158,7 @@ extension Companion {
             if let initial = initialHub, initial.url.utf8.elementsEqual(url.utf8), let endpoint = initial.endpoint { return endpoint }
             if let resolved = draft.resolvedDraft, resolved.url.utf8.elementsEqual(url.utf8) { return resolved.endpoint }
             if let config = join?.config, config.url?.utf8.elementsEqual(url.utf8) == true { return config.endpoint }
-            return knownHubs.first { $0.url.utf8.elementsEqual(url.utf8) && $0.endpoint != nil }?.endpoint
+            return knownHubs.lazy.map(\.formProfile).first { $0.url.utf8.elementsEqual(url.utf8) && $0.endpoint != nil }?.endpoint
         }
         enum TokenSource {
             case saved, invite, replacement
@@ -178,7 +179,10 @@ extension Companion {
                 if review.has_saved_token && join.reviewed(join.edits(in: self)) { return .saved }
             }
             if let initial = initialHub, initial.matches(url: effectiveURL, endpoint: endpoint),
-               knownHubs.contains(where: { $0.name == initial.name && $0.has_saved_token == true && initial.matches(url: $0.url, endpoint: $0.endpoint) }) {
+               knownHubs.contains(where: { hub in
+                   let saved = hub.formProfile
+                   return saved.name == initial.name && hub.has_saved_token == true && initial.matches(url: saved.url, endpoint: saved.endpoint)
+               }) {
                 return .saved
             }
             return .replacement
@@ -254,7 +258,7 @@ extension Companion {
                 return draft.pendingSave != nil || !draft.name.isEmpty || !url.isEmpty || draft.authMode != .auto ||
                     draft.trustSelection != .inheritOrDefault || !token.isEmpty || !draft.user.isEmpty || hasOIDCDraft
             case .edit(let initial):
-                return draft.pendingSave != nil || draft.name != initial.name || draft.urlEdited || draft.authMode != initial.auth ||
+                return draft.pendingSave != nil || draft.name != initial.name || !url.utf8.elementsEqual(initial.url.utf8) || draft.authMode != initial.auth ||
                     draft.trustSelection != .inheritOrDefault || !token.isEmpty || draft.user != initial.user ||
                     draft.issuer != initial.issuer || draft.clientId != initial.clientId || draft.redirectPort != initial.redirectPort
             }
@@ -287,6 +291,7 @@ extension Companion {
         init(clipboardSource: String) { state = .clipboard(source: clipboardSource, review: Review()) }
         init(editing hub: Hub) {
             let initial = hub.formProfile
+            if !hub.url.utf8.elementsEqual(initial.url.utf8) { overriddenURL = hub.url }
             var draft = Draft(context: .edit(initial))
             draft.name = initial.name
             draft.url = initial.url

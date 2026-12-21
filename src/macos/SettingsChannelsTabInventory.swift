@@ -66,6 +66,11 @@ struct ChannelsPresentation: Equatable {
     }
 }
 
+extension ChannelUiState.Pairing {
+    var expiration: Date? { expiresAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
+    var isExpired: Bool { expiration.map { $0 <= Date() } ?? false }
+}
+
 struct PairingClipboard {
     let editor: String
     let text: String
@@ -94,19 +99,43 @@ extension Companion {
     // the Settings window, but it must not outlive its account or code.
     func reconcilePairingClipboard(receivedChannel: String?) {
         guard let root = settingsRoot else { return }
+        // Claim the synchronous receipt copy before checking for expiry.
+        if let receivedChannel {
+            let editor = channelEditorKey(hub: effectiveChannelHub, channel: receivedChannel)
+            if let pairing = settingsChannels.editors[editor]?.pairing, case .displayed = pairing.origin,
+               let command = pairing.command, feedback.contains(.init(.channelPair, editor)),
+               readPasteboardString().utf8.elementsEqual(command.utf8) {
+                root.pairingClipboard = .init(editor: editor, text: command, changeCount: appPasteboard.changeCount)
+            }
+        }
+        let now = Date()
+        var next: Date?
+        for (key, ui) in settingsChannels.editors {
+            guard let deadline = ui.pairing?.expiration else { continue }
+            if deadline <= now {
+                settingsChannels.editors[key]?.clearPairingInstructions()
+                feedback.expire(.init(.channelPair, key))
+            } else if next.map({ deadline < $0 }) ?? true { next = deadline }
+        }
         if let owned = root.pairingClipboard {
             let pairing = settingsChannels.editors[owned.editor]?.pairing
-            if (pairing?.command ?? pairing?.instruction) != owned.text {
-                if appPasteboard.changeCount == owned.changeCount { appPasteboard.clearContents() }
+            if appPasteboard.changeCount != owned.changeCount { root.pairingClipboard = nil }
+            else if (pairing?.command ?? pairing?.instruction)?.utf8.elementsEqual(owned.text.utf8) != true {
+                appPasteboard.clearContents()
                 root.pairingClipboard = nil
             }
         }
-        guard let receivedChannel else { return }
-        let editor = channelEditorKey(hub: effectiveChannelHub, channel: receivedChannel)
-        guard let pairing = settingsChannels.editors[editor]?.pairing, case .displayed = pairing.origin,
-              let command = pairing.command, feedback.contains(.init(.channelPair, editor)),
-              readPasteboardString().utf8.elementsEqual(command.utf8) else { return }
-        root.pairingClipboard = .init(editor: editor, text: command, changeCount: appPasteboard.changeCount)
+        guard root.pairingExpiry?.fireDate != next else { return }
+        root.pairingExpiry?.invalidate()
+        root.pairingExpiry = next.map { deadline in
+            let timer = Timer(fire: deadline, interval: 0, repeats: false) { [weak self] _ in
+                self?.settingsRoot?.pairingExpiry = nil
+                self?.rebuildSettingsPanel(preservingEditor: true, tabs: [.channels])
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            RunLoop.main.add(timer, forMode: .eventTracking)
+            return timer
+        }
     }
 
     func hubMatchesMountedChannels(_ action: [String: Any]) -> Bool {
@@ -141,10 +170,10 @@ extension Companion {
         return (config ?? live)?.readiness ?? .offline(nil)
     }
 
-    private func normalizedChannelFieldValue(_ raw: String?, type: String) -> String {
+    private func channelFieldBytes(_ raw: String?, type: String) -> Data {
         let value = raw ?? ""
-        guard type == "boolean" else { return value }
-        return value.trimmedWhitespace.lowercased() == "true" ? "true" : "false"
+        if type == "boolean" { return Data([value.trimmedWhitespace.lowercased() == "true" ? 1 : 0]) }
+        return Data(value.utf8)
     }
 
     func channelFreshness(_ hub: String) -> ChannelInventoryStatus {
@@ -242,26 +271,23 @@ extension Companion {
                let entry = pending.channelSave {
                 let unchanged = channel.fields.filter { $0.scope == entry.scope }.allSatisfy { field in
                     let draft = ui.drafts[channelDraftKey(scope: field.scope, key: field.key)]
-                    let current = normalizedChannelFieldValue(draft ?? field.value, type: field.type)
+                    let current = channelFieldBytes(draft ?? field.value, type: field.type)
                     if let sent = entry.values[field.key] {
-                        return current == normalizedChannelFieldValue(sent, type: field.type)
+                        return current == channelFieldBytes(sent, type: field.type)
                     }
-                    return draft == nil || current == normalizedChannelFieldValue(field.value, type: field.type)
+                    return draft == nil || current == channelFieldBytes(field.value, type: field.type)
                 }
                 let modeUnchanged = ui.deliveryModeDraft == nil || ui.deliveryModeDraft == entry.deliveryMode
                 if entry.scope == "hub", modeUnchanged { ui.deliveryModeDraft = nil }
                 acknowledged = (scope: entry.scope, values: entry.values, unchanged: unchanged && (entry.scope != "hub" || modeUnchanged))
             }
-            for field in channel.fields {
-                let draftKey = channelDraftKey(scope: field.scope, key: field.key)
-                let submitted = acknowledged?.scope == field.scope ? acknowledged?.values[field.key] : nil
-                if let sent = submitted, let draft = ui.drafts[draftKey],
-                   normalizedChannelFieldValue(draft, type: field.type) == normalizedChannelFieldValue(sent, type: field.type) {
-                    ui.drafts.removeValue(forKey: draftKey)
-                } else if submitted == nil && field.type != "secret" &&
-                            ui.drafts[draftKey] != nil &&
-                            normalizedChannelFieldValue(ui.drafts[draftKey], type: field.type) == normalizedChannelFieldValue(field.value, type: field.type) {
-                    ui.drafts.removeValue(forKey: draftKey)
+            if let acknowledged {
+                for field in channel.fields where field.scope == acknowledged.scope {
+                    let key = channelDraftKey(scope: field.scope, key: field.key)
+                    if let sent = acknowledged.values[field.key], let draft = ui.drafts[key],
+                       channelFieldBytes(draft, type: field.type) == channelFieldBytes(sent, type: field.type) {
+                        ui.drafts.removeValue(forKey: key)
+                    }
                 }
             }
             let personalSave = acknowledged?.scope == "user"
@@ -278,9 +304,15 @@ extension Companion {
             if let acknowledged, acknowledged.scope == "hub" {
                 ui.editingGateway = !acknowledged.unchanged || channel.hub_ready != true
             }
+            let command = channel.pairing_command ?? channel.pairing_code
+            let samePairing = command.map { ui.pairing?.command?.utf8.elementsEqual($0.utf8) == true } ??
+                (channel.pairing_instruction.map { ui.pairing?.instruction.utf8.elementsEqual($0.utf8) == true } ?? false)
             if !preservePairing, let instruction = channel.pairing_instruction, !instruction.isEmpty {
+                let expiresAt = channel.expires_at_ms ?? (samePairing ? ui.pairing?.expiresAtMs : nil)
                 ui.pairing = .init(origin: ui.pairing?.origin ?? .inventory, instruction: instruction,
-                                   command: channel.pairing_command ?? channel.pairing_code, url: channel.pairing_url)
+                                   command: command, url: channel.pairing_url, expiresAtMs: expiresAt)
+            } else if preservePairing && samePairing, let expiresAt = channel.expires_at_ms {
+                ui.pairing?.expiresAtMs = expiresAt
             } else if !preservePairing && channel.status != "pairing_pending" && !ui.waitingForPairCode {
                 ui.pairing = nil
                 feedback.expire(.init(.channelPair, key))
@@ -323,8 +355,7 @@ extension Companion {
         while let node = ancestor, node !== view {
             for scope in ["hub", "user"] {
                 if let row = view.channels.first(where: { node.identifier?.rawValue == "stratum_\(scope):\($0.id)" }) {
-                    cancelChannelEditing(in: view, channel: row, scope: scope)
-                    return true
+                    return cancelChannelEditing(in: view, channel: row, scope: scope)
                 }
             }
             ancestor = node.superview
@@ -332,43 +363,46 @@ extension Companion {
         return false
     }
 
-    func cancelChannelEditing(in view: ChannelsSettingsView, channel: ChannelSetupItem, scope: String) {
+    @discardableResult
+    func cancelChannelEditing(in view: ChannelsSettingsView, channel: ChannelSetupItem, scope: String) -> Bool {
         guard !draftEditFenceActive, let window = settingsPanel, view.ownsAuthority(in: self),
-              allowPanelKey("escape", in: window) else { return }
+              allowPanelKey("escape", in: window) else { return false }
         syncLiveDraftEditors()
         let hub = view.hub
         let key = channelEditorKey(hub: hub, channel: channel.id)
         let ui = settingsChannels.editors[key]
         let hasDraft = ui?.drafts.keys.contains { $0.hasPrefix(scope + "|") } == true ||
             (scope == "hub" && ui?.deliveryModeDraft != nil)
-        guard hasDraft || (scope == "hub" ? ui?.editingGateway : ui?.editingPersonal) == true else { return }
-        let discard = { [weak self, weak window] in
+        guard hasDraft || (scope == "hub" ? ui?.editingGateway : ui?.editingPersonal) == true else { return false }
+        let discard = { [weak self, weak window] () -> Bool in
             guard let self, let window, settingsVisible, activeSettingsTab == .channels,
                   view.ownsAuthority(in: self), !draftEditFenceActive,
-                  window.makeFirstResponder(nil) else { return }
+                  window.makeFirstResponder(nil) else { return false }
             clearChannelDrafts(channel, scope: scope, hub: hub)
             if scope == "hub" { settingsChannels.editors[key]?.editingGateway = false }
-            else { settingsChannels.editors[key]?.resetPersonal() }
+            else {
+                settingsChannels.editors[key]?.editingPersonal = false
+                settingsChannels.editors[key]?.manualEntry = false
+            }
             rebuildSettingsPanel(syncFields: false, tabs: [.channels])
+            return true
         }
         if hasDraft {
             let target = scope == "hub" ? "shared service" : "personal destination"
             let alert = makeConfirmationAlert(title: "Discard \(target) draft?",
                 detail: "Unsaved changes to \(channel.display_name) on \(hub) will be lost.",
                 confirm: "Discard Draft", destructive: true)
-            presentConfirmationSheet(alert, over: window) { if $0 { discard() } }
-        } else { discard() }
+            presentConfirmationSheet(alert, over: window) { if $0 { _ = discard() } }
+            return confirmationSheet?.alert === alert
+        }
+        return discard()
     }
 
     func clearChannelDrafts(_ channel: ChannelSetupItem, scope: String, hub: String) {
         let key = channelEditorKey(hub: hub, channel: channel.id)
         if scope == "hub" { settingsChannels.editors[key]?.deliveryModeDraft = nil }
-        if scope == "user" {
-            feedback.expire(.init(.channelPair, key))
-            feedback.expire(channelSaveFeedbackKey(key, scope: scope))
-        }
-        for field in channel.fields where field.scope == scope {
-            settingsChannels.editors[key, default: ChannelUiState()].drafts.removeValue(forKey: channelDraftKey(scope: field.scope, key: field.key))
-        }
+        feedback.expire(channelSaveFeedbackKey(key, scope: scope))
+        let remaining = settingsChannels.editors[key]?.drafts.filter { !$0.key.hasPrefix(scope + "|") } ?? [:]
+        settingsChannels.editors[key]?.drafts = remaining
     }
 }

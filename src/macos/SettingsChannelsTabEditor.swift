@@ -69,7 +69,7 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
 
     func channelField(_ id: String) -> (ChannelSetupItem, ChannelFieldItem)? {
         for channel in channels {
-            if let field = channel.fields.first(where: { id == "channel_field:\(channel.id):\($0.key)" }) {
+            if let field = channel.fields.first(where: { id == channel.settingsFieldID($0) }) {
                 return (channel, field)
             }
         }
@@ -290,6 +290,8 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
         guard !companion.draftEditFenceActive, ownsAuthority(in: companion) else { return }
         let key = editorKey(channel.id, in: companion)
         let draftKey = companion.channelDraftKey(scope: schema.scope, key: schema.key)
+        let previous = fieldText(channel: channel, schema: schema, in: companion)
+        guard Data(previous.utf8) != Data(value.utf8) else { return }
         companion.settingsChannels.editors[key, default: ChannelUiState()].drafts[draftKey] = value
         companion.feedback.expire(companion.channelSaveFeedbackKey(key, scope: schema.scope))
         refreshSaveControl(channel: channel.id, scope: schema.scope)
@@ -302,14 +304,14 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
         var values: [String: Any] = [:]
         var complete = true
         for field in channel.fields where field.hidden != true && (scope == nil || field.scope == scope) {
-            let input: NSControl? = companion.findView(in: self, id: "channel_field:\(channel.id):\(field.key)")
+            let input: NSControl? = companion.findView(in: self, id: channel.settingsFieldID(field))
             let draft = input?.isHiddenOrHasHiddenAncestor == false ? drafts[companion.channelDraftKey(scope: field.scope, key: field.key)] : nil
             let value = draft ?? field.value ?? ""
             let trimmed = value.trimmedWhitespace
             if field.type == "boolean" {
                 values[field.key] = trimmed.lowercased() == "true"
             } else if field.type == "secret" && field.configured {
-                if let draft, !trimmed.isEmpty, draft != field.value { values[field.key] = draft }
+                if let draft, !trimmed.isEmpty, Data(draft.utf8) != field.value.map({ Data($0.utf8) }) { values[field.key] = draft }
             } else {
                 values[field.key] = value
                 if field.required && trimmed.isEmpty { complete = false }
@@ -377,10 +379,17 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
             refreshSaveControl(channel: id, scope: "user")
             refreshTestControl(channel: id, in: companion)
             let current = currentChannel(id, in: companion)
-            let ui = companion.settingsChannels.editors[editorKey(id, in: companion)]
+            let key = editorKey(id, in: companion)
+            let ui = companion.settingsChannels.editors[key]
+            if builtPresentation.editors[key]?.pairing?.isExpired == true, ui?.pairingInstruction.isEmpty != false {
+                // The tab can defer replacing a document while another field owns its editor.
+                for id in ["pairing_instruction:", "copy_pair_command:", "open_pair_url:", "cancel_pair_channel:"].map({ $0 + id }) {
+                    let control: NSView? = companion.findView(in: card, id: id)
+                    control?.isHidden = true
+                }
+            }
             let result = current.flatMap { channelTestResult($0, ui: ui) }
-            let (text, tone) = channelStatus(current, testFailed: result?.tone == .failure,
-                                             readiness: companion.channelHubReadiness(hub), freshness: companion.channelFreshness(hub))
+            let (text, tone) = channelStatus(current, readiness: companion.channelHubReadiness(hub), freshness: companion.channelFreshness(hub))
             if let status: NSTextField = companion.findView(in: card, id: "settings_channel_status:\(id)"),
                let title = card.subviews.first(where: { $0.identifier?.rawValue == "settings_channel_title" }) {
                 updateChannelStatus(status, text, tone)
@@ -437,10 +446,9 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
                     let ui = companion.settingsChannels.editors[editorKey(id, in: companion)]
                     action["inbound_mode"] = channel.editorDeliveryMode(ui).rawValue
                 }
-            } else {
-                action["enabled"] = true
-                if let service = channel.service_identity, !service.isEmpty { action["expected_service_identity"] = service }
             }
+            // Editing a destination must not also resume it. The Hub defaults
+            // new bindings to enabled and retains the flag for existing ones.
         case .pair:
             guard channel.hub_ready == true, channel.can_pair == true,
                   !pending("channel_pair", channel: id, in: companion) else { return }
@@ -504,7 +512,8 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
                   companion.activeSettingsTab == .channels, companion.mountedUpdates == nil, canAct(in: companion),
                   !pending(intent.operation, channel: id, in: companion),
                   let current = currentChannel(id, in: companion) else { return false }
-            return matchesTarget(displayed, current) && intent.allowed(current, companion)
+            return matchesTarget(displayed, current) && intent.allowed(current, companion) &&
+                (intent != .clearService || displayed.service_config_generation == current.service_config_generation)
         }, showStaleNotice: { [weak companion] in
             guard let companion, companion.settingsVisible, companion.activeSettingsTab == .channels else { return }
             // A passive Hub retirement can change the selected Hub underneath
@@ -517,6 +526,7 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
         action["reset_hub"] = intent == .clearService
         action["reset_user"] = intent == .unpair
         action["expected_service_identity"] = displayed.service_identity as Any? ?? NSNull()
+        if intent == .clearService { action["expected_service_config_generation"] = displayed.service_config_generation }
         companion.presentConfirmationSheet(companion.makeConfirmationAlert(title: "\(title): \(target)?",
             detail: detail, confirm: title, destructive: true), over: window, from: invoker, binding: binding) { [weak companion] confirmed in
             if confirmed { companion?.emit(action, from: .settings) }
@@ -539,6 +549,11 @@ final class ChannelsSettingsView: NSView, NSTextFieldDelegate {
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        companion?.control(control, textView: textView, doCommandBy: selector) ?? false
+        if selector == #selector(NSResponder.cancelOperation(_:)) {
+            guard !textView.hasMarkedText(), window?.firstResponder === textView,
+                  textView.delegate === control else { return false }
+            return companion?.cancelChannelEditing(in: self, focused: control) ?? false
+        }
+        return companion?.control(control, textView: textView, doCommandBy: selector) ?? false
     }
 }

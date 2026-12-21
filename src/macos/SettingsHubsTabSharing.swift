@@ -157,9 +157,7 @@ extension Companion {
         apply.pressed={ [weak self] in
             guard let self, !draftEditFenceActive, !hostPort.pending else { return }
             let committedPort = settings?.host_hub.port ?? hostHub.port
-            let field = settingsFieldControls["host_hub_port"]
-            let raw = field?.currentEditor()?.string ?? field?.stringValue ?? hostPort.draft ?? "\(committedPort)"
-            guard let port = self.validHostPort(raw), port != committedPort else { return }
+            guard let port = self.validHostPort(hostPortText(committedPort: committedPort)), port != committedPort else { return }
             let requestId = UUID().uuidString
             self.hostPort.error = nil
             feedback.expire(.init(.hostPort))
@@ -291,11 +289,15 @@ extension Companion {
         layoutBar(in: pane, insetRight: 14, y: 8, height: 24, trailing: [token, mcp])
     }
 
+    private func hostPortText(committedPort: Int) -> String {
+        settingsFieldControls["host_hub_port"]?.currentEditor()?.string ?? hostPort.draft ?? "\(committedPort)"
+    }
+
     func updateHostPortApply(_ apply: MenuControl, committedPort: Int) {
         if hostPort.pending { apply.setPending("Applying…"); return }
         apply.clearFeedback(title: "Apply Port", accessibilityLabel: "Apply Port")
         apply.toolTip = "Apply Port"
-        apply.isEnabled = !draftEditFenceActive && Int((hostPort.draft ?? "\(committedPort)").trimmedWhitespace) != committedPort
+        apply.isEnabled = !draftEditFenceActive && Int(hostPortText(committedPort: committedPort).trimmedWhitespace) != committedPort
         if !apply.isEnabled { apply.showFeedback("✓ Saved", key: .init(.hostPort)) }
     }
 

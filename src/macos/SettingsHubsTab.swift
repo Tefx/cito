@@ -144,7 +144,8 @@ extension Companion {
                 add(makeEditableField("settings_hub_user",frame:NSRect(x:14,y:44,width:fieldWidth,height:24),placeholder:"Defaults to your Mac username",value:hubForm.draft.user,accessibilityLabel:"Hub username"))
             } else {
                 let nameX = cardWidth - 160
-                fieldLabel("Hub URL",NSRect(x:14,y:211,width:nameX-22,height:13))
+                let overrideURL = hubForm.overriddenURL
+                fieldLabel(overrideURL == nil ? "Hub URL" : "Saved Hub URL",NSRect(x:14,y:211,width:nameX-22,height:13))
                 let nameLabel = fieldLabel("Hub Name (Optional)", NSRect(x: nameX, y: 211, width: 146, height: 0), sizing: [.minXMargin])
                 let nameNotice = NSTextField(wrappingLabelWithString: "")
                 nameNotice.font = .systemFont(ofSize: CitoMetrics.supportingBodyText)
@@ -153,7 +154,12 @@ extension Companion {
                 nameNotice.frame = NSRect(x: 14, y: nameLabel.frame.maxY + CitoMetrics.inlineGap, width: fieldWidth, height: 0)
                 add(nameNotice)
                 form.nameNotice = nameNotice
-                add(makeEditableField("settings_hub_url",frame:NSRect(x:14,y:185,width:nameX-22,height:24),placeholder:"http://192.168.1.10:4291",value:hubForm.url,accessibilityLabel:"Hub URL"))
+                let urlField = makeEditableField("settings_hub_url",frame:NSRect(x:14,y:185,width:nameX-22,height:24),placeholder:"http://192.168.1.10:4291",value:hubForm.url,accessibilityLabel:overrideURL == nil ? "Hub URL" : "Saved Hub URL")
+                if let overrideURL {
+                    urlField.toolTip = "CITO_HUB_URL overrides the saved URL. Current URL: \(overrideURL)"
+                    urlField.setAccessibilityHelp(urlField.toolTip)
+                }
+                add(urlField)
                 let nameField = makeEditableField("settings_hub_name",frame:NSRect(x:nameX,y:185,width:146,height:24),placeholder:hubNamePlaceholder,value:hubForm.draft.name,accessibilityLabel:"Hub name")
                 if hubForm.isEditing { nameField.toolTip = hubForm.originalName }
                 add(nameField, sizing: [.minXMargin])
@@ -374,7 +380,11 @@ extension Companion {
                     }
                     action["name"] = name
                     if self.hubForm.urlChanged { action["url"] = url }
-                    if let initial = self.hubForm.initialHub, !self.editingBuiltinHub { action["expected_url"] = initial.url }
+                    let initial = self.hubForm.initialHub
+                    if let initial {
+                        action["expected_profile_generation"] = initial.profileGeneration
+                        if !self.editingBuiltinHub { action["expected_url"] = initial.url }
+                    }
                     // Let the daemon retain or rediscover unchanged access settings by destination.
                     if self.hubForm.draft.authMode != .auto, self.hubForm.draft.authMode != self.hubForm.initialHub?.auth {
                         action["auth_mode"] = self.hubForm.draft.authMode.rawValue
@@ -390,19 +400,17 @@ extension Companion {
                         action["token"] = tok
                         action["token_url"] = tokenURL
                     }
-                    if [.auto, .none, .token].contains(self.hubForm.draft.authMode) { if !usr.isEmpty { action["user"]=usr } else if self.hubForm.isEditing { action["user"]=NSNull() } }
-                    if self.hubForm.draft.authMode == .oidc {
-                        if !iss.isEmpty { action["issuer"] = iss } else if self.hubForm.isEditing { action["issuer"] = NSNull() }
-                        if !cid.isEmpty { action["client_id"] = cid } else if self.hubForm.isEditing { action["client_id"] = NSNull() }
-                        if let port = Int(self.hubForm.draft.redirectPort.trimmedWhitespace) { action["redirect_port"] = port }
-                        else if self.hubForm.isEditing { action["redirect_port"] = NSNull() }
-                        // A URL-only edit must discover the destination's metadata,
-                        // while deliberate overrides and explicit clears retain priority.
-                        if let initial = self.hubForm.initialHub, !initial.matches(url: url, endpoint: endpoint) || !knownHubs.contains(where: { $0.formProfile == initial }) {
-                            if iss == initial.issuer.trimmedWhitespace { action.removeValue(forKey:"issuer") }
-                            if cid == initial.clientId.trimmedWhitespace { action.removeValue(forKey:"client_id") }
-                            if self.hubForm.draft.redirectPort.trimmedWhitespace == initial.redirectPort.trimmedWhitespace { action.removeValue(forKey:"redirect_port") }
-                        }
+                    func patch(_ key: String, _ value: String, previous: String?, wire: Any? = nil) {
+                        guard !value.utf8.elementsEqual((previous?.trimmedWhitespace ?? "").utf8) else { return }
+                        action[key] = value.isEmpty ? NSNull() : wire ?? value
+                    }
+                    if [.auto, .none, .token].contains(self.hubForm.draft.authMode) {
+                        patch("user", usr, previous: initial?.user)
+                    } else if self.hubForm.draft.authMode == .oidc {
+                        patch("issuer", iss, previous: initial?.issuer)
+                        patch("client_id", cid, previous: initial?.clientId)
+                        let port = self.hubForm.draft.redirectPort.trimmedWhitespace
+                        patch("redirect_port", port, previous: initial?.redirectPort, wire: Int(port))
                     }
                 }
                 if !nameExplicit { action["expected_name"] = name }

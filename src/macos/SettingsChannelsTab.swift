@@ -24,14 +24,14 @@ func channelDetailColor(_ channel: ChannelSetupItem?, result: ChannelUiState.Tes
     return CitoPalette.secondaryText
 }
 
-func channelStatus(_ channel: ChannelSetupItem?, testFailed: Bool, readiness: HubReadiness,
+func channelStatus(_ channel: ChannelSetupItem?, readiness: HubReadiness,
                            freshness: ChannelInventoryStatus) -> (String, CitoPalette.Status) {
     guard readiness == .connected else { return (readiness.availabilityLabel, .neutral) }
     guard freshness == .current, let channel else { return ("Status Unknown", .neutral) }
     if channel.has_hub_service == true, channel.hub_ready != true, channel.can_unpair == true {
         return ("Service Not Ready", .warning)
     }
-    switch testFailed ? "error" : channel.status {
+    switch channel.status {
     case "ready": return ("Connected", .success)
     case "paused": return ("Paused", .warning)
     case "pairing_pending": return ("Pairing…", .information)
@@ -94,6 +94,12 @@ enum ChannelDeliveryMode: String, CaseIterable {
 extension ChannelSetupItem {
     fileprivate var projectedDeliveryMode: ChannelDeliveryMode { inbound_mode.flatMap(ChannelDeliveryMode.init(rawValue:)) ?? .primary }
 
+    func settingsFieldID(_ field: ChannelFieldItem) -> String {
+        let prefix = "channel_field:\(id):"
+        return fields.contains { $0.key == field.key && $0.scope != field.scope }
+            ? prefix + field.scope + ":" + field.key : prefix + field.key
+    }
+
     func editorDeliveryMode(_ ui: ChannelUiState?) -> ChannelDeliveryMode {
         ui?.deliveryModeDraft ?? projectedDeliveryMode
     }
@@ -116,7 +122,7 @@ extension Companion {
             guard let bottom = mounted.replaceDestinationsIfNeeded(inbox) else {
                 // SettingsSurface clears the registry before delegating a tab build.
                 for channel in mounted.channels {
-                    let ids = channel.fields.map { "channel_field:\(channel.id):\($0.key)" } + ["pairing_instruction:\(channel.id)"]
+                    let ids = channel.fields.map(channel.settingsFieldID) + ["pairing_instruction:\(channel.id)"]
                     for id in ids { settingsFieldControls[id] = findView(in: mounted, id: id, as: NSTextField.self) }
                 }
                 mounted.refreshMountedActions()
@@ -311,7 +317,7 @@ extension Companion {
                 let inputW = container.bounds.width - 12 - inputX
                 var fieldY=top-22
                 for f in fields {
-                    let fieldId="channel_field:\(ch.id):\(f.key)"
+                    let fieldId = ch.settingsFieldID(f)
                     let labelView = textLabel(f.label, NSRect(x: 12, y: fieldY + 2, width: labelW, height: 0), size: CitoMetrics.rowText, weight: .medium)
                     labelView.toolTip=f.label; container.addSubview(labelView)
                     let initialVal = channelsView.fieldText(channel: ch, schema: f, in: self)
@@ -462,6 +468,7 @@ extension Companion {
                 let key = TransientFeedbackStore.Key(.channelPair, channelKey)
                 copy.pressed = { [weak self, weak copy] in
                     guard let self, let live = settingsChannels.editors[channelKey],
+                          live.pairing?.isExpired != true,
                           live.pairingInstruction == instruction, live.pairing?.command == channelUi.pairing?.command else { return }
                     let text = live.pairing?.command ?? instruction
                     if copyText(text, control: copy, key: key) {
@@ -469,7 +476,8 @@ extension Companion {
                     }
                 }
                 channelsView.bindAction(copy, channel: chId) { _, companion in
-                    companion.settingsChannels.editors[channelKey]?.pairingInstruction == instruction
+                    let pairing = companion.settingsChannels.editors[channelKey]?.pairing
+                    return pairing?.isExpired == false && pairing?.instruction == instruction
                 }
                 copy.showFeedback(key: key)
                 if let raw = channelUi.pairing?.url, safeHTTPSURL(raw) != nil {
@@ -480,7 +488,8 @@ extension Companion {
                     open.identifier=NSUserInterfaceItemIdentifier("open_pair_url:\(ch.id)"); open.style = .prominent
                     open.pressed = { [weak self] in self?.openExternalHTTPS(raw) }
                     channelsView.bindAction(open, channel: chId) { _, companion in
-                        companion.settingsChannels.editors[channelKey]?.pairing?.url == raw
+                        let pairing = companion.settingsChannels.editors[channelKey]?.pairing
+                        return pairing?.isExpired == false && pairing?.url == raw
                     }
                     userStratum.addSubview(open); pairingActions.append(open)
                 }

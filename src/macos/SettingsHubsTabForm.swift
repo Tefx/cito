@@ -287,11 +287,29 @@ extension Companion {
 
     func syncAddHubFieldsFromControls() {
         guard !draftEditFenceActive, hubForm.isOpen else { return }
-        if editingBuiltinHub, let hub = settings?.hubs.first(where: { $0.name == hubForm.originalName }) { hubForm.draft.name = hub.name; hubForm.url = hub.url }
-        for (id, key) in HubFormState.fieldKeys where key != \.url || hubForm.urlChanged {
-            if let field = settingsFieldControls[id] { hubForm[keyPath: key] = field.currentEditor()?.string ?? field.stringValue }
+        for id in HubFormState.fieldKeys.keys {
+            if let field = settingsFieldControls[id], let editor = field.currentEditor() as? NSTextView, !editor.hasMarkedText() {
+                syncLiveDraftEditors(only: field)
+            }
         }
         refreshMountedOIDCDisclosure()
+    }
+
+    func cancelHubFormWithEscape() {
+        guard let window = settingsPanel, hubForm.draft.pendingSave == nil else { return }
+        syncAddHubFieldsFromControls()
+        let discard = { [weak self, weak window] in
+            guard let self, let window, activeSettingsTab == .hubs, hubForm.isOpen,
+                  !draftEditFenceActive, hubForm.draft.pendingSave == nil, window.makeFirstResponder(nil) else { return }
+            hubForm = HubFormState()
+            settingsRoot?.joinReview = nil
+            rebuildSettingsPanel(syncFields: false, tabs: [.hubs])
+        }
+        if hubForm.hasUnsavedDraft {
+            let alert = makeConfirmationAlert(title: "Discard Hub draft?", detail: "Unsaved Hub changes will be lost.",
+                                              confirm: "Discard Draft", destructive: true)
+            presentConfirmationSheet(alert, over: window) { if $0 { discard() } }
+        } else { discard() }
     }
 
     func clearRejectedHubInviteFromURL() {

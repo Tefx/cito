@@ -37,7 +37,8 @@ extension Companion {
                     client_id: hub.client_id, is_builtin: hub.is_builtin, can_login: readiness.can_login, redirect_port: hub.redirect_port,
                     principal_id: hub.principal_id, sub: hub.sub, can_configure_hub: hub.can_configure_hub,
                     authority_epoch: hub.authority_epoch, trust: hub.trust, endpoint: hub.endpoint, capabilities: readiness.capabilities,
-                    mcp_enabled: hub.mcp_enabled, mcp_url: hub.mcp_url)
+                    mcp_enabled: hub.mcp_enabled, mcp_url: hub.mcp_url,
+                    saved_url: hub.saved_url, profile_generation: hub.profile_generation)
                 row.has_saved_token = hub.has_saved_token
                 row.auto_listen = hub.auto_listen
                 row.action_authority = hub.action_authority
@@ -49,7 +50,8 @@ extension Companion {
                 is_default: hub.is_default, status: hub.status, user: hub.user, error: hub.error,
                 issuer: nil, client_id: nil, is_builtin: hub.is_builtin, can_login: hub.can_login,
                 principal_id: hub.principal_id, sub: hub.sub, can_configure_hub: hub.can_configure_hub,
-                authority_epoch: hub.authority_epoch, trust: hub.trust, endpoint: hub.endpoint, capabilities: hub.capabilities)
+                authority_epoch: hub.authority_epoch, trust: hub.trust, endpoint: hub.endpoint, capabilities: hub.capabilities,
+                saved_url: hub.saved_url, profile_generation: hub.profile_generation)
             row.has_saved_token = hub.has_saved_token
             row.auto_listen = hub.auto_listen
             row.action_authority = hub.action_authority
@@ -86,7 +88,9 @@ extension Companion {
             finishHubSave(pending, savedName: savedHub ?? saved?.name, saved: saved)
         }
         if hubForm.draft.pendingSave == nil, let initial = hubForm.initialHub,
-           let saved = value.hubs.first(where: { $0.name == initial.name && initial.matches(url: $0.url, endpoint: $0.endpoint) })?.formProfile,
+           let saved = value.hubs.first(where: { $0.name == initial.name })?.formProfile,
+           initial.matches(url: saved.url, endpoint: saved.endpoint),
+           (initial.profileGeneration == nil || initial.profileGeneration == saved.profileGeneration),
            saved != initial || !saved.url.utf8.elementsEqual(initial.url.utf8) {
             // A passive refresh also completes a payload-free receipt.
             updateHubFormProfile(saved, replacing: initial)
@@ -100,6 +104,7 @@ extension Companion {
             if let field = settingsFieldControls["settings_hub_url"] {
                 if let editor = field.currentEditor() as? NSTextView {
                     if !editor.hasMarkedText(), editor.string.utf8.elementsEqual(previous.url.utf8) {
+                        editor.string = saved.url
                         field.stringValue = saved.url
                     }
                 } else { field.stringValue = saved.url }
@@ -108,19 +113,19 @@ extension Companion {
         if hubForm.draft.authMode == previous.auth { hubForm.draft.authMode = saved.auth }
         if hubForm.draft.user == previous.user, previous.user != saved.user {
             hubForm.draft.user = saved.user
-            updateUnfocusedHubField("settings_hub_user", saved.user)
+            updateHubField("settings_hub_user", from: previous.user, to: saved.user)
         }
         if hubForm.draft.issuer == previous.issuer, previous.issuer != saved.issuer {
             hubForm.draft.issuer = saved.issuer
-            updateUnfocusedHubField("settings_hub_issuer", saved.issuer)
+            updateHubField("settings_hub_issuer", from: previous.issuer, to: saved.issuer)
         }
         if hubForm.draft.clientId == previous.clientId, previous.clientId != saved.clientId {
             hubForm.draft.clientId = saved.clientId
-            updateUnfocusedHubField("settings_hub_client_id", saved.clientId)
+            updateHubField("settings_hub_client_id", from: previous.clientId, to: saved.clientId)
         }
         if hubForm.draft.redirectPort == previous.redirectPort, previous.redirectPort != saved.redirectPort {
             hubForm.draft.redirectPort = saved.redirectPort
-            updateUnfocusedHubField("settings_hub_redirect_port", saved.redirectPort)
+            updateHubField("settings_hub_redirect_port", from: previous.redirectPort, to: saved.redirectPort)
         }
         hubForm.setEditProfile(saved)
     }
@@ -154,7 +159,7 @@ extension Companion {
                 if sameAutomaticHub {
                     // The daemon has consumed the blank-name request; retain its chosen identity.
                     hubForm.draft.name = profile.name
-                    updateUnfocusedHubField("settings_hub_name", profile.name)
+                    updateHubField("settings_hub_name", from: "", to: profile.name)
                 }
                 updateHubFormProfile(profile, replacing: pending.profile)
                 if hubForm.draft.authMode == .auto { hubForm.draft.authMode = saved.flatMap { HubFormAuthMode(rawValue: $0.auth_mode) } ?? .none }
@@ -162,8 +167,13 @@ extension Companion {
         }
     }
 
-    private func updateUnfocusedHubField(_ id: String, _ value: String) {
-        if let field = settingsFieldControls[id], field.currentEditor() == nil { field.stringValue = value }
+    private func updateHubField(_ id: String, from previous: String, to value: String) {
+        guard let field = settingsFieldControls[id] else { return }
+        if let editor = field.currentEditor() as? NSTextView {
+            guard !editor.hasMarkedText(), editor.string.utf8.elementsEqual(previous.utf8) else { return }
+            editor.string = value
+        }
+        field.stringValue = value
     }
 
     func refreshMountedHubRows() -> Bool {
@@ -246,6 +256,7 @@ extension Companion {
                     }
                     var action = fields.merging(["op":op, "hub":name]) { _, value in value }
                     if op == "set_auto_listen" { action["expected_authority"] = hub.action_authority?.wireValue }
+                    else { action["expected_profile_generation"] = hub.profile_generation }
                     emit(action, from: .settings)
                     if op == "set_auto_listen" { rebuildSettingsPanel(tabs: [.hubs]) }
                 }
@@ -267,8 +278,9 @@ extension Companion {
             if let recovery, recovery != .hubSettings, !(menuOpen && recovery == .editHub) {
                 let id = recovery.hubAction == nil ? "recover_hub" : "login_hub"
                 let button = makeHubRecoveryControl(hub: name, recovery: recovery, id: "\(id):\(name)", frame: actionFrame,
-                    paddingX: 7, from: .settings) { [weak self] in
-                    self?.resolvedSettingsHubs.first(where: { $0.name == name }).map { ($0.authenticationAction ?? $0.readiness.recovery) == recovery } == true
+                    paddingX: 7, from: .settings, displayedHub: hub) { [weak self] in
+                    self?.resolvedSettingsHubs.contains { $0.name == name && $0.profile_generation == hub.profile_generation &&
+                        ($0.authenticationAction ?? $0.readiness.recovery) == recovery } == true
                 }
                 if recovery == .editHub && draftEditFenceActive { button.isEnabled = false }
                 primary.append(button); row.addSubview(button)
@@ -343,6 +355,7 @@ extension Companion {
                                 if confirmed {
                                     var action: [String: Any] = ["op": "setup_remove_hub", "hub": name]
                                     action["expected_authority"] = hub.action_authority?.wireValue
+                                    action["expected_profile_generation"] = hub.profile_generation
                                     emit(action, from: .settings)
                                 }
                             }

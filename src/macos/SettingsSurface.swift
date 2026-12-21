@@ -44,6 +44,9 @@ final class SettingsRootView: NSView {
     var joinReview: JoinReview?
     var firstSignal: FirstSignalFlow?
     var pairingClipboard: PairingClipboard?
+    var pairingExpiry: Timer?
+
+    deinit { pairingExpiry?.invalidate() }
 }
 
 struct FirstSignalFlow: Equatable {
@@ -126,7 +129,13 @@ struct SettingsPresentation {
 
 extension Companion {
     func settingsProjectionRepresents(_ diagnostic: Diagnostic) -> Bool {
-        guard activeSettingsTab == .hubs, settingsVisible, mountedUpdates == nil else { return false }
+        guard settingsVisible, mountedUpdates == nil else { return false }
+        // Once Settings has loaded, a failed inventory subscription has its
+        // own retry and diagnostic in Channels, not in the Hub or App tabs.
+        if settings != nil, !diagnostic.advisory, let owner = diagnostic.owner, owner.op == "open_settings",
+           let subscription = settingsChannels.subscription, subscription.hub == owner.hub,
+           subscription.error != nil { return true }
+        guard activeSettingsTab == .hubs else { return false }
         let inline = [hubForm.isOpen ? hubForm.error : nil, hostPort.error].compactMap { $0 }
         // Passive Hub readiness has no request owner, even when its text matches.
         return inline.contains { $0.advisory == diagnostic.advisory && diagnostic.isRepresented(by: $0.owner) }
@@ -374,10 +383,15 @@ extension Companion {
     private func navigateSettings(to tab: SettingsTab?, channelHub: String? = nil, opening: Bool = false) {
         let previousHub = effectiveChannelHub
         var changed = false
+        var tabs: Set<SettingsTab> = []
         if let tab, tab != activeSettingsTab,
            settingsPanel?.firstResponder is NSTextView ? settingsPanel?.makeFirstResponder(nil) == true : true {
             if !hubForm.isOpen { hubForm.error = nil }
             disarmSettingsConfirmations()
+            if recordingGlobalHotKey {
+                recordingGlobalHotKey = false
+                tabs.insert(.apps)
+            }
             activeSettingsTab = tab
             changed = true
         }
@@ -389,7 +403,8 @@ extension Companion {
         let hubChanged = effectiveChannelHub != previousHub
         if changed || hubChanged || (opening && !settingsVisible) {
             settingsVisible = true
-            rebuildSettingsPanel(tabs: hubChanged ? [.channels] : [])
+            if hubChanged { tabs.insert(.channels) }
+            rebuildSettingsPanel(tabs: tabs)
         } else if let root = settingsRoot {
             if updateSettingsChrome(in: root) { layoutSettingsChrome(in: root) }
         }
@@ -435,9 +450,7 @@ extension Companion {
                     let owner = field ?? responder as? NSView
                     if let form: NSView = settingsRoot.flatMap({ findView(in: $0, id: "add_hub_form") }),
                        owner?.isDescendant(of: form) == true {
-                        guard settingsPanel?.makeFirstResponder(nil) == true else { return }
-                        hubForm = HubFormState(); settingsRoot?.joinReview = nil
-                        rebuildSettingsPanel(syncFields: false, tabs: [.hubs])
+                        cancelHubFormWithEscape()
                     } else { closeSettingsPanel() }
                 }
             }
@@ -445,6 +458,11 @@ extension Companion {
                 if !cancelChannelEditing(in: mounted, focused: field ?? responder as? NSView) { closeSettingsPanel() }
             }
             else { closeSettingsPanel() }
+        case "up", "down":
+            guard let picker = responder as? InventoryPicker, picker.canBecomeKeyView,
+                  let event = NSApp.currentEvent, event.type == .keyDown,
+                  event.keyCode == (key == "up" ? 126 : 125) else { return }
+            picker.keyDown(with: event)
         case "return":
             if let focused = responder as? NSControl, focused is MenuControl || focused is InventoryPicker {
                 if focused.isEnabled && !focused.isHiddenOrHasHiddenAncestor { focused.performClick(nil) }
@@ -854,11 +872,9 @@ extension Companion {
         }
         let login: NSButton? = findView(in: root, id: "settings_launch_at_login")
         let state: NSControl.StateValue = settings?.launch_at_login == true ? .on : .off
-        let loginVisible = resolvedSettingsApps.contains(where: \.isConfigured) || state == .on
-        let loginChanged = login?.state != state || login?.isHidden == loginVisible
+        let loginChanged = login?.state != state
         login?.state = state
-        login?.isHidden = !loginVisible
-        login?.isEnabled = loginVisible && !draftEditFenceActive && !isPending("set_launch_at_login")
+        login?.isEnabled = !draftEditFenceActive && !isPending("set_launch_at_login")
         let approval = draftRestartRequest != nil
         let updates: MenuControl? = findView(in: root, id: "open_updates")
         let updatesTitle = approval ? "Updates… · Approval Needed" : "Updates…"
