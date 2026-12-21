@@ -93706,7 +93706,7 @@ phases:
       Clippy `-D warnings`, `git diff --check`: PASS. `ui::menu`: **43 passed, 0 failed**.'
   - id: v117.transport-revision-omit-null
     name: Omit null directory_kv_revision on Legacy Snapshot Rows in transport.rs
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -93770,6 +93770,24 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-21T07:04:29.112732Z'
+    done_at: '2026-12-21T07:10:39.915429+00:00'
+    evidence: 'Artifact:
+
+      - Commit: `65d2fbe51333e686ab52cfffcdbcfba9cbea7b8f` (fast-forwarded onto ux/experience-rebuild;
+      worktree & branch removed, RECLAIMED_KB=1268368). 1 file (`crates/cito-native/src/core/transport.rs`),
+      +5/-1.
+
+      - Sets `row["directory_kv_revision"]` only from a valid `u64` in the KV envelope;
+      removes any payload-supplied value when envelope revision is missing or invalid.
+
+
+      Verification:
+
+      - `cargo fmt --check`, `git diff --check`, `RUSTC_WRAPPER='''' cargo clippy
+      --workspace --all-targets -- -D warnings`: PASS.
+
+      - `cargo test --locked --workspace --lib -- malformed_snapshot_pages_preserve_the_last_complete_observation`:
+      1 passed, 0 failed.'
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
