@@ -91930,7 +91930,7 @@ phases:
 - id: v116
   name: 'V116 Domain C Remediation: Channels, Telegram, Webhooks & Built-in Plugins
     (B1-15, B1-16) [REQUIRES_SKILL: dse-closure]'
-  status: in_progress
+  status: done
   gate: 'All Domain C findings (B1-15, B1-16) closed on ux/experience-rebuild (version
     0.32.0 unchanged; v1..v115 preserved): Telegram per-chunk POST generation/revocation
     fence, external_reply no-fallback, bare 408/400 no-duplicate-POST, SQLite transient
@@ -92431,7 +92431,7 @@ phases:
   - id: v116.gate
     name: 'Phase Gate (FULL): Verify Domain C Remediation (B1-15, B1-16) & Protected
       Invariants (no_repo_change)'
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent `PHASE_GATE / FULL` (`gate.report.v2`, 0 exemptions, immutable\
       \ per-SHA report `/tmp/cito-v116-gate.full-<sha8>.report.json`) auditing all\
@@ -92489,6 +92489,23 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-21T04:01:47.807117Z'
+    done_at: '2026-12-21T04:09:10.339271+00:00'
+    evidence: "## Independent Gate Verdict (v116.gate)\n- Target SHA: `d83e1533873fa90480544bdb04fc4d9a0c6b9100`\
+      \ (product-identical to `054282d96a33876aee3b47c817852b8d381929c2`; only `plan.yaml`\
+      \ differs)\n- Report path: `/tmp/cito-v116-gate.delta-d83e1533.report.json`\
+      \ (validator: `valid=true`, `binding_checked=true`, `POSITIVE_GATE_EVIDENCE`,\
+      \ `errors=[]`)\n- Verdict: `PASS` — **0 new findings; V116-01..04 all CLOSED**\
+      \ (explicit `SCOPE_BOUNDARY_CLOSE` exclusion recorded under G1 per `local:sig_659b7e15c2cf42488d13f6407830cdb8`,\
+      \ Option 1)\n- G1..G4 receipts:\n  - All 4 Telegram traces passed on staged\
+      \ executable (undated old 501 with/without restart never skips reply 13; dated\
+      \ old 501 excluded; 25-callback page advances to reply 38 once; acknowledging\
+      \ dated 500 removes both rollover markers from Hub SQLite; provider-neutral\
+      \ core).\n  - Prior closed V116-02 (Hub human_rpc serialization), V116-03 (Pi\
+      \ cold-start Disconnect), V116-04 (Codex fixed-tick attribution) untouched and\
+      \ verified.\n  - `cargo fmt --check`, `git diff --check`, `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`, `8/8` strict `codesign`, `0/48` marker hits,\
+      \ isolated `0.32.0` smoke: PASS.\n  - Worker full native nextest: `754 passed,\
+      \ 0 failed, 5 skipped` (382.168s, `/tmp/cito-v116-g3.OkAh84/`)."
   - id: v116.fix-gate-1
     name: 'Fix V116 Gate Findings (V116-01..04): Telegram Rollover Cutoff, Hub Worker-Stop
       Race, Stale-Socket Inode Guard, Codex Fixed-Revision User Turn & 0.32.0 Re-Stage'
@@ -92902,7 +92919,7 @@ phases:
 - id: v117
   name: 'V117 Domain D Remediation: macOS AppKit Companion, Authority Fences & UI/UX/A11y
     (B1-20..B1-24) [REQUIRES_SKILL: dse-closure]'
-  status: locked
+  status: pending
   gate: 'All Domain D findings (B1-20..B1-24) closed on ux/experience-rebuild (version
     0.32.0 unchanged; v1..v116 preserved): opaque row/profile/binding/service-config
     authority generation carried and re-verified under write/registration lock across
