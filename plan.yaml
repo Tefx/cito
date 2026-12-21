@@ -92791,7 +92791,7 @@ phases:
   - id: v116.fix-gate-3
     name: 'Fix V116 Delta Gate Finding V116-01: Persist legacy_cursor Alongside cutoff_ms
       & Clean Rollover Retirement'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- Implement upstream Architect binding ruling `local:sig_659b7e15c2cf42488d13f6407830cdb8`\
       \ (**Option 1**) to close `V116-01` cleanly while preserving `V116-02`, `V116-03`,\
@@ -92872,6 +92872,8 @@ phases:
     depends_on:
     - v116.fix-gate-2
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-21T03:36:34.451642Z'
 - id: v117
   name: 'V117 Domain D Remediation: macOS AppKit Companion, Authority Fences & UI/UX/A11y
     (B1-20..B1-24) [REQUIRES_SKILL: dse-closure]'
