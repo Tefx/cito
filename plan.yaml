@@ -91193,6 +91193,7 @@ phases:
     - v115.fix-gate-1-stage
     - v115.fix-gate-2
     - v115.fix-gate-3
+    - v115.fix-gate-4
     agent: gate-reviewer
   - id: v115.fix-consolidation-1
     name: Fix CLI Hub Removal Ordering & Gate CITO_UI_HEADLESS Out of Release 0.32.0
@@ -91807,6 +91808,73 @@ phases:
       \ native`: **752 passed, 0 failed, 5 skipped** (370.200s suite, 370.72s wall;\
       \ log `/tmp/cito-v115-fix3-eec386de-native.log`).\n- Spec link: Upstream Architect\
       \ Binding Ruling `local:sig_0fe81d3a19834cc6a963b17dbcb3739d` (`PIVOT_PI_DOWN`)."
+  - id: v115.fix-gate-4
+    name: Per-Block invalidBlocks Exclusion Replacing Document-Wide canBatch Kill
+      Switch (PIVOT_PI_DOWN) & 0.32.0 Re-Stage
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nUpstream Architect Binding Ruling: `local:sig_d81b1e49a9164ce5a4cbba9893fb9c9a`\
+      \ (Option 1 `PIVOT_PI_DOWN`). Single cohesive Swift + Rust-test + staged-release-binary\
+      \ repair step.\n\nDeliver:\n1. `src/macos/MessageReaderView.swift` — Per-block\
+      \ `invalidBlocks` exclusion:\n   - Delete the document-wide `canBatch = runs.allSatisfy`\
+      \ kill switch (`src/macos/MessageReaderView.swift:578-582`) and its `guard canBatch`\
+      \ early exit in `provenBatchFences`.\n   - Replace it with per-block exclusion\
+      \ (`invalidBlocks`): any block containing a run with `!lines.indices.contains(position.endLine\
+      \ - 1) || position.endColumn > lines[position.endLine - 1].utf8.count` is omitted\
+      \ from batch candidates and falls through cleanly to individual `preservesBlock`.\n\
+      \   - Keep full-document `baseline` verification (`verifies(batch)`) and bounded\
+      \ bisection (`maxProbes = 32`) intact so `C5` parity stays 100% exact whether\
+      \ an anomalous `C5` block appears at prefix, middle, or suffix.\n2. `crates/cito-native/tests/support/ui/render_stability.rs`\
+      \ — `C5` position + scalability coverage:\n   - Add `C5`-prefix, `C5`-middle,\
+      \ and `C5`-suffix + `N=128/512/1024` quoted-link scalability checks to `activity_reader_scales_across_html_and_quoted_rule_boundaries`\
+      \ asserting `<8x`/`<16x` thread-CPU scaling, exact prefix/middle/suffix fallback,\
+      \ only `three` linked inside the `C5` witness, all `N` ordinary links active,\
+      \ zero attachments, exact rule counts, and exact Copy.\n3. Re-stage & verify\
+      \ (version `0.32.0`):\n   - Verify `C5` differential parity (`0` mismatches),\
+      \ `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,\
+      \ both Swift `-O -warnings-as-errors` typechecks (debug `-DCITO_HEADLESS_ORACLE`\
+      \ and release), `cargo build --locked --release` (`0.32.0`), `8/8` strict `codesign\
+      \ --verify --strict`, `0/0/0` all 6 release markers (`HeadlessOracle`, `CITO_UI_HEADLESS`,\
+      \ `CITO_UI_RECEIPT_TIMEOUT`, `CITO_ALLOW_HTTP_OIDC_LOOPBACK`, `CITO_UI_READER_TRACE`,\
+      \ `reader-show-ns`), isolated signed-package smoke, and complete zero-failure\
+      \ `cargo nextest run --locked --test native`.\n\nBoundary:\n- Owner: senior-engineer\
+      \ on branch `ux/experience-rebuild` only (version `0.32.0` unchanged; `v1..v114`\
+      \ and other phases strictly untouched; zero tags/releases/Homebrew/Applications\
+      \ mutations).\n- scope.allowed_paths: [\"src/macos/MessageReaderView.swift\"\
+      , \"crates/cito-native/tests/support/ui/render_stability.rs\", \"bin/cito-native-darwin-arm64\"\
+      , \"bin/cito-ui-darwin-arm64\", \"plugins/*/bin/**\"]\n- scope.blocked_paths:\
+      \ [\"plan.yaml\", \"crates/cito-native/Cargo.toml\", \"Cargo.toml\", \"packaging/**\"\
+      ]\n- Rollback class: git revert of worktree commit.\n\nAdmit:\n- Document-wide\
+      \ `canBatch` kill switch deleted and replaced with per-block `invalidBlocks`\
+      \ exclusion while keeping `verifies(batch)` and `maxProbes = 32` bisection intact.\n\
+      - `C5`-prefix, `C5`-middle, and `C5`-suffix + `N=128/512/1024` quoted-link scalability\
+      \ checks pass in `activity_reader_scales_across_html_and_quoted_rule_boundaries`\
+      \ (`<8x`/`<16x` thread-CPU scaling, exact fallback, only `three` linked inside\
+      \ `C5` witness, all `N` ordinary links active, zero attachments, exact rule\
+      \ counts, exact Copy).\n- `C5` differential parity (`0` mismatches), `cargo\
+      \ fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, both\
+      \ Swift `-O -warnings-as-errors` typechecks, `cargo build --locked --release`\
+      \ (`0.32.0`), `8/8` strict `codesign`, `0/0/0` all 6 release markers, isolated\
+      \ signed-package smoke, full zero-failure `cargo nextest run --locked --test\
+      \ native` on the final immutable candidate commit, and clean `git status --porcelain`.\n\
+      \nRecovery:\n- Preserve all `v111` Foundation boundary-fence, elided-title/lazy-quote\
+      \ fallback, and image-ownership contracts; do not introduce any lossy literal-degradation\
+      \ ceiling or mutate files outside `scope.allowed_paths`. Stop and report exact\
+      \ counterexamples if any check fails."
+    verification: C5 differential parity (0 mismatches) && cargo fmt --check && cargo
+      clippy --workspace --all-targets -- -D warnings && Swift debug+release -O -warnings-as-errors
+      typechecks && cargo build --locked --release (0.32.0) && 8/8 strict codesign
+      && 0/0/0 all 6 release markers (HeadlessOracle, CITO_UI_HEADLESS, CITO_UI_RECEIPT_TIMEOUT,
+      CITO_ALLOW_HTTP_OIDC_LOOPBACK, CITO_UI_READER_TRACE, reader-show-ns) && isolated
+      signed-package smoke && cargo nextest run --locked --test native
+    refs:
+    - src/macos/MessageReaderView.swift
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    - bin/cito-native-darwin-arm64
+    - bin/cito-ui-darwin-arm64
+    depends_on:
+    - v115.fix-gate-3
+    agent: senior-engineer
 - id: v116
   name: 'V116 Domain C Remediation: Channels, Telegram, Webhooks & Built-in Plugins
     (B1-15, B1-16) [REQUIRES_SKILL: dse-closure]'
