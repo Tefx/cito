@@ -92095,7 +92095,7 @@ phases:
   - id: v116.plugin-claude
     name: 'Harden Built-in Claude Plugin: Profile Hooks, Dual-Config Atomic Commit,
       Token/ACK/Badge/Title Fixes (B1-16 Claude)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [B1-16 Claude Plugin (`plugins/claude/**`, `bin/cito-claude-hook.rs`,\
       \ `bin/cito-plugin-claude.rs`)]:\n  1. Bind non-default profile (`CITO_STATE_DIR`\
@@ -92136,10 +92136,12 @@ phases:
     depends_on:
     - v116.plugin-substrate-and-wake-lease
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-21T00:58:12.526449Z'
   - id: v116.plugin-antigravity
     name: 'Harden Built-in Antigravity Plugin: Workspace Attribution, PreInvocation,
       Jetbox Timeout & user_turn Clock (B1-16 Antigravity)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [B1-16 Antigravity Plugin (`plugins/antigravity/**`, `bin/cito-plugin-antigravity.rs`)]:\n\
       \  1. Fix `$HOME` and multi-root workspace attribution.\n  2. Perform CLI `PreInvocation`\
@@ -92173,10 +92175,12 @@ phases:
     depends_on:
     - v116.plugin-substrate-and-wake-lease
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-21T00:58:12.526884Z'
   - id: v116.plugin-codex
     name: 'Harden Built-in Codex Plugin: URL-Only MCP, Probe Readiness, require_open,
       Timestamps & Wake-Turn Ordering (B1-16 Codex)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [B1-16 Codex Plugin (`plugins/codex/**`, `bin/cito-plugin-codex.rs`)]:\n\
       \  1. Preserve external URL-only MCP configurations without clobbering them.\n\
@@ -92211,10 +92215,12 @@ phases:
     depends_on:
     - v116.plugin-substrate-and-wake-lease
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-21T00:58:12.527273Z'
   - id: v116.plugin-pi
     name: 'Harden Built-in Pi Plugin: Package Spec Matching, Encoded Dirs, Corrupt
       Cache, Incremental writtenBatch & Disconnect Guard (B1-16 Pi)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [B1-16 Pi Plugin (`plugins/pi/**`, `bin/cito-plugin-pi.rs`)]:\n\
       \  1. Support object and `~` home-relative package spec matching cleanly.\n\
@@ -92252,6 +92258,8 @@ phases:
     depends_on:
     - v116.plugin-substrate-and-wake-lease
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-21T00:58:12.527657Z'
   - id: v116.domain-c-tests-and-consolidation
     name: Add Domain C Integration Tests (B1-15, B1-16) & Run V116 Consolidation Barrier
     status: pending
