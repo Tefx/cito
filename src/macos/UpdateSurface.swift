@@ -116,7 +116,7 @@ final class UpdateSurface: NSView {
 
     private struct Presentation: Equatable {
         let update: UpdateState?
-        let pending: UpdateState.Progress?
+        let progress: UpdateState.Progress
         let error: String?
         let confirmation: Confirmation?
         let restart: String?
@@ -215,8 +215,15 @@ final class UpdateSurface: NSView {
         let state = companion.updateState
         let candidate = UpdateCandidate(state)
         if let confirmation, confirmation.candidate != candidate || companion.updateBusy { self.confirmation = nil }
-        let view = Presentation(update: state, pending: companion.pendingUpdateProgress,
-                                error: companion.updateOperationError ?? state?.error, confirmation: confirmation,
+        let error = companion.updateOperationError ?? state?.error
+        let progress: UpdateState.Progress
+        switch state?.progress {
+        case .staged: progress = companion.updateInstallOperationFailed ? .failed : .staged
+        case .verifying: progress = .verifying
+        case .installing: progress = .installing
+        default: progress = companion.pendingUpdateProgress ?? (error != nil ? .failed : state?.progress ?? .idle)
+        }
+        let view = Presentation(update: state, progress: progress, error: error, confirmation: confirmation,
                                 restart: companion.draftRestartRequest, retryInstall: companion.updateInstallFailed)
         guard rendered != view else {
             if let style = companion.testScrollerStyleOverride, detailsScroll?.scrollerStyle != style { layoutContent?() }
@@ -279,14 +286,6 @@ final class UpdateSurface: NSView {
         notes.toolTip = release.absoluteString
         check.isEnabled = !companion.updateBusy && confirmation == nil && view.restart == nil
 
-        let progress: UpdateState.Progress
-        switch state?.progress {
-        case .staged where companion.updateOperationError != nil: progress = .failed
-        case .staged: progress = .staged
-        case .verifying: progress = .verifying
-        case .installing: progress = .installing
-        default: progress = view.pending ?? (view.error != nil ? .failed : state?.progress ?? .idle)
-        }
         let available = candidate.map { "Update available (\($0.versionLabel))" } ?? "No update has been checked yet."
         let status: String
         switch progress {

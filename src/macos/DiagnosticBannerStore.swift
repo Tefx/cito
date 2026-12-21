@@ -51,8 +51,12 @@ extension Companion {
         }
     }
     var updateOperationError: String? { banners.updateFailure?.message }
+    var updateInstallOperationFailed: Bool {
+        let operation = banners.updateFailure?.owner?.op
+        return operation == "install_update" || operation == "confirm_staged_restart"
+    }
     var updateInstallFailed: Bool {
-        if let operation = banners.updateFailure?.owner?.op { return operation == "install_update" || operation == "confirm_staged_restart" }
+        if banners.updateFailure?.owner != nil { return updateInstallOperationFailed }
         return [.installing, .verifying, .staged].contains(failedUpdateStage)
     }
 
