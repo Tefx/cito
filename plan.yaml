@@ -93428,7 +93428,7 @@ phases:
     - crates/cito-native/tests/support/ui/oracle_e2e.rs
     - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
     depends_on:
-    - v117.transport-revision-omit-null
+    - v117.update-staged-precedence-fix
     agent: software-engineer
   - id: v117.gate
     name: 'Phase Gate (FULL): Verify Domain D Remediation (B1-20..B1-24) & Protected
@@ -93788,6 +93788,79 @@ phases:
 
       - `cargo test --locked --workspace --lib -- malformed_snapshot_pages_preserve_the_last_complete_observation`:
       1 passed, 0 failed.'
+  - id: v117.update-staged-precedence-fix
+    name: Fix B1-23 Staged Update Precedence Over Stale check_for_updates Timeout
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [B1-23 Staged Update Precedence vs. Stale Check Timeout]: `src/macos/UpdateSurface.swift:284`
+      (with `src/macos/CompanionReceipts.swift` and `src/macos/DiagnosticBannerStore.swift`)
+      — prevent a stale `check_for_updates` timeout or check-stage failure from overriding
+      an active daemon `.staged` update into `.failed` (`"Update failed"`), restoring
+      `ui::lazy_rendering` (`lazy_rendering.rs:398`). Only an explicit post-stage
+      install/restart failure (e.g. `install_update` / `confirm_staged_restart` /
+      restart failure tracked on the failure banner or op) may flip `.staged` to `.failed`
+      for `Retry Install`, preserving all post-stage `Retry Install` tests.
+
+      - Hard Guardrails: `ux/experience-rebuild` only (`main` untouched); version
+      `0.32.0` unchanged; zero integration-specific logic or `test_*` hooks in production
+      Swift; English-only/vendor-neutral copy.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Inspect `src/macos/UpdateSurface.swift:284` (`case .staged where companion.updateOperationError
+      != nil: progress = .failed`), `src/macos/DiagnosticBannerStore.swift:53-55`
+      (`updateOperationError` and `banners.updateFailure?.owner?.op` checking `"install_update"`
+      / `"confirm_staged_restart"`), and `src/macos/CompanionReceipts.swift:266` (`banners.updateFailure`
+      owner attribution on receipt timeout/error) so check-phase timeouts cannot surface
+      as staged-install failures while install/restart failures still transition `.staged`
+      -> `.failed` with `Retry Install`.
+
+
+      Boundary:
+
+      - Owner: frontend-engineer on branch ux/experience-rebuild only (diagnosed AppKit
+      regression fix).
+
+      - scope.allowed_paths: ["src/macos/UpdateSurface.swift", "src/macos/CompanionReceipts.swift",
+      "src/macos/DiagnosticBannerStore.swift"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/**", "plugins/**",
+      "bin/**"]
+
+      - Rollback class: git revert of worktree commit.
+
+
+      Admit:
+
+      - Both Swift `-O -warnings-as-errors` typechecks (debug `-DCITO_HEADLESS_ORACLE`
+      & release) and `cargo test --locked --test native -- ui::lazy_rendering` pass
+      with 0 failures while preserving post-stage `Retry Install` tests.
+
+
+      Recovery:
+
+      - Keep edits strictly scoped to `src/macos/UpdateSurface.swift`, `src/macos/CompanionReceipts.swift`,
+      and `src/macos/DiagnosticBannerStore.swift` without weakening `ui::lazy_rendering`
+      or post-stage `Retry Install` assertions.'
+    verification: Both Swift -O -warnings-as-errors typechecks (debug -DCITO_HEADLESS_ORACLE
+      & release) and cargo test --locked --test native -- ui::lazy_rendering pass
+      with 0 failures (preserving post-stage Retry Install tests).
+    refs:
+    - src/macos/UpdateSurface.swift
+    - src/macos/CompanionReceipts.swift
+    - src/macos/DiagnosticBannerStore.swift
+    depends_on:
+    - v117.transport-revision-omit-null
+    agent: frontend-engineer
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
