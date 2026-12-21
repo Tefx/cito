@@ -1285,6 +1285,85 @@ mod event_push_tests {
     }
 
     #[test]
+    fn event_push_renewal_preserves_rejections_and_only_challenges_read_success_bodies() {
+        let e = Events::new();
+        let node = e.listen("default");
+        let mut p = e.params();
+        p["ttlMs"] = json!(30_000);
+        let oversized = |mut post: Post| {
+            post.stream.write_all(b"HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 65537\r\n\r\n").unwrap();
+            post.stream.flush().unwrap();
+        };
+        thread::scope(|scope| {
+            scope.spawn(|| oversized(e.peer.accept()));
+            assert_eq!(
+                e.req("alice", "events/subscribe", p.clone())["error"]["code"],
+                -32027
+            );
+        });
+        let id = e.subscribe(p, true)["result"]["id"].clone();
+        assert!(id.is_string());
+        let ok = e.send(&node, "accepted");
+        oversized(e.peer.accept());
+        assert_eq!(e.row(&ok, "delivered")["attempts"], 1);
+        let limited = e.send(&node, "limited");
+        let post = e.peer.accept();
+        assert_eq!(e.subscribe(e.params(), true)["result"]["id"], id);
+        let now = now_ms();
+        post.reply(429, Value::Null, Some(60));
+        let retry = e.row(&limited, "pending");
+        assert_eq!(retry["last_status"], 429);
+        assert!(n(&retry, "next_retry_ms") >= now + 60_000);
+        let gone = e.send(&node, "gone");
+        let post = e.peer.accept();
+        assert_eq!(e.subscribe(e.params(), true)["result"]["id"], id);
+        post.reply(410, Value::Null, None);
+        assert_eq!(e.row(&gone, "failed")["last_status"], 410);
+        assert_eq!(
+            e.hub
+                .inner
+                .db
+                .query("SELECT status FROM hub_event_subscriptions", &[])
+                .unwrap()[0]["status"],
+            "inactive"
+        );
+        e.row(&limited, "failed");
+    }
+
+    #[test]
+    fn event_push_rechecks_signal_and_subscription_expiry_during_tls() {
+        for expire in [
+            "UPDATE hub_signals SET created_ms=0",
+            "UPDATE hub_event_subscriptions SET expires_at_ms=0",
+        ] {
+            let e = Events::new();
+            let node = e.listen("default");
+            assert!(e.subscribe(e.params(), true)["result"]["id"].is_string());
+            e.send(&node, "expire before POST");
+            let mut socket = accept_test_client(&e.peer.listener).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut tls = rustls::ServerConnection::new(e.peer.tls.clone()).unwrap();
+            assert!(tls.read_tls(&mut socket).unwrap() > 0);
+            tls.process_new_packets().unwrap();
+            e.hub.inner.db.execute(expire, &[]).unwrap();
+            let mut stream = rustls::Stream::new(&mut tls, &mut socket);
+            match stream.read(&mut [0; 1]) {
+                Ok(0) => (),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::UnexpectedEof
+                            | std::io::ErrorKind::ConnectionReset
+                            | std::io::ErrorKind::BrokenPipe
+                    ) => {}
+                result => panic!("Expected connection closure before the HTTP request: {result:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn event_push_terminal_backoff_and_generation_fences() {
         let e = Events::new();
         let node = e.listen("default");
@@ -2053,6 +2132,107 @@ fn signal_cutoff_respects_zero_and_nanosecond_expiry_boundaries() {
     for (age_ns, cutoff) in [(0, i64::MIN), (1, 100), (2_000_000, 99), (2_000_001, 98)] {
         assert_eq!(signal_cutoff(&json!({"max_age":age_ns}), 100), cutoff);
     }
+}
+
+#[test]
+fn stale_channel_revision_keeps_the_live_reader_across_admin_operations() -> Result<(), String> {
+    let f = Fixture::new();
+    let owner = principal("alice");
+    f.load_channels(&["sample"])?;
+    f.bind("sample", &owner, "primary")?;
+    let old = f.hub.channel_list(&owner)?["channels"][0].clone();
+    f.hub.rpc(
+        "human_channels_configure",
+        &json!({"plugin_id":"sample","display_label":"New"}),
+        Some(&owner),
+    )?;
+    f.hub.set_channels_active(true);
+    let process = f.hub.ensure_process(&f.hub.plugin("sample")?)?;
+    for (op, mut params) in [
+        (
+            "human_channels_configure",
+            json!({"hub_config":{"credential":"replacement"}}),
+        ),
+        (
+            "human_channels_configure",
+            json!({"inbound_mode":"outbound_only"}),
+        ),
+        (
+            "human_channel_disconnect",
+            json!({"reset_hub":true,"expected_authority":owner,"expected_service_identity":old["service_identity"]}),
+        ),
+        (
+            "human_channel_pair_start",
+            json!({"hub_config":{"credential":"replacement"}}),
+        ),
+        ("human_channel_pair_cancel", json!({"reset_hub":true})),
+        ("human_channels_test", json!({})),
+        ("human_channel_poll", json!({})),
+    ] {
+        params["plugin_id"] = json!("sample");
+        params["expected_channel_binding"] = old["channel_binding_revision"].clone();
+        let error = f.hub.rpc(op, &params, Some(&owner)).unwrap_err();
+        assert!(error.starts_with("CHANNEL_AUTHORITY_MISMATCH:"), "{error}");
+        assert!(process.alive(), "{op} stopped the worker");
+    }
+    Ok(())
+}
+
+#[test]
+fn delivery_permits_expire_on_personal_edits_and_local_deferral_preserves_attempts(
+) -> Result<(), String> {
+    let f = Fixture::new();
+    let owner = principal("alice");
+    f.load_channels(&["sample"])?;
+    f.bind("sample", &owner, "primary")?;
+    f.publish(
+        &listener_id(s(&owner, "principal_id"), "human", "default"),
+        "parts",
+    )?;
+    let plugin = f.hub.plugin("sample")?;
+    f.hub.set_channels_active(true);
+    f.hub.ensure_process(&plugin)?;
+    let mut send = f.hub.reserve_deliveries(&plugin)?.remove(0);
+    assert!(send["binding_generation"].is_number());
+    send["op"] = json!("delivery_check");
+    let permit = || f.hub.plugin_frame("sample", &send).unwrap()["allowed"].clone();
+    assert_eq!(permit(), true);
+    let db = &f.hub.inner.db;
+    f.hub.rpc(
+        "human_channels_configure",
+        &json!({"plugin_id":"sample","display_label":"Changed"}),
+        Some(&owner),
+    )?;
+    assert_eq!(permit(), false);
+    db.execute("UPDATE hub_channel_deliveries SET attempts=5", &[])?;
+    let start = now_ms();
+    f.hub.delivery_result("sample",&json!({"delivery_id":send["delivery_id"],"ok":false,"retryable":true,"deferred":true,"retry_after":30}))?;
+    let row = db
+        .query("SELECT * FROM hub_channel_deliveries", &[])?
+        .remove(0);
+    assert_eq!(row["attempts"], 5);
+    assert_eq!(row["status"], "failed");
+    assert!(n(&row, "next_retry_ms") >= start + 30_000);
+    Ok(())
+}
+
+#[test]
+fn storage_contention_is_not_a_terminal_reply_rejection() -> Result<(), String> {
+    let f = Fixture::new();
+    let frame = json!({"op":"inbound_reply","update_id":"42","external_chat_id":"room","external_user_id":"user","text":"Hello"});
+    let send = || f.hub.plugin_frame("sample", &frame).unwrap();
+    f.hub.inner.db.execute("PRAGMA busy_timeout=1", &[])?;
+    let other = Database::open(&f.dir.join("hub.sqlite"))?;
+    other.execute("BEGIN IMMEDIATE", &[])?;
+    let busy = send();
+    other.execute("ROLLBACK", &[])?;
+    assert_eq!(busy["retryable"], true);
+    assert_eq!(busy["ok"], false);
+    let terminal = send();
+    assert_eq!(terminal["ok"], false);
+    assert!(terminal.get("retryable").is_none());
+    assert!(s(&terminal, "error").starts_with("FORBIDDEN:"));
+    Ok(())
 }
 
 #[test]

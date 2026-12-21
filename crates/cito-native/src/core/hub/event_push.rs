@@ -197,30 +197,23 @@ fn signing_key(secret: &str) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 fn signed_post(
-    client: &EgressClient,
-    url: &Url,
     key: &[u8],
     sub: &str,
     id: &str,
     body: &[u8],
-    cancelled: &dyn Fn() -> bool,
+    post: impl FnOnce(&[(&str, &str)]) -> io::Result<EgressResponse>,
 ) -> io::Result<EgressResponse> {
     let ts = (now_ms() / 1000).to_string();
     let mut input = format!("{id}.{ts}.").into_bytes();
     input.extend_from_slice(body);
     let signature = format!("v1,{}", B64.encode(protocol::hmac_sha256(key, &input)));
-    client.post_cancellable(
-        url,
-        &[
-            ("Content-Type", "application/json"),
-            ("webhook-id", id),
-            ("webhook-timestamp", &ts),
-            ("webhook-signature", &signature),
-            ("X-MCP-Subscription-Id", sub),
-        ],
-        body,
-        cancelled,
-    )
+    post(&[
+        ("Content-Type", "application/json"),
+        ("webhook-id", id),
+        ("webhook-timestamp", &ts),
+        ("webhook-signature", &signature),
+        ("X-MCP-Subscription-Id", sub),
+    ])
 }
 fn detach(c: &Connection, row: &Value) -> Result<Option<Value>, String> {
     let Some(node) = kv_row(c, s(row, "node_id"))? else {
@@ -334,13 +327,16 @@ fn subscribe(
     let challenge = random_id("")?;
     let body = json!({"type":"verification","challenge":challenge}).to_string();
     match signed_post(
-        &push.client,
-        &key.url,
         &signing,
         &key.id,
         &random_id("msg_verification_")?,
         body.as_bytes(),
-        &|| closed.load(Ordering::Acquire),
+        |headers| {
+            push.client
+                .post_cancellable(&key.url, headers, body.as_bytes(), &|| {
+                    closed.load(Ordering::Acquire)
+                })
+        },
     ) {
         Ok(EgressResponse::Success(bytes))
             if serde_json::from_slice::<Value>(&bytes)
@@ -647,25 +643,43 @@ fn post_event(
     // connect or TLS handshake. Unlisten/removal cascades it away even when issued
     // by a different database connection. No DB guard survives the predicate.
     let reader = Connection::open_readonly(&hub.inner.data_dir.join("hub.sqlite"))?;
+    let check = format!("SELECT 1 {DUE} AND d.event_id=? AND d.status='in_flight' AND d.attempts=? AND s.node_id=? AND s.binding_generation=?");
     let cancelled = || {
-        hub.inner.closed.load(Ordering::Acquire) || !matches!(one(&reader, "SELECT 1 FROM hub_event_deliveries d JOIN hub_event_subscriptions s USING(subscription_id)
-            WHERE d.event_id=? AND d.status='in_flight' AND s.node_id=? AND s.binding_generation=?
-            AND s.status='active' AND s.expires_at_ms>?", &[json!(message_id), row["node_id"].clone(), row["binding_generation"].clone(), json!(now_ms())]), Ok(Some(_)))
+        if hub.inner.closed.load(Ordering::Acquire) {
+            return true;
+        }
+        let Ok(config) = stream_config(&reader, SIGNALS) else {
+            return true;
+        };
+        let now = now_ms();
+        !matches!(
+            one(
+                &reader,
+                &check,
+                &[
+                    json!(now),
+                    json!(signal_cutoff(&config, now)),
+                    json!(message_id),
+                    row["attempts"].clone(),
+                    row["node_id"].clone(),
+                    row["binding_generation"].clone()
+                ]
+            ),
+            Ok(Some(_))
+        )
     };
     let response = match s(row, "delivery_mode") {
         SIGNED | ADMIN_SIGNED => signed_post(
-            &push.client,
-            &url,
             &secret,
             s(row, "subscription_id"),
             message_id,
             body,
-            &cancelled,
+            |headers| push.client.post_status(&url, headers, body, &cancelled),
         ),
         BEARER => {
             let token =
                 std::str::from_utf8(&secret).map_err(|_| "Invalid stored event credential")?;
-            push.client.post_cancellable(
+            push.client.post_status(
                 &url,
                 &[
                     ("Content-Type", "application/json"),
@@ -683,7 +697,7 @@ fn deliver(hub: &HubEngine, job: &Value) -> Result<(), String> {
     let db = &hub.inner.db;
     let snap=db.read(|c|{
         let now=now_ms();let cutoff=signal_cutoff(&stream_config(c,SIGNALS)?,now);
-        one(c,&format!("SELECT s.*,d.signal_id,g.created_ms AS signal_created_ms,CAST(g.data AS TEXT) AS data,strftime('%Y-%m-%dT%H:%M:%fZ',g.created_ms/1000.0,'unixepoch') AS timestamp {DUE} AND d.event_id=? AND d.status='in_flight' AND d.attempts=? AND s.node_id=? AND s.binding_generation=?"), &[json!(now),json!(cutoff),job["event_id"].clone(),job["attempts"].clone(),job["node_id"].clone(),job["binding_generation"].clone()]).and_then(|r|match r {
+        one(c,&format!("SELECT s.*,d.signal_id,d.attempts,g.created_ms AS signal_created_ms,CAST(g.data AS TEXT) AS data,strftime('%Y-%m-%dT%H:%M:%fZ',g.created_ms/1000.0,'unixepoch') AS timestamp {DUE} AND d.event_id=? AND d.status='in_flight' AND d.attempts=? AND s.node_id=? AND s.binding_generation=?"), &[json!(now),json!(cutoff),job["event_id"].clone(),job["attempts"].clone(),job["node_id"].clone(),job["binding_generation"].clone()]).and_then(|r|match r {
             Some(r) if current_node(c,&r)? => Ok(Some(r)), _=>Ok(None)})
     })?;
     let Some(row) = snap else { return Ok(()) };
@@ -701,6 +715,10 @@ fn deliver(hub: &HubEngine, job: &Value) -> Result<(), String> {
     let frame = db.transaction(|c| {
         if !current_node(c, &row)? { return Ok(None); }
         let now = now_ms();
+        // A renewal changes the expiry, not the destination. A credential rotation
+        // can inherit a successful receipt but not an old rejection.
+        let Some(current) = one(c, "SELECT expires_at_ms,secret_b64,delivery_mode FROM hub_event_subscriptions WHERE subscription_id=? AND node_id=? AND binding_generation=? AND status='active'", &[row["subscription_id"].clone(),row["node_id"].clone(),row["binding_generation"].clone()])? else { return Ok(None); };
+        if !matches!(outcome, Outcome::Accepted) && (current["secret_b64"] != row["secret_b64"] || current["delivery_mode"] != row["delivery_mode"]) { return Ok(None); }
         let attempt = n(job,"attempts");
         let (mut status, http, attempts, next) = match outcome {
             Outcome::Accepted => ("delivered", None, attempt, 0),
@@ -710,15 +728,11 @@ fn deliver(hub: &HubEngine, job: &Value) -> Result<(), String> {
         };
         if status == "pending" {
             let cutoff = signal_cutoff(&stream_config(c,SIGNALS)?, next);
-            if attempts >= 5 || next >= n(&row,"expires_at_ms") || n(&row,"signal_created_ms") < cutoff { status="failed"; }
+            if attempts >= 5 || next >= n(&current,"expires_at_ms") || n(&row,"signal_created_ms") < cutoff { status="failed"; }
         }
-        // A concurrent renewal may replace credentials. Accept a genuine delivery receipt,
-        // but never let a failure from the previous destination configuration deactivate it.
         let changed = c.execute("UPDATE hub_event_deliveries SET status=?,last_status=?,attempts=?,next_retry_ms=?,updated_at_ms=?
-            WHERE event_id=? AND attempts=? AND status='in_flight' AND EXISTS(
-            SELECT 1 FROM hub_event_subscriptions s WHERE s.subscription_id=hub_event_deliveries.subscription_id
-            AND s.node_id=? AND s.binding_generation=? AND (s.updated_at_ms=? OR ?) AND s.status='active')",
-            &[json!(status), json!(http), json!(attempts), json!(next), json!(now), job["event_id"].clone(), job["attempts"].clone(), row["node_id"].clone(), row["binding_generation"].clone(), row["updated_at_ms"].clone(), json!(i64::from(status=="delivered"))])?;
+            WHERE event_id=? AND attempts=? AND status='in_flight'",
+            &[json!(status), json!(http), json!(attempts), json!(next), json!(now), job["event_id"].clone(), job["attempts"].clone()])?;
         if changed>0 && http==Some(410){
             c.execute("UPDATE hub_event_subscriptions SET status='inactive' WHERE subscription_id=?", &[row["subscription_id"].clone()])?;
             c.execute("UPDATE hub_event_deliveries SET status='failed' WHERE subscription_id=? AND status IN ('pending','in_flight')", &[row["subscription_id"].clone()])?;

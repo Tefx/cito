@@ -549,81 +549,87 @@ impl<R: Read> Read for ResponseBody<R> {
 pub(super) fn read_response<R: Read>(stream: R) -> io::Result<HttpResponse<R>> {
     let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
     let mut reader = BufReader::new(stream);
+    // Interim and final headers share a byte budget and a single buffered reader.
     let mut headers = reader.by_ref().take(HEADER_LIMIT);
     let mut line = String::new();
-    if headers.read_line(&mut line)? == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            super::http_boundary::PEER_CLOSED,
-        ));
-    }
-    let truncated = || invalid("Truncated or oversized HTTP headers");
-    if !line.ends_with('\n') {
-        return Err(truncated());
-    }
-    let mut parts = line.split_whitespace();
-    if !matches!(parts.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
-        return Err(invalid("Invalid HTTP version"));
-    }
-    let status = parts
-        .next()
-        .filter(|s| s.len() == 3)
-        .and_then(|s| s.parse::<u16>().ok())
-        .filter(|s| (100..600).contains(s))
-        .ok_or_else(|| invalid("Invalid HTTP status"))?;
-    let mut length = None;
-    let mut chunked = false;
-    let mut event_stream = None;
-    let mut retry_after = None;
     loop {
         line.clear();
-        headers.read_line(&mut line)?;
+        if headers.read_line(&mut line)? == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                super::http_boundary::PEER_CLOSED,
+            ));
+        }
+        let truncated = || invalid("Truncated or oversized HTTP headers");
         if !line.ends_with('\n') {
             return Err(truncated());
         }
-        if matches!(line.as_str(), "\r\n" | "\n") {
-            break;
+        let mut parts = line.split_whitespace();
+        if !matches!(parts.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
+            return Err(invalid("Invalid HTTP version"));
         }
-        let (name, value) = line
-            .split_once(':')
-            .ok_or_else(|| invalid("Invalid HTTP header"))?;
-        if name.eq_ignore_ascii_case("content-length") {
-            let n = value
-                .trim()
-                .parse::<u64>()
-                .map_err(|_| invalid("Invalid Content-Length"))?;
-            if length.replace(n).is_some() {
-                return Err(invalid("Duplicate Content-Length"));
+        let status = parts
+            .next()
+            .filter(|s| s.len() == 3)
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|s| (100..600).contains(s))
+            .ok_or_else(|| invalid("Invalid HTTP status"))?;
+        let mut length = None;
+        let mut chunked = false;
+        let mut event_stream = None;
+        let mut retry_after = None;
+        loop {
+            line.clear();
+            headers.read_line(&mut line)?;
+            if !line.ends_with('\n') {
+                return Err(truncated());
             }
-        } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            if chunked || !value.trim().eq_ignore_ascii_case("chunked") {
-                return Err(invalid("Invalid Transfer-Encoding"));
+            if matches!(line.as_str(), "\r\n" | "\n") {
+                break;
             }
-            chunked = true;
-        } else if name.eq_ignore_ascii_case("retry-after") {
-            retry_after = Some(value.trim().to_owned());
-        } else if name.eq_ignore_ascii_case("content-type") {
-            event_stream = Some(
-                event_stream.is_none()
-                    && value.split(';').next().is_some_and(|media| {
-                        media.trim().eq_ignore_ascii_case("text/event-stream")
-                    }),
-            );
+            let (name, value) = line
+                .split_once(':')
+                .ok_or_else(|| invalid("Invalid HTTP header"))?;
+            if name.eq_ignore_ascii_case("content-length") {
+                let n = value
+                    .trim()
+                    .parse::<u64>()
+                    .map_err(|_| invalid("Invalid Content-Length"))?;
+                if length.replace(n).is_some() {
+                    return Err(invalid("Duplicate Content-Length"));
+                }
+            } else if name.eq_ignore_ascii_case("transfer-encoding") {
+                if chunked || !value.trim().eq_ignore_ascii_case("chunked") {
+                    return Err(invalid("Invalid Transfer-Encoding"));
+                }
+                chunked = true;
+            } else if name.eq_ignore_ascii_case("retry-after") {
+                retry_after = Some(value.trim().to_owned());
+            } else if name.eq_ignore_ascii_case("content-type") {
+                event_stream = Some(
+                    event_stream.is_none()
+                        && value.split(';').next().is_some_and(|media| {
+                            media.trim().eq_ignore_ascii_case("text/event-stream")
+                        }),
+                );
+            }
         }
+        let framing = match (chunked, length, status) {
+            (true, Some(_), _) => return Err(invalid("Conflicting HTTP body framing")),
+            (_, _, 101) => return Err(invalid("HTTP protocol upgrades are not supported")),
+            (_, _, 100..=199) => continue,
+            (_, _, 204 | 304) => Framing::Length(0),
+            (true, None, _) => Framing::Chunked(Chunks::default()),
+            (false, Some(n), _) => Framing::Length(n),
+            (false, None, _) => Framing::CloseDelimited,
+        };
+        return Ok(HttpResponse {
+            status,
+            event_stream: event_stream.unwrap_or(false),
+            retry_after,
+            body: ResponseBody { reader, framing },
+        });
     }
-    let framing = match (chunked, length, status) {
-        (true, Some(_), _) => return Err(invalid("Conflicting HTTP body framing")),
-        (_, _, 100..=199 | 204 | 304) => Framing::Length(0),
-        (true, None, _) => Framing::Chunked(Chunks::default()),
-        (false, Some(n), _) => Framing::Length(n),
-        (false, None, _) => Framing::CloseDelimited,
-    };
-    Ok(HttpResponse {
-        status,
-        event_stream: event_stream.unwrap_or(false),
-        retry_after,
-        body: ResponseBody { reader, framing },
-    })
 }
 
 pub(super) fn exchange<'a>(
@@ -788,7 +794,7 @@ impl EgressClient {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> io::Result<EgressResponse> {
-        self.post_with_options(url, headers, body, None, |d| resolve(url, d))
+        self.post_with_options(url, headers, body, None, true, |d| resolve(url, d))
     }
 
     /// Like [`Self::post`], but aborts with `ConnectionAborted` when `cancelled` returns true.
@@ -799,7 +805,22 @@ impl EgressClient {
         body: &[u8],
         cancelled: &dyn Fn() -> bool,
     ) -> io::Result<EgressResponse> {
-        self.post_with_options(url, headers, body, Some(cancelled), |d| resolve(url, d))
+        self.post_with_options(url, headers, body, Some(cancelled), true, |d| {
+            resolve(url, d)
+        })
+    }
+
+    /// Settle on the final status and headers without consuming a success body.
+    pub(super) fn post_status(
+        &self,
+        url: &url::Url,
+        headers: &[(&str, &str)],
+        body: &[u8],
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<EgressResponse> {
+        self.post_with_options(url, headers, body, Some(cancelled), false, |d| {
+            resolve(url, d)
+        })
     }
 
     #[cfg(test)]
@@ -810,7 +831,7 @@ impl EgressClient {
         body: &[u8],
         lookup: impl FnOnce(HttpDeadline<'_>) -> io::Result<Vec<SocketAddr>>,
     ) -> io::Result<EgressResponse> {
-        self.post_with_options(url, headers, body, None, lookup)
+        self.post_with_options(url, headers, body, None, true, lookup)
     }
 
     fn post_with_options(
@@ -819,6 +840,7 @@ impl EgressClient {
         headers: &[(&str, &str)],
         body: &[u8],
         cancelled: Option<&dyn Fn() -> bool>,
+        read_body: bool,
         lookup: impl FnOnce(HttpDeadline<'_>) -> io::Result<Vec<SocketAddr>>,
     ) -> io::Result<EgressResponse> {
         let start = Instant::now();
@@ -862,7 +884,11 @@ impl EgressClient {
             },
         )?;
         let outcome = if (200..300).contains(&response.status) {
-            EgressResponse::Success(response.read_body(64 * 1024)?)
+            EgressResponse::Success(if read_body {
+                response.read_body(64 * 1024)?
+            } else {
+                Vec::new()
+            })
         } else {
             EgressResponse::Rejected {
                 status: response.status,

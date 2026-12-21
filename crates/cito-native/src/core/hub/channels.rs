@@ -243,6 +243,7 @@ impl HubEngine {
                 Ok(())
             };
             let (cfg, changed, mode_changed) = self.inner.db.transaction(|c| {
+                check_binding(c)?;
                 let (old, state) = service(c, id)?;
                 if let Some(expected) = expected {
                     check_identity(expected, &old)?;
@@ -349,6 +350,7 @@ impl HubEngine {
             return Ok(result);
         }
         if op == "human_channel_poll" {
+            self.inner.db.read(check_binding)?;
             self.tick_channels()?;
             return Ok(json!({"ok":true}));
         }
@@ -439,7 +441,10 @@ impl HubEngine {
         // Reap the old credential reader before replacing service identity; retain
         // the live process on re-pair so its destination cooldown is not lost.
         if changed {
+            // A pairing callback can supersede the captured binding during preparation.
+            self.inner.db.read(check_binding)?;
             self.stop_process(id)?;
+            self.wake_worker();
         }
         let result = prepared?;
         if result["ok"] != true {

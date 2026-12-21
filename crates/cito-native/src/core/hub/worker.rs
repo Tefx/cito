@@ -376,6 +376,8 @@ impl HubEngine {
             }
             Value::Null
         }),
+        "delivery_check" => return Some(json!({"op":"delivery_permit", "delivery_id":frame["delivery_id"],
+            "allowed":self.inner.channels_active.load(Ordering::Acquire) && self.inner.db.read(|c| Self::delivery_allowed(c,id,frame)).unwrap_or(false)})),
         "delivered"=>self.delivery_result(id,frame),
         "pair_redeem"=>self.redeem(id,frame),
         "inbound_reply"=>self.inbound_reply(id,frame),
@@ -388,15 +390,26 @@ impl HubEngine {
             Ok(v) => Some(v),
             Err(err) => {
                 eprintln!("cito hub plugin {id}: {err}");
-                match s(frame, "op") {
-                    "pair_redeem" => {
-                        Some(json!({"op":"pair_ack","code":frame["code"],"ok":false,"error":err}))
+                let mut ack = match s(frame, "op") {
+                    "pair_redeem" => json!({"op":"pair_ack","code":frame["code"],"ok":false}),
+                    "inbound_reply" | "chat_started" => {
+                        json!({"op":"reply_ack","update_id":frame["update_id"],"ok":false})
                     }
-                    "inbound_reply" | "chat_started" => Some(
-                        json!({"op":"reply_ack","update_id":frame["update_id"],"ok":false,"error":err}),
-                    ),
-                    _ => None,
+                    _ => return None,
+                };
+                // SQLite errors, including failures at BEGIN and COMMIT, are not
+                // business rejections and must not advance an inbound cursor.
+                if crate::core::http_boundary::legacy_hub_error(&err)
+                    .0
+                    .status()
+                    >= 500
+                {
+                    ack["retryable"] = json!(true);
+                    ack["error"] = json!("Channel storage temporarily unavailable");
+                } else {
+                    ack["error"] = json!(err);
                 }
+                Some(ack)
             }
         }
     }

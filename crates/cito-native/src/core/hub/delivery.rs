@@ -2,6 +2,27 @@
 use super::*;
 
 impl HubEngine {
+    // A queued delivery can outlive the binding, the inbox policy or its reservation.
+    // Apply the same fence at handoff and when a worker asks to start another part.
+    pub(super) fn delivery_allowed(
+        c: &Connection,
+        id: &str,
+        frame: &Value,
+    ) -> Result<bool, String> {
+        let Some(current) = one(c, "SELECT s.subject,s.sender_principal_id,b.principal_id FROM hub_channel_deliveries d JOIN hub_signals s ON s.seq=d.seq JOIN hub_human_channels b ON b.plugin_id=d.plugin_id AND b.principal_id=d.principal_id WHERE d.plugin_id=? AND d.reservation_id=? AND d.status='in_flight' AND b.enabled=1 AND b.binding_generation=? AND s.acked_at_ms IS NULL", &[json!(id),frame["delivery_id"].clone(),frame["binding_generation"].clone()])? else { return Ok(false); };
+        let node = subject_target(s(&current, "subject")).ok_or("Invalid delivery subject")?;
+        Ok(kv_row(c, node)?.is_none_or(|row| {
+            let reg = parse(&row, "value");
+            reg["human_paused"] != true
+                && reg["state"] != "UNLISTENED"
+                && principal_ids_equal(s(&row, "principal_id"), s(&current, "principal_id"))
+                && (s(&row, "scope") != "self"
+                    || principal_ids_equal(
+                        s(&row, "principal_id"),
+                        s(&current, "sender_principal_id"),
+                    ))
+        }))
+    }
     pub(super) fn replay(
         &self,
         plugin: &ChannelPlugin,
@@ -12,16 +33,8 @@ impl HubEngine {
         for _ in 0..32 {
             let send = self.inner.db.transaction(|c| {
                 let Some(send) = Self::reserve(c, plugin, 1)?.pop() else { return Ok(None); };
-                let node = s(&send["signal"]["to"], "listener_id");
                 let token = &send["delivery_id"];
-                let current = one(c, "SELECT s.sender_principal_id,b.principal_id FROM hub_channel_deliveries d JOIN hub_signals s ON s.seq=d.seq JOIN hub_human_channels b ON b.plugin_id=d.plugin_id AND b.principal_id=d.principal_id WHERE d.plugin_id=? AND d.reservation_id=? AND d.status='in_flight' AND b.enabled=1 AND s.acked_at_ms IS NULL", &[json!(plugin.id),token.clone()])?;
-                let registration = kv_row(c, node)?;
-                let allowed = current.is_some_and(|current| registration.as_ref().is_none_or(|row| {
-                    let reg = parse(row, "value");
-                    reg["human_paused"] != true && reg["state"] != "UNLISTENED"
-                        && principal_ids_equal(s(row,"principal_id"), s(&current,"principal_id"))
-                        && (s(row,"scope") != "self" || principal_ids_equal(s(row,"principal_id"), s(&current,"sender_principal_id")))
-                }));
+                let allowed = Self::delivery_allowed(c, &plugin.id, &send)?;
                 if !allowed {
                     if send["unsettled_retry"] == true {
                         Self::release_unsettled_reservation(c, &plugin.id, token)?;
@@ -74,7 +87,7 @@ impl HubEngine {
         if capacity == 0 {
             return Ok(sends);
         }
-        c.query_while("SELECT principal_id,owner_user,user_config_json,last_delivered_seq FROM hub_human_channels WHERE plugin_id=? AND enabled=1", &[json!(plugin.id)], |b| {
+        c.query_while("SELECT principal_id,owner_user,user_config_json,last_delivered_seq,binding_generation FROM hub_human_channels WHERE plugin_id=? AND enabled=1", &[json!(plugin.id)], |b| {
             let config = parse(&b, "user_config_json");
             if !ready(plugin, &config, "user") { return Ok(true); }
             let (node, reg) = find_human(c, &b)?;
@@ -139,7 +152,7 @@ impl HubEngine {
                 let mut payload = data;
                 payload["created_at_ms"] = row["created_ms"].clone();
                 payload["to"] = json!({"listener_id":node});
-                let mut frame = json!({"op":"deliver","seq":row["seq"],"claim_until_ms":reserved_ms+60_000,"already_sent_ids":already_sent_ids,"delivery_id":token,"principal_id":b["principal_id"],"user":b["owner_user"],"config":config,"signal":payload});
+                let mut frame = json!({"op":"deliver","seq":row["seq"],"claim_until_ms":reserved_ms+60_000,"already_sent_ids":already_sent_ids,"delivery_id":token,"binding_generation":b["binding_generation"],"principal_id":b["principal_id"],"user":b["owner_user"],"config":config,"signal":payload});
                 match prior.as_ref().map(|row| s(row, "status")) {
                     Some("failed") => frame["retry_safe"] = json!(true),
                     Some("in_flight") => frame["unsettled_retry"] = json!(true),
@@ -180,14 +193,15 @@ impl HubEngine {
                     return Ok(Value::Null);
                 }
             }
-            let not_sent = effect == Ok(false) && f["retryable"] == true
-                && matches!(s(f, "error"), "Outbound queue is full" | "Delivery reservation expired before send" | "Delivery stopped before send");
+            // Older workers only identified local backpressure by its diagnostic.
+            let not_sent = effect == Ok(false) && f["retryable"] == true && f["ok"] != true
+                && (f["deferred"] == true || matches!(s(f, "error"), "Outbound queue is full" | "Delivery reservation expired before send" | "Delivery stopped before send"));
             let (status, retry_at, error, attempts_spent, reservation) = if let Err(reason) = effect {
                 ("effect_unknown", 0, json!(reason), 0, Some(token))
             } else if invalid_ids {
                 ("effect_unknown", 0, json!("Channel returned invalid delivery message IDs"), 0, Some(token))
             } else if not_sent {
-                ("failed", now + 2000, f["error"].clone(), 0, None)
+                ("failed", retry_time(f, 0, now), f["error"].clone(), 0, None)
             } else {
                 let (status, retry_at) = delivery_transition(f, n(&row, "attempts").max(0), now);
                 let error = match status {
@@ -380,16 +394,15 @@ pub(super) fn delivery_transition(frame: &Value, attempts: i64, now: i64) -> (&'
     } else if frame.get("retryable").is_some_and(|retry| *retry != true) || attempts >= 5 {
         ("failed_permanent", 0)
     } else {
-        (
-            "failed",
-            now.saturating_add(
-                (2_000_i64 << attempts.clamp(0, 5)).min(60_000).max(
-                    frame["retry_after"]
-                        .as_u64()
-                        .map(|seconds| seconds.saturating_mul(1000).min(i64::MAX as u64) as i64)
-                        .unwrap_or(0),
-                ),
-            ),
-        )
+        ("failed", retry_time(frame, attempts, now))
     }
+}
+
+fn retry_time(frame: &Value, attempts: i64, now: i64) -> i64 {
+    let delay = frame["retry_after"]
+        .as_u64()
+        .unwrap_or(0)
+        .saturating_mul(1000)
+        .min(i64::MAX as u64) as i64;
+    now.saturating_add((2_000_i64 << attempts.clamp(0, 5)).min(60_000).max(delay))
 }

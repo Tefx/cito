@@ -144,6 +144,9 @@ struct DeliverySnapshot {
 struct OutboundState {
     cooldowns: HashMap<(String, String), Instant>,
     in_flight: HashSet<(String, String)>,
+    available: Arc<std::sync::Condvar>,
+    // Only the serial delivery lane requests a permit; stdin supplies the answer.
+    permit: Option<(String, mpsc::Sender<bool>)>,
     active_bot: Option<(String, String)>,
     unsettled: Option<DeliverySnapshot>,
 }
@@ -230,13 +233,31 @@ impl OutboundState {
             .and_then(|(id, name)| (id == bot_id).then_some(name.as_str()))
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FailureKind {
+    Rejected,
+    ChatUnavailable,
+    Retry,
+    Deferred,
+    Unknown,
+}
 #[derive(Clone, Debug)]
 struct ApiFailure {
     message: String,
     status: Option<u16>,
-    retryable: bool,
-    effect_unknown: bool,
+    kind: FailureKind,
     retry_after: Option<u64>,
+}
+impl ApiFailure {
+    fn retryable(&self) -> bool {
+        matches!(self.kind, FailureKind::Retry | FailureKind::Deferred)
+    }
+    fn deferred(message: &str) -> Self {
+        Self {
+            kind: FailureKind::Deferred,
+            ..Self::from(message)
+        }
+    }
 }
 impl std::fmt::Display for ApiFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -248,8 +269,7 @@ impl From<String> for ApiFailure {
         Self {
             message,
             status: None,
-            retryable: false,
-            effect_unknown: false,
+            kind: FailureKind::Rejected,
             retry_after: None,
         }
     }
@@ -328,27 +348,30 @@ fn transport_failure(
     use std::io::ErrorKind::{AddrNotAvailable, ConnectionRefused};
     use ureq::ErrorKind::*;
     // Never include the underlying error or URL: Telegram puts the token in the path.
-    let (reason, retryable, effect_unknown) = match kind {
-        Dns => ("dns lookup failed", true, false),
-        ConnectionFailed => ("connection failed", true, false),
-        InvalidUrl | UnknownScheme | InsecureRequestHttpsOnly => ("invalid URL", false, false),
-        TooManyRedirects => ("too many redirects", false, false),
-        Io if matches!(io_kind, Some(ConnectionRefused | AddrNotAvailable)) => {
-            ("connection failed", true, false)
+    let (reason, kind) = match kind {
+        Dns => ("dns lookup failed", FailureKind::Retry),
+        ConnectionFailed => ("connection failed", FailureKind::Retry),
+        InvalidUrl | UnknownScheme | InsecureRequestHttpsOnly => {
+            ("invalid URL", FailureKind::Rejected)
         }
-        // The request may have reached the server. Polling can retry, but sends cannot.
-        _ => (
-            "network I/O or timeout",
-            method == "getUpdates",
-            method == "sendMessage",
-        ),
+        TooManyRedirects => ("too many redirects", FailureKind::Rejected),
+        Io if matches!(io_kind, Some(ConnectionRefused | AddrNotAvailable)) => {
+            ("connection failed", FailureKind::Retry)
+        }
+        _ => ("network I/O or timeout", incomplete_outcome(method)),
     };
     ApiFailure {
         message: format!("Telegram {method} request failed ({reason})"),
         status: None,
-        retryable,
-        effect_unknown,
+        kind,
         retry_after: None,
+    }
+}
+fn incomplete_outcome(method: &str) -> FailureKind {
+    match method {
+        "sendMessage" => FailureKind::Unknown,
+        "getUpdates" => FailureKind::Retry,
+        _ => FailureKind::Rejected,
     }
 }
 fn api(config: &Value, method: &str, body: Value) -> std::result::Result<Value, ApiFailure> {
@@ -365,13 +388,7 @@ fn api_with_timeout(
     body: Value,
     timeout: Duration,
 ) -> std::result::Result<Value, ApiFailure> {
-    let token = str_at(config, "botToken").ok_or_else(|| ApiFailure {
-        message: "Bot Token is required".into(),
-        status: None,
-        retryable: false,
-        effect_unknown: false,
-        retry_after: None,
-    })?;
+    let token = str_at(config, "botToken").ok_or("Bot Token is required")?;
     let base = str_at(config, "apiBaseUrl")
         .unwrap_or("https://api.telegram.org")
         .trim_end_matches('/');
@@ -390,19 +407,17 @@ fn api_with_timeout(
             } else {
                 Value::Null
             };
-            let is_5xx = (500..=599).contains(&status);
-            // A gateway error without a Telegram rejection does not settle the send.
-            let effect_unknown = method == "sendMessage"
-                && (!complete || (is_5xx && !(v["ok"] == false && v["error_code"] == status)));
-            return Err(ApiFailure {
-                message: format!("Telegram {method} HTTP {status}: {}", rejection_detail(&v)),
-                status: Some(status),
-                retryable: !effect_unknown && (matches!(status, 408 | 429) || is_5xx),
-                effect_unknown,
-                retry_after: (status == 429)
-                    .then(|| v["parameters"]["retry_after"].as_u64())
-                    .flatten(),
-            });
+            let mut error = rejection(method, "HTTP", status, &v);
+            // A gateway error without a matching Telegram rejection must not
+            // authorize either a Hub retry or a plain-text fallback POST.
+            if method == "sendMessage"
+                && (!complete
+                    || (matches!(status, 400 | 408 | 500..=599)
+                        && !(v["ok"] == false && v["error_code"] == status)))
+            {
+                error.kind = FailureKind::Unknown;
+            }
+            return Err(error);
         }
         Err(ureq::Error::Transport(e)) => {
             let io_kind = std::error::Error::source(&e)
@@ -413,22 +428,26 @@ fn api_with_timeout(
     };
     let status = Some(response.status());
     let mut bytes = Vec::new();
+    // A single oversized update needs a complete bounded JSON envelope, never
+    // an update_id scraped from a truncated prefix or nested message.
+    const LIMIT: usize = 1_048_576;
+    let single = method == "getUpdates" && body["limit"] == 1;
+    let limit = if single { 2 * LIMIT } else { LIMIT };
     let read = response
         .into_reader()
-        .take(1_048_577)
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes);
-    if read.is_err() && bytes.len() <= 1_048_576 {
+    if read.is_err() {
         return Err(ApiFailure {
             message: format!(
                 "Telegram {method} transport read was incomplete (network I/O or timeout)"
             ),
             status,
-            retryable: method == "getUpdates",
-            effect_unknown: method == "sendMessage",
+            kind: incomplete_outcome(method),
             retry_after: None,
         });
     }
-    let parsed = if bytes.len() <= 1_048_576 {
+    let parsed = if bytes.len() <= limit {
         serde_json::from_slice::<Value>(&bytes).ok()
     } else {
         None
@@ -436,107 +455,142 @@ fn api_with_timeout(
     let v = match parsed {
         Some(value) => value,
         None if method == "getUpdates" => {
-            if body["limit"].as_u64().unwrap_or(25) > 1 {
+            if !single && bytes.len() > LIMIT {
                 let mut single = body;
                 single["limit"] = json!(1);
                 return api(config, method, single);
             }
-            // The bounded prefix normally contains update_id before the large message.
-            let prefix = String::from_utf8_lossy(&bytes);
-            let update = prefix
-                .split_once("\"update_id\"")
-                .and_then(|(_, rest)| rest.split_once(':'))
-                .map(|(_, rest)| {
-                    rest.trim_start()
-                        .chars()
-                        .take_while(|c| c.is_ascii_digit())
-                        .collect::<String>()
-                })
-                .and_then(|id| id.parse::<u64>().ok())
-                .ok_or_else(|| ApiFailure {
-                    message: "Telegram getUpdates response has no parseable update_id".into(),
-                    status: None,
-                    retryable: true,
-                    effect_unknown: false,
-                    retry_after: None,
-                })?;
-            eprintln!(
-                "Telegram getUpdates: skipping oversized or malformed single update {update}"
-            );
-            return Ok(json!([{"update_id":update}]));
+            return Err(invalid_updates());
         }
         None => {
             return Err(ApiFailure {
                 message: format!("Telegram {method} response was incomplete"),
                 status,
-                retryable: false,
-                effect_unknown: method == "sendMessage",
+                kind: incomplete_outcome(method),
                 retry_after: None,
             })
         }
     };
-    api_result(method, v).map_err(|mut error| {
+    let mut result = api_result(method, v).map_err(|mut error| {
         error.status = error.status.or(status);
         error
-    })
+    })?;
+    if single && bytes.len() > LIMIT {
+        if result.as_array().is_none_or(|batch| batch.len() != 1) {
+            return Err(invalid_updates());
+        }
+        let update = &mut result[0];
+        eprintln!(
+            "Telegram getUpdates: skipping oversized or malformed single update {}",
+            update["update_id"]
+        );
+        // Preserve the timestamp for rollover detection but do not route an oversized payload.
+        update["message"] = json!({"date":update["message"]["date"]});
+    }
+    Ok(result)
+}
+
+fn invalid_updates() -> ApiFailure {
+    ApiFailure {
+        kind: FailureKind::Retry,
+        ..ApiFailure::from(
+            "Telegram getUpdates response has no parseable update_id or valid update payload",
+        )
+    }
+}
+
+const POLL_LIMIT: usize = 25;
+fn valid_update(update: &Value) -> bool {
+    // Offsets must fit Telegram's positive signed integer domain after increment.
+    if update["update_id"]
+        .as_u64()
+        .is_none_or(|n| n >= i32::MAX as u64)
+    {
+        return false;
+    }
+    let Some(m) = update.get("message") else {
+        // A previous allowed_updates setting can leave other updates in the queue.
+        return update
+            .as_object()
+            .is_some_and(|o| o.iter().any(|(k, v)| k != "update_id" && v.is_object()));
+    };
+    m["chat"]["id"].is_i64()
+        && m.get("from").is_none_or(|from| from["id"].is_i64())
+        && m["chat"].get("type").is_none_or(Value::is_string)
+        && m.get("date").is_none_or(Value::is_u64)
+        && ["text", "caption"]
+            .iter()
+            .all(|key| m.get(*key).is_none_or(Value::is_string))
 }
 
 // Remote descriptions can contain request data, including credentials.
-fn rejection_detail(response: &Value) -> &'static str {
+fn rejection(method: &str, source: &str, status: u16, response: &Value) -> ApiFailure {
     let detail = str_at(response, "description")
         .unwrap_or("")
         .to_ascii_lowercase();
-    if detail.contains("chat not found") {
-        "Bad Request: chat not found"
+    let chat_error = if detail.contains("chat not found") {
+        Some("Bad Request: chat not found")
     } else if detail.contains("can't initiate") {
-        "Bot can't initiate conversation"
+        Some("Bot can't initiate conversation")
     } else if detail.contains("blocked by the user") {
-        "Bot blocked by the user"
+        Some("Bot blocked by the user")
     } else if detail.contains("user is deactivated") {
-        "The user is deactivated"
+        Some("The user is deactivated")
     } else {
-        "Telegram rejected the request"
+        None
+    };
+    ApiFailure {
+        message: format!(
+            "Telegram {method} {source} {status}: {}",
+            chat_error.unwrap_or("Telegram rejected the request")
+        ),
+        status: Some(status),
+        kind: match status {
+            408 | 429 | 500..=599 => FailureKind::Retry,
+            400 | 403 if chat_error.is_some() => FailureKind::ChatUnavailable,
+            _ => FailureKind::Rejected,
+        },
+        retry_after: (status == 429)
+            .then(|| response["parameters"]["retry_after"].as_u64())
+            .flatten(),
     }
 }
 
 fn api_result(method: &str, mut v: Value) -> std::result::Result<Value, ApiFailure> {
     if v["ok"] != true {
-        let Some(code) = v["error_code"].as_u64().filter(|_| v["ok"] == false) else {
+        let Some(code) = v["error_code"]
+            .as_u64()
+            .and_then(|code| u16::try_from(code).ok())
+            .filter(|_| v["ok"] == false)
+        else {
             return Err(ApiFailure {
                 message: format!("Telegram {method} response is missing a valid outcome"),
                 status: None,
-                retryable: method == "getUpdates",
-                effect_unknown: method == "sendMessage",
+                kind: incomplete_outcome(method),
                 retry_after: None,
             });
         };
-        let status = u16::try_from(code).ok();
-        let is_5xx = (500..=599).contains(&code);
-        return Err(ApiFailure {
-            message: format!("Telegram {method} API {code}: {}", rejection_detail(&v)),
-            status,
-            retryable: matches!(code, 408 | 429) || is_5xx,
-            effect_unknown: false,
-            retry_after: (code == 429)
-                .then(|| v["parameters"]["retry_after"].as_u64())
-                .flatten(),
-        });
+        return Err(rejection(method, "API", code, &v));
     }
-    if method == "getUpdates" && !v["result"].is_array() {
-        return Err(ApiFailure {
-            message: "Telegram getUpdates result must be an array".into(),
-            status: None,
-            retryable: true,
-            effect_unknown: false,
-            retry_after: None,
-        });
+    if method == "getUpdates" {
+        let batch = v["result"].as_array_mut().ok_or_else(invalid_updates)?;
+        if batch.len() > POLL_LIMIT || !batch.iter().all(valid_update) {
+            return Err(invalid_updates());
+        }
+        batch.sort_by_key(|u| u["update_id"].as_u64());
+        batch.dedup();
+        if batch
+            .windows(2)
+            .any(|pair| pair[0]["update_id"] == pair[1]["update_id"])
+        {
+            return Err(invalid_updates());
+        }
     }
     if method == "sendMessage" && v["result"]["message_id"].as_u64().is_none_or(|id| id == 0) {
         return Err(ApiFailure {
             message: "Telegram message_id is missing".into(),
             status: None,
-            retryable: false,
-            effect_unknown: true,
+            kind: FailureKind::Unknown,
             retry_after: None,
         });
     }
@@ -1341,6 +1395,37 @@ fn control_budget(deadline: u64) -> Result<Duration> {
     }
     Ok(Duration::from_millis(remaining))
 }
+fn check_delivery(
+    req: &Value,
+    state: Option<&Arc<Mutex<OutboundState>>>,
+    timeout: Duration,
+    emit: &mut impl FnMut(&Value) -> io::Result<()>,
+) -> std::result::Result<(), ApiFailure> {
+    // Legacy Hubs do not issue generation-bound reservations.
+    let Some(generation) = req.get("binding_generation") else {
+        return Ok(());
+    };
+    let state = state.ok_or("Missing delivery state")?;
+    let id = str_at(req, "delivery_id").ok_or("Missing delivery ID")?;
+    let (tx, rx) = mpsc::channel();
+    state
+        .lock()
+        .map_err(|_| "Outbound state unavailable")?
+        .permit = Some((id.into(), tx));
+    let check = json!({"op":"delivery_check","delivery_id":id,"binding_generation":generation});
+    let allowed =
+        emit(&check).is_ok() && rx.recv_timeout(timeout.min(Duration::from_secs(2))) == Ok(true);
+    state
+        .lock()
+        .map_err(|_| "Outbound state unavailable")?
+        .permit = None;
+    if !allowed {
+        return Err(ApiFailure::deferred(
+            "Channel binding changed or could not be confirmed",
+        ));
+    }
+    Ok(())
+}
 fn send_message(
     config: &Value,
     chat: &str,
@@ -1348,6 +1433,7 @@ fn send_message(
     entities: &[MessageEntity],
     budget: Duration,
     state: Option<&Arc<Mutex<OutboundState>>>,
+    mut authorize: impl FnMut(Duration) -> std::result::Result<(), ApiFailure>,
 ) -> std::result::Result<String, ApiFailure> {
     let started = Instant::now();
     let destination = state.zip(bot_identity(config).map(|bot| (bot, chat.to_owned())));
@@ -1359,8 +1445,7 @@ fn send_message(
                 message: "Telegram sendMessage waiting for destination cooldown or active send"
                     .into(),
                 status: cooldown.map(|_| 429),
-                retryable: true,
-                effect_unknown: false,
+                kind: FailureKind::Deferred,
                 retry_after: Some(cooldown.unwrap_or(1)),
             });
         }
@@ -1370,29 +1455,24 @@ fn send_message(
     if !entities.is_empty() {
         body["entities"] = Value::Array(entities.iter().map(MessageEntity::wire).collect());
     }
-    let remaining = budget.saturating_sub(started.elapsed());
-    let mut result = if remaining.is_zero() {
-        Err(ApiFailure {
-            message: "Telegram sendMessage deadline exceeded before send".into(),
-            status: None,
-            retryable: true,
-            effect_unknown: false,
-            retry_after: None,
-        })
-    } else {
+    let mut post = |body| {
+        authorize(budget.saturating_sub(started.elapsed()))?;
+        let remaining = budget.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(ApiFailure::deferred(
+                "Telegram sendMessage deadline exceeded before send",
+            ));
+        }
         api_with_timeout(config, "sendMessage", body, remaining)
     };
+    let mut result = post(body);
     if !entities.is_empty()
-        && result.as_ref().is_err_and(|error| {
-            error.status == Some(400) && !error.effect_unknown && !unstarted_chat_error(error)
-        })
+        && result
+            .as_ref()
+            .is_err_and(|error| error.status == Some(400) && error.kind == FailureKind::Rejected)
     {
         // Telegram rejected this request without sending it. Keep the same destination slot.
-        let body = plain_body();
-        let remaining = budget.saturating_sub(started.elapsed());
-        if !remaining.is_zero() {
-            result = api_with_timeout(config, "sendMessage", body, remaining);
-        }
+        result = post(plain_body());
     }
     if let Some((state, key)) = destination {
         if let Ok(mut s) = state.lock() {
@@ -1400,6 +1480,7 @@ fn send_message(
                 s.record_cooldown(&key.0, chat, wait);
             }
             s.in_flight.remove(&key);
+            s.available.notify_all();
         }
     }
     result.map(|r| r["message_id"].to_string())
@@ -1412,23 +1493,39 @@ fn send(
     state: Option<&Arc<Mutex<OutboundState>>>,
 ) -> std::result::Result<(), ApiFailure> {
     for text in plain_chunks(text) {
-        send_message(config, chat, text, &[], control_budget(deadline)?, state)?;
+        loop {
+            let result = send_message(
+                config,
+                chat,
+                text,
+                &[],
+                control_budget(deadline)?,
+                state,
+                |_| Ok(()),
+            );
+            let Err(error) = result else {
+                break;
+            };
+            let Some(state) = state.filter(|_| error.kind == FailureKind::Deferred) else {
+                return Err(error);
+            };
+            let key = (bot_identity(config).unwrap_or_default(), chat.to_owned());
+            let mut guard = state.lock().map_err(|_| "Outbound state unavailable")?;
+            let available = guard.available.clone();
+            while guard.in_flight.contains(&key) || guard.remaining_cooldown(&key.0, chat).is_some()
+            {
+                let mut wait = control_budget(deadline)?;
+                if let Some(until) = guard.cooldowns.get(&key) {
+                    wait = wait.min(until.saturating_duration_since(Instant::now()));
+                }
+                guard = available
+                    .wait_timeout(guard, wait)
+                    .map_err(|_| "Outbound state unavailable")?
+                    .0;
+            }
+        }
     }
     Ok(())
-}
-fn unstarted_chat_error(error: &ApiFailure) -> bool {
-    if !matches!(error.status, Some(400 | 403)) {
-        return false;
-    }
-    let lower = error.message.to_ascii_lowercase();
-    [
-        "chat not found",
-        "can't initiate",
-        "blocked by the user",
-        "user is deactivated",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
 }
 #[cfg(test)]
 fn delivery(config: &Value, req: &Value, state: Option<&Arc<Mutex<OutboundState>>>) -> Value {
@@ -1468,11 +1565,7 @@ fn delivery_with_emit(
     };
     let mut retain_snapshot = false;
     let unknown = |message: &str| ApiFailure {
-        effect_unknown: true,
-        ..ApiFailure::from(message)
-    };
-    let retry = |message: &str| ApiFailure {
-        retryable: true,
+        kind: FailureKind::Unknown,
         ..ApiFailure::from(message)
     };
     let result = (|| -> std::result::Result<(), ApiFailure> {
@@ -1492,7 +1585,7 @@ fn delivery_with_emit(
                         .outcome
                         .as_ref()
                         .err()
-                        .is_none_or(|error| !error.effect_unknown)
+                        .is_none_or(|error| error.kind != FailureKind::Unknown)
                     && snapshot.sent_msg_ids.starts_with(&ids)
             }) {
                 ids.clone_from(&snapshot.sent_msg_ids);
@@ -1513,14 +1606,16 @@ fn delivery_with_emit(
                 || snapshot
                     .outcome
                     .as_ref()
-                    .is_err_and(|error| error.effect_unknown)
+                    .is_err_and(|error| error.kind == FailureKind::Unknown)
         }) {
             return Err(unknown(
                 "The Hub has not confirmed the previous Telegram send",
             ));
         }
         if same_key.is_none() && snapshot.is_some_and(|snapshot| !snapshot.pipe_reported) {
-            return Err(retry("A Telegram delivery outcome is still unsettled"));
+            return Err(ApiFailure::deferred(
+                "A Telegram delivery outcome is still unsettled",
+            ));
         }
         retain_snapshot = same_key.is_some();
         drop(outbound);
@@ -1531,7 +1626,9 @@ fn delivery_with_emit(
             return Err("Delivery reservation deadline is required".into());
         }
         if budget_ms() == 0 {
-            return Err(retry("Delivery reservation expired before send"));
+            return Err(ApiFailure::deferred(
+                "Delivery reservation expired before send",
+            ));
         }
         let from = &signal["from"];
         let legacy_header = format!("Cito · {}", sender_line(from, None));
@@ -1593,7 +1690,9 @@ fn delivery_with_emit(
             };
             let budget = budget_ms();
             if budget == 0 {
-                return Err(retry("Delivery reservation expired before send"));
+                return Err(ApiFailure::deferred(
+                    "Delivery reservation expired before send",
+                ));
             }
             match send_message(
                 config,
@@ -1602,11 +1701,12 @@ fn delivery_with_emit(
                 &entities,
                 Duration::from_millis(budget.min(25_000)),
                 state,
+                |remaining| check_delivery(req, state, remaining, &mut emit_frame),
             ) {
                 Ok(id) => ids.push(id),
                 Err(mut error) => {
-                    retain_snapshot |= error.effect_unknown;
-                    if !error.effect_unknown && unstarted_chat_error(&error) {
+                    retain_snapshot |= error.kind == FailureKind::Unknown;
+                    if error.kind == FailureKind::ChatUnavailable {
                         let target = state
                             .and_then(|state| {
                                 state
@@ -1624,7 +1724,9 @@ fn delivery_with_emit(
             if chunks.peek().is_some() {
                 let progress = json!({"op":"delivered","delivery_id":req["delivery_id"],"progress":true,"external_msg_ids":ids});
                 if emit_frame(&progress).is_err() {
-                    return Err(retry("Could not report Telegram delivery progress"));
+                    return Err(ApiFailure::deferred(
+                        "Could not report Telegram delivery progress",
+                    ));
                 }
             }
         }
@@ -1654,8 +1756,9 @@ fn delivery_frame(
 ) -> Value {
     let error = outcome.as_ref().err();
     json!({"op":"delivered","delivery_id":req["delivery_id"],"acknowledge_settlement":true,
-        "ok":outcome.is_ok(),"retryable":error.is_some_and(|e| e.retryable),
-        "effect_unknown":error.is_some_and(|e| e.effect_unknown),"external_msg_id":ids.last(),
+        "ok":outcome.is_ok(),"retryable":error.is_some_and(ApiFailure::retryable),
+        "deferred":error.is_some_and(|e| e.kind == FailureKind::Deferred),
+        "effect_unknown":error.is_some_and(|e| e.kind == FailureKind::Unknown),"external_msg_id":ids.last(),
         "external_msg_ids":ids,"error":error.map(|e| &e.message),"retry_after":error.and_then(|e| e.retry_after)})
 }
 
@@ -1719,7 +1822,7 @@ fn rpc(config: &Value, req: &Value, state: Option<&Arc<Mutex<OutboundState>>>) -
             } else {
                 &e.message
             };
-            json!({"op":"rpc_result","req_id":req["req_id"],"ok":false,"error":error,"effect_unknown":e.effect_unknown,"retry_after":e.retry_after})
+            json!({"op":"rpc_result","req_id":req["req_id"],"ok":false,"error":error,"effect_unknown":e.kind == FailureKind::Unknown,"retry_after":e.retry_after})
         }
     }
 }
@@ -1818,16 +1921,7 @@ mod control_tests {
             );
             assert_eq!(reply["ok"], true, "{reply}");
 
-            let mut runtime = Runtime {
-                outbound: Outbound::new(OutboundState::default()),
-                config: config.clone(),
-                inbound_mode: "primary".into(),
-                cursor: 0,
-                last_update_ms: 0,
-                pending: VecDeque::new(),
-                reply_chats: HashMap::new(),
-                pair_chats: HashMap::new(),
-            };
+            let mut runtime = Runtime::new(config.clone(), mpsc::channel().0);
             let update = |text| json!({"message":{"chat":{"type":"private","id":123},"from":{"id":123},"text":text}});
             runtime.update(&update("/start cito-code"), 1).unwrap();
             runtime
@@ -1842,8 +1936,12 @@ mod control_tests {
 
 struct Pending {
     cursor: u64,
-    key: Option<String>,
-    done: bool,
+    outcome: UpdateOutcome,
+}
+enum UpdateOutcome {
+    Awaiting(String),
+    Retry,
+    Done,
 }
 type OutboundRequest = (Value, Value);
 const OUTBOUND_QUEUE_CAPACITY: usize = 64;
@@ -1851,11 +1949,13 @@ const OUTBOUND_QUEUE_CAPACITY: usize = 64;
 struct Outbound {
     deliveries: mpsc::SyncSender<OutboundRequest>,
     control: mpsc::SyncSender<OutboundRequest>,
+    feedback: mpsc::SyncSender<(Value, String, String)>,
+    feedback_pending: usize,
     state: Arc<Mutex<OutboundState>>,
 }
 impl Outbound {
-    fn new(state: OutboundState) -> Self {
-        let state = Arc::new(Mutex::new(state));
+    fn new(events: mpsc::Sender<Event>) -> Self {
+        let state = Arc::new(Mutex::new(OutboundState::default()));
         fn worker(state: Arc<Mutex<OutboundState>>) -> mpsc::SyncSender<OutboundRequest> {
             let (tx, rx) = mpsc::sync_channel::<OutboundRequest>(OUTBOUND_QUEUE_CAPACITY);
             if let Err(error) = std::thread::Builder::new().spawn(move || {
@@ -1874,17 +1974,6 @@ impl Outbound {
                                 state.on_acked(&config, &request);
                             }
                         }
-                        "_send" => {
-                            if let Err(error) = send(
-                                &config,
-                                str_at(&request, "chat").unwrap_or(""),
-                                str_at(&request, "text").unwrap_or(""),
-                                request["control_deadline_ms"].as_u64().unwrap_or(0),
-                                Some(&state),
-                            ) {
-                                eprintln!("Telegram confirmation: {error}");
-                            }
-                        }
                         _ => {
                             let _ = try_emit(&rpc(&config, &request, Some(&state)));
                         }
@@ -1896,10 +1985,33 @@ impl Outbound {
             }
             tx
         }
+        // A confirmation may wait for a destination slot. Keep it off both the
+        // control path and the delivery lane that must release that slot.
+        let (feedback, rx) = mpsc::sync_channel::<(Value, String, String)>(OUTBOUND_QUEUE_CAPACITY);
+        let shared = state.clone();
+        if let Err(error) = std::thread::Builder::new().spawn(move || {
+            while let Ok((config, chat, text)) = rx.recv() {
+                if let Err(error) = send(&config, &chat, &text, now_ms() + 60_000, Some(&shared)) {
+                    eprintln!("Telegram confirmation: {error}");
+                }
+                let _ = events.send(Event::FeedbackDone);
+            }
+        }) {
+            eprintln!("Cannot start Telegram feedback worker: {error}");
+        }
         Self {
             deliveries: worker(Arc::clone(&state)),
             control: worker(Arc::clone(&state)),
+            feedback,
+            feedback_pending: 0,
             state,
+        }
+    }
+    fn confirm(&mut self, config: &Value, chat: String, text: String) {
+        if self.feedback.try_send((config.clone(), chat, text)).is_ok() {
+            self.feedback_pending += 1;
+        } else {
+            eprintln!("Telegram confirmation worker unavailable");
         }
     }
     fn submit(&self, config: &Value, mut request: Value) {
@@ -1909,36 +2021,6 @@ impl Outbound {
         ) {
             let _ = self.deliveries.try_send((config.clone(), request));
             return;
-        }
-        // Resumes may already be complete; only send_message applies cooldown to them.
-        if request["op"] == "deliver"
-            && request["unsettled_retry"] != true
-            && request["retry_safe"] != true
-            && request["attempt_spent"] != true
-            && !request["already_sent_ids"]
-                .as_array()
-                .is_some_and(|ids| ids.iter().any(|v| id(v).is_some()))
-        {
-            if let (Some(bot), Some(chat)) =
-                (bot_identity(config), str_at(&request["config"], "chatId"))
-            {
-                if let Some(wait_secs) = self
-                    .state
-                    .lock()
-                    .ok()
-                    .and_then(|mut s| s.remaining_cooldown(&bot, chat))
-                {
-                    let failure = ApiFailure {
-                        retryable: true,
-                        retry_after: Some(wait_secs),
-                        ..ApiFailure::from(
-                            "Telegram sendMessage rate limited; waiting for retry_after cooldown",
-                        )
-                    };
-                    emit(&delivery_frame(&request, &[], &Err(failure)));
-                    return;
-                }
-            }
         }
         request["control_deadline_ms"] = json!(now_ms() + 8000);
         let tx = if request["op"] == "deliver" {
@@ -1950,12 +2032,15 @@ impl Outbound {
             if request["op"] == "deliver" {
                 let unsettled = request["unsettled_retry"] == true;
                 let failure = ApiFailure {
-                    retryable: !unsettled,
-                    effect_unknown: unsettled,
+                    kind: if unsettled {
+                        FailureKind::Unknown
+                    } else {
+                        FailureKind::Deferred
+                    },
                     ..ApiFailure::from("Outbound queue is full")
                 };
                 emit(&delivery_frame(&request, &[], &Err(failure)));
-            } else if request["op"] != "_send" {
+            } else {
                 emit(
                     &json!({"op":"rpc_result","req_id":request["req_id"],"ok":false,"error":"Outbound queue is full"}),
                 );
@@ -1974,9 +2059,24 @@ struct Runtime {
     pair_chats: HashMap<String, (String, String)>,
 }
 impl Runtime {
+    fn new(config: Value, events: mpsc::Sender<Event>) -> Self {
+        Self {
+            outbound: Outbound::new(events),
+            config,
+            inbound_mode: "primary".into(),
+            cursor: 0,
+            last_update_ms: 0,
+            pending: VecDeque::new(),
+            reply_chats: HashMap::new(),
+            pair_chats: HashMap::new(),
+        }
+    }
     fn can_poll(&self) -> bool {
         self.inbound_mode != "outbound_only"
             && self.pending.is_empty()
+            // Each update can produce at most one confirmation. Reserve the full
+            // next batch before polling, without blocking stdin on a full queue.
+            && self.outbound.feedback_pending + POLL_LIMIT <= OUTBOUND_QUEUE_CAPACITY
             && str_at(&self.config, "botToken").is_some()
     }
 
@@ -1992,7 +2092,11 @@ impl Runtime {
     }
     fn save_with_rollover(&mut self, rollover: bool) {
         let mut cursor = self.cursor;
-        while self.pending.front().map(|p| p.done).unwrap_or(false) {
+        while self
+            .pending
+            .front()
+            .is_some_and(|p| matches!(p.outcome, UpdateOutcome::Done))
+        {
             if let Some(p) = self.pending.pop_front() {
                 cursor = cursor.max(p.cursor);
             }
@@ -2006,82 +2110,85 @@ impl Runtime {
             emit(&frame);
         }
     }
-    fn done(&mut self, key: &str) {
+    fn settle(&mut self, key: &str, ack: &Value) -> bool {
+        let retry = ack["ok"] != true && ack["duplicate"] != true && ack["retryable"] == true;
         for p in &mut self.pending {
-            if p.key.as_deref() == Some(key) {
-                p.done = true;
+            if matches!(&p.outcome,UpdateOutcome::Awaiting(k) if k == key) {
+                p.outcome = if retry {
+                    UpdateOutcome::Retry
+                } else {
+                    UpdateOutcome::Done
+                };
             }
         }
         self.save();
+        // Drain later ACKs before re-polling from the first uncommitted update.
+        // The Hub deduplicates any successful replies beyond that gap.
+        if !self
+            .pending
+            .iter()
+            .any(|p| matches!(p.outcome, UpdateOutcome::Awaiting(_)))
+        {
+            self.pending.clear();
+        }
+        !retry && ack["duplicate"] != true
     }
     fn updates(&mut self, updates: Value, rollover_probe: bool) {
-        let Some(mut updates) = updates.as_array().cloned() else {
+        let Value::Array(mut updates) = updates else {
             return;
         };
-        updates.sort_by_key(|u| u["update_id"].as_u64().unwrap_or(0));
-        let max_id = updates.iter().filter_map(|u| u["update_id"].as_u64()).max();
+        let date_ms = |u: &Value| {
+            u["message"]["date"]
+                .as_u64()
+                .unwrap_or(0)
+                .saturating_mul(1000)
+        };
         let rollover = rollover_probe
             && self.cursor > 0
             && self.pending.is_empty()
-            && max_id.is_some_and(|m| m < self.cursor)
             && updates.iter().any(|u| {
-                let date = u["message"]["date"]
-                    .as_u64()
-                    .unwrap_or(0)
-                    .saturating_mul(1000);
-                date > self.last_update_ms
+                u["update_id"].as_u64().is_some_and(|n| n < self.cursor)
+                    && date_ms(u) > self.last_update_ms
             });
         if rollover {
-            // Telegram resets update_id after ~1 week of inactivity.
+            // A stale high ID must neither hide the reset nor raise the new offset.
+            updates.retain(|u| date_ms(u) > self.last_update_ms);
             self.cursor = 0;
             self.reply_chats.clear();
             self.pair_chats.clear();
             self.last_update_ms = updates
                 .iter()
-                .filter_map(|u| u["message"]["date"].as_u64())
-                .map(|date| date.saturating_mul(1000).min(now_ms()))
+                .map(date_ms)
                 .max()
-                .unwrap_or_else(now_ms);
+                .unwrap_or_default()
+                .min(now_ms());
             // Reset the Hub deduplication floor before any reply from this batch.
             self.save_with_rollover(true);
         }
         for u in updates {
-            let Some(n) = u["update_id"].as_u64() else {
-                eprintln!("Ignoring update without update_id");
-                continue;
-            };
-            let Some(next) = n.checked_add(1) else {
-                eprintln!("Ignoring update with overflowing update_id");
-                continue;
-            };
-            if n < self.cursor || self.pending.iter().any(|p| p.cursor == next) {
+            // api_result validated, sorted and deduplicated the entire batch.
+            let n = u["update_id"].as_u64().expect("validated update_id");
+            if n < self.cursor {
                 continue;
             }
-            let date = u["message"]["date"]
-                .as_u64()
-                .unwrap_or(0)
-                .saturating_mul(1000);
+            let date = date_ms(&u);
             self.last_update_ms = self.last_update_ms.max(if date == 0 {
                 now_ms()
             } else {
                 date.min(now_ms())
             });
-            self.pending.push_back(Pending {
-                cursor: next,
-                key: None,
-                done: true,
-            });
-            let result = self.update(&u, n);
-            match result {
-                Ok(Some(key)) => {
-                    if let Some(p) = self.pending.back_mut() {
-                        p.key = Some(key);
-                        p.done = false;
-                    }
+            let outcome = match self.update(&u, n) {
+                Ok(Some(key)) => UpdateOutcome::Awaiting(key),
+                Ok(None) => UpdateOutcome::Done,
+                Err(e) => {
+                    eprintln!("Telegram update {n}: {e}");
+                    UpdateOutcome::Done
                 }
-                Ok(None) => {}
-                Err(e) => eprintln!("Telegram update {n}: {e}"),
-            }
+            };
+            self.pending.push_back(Pending {
+                cursor: n + 1,
+                outcome,
+            });
         }
         self.save();
     }
@@ -2094,6 +2201,10 @@ impl Runtime {
             return Ok(None);
         }
         let (chat, user) = (chat.to_string(), user.to_string());
+        if m.get("external_reply").is_some() {
+            self.outbound.confirm(&self.config,chat,"Reply failed: This quote is from another chat. Reply directly to a notification in this chat.".into());
+            return Ok(None);
+        }
         let thread = m
             .get("reply_to_message")
             .map(|reply| {
@@ -2167,7 +2278,9 @@ impl Runtime {
             );
             return Ok(Some(key));
         }
-        if [
+        if !m["contact"].is_null() || !m["location"].is_null() {
+            self.outbound.confirm(&self.config,chat,"Reply failed: Contact and location attachments are not supported. Send a text message instead.".into());
+        } else if [
             "photo",
             "document",
             "voice",
@@ -2179,10 +2292,7 @@ impl Runtime {
         .iter()
         .any(|key| !m[*key].is_null())
         {
-            self.outbound.submit(
-                &self.config,
-                json!({"op":"_send","chat":chat,"text":"Reply failed: Attachments without text are not supported; send a text message or add a caption."}),
-            );
+            self.outbound.confirm(&self.config,chat,"Reply failed: Attachments without text are not supported; send a text message or add a caption.".into());
         }
         Ok(None)
     }
@@ -2216,6 +2326,13 @@ impl Runtime {
                     self.pair_chats.clear();
                 }
             }
+            "delivery_permit" => {
+                if let Ok(mut state) = self.outbound.state.lock() {
+                    if let Some((_, tx)) = state.permit.take_if(|(id, _)| r["delivery_id"] == *id) {
+                        let _ = tx.send(r["allowed"] == true);
+                    }
+                }
+            }
             "format_pair" if self.inbound_mode == "outbound_only" => emit(&json!({
                 "op":"rpc_result","req_id":r["req_id"],"ok":false,
                 "error":"Pair on the Primary Hub, or link or enter a destination here."
@@ -2226,24 +2343,20 @@ impl Runtime {
             "reply_ack" => {
                 if let Some(key) = id(&r["update_id"]) {
                     if let Some(chat) = self.reply_chats.remove(&key) {
-                        if r["ok"] != true && r["duplicate"] != true {
+                        if self.settle(&key, &r) && r["ok"] != true {
                             let text = format!(
                                 "Reply failed: {}",
                                 str_at(&r, "error").unwrap_or("Target unavailable")
                             );
-                            self.outbound.submit(
-                                &self.config,
-                                json!({"op":"_send","chat":chat,"text":text}),
-                            );
+                            self.outbound.confirm(&self.config, chat, text);
                         }
-                        self.done(&key);
                     }
                 }
             }
             "pair_ack" => {
                 if let Some(code) = str_at(&r, "code") {
                     if let Some((chat, key)) = self.pair_chats.remove(code) {
-                        if r["duplicate"] != true {
+                        if self.settle(&key, &r) {
                             let text = if r["ok"] == true {
                                 let owner = str_at(&r, "owner_user")
                                     .map(|u| u.trim_start_matches('@'))
@@ -2253,12 +2366,8 @@ impl Runtime {
                             } else {
                                 "Could not pair this account. Check the code or request a new one from the Primary Hub.".into()
                             };
-                            self.outbound.submit(
-                                &self.config,
-                                json!({"op":"_send","chat":chat,"text":text}),
-                            );
+                            self.outbound.confirm(&self.config, chat, text);
                         }
-                        self.done(&key);
                     }
                 }
             }
@@ -2291,6 +2400,7 @@ impl PollBackoff {
 }
 
 enum Event {
+    FeedbackDone,
     Request(Value),
     Poll(u64, bool, std::result::Result<Value, ApiFailure>),
     ServiceLabel(Value, std::result::Result<String, ApiFailure>),
@@ -2298,16 +2408,7 @@ enum Event {
 pub fn main() {
     let (tx, rx) = mpsc::channel::<Event>();
     stdin_events(tx.clone(), Event::Request);
-    let mut runtime = Runtime {
-        outbound: Outbound::new(OutboundState::default()),
-        config: json!({}),
-        inbound_mode: "primary".into(),
-        cursor: 0,
-        last_update_ms: 0,
-        pending: VecDeque::new(),
-        reply_chats: HashMap::new(),
-        pair_chats: HashMap::new(),
-    };
+    let mut runtime = Runtime::new(json!({}), tx.clone());
     let mut polling = false;
     let mut backoff = PollBackoff::default();
     let mut next_poll = std::time::Instant::now();
@@ -2337,7 +2438,13 @@ pub fn main() {
             }
         };
         match event {
+            Some(Event::FeedbackDone) => runtime.outbound.feedback_pending -= 1,
             Some(Event::Request(req)) => {
+                if req["retryable"] == true
+                    && matches!(str_at(&req, "op"), Some("reply_ack" | "pair_ack"))
+                {
+                    next_poll = Instant::now() + Duration::from_secs(1);
+                }
                 let configured = req["op"] == "configure";
                 let config_changed = configured && req["hub_config"] != runtime.config;
                 let mode_changed = configured
@@ -2458,7 +2565,7 @@ pub fn main() {
             let generation = poll_generation;
             let config = runtime.config.clone();
             let rollover_probe = runtime.rollover_probe(now_ms());
-            let mut params = json!({"timeout":25,"limit":25,"allowed_updates":["message"]});
+            let mut params = json!({"timeout":25,"limit":POLL_LIMIT,"allowed_updates":["message"]});
             if !rollover_probe {
                 params["offset"] = json!(runtime.cursor);
             }
@@ -2949,6 +3056,25 @@ mod tests {
                 true,
                 Value::Null,
             ),
+            (
+                "400 Bad Request",
+                Some(json!("proxy response")),
+                true,
+                Value::Null,
+            ),
+            (
+                "400 Bad Request",
+                Some(json!({"ok":false,"error_code":408})),
+                true,
+                Value::Null,
+            ),
+            (
+                "408 Request Timeout",
+                Some(json!({"ok":false})),
+                true,
+                Value::Null,
+            ),
+            ("408 Request Timeout", Some(Value::Null), true, Value::Null),
             ("200 OK", None, true, Value::Null),
             ("429 Too Many Requests", None, true, Value::Null),
         ] {
@@ -2986,6 +3112,49 @@ mod tests {
     }
 
     #[test]
+    fn every_part_and_entity_fallback_requires_a_fresh_delivery_permit() {
+        for fallback in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let config = mock_config(&listener);
+            let mut runtime = Runtime::new(config.clone(), mpsc::channel().0);
+            let state = runtime.outbound.state.clone();
+            let mut request = mock_delivery(&"a".repeat(5000));
+            request["binding_generation"] = json!(7);
+            let mut checks = 0;
+            std::thread::scope(|scope| {
+                let server = scope.spawn(|| {
+                    let (stream, _) = mock_request(&listener);
+                    if fallback {
+                        mock_reply(stream,"400 Bad Request",json!({"ok":false,"error_code":400,"description":"Bad Request: can't parse entities"}));
+                    } else {
+                        mock_reply(stream,"200 OK",json!({"ok":true,"result":{"message_id":51}}));
+                    }
+                });
+                let terminal = delivery_with_emit(&config, &request, Some(&state), |frame| {
+                    if frame["op"] == "delivery_check" {
+                        assert_eq!(frame["binding_generation"], 7);
+                        checks += 1;
+                        runtime.request(
+                            json!({"op":"delivery_permit","delivery_id":"stale","allowed":true}),
+                        );
+                        runtime.request(json!({"op":"delivery_permit","delivery_id":frame["delivery_id"],"allowed":checks==1}));
+                    }
+                    Ok(())
+                });
+                server.join().unwrap();
+                assert_eq!(checks, 2);
+                assert_eq!(terminal["ok"], false);
+                assert_eq!(terminal["deferred"], true);
+                assert_eq!(
+                    terminal["external_msg_ids"],
+                    if fallback { json!([]) } else { json!(["51"]) }
+                );
+            });
+            assert_no_sends(&listener);
+        }
+    }
+
+    #[test]
     fn hub_prefix_resumes_formatted_chunks_and_settles_the_snapshot() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let config = mock_config(&listener);
@@ -3012,7 +3181,11 @@ mod tests {
             );
             let (stream, sent) = mock_request(&listener);
             assert_eq!(sent, json!({"chat_id":"123","text":"😀".repeat(1800)}));
-            mock_reply(stream, "408 Request Timeout", json!({"ok":false}));
+            mock_reply(
+                stream,
+                "408 Request Timeout",
+                json!({"ok":false,"error_code":408}),
+            );
             client.join().unwrap()
         });
         assert_eq!(first["retryable"], true);
@@ -3157,7 +3330,10 @@ mod tests {
             state.on_acked(&config, &ack);
             let snapshot = state.unsettled.as_ref().unwrap();
             assert!(snapshot.sent_msg_ids.is_empty());
-            assert!(snapshot.outcome.as_ref().unwrap_err().effect_unknown);
+            assert_eq!(
+                snapshot.outcome.as_ref().unwrap_err().kind,
+                FailureKind::Unknown
+            );
             ack["principal_id"] = json!("alice");
             if let Some(seq) = seq {
                 ack["seqs"] = json!([seq - 1]);
@@ -3208,7 +3384,7 @@ mod tests {
                 mock_reply(
                     stream,
                     "400 Bad Request",
-                    json!({"ok":false,"description":first}),
+                    json!({"ok":false,"error_code":400,"description":first}),
                 );
                 let mut success = false;
                 if let Some((status, response)) = plain_reply {
@@ -3221,9 +3397,10 @@ mod tests {
                         &[],
                         Duration::from_millis(500),
                         Some(&state),
+                        |_| Ok(()),
                     )
                     .unwrap_err();
-                    assert!(sibling.retryable && sibling.message.contains("active send"));
+                    assert!(sibling.retryable() && sibling.message.contains("active send"));
                     success = status == "200 OK";
                     mock_reply(stream, status, response);
                 }
@@ -3270,6 +3447,7 @@ mod tests {
                     &entities,
                     Duration::from_millis(800),
                     None,
+                    |_| Ok(()),
                 ))
                 .unwrap();
             });
@@ -3278,14 +3456,14 @@ mod tests {
             mock_reply(
                 stream,
                 "400 Bad Request",
-                json!({"ok":false,"description":"Bad Request: can't parse entities"}),
+                json!({"ok":false,"error_code":400,"description":"Bad Request: can't parse entities"}),
             );
             let (stream, body) = mock_request(&listener);
             assert!(body.get("entities").is_none());
             // The plain attempt has at most 400ms left, not a fresh 800ms.
             let outcome = rx.recv_timeout(Duration::from_millis(600));
             drop(stream);
-            assert!(outcome.unwrap().unwrap_err().effect_unknown);
+            assert_eq!(outcome.unwrap().unwrap_err().kind, FailureKind::Unknown);
         });
     }
 
@@ -3346,6 +3524,7 @@ mod tests {
                     &styles,
                     Duration::from_secs(5),
                     None,
+                    |_| Ok(()),
                 )
             });
             let (stream, sent) = mock_request(&listener);
@@ -3458,7 +3637,11 @@ mod tests {
                 if let Some(expected) = &tail_wire {
                     let (stream, sent) = mock_request(&listener);
                     assert_eq!(&sent, expected);
-                    mock_reply(stream, "408 Request Timeout", json!({"ok":false}));
+                    mock_reply(
+                        stream,
+                        "408 Request Timeout",
+                        json!({"ok":false,"error_code":408}),
+                    );
                 }
                 client.join().unwrap()
             });
@@ -3564,8 +3747,12 @@ mod tests {
                     failure.message,
                     format!("Telegram {method} request failed ({reason})")
                 );
-                assert_eq!(failure.retryable, retryable, "{method} {kind:?}");
-                assert_eq!(failure.effect_unknown, effect_unknown, "{method} {kind:?}");
+                assert_eq!(failure.retryable(), retryable, "{method} {kind:?}");
+                assert_eq!(
+                    failure.kind == FailureKind::Unknown,
+                    effect_unknown,
+                    "{method} {kind:?}"
+                );
             }
         }
         let bad_config = json!({"botToken":"123:private","apiBaseUrl":"http://["});
@@ -3574,7 +3761,7 @@ mod tests {
             failure.message,
             "Telegram sendMessage request failed (invalid URL)"
         );
-        assert!(!failure.effect_unknown && !failure.retryable);
+        assert_eq!(failure.kind, FailureKind::Rejected);
     }
 
     #[test]
@@ -3667,7 +3854,7 @@ mod tests {
             json!({"ok":true,"result":{"update_id":42}}),
         ] {
             let error = api_result("getUpdates", reply).unwrap_err();
-            assert!(error.retryable);
+            assert!(error.retryable());
             assert!(!permanent_poll_error(&error));
         }
         assert_eq!(
@@ -3682,12 +3869,149 @@ mod tests {
     }
 
     #[test]
+    fn updates_reject_invalid_batches_and_never_recover_ids_from_partial_json() {
+        let good = json!({"update_id":42,"message":{"chat":{"id":9,"type":"private"},"from":{"id":9},"text":"Hello"}});
+        for bad in [
+            Value::Null,
+            json!({}),
+            json!({"update_id":1}),
+            json!({"update_id":10,"message":false}),
+            json!({"update_id": u64::MAX,"message":good["message"]}),
+            json!({"update_id":42,"message":{"chat":{"id":8},"text":"conflict"}}),
+            json!({"update_id":41,"message":{"chat":{"id":9},"text":false}}),
+        ] {
+            let result = api_result("getUpdates", json!({"ok":true,"result":[bad,good]}));
+            assert!(result.unwrap_err().retryable());
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = mock_config(&listener);
+        for body in [
+            r#"{"ok":true,"result":[{"update_id":42,"message":"#,
+            r#"{"ok":true,"result":[{"message":{"update_id":42}}]}"#,
+        ] {
+            std::thread::scope(|scope| {
+                let client = scope.spawn(|| api(&config, "getUpdates", json!({"limit":1})));
+                let (mut stream, _) = mock_method(&listener, "getUpdates");
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                assert!(client.join().unwrap().unwrap_err().retryable());
+            });
+        }
+    }
+
+    #[test]
+    fn mixed_rollover_orders_new_updates_and_retries_only_from_the_first_ack_gap() {
+        let mut runtime = Runtime::new(json!({"botToken":"test"}), mpsc::channel().0);
+        runtime.cursor = 500;
+        runtime.last_update_ms = now_ms() - 604_800_000;
+        let update = |n, date| json!({"update_id":n,"message":{"date":date,"chat":{"id":9,"type":"private"},"from":{"id":9},"text":"Hello"}});
+        let recent = now_ms() / 1000;
+        let batch=api_result("getUpdates",json!({"ok":true,"result":[update(501,runtime.last_update_ms/1000),update(12,recent),update(10,recent),update(11,recent),update(10,recent)]})).unwrap();
+        runtime.updates(batch, true);
+        assert_eq!(runtime.reply_chats.len(), 3);
+        assert_eq!(runtime.cursor, 0);
+        runtime.request(json!({"op":"reply_ack","update_id":"12","ok":true}));
+        assert_eq!(runtime.cursor, 0);
+        runtime.request(json!({"op":"reply_ack","update_id":"11","ok":false,"retryable":true}));
+        assert!(!runtime.can_poll());
+        runtime.request(json!({"op":"reply_ack","update_id":"10","ok":true}));
+        assert!(runtime.can_poll());
+        assert_eq!(runtime.cursor, 11);
+        assert_eq!(runtime.outbound.feedback_pending, 0);
+        let retry = api_result(
+            "getUpdates",
+            json!({"ok":true,"result":[update(12,recent),update(11,recent)]}),
+        )
+        .unwrap();
+        runtime.updates(retry, false);
+        runtime.request(json!({"op":"reply_ack","update_id":"11","ok":true}));
+        runtime.request(json!({"op":"reply_ack","update_id":"12","ok":true,"duplicate":true}));
+        assert_eq!(runtime.cursor, 13);
+    }
+
+    #[test]
+    fn busy_destination_preserves_pair_reply_and_unsupported_message_feedback() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = mock_config(&listener);
+        let (tx, rx) = mpsc::channel();
+        let mut runtime = Runtime::new(config.clone(), tx);
+        let state = runtime.outbound.state.clone();
+        std::thread::scope(|scope| {
+            let delivery = scope.spawn(|| {
+                delivery(
+                    &config,
+                    &mock_delivery("Hold the destination"),
+                    Some(&state),
+                )
+            });
+            let (held, _) = mock_request(&listener);
+            let mut updates = vec![];
+            for (n, mut message) in [
+                json!({"text":"/start cito-test"}),
+                json!({"text":"Reply"}),
+                json!({"external_reply":{"message_id":42},"text":"Other chat"}),
+                json!({"contact":{}}),
+                json!({"location":{}}),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                message["chat"] = json!({"id":123,"type":"private"});
+                message["from"] = json!({"id":123});
+                updates.push(json!({"update_id":n+1,"message":message}));
+            }
+            runtime.updates(
+                api_result("getUpdates", json!({"ok":true,"result":updates})).unwrap(),
+                false,
+            );
+            assert_eq!(runtime.reply_chats.len(), 1);
+            runtime.request(
+                json!({"op":"pair_ack","code":"cito-test","ok":true,"owner_user":"alice"}),
+            );
+            runtime.request(
+                json!({"op":"reply_ack","update_id":"2","ok":false,"error":"Target unavailable"}),
+            );
+            assert_eq!(runtime.cursor, 6);
+            assert!(matches!(
+                rx.recv_timeout(Duration::from_millis(50)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ));
+            mock_reply(held, "200 OK", json!({"ok":true,"result":{"message_id":1}}));
+            assert_eq!(delivery.join().unwrap()["ok"], true);
+            for text in [
+                "another chat",
+                "Contact and location",
+                "Contact and location",
+                "Paired with Cito as @alice",
+                "Reply failed: Target unavailable",
+            ] {
+                let (stream, msg) = mock_request(&listener);
+                assert_eq!(msg["chat_id"], "123");
+                assert!(msg["text"].as_str().unwrap().contains(text));
+                mock_reply(
+                    stream,
+                    "200 OK",
+                    json!({"ok":true,"result":{"message_id":2}}),
+                );
+                assert!(matches!(
+                    rx.recv_timeout(Duration::from_secs(1)),
+                    Ok(Event::FeedbackDone)
+                ));
+            }
+        });
+        assert_no_sends(&listener);
+    }
+
+    #[test]
     fn polling_hysteresis_backoff_and_permanent_auth_errors() {
         let failure = |status: Option<u16>, message: &str| ApiFailure {
             message: message.into(),
             status,
-            retryable: false,
-            effect_unknown: false,
+            kind: FailureKind::Rejected,
             retry_after: None,
         };
         for (status, message) in [
@@ -3775,6 +4099,7 @@ mod tests {
         assert_eq!(first["ok"], false);
         assert_eq!(first["retryable"], true);
         assert_eq!(first["retry_after"], 30);
+        assert_eq!(first["deferred"], false);
         // Sibling send to same bot+chat must not hit HTTP.
         let sibling = delivery(
             &config,
@@ -3783,6 +4108,7 @@ mod tests {
         );
         assert_eq!(sibling["ok"], false);
         assert_eq!(sibling["retryable"], true);
+        assert_eq!(sibling["deferred"], true);
         assert!(sibling["retry_after"].as_u64().is_some_and(|s| s >= 29));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         // Different chat on same bot is not blocked.
@@ -3797,16 +4123,7 @@ mod tests {
     }
     #[test]
     fn addressed_start_requires_the_current_verified_bot() {
-        let mut runtime = Runtime {
-            outbound: Outbound::new(OutboundState::default()),
-            config: json!({"botToken":"111:first"}),
-            inbound_mode: "primary".into(),
-            cursor: 0,
-            last_update_ms: 0,
-            pending: VecDeque::new(),
-            reply_chats: HashMap::new(),
-            pair_chats: HashMap::new(),
-        };
+        let mut runtime = Runtime::new(json!({"botToken":"111:first"}), mpsc::channel().0);
         let message = |suffix: &str, code: &str| json!({"message":{"chat":{"id":9,"type":"private"},"from":{"id":9},"text":format!("/start@{suffix} {code}")}});
         for bot in [None, Some("222"), Some("111")] {
             if let Some(bot) = bot {
@@ -3832,16 +4149,9 @@ mod tests {
     }
     #[test]
     fn idempotent_pairing_receipt_and_one_week_update_id_rollover() {
-        let mut runtime = Runtime {
-            outbound: Outbound::new(OutboundState::default()),
-            config: json!({"botToken":"111:first"}),
-            inbound_mode: "primary".into(),
-            cursor: 500_000_000,
-            last_update_ms: now_ms() - 604_800_000,
-            pending: VecDeque::new(),
-            reply_chats: HashMap::new(),
-            pair_chats: HashMap::new(),
-        };
+        let mut runtime = Runtime::new(json!({"botToken":"111:first"}), mpsc::channel().0);
+        runtime.cursor = 500_000_000;
+        runtime.last_update_ms = now_ms() - 604_800_000;
         // A low ID is ignored until polling without the old offset after inactivity.
         let batch = json!([
             {"update_id":100,"message":{"date":now_ms() / 1000,"chat":{"id":9,"type":"private"},"from":{"id":9,"username":"alice"},"text":"/start cito-rollover"}}
@@ -3860,16 +4170,7 @@ mod tests {
     }
     #[test]
     fn malformed_thread_does_not_emit_an_unthreaded_reply_or_hold_the_cursor() {
-        let mut runtime = Runtime {
-            outbound: Outbound::new(OutboundState::default()),
-            config: json!({}),
-            inbound_mode: "primary".into(),
-            cursor: 0,
-            last_update_ms: 0,
-            pending: VecDeque::new(),
-            reply_chats: HashMap::new(),
-            pair_chats: HashMap::new(),
-        };
+        let mut runtime = Runtime::new(json!({}), mpsc::channel().0);
         let mut message =
             json!({"chat":{"id":9,"type":"private"},"from":{"id":9},"caption":"Reply"});
         for (n, malformed) in [
@@ -4067,22 +4368,13 @@ mod tests {
     }
     #[test]
     fn configure_retains_monotonic_cursor_and_ack_without_keyboard_is_noop() {
-        let mut runtime = Runtime {
-            outbound: Outbound::new(OutboundState::default()),
-            config: json!({"botToken":"first"}),
-            inbound_mode: "primary".into(),
-            cursor: 20,
-            last_update_ms: 0,
-            pending: VecDeque::new(),
-            reply_chats: HashMap::new(),
-            pair_chats: HashMap::new(),
-        };
+        let mut runtime = Runtime::new(json!({"botToken":"first"}), mpsc::channel().0);
+        runtime.cursor = 20;
         runtime.request(json!({"op":"configure","hub_config":{"botToken":"first"},"cursor":"10"}));
         assert_eq!(runtime.cursor, 20);
         runtime.pending.push_back(Pending {
             cursor: 21,
-            key: Some("pending".into()),
-            done: false,
+            outcome: UpdateOutcome::Awaiting("pending".into()),
         });
         runtime.request(json!({"op":"configure","hub_config":{"botToken":"first"},"cursor":"30"}));
         assert_eq!(runtime.cursor, 30);

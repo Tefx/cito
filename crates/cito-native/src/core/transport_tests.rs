@@ -1182,6 +1182,23 @@ fn progressing_http_and_https_headers_cannot_extend_the_prelude_deadline() {
 }
 
 #[test]
+fn informational_responses_share_one_budget_and_preserve_buffered_final_headers() {
+    let hints = "HTTP/1.1 103 Early Hints\r\nLink: </test>\r\n\r\n";
+    let final_head = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 4\r\n\r\ndeny";
+    let wire = format!("HTTP/1.1 100 Continue\r\n\r\n{hints}{hints}{final_head}");
+    let response = read_response(wire.as_bytes()).unwrap();
+    assert_eq!(response.status, 401);
+    assert_eq!(response.read_body(4).unwrap(), b"deny");
+    for invalid in [
+        hints.to_owned(),
+        format!("{}{final_head}", hints.repeat(2000)),
+        format!("HTTP/1.1 101 Switching Protocols\r\n\r\n{final_head}"),
+    ] {
+        assert!(read_response(invalid.as_bytes()).is_err());
+    }
+}
+
+#[test]
 fn response_body_budget_applies_to_all_framing_modes() {
     for (wire, expected) in [
         ("Content-Length: 4\r\n\r\nbody", b"body".as_slice()),
