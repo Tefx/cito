@@ -93344,7 +93344,7 @@ phases:
   - id: v117.domain-d-tests-and-consolidation
     name: Add Domain D UI/Oracle & Daemon Tests (B1-20..B1-24) & Run V117 Consolidation
       Barrier
-    status: claimed
+    status: pending
     description: 'step_type: consolidation
 
       repo_change_policy: modifies_repo
@@ -93430,8 +93430,6 @@ phases:
     depends_on:
     - v117.transport-revision-omit-null
     agent: software-engineer
-    claimed_by: software-engineer
-    claimed_at: '2026-12-21T07:10:47.865753Z'
   - id: v117.gate
     name: 'Phase Gate (FULL): Verify Domain D Remediation (B1-20..B1-24) & Protected
       Invariants (no_repo_change)'
