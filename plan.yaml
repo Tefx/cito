@@ -93509,7 +93509,7 @@ phases:
     - crates/cito-native/src/core/daemon/ui_ipc.rs
     - crates/cito-native/src/core/state/activity.rs
     depends_on:
-    - v117.domain-d-tests-and-consolidation
+    - v117.fix-gate-1
     agent: gate-reviewer
   - id: v117.cross-file-seam-fixes
     name: Close Wave 1..3 Cross-File Seams (invalid_grant Diagnostic, Receipt UTF-8,
@@ -94011,6 +94011,176 @@ phases:
       \ PASS.\n- `cargo nextest run --locked --test native -j 10` (8 named + menu\
       \ 43 + settings_hubs 67 + settings_channels 49 + picker 1): **168 passed, 0\
       \ failed** (104.046s, `/tmp/cito-v117-fix8-final.log`)."
+  - id: v117.fix-gate-1
+    name: Close All 5 V117 FULL Gate Findings (B1-20..B1-24), Add Discriminating Regressions
+      & Re-Stage 0.32.0
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      Close ALL 5 findings from `/tmp/cito-v117-gate.full-fb63d744.report.json` on
+      `ux/experience-rebuild` (version `0.32.0`), add discriminating regression tests
+      for all 5 findings, and re-stage the `0.32.0` release binaries with ZERO weakened
+      authority fences or invariants:
+
+      1. [`V117-DIRECTORY-LOGIN-PROFILE-FENCE` (`B1-20`)]: Pass `displayedHub` to
+      `makeHubRecoveryControl` in `src/macos/DirectorySurfaceFacets.swift:45-50,302-307`
+      and `src/macos/DirectorySurfaceRows.swift:489-501` so both Directory Sign In
+      / Switch Account recovery entrypoints capture and forward `expected_profile_generation`
+      from the real Hub projection and reject queued actions after profile replacement
+      before login starts (leaving legacy callers intact).
+
+      2. [`V117-RETAINED-ACTIVITY-EXACT-ACK` (`B1-20 / G2`)]: Emit `row_generation`
+      for retained unread rows on disabled Hubs (not only bulk-eligible rows) in `crates/cito-native/src/core/daemon/projection.rs:1233`,
+      `crates/cito-native/src/core/state/activity.rs`, and `crates/cito-native/src/core/daemon/slots.rs`
+      (updating `src/macos/DirectorySurfaceActivity.swift`, `src/macos/InboxSurface.swift`,
+      `src/macos/DirectorySurfaceRows.swift` only if needed) so modern Inbox shows
+      an operable, stale-safe exact `Mark Read` for retained unread rows after Hub
+      disablement while keeping disabled rows strictly excluded from protected bulk
+      `mark_read_accounts` and preventing a replacement account from consuming the
+      old row.
+
+      3. [`V117-CHANNEL-SAVE-RECEIPT-WITHOUT-PROJECTION` (`B1-22`)]: In `src/macos/CompanionProjection.swift`,
+      `src/macos/CompanionReceipts.swift`, and `src/macos/SettingsChannelsTabInventory.swift`,
+      on a successful payload-free `channel_save` receipt (Hub commit followed by
+      same-authority daemon reload failure without slot/authority replacement), retain
+      submitted non-secret UTF-8 bytes/typed values across the receipt so the next
+      authoritative recovery inventory retires matching fields by submitted bytes/typed
+      value—never clearing newer or sibling edits and never inferring commit from
+      an unrelated passive projection.
+
+      4. [`V117-OPEN-SETTINGS-NON-CHANNELS-ERROR` (`B1-23`)]: In `src/macos/DiagnosticBannerStore.swift:90-93`
+      and `src/macos/SettingsSurface.swift:131-141`, treat a correlated `open_settings`
+      error/timeout without a replacement Settings payload as already represented
+      inline ONLY when the Channels inline owner is actually mounted (not merely when
+      cached Settings exists on Agent Apps or Hubs & Network), surfacing one visible
+      correlated diagnostic on active non-Channels tabs and zero duplicates when the
+      matching Channels inline owner is mounted.
+
+      5. [`V117-MENU-NAVIGATION-PRESS-SIBLINGS` (`B1-24`)]: In `src/macos/MenuSurface.swift:963-1016,1378-1408,1525-1555,1638-1648`,
+      register all remaining unchanged pure-navigation/fold siblings in `menuState.navigationTargets`
+      (expanded non-selected Hub attention drawer `open_hub_settings:<hub>`, other-Hub
+      disclosure, `Set Up Agent Apps`, `Available` disclosure, app-group disclosures,
+      and `Browse in Directory`) so hover-deferred sibling refresh preserves unchanged
+      AppKit press-to-mouse-up clicks once, while keeping revoked destinations, moved/replaced
+      controls, and stale mutations strictly fenced.
+
+      6. [Discriminating Regression Tests & `0.32.0` Release Re-Staging]: Add discriminating
+      unit/UI/HeadlessOracle tests in `crates/cito-native/src/core/daemon/tests.rs`
+      and `crates/cito-native/tests/support/ui/**` exercising all 5 findings (real
+      daemon projections, real AppKit press/refresh/mouse-up, same-authority reload
+      failure + recovery inventory, cached Settings on non-Channels tabs, disabled-Hub
+      retained unread exact ACK vs. bulk exclusion). Rebuild and stage `0.32.0` release
+      artifacts via `cargo build --locked --release` (`bin/cito-native-darwin-arm64`,
+      `bin/cito-ui-darwin-arm64`, `plugins/*/bin/**`).
+
+      - Hard Guardrails: `ux/experience-rebuild` only (`main` untouched); version
+      `0.32.0` unchanged; zero tags/releases/Pages/Homebrew/Applications mutations;
+      zero integration-specific logic in `core/` or `src/macos/`; zero `test_*` hooks
+      in production Swift; preserve `v110/v111` Inbox & Foundation Markdown contracts/shims
+      and `v112` velocity/build.rs; English-only/vendor-neutral copy; all `DONE` steps
+      and `v1..v116` untouched.
+
+
+      Boundary:
+
+      - Owner: senior-engineer on branch `ux/experience-rebuild` only.
+
+      - scope.allowed_paths: ["src/macos/DirectorySurfaceFacets.swift", "src/macos/DirectorySurfaceRows.swift",
+      "src/macos/DirectorySurfaceActivity.swift", "src/macos/InboxSurface.swift",
+      "src/macos/CompanionProjection.swift", "src/macos/CompanionReceipts.swift",
+      "src/macos/SettingsChannelsTabInventory.swift", "src/macos/SettingsSurface.swift",
+      "src/macos/DiagnosticBannerStore.swift", "src/macos/MenuSurface.swift", "crates/cito-native/src/core/daemon/projection.rs",
+      "crates/cito-native/src/core/daemon/slots.rs", "crates/cito-native/src/core/daemon/tests.rs",
+      "crates/cito-native/src/core/state/activity.rs", "crates/cito-native/tests/support/ui/**",
+      "bin/cito-native-darwin-arm64", "bin/cito-ui-darwin-arm64", "plugins/*/bin/**"]
+
+      - scope.blocked_paths: ["plan.yaml", "plugins/*/*.rs", "plugins/*/*.ts"]
+
+      - Rollback class: git revert of worktree commit.
+
+
+      Admit:
+
+      - `cargo fmt --check`, `git diff --check`, `cargo clippy --workspace --all-targets
+      -- -D warnings`, both Swift `-O -warnings-as-errors` typechecks (debug `-DCITO_HEADLESS_ORACLE`
+      & release), `cargo test --locked --workspace --lib --bins`, `cargo build --locked
+      --release` (`0.32.0`, 8/8 strict `codesign`, 0/0 `HeadlessOracle`, isolated
+      packaged `0.32.0` smoke), and full committed `cargo nextest run --locked --test
+      native` pass with 0 failures + discriminating regression tests for all 5 findings
+      + clean `git status --porcelain`.
+
+
+      Recovery:
+
+      - Keep edits strictly within `scope.allowed_paths`; never weaken authority fences,
+      bulk-ACK exclusions, or assertions. If a genuine contract contradiction surfaces,
+      report a minimal counterexample.'
+    verification: cargo fmt --check && git diff --check && cargo clippy --workspace
+      --all-targets -- -D warnings && Swift debug (-DCITO_HEADLESS_ORACLE) + release
+      -O -warnings-as-errors typechecks && cargo test --locked --workspace --lib --bins
+      && cargo build --locked --release (0.32.0, 8/8 strict codesign, 0/0 HeadlessOracle,
+      isolated smoke) && cargo nextest run --locked --test native
+    evidence_template: 'Commit SHA: <sha>
+
+      Findings closed (5/5) + discriminating tests:
+
+      1. V117-DIRECTORY-LOGIN-PROFILE-FENCE: <files + test name>
+
+      2. V117-RETAINED-ACTIVITY-EXACT-ACK: <files + test name>
+
+      3. V117-CHANNEL-SAVE-RECEIPT-WITHOUT-PROJECTION: <files + test name>
+
+      4. V117-OPEN-SETTINGS-NON-CHANNELS-ERROR: <files + test name>
+
+      5. V117-MENU-NAVIGATION-PRESS-SIBLINGS: <files + test name>
+
+      Verification receipts:
+
+      - cargo fmt --check && git diff --check: <PASS>
+
+      - cargo clippy --workspace --all-targets -- -D warnings: <PASS>
+
+      - Swift debug (-DCITO_HEADLESS_ORACLE) & release -O -warnings-as-errors typechecks:
+      <PASS>
+
+      - cargo test --locked --workspace --lib --bins: <N passed, 0 failed>
+
+      - cargo build --locked --release (0.32.0): <PASS, 8/8 strict codesign, 0/0 HeadlessOracle,
+      isolated smoke PASS>
+
+      - cargo nextest run --locked --test native (committed): <N passed, 0 failed>'
+    refs:
+    - src/macos/DirectorySurfaceFacets.swift
+    - src/macos/DirectorySurfaceRows.swift
+    - src/macos/DirectorySurfaceActivity.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/CompanionProjection.swift
+    - src/macos/CompanionReceipts.swift
+    - src/macos/SettingsChannelsTabInventory.swift
+    - src/macos/SettingsSurface.swift
+    - src/macos/DiagnosticBannerStore.swift
+    - src/macos/MenuSurface.swift
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/slots.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/tests/support/ui/directory.rs
+    - crates/cito-native/tests/support/ui/menu.rs
+    - crates/cito-native/tests/support/ui/settings_channels.rs
+    - crates/cito-native/tests/support/ui/settlement.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - bin/cito-native-darwin-arm64
+    - bin/cito-ui-darwin-arm64
+    depends_on:
+    - v117.domain-d-tests-and-consolidation
+    agent: senior-engineer
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
