@@ -93790,7 +93790,7 @@ phases:
       1 passed, 0 failed.'
   - id: v117.update-staged-precedence-fix
     name: Fix B1-23 Staged Update Precedence Over Stale check_for_updates Timeout
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -93863,6 +93863,26 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-21T07:29:26.561339Z'
+    done_at: '2026-12-21T07:37:55.891045+00:00'
+    evidence: 'Artifact:
+
+      - Commit: `412b9f83a7bc4a746fe6267fb134373c96a3e662` (fast-forwarded onto ux/experience-rebuild;
+      worktree & branch removed, RECLAIMED_KB=1478116). 2 files (`DiagnosticBannerStore.swift`,
+      `UpdateSurface.swift`), +15/-12.
+
+      - Only failures owned by `install_update` or `confirm_staged_restart` override
+      an active daemon `staged` status into `"Update failed"`; stale `check_for_updates`
+      timeouts leave staged progress intact; dismissing menu notice preserves Updates
+      surface retry.
+
+
+      Verification:
+
+      - Swift `-O -warnings-as-errors` (debug `-DCITO_HEADLESS_ORACLE` & release),
+      Clippy `--test native -- -D warnings`, `git diff --check`: PASS.
+
+      - `ui::lazy_rendering` + `ui::settlement`: **65 passed, 0 failed**. Supplemental
+      menu update + staged restart rejection: **2 passed, 0 failed**.'
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
