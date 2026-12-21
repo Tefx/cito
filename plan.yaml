@@ -93624,7 +93624,7 @@ phases:
       \ Settings Channels 49, Settlement 52, Render Stability 32)."
   - id: v117.menu-navigation-targets-fix
     name: Fix B1-24 MenuSurface Navigation Targets for Hover-Deferred Rebuilds
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -93689,6 +93689,8 @@ phases:
     depends_on:
     - v117.cross-file-seam-fixes
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-21T06:40:55.931769Z'
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
