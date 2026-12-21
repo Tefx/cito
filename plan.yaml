@@ -91811,7 +91811,7 @@ phases:
   - id: v115.fix-gate-4
     name: Per-Block invalidBlocks Exclusion Replacing Document-Wide canBatch Kill
       Switch (PIVOT_PI_DOWN) & 0.32.0 Re-Stage
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nUpstream Architect Binding Ruling: `local:sig_d81b1e49a9164ce5a4cbba9893fb9c9a`\
       \ (Option 1 `PIVOT_PI_DOWN`). Single cohesive Swift + Rust-test + staged-release-binary\
@@ -91877,6 +91877,34 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-21T00:03:38.658242Z'
+    done_at: '2026-12-21T00:25:49.836794+00:00'
+    evidence: "- Artifact: d69cf7879263385ce430174e55385aac92fd1f66 (fast-forwarded\
+      \ onto ux/experience-rebuild; worktree and branch removed, RECLAIMED_KB=1811668).\
+      \ 10 files changed, +47/-22 (src/macos/MessageReaderView.swift, crates/cito-native/tests/support/ui/render_stability.rs,\
+      \ all 8 staged executables).\n- Architecture (Option 1 `PIVOT_PI_DOWN`, Architect\
+      \ ruling `local:sig_d81b1e49a9164ce5a4cbba9893fb9c9a`):\n  - Deleted document-wide\
+      \ `canBatch = runs.allSatisfy` kill switch (both batching and top-level rule\
+      \ fast-path sites) and replaced it with per-block `invalidBlocks` + `invalidLines`\
+      \ exclusion; anomalous blocks fall through individually to `preservesBlock`\
+      \ while unrelated blocks certify via `verifies(batch)` and `maxProbes = 32`\
+      \ bisection.\n- C5 position scalability (`CLOCK_THREAD_CPUTIME_ID`, N=128/512/1024\
+      \ ms, 45/45 scaling cases passed `<8x`/`<16x`, exact text/links/rules/0 attachments/Copy):\n\
+      \  - Prefix: 24.46 / 87.41 / 170.17 ms (3.57x / 6.96x; was 19,824 ms)\n  - Middle:\
+      \ 25.51 / 86.48 / 175.15 ms (3.39x / 6.87x)\n  - Suffix: 25.87 / 89.49 / 182.11\
+      \ ms (3.46x / 7.04x)\n- Differential vs `7f06f69f`: 976/976 matched (0 mismatches,\
+      \ 1,952 exact Copy checks, incl. all 9 large C5 cases + 647 small exact C5 contexts).\n\
+      - Verification receipts:\n  - Targeted reader/Markdown: 6/6 PASS. `cargo fmt\
+      \ --check`, `git diff --check`, Clippy `-D warnings`: PASS.\n  - Optimized Swift\
+      \ headless/release typechecks: PASS (15.35s / 14.71s).\n  - `cargo build --locked\
+      \ --release` (0.32.0): PASS (146.50s). `codesign --verify --strict`: 8/8 PASS.\n\
+      \  - Six release markers (`HeadlessOracle`, `CITO_UI_HEADLESS`, `CITO_UI_RECEIPT_TIMEOUT`,\
+      \ `CITO_ALLOW_HTTP_OIDC_LOOPBACK`, `CITO_UI_READER_TRACE`, `reader-show-ns`):\
+      \ 0/0/0 (`nm`/`strings`/raw bytes) across all 8 executables.\n  - Isolated signed-package\
+      \ smoke: PASS (3.009s; offline & live V115-01 partial-purge probes exit 1 `ok:false,\
+      \ committed:true, RESET_INCOMPLETE`, both precommit controls passed, live daemon\
+      \ PID unchanged).\n  - Full `cargo nextest run --locked --test native`: **752\
+      \ passed, 0 failed, 5 skipped** (371.216s; log `/tmp/cito-v115-fix4-d69cf787-native.log`).\n\
+      - Spec link: Upstream Architect Binding Ruling `local:sig_d81b1e49a9164ce5a4cbba9893fb9c9a`."
 - id: v116
   name: 'V116 Domain C Remediation: Channels, Telegram, Webhooks & Built-in Plugins
     (B1-15, B1-16) [REQUIRES_SKILL: dse-closure]'
