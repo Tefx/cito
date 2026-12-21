@@ -222,7 +222,19 @@ impl HubEngine {
         id: &str,
         process: &ChannelProcess,
     ) -> Result<(), String> {
-        let frame=self.inner.db.transaction(|c|{let(cfg,state)=service(c,id)?;save_service(c,id,&cfg)?;let bindings=c.query("SELECT principal_id,owner_user,user_config_json FROM hub_human_channels WHERE plugin_id=? AND enabled=1",&[json!(id)])?.iter().map(|b|json!({"principal_id":b["principal_id"],"user":b["owner_user"],"config":parse(b,"user_config_json")})).collect::<Vec<_>>();Ok(json!({"op":"configure","hub_config":cfg,"bindings":bindings,"cursor":state["cursor"],"cursor_last_update_ms":state["cursor_last_update_ms"],"cursor_cutoff_ms":state["cursor_cutoff_ms"],"inbound_mode":inbound_mode(&state)}))})?;
+        let frame = self.inner.db.transaction(|c| {
+            let (cfg, state) = service(c, id)?;
+            save_service(c, id, &cfg)?;
+            let bindings = c.query("SELECT principal_id,owner_user,user_config_json FROM hub_human_channels WHERE plugin_id=? AND enabled=1", &[json!(id)])?
+                .iter().map(|b| json!({"principal_id":b["principal_id"],"user":b["owner_user"],"config":parse(b,"user_config_json")})).collect::<Vec<_>>();
+            Ok(json!({
+                "op":"configure", "hub_config":cfg, "bindings":bindings, "cursor":state["cursor"],
+                "cursor_last_update_ms":state["cursor_last_update_ms"],
+                "cursor_cutoff_ms":state["cursor_cutoff_ms"],
+                "cursor_legacy_cursor":state["cursor_legacy_cursor"],
+                "inbound_mode":inbound_mode(&state)
+            }))
+        })?;
         process.send(&frame)?;
         self.inner.db.diagnostic_transaction(|c| {
             // Serialize with the reader's terminal health update. An exit after this
@@ -345,12 +357,19 @@ impl HubEngine {
                     }
                 }
                 if rollover {
-                    state["cursor_cutoff_ms"] = json!(frame["cutoff_ms"].as_u64());
                     c.execute("DELETE FROM hub_processed_replies WHERE plugin_id=?", &[json!(id)])?;
                 } else {
                     c.execute("DELETE FROM hub_processed_replies WHERE plugin_id=? AND update_id!='' AND update_id NOT GLOB '*[^0-9]*' AND CAST(update_id AS INTEGER)<?",&[json!(id),json!(floor)])?;
                 }
             } else { state["cursor"]=frame["cursor"].clone(); }
+            // Optional generation markers are a snapshot, not a merge patch.
+            for (key, field) in [("cursor_cutoff_ms", "cutoff_ms"), ("cursor_legacy_cursor", "legacy_cursor")] {
+                if let Some(value) = frame[field].as_u64() {
+                    state[key] = json!(value);
+                } else if let Some(fields) = state.as_object_mut() {
+                    fields.remove(key);
+                }
+            }
             c.execute("UPDATE hub_plugin_services SET service_state_json=?,updated_ms=? WHERE plugin_id=?",&[json!(state.to_string()),json!(now_ms()),json!(id)])?;Ok(Value::Null)}),
         "health" | "process_exit" => self.inner.db.diagnostic_transaction(|c| {
             let (cfg,mut state)=service(c,id)?;

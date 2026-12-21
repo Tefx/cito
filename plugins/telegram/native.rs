@@ -2055,6 +2055,7 @@ struct Runtime {
     cursor: u64,
     last_update_ms: u64,
     cutoff_ms: Option<u64>,
+    legacy_cursor: Option<u64>,
     pending: VecDeque<Pending>,
     reply_chats: HashMap<String, String>,
     pair_chats: HashMap<String, (String, String)>,
@@ -2068,6 +2069,7 @@ impl Runtime {
             cursor: 0,
             last_update_ms: 0,
             cutoff_ms: None,
+            legacy_cursor: None,
             pending: VecDeque::new(),
             reply_chats: HashMap::new(),
             pair_chats: HashMap::new(),
@@ -2105,10 +2107,16 @@ impl Runtime {
         }
         if cursor > self.cursor || rollover {
             self.cursor = cursor;
-            let mut frame = json!({"op":"cursor_save","cursor":cursor.to_string(),"last_update_ms":self.last_update_ms});
-            if let Some(cutoff) = self.cutoff_ms {
-                frame["cutoff_ms"] = json!(cutoff);
+            // Only a dated new update can cross the old floor. Commit retirement
+            // with its ACK, never with an earlier prefix before a retry gap.
+            if self.legacy_cursor.is_some_and(|floor| cursor > floor) {
+                self.cutoff_ms = None;
+                self.legacy_cursor = None;
             }
+            let mut frame = json!({
+                "op":"cursor_save", "cursor":cursor.to_string(), "last_update_ms":self.last_update_ms,
+                "cutoff_ms":self.cutoff_ms, "legacy_cursor":self.legacy_cursor
+            });
             if rollover {
                 frame["rollover"] = json!(true);
             }
@@ -2139,7 +2147,7 @@ impl Runtime {
         !retry && ack["duplicate"] != true
     }
     fn updates(&mut self, updates: Value, rollover_probe: bool) {
-        let Value::Array(mut updates) = updates else {
+        let Value::Array(updates) = updates else {
             return;
         };
         let observed = now_ms();
@@ -2161,13 +2169,12 @@ impl Runtime {
         if let Some(start) = generation_start {
             // The old observation may predate unread high IDs. Persist the exclusive
             // boundary just before the first new second, including ties on replay.
+            let old_cursor = self.cursor;
+            self.legacy_cursor = Some(
+                self.legacy_cursor
+                    .map_or(old_cursor, |prev| prev.min(old_cursor)),
+            );
             self.cutoff_ms = Some(start - 1);
-        }
-        if let Some(cutoff) = self.cutoff_ms {
-            // Buffered non-message updates have no date but still occupy offsets.
-            updates.retain(|u| date_ms(u).is_none_or(|date| date > cutoff));
-        }
-        if generation_start.is_some() {
             self.cursor = 0;
             self.reply_chats.clear();
             self.pair_chats.clear();
@@ -2175,13 +2182,28 @@ impl Runtime {
             // Reset the Hub deduplication floor before any reply from this batch.
             self.save_with_rollover(true);
         }
+        let mut legacy_cursor = self.legacy_cursor;
         for u in updates {
             // api_result validated, sorted and deduplicated the entire batch.
             let n = u["update_id"].as_u64().expect("validated update_id");
             if n < self.cursor {
                 continue;
             }
-            self.last_update_ms = self.last_update_ms.max(date_ms(&u).unwrap_or(observed));
+            let date = date_ms(&u);
+            if let Some(cutoff) = self.cutoff_ms {
+                if date.is_some_and(|d| d <= cutoff) {
+                    continue;
+                }
+                if legacy_cursor.is_some_and(|floor| n >= floor) {
+                    // Even new undated callbacks at or above the old cursor are
+                    // indistinguishable from stale ones until a dated update crosses it.
+                    if date.is_none() {
+                        continue;
+                    }
+                    legacy_cursor = None;
+                }
+            }
+            self.last_update_ms = self.last_update_ms.max(date.unwrap_or(observed));
             let outcome = match self.update(&u, n) {
                 Ok(Some(key)) => UpdateOutcome::Awaiting(key),
                 Ok(None) => UpdateOutcome::Done,
@@ -2317,6 +2339,7 @@ impl Runtime {
                     self.cursor = 0;
                     self.last_update_ms = 0;
                     self.cutoff_ms = None;
+                    self.legacy_cursor = None;
                 } else if let Some(cursor) = id(&r["cursor"]).and_then(|s| s.parse().ok()) {
                     let update_ms = r["cursor_last_update_ms"].as_u64();
                     if cursor >= self.cursor
@@ -2324,9 +2347,8 @@ impl Runtime {
                     {
                         self.cursor = cursor;
                         self.last_update_ms = update_ms.unwrap_or(self.last_update_ms);
-                        if let Some(cutoff) = r["cursor_cutoff_ms"].as_u64() {
-                            self.cutoff_ms = Some(cutoff);
-                        }
+                        self.cutoff_ms = r["cursor_cutoff_ms"].as_u64();
+                        self.legacy_cursor = r["cursor_legacy_cursor"].as_u64();
                     }
                 }
                 if token_changed || old_mode != self.inbound_mode {
@@ -3942,6 +3964,21 @@ mod tests {
         runtime.request(json!({"op":"reply_ack","update_id":"11","ok":true}));
         runtime.request(json!({"op":"reply_ack","update_id":"12","ok":true,"duplicate":true}));
         assert_eq!(runtime.cursor, 13);
+
+        // A dated crossing unlocks later callbacks in the same page, but a
+        // retry before that crossing must leave the replay checkpoint protected.
+        let crossing =
+            json!([update(499,recent), update(500,recent), {"update_id":501,"callback_query":{}}]);
+        runtime.updates(crossing.clone(), false);
+        runtime.request(json!({"op":"reply_ack","update_id":"500","ok":false,"retryable":true}));
+        runtime.request(json!({"op":"reply_ack","update_id":"499","ok":true}));
+        assert_eq!(runtime.cursor, 500);
+        assert_eq!(runtime.legacy_cursor, Some(500));
+        assert_eq!(runtime.cutoff_ms, Some(recent * 1000 - 1));
+        runtime.updates(crossing, false);
+        runtime.request(json!({"op":"reply_ack","update_id":"500","ok":true}));
+        assert_eq!(runtime.cursor, 502);
+        assert_eq!((runtime.cutoff_ms, runtime.legacy_cursor), (None, None));
     }
 
     #[test]
@@ -4387,12 +4424,17 @@ mod tests {
             cursor: 21,
             outcome: UpdateOutcome::Awaiting("pending".into()),
         });
-        runtime.request(json!({"op":"configure","hub_config":{"botToken":"first"},"cursor":"30"}));
+        runtime.request(json!({"op":"configure","hub_config":{"botToken":"first"},"cursor":"30","cursor_cutoff_ms":1000,"cursor_legacy_cursor":500}));
         assert_eq!(runtime.cursor, 30);
+        assert_eq!(
+            (runtime.cutoff_ms, runtime.legacy_cursor),
+            (Some(1000), Some(500))
+        );
         assert_eq!(runtime.pending.len(), 1);
         runtime
             .request(json!({"op":"configure","hub_config":{"botToken":"second"},"cursor":"999"}));
         assert_eq!(runtime.cursor, 0);
+        assert_eq!((runtime.cutoff_ms, runtime.legacy_cursor), (None, None));
         assert!(runtime.pending.is_empty());
         assert!(runtime.request(
             json!({"op":"on_acked","user_config":{"chatId":"1"},"external_msg_ids":["7"]})

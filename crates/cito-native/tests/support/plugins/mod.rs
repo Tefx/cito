@@ -3222,28 +3222,16 @@ fn telegram_poll_health_reports_conflicts_and_credentials_without_mutating_webho
         "EOF must interrupt an outstanding network poll"
     );
 }
-#[test]
-fn telegram_mixed_rollover_retry_and_restart_keep_the_new_offset() {
-    let f = Fixture::new(json!({}));
-    let api = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let now = cito_native::plugins::now_ms();
-    let cutoff = now - 604_802_000;
-    let config =
-        json!({"botToken":"test","apiBaseUrl":format!("http://{}",api.local_addr().unwrap())});
-    let messages = |ids: &[u64]| {
-        ids.iter().map(|&n| {
-            let date = if n == 501 { cutoff / 1000 + 1 } else { now / 1000 };
-            json!({"update_id":n,"message":{"date":date,"chat":{"id":9,"type":"private"},"from":{"id":9},"text":"Reply"}})
-        }).collect::<Vec<_>>()
-    };
-    let poll = |expected: Option<u64>, page: Vec<Value>| loop {
-        wait_for_connection(&api);
+
+fn telegram_poll(api: &std::net::TcpListener, expected: Option<u64>, page: Vec<Value>) {
+    loop {
+        wait_for_connection(api);
         let mut stream = api.accept().unwrap().0;
         let request = read_mock_request(&stream).unwrap();
         let updates = request.line.contains("/getUpdates ");
         let result = if updates {
             let body: Value = serde_json::from_slice(&request.body).unwrap();
-            assert_eq!(body["offset"], json!(expected));
+            assert_eq!(body.get("offset").cloned(), expected.map(Value::from));
             assert_eq!(body["limit"], 25);
             json!(page)
         } else {
@@ -3260,7 +3248,31 @@ fn telegram_mixed_rollover_retry_and_restart_keep_the_new_offset() {
         if updates {
             break;
         }
+    }
+}
+
+fn callback(n: u64) -> Value {
+    json!({"update_id":n,"callback_query":{"id":n.to_string()}})
+}
+
+#[test]
+fn telegram_mixed_rollover_retry_and_restart_keep_the_new_offset() {
+    let f = Fixture::new(json!({}));
+    let api = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let poll = |expected, page| telegram_poll(&api, expected, page);
+    let now = cito_native::plugins::now_ms();
+    let cutoff = now - 604_802_000;
+    let config =
+        json!({"botToken":"test","apiBaseUrl":format!("http://{}",api.local_addr().unwrap())});
+    let message = |n: u64| {
+        let date = if n == 501 {
+            cutoff / 1000 + 1
+        } else {
+            now / 1000
+        };
+        json!({"update_id":n,"message":{"date":date,"chat":{"id":9,"type":"private"},"from":{"id":9},"text":"Reply"}})
     };
+    let messages = |ids: &[u64]| ids.iter().copied().map(message).collect();
     let replies = |p| {
         f.frames_for(p, "inbound_reply")
             .map(|frame| frame["update_id"].clone())
@@ -3285,12 +3297,13 @@ fn telegram_mixed_rollover_retry_and_restart_keep_the_new_offset() {
     let checkpoint = f.frames_for(first, "cursor_save").last().unwrap();
     assert_eq!(checkpoint["cursor"], "11");
     assert_eq!(checkpoint["cutoff_ms"], now / 1000 * 1000 - 1);
+    assert_eq!(checkpoint["legacy_cursor"], 500);
     f.eof(first);
     wait(|| f.exited(first));
     assert_eq!(replies(first), ["10", "11", "12", "11", "12"]);
     let restart = |checkpoint: &Value| {
         let p = f.spawn(TELEGRAM, &[], &[]);
-        f.send(p,json!({"op":"configure","hub_config":config,"cursor":checkpoint["cursor"],"cursor_last_update_ms":checkpoint["last_update_ms"],"cursor_cutoff_ms":checkpoint["cutoff_ms"]}));
+        f.send(p,json!({"op":"configure","hub_config":config,"cursor":checkpoint["cursor"],"cursor_last_update_ms":checkpoint["last_update_ms"],"cursor_cutoff_ms":checkpoint["cutoff_ms"],"cursor_legacy_cursor":checkpoint["legacy_cursor"]}));
         p
     };
     let second = restart(&checkpoint);
@@ -3318,17 +3331,92 @@ fn telegram_mixed_rollover_retry_and_restart_keep_the_new_offset() {
         .find(|v| v["cursor"] == "13")
         .unwrap();
     let third = restart(&checkpoint);
-    let callbacks = (13..38)
-        .map(|n| json!({"update_id":n,"callback_query":{"id":n.to_string()}}))
-        .collect();
-    poll(Some(13), callbacks);
-    poll(Some(38), messages(&[38]));
+    poll(Some(13), (13..38).map(callback).collect());
+    poll(Some(38), vec![callback(501), message(38)]);
     wait(|| !replies(third).is_empty());
     f.send(third, json!({"op":"reply_ack","update_id":"38","ok":true}));
     poll(Some(39), vec![]);
     f.eof(third);
     wait(|| f.exited(third));
     assert_eq!(replies(third), ["38"]);
+
+    for restart_reader in [false, true] {
+        let reader = if restart_reader {
+            restart(&checkpoint)
+        } else {
+            let reader = f.spawn(TELEGRAM, &[], &[]);
+            f.send(reader, json!({"op":"configure","hub_config":config,"cursor":"500","cursor_last_update_ms":cutoff}));
+            poll(None, vec![callback(501), message(12)]);
+            wait(|| replies(reader) == ["12"]);
+            f.send(reader, json!({"op":"reply_ack","update_id":"12","ok":true}));
+            reader
+        };
+        poll(Some(13), vec![callback(501), message(13)]);
+        wait(|| replies(reader).last() == Some(&json!("13")));
+        assert!(!f
+            .frames_for(reader, "cursor_save")
+            .any(|v| v["cursor"] == "14"));
+        f.send(reader, json!({"op":"reply_ack","update_id":"13","ok":true}));
+        poll(Some(14), vec![]);
+        f.eof(reader);
+        wait(|| f.exited(reader));
+        assert_eq!(replies(reader).iter().filter(|id| *id == "13").count(), 1);
+    }
+}
+
+#[test]
+fn telegram_rollover_retires_both_hub_markers_at_the_first_dated_crossing() {
+    let f = Fixture::new(json!({}));
+    let api = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let poll = |offset, page| telegram_poll(&api, offset, page);
+    let plugin = f.state.join("hub/plugins/telegram");
+    fs::create_dir_all(&plugin).unwrap();
+    let mut manifest = read_json(root().join("plugins/telegram/plugin.json"));
+    manifest["command"] = json!([TELEGRAM]);
+    manifest["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"key":"apiBaseUrl","scope":"hub","type":"string"}));
+    fs::write(plugin.join("plugin.json"), manifest.to_string()).unwrap();
+    let (hub, port) = f.hub();
+    let request = json!({
+        "op":"human_channels_configure", "plugin_id":"telegram",
+        "hub_config":{"botToken":"1:test","apiBaseUrl":format!("http://{}",api.local_addr().unwrap())}
+    });
+    let (status, result) = http(port, "/v1/rpc", Some(&request));
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["ok"], true, "{result}");
+    let db = f.db("hub/hub.sqlite");
+    let checkpoint = || {
+        let rows = db
+            .query(
+                "SELECT service_state_json FROM hub_plugin_services WHERE plugin_id='telegram'",
+                &[],
+            )
+            .unwrap();
+        serde_json::from_str::<Value>(rows[0]["service_state_json"].as_str().unwrap()).unwrap()
+    };
+    let now = cito_native::plugins::now_ms() / 1000;
+    let dated = |n, date| json!({"update_id":n,"message":{"date":date,"chat":{"id":9,"type":"private"},"from":{"id":9},"text":"/start"}});
+    poll(Some(0), vec![dated(499, now - 604_802)]);
+    poll(None, vec![dated(12, now), callback(501)]);
+    poll(Some(13), vec![]);
+    wait(|| checkpoint()["cursor"] == 13);
+    let active = checkpoint();
+    assert_eq!(active["cursor_cutoff_ms"], now * 1000 - 1);
+    assert_eq!(active["cursor_legacy_cursor"], 500);
+    f.stop(hub);
+    let (hub, _) = f.hub();
+    poll(Some(13), vec![callback(500), dated(13, now)]);
+    poll(Some(14), vec![dated(500, now)]);
+    wait(|| checkpoint()["cursor"] == 501);
+    let retired = checkpoint();
+    assert!(retired.get("cursor_cutoff_ms").is_none());
+    assert!(retired.get("cursor_legacy_cursor").is_none());
+    poll(Some(501), vec![callback(501)]);
+    poll(Some(502), vec![]);
+    wait(|| checkpoint()["cursor"] == 502);
+    f.stop(hub);
 }
 
 #[test]

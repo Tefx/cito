@@ -2244,7 +2244,7 @@ fn cursor_generation_and_gap_receipts_survive_reader_replacement() -> Result<(),
     };
     send(json!({"op":"cursor_save","cursor":"500","last_update_ms":1000}));
     send(
-        json!({"op":"cursor_save","rollover":true,"cursor":"0","last_update_ms":9000,"cutoff_ms":1000}),
+        json!({"op":"cursor_save","rollover":true,"cursor":"0","last_update_ms":9000,"cutoff_ms":1000,"legacy_cursor":500}),
     );
     assert!(reply("10")["signal_id"].is_string());
     db.execute("PRAGMA busy_timeout=1", &[])?;
@@ -2254,7 +2254,9 @@ fn cursor_generation_and_gap_receipts_survive_reader_replacement() -> Result<(),
     other.execute("ROLLBACK", &[])?;
     assert_eq!(busy["retryable"], true);
     assert!(reply("12")["signal_id"].is_string());
-    send(json!({"op":"cursor_save","cursor":"11","last_update_ms":9000}));
+    send(
+        json!({"op":"cursor_save","cursor":"11","last_update_ms":9000,"cutoff_ms":1000,"legacy_cursor":500}),
+    );
     f.hub.set_channels_active(true);
     let reader = f.hub.ensure_process(&f.hub.plugin("sample")?)?;
     reader.request(json!({"op":"test"}))?;
@@ -2263,6 +2265,7 @@ fn cursor_generation_and_gap_receipts_survive_reader_replacement() -> Result<(),
     assert_eq!(configure["cursor"], 11);
     assert_eq!(configure["cursor_last_update_ms"], 9000);
     assert_eq!(configure["cursor_cutoff_ms"], 1000);
+    assert_eq!(configure["cursor_legacy_cursor"], 500);
     assert_eq!(reply("10")["duplicate"], true);
     assert!(reply("11")["signal_id"].is_string());
     assert_eq!(reply("12")["duplicate"], true);
@@ -2274,6 +2277,23 @@ fn cursor_generation_and_gap_receipts_survive_reader_replacement() -> Result<(),
         .len(),
         3
     );
+    for retired in [
+        json!({"op":"cursor_save","cursor":"501"}),
+        json!({"op":"cursor_save","cursor":"501","cutoff_ms":null,"legacy_cursor":null}),
+    ] {
+        send(
+            json!({"op":"cursor_save","rollover":true,"cursor":"0","cutoff_ms":1000,"legacy_cursor":500}),
+        );
+        let checkpoint = || db.read(|c| service(c, "sample").map(|(_, state)| state));
+        let active = checkpoint()?;
+        assert_eq!(active["cursor_cutoff_ms"], 1000);
+        assert_eq!(active["cursor_legacy_cursor"], 500);
+        send(retired);
+        let saved = checkpoint()?;
+        assert_eq!(saved["cursor"], 501);
+        assert!(saved.get("cursor_cutoff_ms").is_none());
+        assert!(saved.get("cursor_legacy_cursor").is_none());
+    }
     Ok(())
 }
 
