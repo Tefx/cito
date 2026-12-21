@@ -949,6 +949,9 @@ extension Companion: NSPopoverDelegate {
         }
         host(header, id: "header")
         let showHubControls = showsMenuHubControls
+        func hubSettingsDestination(_ hub: Hub) -> HubReadiness.Recovery {
+            hub.readiness.recovery == .editHub ? .editHub : .hubSettings
+        }
         for hub in hubs where showHubControls {
             let attention = showsAttentionDrawer(hub)
             let current = hub.name == targetHub
@@ -996,9 +999,17 @@ extension Companion: NSPopoverDelegate {
                 if !signingIn && readiness.requiresAuthentication { login.style = .prominent }
                 drawer.addSubview(login); controls.append(login)
             }
-            let settingsAction: HubReadiness.Recovery = readiness.recovery == .editHub ? .editHub : .hubSettings
+            let settingsAction = hubSettingsDestination(hub)
             let settings = makeHubRecoveryControl(hub: hub.name, recovery: settingsAction, id: "open_hub_settings:\(hub.name)", frame: buttonFrame, from: .menu,
                 isCurrent: { [weak self] in self?.isCurrentMenuHub(hub, selected: false) == true })
+            if current {
+                menuState.navigationTargets[ObjectIdentifier(settings)] = { owner in
+                    owner.showsMenuHubControls && owner.isCurrentMenuHub(hub) && owner.hubs.contains { live in
+                        live.name == hub.name && hubSettingsDestination(live) == settingsAction &&
+                            (owner.showsAttentionDrawer(live) || (owner.inspectingSelectedHubAccount && !owner.needsAttention(live)))
+                    }
+                }
+            }
             drawer.addSubview(settings); controls.append(settings)
             if attention {
                 button("Dismiss attention for \(hub.name)", "dismiss_hub_attention", symbol: "xmark") { [weak self] in
@@ -1037,9 +1048,15 @@ extension Companion: NSPopoverDelegate {
             let help = "\(hub.name) · \(hub.readiness.label) · Inspect account and Hub options"
             details.setAccessibilityLabel(help)
             details.toolTip = help
+            let opensAttention = needsAttention(hub)
+            menuState.navigationTargets[ObjectIdentifier(details)] = { owner in
+                owner.showsMenuHubControls && owner.isCurrentMenuHub(hub) && owner.hubs.contains {
+                    $0.name == hub.name && owner.needsAttention($0) == opensAttention
+                }
+            }
             details.pressed = { [weak self] in
-                guard let self, isCurrentMenuHub(hub) else { return }
-                if needsAttention(hub) {
+                guard let self else { return }
+                if opensAttention {
                     if dismissedAttentionHubs.remove(hub.name) == nil { dismissedAttentionHubs.insert(hub.name) }
                 } else { inspectingSelectedHubAccount.toggle() }
                 rebuild(preservingEditor: true, allowMovingTrackedActions: true)
@@ -1057,6 +1074,12 @@ extension Companion: NSPopoverDelegate {
             }
             picker.menu?.delegate = menuPopover
             picker.isEnabled = hubs.count > 1
+            menuState.navigationTargets[ObjectIdentifier(picker)] = { [weak picker, displayedHubs = hubs] owner in
+                guard owner.hubs.count > 1, owner.isCurrentMenuHub(hub),
+                      let name = picker?.selectedItem?.identifier?.rawValue,
+                      let destination = displayedHubs.first(where: { $0.name == name }) else { return false }
+                return owner.isCurrentMenuHub(destination, selected: false)
+            }
             header.addSubview(picker)
             header.addSubview(details)
             layoutBar(in: header, y: 8, height: 24, trailing: [details])
