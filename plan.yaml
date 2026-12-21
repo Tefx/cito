@@ -93886,7 +93886,7 @@ phases:
   - id: v117.fix-consolidation-8
     name: Close All 8 V117 Consolidation Native Failures (Menu VoiceOver, Escape,
       Oversized Stream Envelope, Hubs/OIDC Projection)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\nClose ALL 8 failures observed in `/tmp/cito-v117-consolidation-native-final.log`\
       \ (`750 passed, 8 failed, 5 skipped`) across 4 root-cause clusters with ZERO\
@@ -93967,6 +93967,24 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-21T07:54:52.985013Z'
+    done_at: '2026-12-21T08:25:18.015377+00:00'
+    evidence: "Artifact:\n- Commit: `19a72639587145a5db51d6702f1da0e4dd16d315` (fast-forwarded\
+      \ onto ux/experience-rebuild; worktree & branch removed, RECLAIMED_KB=2252764).\
+      \ 5 files changed, +171/-56.\n- All 4 clusters (8 failures) closed without weakening\
+      \ any fence:\n  - A (VoiceOver): `MenuSurface.swift` uses app display name for\
+      \ AXLabel and native AXValue for user-authored title + actual PNG-icon regression.\n\
+      \  - B (Escape): verified immediate dismissal for clean form and explicit discard\
+      \ confirmation for dirty form.\n  - C (Oversized stream): assertion matches\
+      \ `{op,error,ok:false,committed:false,error_code:\"RESOURCE_LIMIT\"}` while\
+      \ preserving recovery checks.\n  - D (Hubs/OIDC): fixed stale picker rendering\
+      \ when unselected Hub authority changes without readiness change; actionable\
+      \ stale-edit diagnostics; verified omitted unchanged OIDC fields, pending-save\
+      \ Escape protection, and structured `STALE_GENERATION` rejection followed by\
+      \ explicit review + resubmission.\nVerification:\n- `cargo fmt --check`, `git\
+      \ diff --check`, Clippy `-D warnings`, both Swift `-O -warnings-as-errors` typechecks:\
+      \ PASS.\n- `cargo nextest run --locked --test native -j 10` (8 named + menu\
+      \ 43 + settings_hubs 67 + settings_channels 49 + picker 1): **168 passed, 0\
+      \ failed** (104.046s, `/tmp/cito-v117-fix8-final.log`)."
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
