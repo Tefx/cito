@@ -93428,7 +93428,7 @@ phases:
     - crates/cito-native/tests/support/ui/oracle_e2e.rs
     - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
     depends_on:
-    - v117.cross-file-seam-fixes
+    - v117.menu-navigation-targets-fix
     agent: software-engineer
   - id: v117.gate
     name: 'Phase Gate (FULL): Verify Domain D Remediation (B1-20..B1-24) & Protected
@@ -93622,6 +93622,73 @@ phases:
       \ ui::menu ui::settings_hubs ui::settings_channels ui::settlement ui::render_stability`:\
       \ **312 passed, 0 failed** (230.36s; Directory 69, Menu 43, Settings Hubs 67,\
       \ Settings Channels 49, Settlement 52, Render Stability 32)."
+  - id: v117.menu-navigation-targets-fix
+    name: Fix B1-24 MenuSurface Navigation Targets for Hover-Deferred Rebuilds
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [B1-24 Menu Hover-Deferred Navigation Stability]: `src/macos/MenuSurface.swift`
+      — register `Hub Options` (`menu_hub_options`) and every sibling unchanged pure-navigation
+      / drawer / fold toggle control in `menuState.navigationTargets[ObjectIdentifier(control)]`
+      with its live destination/Hub validity predicate (e.g., `owner.isCurrentMenuHub(hub)`
+      where Hub-scoped) so hover-deferred rebuilds triggered by an unrelated Hub disconnecting
+      do not call `control.invalidatePress()` while revoked destinations and stale
+      mutation controls remain blocked.
+
+      - Hard Guardrails: `ux/experience-rebuild` only (`main` untouched); version
+      `0.32.0` unchanged; zero integration-specific logic or `test_*` hooks in production
+      Swift; English-only/vendor-neutral copy.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Inspect `src/macos/MenuSurface.swift:788-796` (`rebuild` hover-deferred invalidation
+      gate), `menuState.navigationTargets` registrations (`:498`, `:512`), `Hub Options`
+      (`:1035`), and sibling pure-navigation/toggle `MenuControl` sites (e.g., Hub/account
+      disclosure `:959`, drawer navigation buttons `:979`, paused-inbox `Channels`
+      `:1103`, `Set Up Agent Apps…` / `Human Channels…` `:1352`/`:1356`/`:1707`, section/group
+      disclosure toggles `:1369`/`:1499`, `View All…` `:1613`, and header Hub controls)
+      while keeping mutation controls (`Resume`, `Listen`, `Stop All`, `Update & Restart`,
+      `Dismiss`, etc.) excluded from `navigationTargets` so stale mutations stay invalidated.
+
+
+      Boundary:
+
+      - Owner: frontend-engineer on branch ux/experience-rebuild only (diagnosed single-file
+      AppKit fix).
+
+      - scope.allowed_paths: ["src/macos/MenuSurface.swift"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/**", "plugins/**",
+      "bin/**"]
+
+      - Rollback class: git revert of worktree commit.
+
+
+      Admit:
+
+      - Both Swift `-O -warnings-as-errors` typechecks (debug `-DCITO_HEADLESS_ORACLE`
+      & release) and `cargo test --locked --test native -- ui::menu` pass with 0 failures.
+
+
+      Recovery:
+
+      - Keep edits strictly scoped to `src/macos/MenuSurface.swift` without weakening
+      stale mutation control invalidation or revoked-destination fences.'
+    verification: Both Swift -O -warnings-as-errors typechecks (debug -DCITO_HEADLESS_ORACLE
+      & release) and cargo test --locked --test native -- ui::menu pass with 0 failures.
+    refs:
+    - src/macos/MenuSurface.swift
+    depends_on:
+    - v117.cross-file-seam-fixes
+    agent: frontend-engineer
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
