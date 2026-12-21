@@ -391,12 +391,15 @@ pub fn resolve_state_and_config_paths() -> Result<(PathBuf, PathBuf, PathBuf), S
     Ok((state_dir, config_path, home_dir))
 }
 
-fn is_checked_cito_env_key(key: &str) -> bool {
+pub(crate) fn is_checked_cito_env_key(key: &str) -> bool {
     if !key.starts_with("CITO_") {
         return false;
     }
     let rest = &key["CITO_".len()..];
-    if matches!(rest, "STATE_DIR" | "CONFIG_PATH" | "OPEN_BIN") {
+    if matches!(
+        rest,
+        "STATE_DIR" | "CONFIG_PATH" | "OPEN_BIN" | "PLUGIN_DIR" | "BUILTIN_PLUGINS_DIR"
+    ) {
         return true;
     }
     if let Some(prefix) = rest
@@ -675,13 +678,34 @@ pub(super) fn parse_manifest(
         .get("channelEnv")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let fields = map
-        .get("fields")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
+    let fields = match map.get("fields") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(fields)) => fields.clone(),
+        _ => return Err("Invalid channel fields".into()),
+    };
+    // The UI indexes fields by key alone, and the personal config also holds
+    // private pairing metadata. Neither identity can be shadowed by a manifest.
+    let mut keys = HashSet::from(["_external_chat_id", "_external_user_id", "_paired"]);
+    let mut aliases = HashSet::new();
     for field in &fields {
+        let key = optional_text(field, "key")?.ok_or("Missing channel field key")?;
+        if key.trim() != key || key.chars().any(char::is_control) || !keys.insert(key) {
+            return Err(format!("Invalid or duplicate channel field key: {key}"));
+        }
+        if field["scope"] == "hub" {
+            // Service seeding accepts both uppercased and camel-to-snake aliases.
+            let mut snake = String::new();
+            for (i, c) in key.chars().enumerate() {
+                if i > 0 && c.is_uppercase() {
+                    snake.push('_');
+                }
+                snake.extend(c.to_uppercase());
+            }
+            let upper = key.to_uppercase();
+            if !aliases.insert(upper.clone()) || (upper != snake && !aliases.insert(snake)) {
+                return Err(format!("Colliding channel environment key: {key}"));
+            }
+        }
         optional_text(field, "outboundOnlyPlaceholder")?;
     }
     for key in [
@@ -1167,7 +1191,11 @@ pub fn ensure_host_id(state_dir: &Path) -> Result<String, String> {
 pub fn load_native_config_only() -> Result<NativeConfig, String> {
     for (k, v) in env::vars_os() {
         if let Some(key) = k.to_str().filter(|k| is_checked_cito_env_key(k)) {
-            if v.to_string_lossy().trim().is_empty() {
+            if v.to_str()
+                .ok_or_else(|| format!("Invalid {key}"))?
+                .trim()
+                .is_empty()
+            {
                 return Err(format!("{key} must not be empty"));
             }
         }
@@ -1335,6 +1363,15 @@ pub fn plugin_request_with_progress(
     timeout: Duration,
     mut progress: impl FnMut(Duration) -> Result<(), String>,
 ) -> Result<Value, String> {
+    plugin_request_with_child(plugin, request, timeout, |elapsed, _| progress(elapsed))
+}
+
+pub(super) fn plugin_request_with_child(
+    plugin: &PluginDescriptor,
+    request: &Value,
+    timeout: Duration,
+    mut progress: impl FnMut(Duration, u32) -> Result<(), String>,
+) -> Result<Value, String> {
     let mut execute = || -> Result<Value, String> {
         let mut request = request.clone();
         if request.is_object() && request.get("plugin_dir").is_none_or(Value::is_null) {
@@ -1364,10 +1401,10 @@ pub fn plugin_request_with_progress(
             }
         }
         command
+            .env("CITO_PLUGIN_GROUP_OWNER", std::process::id().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0);
+            .stderr(Stdio::piped());
         let mut input = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
         input.push(b'\n');
         let output = crate::support::run_piped_command(
@@ -2097,6 +2134,69 @@ mod tests {
             entries[1].1.entry,
             EntryPredicate::PathSuffix("/Sample.app/Contents/MacOS/Sample".into())
         );
+    }
+
+    #[test]
+    fn channel_keys_do_not_alias_secrets_pairing_metadata_or_environment() {
+        let parse = |fields: Value| {
+            parse_manifest(
+                Path::new("sample"),
+                false,
+                &json!({
+                    "id":"sample", "displayName":"Sample", "command":["sample"], "kind":"human-channel", "fields":fields
+                }),
+            )
+        };
+        let secret = json!({"scope":"hub","key":"apiKey","type":"secret"});
+        for collision in [
+            json!({"scope":"user","key":"apiKey"}),
+            json!({"scope":"hub","key":"apiKey"}),
+            json!({"scope":"hub","key":"api_key"}),
+            json!({"scope":"hub","key":"apikey"}),
+            json!({"scope":"user","key":"_paired"}),
+            json!({"scope":"user","key":"_external_user_id"}),
+            json!({"key":"   "}),
+            json!({}),
+        ] {
+            assert!(parse(json!([secret, collision])).is_err(), "{collision}");
+        }
+        assert!(parse(json!([secret,{"scope":"user","key":"destination"}])).is_ok());
+    }
+
+    #[test]
+    fn non_unicode_profile_paths_never_fall_back_to_defaults() {
+        use std::os::unix::ffi::OsStrExt;
+        if let Ok(key) = env::var("TEST_PATH_KEY") {
+            assert!(load_native_config_only().unwrap_err().contains(&key));
+            assert!(crate::support::admit_plugin_request(&json!({}))
+                .unwrap_err()
+                .contains(&key));
+            return;
+        }
+        for key in [
+            "CITO_STATE_DIR",
+            "CITO_CONFIG_PATH",
+            "CITO_SAMPLE_HOME",
+            "CITO_SAMPLE_BIN",
+            "CITO_PLUGIN_DIR",
+        ] {
+            let output = Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "core::plugins::tests::non_unicode_profile_paths_never_fall_back_to_defaults",
+                ])
+                .env_clear()
+                .env("HOME", env::temp_dir())
+                .env("TEST_PATH_KEY", key)
+                .env(key, std::ffi::OsStr::from_bytes(b"invalid\xff"))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{key}: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+        }
     }
 
     #[test]

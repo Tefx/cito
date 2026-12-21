@@ -18,13 +18,13 @@ fn transport_plugins() -> Option<crate::plugins::LoadedPlugins> {
 /// registrations that do not live under the provider's configurable root.
 /// Check the effective request-over-process environment before resolving paths.
 pub fn admit_plugin_request(req: &Value) -> Result<()> {
+    if !req.is_object() {
+        return Err("Plugin request must be an object".into());
+    }
     if env_value(req, "HOME").is_none_or(|s| s.trim().is_empty()) {
         return Err("HOME must not be empty".into());
     }
-    let path_key = |key: &str| {
-        matches!(key, "CITO_CONFIG_PATH" | "CITO_STATE_DIR")
-            || (key.starts_with("CITO_") && key.ends_with("_HOME"))
-    };
+    let path_key = |key: &str| key == "HOME" || crate::plugins::is_checked_cito_env_key(key);
     if let Some(vars) = req["env"].as_object() {
         for (key, value) in vars {
             if path_key(key) && value.as_str().is_none_or(|s| s.trim().is_empty()) {
@@ -34,8 +34,11 @@ pub fn admit_plugin_request(req: &Value) -> Result<()> {
     }
     for (key, value) in std::env::vars_os() {
         if let Some(key) = key.to_str().filter(|k| path_key(k)) {
-            if req["env"].get(key).is_none() && value.to_string_lossy().trim().is_empty() {
-                return Err(format!("{key} must not be empty"));
+            if req["env"].get(key).is_none() {
+                let value = value.to_str().ok_or_else(|| format!("Invalid {key}"))?;
+                if value.trim().is_empty() {
+                    return Err(format!("{key} must not be empty"));
+                }
             }
         }
     }
@@ -44,6 +47,12 @@ pub fn admit_plugin_request(req: &Value) -> Result<()> {
         .is_some_and(|s| s.trim().is_empty())
     {
         return Err("state_dir must not be empty".into());
+    }
+    if req["op"] == "wake" && !req["process_identity"].is_null() {
+        let endpoint = positive_pid(&req["endpoint_pid"]).ok_or("Missing wake endpoint PID")?;
+        if pid(req) != Some(endpoint) || process_identity(endpoint)? != req["process_identity"] {
+            return Err("Wake endpoint process identity changed".into());
+        }
     }
     // A hook or a one-shot request can select a different profile from its launcher.
     PROCESS_PLUGINS.get_or_init(|| Some(crate::plugins::load_plugins_readonly(&state(req))));
@@ -155,11 +164,7 @@ pub fn caller_pid_roots(req: &Value) -> Result<Vec<u32>> {
     if let Some(p) = explicit_pid(req)? {
         return Ok(vec![p]);
     }
-    if let Some(p) = positive_pid(&req["http_client_pid"]).or_else(|| {
-        [&req["meta"], &req["_meta"]]
-            .iter()
-            .find_map(|source| positive_pid(&source["http_client_pid"]))
-    }) {
+    if let Some(p) = http_pid(req)? {
         return Ok(vec![p]);
     }
     if req["http_transport"] == true
@@ -173,14 +178,21 @@ pub fn caller_pid_roots(req: &Value) -> Result<Vec<u32>> {
     Ok(vec![unsafe { libc::getppid() } as u32])
 }
 
+fn http_pid(req: &Value) -> Result<Option<u32>> {
+    [req, &req["meta"], &req["_meta"]]
+        .into_iter()
+        .map(|v| &v["http_client_pid"])
+        .find(|v| !v.is_null())
+        .map(|value| {
+            positive_pid(value).ok_or_else(|| "INVALID_INPUT: Invalid HTTP client PID".into())
+        })
+        .transpose()
+}
+
 pub fn pid(req: &Value) -> Option<u32> {
-    explicit_pid(req).ok().flatten().or_else(|| {
-        let mut context = req.clone();
-        context["http_transport"] = json!(true);
-        caller_pid_roots(&context)
-            .ok()
-            .and_then(|roots| roots.into_iter().next())
-    })
+    explicit_pid(req)
+        .ok()?
+        .or_else(|| http_pid(req).ok().flatten())
 }
 pub fn verify(caller: &Value, req: &Value, alias: Option<&str>) -> Result<()> {
     let mismatch = |id: &str| caller["session_id"] != id && alias != Some(id);
@@ -224,8 +236,9 @@ pub fn endpoint_identity_changed(
     current: &Value,
     matches: impl FnOnce(&str) -> bool,
 ) -> bool {
-    !matches(str_at(current, "command").unwrap_or(""))
-        || (req["process_identity"].is_object() && req["process_identity"] != *current)
+    !str_at(current, "command").is_some_and(matches)
+        || str_at(current, "started_at").is_none()
+        || (!req["process_identity"].is_null() && req["process_identity"] != *current)
 }
 
 // Process discovery runs in one-shot CLI/plugin invocations or at sidecar startup.
@@ -283,6 +296,14 @@ pub fn resolve_cli_binary(
         fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     }
 
+    if req["env"].get(override_env).is_none()
+        && matches!(
+            std::env::var(override_env),
+            Err(std::env::VarError::NotUnicode(_))
+        )
+    {
+        return None;
+    }
     if let Some(path) = env_value(req, override_env).filter(|s| !s.trim().is_empty()) {
         let path = expand(req, &path);
         return executable(&path).then_some(path);
@@ -371,7 +392,9 @@ pub fn enclosing_endpoint_pid_with(
         };
         current = next;
     }
-    hint.unwrap_or(parent)
+    // A live PID from an inherited environment may now belong to an unrelated
+    // invocation. Only a hint encountered on the actual lineage is authoritative.
+    parent
 }
 
 /// A successful bridge exchange alone cannot establish that its PID still owns
@@ -474,10 +497,11 @@ pub fn cached_caller(
 // Native process inspection preserves argv with NUL separators. Plain command
 // lines are accepted for process-list fixtures; later arguments never identify an app.
 pub fn process_arguments(command: &str) -> impl Iterator<Item = &str> {
+    // An empty argv entry can be a flag value. Only fold whitespace in plain fixtures.
     let argv = command.contains('\0');
     command
-        .split(move |c: char| if argv { c == '\0' } else { c.is_whitespace() })
-        .filter(|word| !word.is_empty())
+        .split_terminator(move |c: char| if argv { c == '\0' } else { c.is_whitespace() })
+        .filter(move |word| argv || !word.is_empty())
 }
 pub fn process_entrypoint(command: &str) -> Option<(&str, Option<&str>)> {
     let mut words = process_arguments(command);
@@ -485,7 +509,10 @@ pub fn process_entrypoint(command: &str) -> Option<(&str, Option<&str>)> {
     let basename = Path::new(program).file_name()?.to_str()?;
     if matches!(basename, "node" | "nodejs" | "bun" | "deno") {
         while let Some(word) = words.next() {
-            if matches!(word, "-e" | "--eval" | "-p" | "--print")
+            if matches!(
+                word,
+                "-" | "-e" | "--eval" | "-p" | "--print" | "--run" | "-pe" | "-ep"
+            ) || word.starts_with("--run=")
                 || word.starts_with("--eval=")
                 || word.starts_with("--print=")
             {
@@ -493,7 +520,61 @@ pub fn process_entrypoint(command: &str) -> Option<(&str, Option<&str>)> {
             }
             if matches!(
                 word,
-                "-r" | "--require" | "--import" | "--loader" | "--experimental-loader"
+                "-r" | "--require"
+                    | "--import"
+                    | "--loader"
+                    | "--experimental-loader"
+                    | "-C"
+                    | "--conditions"
+                    | "--env-file"
+                    | "--env-file-if-exists"
+                    | "--title"
+                    | "--inspect-port"
+                    | "--debug-port"
+                    | "--inspect-publish-uid"
+                    | "--watch-path"
+                    | "--input-type"
+                    | "--experimental-default-type"
+                    | "--experimental-specifier-resolution"
+                    | "--config-file"
+                    | "--experimental-config-file"
+                    | "--experimental-policy"
+                    | "--policy-integrity"
+                    | "--disable-warning"
+                    | "--disable-proto"
+                    | "--dns-result-order"
+                    | "--redirect-warnings"
+                    | "--unhandled-rejections"
+                    | "--trace-require-module"
+                    | "--trace-event-categories"
+                    | "--trace-event-file-pattern"
+                    | "--diagnostic-dir"
+                    | "--max-old-space-size"
+                    | "--max-semi-space-size"
+                    | "--stack-trace-limit"
+                    | "--max-http-header-size"
+                    | "--v8-pool-size"
+                    | "--icu-data-dir"
+                    | "--openssl-config"
+                    | "--allow-fs-read"
+                    | "--allow-fs-write"
+                    | "--snapshot-blob"
+                    | "--localstorage-file"
+                    | "--report-dir"
+                    | "--report-directory"
+                    | "--report-signal"
+                    | "--report-filename"
+                    | "--cpu-prof-dir"
+                    | "--cpu-prof-name"
+                    | "--cpu-prof-interval"
+                    | "--heap-prof-dir"
+                    | "--heap-prof-name"
+                    | "--heap-prof-interval"
+                    | "--heapsnapshot-signal"
+                    | "--test-reporter"
+                    | "--test-reporter-destination"
+                    | "--test-name-pattern"
+                    | "--test-timeout"
             ) {
                 words.next()?;
                 continue;
@@ -612,7 +693,51 @@ mod tests {
     }
 
     #[test]
+    fn inherited_hint_cannot_select_an_unrelated_live_process_or_stale_invocation() {
+        let pid = std::process::id();
+        let parent = process_parent(pid).unwrap();
+        assert_eq!(
+            enclosing_endpoint_pid_with(Some(pid), parent, |_| false),
+            parent
+        );
+        let identity = process_identity(pid).unwrap();
+        let mut req = json!({"op":"wake","endpoint_pid":pid,"process_identity":identity});
+        assert!(!endpoint_identity_changed(&req, &identity, |_| true));
+        req["process_identity"]["started_at"] = json!("previous");
+        assert!(endpoint_identity_changed(&req, &identity, |_| true));
+        assert!(admit_plugin_request(&req)
+            .unwrap_err()
+            .contains("identity changed"));
+        req["endpoint_pid"] = Value::Null;
+        assert!(admit_plugin_request(&req).is_err());
+        assert!(caller_pid_roots(&json!({"http_client_pid":0})).is_err());
+        assert_eq!(
+            super::pid(&json!({"http_client_pid":pid,"endpoint_pid":0})),
+            None
+        );
+    }
+
+    #[test]
     fn interpreter_entrypoint_ignores_loader_values_and_rejects_eval() {
+        for option in [
+            "--title",
+            "--conditions",
+            "-C",
+            "--env-file",
+            "--inspect-port",
+            "--watch-path",
+            "--max-old-space-size",
+        ] {
+            for value in ["/tmp/decoy.js", ""] {
+                let command = format!("node\0{option}\0{value}\0--title=ignored\0/real.js\0");
+                assert_eq!(
+                    process_entrypoint(&command),
+                    Some(("node", Some("/real.js")))
+                );
+            }
+        }
+        assert_eq!(process_entrypoint("node --run start /decoy.js"), None);
+        assert_eq!(process_entrypoint("node - /decoy.js"), None);
         assert_eq!(process_entrypoint("/Applications/Runtime Tools/node\0--require\0/tmp/preload with spaces.js\0/Users/alice/Agent Tools/example.mjs\0--session\0other\0"), Some(("/Applications/Runtime Tools/node", Some("/Users/alice/Agent Tools/example.mjs"))));
         assert_eq!(
             process_entrypoint("/Applications/Agent Tools/agent\0--flag\0"),

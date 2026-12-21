@@ -50,17 +50,31 @@ pub fn update_badge(
     matches: impl Fn(&str) -> bool,
 ) -> Result<Value> {
     let clearing = req["badge"].is_null();
-    if clearing && !path.exists() {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let socket_identity = || {
+        fs::symlink_metadata(path)
+            .ok()
+            .filter(|m| m.file_type().is_socket())
+            .map(|m| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
+    };
+    let original = clearing.then(socket_identity).flatten();
+    if clearing && original.is_none() && !path.exists() {
         return Ok(json!({"ok":true}));
     }
     let mut frame = json!({"op":"status","session_id":session,"badge":req["badge"]});
     if let Some(count) = req.get("unread_count") {
         frame["unread_count"] = count.clone();
     }
-    match socket_call(path, &frame) {
+    let mut refused = false;
+    match socket_call_observe_connect(path, &frame, |kind| {
+        refused = kind == std::io::ErrorKind::ConnectionRefused;
+    }) {
         Ok(reply) if clearing && reply["error"] == "SESSION_MISMATCH" => Ok(json!({"ok":true})),
         Err(_) if clearing && !process_command(pid).is_ok_and(|command| matches(&command)) => {
-            let _ = fs::remove_file(path);
+            // Neither a lost reply nor a replacement at the same name proves a stale socket.
+            if refused && original.is_some() && original == socket_identity() {
+                let _ = fs::remove_file(path);
+            }
             Ok(json!({"ok":true}))
         }
         reply => reply,
@@ -196,7 +210,8 @@ pub fn read_bridge_frame(stream: &mut UnixStream, deadline: Instant) -> Result<V
             Ok(n) => {
                 if let Some(end) = chunk[..n].iter().position(|&b| b == b'\n') {
                     frame.extend_from_slice(&chunk[..end]);
-                    return serde_json::from_slice(&frame).map_err(|e| e.to_string());
+                    let object = serde_json::from_slice(&frame).map_err(|e| e.to_string())?;
+                    return Ok(Value::Object(object));
                 }
                 frame.extend_from_slice(&chunk[..n]);
             }
@@ -357,6 +372,42 @@ pub fn bounded_diagnostic(message: &str, fallback: &str) -> String {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn badge_cleanup_never_unlinks_a_replacement_socket() {
+        use std::os::unix::net::UnixListener;
+        let path = std::path::PathBuf::from("/tmp").join(super::super::random_uuid_v4());
+        drop(UnixListener::bind(&path).unwrap());
+        let replacement = std::cell::OnceCell::new();
+        let result = update_badge(&json!({}), &path, std::process::id(), "session", |_| {
+            fs::remove_file(&path).unwrap();
+            replacement.set(UnixListener::bind(&path).unwrap()).unwrap();
+            false
+        });
+        assert_eq!(result.unwrap()["ok"], true);
+        assert!(UnixStream::connect(&path).is_ok());
+        drop(replacement);
+        update_badge(&json!({}), &path, std::process::id(), "session", |_| false).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn bridge_requires_an_object_before_mutating_endpoint_fields() {
+        for frame in [
+            json!(null),
+            json!(42),
+            json!(false),
+            json!("text"),
+            json!([]),
+            json!({"ok":true}),
+        ] {
+            let (mut client, mut server) = UnixStream::pair().unwrap();
+            client.set_nonblocking(true).unwrap();
+            writeln!(server, "{frame}").unwrap();
+            let reply = read_bridge_frame(&mut client, Instant::now() + Duration::from_secs(1));
+            assert_eq!(reply.is_ok(), frame.is_object());
+        }
+    }
 
     #[test]
     fn structured_diagnostics_bound_envelopes_and_control_characters() {

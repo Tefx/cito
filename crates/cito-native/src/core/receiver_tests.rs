@@ -205,7 +205,14 @@ impl Fixture {
                     .map_err(|e| e.to_string())?,
             ),
         };
-        wait_until(|| self.dir.join("entered").exists(), Duration::from_secs(3)).map_err(|e| {
+        wait_until(
+            || {
+                std::fs::read_to_string(self.dir.join("entered"))
+                    .is_ok_and(|s| s.parse::<u32>().is_ok())
+            },
+            Duration::from_secs(3),
+        )
+        .map_err(|e| {
             format!(
                 "Waiting for child to start: {e}; worker_finished={}; rows={:?}",
                 worker.is_finished(),
@@ -1356,10 +1363,50 @@ fn single_effect_completion_stays_dispatched_and_preserves_concurrent_inbox_ack(
 }
 
 #[test]
+fn wake_renewal_charges_preflight_and_reserves_the_full_rpc_budget() -> Result<(), String> {
+    assert!(admit_lease_rpc(Duration::from_millis(19_999)).is_ok());
+    assert!(admit_lease_rpc(Duration::from_secs(20)).is_err());
+    let f = Fixture::seeded(&["s"])?;
+    let batch = f
+        .state
+        .claim_wake_batch_for("local", &f.row, false, f.client.route_trust())?;
+    let mut row = f.row.clone();
+    row["wake_batch"] = batch[0].clone();
+    let claim = json!({"node_id":f.listener_id(),"signal_ids":["s"],"channel_id":"host:fixture","lease_ms":30_000,"owner_token":row["owner_token"],"binding_generation":row["binding_generation"]});
+    let failure = plugin_request_owned(
+        &f.plugin(DELIVER),
+        &json!({"op":"wake","state_dir":f.dir.as_path()}),
+        Some((&f.client, &claim)),
+        Some((&f.state, &row)),
+        Duration::from_secs(10),
+        Instant::now() - Duration::from_secs(21),
+    )
+    .err()
+    .ok_or("Started a stale wake")?;
+    assert!(failure.message.contains("Insufficient wake lease"));
+    assert!(f
+        .hub_db()?
+        .query("SELECT claim_until_ms FROM hub_signals", &[])?[0]["claim_until_ms"]
+        .is_null());
+    assert!(f.requests()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn ten_second_renewal_extends_leases_and_channel_heartbeat_while_real_child_is_owned(
 ) -> Result<(), String> {
     let f = Fixture::seeded(&["s"])?;
     let worker = f.start_worker(WAIT)?;
+    let child = f.listener()?;
+    let pid = std::fs::read_to_string(f.dir.join("entered"))
+        .unwrap()
+        .parse::<u32>()
+        .unwrap();
+    assert_eq!(child["wake_child_pid"], pid);
+    assert_eq!(
+        child["wake_child_start"],
+        crate::support::process_start(pid).unwrap()
+    );
     let db = f.hub_db()?;
     let id = string(&f.row, "listener_id");
     let channel = "host:fixture";

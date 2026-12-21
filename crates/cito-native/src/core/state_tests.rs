@@ -263,8 +263,15 @@ fn same_url_rebinding_partitions_colliding_signal_and_ack_from_new_authority() -
     let old = f.listener()?;
     assert!(admit(&f, &signal("shared", "none#alice", 1), 1)?);
     let batch = f.claim_wake_batch()?;
-    f.state
-        .submit_wake_batch(&old, &batch[0], HubTrust::Untrusted)?;
+    let mut child = std::process::Command::new("/bin/cat")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let submitted = f
+        .state
+        .submit_wake_batch(&old, &batch[0], HubTrust::Untrusted, child.id());
+    child.wait().unwrap();
+    submitted?;
     f.state
         .acknowledge("local", "c_1", &[json!("shared")], "host:agent")?;
     assert!(f.state.fence_listener_for(&old, "fenced_before_dispatch")?);
@@ -1750,6 +1757,51 @@ fn explicit_locked_startup_recovery_preserves_frozen_rows() -> Result<(), String
 }
 
 #[test]
+fn restart_and_expired_lease_wait_for_the_original_child_only() -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    let f = Fixture::new()?;
+    f.seed("s", 1)?;
+    let listener = f.listener()?;
+    let batch = f.claim_wake_batch()?;
+    let mut child = std::process::Command::new("/bin/cat")
+        .process_group(0)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let result = (|| -> Result<(), String> {
+        f.state
+            .submit_wake_batch(&listener, &batch[0], HubTrust::Untrusted, child.id())?;
+        let reopened = LocalState::open(&f.dir)?;
+        reopened.recover_dispatch_leases()?;
+        assert_eq!(
+            f.listener()?["dispatcher_token"],
+            batch[0]["dispatcher_token"]
+        );
+        assert!(f.claim_wake_batch()?.is_empty());
+        assert!(reopened
+            .check_dispatch_in_flight(&listener, &batch[0], true)
+            .is_err());
+        assert_eq!(f.listener()?["lease_until_ms"], 0);
+        Ok(())
+    })();
+    child.wait().unwrap();
+    result?;
+    let recovered = f.claim_wake_batch()?;
+    assert_eq!(recovered[0]["batch_id"], batch[0]["batch_id"]);
+    assert_ne!(
+        recovered[0]["dispatcher_token"],
+        batch[0]["dispatcher_token"]
+    );
+    f.state.db.execute(
+        "UPDATE local_listeners SET wake_child_pid=?,wake_child_start='previous-start'",
+        &[json!(std::process::id())],
+    )?;
+    f.state.recover_dispatch_leases()?;
+    assert_eq!(f.claim_wake_batch()?[0]["batch_id"], batch[0]["batch_id"]);
+    Ok(())
+}
+
+#[test]
 fn whole_batch_expires_at_earliest_member_not_lease_deadline() -> Result<(), String> {
     let f = Fixture::new()?;
     f.seed("early", 1)?;
@@ -1929,7 +1981,7 @@ fn unsubmitted_mixed_origins_split_on_downgrade_but_submitted_card_survives_togg
     assert_eq!(all.len(), 3);
     assert!(f
         .state
-        .submit_wake_batch(&listener, &all[0], HubTrust::Untrusted)
+        .submit_wake_batch(&listener, &all[0], HubTrust::Untrusted, std::process::id())
         .is_err());
     assert!(f.rows()?.iter().all(|r| r["batch_submitted"] == 0));
     f.state.finish_wake_batch(
@@ -1953,8 +2005,12 @@ fn unsubmitted_mixed_origins_split_on_downgrade_but_submitted_card_survives_togg
     let remote = claim(HubTrust::Untrusted)?;
     assert_eq!(remote.len(), 2);
     assert_eq!(remote[0]["card_trust"], "untrusted");
-    f.state
-        .submit_wake_batch(&listener, &remote[0], HubTrust::Untrusted)?;
+    f.state.submit_wake_batch(
+        &listener,
+        &remote[0],
+        HubTrust::Untrusted,
+        std::process::id(),
+    )?;
     f.state.finish_wake_batch(
         &listener, &remote[0], "RECEIVED", None, false, false, false, true,
     )?;

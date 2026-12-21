@@ -75,6 +75,7 @@ fn git_metadata(req: &Value, cwd: &str) -> (Option<String>, Option<String>) {
         json!([
             marker.clone(),
             git.join("HEAD"),
+            git.join("config.worktree"),
             common.join("config"),
             home(req).join(".gitconfig"),
             home(req).join(".config/git/config")
@@ -147,16 +148,19 @@ pub fn cached_file_projection(
     ));
     let cached = read_json(&path).unwrap_or(Value::Null);
     if cached["metadata"] == before {
-        return Ok(cached["value"].clone());
+        if let Some(value) = cached.get("value") {
+            return Ok(value.clone());
+        }
     }
     let value = read()?;
     if key().is_ok_and(|after| after == before) {
-        atomic_write(
+        // Cache publication is optional; source failures above are not.
+        let _ = atomic_write(
             &path,
             json!({"metadata":before,"value":value})
                 .to_string()
                 .as_bytes(),
-        )?;
+        );
     }
     Ok(value)
 }
@@ -185,6 +189,43 @@ pub fn caller(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_configuration_invalidates_cached_origin() {
+        let dir = std::env::temp_dir().join(super::super::random_uuid_v4());
+        std::fs::create_dir(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .env_clear()
+                .env("HOME", &dir)
+                .current_dir(&dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["config", "extensions.worktreeConfig", "true"]);
+        let req = json!({"state_dir":dir,"env":{"HOME":dir}});
+        for repo in ["acme/first", "acme/other"] {
+            git(&[
+                "config",
+                "--worktree",
+                "remote.origin.url",
+                &format!("https://example.com/{repo}.git"),
+            ]);
+            assert_eq!(
+                git_metadata(&req, dir.to_str().unwrap()).0.as_deref(),
+                Some(repo)
+            );
+            assert_eq!(std::fs::read_dir(dir.join("git-cache")).unwrap().count(), 1);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn file_projection_cache_tracks_metadata_and_skips_unchanged_parse_and_write() -> Result<()> {
@@ -226,6 +267,16 @@ mod tests {
                 2,
                 "Same-size replacement invalidates by vnode identity"
             );
+            // A non-directory is an unwritable cache even under privileged test runners.
+            std::fs::write(dir.join("blocked"), "").unwrap();
+            assert_eq!(
+                cached_file_projection(&req, "blocked", &source, read)?,
+                "other"
+            );
+            assert!(cached_file_projection(&req, "blocked", &source, || Err(
+                "source failure".into()
+            ))
+            .is_err());
             Ok(())
         })();
         let _ = std::fs::remove_dir_all(dir);

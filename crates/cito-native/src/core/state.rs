@@ -27,6 +27,7 @@ pub(super) use activity::ActivityBulk;
 pub(super) const SINGLE_ROW_RESERVE: usize = 1024;
 pub(super) const INBOX_SIGNAL_BYTES: usize = 7 * 1024 * 1024 - SINGLE_ROW_RESERVE;
 const MAX_WAKE_CARD_BYTES: usize = 512 * 1024;
+pub(super) const WAKE_LEASE_MS: u64 = 30_000;
 const DIRECTORY_MRU_LIMIT: usize = 128;
 const ADDED_SIGNAL_COLUMNS: &[(&str, &str)] = &[
     ("remote_ingress", "INTEGER DEFAULT NULL"),
@@ -89,6 +90,8 @@ const ADDED_LISTENER_COLUMNS: &[(&str, &str)] = &[
     ),
     ("user_stopped", "INTEGER NOT NULL DEFAULT 0"),
     ("process_identity", "TEXT"),
+    ("wake_child_pid", "INTEGER"),
+    ("wake_child_start", "TEXT"),
     ("retirement_reason", "TEXT"),
     // TEXT preserves all u64 revisions, including values above SQLite's signed range.
     ("retired_activity_revision", "TEXT"),
@@ -152,7 +155,30 @@ enum WakeSettlement {
 enum DispatchCheck {
     Unread,
     InFlight,
-    Submit(HubTrust),
+    Submit(HubTrust, u32),
+}
+
+// The child leads a dedicated group. Do not confuse PID reuse with the old
+// invocation or a departed leader with a still-running helper in its group.
+fn wake_child_live(row: &Value) -> Result<bool, String> {
+    if row["wake_child_pid"].is_null() && row["wake_child_start"].is_null() {
+        return Ok(false);
+    }
+    let pid = row["wake_child_pid"]
+        .as_u64()
+        .filter(|pid| (2..=i32::MAX as u64).contains(pid))
+        .ok_or("STATE_ERROR: Invalid wake child PID")? as u32;
+    let started = row["wake_child_start"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("STATE_ERROR: Invalid wake child start time")?;
+    if let Some(current) = crate::support::process_start(pid) {
+        return Ok(current == started);
+    }
+    // SAFETY: signal zero checks group existence without signalling any process.
+    Ok(crate::support::alive(pid)
+        || unsafe { libc::kill(-(pid as i32), 0) } == 0
+        || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH))
 }
 
 /// Identity of one committed local detach, not all work on its Hub.
@@ -551,11 +577,17 @@ impl LocalState {
     /// Only the daemon holding the exclusive global lock may call this at startup.
     /// Ordinary opens leave active leases intact, including independent DB handles.
     pub fn recover_dispatch_leases(&self) -> Result<(), String> {
-        self.db.execute(
-            "UPDATE local_listeners SET dispatcher_token=NULL,lease_until_ms=0",
-            &[],
-        )?;
-        Ok(())
+        self.db.transaction(|c| {
+            // Stop the old dispatcher, but keep its identity fence until a later
+            // claim observes exit. Never block startup or kill a recycled PID.
+            c.execute("UPDATE local_listeners SET lease_until_ms=0 WHERE lease_until_ms<>0", &[])?;
+            for row in c.query("SELECT hub,listener_id,wake_child_pid,wake_child_start FROM local_listeners WHERE dispatcher_token IS NOT NULL OR wake_child_pid IS NOT NULL", &[])? {
+                if !wake_child_live(&row)? {
+                    c.execute("UPDATE local_listeners SET dispatcher_token=NULL,wake_child_pid=NULL,wake_child_start=NULL WHERE hub=? AND listener_id=?", &[row["hub"].clone(),row["listener_id"].clone()])?;
+                }
+            }
+            Ok(())
+        })
     }
     /// Validate a historical qualifier against the receiving Hub's current
     /// name and physical endpoint. A currently configured qualifier takes precedence.
@@ -599,7 +631,7 @@ impl LocalState {
             let listener = current_listener(c, hub, id)?;
             check_listener(&listener, captured)?;
             let now = now_ms();
-            if !listener["dispatcher_token"].is_null() && listener["lease_until_ms"].as_u64().unwrap_or(0) > now {
+            if (!listener["dispatcher_token"].is_null() && listener["lease_until_ms"].as_u64().unwrap_or(0) > now) || wake_child_live(&listener)? {
                 reconcile_wake_retry(c, hub, id)?;
                 return Ok(Vec::new());
             }
@@ -673,7 +705,7 @@ impl LocalState {
                 (rows, batch, expires, card, card_trust)
             };
             let token = json!(crate::support::random_uuid_v4());
-            c.execute("UPDATE local_listeners SET dispatcher_token=?,lease_until_ms=? WHERE hub=? AND listener_id=?", &[token.clone(), json!(now+30_000), json!(hub), json!(id)])?;
+            c.execute("UPDATE local_listeners SET dispatcher_token=?,lease_until_ms=?,wake_child_pid=NULL,wake_child_start=NULL WHERE hub=? AND listener_id=?", &[token.clone(), json!(now+WAKE_LEASE_MS), json!(hub), json!(id)])?;
             for row in &rows {
                 c.execute("UPDATE local_signals SET state='DISPATCHING',batch_id=?,batch_card=?,card_trust=?,batch_expires_at_ms=?,dispatcher_token=? WHERE hub=? AND signal_id=?", &[batch.clone(), json!(card), card_trust.clone(), json!(expires), token.clone(), json!(hub), row["signal_id"].clone()])?;
             }
@@ -694,8 +726,14 @@ impl LocalState {
         listener: &Value,
         batch: &Value,
         route_trust: HubTrust,
+        pid: u32,
     ) -> Result<(), String> {
-        self.check_dispatch_state(listener, batch, false, DispatchCheck::Submit(route_trust))
+        self.check_dispatch_state(
+            listener,
+            batch,
+            false,
+            DispatchCheck::Submit(route_trust, pid),
+        )
     }
     /// A business ack may race a single already-submitted effect's completion.
     /// Preserve that completion; ownership loss, expiry and remote renewal loss
@@ -732,15 +770,21 @@ impl LocalState {
                 reconcile_wake_retry(c, hub, string(listener,"listener_id"))?;
                 return Ok(false);
             }
-            if let DispatchCheck::Submit(policy) = check {
+            if let DispatchCheck::Submit(policy, pid) = check {
                 let rows = c.query("SELECT remote_ingress,card_trust FROM local_signals WHERE hub=? AND batch_id=? AND dispatcher_token=? AND batch_submitted=0 AND queue_written=0", &claimed)?;
                 if rows.iter().any(|r| r["card_trust"] != batch["card_trust"] || batch["card_trust"] != effective_trust(string(&current, "hub_url"), r["remote_ingress"].as_i64(), policy).as_str()) {
                     return Err("DISPATCH_STOPPED: Trust changed before submission".into());
                 }
+                let started = crate::support::process_start(pid).ok_or("DISPATCH_STOPPED: Cannot identify wake child")?;
+                c.execute("UPDATE local_listeners SET wake_child_pid=?,wake_child_start=? WHERE hub=? AND listener_id=?", &[json!(pid),json!(started),json!(hub),listener["listener_id"].clone()])?;
                 c.execute("UPDATE local_signals SET batch_submitted=1 WHERE hub=? AND batch_id=? AND dispatcher_token=?", &claimed)?;
             }
             if renew {
-                c.execute("UPDATE local_listeners SET lease_until_ms=? WHERE hub=? AND listener_id=? AND dispatcher_token=?", &[json!(now_ms()+30_000), json!(hub), listener["listener_id"].clone(), batch["dispatcher_token"].clone()])?;
+                let now = now_ms();
+                if current["lease_until_ms"].as_u64().unwrap_or(0) <= now || batch["batch_expires_at_ms"].as_u64().unwrap_or(0) <= now {
+                    return Err("DISPATCH_STOPPED: Wake lease expired during renewal".into());
+                }
+                c.execute("UPDATE local_listeners SET lease_until_ms=? WHERE hub=? AND listener_id=? AND dispatcher_token=?", &[json!(now+WAKE_LEASE_MS), json!(hub), listener["listener_id"].clone(), batch["dispatcher_token"].clone()])?;
             }
             Ok(true)
         })?.then_some(()).ok_or_else(|| "DISPATCH_STOPPED: Batch acknowledged before dispatch".into())
@@ -834,7 +878,7 @@ impl LocalState {
             if matches!(settlement, WakeSettlement::RebatchUnread) {
                 c.execute("UPDATE local_signals SET batch_id=NULL,batch_card=NULL,card_trust=NULL,batch_expires_at_ms=NULL WHERE batch_submitted=0 AND queue_written=0 AND hub=? AND batch_id=? AND state='RECEIVED' AND acknowledged_at_ms IS NULL", &[json!(hub), batch["batch_id"].clone()])?;
             }
-            c.execute("UPDATE local_listeners SET dispatcher_token=NULL,lease_until_ms=0 WHERE hub=? AND listener_id=? AND dispatcher_token=?", &[json!(hub), listener["listener_id"].clone(), batch["dispatcher_token"].clone()])?;
+            c.execute("UPDATE local_listeners SET dispatcher_token=NULL,lease_until_ms=0,wake_child_pid=NULL,wake_child_start=NULL WHERE hub=? AND listener_id=? AND dispatcher_token=?", &[json!(hub), listener["listener_id"].clone(), batch["dispatcher_token"].clone()])?;
             reconcile_wake_retry(c, hub, string(listener, "listener_id"))?;
             Ok(accepted)
         })

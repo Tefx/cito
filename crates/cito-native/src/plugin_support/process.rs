@@ -6,6 +6,17 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+// Linux may truncate comm in the middle of a UTF-8 sequence. Only the fields
+// after the last ')' are ASCII, and comm itself may contain parentheses.
+#[cfg(any(test, not(target_os = "macos")))]
+fn stat_field(bytes: &[u8], index: usize) -> Option<&str> {
+    let end = bytes.iter().rposition(|&b| b == b')')?;
+    std::str::from_utf8(&bytes[end + 1..])
+        .ok()?
+        .split_ascii_whitespace()
+        .nth(index)
+}
+
 pub fn process_start(pid: u32) -> Option<String> {
     #[cfg(target_os = "macos")]
     {
@@ -15,13 +26,8 @@ pub fn process_start(pid: u32) -> Option<String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .ok()?
-            .rsplit_once(')')?
-            .1
-            .split_whitespace()
-            .nth(19)
-            .map(str::to_owned)
+        let bytes = fs::read(format!("/proc/{pid}/stat")).ok()?;
+        stat_field(&bytes, 19).map(str::to_owned)
     }
 }
 #[cfg(target_os = "macos")]
@@ -35,12 +41,7 @@ pub fn process_parent(p: u32) -> Option<u32> {
     #[cfg(target_os = "macos")]
     let parent = process_info(p).ok()?.pbi_ppid;
     #[cfg(not(target_os = "macos"))]
-    let parent = std::fs::read_to_string(format!("/proc/{p}/stat"))
-        .ok()?
-        .rsplit_once(')')?
-        .1
-        .split_whitespace()
-        .nth(1)?
+    let parent = stat_field(&fs::read(format!("/proc/{p}/stat")).ok()?, 1)?
         .parse()
         .ok()?;
     (parent > 0 && parent != p).then_some(parent)
@@ -211,8 +212,10 @@ pub fn process_cwd(pid: u32) -> Result<String> {
     #[cfg(not(target_os = "macos"))]
     {
         std::fs::read_link(format!("/proc/{pid}/cwd"))
-            .map(|p| p.to_string_lossy().into_owned())
-            .map_err(|_| "Cannot inspect endpoint working directory".into())
+            .map_err(|_| "Cannot inspect endpoint working directory")?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| "Invalid endpoint working directory".into())
     }
 }
 pub fn process_command(pid: u32) -> Result<String> {
@@ -365,6 +368,15 @@ mod tests {
         }
         let started = process_start(std::process::id()).unwrap();
         assert!(process_start_time(&started).is_some_and(|start| start <= SystemTime::now()));
+    }
+
+    #[test]
+    fn linux_stat_ignores_truncated_utf8_and_parentheses_in_comm() {
+        let stat =
+            b"22 (worker) \xe2\x82) S 37 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 12345 23";
+        assert_eq!(stat_field(stat, 1), Some("37"));
+        assert_eq!(stat_field(stat, 19), Some("12345"));
+        assert_eq!(stat_field(b"22 (worker", 1), None);
     }
 
     #[test]

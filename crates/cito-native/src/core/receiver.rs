@@ -5,13 +5,22 @@ use super::{
     registration::{remote_matches_listener, settle_hard_exit},
     state::{
         check_listener, current_listener, isolate_foreign_work, mark_signal_acknowledged,
-        reconcile_wake_retry, LocalState,
+        reconcile_wake_retry, LocalState, WAKE_LEASE_MS,
     },
     transport::HubClient,
 };
 use crate::plugins::{now_ms, PluginDescriptor};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+// HubClient::rpc can consume ten seconds. Do not start another blocking hop
+// unless the entire call fits strictly inside the current claim window.
+fn admit_lease_rpc(age: Duration) -> Result<(), String> {
+    if age + Duration::from_secs(10) >= Duration::from_millis(WAKE_LEASE_MS) {
+        return Err("DISPATCH_STOPPED: Insufficient wake lease for Hub RPC".into());
+    }
+    Ok(())
+}
 
 pub fn plugin_request(
     plugin: &PluginDescriptor,
@@ -19,8 +28,15 @@ pub fn plugin_request(
     renew: Option<(&HubClient, &Value)>,
     fence: Option<(&LocalState, &Value)>,
 ) -> Result<Value, String> {
-    plugin_request_owned(plugin, request, renew, fence, Duration::from_secs(10))
-        .map_err(|e| e.message)
+    plugin_request_owned(
+        plugin,
+        request,
+        renew,
+        fence,
+        Duration::from_secs(10),
+        Instant::now(),
+    )
+    .map_err(|e| e.message)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -38,11 +54,11 @@ fn plugin_request_owned(
     renew: Option<(&HubClient, &Value)>,
     fence: Option<(&LocalState, &Value)>,
     renewal_interval: Duration,
+    mut lease_start: Instant,
 ) -> Result<Value, WakeFailure> {
     let mut claim_loss = None;
-    let mut last_renew = Duration::ZERO;
     let mut checked_remote = false;
-    let mut check_progress = |elapsed: Duration| {
+    let mut check_progress = || {
         if crate::core::signals::shutdown_requested() {
             return Err("Daemon is shutting down".into());
         }
@@ -65,45 +81,19 @@ fn plugin_request_owned(
                 state.check_dispatch_in_flight(row, batch, false)?;
             }
         }
-        let renewal_due = elapsed.saturating_sub(last_renew) >= renewal_interval;
-        if !checked_remote || renewal_due {
-            if let (Some((client, claim)), Some((state, row))) = (renew, fence) {
-                let channel = string(claim, "channel_id");
-                let Some((mut remote, revision)) =
-                    client.kv_get(string(row, "listener_id"))?.filter(|(r, _)| {
-                        r.is_object()
-                            && r["state"] == "ACTIVE"
-                            && remote_matches_listener(r, row, channel)
-                            && r["channels"][channel]["state"] == "ACTIVE"
-                    })
-                else {
-                    client
-                        .with_current(|| state.fence_listener_for(row, "fenced_before_dispatch"))?;
-                    return Err("STALE_GENERATION: Remote listener changed during wake".into());
-                };
-                if renewal_due {
-                    if let Some(ch) = remote["channels"].get_mut(channel) {
-                        let now = client.server_now();
-                        ch.as_object_mut()
-                            .ok_or("INVALID_INPUT: Listener channel must be an object")?
-                            .insert("updated_at_ms".into(), json!(now));
-                        remote["updated_at_ms"] = json!(now);
-                        client.kv_save(string(row, "listener_id"), &remote, Some(revision))?;
-                    }
-                }
-            }
-            checked_remote = true;
-        }
+        let renewal_due = lease_start.elapsed() >= renewal_interval;
         if renewal_due {
+            // Renew ownership before the two heartbeat RPCs, not after them.
+            // Charge the entire round trip to the new lease, including preflight.
+            let started = Instant::now();
             if let Some((client, claim)) = renew {
-                // The preceding network calls can consume the rest of the batch lifetime.
-                if let Some((state, row)) = fence {
-                    if let Some(batch) = row.get("wake_batch") {
-                        state.check_dispatch_in_flight(row, batch, false)?;
-                    }
-                }
+                admit_lease_rpc(lease_start.elapsed())?;
                 match client.rpc("signal_claim_dispatch", claim) {
-                    Ok(v) if v["claimed"] == true => {}
+                    Ok(v) if v["claimed"] == true => {
+                        if lease_start.elapsed() >= Duration::from_millis(WAKE_LEASE_MS) {
+                            return Err("DISPATCH_STOPPED: Wake renewal completed too late".into());
+                        }
+                    }
                     Ok(v) => {
                         if let Some((state, row)) = fence {
                             client.with_current(|| state.reconcile_claim_acks(row, claim, &v))?;
@@ -146,24 +136,53 @@ fn plugin_request_owned(
                     }
                 }
             }
-            last_renew = elapsed;
+            lease_start = started;
+        }
+        if !checked_remote || renewal_due {
+            if let (Some((client, claim)), Some((state, row))) = (renew, fence) {
+                admit_lease_rpc(lease_start.elapsed())?;
+                let channel = string(claim, "channel_id");
+                let Some((mut remote, revision)) =
+                    client.kv_get(string(row, "listener_id"))?.filter(|(r, _)| {
+                        r.is_object()
+                            && r["state"] == "ACTIVE"
+                            && remote_matches_listener(r, row, channel)
+                            && r["channels"][channel]["state"] == "ACTIVE"
+                    })
+                else {
+                    client
+                        .with_current(|| state.fence_listener_for(row, "fenced_before_dispatch"))?;
+                    return Err("STALE_GENERATION: Remote listener changed during wake".into());
+                };
+                if renewal_due {
+                    let now = client.server_now();
+                    remote["channels"][channel]["updated_at_ms"] = json!(now);
+                    remote["updated_at_ms"] = json!(now);
+                    admit_lease_rpc(lease_start.elapsed())?;
+                    client.kv_save(string(row, "listener_id"), &remote, Some(revision))?;
+                }
+                admit_lease_rpc(lease_start.elapsed())?;
+            }
+            checked_remote = true;
         }
         Ok(())
     };
     // Preflight before spawn. The subprocess runner calls progress again only
     // after spawn succeeds, before it can write the wake request to stdin.
-    check_progress(Duration::ZERO).map_err(|message| WakeFailure {
-        message,
-        claim_loss: None,
-    })?;
+    if let Err(message) = check_progress() {
+        return Err(WakeFailure {
+            message,
+            claim_loss,
+        });
+    }
     let mut submitted = false;
-    let progress = |elapsed| {
-        check_progress(elapsed)?;
+    let progress = |_, pid| {
+        check_progress()?;
         if !submitted {
             if let (Some((state, row)), Some((client, _))) = (fence, renew) {
                 if let Some(batch) = row.get("wake_batch") {
                     client.with_current(|| {
-                        state.submit_wake_batch(row, batch, client.route_trust())
+                        state.submit_wake_batch(row, batch, client.route_trust(), pid)
                     })?;
                 }
             }
@@ -171,7 +190,7 @@ fn plugin_request_owned(
         }
         Ok(())
     };
-    let result = crate::plugins::plugin_request_with_progress(
+    let result = crate::plugins::plugin_request_with_child(
         plugin,
         request,
         // Wake completion can outlive the ordinary one-shot budget. Renew the
@@ -481,17 +500,18 @@ fn dispatch_listener(
     let hub = &client.name;
     let channel = format!("{}:{}", string(row, "host_id"), string(row, "harness"));
     let qualify = qualify_reply_ids(state_dir, hub)?;
+    let lease_start = Instant::now();
     let batch = client
         .with_current(|| local.claim_wake_batch_for(hub, row, qualify, client.route_trust()))?;
     if batch.is_empty() {
         // A competing dispatcher can leave a due retry behind. Defer only that
         // due work, never shorten an already scheduled passive fallback.
-        client.with_current(|| local.db.execute("UPDATE wake_retries SET retry_at_ms=?1+1500 WHERE hub=?2 AND listener_id=?3 AND retry_at_ms<=?1 AND EXISTS(SELECT 1 FROM local_listeners WHERE hub=?2 AND listener_id=?3 AND binding_generation=?4 AND owner_token=?5 AND dispatcher_token IS NOT NULL AND lease_until_ms>?1)", &[json!(now_ms()),json!(hub),json!(id),row["binding_generation"].clone(),row["owner_token"].clone()]))?;
+        client.with_current(|| local.db.execute("UPDATE wake_retries SET retry_at_ms=?1+1500 WHERE hub=?2 AND listener_id=?3 AND retry_at_ms<=?1 AND EXISTS(SELECT 1 FROM local_listeners WHERE hub=?2 AND listener_id=?3 AND binding_generation=?4 AND owner_token=?5 AND ((dispatcher_token IS NOT NULL AND lease_until_ms>?1) OR wake_child_pid IS NOT NULL))", &[json!(now_ms()),json!(hub),json!(id),row["binding_generation"].clone(),row["owner_token"].clone()]))?;
         return Ok(());
     }
     let first = &batch[0];
     let ids: Vec<Value> = batch.iter().map(|r| r["signal_id"].clone()).collect();
-    let claim = json!({"node_id":id,"signal_ids":ids,"channel_id":channel,"lease_ms":30_000,"owner_token":row["owner_token"],"binding_generation":row["binding_generation"]});
+    let claim = json!({"node_id":id,"signal_ids":ids,"channel_id":channel,"lease_ms":WAKE_LEASE_MS,"owner_token":row["owner_token"],"binding_generation":row["binding_generation"]});
     // The frozen batch carries the shortest remaining Hub lifetime, converted
     // at admission. Recheck it before contacting the Hub; the claim also checks
     // current Hub retention policy atomically with ownership.
@@ -502,7 +522,9 @@ fn dispatch_listener(
         return Err(error);
     }
     // This RPC is unconditional, even with one channel. Transport errors fail closed.
-    let claimed = match client.rpc("signal_claim_dispatch", &claim) {
+    let claimed = match admit_lease_rpc(lease_start.elapsed())
+        .and_then(|_| client.rpc("signal_claim_dispatch", &claim))
+    {
         Ok(v) => v,
         Err(error)
             if ErrorCode::from_wire(coded_error(&error).0) == Some(ErrorCode::StaleGeneration) =>
@@ -580,7 +602,7 @@ fn dispatch_listener(
             row
         })
         .collect();
-    let request = json!({"op":"wake","session_id":row["session_id"],"cwd":row["cwd"],"endpoint_pid":row["endpoint_pid"],"batch_id":first["batch_id"],"wake":true,"checkpoint_only":true,"trust":trust,"text":first["batch_card"],"signals":payloads,"queue_written":queued,"queue_confirmed":confirmed,"state_dir":state_dir,"env":{}});
+    let request = json!({"op":"wake","session_id":row["session_id"],"cwd":row["cwd"],"endpoint_pid":row["endpoint_pid"],"process_identity":plugin.pid_bound.then_some(&row["process_identity"]),"batch_id":first["batch_id"],"wake":true,"checkpoint_only":true,"trust":trust,"text":first["batch_card"],"signals":payloads,"queue_written":queued,"queue_confirmed":confirmed,"state_dir":state_dir,"env":{}});
     let mut fenced = row.clone();
     fenced["wake_batch"] = first.clone();
     let delivery = plugin_request_owned(
@@ -589,6 +611,7 @@ fn dispatch_listener(
         Some((client, &claim)),
         Some((local, &fenced)),
         renewal_interval,
+        lease_start,
     );
     let commit = client
         .commit_gate
@@ -652,7 +675,7 @@ fn dispatch_listener(
                         .map_err(|_| "STATE_ERROR: Registration lock poisoned")?;
                     let changed=local.db.transaction(|c| {
                         client.check_current()?;
-                        let changed=c.execute("UPDATE local_listeners SET status='UNLISTENED',retirement_reason='hard_exit',dispatcher_token=NULL,lease_until_ms=0,updated_at=? WHERE hub=? AND listener_id=? AND status='ACTIVE' AND binding_generation=? AND owner_token=? AND dispatcher_token=?", &[json!(now_ms()),json!(hub), json!(id), row["binding_generation"].clone(), row["owner_token"].clone(),first["dispatcher_token"].clone()])?;
+                        let changed=c.execute("UPDATE local_listeners SET status='UNLISTENED',retirement_reason='hard_exit',dispatcher_token=NULL,lease_until_ms=0,wake_child_pid=NULL,wake_child_start=NULL,updated_at=? WHERE hub=? AND listener_id=? AND status='ACTIVE' AND binding_generation=? AND owner_token=? AND dispatcher_token=?", &[json!(now_ms()),json!(hub), json!(id), row["binding_generation"].clone(), row["owner_token"].clone(),first["dispatcher_token"].clone()])?;
                         if changed>0 {
                             c.execute("UPDATE local_signals SET queue_written=MAX(queue_written,?),queue_confirmed=MAX(queue_confirmed,?) WHERE hub=? AND batch_id=? AND dispatcher_token=?", &[json!(written),json!(insertion_confirmed),json!(hub),first["batch_id"].clone(),first["dispatcher_token"].clone()])?;
                             settle_hard_exit(c,row,"session_switched")?;

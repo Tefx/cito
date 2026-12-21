@@ -99,31 +99,61 @@ pub fn teardown_child_group(
     child.wait()
 }
 
+enum Group {
+    Owned,
+    Inherited,
+}
+
 pub fn run_command_with_timeout(
     command: std::process::Command,
     timeout: Duration,
 ) -> Result<Option<std::process::Output>> {
-    run_piped_command(command, None, timeout, [usize::MAX; 2], None)
+    // A wrapper may run the plugin below the group leader. Only inherit a
+    // group managed by the launching host, never just any terminal group.
+    // SAFETY: getpgrp only reads the current process group.
+    let pgid = unsafe { libc::getpgrp() } as u32;
+    let group = if std::env::var("CITO_PLUGIN_GROUP_OWNER")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .is_some_and(|owner| super::process_parent(pgid) == Some(owner))
+    {
+        Group::Inherited
+    } else {
+        Group::Owned
+    };
+    run(command, None, timeout, [usize::MAX; 2], None, group)
 }
 
 /// Drain input/output concurrently under one deadline. Progress checks retain their
 /// caller-owned fencing semantics; ordinary subprocess callers need no timer ticks.
 pub fn run_piped_command(
+    command: std::process::Command,
+    input: Option<&[u8]>,
+    timeout: Duration,
+    limits: [usize; 2],
+    progress: Option<&mut dyn FnMut(Duration, u32) -> Result<()>>,
+) -> Result<Option<std::process::Output>> {
+    run(command, input, timeout, limits, progress, Group::Owned)
+}
+
+fn run(
     mut command: std::process::Command,
     input: Option<&[u8]>,
     timeout: Duration,
     limits: [usize; 2],
-    mut progress: Option<&mut dyn FnMut(Duration) -> Result<()>>,
+    mut progress: Option<&mut dyn FnMut(Duration, u32) -> Result<()>>,
+    group: Group,
 ) -> Result<Option<std::process::Output>> {
     use std::io::{Read, Write};
     use std::os::fd::{AsRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     let started = std::time::Instant::now();
     let deadline = started + timeout;
-    let mut child = command
-        .process_group(0)
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    if matches!(group, Group::Owned) {
+        command.process_group(0);
+    }
+    // Command::spawn also rejects interior NULs in the executable or any argument.
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
     let result = (|| -> Result<Option<[Vec<u8>; 2]>> {
         let mut stdin = child.stdin.take();
         if input.is_none() {
@@ -153,9 +183,11 @@ pub fn run_piped_command(
         }
         let mut exited = child_exit_watch(child.id())?;
         let kill_descendants = || {
-            // SAFETY: the unreaped child reserves its owned process-group ID.
-            unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            if matches!(group, Group::Owned) {
+                // SAFETY: the unreaped child reserves its owned process-group ID.
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
             }
         };
         if exited.is_none() {
@@ -167,7 +199,10 @@ pub fn run_piped_command(
                 return Ok(None);
             }
             if let Some(progress) = progress.as_mut() {
-                progress(started.elapsed())?;
+                progress(started.elapsed(), child.id())?;
+                if std::time::Instant::now() >= deadline {
+                    return Ok(None);
+                }
             }
             if let Some(pipe) = stdin.as_mut() {
                 if written < input.len() {
@@ -208,8 +243,13 @@ pub fn run_piped_command(
                     }
                 }
             }
-            if exited.is_none() && pipes.iter().all(Option::is_none) {
-                return Ok(Some(output));
+            if exited.is_none() {
+                if written != input.len() {
+                    return Err("Child exited before input completed".into());
+                }
+                if pipes.iter().all(Option::is_none) {
+                    return Ok(Some(output));
+                }
             }
             let mut fds = [
                 libc::pollfd {
@@ -245,14 +285,23 @@ pub fn run_piped_command(
             }
         }
     })();
-    if !matches!(result, Ok(Some(_))) {
-        // SAFETY: the child remains unreaped until wait, reserving the group ID.
-        unsafe {
-            libc::kill(-(child.id() as i32), libc::SIGTERM);
+    let status = match group {
+        Group::Owned => {
+            if !matches!(result, Ok(Some(_))) {
+                // SAFETY: the child remains unreaped until wait, reserving the group ID.
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGTERM);
+                }
+                let _ = wait_child_exit(&child, Duration::from_millis(50));
+            }
+            teardown_child_group(&mut child)
         }
-        let _ = wait_child_exit(&child, Duration::from_millis(50));
+        Group::Inherited => {
+            let _ = child.kill();
+            child.wait()
+        }
     }
-    let status = teardown_child_group(&mut child).map_err(|e| e.to_string());
+    .map_err(|e| e.to_string());
     let Some([stdout, stderr]) = result? else {
         return Ok(None);
     };
@@ -261,4 +310,71 @@ pub fn run_piped_command(
         stdout,
         stderr,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn nested_helper_shares_the_cancelable_plugin_group() {
+        if std::env::var_os("TEST_GROUP_LEADER").is_some() {
+            let mut helper = Command::new("/bin/sh");
+            helper
+                .args(["-c", "exec /bin/ps -o pgid= -p $$"])
+                .stdout(Stdio::piped());
+            let output = run_command_with_timeout(helper, Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert!(output.status.success());
+            std::fs::write("helper.pgid", output.stdout).unwrap();
+            return;
+        }
+        use serde_json::json;
+        let root = std::env::temp_dir().join(crate::support::random_uuid_v4());
+        let dir = root.join("sample");
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = r#"read -r request
+            TEST_GROUP_LEADER=1 "$1" --exact "$2" >&2 || exit 1
+            printf '{"leader":%s}\n' "$$""#;
+        let manifest = json!({"id":"sample", "displayName":"Sample", "command":["/bin/sh", "-c", script, "sample", std::env::current_exe().unwrap(), "support::subprocess::tests::nested_helper_shares_the_cancelable_plugin_group"]});
+        std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+        let plugin = crate::plugins::parse_manifest_dir(&dir, false).unwrap();
+        let reply = crate::plugins::plugin_request(&plugin, &json!({"op":"probe"}));
+        let pgid = std::fs::read_to_string(dir.join("helper.pgid"));
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(reply.unwrap()["leader"].to_string(), pgid.unwrap().trim());
+    }
+
+    #[test]
+    fn early_success_cannot_hide_short_stdin_or_invalid_argv() {
+        let mut early = Command::new("/usr/bin/true");
+        early.stdin(Stdio::piped());
+        let input = vec![0; 4 << 20];
+        assert!(
+            run_piped_command(early, Some(&input), Duration::from_secs(2), [0; 2], None).is_err()
+        );
+        let mut complete = Command::new("/usr/bin/wc");
+        complete
+            .arg("-c")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let output = run_piped_command(
+            complete,
+            Some(&input),
+            Duration::from_secs(2),
+            [64; 2],
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap().trim(),
+            input.len().to_string()
+        );
+        let mut invalid = Command::new("/usr/bin/true");
+        invalid.arg("before\0after");
+        assert!(run_command_with_timeout(invalid, Duration::from_secs(1)).is_err());
+    }
 }

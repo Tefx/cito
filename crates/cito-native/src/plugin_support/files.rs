@@ -136,10 +136,24 @@ pub fn remove_setup_runtime(
         .map(|s| expand(req, &s))
         .unwrap_or_else(|| root.join("config.json"));
     let keep = profile_keep(&config, &root)?;
-    match remove_except(&root.join(directory), &keep) {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.to_string()),
+    let runtime = root.join(directory);
+    // Drain wake holders and exclude new ones through the entire tree removal,
+    // including locks that did not exist when Disconnect started.
+    let cleanup = match lock_runtime(&runtime, false) {
+        Ok(_drain) => remove_except(&runtime, &keep).map(|_| ()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotADirectory || runtime.is_symlink() => {
+            if keep.contains(&runtime) {
+                Ok(())
+            } else {
+                fs::remove_file(&runtime)
+            }
+        }
+        Err(e) => Err(e),
+    };
+    if let Err(e) = cleanup {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err(e.to_string());
+        }
     }
     if let Some(prefix) = socket_prefix {
         let entries = match fs::read_dir(root.join("sockets")) {
@@ -163,10 +177,31 @@ pub fn remove_setup_runtime(
     Ok(())
 }
 
+fn lock_runtime(path: &Path, shared: bool) -> std::io::Result<File> {
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)?;
+    if shared {
+        dir.try_lock_shared()?;
+    } else {
+        dir.lock()?;
+    }
+    let held = dir.metadata()?;
+    let current = fs::symlink_metadata(path)?;
+    if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
+        return Err(std::io::Error::other(
+            "Runtime directory changed during lock acquisition",
+        ));
+    }
+    Ok(dir)
+}
+
 // Unlink only while holding the lock. Waiters retry if the path no longer names
 // their locked inode, so cleanup cannot split concurrent read/modify/write owners.
 pub struct FileLock {
     _file: File,
+    _runtime: Option<File>,
 }
 
 enum LockMode<'a> {
@@ -213,6 +248,26 @@ impl FileLock {
         if let Some(p) = path.parent() {
             fs::create_dir_all(p).map_err(|e| e.to_string())?;
         }
+        let runtime = if path.file_name().is_some_and(|name| {
+            name == "wake.lock" || name.as_encoded_bytes().ends_with(b".wake.lock")
+        }) {
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            match lock_runtime(parent, true) {
+                Ok(dir) => Some(dir),
+                Err(e)
+                    if e.kind() == WouldBlock
+                        && matches!(mode, LockMode::Shared | LockMode::TryExclusive) =>
+                {
+                    return Ok(None)
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        } else {
+            None
+        };
         loop {
             let f = OpenOptions::new()
                 .create(true)
@@ -240,7 +295,10 @@ impl FileLock {
             }
             match fs::symlink_metadata(path) {
                 Ok(m) if m.is_file() && m.dev() == held.dev() && m.ino() == held.ino() => {
-                    return Ok(Some(Self { _file: f }));
+                    return Ok(Some(Self {
+                        _file: f,
+                        _runtime: runtime,
+                    }));
                 }
                 Ok(m) if m.file_type().is_symlink() => return Err("Lock path is a symlink".into()),
                 Ok(_) => {}
@@ -347,9 +405,11 @@ pub(crate) fn atomic_write_target(
     mode: Option<u32>,
     before_rename: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    if let Some(p) = path.parent() {
-        fs::create_dir_all(p).map_err(|e| e.to_string())?;
-    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let mut tmp_name = path.as_os_str().to_os_string();
     static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     tmp_name.push(format!(
@@ -379,7 +439,15 @@ pub(crate) fn atomic_write_target(
     if r.is_err() {
         let _ = fs::remove_file(tmp);
     }
-    r
+    r?;
+    File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|e| {
+            format!(
+                "Published {}, but could not sync parent directory: {e}",
+                path.display()
+            )
+        })
 }
 /// Validate the open descriptor, not a pathname which can be replaced before open.
 pub(crate) fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
@@ -622,6 +690,46 @@ mod tests {
         assert_eq!(missing, Ok(None));
         assert_eq!(bytes, Ok(Some(vec![0xff, 0x00])));
         assert!(invalid.is_err());
+    }
+
+    #[test]
+    fn publication_reports_parent_sync_failure_after_rename() {
+        let dir = std::env::temp_dir().join(random_uuid_v4());
+        let path = dir.join("settings");
+        let result = atomic_write_checked(&path, b"published", None, || {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o300)).map_err(|e| e.to_string())
+        });
+        let readable = File::open(&dir).is_ok();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"published");
+        fs::remove_dir_all(dir).unwrap();
+        if readable {
+            result.unwrap(); // Privileged runners can still sync this directory.
+        } else {
+            assert!(result.unwrap_err().contains("sync parent directory"));
+        }
+    }
+
+    #[test]
+    fn disconnect_drains_wake_before_removing_its_runtime() {
+        let root = std::env::temp_dir().join(random_uuid_v4());
+        let req = json!({"op":"setup_remove","state_dir":root});
+        let path = root.join("activity/sample/session.wake.lock");
+        let guard = FileLock::acquire(&path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            tx.send(()).unwrap();
+            remove_setup_runtime(&req, "activity/sample", None).unwrap();
+            tx.send(()).unwrap();
+        });
+        rx.recv().unwrap();
+        let blocked = rx.recv_timeout(Duration::from_millis(100)).is_err();
+        let held = path.exists();
+        drop(guard);
+        worker.join().unwrap();
+        assert!(blocked && held);
+        assert!(!path.exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
