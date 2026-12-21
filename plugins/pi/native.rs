@@ -2,7 +2,7 @@ use crate::support::*;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 fn matches_process(command: &str) -> bool {
@@ -16,6 +16,30 @@ fn paths(req: &Value) -> (PathBuf, PathBuf) {
             .unwrap_or_else(|| state(req).join("runtime/plugins/pi")),
     )
 }
+fn package_source(entry: &Value) -> Option<&str> {
+    entry
+        .as_str()
+        .or_else(|| entry.get("source")?.as_str())
+        .filter(|source| !source.is_empty())
+}
+
+fn normalize_package_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    // Pi resolves local package sources relative to the settings file, without
+    // requiring the package to exist or resolving symlinks.
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::CurDir => {}
+            _ => resolved.push(component),
+        }
+    }
+    resolved
+}
+
 fn setup(req: &Value) -> Result<Value> {
     let (home, package) = paths(req);
     let settings = home.join("settings.json");
@@ -25,6 +49,12 @@ fn setup(req: &Value) -> Result<Value> {
     let runtime_package = state(req).join("runtime/plugins/pi");
     let op = str_at(req, "op").unwrap_or("");
     let shim = state(req).join("bin/cito-mcp");
+    let package = normalize_package_path(&package);
+    let legacy_package = normalize_package_path(&legacy_package);
+    let runtime_package = normalize_package_path(&runtime_package);
+    let user_home = crate::support::home(req);
+    let source_path =
+        |source: &str| normalize_package_path(&home.join(expand_home_path(source, &user_home)));
     let owns_mcp = |entry: &Value| {
         entry["command"].as_str().is_some_and(|command| {
             is_cito_mcp_command(command, false) || expand(req, command) == shim
@@ -36,10 +66,11 @@ fn setup(req: &Value) -> Result<Value> {
         let mut configured = v["packages"]
             .as_array()
             .map(|a| {
-                a.iter().any(|x| {
-                    x.as_str() == package.to_str()
+                a.iter().filter_map(package_source).any(|source| {
+                    let path = source_path(source);
+                    path == package
                         || (req.get("plugin_dir").is_none_or(Value::is_null)
-                            && x.as_str() == legacy_package.to_str())
+                            && path == legacy_package)
                 })
             })
             .unwrap_or(false)
@@ -61,14 +92,23 @@ fn setup(req: &Value) -> Result<Value> {
             None => vec![],
             _ => return Err("Pi packages must be an array".into()),
         };
-        packages.retain(|x| {
-            x.as_str() != Some("npm:@tefx/cito")
-                && x.as_str() != Some("@tefx/cito")
-                && x.as_str() != package.to_str()
-                && x.as_str() != legacy_package.to_str()
-                && x.as_str() != runtime_package.to_str()
+        let mut retained = false;
+        packages.retain(|entry| {
+            let Some(source) = package_source(entry) else {
+                return true;
+            };
+            if matches!(source, "npm:@tefx/cito" | "@tefx/cito") {
+                return false;
+            }
+            let path = source_path(source);
+            if path == package {
+                let keep = !remove && !retained;
+                retained = true;
+                return keep;
+            }
+            path != legacy_package && path != runtime_package
         });
-        if !remove {
+        if !remove && !retained {
             packages.push(json!(package));
         }
         if packages.is_empty() {
@@ -130,7 +170,7 @@ fn nudge_missing_socket(req: &Value, p: u32) {
 fn identify(req: &Value, p: u32, failure: &mut Option<ErrorKind>) -> Result<Value> {
     let response = request_socket(req, p, &json!({"op":"identify"}), failure)?;
     if response["ok"] != true {
-        let _ = fs::remove_file(state(req).join(format!("pi/endpoints/{p}.json")));
+        let _ = fs::remove_file(endpoint_cache(req, p));
     }
     Ok(response)
 }
@@ -257,8 +297,15 @@ fn sanitize_about_text(raw: &str) -> String {
     }
     String::new()
 }
-fn transcripts(req: &Value, cwd: &str) -> impl Iterator<Item = fs::DirEntry> {
-    let encoded = format!("--{}--", cwd.trim_start_matches('/').replace('/', "-"));
+fn transcripts<'a>(req: &Value, cwd: &'a str) -> impl Iterator<Item = (fs::DirEntry, String)> + 'a {
+    // Pi owns this directory format; its encoding is lossy. The actual lookup
+    // key is (directory, header cwd), not the encoded name alone.
+    let encoded = format!(
+        "--{}--",
+        cwd.strip_prefix('/')
+            .unwrap_or(cwd)
+            .replace(['/', '\\', ':'], "-")
+    );
     fs::read_dir(paths(req).0.join("sessions").join(encoded))
         .ok()
         .into_iter()
@@ -268,40 +315,61 @@ fn transcripts(req: &Value, cwd: &str) -> impl Iterator<Item = fs::DirEntry> {
             entry.path().extension().is_some_and(|s| s == "jsonl")
                 && entry.file_type().is_ok_and(|kind| kind.is_file())
         })
+        .filter_map(move |entry| {
+            let mut reader = BufReader::new(fs::File::open(entry.path()).ok()?);
+            let mut line = String::new();
+            reader.read_line(&mut line).ok()?;
+            let header: Value = serde_json::from_str(&line).ok()?;
+            if header["type"] != "session" || header["cwd"] != cwd {
+                return None;
+            }
+            let sid = raw_str_at(&header, "id")?.to_owned();
+            Some((entry, sid))
+        })
 }
-fn transcript_projection(req: &Value, path: &Path) -> Result<Value> {
-    use std::io::BufRead;
-    // Existing projections may have lost the boundary; recover from source.
-    cached_file_projection(req, "pi/transcript-cache-v3/about-v4", path, || {
-        let mut value =
-            json!({"session_id":path.file_stem().and_then(|s| s.to_str()).unwrap_or("")});
+fn transcript_projection(req: &Value, path: &Path, cwd: &str, sid: &str) -> Result<Value> {
+    // Existing projections may have lost the about boundary; recover from source.
+    let value = cached_file_projection(req, "pi/transcript-cache-v3/about-v4", path, || {
         let file = fs::File::open(path).map_err(|e| e.to_string())?;
-        for line in std::io::BufReader::new(file).lines() {
+        let mut lines = BufReader::new(file).lines();
+        let header: Value = serde_json::from_str(
+            &lines
+                .next()
+                .ok_or("Missing Pi session header")?
+                .map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        if header["type"] != "session" || header["cwd"] != cwd || header["id"] != sid {
+            return Err("Pi session header changed".into());
+        }
+        let mut value = json!({"session_id":sid,"cwd":cwd});
+        if let Some(name) = str_at(&header, "session_name").or_else(|| str_at(&header, "name")) {
+            value["session_name"] = json!(name);
+        }
+        for line in lines {
             let line = line.map_err(|e| e.to_string())?;
             let Ok(row) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
-            if row["type"] == "session" || row.get("type").is_none() {
-                if let Some(id) = raw_str_at(&row, "id") {
-                    value["session_id"] = json!(id);
-                }
-            }
             if value["about"].is_null() {
                 if let Some(about) = prompt_about(&row) {
                     value["about"] = json!(about);
                 }
             }
-            if matches!(
-                row["type"].as_str(),
-                None | Some("session" | "session_info")
-            ) {
+            if row["type"] == "session_info" {
                 if let Some(name) = str_at(&row, "session_name").or_else(|| str_at(&row, "name")) {
                     value["session_name"] = json!(name);
                 }
             }
         }
         Ok(value)
-    })
+    })?;
+    // Legacy projections lack cwd; the freshly read header and cache vnode
+    // fingerprint still bind them to this source file.
+    if value["session_id"] != sid || value.get("cwd").is_some_and(|stored| stored != cwd) {
+        return Err("Pi session projection does not match the header".into());
+    }
+    Ok(value)
 }
 // Session files are hints for live, same-user processes, never evidence of bridge readiness.
 fn process_candidates(
@@ -351,9 +419,6 @@ fn process_candidates(
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or(cwd);
-        let latest = transcripts(req, cwd)
-            .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
-            .max_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         let mut v = json!({"session_id":format!("pid-{p}"),"session_name":basename,"cwd":cwd,
             "about":Value::Null,"about_version":ABOUT_VERSION});
         // CWD alone cannot attribute a transcript when another live process shares it.
@@ -362,18 +427,27 @@ fn process_candidates(
                 && process_command(*other).is_ok_and(|cmd| matches_process(&cmd))
                 && process_cwd(*other).is_ok_and(|path| path == cwd)
         });
-        if let Some((modified, path)) = latest.filter(|_| !shared_cwd) {
-            if let Ok(projection) = transcript_projection(req, &path) {
-                v["session_id"] = projection["session_id"].clone();
+        let latest = (!shared_cwd)
+            .then(|| {
+                transcripts(req, cwd)
+                    .filter_map(|(entry, sid)| {
+                        Some((entry.metadata().ok()?.modified().ok()?, entry.path(), sid))
+                    })
+                    .max()
+            })
+            .flatten();
+        if let Some((modified, path, sid)) = latest {
+            if let Ok(projection) = transcript_projection(req, &path, cwd, &sid) {
+                v["session_id"] = json!(sid);
                 v["about"] = projection["about"].clone();
                 if let Some(name) = projection.get("session_name") {
                     v["session_name"] = name.clone();
                 }
+                v["updated_at_ms"] = json!(modified
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0));
             }
-            v["updated_at_ms"] = json!(modified
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0));
         }
         if out
             .iter()
@@ -403,13 +477,12 @@ fn recover_about(req: &Value, p: u32, identity: Option<&Value>, session: &mut Va
         .zip(raw_str_at(session, "cwd"))
         .zip(identity)
     {
-        let about = transcripts(req, cwd).find_map(|entry| {
-            let projection = transcript_projection(req, &entry.path()).ok()?;
-            if projection["session_id"] != sid {
-                return None;
-            }
-            projection["about"].as_str().map(str::to_owned)
-        });
+        let about = transcripts(req, cwd)
+            .filter(|(_, header_id)| header_id == sid)
+            .find_map(|(entry, _)| {
+                let projection = transcript_projection(req, &entry.path(), cwd, sid).ok()?;
+                projection["about"].as_str().map(str::to_owned)
+            });
         // Fence PID reuse while reading the transcript.
         if &process_identity(p)? != identity {
             return Err("Endpoint identity changed".into());
@@ -420,8 +493,12 @@ fn recover_about(req: &Value, p: u32, identity: Option<&Value>, session: &mut Va
     Ok(())
 }
 
+fn endpoint_cache(req: &Value, p: u32) -> PathBuf {
+    state(req).join(format!("pi/endpoints/{p}.json"))
+}
+
 fn cached_session(req: &Value, p: u32) -> Result<Value> {
-    let cached = read_json(&state(req).join(format!("pi/endpoints/{p}.json")))?;
+    let cached = read_json(&endpoint_cache(req, p))?;
     let identity = process_identity(p)?;
     if cached["identity"] != identity
         || !matches_process(str_at(&identity, "command").unwrap_or(""))
@@ -438,7 +515,7 @@ fn cached_session(req: &Value, p: u32) -> Result<Value> {
     Ok(session)
 }
 fn publish_endpoint(req: &Value, p: u32, identity: &Value, session: &Value) -> Result<()> {
-    let path = state(req).join(format!("pi/endpoints/{p}.json"));
+    let path = endpoint_cache(req, p);
     let entry = json!({"identity":identity,"session":session});
     if read_json(&path).ok().as_ref() != Some(&entry) {
         atomic_write(&path, entry.to_string().as_bytes())?;
@@ -597,15 +674,20 @@ fn probe_fence(req: &Value) -> Result<Option<Value>> {
         Ok(identity) => identity,
         Err(status) => return Ok(Some(status)),
     };
-    let cached = read_json(&state(req).join(format!("pi/endpoints/{p}.json")))?;
+    // The cache is an optional observation. Invalid bytes cannot veto a live
+    // probe or the independent identity supplied by the caller.
+    let cached = read_json(&endpoint_cache(req, p)).unwrap_or(Value::Null);
+    let prior = &cached["identity"];
+    let known_identity =
+        str_at(prior, "command").is_some() && str_at(prior, "started_at").is_some();
     if endpoint_identity_changed(req, &current, matches_process)
-        || (cached["identity"].is_object() && cached["identity"] != current)
+        || (known_identity && prior != &current)
     {
         return Ok(Some(
             json!({"ok":true,"status":"closed_definitive","reason":"Endpoint process identity changed"}),
         ));
     }
-    if cached["identity"] == current && !socket_path(req, p).exists() && !allow_process_only(req) {
+    if prior == &current && !socket_path(req, p).exists() && !allow_process_only(req) {
         nudge_missing_socket(req, p);
         return Ok(Some(
             json!({"ok":true,"status":"transient_error","reason":"Pi bridge is temporarily unavailable"}),
@@ -705,9 +787,12 @@ pub fn handle(req: &Value) -> Result<Value> {
                 return Ok(error("INVALID_INPUT", e));
             }
             if c["process_identity"].is_object() {
-                // Manual process-only enrollment has no socket-discovery cache.
-                // Persist the invocation identity for subsequent background probes.
-                publish_endpoint(req, *p, &c["process_identity"], v)?;
+                // Manual enrollment requires an identity for subsequent background
+                // probes. A live bridge does not depend on cache publication.
+                let publication = publish_endpoint(req, *p, &c["process_identity"], v);
+                if !endpoint_responded {
+                    publication?;
+                }
             }
             Ok(json!({"ok":true,"caller":c}))
         }
@@ -795,6 +880,149 @@ pub fn handle(req: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Sandbox(PathBuf);
+
+    impl Sandbox {
+        fn new() -> Self {
+            // Keep the path within Darwin's Unix socket address limit.
+            let dir = Path::new("/tmp").join(format!("cito-pi-{}", random_uuid_v4()));
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn request(&self) -> Value {
+            json!({"env":{"HOME":self.0,"CITO_PI_HOME":self.0.join("agent")},"state_dir":self.0.join("s")})
+        }
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn setup_matches_package_objects_and_paths_without_overwriting_filters() {
+        let dir = Sandbox::new();
+        let mut req = dir.request();
+        let agent = paths(&req).0;
+        fs::create_dir(&agent).unwrap();
+        let settings = agent.join("settings.json");
+        let selected = json!({"source":"~/s/runtime/plugins/pi","extensions":["cito-bridge.ts"]});
+        let foreign = json!({"source":"~/s/runtime/plugins/pi-extra","skills":[]});
+        fs::write(&settings, json!({"packages":[selected, "../s/runtime/plugins/pi", {"source":"~/s/plugins/pi"}, foreign]}).to_string()).unwrap();
+        req["op"] = json!("setup_inspect");
+        assert_eq!(setup(&req).unwrap()["configured"], true);
+        req["op"] = json!("setup_apply");
+        setup(&req).unwrap();
+        assert_eq!(
+            read_json(&settings).unwrap()["packages"],
+            json!([selected, foreign])
+        );
+        req["op"] = json!("setup_remove");
+        setup(&req).unwrap();
+        assert_eq!(read_json(&settings).unwrap()["packages"], json!([foreign]));
+        req["op"] = json!("setup_inspect");
+        assert_eq!(setup(&req).unwrap()["configured"], false);
+    }
+
+    #[test]
+    fn transcript_binding_checks_header_cwd_and_never_uses_empty_log_names() {
+        let dir = Sandbox::new();
+        let req = dir.request();
+        let sessions = paths(&req).0.join("sessions/--projects-app-test--");
+        fs::create_dir_all(&sessions).unwrap();
+        fs::write(sessions.join("empty.jsonl"), "").unwrap();
+        fs::write(sessions.join("partial.jsonl"), r#"{"type":"session""#).unwrap();
+        assert_eq!(transcripts(&req, "/projects/app-test").count(), 0);
+        for (name, cwd) in [
+            ("nested", "/projects/app/test"),
+            ("flat", "/projects/app-test"),
+            ("colon", "/projects/app:test"),
+        ] {
+            fs::write(
+                sessions.join(format!("{name}.jsonl")),
+                format!("{}\n", json!({"type":"session","cwd":cwd,"id":name})),
+            )
+            .unwrap();
+        }
+        for (cwd, expected) in [
+            ("/projects/app/test", "nested"),
+            ("/projects/app-test", "flat"),
+            ("/projects/app:test", "colon"),
+        ] {
+            let rows: Vec<_> = transcripts(&req, cwd).collect();
+            assert_eq!(rows.len(), 1, "{cwd}");
+            assert_eq!(rows[0].1, expected);
+            assert_eq!(
+                transcript_projection(&req, &rows[0].0.path(), cwd, expected).unwrap()
+                    ["session_id"],
+                expected
+            );
+        }
+        assert_eq!(transcripts(&req, "/projects-app-test").count(), 0);
+    }
+
+    #[test]
+    fn corrupt_endpoint_cache_cannot_veto_a_live_probe() {
+        use std::process::{Child, Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        struct Bridge(Child);
+        impl Drop for Bridge {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let dir = Sandbox::new();
+        let mut req = dir.request();
+        let script = dir.0.join("pi.mjs");
+        fs::write(&script, r#"
+import {createServer} from 'node:net';
+createServer(socket => {
+  socket.once('data', () => socket.end(JSON.stringify({ok:true, session_id:'active', cwd:'/repo', about_version:3}) + '\n'));
+}).listen(process.argv[2] + '/pi-pid-' + process.pid + '.sock');
+"#).unwrap();
+        let sockets = state(&req).join("sockets");
+        fs::create_dir_all(&sockets).unwrap();
+        let mut bridge = Bridge(
+            Command::new("node")
+                .arg(script)
+                .arg(sockets)
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let pid = bridge.0.id();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !socket_path(&req, pid).exists() {
+            assert!(
+                Instant::now() < deadline && bridge.0.try_wait().unwrap().is_none(),
+                "Pi fixture failed to bind"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let cache = endpoint_cache(&req, pid);
+        fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        let identity = process_identity(pid).unwrap();
+        req["endpoint_pid"] = json!(pid);
+        req["process_identity"] = identity.clone();
+        req["session_id"] = json!("active");
+        req["op"] = json!("probe");
+        for invalid in [r#"{"#, r#"{"identity":{},"session":[]}"#] {
+            fs::write(&cache, invalid).unwrap();
+            assert_eq!(handle(&req).unwrap()["status"], "alive", "{invalid}");
+        }
+        req["process_identity"]["started_at"] = json!("other invocation");
+        assert_eq!(handle(&req).unwrap()["status"], "closed_definitive");
+        req["process_identity"] = identity.clone();
+        req["op"] = json!("resolve_caller");
+        assert_eq!(handle(&req).unwrap()["caller"]["session_id"], "active");
+        assert_eq!(read_json(&cache).unwrap()["identity"], identity);
+    }
 
     #[test]
     fn manifest_matches_the_cli_and_its_own_entrypoint_script() {

@@ -1,6 +1,5 @@
-import { chmodSync, closeSync, constants, createReadStream, existsSync, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, unlinkSync, watch } from "node:fs";
-import { open } from "node:fs/promises";
-import { createInterface } from "node:readline";
+import { chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, watch } from "node:fs";
+import { open, stat } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -293,21 +292,65 @@ function toolOutcome(action: CitoAction, receipt: Record<string, unknown> | unde
   return ["Result not confirmed", "Expand to inspect the response."];
 }
 
-async function writtenBatch(path: string, entryId: string, batchId: string, signal: AbortSignal): Promise<boolean> {
-  const source = createReadStream(path, { signal });
-  const lines = createInterface({ input: source, crlfDelay: Infinity });
+interface ScanPoint {
+  dev: number; ino: number; size: number; mtimeMs: number; offset: number;
+}
+
+function batchStart(path: string): ScanPoint | undefined {
   try {
-    for await (const line of lines) {
-      if (!line.includes('"citoBatchId"')) continue;
-      try {
-        const row: SessionEntry = JSON.parse(line);
-        if (row.type === "custom_message" && row.customType === "cito-notification"
-          && row.id === entryId && row.details?.citoBatchId === batchId) return true;
-      } catch { /* Ignore an incomplete JSONL row. */ }
-    }
-  } catch { /* A session without a readable transcript cannot confirm delivery. */ }
-  finally { lines.close(); source.destroy(); }
-  return false;
+    const file = statSync(path);
+    // Pi appends complete JSONL rows. Include the preceding newline when
+    // starting at the old EOF, so no earlier row is needed to frame the append.
+    if (file.isFile()) return { dev: file.dev, ino: file.ino, size: file.size, mtimeMs: file.mtimeMs, offset: Math.max(0, file.size - 1) };
+  } catch { /* Pi may not have flushed a new session yet. */ }
+}
+
+async function writtenBatch(path: string, entryId: string, batchId: string, point: ScanPoint | undefined, signal: AbortSignal) {
+  try {
+    const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      const observed = await file.stat();
+      if (!observed.isFile() || signal.aborted) return;
+      const { dev, ino, size, mtimeMs } = observed;
+      const start = point && dev === point.dev && ino === point.ino
+        && (size > point.size || size === point.size && mtimeMs === point.mtimeMs) ? point.offset : 0;
+      let offset = start;
+      let written = false;
+      if (start < size) {
+        const stream = file.createReadStream({ start, end: size - 1, signal, autoClose: false });
+        let fragments: Buffer[] = [];
+        for await (const data of stream) {
+          if (!Buffer.isBuffer(data)) return;
+          const chunk = data;
+          let begin = 0;
+          for (let end = chunk.indexOf(10); end >= 0; end = chunk.indexOf(10, begin)) {
+            const part = chunk.subarray(begin, end);
+            const rowBytes = fragments.length ? Buffer.concat([...fragments, part]) : part;
+            fragments = [];
+            if (rowBytes.includes('"citoBatchId"')) {
+              try {
+                const row = object(JSON.parse(rowBytes.toString("utf8")));
+                written = row?.type === "custom_message" && row.customType === "cito-notification"
+                  && row.id === entryId && object(row.details)?.citoBatchId === batchId;
+              } catch { /* An invalid JSONL row is not a receipt. */ }
+            }
+            // Retain a successful row's start for a later deduplication check.
+            // Otherwise advance past complete lines only; retain a partial tail.
+            if (written) break;
+            offset += rowBytes.length + 1;
+            begin = end + 1;
+          }
+          if (written) break;
+          if (begin < chunk.length) fragments.push(chunk.subarray(begin));
+        }
+      }
+      const current = await stat(path);
+      if (!signal.aborted && current.dev === dev && current.ino === ino
+        && (current.size > size || current.size === size && current.mtimeMs === mtimeMs)) {
+        return { written, point: { dev, ino, size, mtimeMs, offset } };
+      }
+    } finally { await file.close(); }
+  } catch { /* A missing, interrupted, or unreadable transcript cannot confirm delivery. */ }
 }
 
 function expandHome(path: string): string {
@@ -400,6 +443,8 @@ export default function citoBridge(pi: BridgeAPI): void {
     session.aboutVersion = undefined;
   }
   let refreshedAbout = false;
+  let scanFile: string | undefined;
+  const scans = new Map<string, { entryId?: string; point?: ScanPoint }>();
   const pending = session.pending ??= new Set<string>();
   let lastActiveMs = Date.now();
   let server: Server | undefined;
@@ -498,6 +543,7 @@ export default function citoBridge(pi: BridgeAPI): void {
       session.activeBadge = undefined;
       session.commandGen++;
       pending.clear();
+      scans.clear();
       lastActiveMs = Date.now();
     }
     if (next?.trim()) {
@@ -568,17 +614,35 @@ export default function citoBridge(pi: BridgeAPI): void {
     const unconfirmed = { ok: true, delivered: false, delivered_unconfirmed: true };
     const file = manager?.getSessionFile?.();
     if (!file || manager?.getSessionId() !== currentId) return unconfirmed;
+    if (file !== scanFile) {
+      scanFile = file;
+      scans.clear();
+    }
     const epoch = session.commandGen;
     const entry = () => (manager.getEntries?.() ?? manager.getBranch?.())?.findLast(row =>
       row.type === "custom_message" && row.customType === "cito-notification" && row.details?.citoBatchId === batchId);
+    const existing = entry();
+    let progress = scans.get(batchId);
+    if (!progress) {
+      // A newly injected batch cannot be in the prefix Pi has already written.
+      // Existing in-memory entries (including after /reload) have no such bound.
+      progress = { point: existing ? undefined : batchStart(file) };
+      scans.set(batchId, progress);
+      if (scans.size > 200) scans.delete(scans.keys().next().value!);
+    }
     const confirm = async (row: SessionEntry, deduplicated: boolean) => {
       // Pi may emit message_end before persistence, and a new session can buffer
       // entries until its first conversation. Only the active JSONL settles delivery.
-      const written = !!row.id && await writtenBatch(file, row.id, batchId, signal);
-      return written && !signal.aborted && !shuttingDown && session.commandGen === epoch && manager.getSessionId() === currentId
-        && manager.getSessionFile?.() === file ? { ok: true, delivered: true, persisted_batch_id: batchId, deduplicated } : unconfirmed;
+      if (!row.id) return unconfirmed;
+      if (progress.entryId !== undefined && progress.entryId !== row.id) progress.point = undefined;
+      progress.entryId = row.id;
+      const before = progress.point;
+      const result = await writtenBatch(file, row.id, batchId, before, signal);
+      if (signal.aborted || shuttingDown || session.commandGen !== epoch || manager.getSessionId() !== currentId
+        || manager.getSessionFile?.() !== file) return unconfirmed;
+      if (result && progress.entryId === row.id && progress.point === before) progress.point = result.point;
+      return result?.written ? { ok: true, delivered: true, persisted_batch_id: batchId, deduplicated } : unconfirmed;
     };
-    const existing = entry();
     if (existing) return confirm(existing, true);
     // An idle host no longer owns the steering queue (for example after Escape).
     // While running, suppress repeated injection until settlement, not delivery.
@@ -599,12 +663,19 @@ export default function citoBridge(pi: BridgeAPI): void {
   const discoveryAllowed = process.env.CITO_PI_ALLOW_HEADLESS_DISCOVERY === "1" || !headless && !!process.stdin.isTTY;
   let repair: Promise<void> | undefined;
   let serverReady: Promise<void> | undefined;
+  let endpointStarted = false;
   let shuttingDown = false;
   function ensureServer(): Promise<void> {
-    return serverReady ??= startServer().then(watchForRepair).catch(error => { serverReady = undefined; throw error; });
+    return serverReady ??= startServer().then(() => {
+      if (server) watchForRepair();
+      else serverReady = undefined;
+    }).catch(error => { serverReady = undefined; throw error; });
   }
   async function startServer(): Promise<void> {
-    if (server || shuttingDown || !discoveryAllowed) return;
+    // Startup also supports manual extension loading. Once started, only a
+    // still-configured endpoint with its original repair sentinel may rebind.
+    const canBind = () => !shuttingDown && (!endpointStarted || repairAllowed());
+    if (server || !discoveryAllowed || !canBind()) return;
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     chmodSync(directory, 0o700);
     const instance = createServer({ allowHalfOpen: true }, socket => {
@@ -637,15 +708,17 @@ export default function citoBridge(pi: BridgeAPI): void {
     });
     server = instance;
     try {
-      const listen = () => new Promise<void>((resolve, reject) => {
+      const listen = () => new Promise<boolean>((resolve, reject) => {
+        if (!canBind()) { resolve(false); return; }
         instance.once("error", reject);
         instance.listen(socketPath, () => {
           ownsSocket = true;
           instance.removeListener("error", reject);
-          resolve();
+          resolve(true);
         });
       });
-      try { await listen(); }
+      let bound: boolean;
+      try { bound = await listen(); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE") throw error;
         const live = await new Promise<boolean>(resolve => {
@@ -672,11 +745,20 @@ export default function citoBridge(pi: BridgeAPI): void {
             catch { finish(false); }
           });
         });
+        if (!canBind()) { server = undefined; return; }
         if (live) throw error;
         try { unlinkSync(socketPath); }
         catch (unlinkError) { if ((unlinkError as NodeJS.ErrnoException).code !== "ENOENT") throw unlinkError; }
-        await listen();
+        bound = await listen();
       }
+      if (!bound || !canBind()) {
+        server = undefined;
+        for (const socket of connections) socket.destroy();
+        if (bound) await new Promise<void>(resolve => instance.close(() => resolve()));
+        unlinkSocket();
+        return;
+      }
+      endpointStarted = true;
       chmodSync(socketPath, 0o600);
       // Listen errors after startup must not become unhandled process errors.
       instance.on("error", () => { for (const socket of connections) socket.destroy(); });
@@ -701,20 +783,22 @@ export default function citoBridge(pi: BridgeAPI): void {
     }
   }
   process.once("exit", cleanupEndpoint);
-  function repairMissingSocket(): void {
-    if (shuttingDown || repair || existsSync(socketPath)) return;
-    let configured = false;
+  function repairAllowed(): boolean {
+    if (!existsSync(watchFile)) return false; // Disconnect removes the repair lease before the socket.
     try {
-      const settings = JSON.parse(readFileSync(join(piHome, "settings.json"), "utf8")) as { packages?: unknown[] };
-      configured = settings.packages?.some(entry => {
-        if (typeof entry !== "string") return false;
-        const directory = expandHome(entry);
+      const settings = object(JSON.parse(readFileSync(join(piHome, "settings.json"), "utf8")));
+      return Array.isArray(settings?.packages) && settings.packages.some((entry: unknown) => {
+        const source = typeof entry === "string" ? entry : object(entry)?.source;
+        if (typeof source !== "string" || !source) return false;
+        const directory = source === "~" || source.startsWith("~/") ? expandHome(source) : resolve(piHome, source);
         return directory === join(resolvedStateDir, "runtime", "plugins", "pi")
           || directory === join(resolvedStateDir, "plugins", "pi")
           || existsSync(join(directory, "cito-bridge.ts"));
-      }) === true;
-    } catch {} // Disconnected packages must not recreate their sockets.
-    if (!configured) return;
+      });
+    } catch { return false; } // Missing or unreadable settings cannot authorize a repair.
+  }
+  function repairMissingSocket(): void {
+    if (shuttingDown || repair || existsSync(socketPath) || !repairAllowed()) return;
     repair = (async () => {
       await serverReady?.catch(() => {});
       if (shuttingDown || existsSync(socketPath)) return;
@@ -741,8 +825,16 @@ export default function citoBridge(pi: BridgeAPI): void {
       }).on("error", invalidate);
     }
     if (!sentinelWatcher) {
-      mkdirSync(join(resolvedStateDir, "pi", "endpoints"), { recursive: true, mode: 0o700 });
-      const fd = openSync(watchFile, constants.O_CREAT | constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+      // Once published, a removed sentinel must not be recreated by a lifecycle
+      // event that races Disconnect's subsequent socket unlink.
+      if (!ownsSentinel) mkdirSync(join(resolvedStateDir, "pi", "endpoints"), { recursive: true, mode: 0o700 });
+      let fd: number;
+      try {
+        fd = openSync(watchFile, (ownsSentinel ? 0 : constants.O_CREAT) | constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+      } catch (error) {
+        if (ownsSentinel && (error as NodeJS.ErrnoException).code === "ENOENT") return;
+        throw error;
+      }
       try {
         if (!fstatSync(fd).isFile()) throw new Error("Pi endpoint sentinel is not a regular file");
         ownsSentinel = true;
@@ -764,7 +856,7 @@ export default function citoBridge(pi: BridgeAPI): void {
     update(ctx);
     await ensureServer();
     if (discoveryAllowed) {
-      watchForRepair();
+      if (server && existsSync(socketPath)) watchForRepair();
       repairMissingSocket();
     }
   });
