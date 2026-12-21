@@ -93428,7 +93428,7 @@ phases:
     - crates/cito-native/tests/support/ui/oracle_e2e.rs
     - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
     depends_on:
-    - v117.update-staged-precedence-fix
+    - v117.fix-consolidation-8
     agent: software-engineer
   - id: v117.gate
     name: 'Phase Gate (FULL): Verify Domain D Remediation (B1-20..B1-24) & Protected
@@ -93883,6 +93883,88 @@ phases:
 
       - `ui::lazy_rendering` + `ui::settlement`: **65 passed, 0 failed**. Supplemental
       menu update + staged restart rejection: **2 passed, 0 failed**.'
+  - id: v117.fix-consolidation-8
+    name: Close All 8 V117 Consolidation Native Failures (Menu VoiceOver, Escape,
+      Oversized Stream Envelope, Hubs/OIDC Projection)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\nClose ALL 8 failures observed in `/tmp/cito-v117-consolidation-native-final.log`\
+      \ (`750 passed, 8 failed, 5 skipped`) across 4 root-cause clusters with ZERO\
+      \ weakened invariants or authority fences:\n1. [Cluster 1 — Menu PNG-Icon VoiceOver\
+      \ Label (`oracle_e2e.rs:6260` & `:9075`)]: Fix `ui::oracle_e2e::address_validation_and_activity_titles_use_projected_data`\
+      \ (`jargon_leaks`) and `ui::oracle_e2e::headless_oracle_enforces_semantic_invariants_without_user_data_false_positives`\
+      \ (`raw_wire_token_leak` on `session_title:personal:repo-abcdefghijkl: accessibility\
+      \ label`). In `src/macos/MenuSurface.swift`, ensure the PNG-icon VoiceOver accessibility\
+      \ label uses the human-readable app display name rather than a raw wire token\
+      \ or harness slug.\n2. [Cluster 2 — Clean-vs-Dirty Add-Hub Escape (`oracle_e2e.rs:8264`)]:\
+      \ Fix `ui::oracle_e2e::correlation_editor_keys_and_modal_escape` (`add_hub_form`\
+      \ left open on Escape). Reconcile clean-vs-dirty Escape behavior in `src/macos/SettingsHubsTab*.swift`\
+      \ (and update the test expectation in `oracle_e2e.rs` only if the form is intentionally\
+      \ dirty and now properly confirms discard per B1-22).\n3. [Cluster 3 — Oversized\
+      \ UI Action Stream Error Envelope (`oracle_e2e.rs:8441`)]: Fix `ui::oracle_e2e::daemon_ui_action_stream_accepts_full_messages_and_recovers_after_oversized_lines`.\
+      \ Reconcile the test assertion in `crates/cito-native/tests/support/ui/oracle_e2e.rs`\
+      \ with the strictly richer structured error envelope (`ok:false, committed:false,\
+      \ error_code:\"RESOURCE_LIMIT\"`) emitted by `9c00e9cf`.\n4. [Cluster 4 — Settings\
+      \ Hubs Saved URL / Generation / OIDC Projection (`oidc_settlement.rs:811`, `oracle_e2e.rs:4244`,\
+      \ `oracle_e2e.rs:4568`, `oracle_e2e.rs:2680`)]: Fix root causes for:\n   - `ui::oidc_settlement::v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases`\
+      \ (`oidc_settlement.rs:811`, `left: Null, right: 4317`),\n   - `ui::oracle_e2e::trust_only_edit_stays_bound_to_the_displayed_endpoint_across_settings_refresh`\
+      \ (`oracle_e2e.rs:4244`, `left: \"http://127.0.0.1:1/team/ \", right: \"http://127.0.0.1:1/team/%20\"\
+      `),\n   - `ui::oracle_e2e::stale_token_edit_is_rejected_before_contacting_the_replacement_hub`\
+      \ (`oracle_e2e.rs:4568`, `setup_save_hub` HTTP 400 relay timeout), and\n   -\
+      \ `ui::oracle_e2e::daemon_oidc_sign_in_rejection_stays_with_the_origin_after_switching_hubs`\
+      \ (`oracle_e2e.rs:2680`, closed-loop timeout).\n   Resolve across `src/macos/SettingsHubsTab*.swift`,\
+      \ `src/macos/Models.swift`, `src/macos/Companion*.swift`, and `crates/cito-native/src/core/daemon/**`\
+      \ (`Hub.saved_url` / `expected_profile_generation` / daemon projection). NEVER\
+      \ weaken `STALE_GENERATION` or authority fences.\n- Hard Guardrails: `ux/experience-rebuild`\
+      \ only (`main` untouched); version `0.32.0` unchanged; zero integration-specific\
+      \ logic in core or `src/macos/`; English-only/vendor-neutral copy.\n\nBoundary:\n\
+      - Owner: senior-engineer on branch ux/experience-rebuild only.\n- scope.allowed_paths:\
+      \ [\"src/macos/MenuSurface.swift\", \"src/macos/SettingsHubsTab*.swift\", \"\
+      src/macos/Models.swift\", \"src/macos/Companion*.swift\", \"crates/cito-native/src/core/daemon/**\"\
+      , \"crates/cito-native/tests/support/ui/oidc_settlement.rs\", \"crates/cito-native/tests/support/ui/oracle_e2e.rs\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"plugins/**\", \"bin/**\"]\n- Rollback\
+      \ class: git revert of worktree commit.\n\nAdmit:\n- `cargo fmt --check`, `git\
+      \ diff --check`, `cargo clippy --workspace --all-targets -- -D warnings`, both\
+      \ Swift `-O -warnings-as-errors` typechecks (debug `-DCITO_HEADLESS_ORACLE`\
+      \ & release), ALL 8 named tests (`ui::oidc_settlement::v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases`\
+      \ + all 7 `ui::oracle_e2e::*`), and `ui::menu`, `ui::settings_hubs`, `ui::settings_channels`\
+      \ pass with 0 failures and 0 weakened invariants/fences.\n\nRecovery:\n- Keep\
+      \ edits strictly within `scope.allowed_paths`; if an authority fence or cross-layer\
+      \ invariant surfaces a genuine spec contradiction, report a minimal counterexample\
+      \ instead of weakening fences or assertions."
+    verification: cargo fmt --check && git diff --check && cargo clippy --workspace
+      --all-targets -- -D warnings && Swift debug (-DCITO_HEADLESS_ORACLE) + release
+      -O -warnings-as-errors typechecks && cargo nextest run --locked --test native
+      -E 'test(=ui::oidc_settlement::v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases)
+      | test(=ui::oracle_e2e::address_validation_and_activity_titles_use_projected_data)
+      | test(=ui::oracle_e2e::headless_oracle_enforces_semantic_invariants_without_user_data_false_positives)
+      | test(=ui::oracle_e2e::correlation_editor_keys_and_modal_escape) | test(=ui::oracle_e2e::daemon_ui_action_stream_accepts_full_messages_and_recovers_after_oversized_lines)
+      | test(=ui::oracle_e2e::trust_only_edit_stays_bound_to_the_displayed_endpoint_across_settings_refresh)
+      | test(=ui::oracle_e2e::stale_token_edit_is_rejected_before_contacting_the_replacement_hub)
+      | test(=ui::oracle_e2e::daemon_oidc_sign_in_rejection_stays_with_the_origin_after_switching_hubs)
+      | test(~ui::menu) | test(~ui::settings_hubs) | test(~ui::settings_channels)'
+    evidence_template: 'Artifact: <commit SHA, touched files, summary of all 4 cluster
+      root-cause fixes>
+
+      Verification: <cargo fmt --check, git diff --check, cargo clippy --workspace
+      --all-targets -- -D warnings, Swift debug+release -O -warnings-as-errors, all
+      8 named tests + ui::menu + ui::settings_hubs + ui::settings_channels pass counts
+      (0 failures)>'
+    refs:
+    - src/macos/MenuSurface.swift
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/SettingsHubsTabForm.swift
+    - src/macos/SettingsHubsTabState.swift
+    - src/macos/Models.swift
+    - src/macos/CompanionProjection.swift
+    - crates/cito-native/src/core/daemon/companion_projection.rs
+    - crates/cito-native/src/core/daemon/http_actions/profiles.rs
+    - crates/cito-native/src/core/daemon/ui_ipc.rs
+    - crates/cito-native/tests/support/ui/oidc_settlement.rs
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    depends_on:
+    - v117.update-staged-precedence-fix
+    agent: senior-engineer
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
