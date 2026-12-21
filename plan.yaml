@@ -92202,7 +92202,7 @@ phases:
   - id: v116.plugin-codex
     name: 'Harden Built-in Codex Plugin: URL-Only MCP, Probe Readiness, require_open,
       Timestamps & Wake-Turn Ordering (B1-16 Codex)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [B1-16 Codex Plugin (`plugins/codex/**`, `bin/cito-plugin-codex.rs`)]:\n\
       \  1. Preserve external URL-only MCP configurations without clobbering them.\n\
@@ -92239,6 +92239,18 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-21T00:58:12.527273Z'
+    done_at: '2026-12-21T01:15:24.449781+00:00'
+    evidence: "- Artifact: 8c1a232c6e5d22aabd2aa687a26feda54ccf1cbe (rebased from\
+      \ c66924e0 onto 053426b5 and fast-forwarded onto ux/experience-rebuild; worktree\
+      \ and branch removed, RECLAIMED_KB=1637208). 2 files changed (`plugins/codex/native.rs`,\
+      \ `plugins/codex/tests.rs`), +522/-119.\n- Verification (software-engineer 7ae48285):\n\
+      \  - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`:\
+      \ PASS.\n  - `cargo test --locked --bin cito-plugin-codex`: 9 passed, 0 failed\
+      \ (incl. 7 new tests).\n  - Queue proxy & direct queue inherit parent cancelable\
+      \ PGID (Wave 1 handoff closed); WebSocket/SHA-1 codec unchanged.\n  - Extra\
+      \ native Codex integration run: 16/17 (legacy assertion at blocked `crates/cito-native/tests/support/plugins/codex.rs:795`\
+      \ expects inferred resolution without opting out of `require_open` — queued\
+      \ for `v116.domain-c-tests-and-consolidation`)."
   - id: v116.plugin-pi
     name: 'Harden Built-in Pi Plugin: Package Spec Matching, Encoded Dirs, Corrupt
       Cache, Incremental writtenBatch & Disconnect Guard (B1-16 Pi)'
