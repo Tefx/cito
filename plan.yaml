@@ -92486,7 +92486,7 @@ phases:
   - id: v116.fix-gate-1
     name: 'Fix V116 Gate Findings (V116-01..04): Telegram Rollover Cutoff, Hub Worker-Stop
       Race, Stale-Socket Inode Guard, Codex Fixed-Revision User Turn & 0.32.0 Re-Stage'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- Close ALL 4 validated findings from `/tmp/cito-v116-gate.full-4e6c8ead.report.json`\
       \ (`PHASE_GATE / FULL`, `FAIL`, `target_ref: git:4e6c8eadaab2ee9eb7d1cec4df8af04fb94db994`)\
@@ -92596,6 +92596,29 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-21T02:14:10.460372Z'
+    done_at: '2026-12-21T02:45:18.833692+00:00'
+    evidence: "- Artifact: a9ebc23aa74bbd336d7c128a629b283a48bc4b2c (fast-forwarded\
+      \ onto ux/experience-rebuild; worktree and branch removed, RECLAIMED_KB=3499968,\
+      \ CodeGraph synced). 22 files changed, +571/-143 (incl. all 8 restaged `0.32.0`\
+      \ executables).\n- Findings closed (senior-engineer b1e73b16):\n  - V116-01:\
+      \ Persisted rollover cutoff across ACK gaps & restart (`absent -> 11 -> 11 ->\
+      \ 13 -> 14`, excluding old `501`, exactly 3 committed replies).\n  - V116-02:\
+      \ Serialized binding validation & worker removal against pairing redemption\
+      \ via process registry; real interleaved pairing callback test passes.\n  -\
+      \ V116-03: Restricted stale recovery to `ECONNREFUSED` + matching socket inode\
+      \ under exclusion; Pi shutdown cannot unlink replacement; real UDS tests cover\
+      \ slow listener, concurrent replacement, abandoned socket, Disconnect lease\
+      \ revocation.\n  - V116-04: Separated SQLite source recency from published logical\
+      \ activity revision; genuine turn sharing a confirmed wake's fixed SQLite tick\
+      \ advances once; echo/rediscovery/restart preserve published activity.\n- Verification\
+      \ receipts:\n  - `cargo fmt --check`, `git diff --check`, `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`: PASS.\n  - `cargo test --locked --workspace\
+      \ --lib --bins`: **966 passed, 0 failed, 7 ignored** (`/tmp/cito-v116-fix-units.SdwG3E`).\n\
+      \  - `node --test crates/cito-native/tests/support/pi-bridge.mjs`: **1 passed,\
+      \ 0 failed**.\n  - `cargo build --locked --release` (0.32.0): PASS (`/tmp/cito-v116-fix-release.rABXR3`).\
+      \ `codesign --verify --strict`: **8/8 PASS**. Six forbidden markers: **0/48\
+      \ hits**. Isolated signed-package smoke: PASS.\n  - `cargo nextest run --locked\
+      \ --test native`: **753 passed, 0 failed, 5 skipped** (396.684s; `/tmp/cito-v116-fix-native.YJ7a31`)."
 - id: v117
   name: 'V117 Domain D Remediation: macOS AppKit Companion, Authority Fences & UI/UX/A11y
     (B1-20..B1-24) [REQUIRES_SKILL: dse-closure]'
