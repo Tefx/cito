@@ -93172,7 +93172,7 @@ phases:
   - id: v117.swift-directory-inbox-reader
     name: Close Directory, Inbox & MessageReaderView Authority, Markdown, Pagination
       & UX/A11y Contracts (B1-20..B1-22, B1-24 Workspace Swift)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-20 Directory Authority]: Pass opaque authority\
       \ generation on `Mark Read`, Directory Rename, and Directory scope edit (`DirectorySurface*.swift`).\n\
@@ -93231,6 +93231,35 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-21T05:12:58.184349Z'
+    done_at: '2026-12-21T05:56:27.215545+00:00'
+    evidence: "## Deliverables & Receipts (v117.swift-directory-inbox-reader)\n- Commit\
+      \ SHA: `1644740cd630c14e22994529982d5f5d20d9bbb1` (rebased cleanly from `ca4dd0a6`\
+      \ onto `edfebc6e`, fast-forwarded onto ux/experience-rebuild; worktree & branch\
+      \ removed, RECLAIMED_KB=1648172, CodeGraph synced 11 files). 10 files changed,\
+      \ +457/-138.\n- Workspace Swift items closed (B1-20..B1-22, B1-24):\n  - B1-20:\
+      \ Mark Read, Rename, and scope edits forward displayed authority data; Directory\
+      \ row keys & session comparisons preserve UTF-8 byte identity.\n  - B1-21: Bounded\
+      \ paging with first-page reset on continuation failure; daemon-projected bulk\
+      \ accounts; manual full-message load fenced during deletion; reader selection\
+      \ anchored across notice insertion; truncated previews keep formatting without\
+      \ clickable links; existing Markdown image/reference & render-scaling tests\
+      \ passed.\n  - B1-22: `Check Send Status` wired to shared reconciliation state;\
+      \ whitespace-only edits preserve intent identity.\n  - B1-24: Candidate count\
+      \ prioritized over shortcut hints at 480pt; arrow keys stay with focused pickers;\
+      \ unified Escape dispatch & hints; focused reader retained at compact widths;\
+      \ selected Hub captured before closing Directory for Human Channels.\n- Verification:\
+      \ Both Swift `-O -warnings-as-errors` typechecks (debug & release): PASS. `git\
+      \ diff --check`: PASS. `ui::directory` + `ui::render_stability`: **96 passed,\
+      \ 2 failed** (both reproduced on unmodified base `52941832`; full log `/tmp/cito-v117-swift-directory-native.log`).\n\
+      - Cross-file items routed to unified `v117.cross-file-seam-fixes` before consolidation:\n\
+      \  1. `WorkspaceState.swift`: separately reopened draft inheriting older unresolved\
+      \ send intent (`appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers`).\n\
+      \  2. `reply_route_survives_real_hub_membership_changes_and_legacy_spelling`:\
+      \ legacy reply ACK vs. changed row generation (fence NOT weakened).\n  3. `MenuSurface.swift:773-776`:\
+      \ hover-deferred sibling refresh invalidating hovered press on unchanged `Message`/`Human\
+      \ Channels…` buttons.\n  4. `CompanionReceipts.swift`: UTF-8 `Data` equality\
+      \ for payload-free save/reset receipts.\n  5. `crates/cito-native/src/core/daemon/companion_projection.rs:96`:\
+      \ stop word-matching `invalid_grant` in prose diagnostics."
   - id: v117.swift-settings-surfaces
     name: Close Settings Hubs/Channels/Apps Authority, Byte-Exact Drafts, Clipboard
       Expiry & Escape Contracts (B1-20, B1-22..B1-24 Settings Swift)
