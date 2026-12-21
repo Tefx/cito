@@ -1,7 +1,10 @@
 import AppKit
 
 extension RemotePeer {
-    var copyFeedbackKey: TransientFeedbackStore.Key { .init(.directoryCopy, scoped_id, authority: directoryCopyAddress) }
+    var directoryControlID: String { OpaqueString(wrappedValue: scoped_id).controlComponent }
+    var copyFeedbackKey: TransientFeedbackStore.Key {
+        .init(.directoryCopy, directoryControlID, authority: OpaqueString(wrappedValue: directoryCopyAddress).controlComponent)
+    }
 }
 
 extension String {
@@ -259,7 +262,7 @@ final class DirectoryNetworkPeerCellView: DirectoryPeerCellView {
 
     func configure(with peer: RemotePeer, harnesses: [String: HarnessMeta], showHub: Bool,
                    sessionMenu: @escaping () -> NSMenu?) {
-        let id = peer.scoped_id
+        let id = peer.directoryControlID
         identifier = Self.reuseID
         inspectionId = "dir_peer:\(id)"
         let visual = resolveHarnessVisual(peer.harness, harnesses: harnesses)

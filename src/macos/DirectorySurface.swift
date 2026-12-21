@@ -75,6 +75,13 @@ extension Companion {
         updateDirectoryWarnings(reconcileEmptyState: reconcileEmptyState)
     }
 
+    private func resizeWorkspace() {
+        if let root = workspaceView, root.compact, !root.reader.isHidden, root.reader.ownsFocus {
+            root.reading = true
+        }
+        layoutWorkspaceChrome(reconcileEmptyState: false)
+    }
+
     private func layoutWorkspaceContent(in scroll: NSScrollView, top: CGFloat) {
         guard let root = workspaceView else { return }
         let activity = activeDirectoryMode == .activity
@@ -457,6 +464,14 @@ extension Companion {
             showWorkspaceText(title: "Clear History", text: help)
         }
         footerBar.addSubview(historyHelp)
+        for (id, title) in [("activity_first_page", "First"), ("activity_next_page", "Next")] {
+            let button = MenuControl(title, frame: NSRect(x: 0, y: 0, width: 0, height: 22), paddingX: 6)
+            button.identifier = NSUserInterfaceItemIdentifier(id)
+            button.setHelp("\(title) Activity page")
+            button.isHidden = true
+            button.pressed = { [weak self] in self?.navigateActivityPage(first: id == "activity_first_page") }
+            footerBar.addSubview(button)
+        }
         updateDirectoryShortcuts()
         root.addSubview(footerBar)
 
@@ -467,6 +482,7 @@ extension Companion {
         root.addSubview(root.readerDivider)
         root.addSubview(root.reader)
         root.reader.back.pressed = { [weak self] in self?.backToActivityList() }
+        root.reader.onEscape = { [weak self] in self?.handleDirectoryKey("escape") }
         root.selectionActions.identifier = NSUserInterfaceItemIdentifier("directory_selection_actions")
         root.selectionTitle.identifier = NSUserInterfaceItemIdentifier("dir_row:selection")
         root.selectionTitle.lineBreakMode = .byTruncatingTail
@@ -477,7 +493,7 @@ extension Companion {
         window.contentView = root
         window.styleMask.insert(.resizable)
         window.contentMinSize = NSSize(width: 480, height: 420)
-        root.onResize = { [weak self] in self?.layoutWorkspaceChrome(reconcileEmptyState: false) }
+        root.onResize = { [weak self] in self?.resizeWorkspace() }
         if let style = testScrollerStyleOverride, scroll.scrollerStyle != style {
             scroll.scrollerStyle = style
             scroll.tile()
@@ -506,18 +522,30 @@ extension Companion {
         return control
     }
 
+    private enum WorkspaceEscape: String {
+        case dismissAddress = "Dismiss Address", clearSearch = "Clear Search", closeDraft = "Close Draft"
+        case cancelReply = "Cancel Reply", back = "Back to Inbox", close = "Close"
+    }
+
+    private var workspaceEscape: WorkspaceEscape {
+        let fallback = workspaceView?.selectionActions.subviews.first { $0 is DirectoryCopyField } as? NSTextField
+        if directoryFocusIs(fallback) { return .dismissAddress }
+        if directoryFocusIs(directorySearchField), hasDirectorySearch { return .clearSearch }
+        if composerState.draft != nil { return composerReplySignalId == nil ? .closeDraft : .cancelReply }
+        if showingCompactReader { return .back }
+        return hasDirectorySearch ? .clearSearch : .close
+    }
+
     func updateDirectoryShortcuts() {
         guard let label = directoryShortcutsLabel else { return }
         let hasDraft = composerState.draft != nil
-        let escape: String
-        if hasDirectorySearch && (directoryFocusIs(directorySearchField) || !hasDraft) { escape = "⎋ Clear Search" }
-        else if hasDraft { escape = composerReplySignalId == nil ? "⎋ Close Draft" : "⎋ Cancel Reply" }
-        else { escape = showingCompactReader ? "⎋ Back to Inbox" : "⎋ Close" }
+        let escape = "⎋ \(workspaceEscape.rawValue)"
 
         let enter: String?
         if hasDraft {
             enter = composerSendButton?.isEnabled == true &&
-                (directoryFocusIs(composerInputField) || focusedDirectoryButton === composerSendButton) ? "↵ Send" : nil
+                (directoryFocusIs(composerInputField) || focusedDirectoryButton === composerSendButton) ?
+                (checkingComposerSendStatus ? "↵ Check Send Status" : "↵ Send") : nil
         } else if focusedDirectoryButton != nil || (directoryPanel?.firstResponder is NSTextView && !directoryFocusIs(directorySearchField)) {
             enter = nil // Return belongs to the focused control or text view, not the selection.
         } else if activeDirectoryMode == .activity {
@@ -536,7 +564,11 @@ extension Companion {
         }
         let gap = !hasDraft && activeDirectoryMode == .directory ? "   " : "    "
         let text = [enter, escape].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: gap)
-        if label.stringValue != text { label.stringValue = text }
+        if label.stringValue != text {
+            label.stringValue = text
+            label.toolTip = text
+            label.setAccessibilityValue(text)
+        }
         layoutDirectoryFooter()
     }
 
@@ -549,9 +581,19 @@ extension Companion {
         let losingFocus = help == nil && window?.firstResponder === historyHelp
         if let help, historyHelp.toolTip != help { historyHelp.setHelp(help) }
         historyHelp.isHidden = help == nil
-        shortcuts.frame.size.width = min(272, ceil(shortcuts.requiredSingleLineWidth) + 4)
+        let paging = activeDirectoryMode == .activity && matchesActivityProjection && !showingCompactReader
+        let pageControls = [("activity_first_page", paging && (activityProjection.activityOffset ?? 0) > 0),
+                            ("activity_next_page", paging && activityProjection.activityNextOffset != nil)].compactMap { id, visible -> MenuControl? in
+            guard let button = footer.subviews.first(where: { $0.identifier?.rawValue == id }) as? MenuControl else { return nil }
+            if !visible && window?.firstResponder === button { window?.focusIfAvailable(directoryTableView) }
+            button.isHidden = !visible
+            button.isEnabled = visible && canNavigateActivityPages
+            return visible ? button : nil
+        }
+        summary.frame.size.width = ceil(summary.requiredSingleLineWidth) + 4
         layoutBar(in: footer, insetLeft: 16, insetRight: 16, y: 6, height: 16,
-                  leading: [shortcuts], flexible: summary, trailing: [historyHelp])
+                  flexible: shortcuts, trailing: [summary] + pageControls + [historyHelp])
+        shortcuts.frame.size.width = min(shortcuts.frame.width, 272, ceil(shortcuts.requiredSingleLineWidth) + 4)
         if losingFocus, window?.focusIfAvailable(directoryFacetControls["activity_list_actions"]) != true {
             window?.focusIfAvailable(directorySearchField)
         }
@@ -679,7 +721,7 @@ extension Companion {
             messageAction(for: peer)?()
         case .peer(let peer):
             directoryTableView?.scrollRowToVisible(directorySelectedIndex)
-            let control = workspaceView?.selectionActions.subviews.first { $0.identifier?.rawValue == "copy_dir:\(peer.scoped_id)" } as? MenuControl
+            let control = workspaceView?.selectionActions.subviews.first { $0.identifier?.rawValue == "copy_dir:\(peer.directoryControlID)" } as? MenuControl
             guard copyPeer(peer, control: control) else { return }
             if let previous = previousFrontmostApp {
                 closeDirectoryPanel()
@@ -709,6 +751,11 @@ extension Companion {
         }
         switch key {
         case "up", "down":
+            if let picker = directoryPanel?.firstResponder as? InventoryPicker {
+                if let event = NSApp.currentEvent, event.type == .keyDown,
+                   event.keyCode == (key == "up" ? 126 : 125) { picker.keyDown(with: event) }
+                return
+            }
             guard let table = directoryTableView, let selected = selectedDirectoryTableRow else { return }
             let step = key == "up" ? -1 : 1
             for row in stride(from: selected + step, to: step < 0 ? -1 : table.numberOfRows, by: step)
@@ -740,32 +787,22 @@ extension Companion {
             deleteActivity(activityFilteredItems[directorySelectedIndex])
         case "command-w": if headless && directoryVisible { directoryPanel?.performClose(nil) }
         case "escape":
-            if let fallback = workspaceView?.selectionActions.subviews.first(where: { $0 is DirectoryCopyField }) as? NSTextField,
-               directoryFocusIs(fallback) {
+            switch workspaceEscape {
+            case .dismissAddress:
                 directoryPanel?.makeFirstResponder(directoryTableView)
                 removeAddressFallback()
                 layoutWorkspaceChrome()
-                return
-            }
-            if searchFocused && hasDirectorySearch {
+            case .clearSearch:
                 directorySearchField?.stringValue = ""
-                if let editor = directorySearchField?.currentEditor() as? NSTextView, !editor.string.isEmpty {
+                if searchFocused, let editor = directorySearchField?.currentEditor() as? NSTextView, !editor.string.isEmpty {
                     editor.insertText("", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
                 }
                 if !directoryQuery.isEmpty { updateDirectoryQuery("") }
                 else { updateDirectoryShortcuts() }
-                return
+            case .closeDraft, .cancelReply: requestComposerDiscard()
+            case .back: backToActivityList()
+            case .close: closeDirectoryPanel()
             }
-            if composerState.draft != nil {
-                requestComposerDiscard()
-                return
-            }
-            if showingCompactReader {
-                backToActivityList()
-            } else if hasDirectorySearch {
-                directorySearchField?.stringValue = ""
-                updateDirectoryQuery("")
-            } else { closeDirectoryPanel() }
         default:
             break
         }

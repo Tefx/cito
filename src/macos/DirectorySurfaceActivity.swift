@@ -9,6 +9,7 @@ extension Companion {
         func submit(_ app: Companion) {
             app.emit(["op":"clear_activity_history", "hub":current.hub, "signal_id":current.signal_id,
                       "activity_snapshot":snapshot], from: .directory, deletion: .exact(current.activityIdentity))
+            app.refreshMessageReader()
         }
         guard current.isUnreadHuman else { submit(self); return }
         guard let window = directoryPanel else { return }
@@ -85,7 +86,7 @@ extension Companion {
     func requestActivityBody(_ item: ActivityItem) {
         guard directoryVisible, item.message_truncated == true, activityBody?.identity != item.activityIdentity,
               selectedActivity?.activityIdentity == item.activityIdentity, activityResultsUsable,
-              !activityClearConfirm, let snapshot = activitySnapshot else { return }
+              !activityClearConfirm, !activityDeletionPending(for: item), let snapshot = activitySnapshot else { return }
         workspaceView?.attemptedActivityBody = item.activityIdentity
         workspaceView?.reader.setTransferNotice(nil, for: item.activityIdentity)
         let request = UUID().uuidString
@@ -97,10 +98,19 @@ extension Companion {
         activeDirectoryMode == .activity && activityResultsUsable && !activityClearConfirm
     }
 
+    func activityAcknowledgement(for item: ActivityItem) -> [String: Any]? {
+        guard !activityDeletionPending(for: item) else { return nil }
+        if let action = item.unreadAcknowledgement { return action }
+        // Only a legacy projection lacks the page coordinates and row fences.
+        guard activityProjection.activityOffset == nil, item.isUnreadHuman else { return nil }
+        return item.activityIdentity.acknowledgement(expectedRowGeneration: nil)
+    }
+
     func markActivityRead(_ item: ActivityItem) {
         guard canMarkActivityRead, let current = selectedActivity, current.activityIdentity == item.activityIdentity,
-              current.isUnreadHuman else { return }
-        emit(["op":"ack_signals", "hub":item.hub, "signal_id":item.signal_id], from: .directory)
+              current.isUnreadHuman, current.row_generation == item.row_generation,
+              let action = activityAcknowledgement(for: item) else { return }
+        emit(action, from: .directory)
     }
 
     func presentedActivity(_ item: ActivityItem) -> ActivityItem {

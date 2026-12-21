@@ -79,8 +79,9 @@ extension Companion {
         guard !draftEditFenceActive, let draft = composerState.draft else { return }
         guard !composerDraftText.isEmpty else { closeComposer(); return }
         guard let panel = directoryPanel, panel.attachedSheet == nil else { return }
-        let detail = pendingComposer == nil ? "Your unsent text will be removed." :
-            "Your editable text will be removed. This will not cancel the message already submitted."
+        let submitted = pendingComposer != nil || draft.intent.isUnresolved
+        let detail = submitted ? "Your editable text will be removed. This will not cancel the message already submitted." :
+            "Your unsent text will be removed."
         let alert = makeConfirmationAlert(title: "Discard this draft?", detail: detail, confirm: "Discard Draft", destructive: true)
         presentConfirmationSheet(alert, over: panel) { [weak self] confirmed in
             guard let self, confirmed else { return }

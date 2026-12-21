@@ -1,13 +1,30 @@
 import AppKit
 
+private final class ReaderTextView: NSTextView {
+    var onEscape: (() -> Void)?
+
+    override func cancelOperation(_ sender: Any?) {
+        if let onEscape { onEscape() }
+        else { super.cancelOperation(sender) }
+    }
+}
+
 final class MessageReaderView: NSView {
     private let scroll = NSScrollView()
-    private let text = NSTextView()
+    private let text = ReaderTextView()
+    var onEscape: (() -> Void)? {
+        get { text.onEscape }
+        set { text.onEscape = newValue }
+    }
     private let actions = NSView()
     let back = MenuControl("Back", frame: .zero, leadingSymbol: "chevron.left", paddingX: 6)
     private var identity: ActivityIdentity?
     private var transferNotice: String?
-    private var renderedBody: (source: String, text: NSAttributedString)?
+    private var renderedBody: (source: String, truncated: Bool, text: NSAttributedString)?
+    private var bodyRange: NSRange?
+    var ownsFocus: Bool {
+        (window?.firstResponder as? NSView).map { $0.isDescendant(of: self) } ?? false
+    }
     private var parentExcerpt = ActivityExcerpt()
     #if CITO_HEADLESS_ORACLE
     private(set) var userTextRanges: [NSRange] = []
@@ -19,9 +36,10 @@ final class MessageReaderView: NSView {
         let visit: Int
         let scopeRevision: Int
         let hub: Hub?
+        let rowGeneration: String?
 
         static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.visit == rhs.visit && lhs.scopeRevision == rhs.scopeRevision &&
+            lhs.visit == rhs.visit && lhs.scopeRevision == rhs.scopeRevision && lhs.rowGeneration == rhs.rowGeneration &&
                 (lhs.hub.map { $0.sharesChannelAuthority(with: rhs.hub) } ?? (rhs.hub == nil))
         }
     }
@@ -122,9 +140,72 @@ final class MessageReaderView: NSView {
         let run: (MenuControl) -> Void
     }
 
+    // Foundation's code-block extent can include the first line outside a
+    // container, and at EOF includes a fence-looking line that was really code.
+    // Consume only container prefixes; Foundation still parses the document.
+    private struct FenceLine {
+        private var bytes: Substring.UTF8View.SubSequence
+        private(set) var column = 0
+
+        init(_ line: Substring) { bytes = line.utf8[...] }
+
+        var first: UInt8? { bytes.first }
+
+        mutating func indent(upTo limit: Int) {
+            while column < limit {
+                switch first {
+                case 32: column += 1; bytes = bytes.dropFirst()
+                case 9:
+                    column += 1
+                    if column.isMultiple(of: 4) { bytes = bytes.dropFirst() }
+                default: return
+                }
+            }
+        }
+
+        mutating func consume() { bytes = bytes.dropFirst(); column += 1 }
+
+        mutating func quote() -> Bool {
+            indent(upTo: column + 3)
+            guard first == 62 else { return false }
+            consume()
+            indent(upTo: column + 1)
+            return true
+        }
+
+        mutating func openListItem(ordered: Bool) -> Int? {
+            let start = column
+            indent(upTo: column + 3)
+            if ordered {
+                let digits = bytes.prefix { (48...57).contains($0) }.count
+                guard (1...9).contains(digits) else { return nil }
+                bytes = bytes.dropFirst(digits)
+                column += digits
+                guard first == 46 || first == 41 else { return nil }
+            } else {
+                guard first == 45 || first == 43 || first == 42 else { return nil }
+            }
+            consume()
+            let markerEnd = column
+            var padded = self
+            padded.indent(upTo: column + 5)
+            guard padded.column > markerEnd else { return nil }
+            if padded.column < markerEnd + 5 { self = padded }
+            else { indent(upTo: column + 1) }
+            return column - start
+        }
+
+        var fence: (marker: UInt8, count: Int, whitespaceTail: Bool)? {
+            guard let marker = first, marker == 96 || marker == 126 else { return nil }
+            let run = bytes.prefix { $0 == marker }
+            guard run.count >= 3 else { return nil }
+            return (marker, run.count, bytes[run.endIndex...].allSatisfy { $0 == 32 || $0 == 9 })
+        }
+    }
+
     // Foundation flattens blocks and replaces soft breaks with spaces. Rebuild
     // their boundaries from the parser's intents, importing no HTML or attachments.
-    fileprivate static func messageBody(_ source: String, excerpt: Bool = false) -> NSAttributedString {
+    fileprivate static func messageBody(_ source: String, excerpt: Bool = false, truncated: Bool = false) -> NSAttributedString {
         let base = NSFont.systemFont(ofSize: CitoMetrics.readerText)
         func literal() -> NSAttributedString {
             NSAttributedString(string: source, attributes: [.font: base, .foregroundColor: NSColor.labelColor])
@@ -761,7 +842,37 @@ final class MessageReaderView: NSView {
         // Foundation positions code blocks but gives rules only container identities.
         // Elided lines cannot establish which list item owns a later rule.
         var openedListItems = Set<Int>()
-        func recordListItems(_ intent: PresentationIntent?) {
+        var listPrefixes: [Int: (line: Int, width: Int)] = [:]
+        func fenceContent(_ line: Int, in intent: PresentationIntent, recordOpeners: Bool) -> FenceLine? {
+            let containers = Array(intent.components.dropFirst().reversed())
+            var cursor = FenceLine(lines[line - 1])
+            for (index, container) in containers.enumerated() {
+                switch container.kind {
+                case .blockQuote:
+                    guard cursor.quote() else { return nil }
+                case .orderedList, .unorderedList:
+                    guard index + 1 < containers.count else { return nil }
+                    let item = containers[index + 1].identity
+                    let prefix = listPrefixes[item]
+                    if (recordOpeners && prefix == nil) || prefix?.line == line {
+                        guard let width = cursor.openListItem(ordered: container.kind == .orderedList) else { return nil }
+                        listPrefixes[item] = (line, width)
+                    } else if let prefix {
+                        let end = cursor.column + prefix.width
+                        cursor.indent(upTo: end)
+                        guard cursor.column == end else { return nil }
+                    } else { return nil }
+                case .listItem: break
+                default: return nil
+                }
+            }
+            return cursor
+        }
+        func recordListItems(_ intent: PresentationIntent?, at line: Int? = nil) {
+            if let line, let intent,
+               intent.components.contains(where: { if case .listItem = $0.kind { return true }; return false }) {
+                _ = fenceContent(line, in: intent, recordOpeners: true)
+            }
             guard let intent else { return }
             for component in intent.components {
                 if case .listItem = component.kind { openedListItems.insert(component.identity) }
@@ -823,7 +934,7 @@ final class MessageReaderView: NSView {
             let intent = run.presentationIntent
             if literalBlocks.contains(intent) {
                 if index == 0 || runs[index - 1].presentationIntent != intent {
-                    recordListItems(intent)
+                    recordListItems(intent, at: blockOpeningLine[intent])
                     if let end = literalBlockEndLine[intent] { advance(to: end + 1) }
                     else { unboundedLiteralPending = true }
                     previous = nil
@@ -847,15 +958,15 @@ final class MessageReaderView: NSView {
                     beginLine(index + 1, quoted: quoted)
                     appendLiteral(value)
                     lastLine = index + 1
-                    recordListItems(intent)
+                    recordListItems(intent, at: lastLine)
                 }
                 previous = nil
                 continue
             }
             if let position {
-                recordListItems(intent)
                 let start = position.lowerBound
                 let end = position.upperBound
+                if previous != intent { recordListItems(intent, at: start) }
                 let blockHTML = inline.contains(.blockHTML)
                 // The HTML source position may stop before the closing tag.
                 let literalEnd = blockHTML ? min(lines.count, start + value.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count - (value.last?.isNewline == true ? 2 : 1)) : end
@@ -881,25 +992,29 @@ final class MessageReaderView: NSView {
                 bold = true
             case .codeBlock:
                 code = true
-                // CommonMark accepts EOF as a closing fence. Keep incomplete input literal.
-                guard let position, let column = run.markdownSourcePosition?.startColumn, column > 0 else { continue }
-                let openingLine = lines[position.lowerBound - 1]
-                let leading = openingLine.prefix(column - 1)
-                let indented = intent.components.count == 1 && leading.allSatisfy(\.isWhitespace) &&
-                    (leading.count >= 4 || leading.contains("\t"))
-                let start = openingLine.dropFirst(leading.count)
-                if !indented, let marker = start.first, marker == "`" || marker == "~" {
-                    let fence = start.prefix(while: { $0 == marker })
-                    if fence.count >= 3 {
-                        let end = lines[position.upperBound - 1].drop(while: { $0.isWhitespace || (quoted && $0 == ">") })
-                        let closing = end.prefix(while: { $0 == marker })
-                        guard position.upperBound > position.lowerBound, closing.count >= fence.count,
-                              end.dropFirst(closing.count).allSatisfy(\.isWhitespace) else {
-                            advance(to: position.upperBound + 1)
+                // Require a physical closer in the same containers, at most
+                // three columns past their prefix. A real closer is not part
+                // of the code run; Foundation emits one LF per interior line.
+                guard let position else { continue }
+                let opening = position.lowerBound
+                let closing = position.upperBound
+                if var start = fenceContent(opening, in: intent, recordOpeners: false) {
+                    start.indent(upTo: start.column + 3)
+                    if let fence = start.fence {
+                        var end = fenceContent(closing, in: intent, recordOpeners: false)
+                        if let column = end?.column { end?.indent(upTo: column + 3) }
+                        guard closing > opening, let closer = end?.fence, closer.marker == fence.marker,
+                              closer.count >= fence.count, closer.whitespaceTail,
+                              value.utf8.count(where: { $0 == 10 }) == closing - opening - 1 else {
+                            advance(to: closing + 1)
                             previous = nil
                             continue
                         }
                     }
+                } else {
+                    advance(to: closing + 1)
+                    previous = nil
+                    continue
                 }
                 if value.last == "\n" { value.removeLast() }
             case .paragraph: break
@@ -947,7 +1062,7 @@ final class MessageReaderView: NSView {
             ]
             if code { attributes[.backgroundColor] = NSColor.labelColor.withAppearanceAlpha(0.07) }
             if inline.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            if let url = run.link, let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+            if !truncated, let url = run.link, let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
                url.host?.isEmpty == false { attributes[.link] = url }
             result.append(NSAttributedString(string: value, attributes: attributes))
         }
@@ -974,6 +1089,7 @@ final class MessageReaderView: NSView {
         userTextRanges.removeAll(keepingCapacity: true)
         #endif
         let content = NSMutableAttributedString(string: "")
+        var nextBodyRange: NSRange?
         func userText(_ append: () -> Void) {
             #if CITO_HEADLESS_ORACLE
             let start = content.length
@@ -1017,11 +1133,15 @@ final class MessageReaderView: NSView {
             content.append(NSAttributedString(string: "\n", attributes: [
                 .font: NSFont.systemFont(ofSize: CitoMetrics.supportingText), .paragraphStyle: bodySpacing
             ]))
-            if renderedBody?.source.utf8.elementsEqual(item.message.utf8) != true {
-                renderedBody = (item.message, Self.messageBody(item.message))
+            let truncated = item.message_truncated == true
+            if renderedBody?.source.utf8.elementsEqual(item.message.utf8) != true || renderedBody?.truncated != truncated {
+                renderedBody = (item.message, truncated, Self.messageBody(item.message, truncated: truncated))
             }
-            if let renderedBody { userText { content.append(renderedBody.text) } }
-            if item.message_truncated == true {
+            if let renderedBody {
+                nextBodyRange = NSRange(location: content.length, length: renderedBody.text.length)
+                userText { content.append(renderedBody.text) }
+            }
+            if truncated {
                 line(waiting ? "\n\nLoading the full message…" : "\n\nThis is a preview. Choose Load Full Message to retrieve the original.", size: 12, color: CitoPalette.secondaryText)
             }
         } else {
@@ -1029,13 +1149,22 @@ final class MessageReaderView: NSView {
         }
         if changed || text.textStorage?.isEqual(to: content) != true {
             let offset = scroll.contentView.bounds.origin
-            let selection = text.selectedRange()
+            let selections = changed ? [NSRange(location: 0, length: 0)] : text.selectedRanges.map { value in
+                let range = value.rangeValue
+                if let before = bodyRange, let after = nextBodyRange,
+                   range.location >= before.location, NSMaxRange(range) <= NSMaxRange(before) {
+                    let start = min(after.length, range.location - before.location)
+                    return NSRange(location: after.location + start, length: min(range.length, after.length - start))
+                }
+                return NSMaxRange(range) <= content.length ? range : NSRange(location: 0, length: 0)
+            }
             text.textStorage?.setAttributedString(content)
-            text.setSelectedRange(changed || NSMaxRange(selection) > content.length ? NSRange(location: 0, length: 0) : selection)
+            text.selectedRanges = selections.map { NSValue(range: $0) }
             text.sizeToFit()
             scroll.contentView.scroll(to: changed ? .zero : offset)
             scroll.reflectScrolledClipView(scroll.contentView)
         }
+        bodyRange = nextBodyRange
         let nextIDs = commands.map(\.id)
         let removed = actions.subviews.filter { !nextIDs.contains($0.identifier?.rawValue ?? "") }
         let focusedAction = (window?.firstResponder as? MenuControl).flatMap { button in

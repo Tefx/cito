@@ -224,15 +224,24 @@ extension Companion {
             label = recovery.title
             action = {} // The shared recovery control owns this action.
         } else if let coverage, let issue = networkTitle(coverage) {
-            switch coverage.status {
-            case .unknown: title = "Search Hub not resolved"
-            case .conflict: title = "Conflicting Hub filters"
-            case .missing_slot: title = "Hub connection not available"
-            default: title = "Directory results may be incomplete"
-            }
             subtitle = issue
-            id = "dir_empty_retry"; label = "Retry Search"
-            action = { [weak self] in self?.queryDirectory() }
+            switch coverage.status {
+            case .unknown, .conflict:
+                title = coverage.status == .unknown ? "Search Hub not resolved" : "Conflicting Hub filters"
+                id = "dir_empty_reset_search"; label = "Reset Search"
+                action = { [weak self] in
+                    self?.directorySearchField?.stringValue = ""
+                    self?.updateDirectoryQuery("")
+                }
+            case .missing_slot:
+                title = "Hub connection not available"
+                id = "dir_empty_open_hubs"; label = "Hub Settings…"
+                action = { [weak self] in self?.openSettingsPanel(tab: .hubs) }
+            default:
+                title = "Directory results may be incomplete"
+                id = "dir_empty_retry"; label = "Retry Search"
+                action = { [weak self] in self?.queryDirectory() }
+            }
         } else if activeDirectoryMode == .directory, directoryHub.isEmpty, activeDirectoryScope == .all, directoryHarnessFilter == .all,
                   directoryQuery.trimmedWhitespace.isEmpty, !names.isEmpty {
             title = "No sessions or people yet"
@@ -268,7 +277,12 @@ extension Companion {
             title = activeActivityFilter == .unread ? "All caught up" : "No recent message activity"
             subtitle = activeActivityFilter == .unread ? "You have no unread messages." : "Messages sent between your sessions and channels will appear here."
             id="act_empty_open_channels"; label="Configure Human Channels…"
-            action={ [weak self] in self?.closeDirectoryPanel(); self?.openSettingsPanel(tab: .channels) }
+            action = { [weak self] in
+                guard let self else { return }
+                let hub = directoryHub
+                closeDirectoryPanel()
+                configureHumanChannels(on: hub)
+            }
         }
         box.loading.isHidden = true
         box.heading.stringValue = title

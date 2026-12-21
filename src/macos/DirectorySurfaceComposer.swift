@@ -16,6 +16,13 @@ extension Companion {
         }
         cancel.toolTip=composerReplySignalId == nil ? "Close draft (Esc)" : "Cancel reply (Esc)"
         let availabilityError = composerAvailabilityError(at: composerNow())
+        if pendingComposer == nil {
+            let checking = availabilityError == nil && checkingComposerSendStatus
+            let title = checking ? "Check Send Status" : "Send ⏎"
+            if send.label.stringValue != title {
+                send.clearFeedback(title: title, accessibilityLabel: checking ? "Check Send Status (Return)" : "Send message (Return)")
+            }
+        }
         let authorityChanged = draft.authority?.sharesChannelAuthority(with: hubs.first { $0.name == draft.hub && $0.enabled }) != true
         if authorityChanged, input.currentEditor() != nil { directoryPanel?.makeFirstResponder(nil) }
         if input.isHidden != authorityChanged { input.isHidden = authorityChanged }
@@ -56,7 +63,7 @@ extension Companion {
         }
         if pendingComposer == nil {
             send.isEnabled = canEdit && availabilityError == nil
-            send.toolTip = availabilityError ?? "Send message (Return)"
+            send.toolTip = availabilityError ?? (checkingComposerSendStatus ? "Check Send Status (Return)" : "Send message (Return)")
         }
     }
     func setComposerStatus(_ message: String) {
@@ -162,7 +169,8 @@ extension Companion {
         let editor = composerInputField?.currentEditor() as? NSTextView
         guard editor?.hasMarkedText() != true else { return }
         let text = composerDraftText
-        if text.utf8.elementsEqual(draft.intent.text.utf8) {
+        if text.trimmedWhitespace.utf8.elementsEqual(draft.intent.text.trimmedWhitespace.utf8) {
+            composerState.draft?.intent.text = text
             if case .accepted = draft.intent.publication {
                 let focused = directoryPanel?.firstResponder
                 closeComposer(restoringFocus: focused === editor || focused === composerInputField || focused === composerSendButton)

@@ -2,15 +2,16 @@ import AppKit
 
 extension DirectoryRow {
     enum ID: Hashable {
-        case section(String), peer(String), candidate(hub: String, harness: String, session: String, endpoint: UInt64?)
+        case section(String), peer(OpaqueString), candidate(hub: String, harness: String, session: OpaqueString, endpoint: UInt64?)
     }
 
     var id: ID {
         switch self {
         case .sectionHeader(let id, _): return .section(id)
-        case .peer(let peer): return .peer(peer.scoped_id)
+        case .peer(let peer): return .peer(.init(wrappedValue: peer.scoped_id))
         case .candidate(let candidate):
-            return .candidate(hub: candidate.hub, harness: candidate.harness, session: candidate.session_id, endpoint: candidate.endpoint_pid)
+            return .candidate(hub: candidate.hub, harness: candidate.harness,
+                              session: .init(wrappedValue: candidate.session_id), endpoint: candidate.endpoint_pid)
         }
     }
 
@@ -22,7 +23,7 @@ extension DirectoryRow {
     func promotes(_ candidate: DirectoryCandidate) -> Bool {
         guard case .peer(let peer) = self else { return false }
         return peer.is_self_principal == true && peer.hub == candidate.hub &&
-            peer.harness == candidate.harness && peer.session_id == candidate.session_id
+            peer.harness == candidate.harness && peer.session_id?.utf8.elementsEqual(candidate.session_id.utf8) == true
     }
 }
 
@@ -42,7 +43,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             bar.subviews.filter { $0 !== root.selectionTitle }.forEach { $0.removeFromSuperview() }
             return
         }
-        let id = peer.scoped_id
+        let id = peer.directoryControlID
         let address = peer.directoryCopyAddress
         let shownAddress = showDirectoryRowHub ? address : peer.display_address
         let copyID = "copy_dir:\(id)"
@@ -71,7 +72,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             message.style = .prominent
             message.pressed = { [weak self] in
                 guard let self, self.directoryResultsUsable, case .peer(let current) = self.selectedDirectoryResult,
-                      current.scoped_id == id else { return }
+                      current.directoryControlID == id else { return }
                 self.messageAction(for: current)?()
             }
         }
@@ -86,14 +87,14 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             button.showFeedback(key: peer.copyFeedbackKey)
             button.pressed = { [weak self, weak button] in
                 guard let self, self.directoryResultsUsable, case .peer(let current) = self.selectedDirectoryResult,
-                      current.scoped_id == id, current.directoryCopyAddress == address else { return }
+                      current.directoryControlID == id, current.directoryCopyAddress.utf8.elementsEqual(address.utf8) else { return }
                 self.copyPeer(current, control: button)
             }
         }
         if menu != nil, !existing.contains(where: { $0.identifier?.rawValue == moreID }) {
             let more = mount("Actions…", id: moreID)
             more.pressed = { [weak self] in
-                guard let self, self.selectedDirectoryResult?.id == .peer(id) else { return }
+                guard let self, case .peer(let current) = self.selectedDirectoryResult, current.directoryControlID == id else { return }
                 _ = self.showDirectorySelectionMenu()
             }
         }
@@ -110,7 +111,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         if !enabled { removeAddressFallback() }
         if let bar = workspaceView?.selectionActions, case .peer(let peer) = selectedDirectoryResult {
             for case let control as MenuControl in bar.subviews {
-                control.isEnabled = enabled && (control.identifier?.rawValue != "copy_dir:\(peer.scoped_id)" || !peer.directoryCopyAddress.isEmpty)
+                control.isEnabled = enabled && (control.identifier?.rawValue != "copy_dir:\(peer.directoryControlID)" || !peer.directoryCopyAddress.isEmpty)
             }
         }
         guard activeDirectoryMode == .directory, let table = directoryTableView else { return }
@@ -136,7 +137,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     func showDirectorySelectionMenu() -> Bool {
         if activeDirectoryMode == .activity {
             guard let item = selectedActivity, let table = directoryTableView, !table.isHiddenOrHasHiddenAncestor,
-                  let menu = activityMenu(for: item.activityIdentity) else { return false }
+                  let menu = activityMenu(for: item) else { return false }
             #if CITO_HEADLESS_ORACLE
             if headless {
                 // The offscreen window can't track a popup. Report the actual
@@ -150,7 +151,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             return true
         }
         guard directoryResultsUsable, case .peer(let peer) = selectedDirectoryResult,
-              let more = workspaceView?.selectionActions.subviews.first(where: { $0.identifier?.rawValue == "more_dir:\(peer.scoped_id)" }) as? MenuControl,
+              let more = workspaceView?.selectionActions.subviews.first(where: { $0.identifier?.rawValue == "more_dir:\(peer.directoryControlID)" }) as? MenuControl,
               let menu = more.menu else { return false }
         more.popUpActionMenu(menu)
         return true
@@ -430,7 +431,13 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             let shown = activityFilteredItems.count
             let count = serverActivityHub == directoryHub ? max(shown, activityTotal ?? shown) : 0
             let unread = serverActivityHub == directoryHub ? activityUnreadCount : 0
-            summary = "\(count) message\(count == 1 ? "" : "s") · \(unread) unread"
+            let offset = activityProjection.activityOffset ?? 0
+            if matchesActivityProjection, shown > 0, let total = activityTotal, let end = UInt64(exactly: total),
+               offset < end, UInt64(shown) <= end - offset, offset > 0 || activityProjection.activityNextOffset != nil {
+                summary = "\(offset + 1)–\(offset + UInt64(shown)) of \(total) · \(unread) unread"
+            } else {
+                summary = "\(count) message\(count == 1 ? "" : "s") · \(unread) unread"
+            }
         } else {
             let matched = serverDirectoryHub == directoryHub ? directoryMatchedCount : 0
             let online = serverDirectoryHub == directoryHub ? scopedDirectoryOnlineCount : 0
@@ -442,7 +449,13 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             } else { local = localCandidates.isEmpty ? "" : " · \(localCandidates.count) on this Mac" }
             summary = "\(directoryFilteredPeers.count) shown · \(matched) matched · \(online) online\(local)"
         }
-        directorySummaryLabel?.stringValue = stale ? "Stale · \(summary)" : summary
+        let value = stale ? "Stale · \(summary)" : summary
+        if let label = directorySummaryLabel, label.stringValue != value {
+            label.stringValue = value
+            label.toolTip = activeDirectoryMode == .directory ? value : nil
+            label.setAccessibilityValue(value)
+            updateDirectoryShortcuts()
+        }
     }
 
     // An open sheet blocks another command, not validation of its own target.
@@ -515,21 +528,22 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     private func configureActivityCell(_ cell: DirectoryActivityCellView, item: ActivityItem) {
         cell.configure(with: item, harnesses: harnessMap)
-        let identity = item.activityIdentity
-        cell.currentMenu = { [weak self] in self?.activityMenu(for: identity) }
+        cell.currentMenu = { [weak self] in self?.activityMenu(for: item) }
     }
 
-    private func activityMenu(for identity: ActivityIdentity) -> NSMenu? {
+    private func activityMenu(for row: ActivityItem) -> NSMenu? {
+        let identity = row.activityIdentity
         guard directoryVisible, activeDirectoryMode == .activity, activityResultsUsable, !activityClearConfirm,
-              let row = activityFilteredItems.first(where: { $0.activityIdentity == identity }) else { return nil }
-        let owner = activityActionOwner(for: identity)
+              activityFilteredItems.contains(where: { $0.activityIdentity == identity && $0.row_generation == row.row_generation }) else { return nil }
+        let owner = activityActionOwner(for: row)
         let menu = NSMenu(title: "Message Actions")
         func add(_ title: String, when available: @escaping (Companion, ActivityItem) -> Bool = { _, _ in true },
                  run: @escaping (Companion, ActivityItem, NSView?) -> Void) {
             menu.addCommand(title, enabled: available(self, presentedActivity(row))) { [weak self] in
                 guard let self, directoryVisible, activeDirectoryMode == .activity, activityResultsUsable,
-                      !activityClearConfirm, owner == activityActionOwner(for: identity),
+                      !activityClearConfirm,
                       let index = activityFilteredItems.firstIndex(where: { $0.activityIdentity == identity }),
+                      owner == activityActionOwner(for: activityFilteredItems[index]),
                       available(self, presentedActivity(activityFilteredItems[index])), let table = directoryTableView else { return }
                 // Right-click can target a row other than the current reader selection.
                 table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
@@ -540,8 +554,10 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         if row.replyTarget != nil {
             add("Reply", when: { _, item in item.replyTarget != nil }) { app, item, _ in app.replyToActivity(item) }
         }
-        if row.isUnreadHuman && canMarkActivityRead {
-            add("Mark Read", when: { app, item in app.canMarkActivityRead && item.isUnreadHuman }) { app, item, _ in app.markActivityRead(item) }
+        if canMarkActivityRead, activityAcknowledgement(for: row) != nil {
+            add("Mark Read", when: { app, item in app.canMarkActivityRead && app.activityAcknowledgement(for: item) != nil }) { app, _, _ in
+                app.markActivityRead(row)
+            }
         }
         add("Copy", when: { $0.canCopyActivity($1) }) { app, item, _ in app.copyActivity(item) }
         add("Details…") { app, item, _ in app.showActivityDetails(item) }
@@ -618,7 +634,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                 guard let self, self.directoryResultsUsable, self.workspaceNavigation.scopeRevision == revision,
                       self.directoryVisitGeneration == visit,
                       let current = self.directoryFilteredPeers.first(where: {
-                          $0.scoped_id == peer.scoped_id && $0.listener_id == peer.listener_id && $0.hub == name
+                          $0.scoped_id.utf8.elementsEqual(peer.scoped_id.utf8) && $0.listener_id == peer.listener_id && $0.hub == name
                       }),
                       let currentHub = self.hubs.first(where: { $0.name == name && $0.enabled }),
                       current.is_self_principal == true, current.local_binding == peer.local_binding,
@@ -637,7 +653,11 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             action["expected_binding"] = peer.local_binding?.wireValue as Any? ?? NSNull()
             app.emit(action, from: .directory)
         }
-        add("Rename…", canUse: { $0.can_rename == true && $0.session_id != nil && $1.enabled }) { $0.renameDirectorySession($1, on: hub) }
+        add("Rename…", canUse: { row, currentHub in
+            row.can_rename == true && row.session_id != nil && currentHub.enabled &&
+                OptionalOpaqueString(wrappedValue: row.session_id) == .init(wrappedValue: peer.session_id) &&
+                (hub.action_authority == nil || peer.local_binding != nil)
+        }) { app, _ in app.renameDirectorySession(peer, on: hub) }
         add(peer.listen_mode == "manual" ? "Unpin" : "Pin", canUse: {
             $0.can_pin == true && $1.auto_listen == true && $0.listen_mode == peer.listen_mode
         }) { app, row in
@@ -645,11 +665,17 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
         add(peer.scope == "workspace" ? "Only Me" : "Everyone", canUse: {
             $0.can_set_scope == true && $1.auth_mode == "oidc" && $1.supports_workspace_scope == true &&
-                $1.readiness == .connected && $0.scope == peer.scope
+                $1.readiness == .connected && $0.scope == peer.scope &&
+                $0.scope_generation == peer.scope_generation && (peer.scope_generation != nil || hub.action_authority == nil)
         }) { app, row in
-            submit(app, ["op":"set_scope", "scope":row.scope == "workspace" ? "self" : "workspace"])
+            var action: [String: Any] = ["op":"set_scope", "scope":row.scope == "workspace" ? "self" : "workspace"]
+            action["expected_scope_generation"] = peer.scope_generation
+            submit(app, action)
         }
-        add("Stop", canUse: { $0.can_stop == true && $0.session_id != nil && $1.enabled }) { app, row in
+        add("Stop", canUse: { row, currentHub in
+            row.can_stop == true && row.session_id != nil && currentHub.enabled &&
+                OptionalOpaqueString(wrappedValue: row.session_id) == .init(wrappedValue: peer.session_id)
+        }) { app, row in
             guard let session = row.session_id else { return }
             submit(app, ["op":"unlisten_session", "harness":row.harness, "session_id":session])
         }
@@ -660,10 +686,12 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         let hub = rename.authority.name
         return directoryResultsUsable && !draftEditFenceActive &&
             (directoryHub.isEmpty || directoryHub == hub) && serverDirectoryHub == directoryHub &&
-            rename.authority.sharesChannelAuthority(with: hubs.first { $0.name == hub && $0.enabled }) &&
+            hubs.contains { $0.name == hub && $0.enabled && $0.action_authority == rename.authority.action_authority &&
+                rename.authority.sharesChannelAuthority(with: $0) } &&
             directoryFilteredPeers.contains {
-                $0.hub == hub && $0.scoped_id == rename.peer.scoped_id && $0.listener_id == rename.peer.listener_id &&
-                    $0.harness == rename.peer.harness && $0.session_id == rename.peer.session_id &&
+                $0.hub == hub && $0.scoped_id.utf8.elementsEqual(rename.peer.scoped_id.utf8) && $0.listener_id == rename.peer.listener_id &&
+                    $0.harness == rename.peer.harness && OptionalOpaqueString(wrappedValue: $0.session_id) == .init(wrappedValue: rename.peer.session_id) &&
+                    $0.local_binding == rename.peer.local_binding &&
                     $0.can_rename == true && $0.is_self_principal == true
             }
     }
@@ -715,7 +743,14 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                 let title = rename.input.currentEditor()?.string ?? rename.input.stringValue
                 if !title.trimmedWhitespace.isEmpty, title.unicodeScalars.count <= 128 {
                     self.directoryRenameSheet = nil
-                    self.emit(["op":"rename_session", "hub":rename.authority.name, "harness":rename.peer.harness, "session_id":session, "title":title], from: .directory)
+                    var action: [String: Any] = ["op":"rename_session", "hub":rename.authority.name,
+                        "harness":rename.peer.harness, "session_id":session, "title":title]
+                    if let authority = rename.authority.action_authority, let binding = rename.peer.local_binding {
+                        action["listener_id"] = rename.peer.listener_id
+                        action["expected_authority"] = authority.wireValue
+                        action["expected_binding"] = binding.wireValue
+                    }
+                    self.emit(action, from: .directory)
                     return
                 }
                 let error = "Title must contain 1 to 128 characters."

@@ -35,6 +35,7 @@ extension Companion {
         resetActivitySelection()
         directoryActionOwner = nil
         directoryQueryState.owner = nil
+        workspaceView?.activityContinuationRequest = nil
         directoryQueryState.synchronized = false
         directoryQueryState.notice = nil
         clearDirectoryActionError()
@@ -73,11 +74,23 @@ extension Companion {
                 pendingActivityDeletions[request]?.phase = .awaitingRefresh(minQuerySeq: directoryQueryState.attempt.nextQuerySeq)
             case .committed, .rejected:
                 // Retire the pre-commit snapshot before any repaint can fetch a removed row.
-                if outcome == .committed { activitySnapshot = nil }
+                if outcome == .committed {
+                    let projectedOffset = activityProjection.activityOffset
+                    activitySnapshot = nil
+                    // Losing the snapshot must not downgrade modern row ACKs.
+                    activityProjection.activityOffset = projectedOffset
+                }
                 pendingActivityDeletions.removeValue(forKey: request)
             }
         }
-        if bulk, outcome != .timedOut { pendingBulkActivityRequest = nil }
+        if bulk, outcome != .timedOut {
+            if outcome == .committed, deletion == nil, activityProjection.activityOffset != nil {
+                // Retire the consumed Mark All Read token. Clear History owns
+                // a distinct confirmation; the daemon revalidates its fence.
+                activityProjection.protectedBulk?.mark_read_snapshot = nil
+            }
+            pendingBulkActivityRequest = nil
+        }
         if let owner {
             if outcome != .timedOut { directoryActionOwner = nil }
             if owner.op == "read_activity_message" || owner.op == "copy_activity_message" {
@@ -88,10 +101,9 @@ extension Companion {
                 updateDirectoryWarnings()
             }
         }
-        if deletion != nil, outcome == .rejected {
-            loadVisibleActivityBody()
-        } else if deletion != nil || bulk {
-            if deletion != nil, outcome == .committed { updateDirectoryFacetStyles() }
+        if deletion != nil { refreshMessageReader() }
+        if deletion != nil, outcome == .rejected { loadVisibleActivityBody() }
+        if bulk || (deletion != nil && outcome != .rejected) {
             if directoryVisible, activeDirectoryMode == .activity { queryDirectory() }
             else { directoryDirty = true }
         }
@@ -108,6 +120,16 @@ extension Companion {
         guard let owner = directoryQueryState.owner, owner.scope == .directory(activeDirectoryMode, hub: directoryHub, visit: directoryVisitGeneration),
               request == owner.requestID || (request == nil && activeDirectoryMode == .directory),
               let message, !message.isEmpty else { return false }
+        if let request, workspaceView?.activityContinuationRequest == request {
+            guard !directoryQueryState.attempt.canProject(request) else { return false }
+            // A continuation depends on the old page token. Reopen at the
+            // first page, once, whether the token or the reply became unusable.
+            activitySnapshot = nil
+            serverActivityFilter = nil
+            queryDirectory(activityOffset: 0)
+            updateDirectoryFacetStyles()
+            return true
+        }
         directoryQueryState.synchronized = false
         updateActionBanner(message, owner: owner)
         if activeDirectoryMode == .activity {
@@ -131,7 +153,8 @@ extension Companion {
         directoryFilteredPeers.removeAll(where: belongs)
         refreshDirectoryRenameSheet()
         activityAllItems.removeAll { $0.hub == hub }
-        activityFilteredItems.removeAll { $0.hub == hub }
+        // The mounted array is also the pre-image for table selection and
+        // scroll anchors. Let the normal render retire its removed rows.
         if watched && (serverDirectoryHub == hub || serverDirectoryHub.isEmpty) {
             directoryProjectionRevision = nil
             directoryMatchedCount = directoryAllPeers.count
@@ -151,10 +174,21 @@ extension Companion {
         // Bound sheets revalidate after the entire projection and visit reset,
         // so cleanup cannot erase the stale-target notice.
         if directoryRenameSheet == nil && confirmationSheet?.binding == nil { dismissDirectorySheet() }
-        directoryViewports.removeAll()
-        mountedDirectoryMode = nil // Do not recapture the invalidated mounted viewport.
         directoryDirty = true
-        endDirectoryVisit() // Also retires the visit's local candidates and count.
+        let activityInOtherScope = activeDirectoryMode == .activity && directoryHub != hub
+        if !activityInOtherScope {
+            endDirectoryVisit() // Also retires the visit's local candidates and count.
+        } else {
+            // Retire old requests/controls but retain the mounted pre-image so
+            // surviving Activity rows keep their selected identity and anchor.
+            directoryProjectionRevision = nil
+            directoryVisitGeneration += 1
+            workspaceView?.activityContinuationRequest = nil
+            directoryQueryState.owner = nil
+            directoryQueryState.synchronized = false
+            directoryQueryState.notice = nil
+            if selectedActivity?.hub == hub { resetActivitySelection(); exitActivityReader() }
+        }
     }
 
     var directoryResultsUsable: Bool { directoryActionsAvailable && currentDirectoryQueryNotice == nil }
@@ -214,16 +248,26 @@ extension Companion {
         }
     }
 
-    func queryDirectory(op: String = "query_directory") {
+    func queryDirectory(op: String = "query_directory", activityOffset: UInt64? = nil) {
         revalidateConfirmationSheet(for: directoryPanel)
         let directoryRequestId = UUID().uuidString
         directoryQueryState.owner = bannerOwner(surface: .directory, op: op, hub: directoryHub,
                                           requestID: directoryRequestId, inlineTarget: .directoryQuery)
         directoryQueryState.synchronized = false
+        var fields: [String: Any] = ["op":op,"request_id":directoryRequestId,"hub":directoryHub,"query":directoryQuery,
+            "scope":activeDirectoryScope.rawValue,"harness":directoryHarnessFilter.wireHarness,
+            "harness_mode":directoryHarnessFilter.wireMode,"mode":activeDirectoryMode.rawValue,"filter":activeActivityFilter.rawValue]
+        workspaceView?.activityContinuationRequest = nil
+        if activeDirectoryMode == .activity, matchesActivityProjection,
+           let offset = activityOffset ?? activityProjection.activityOffset, offset > 0, let snapshot = activitySnapshot {
+            fields["activity_offset"] = offset
+            fields["activity_snapshot"] = snapshot
+            workspaceView?.activityContinuationRequest = directoryRequestId
+        }
         layoutComposer()
         updateDirectoryActionAvailability()
+        emit(fields)
         updateDirectoryShortcuts()
-        emit(["op":op,"request_id":directoryRequestId,"hub":directoryHub,"query":directoryQuery,"scope":activeDirectoryScope.rawValue,"harness":directoryHarnessFilter.wireHarness,"harness_mode":directoryHarnessFilter.wireMode,"mode":activeDirectoryMode.rawValue,"filter":activeActivityFilter.rawValue])
         updateDirectoryWarnings()
     }
 
