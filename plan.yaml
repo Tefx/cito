@@ -92482,6 +92482,7 @@ phases:
     depends_on:
     - v116.domain-c-tests-and-consolidation
     - v116.fix-gate-1
+    - v116.fix-gate-2
     agent: gate-reviewer
   - id: v116.fix-gate-1
     name: 'Fix V116 Gate Findings (V116-01..04): Telegram Rollover Cutoff, Hub Worker-Stop
@@ -92619,6 +92620,145 @@ phases:
       \ `codesign --verify --strict`: **8/8 PASS**. Six forbidden markers: **0/48\
       \ hits**. Isolated signed-package smoke: PASS.\n  - `cargo nextest run --locked\
       \ --test native`: **753 passed, 0 failed, 5 skipped** (396.684s; `/tmp/cito-v116-fix-native.YJ7a31`)."
+  - id: v116.fix-gate-2
+    name: 'Fix V116 Delta Gate Findings (V116-01, V116-03, V116-04): Telegram Rollover/Non-Message
+      Cursor, Pi Cold-Load Disconnect Fence, Codex Cumulative Attribution & 0.32.0
+      Re-Stage'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- Close ALL 3 remaining validated findings from\
+      \ `/tmp/cito-v116-gate.delta-564792c8.report.json` (`PHASE_GATE / DELTA`, `FAIL`,\
+      \ `target_ref: git:564792c80741bfdbbe602313ce2bfb1a5823e3d8`; `V116-02` is already\
+      \ CLOSED) in one bounded pass while preserving ALL already-closed `V116-01..04`\
+      \ invariants (cumulative ledger) and zero `[REPAIR_REGRESSION]` across sibling\
+      \ handlers:\n  1. **`V116-01` (`REPAIR_REGRESSION`, `B1-15`, `G1`) — Telegram\
+      \ Rollover Generation Exclusion & Admitted Non-Message Cursor Progression**:\n\
+      \     - Locations: `plugins/telegram/native.rs:510-521,2141-2198,2322-2336,2530-2596`,\
+      \ `crates/cito-native/src/core/hub/worker.rs:219-225,332-356`, `crates/cito-native/src/core/hub/regression_tests.rs`,\
+      \ `crates/cito-native/tests/support/plugins/mod.rs:3226-3299`.\n     - Requirement:\
+      \ Do NOT use a brittle old-observation message-date cutoff that both readmits\
+      \ an old-generation update `501` dated `1s` after the saved observation AND\
+      \ discards valid admitted non-message updates (e.g., `25` buffered `callback_query`\
+      \ updates before dated reply `38`, which stalled offset at `13`). Fix both cleanly\
+      \ at the rollover/cursor state machine: (a) keep old-generation IDs (`501`)\
+      \ strictly excluded across mixed rollover, transient ACK (`11`), retry, and\
+      \ restart — never jumping offset to `502` before unread new `13`, even when\
+      \ `501` is dated `1s` after the prior observation (still over a week older than\
+      \ new `10/11/12` / never reflected in the prior observation); AND (b) let valid\
+      \ admitted non-message updates advance cursor accounting cleanly so a bounded\
+      \ full page of buffered `callback_query` updates ahead of dated reply `38` after\
+      \ restart progresses to `38` and delivers it without stalling. Preserve the\
+      \ prior passing trace (`attempts [10,11,12], [11,12], [11,12], [13]`, `offsets\
+      \ [absent,11,11,13,14]` with `14` issued only after ACKing `13`, each new reply\
+      \ committed at most once, and Hub dedup/restart parity).\n     - Test: Add discriminating\
+      \ tests covering both (a) mixed rollover where old `501` is dated `1s` after\
+      \ the prior observation across transient ACK/retry/restart and (b) a full page\
+      \ of buffered `callback_query` updates ahead of dated reply `38` after restart.\n\
+      \  2. **`V116-03` (`UNCLOSED_ORIGINAL`, `B1-16`, `G1`) — Pi Cold-Load Pending\
+      \ `listen()` Disconnect / Package-Registration Fence**:\n     - Locations: `plugins/pi/cito-bridge.ts:693-781,830-875`,\
+      \ `plugins/pi/native.rs:65-136`, `crates/cito-native/tests/support/pi-bridge.mjs:693-730`\
+      \ (read-only context: `crates/cito-native/src/plugin_support/files.rs:126-174`).\n\
+      \     - Requirement: Cold load with NO pre-existing repair sentinel currently\
+      \ treats missing lease as initial permission even after `setup_remove` ran while\
+      \ the first `listen()` was pending, recreating both the live socket and its\
+      \ watch lease. Recheck actual Disconnect / package-registration authority when\
+      \ the initial `listen()` resolves (and across lifecycle events) even with no\
+      \ inherited sentinel: if `setup_remove` completed during pending startup, close\
+      \ and unlink only our own newly bound inode and leave NO reachable socket and\
+      \ NO watch lease. Preserve slow-listener (`350ms`), successor-safe shutdown,\
+      \ abandoned-recovery (with inherited lease), and intentionally permitted manual\
+      \ startup controls.\n     - Test: Add a discriminating test running real `setup_remove`\
+      \ while initial cold-load `listen()` is pending with no pre-existing sentinel\
+      \ (plus inherited-sentinel and manual startup controls), verifying no reachable\
+      \ socket and no watch lease remain across resumed startup and lifecycle events.\n\
+      \  3. **`V116-04` (`REPAIR_REGRESSION`, `B1-16`, `G1`) — Codex Cumulative Confirmed-Wake\
+      \ Attribution & Inverse-Order Fixed-Tick Turn Preservation**:\n     - Locations:\
+      \ `plugins/codex/native.rs:338-347,454-464,734-777,1176-1203,1405-1476`, `plugins/codex/tests.rs`,\
+      \ `crates/cito-native/tests/support/plugins/codex.rs:184-205` (read-only consumer:\
+      \ `crates/cito-native/src/core/daemon/discovery.rs:112-140`).\n     - Requirement:\
+      \ Preserve confirmed-wake attribution cumulatively across later ambiguous submissions\
+      \ (`queue_written=true, queue_confirmed=false, insertion_unknown=true`) — `settle_effects`\
+      \ must NOT reset or clear confirmed shared-tick evidence. Fix the inverse observation\
+      \ order: discovering a genuine JSONL user turn at a fixed SQLite tick immediately\
+      \ BEFORE the first confirmed wake must NOT lose that genuine turn when the fallback\
+      \ baseline captures it. Advance `(at_ms, revision)` **exactly once** for the\
+      \ genuine turn; wake-only echo, rediscovery, and provider restart without new\
+      \ input must leave both unchanged.\n     - Test: Add discriminating fixed-SQLite-tick\
+      \ tests covering (a) confirmed wake + genuine turn + echo followed by an intervening\
+      \ ambiguous submission (`queue_written=true, queue_confirmed=false, insertion_unknown=true`)\
+      \ before discovery, and (b) discovery of the genuine turn at the fixed tick\
+      \ immediately before the first confirmed wake + echo, verifying `(at_ms, revision)`\
+      \ advances exactly once and stays invariant across echo-only, rediscovery, and\
+      \ restart.\n  4. **Re-Stage `0.32.0` & Full Verification**:\n     - Run `cargo\
+      \ fmt --check`, `git diff --check`, `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`.\n     - Run `cargo test --locked --workspace --lib --bins`\
+      \ (`0` failures).\n     - Run `node --test crates/cito-native/tests/support/pi-bridge.mjs`\
+      \ (`0` failures).\n     - Run `cargo build --locked --release` (`0.32.0`, staging\
+      \ all 8 executables), verify `8/8` strict `codesign`, `0/48` marker hits (`HeadlessOracle`,\
+      \ `CITO_UI_HEADLESS`, `CITO_UI_RECEIPT_TIMEOUT`, `CITO_ALLOW_HTTP_OIDC_LOOPBACK`,\
+      \ `CITO_UI_READER_TRACE`, `reader-show-ns` across all 8 executables), and isolated\
+      \ signed-package `0.32.0` smoke.\n     - Run complete zero-failure `cargo nextest\
+      \ run --locked --test native` on the final committed candidate.\n\nBoundary:\n\
+      - Owner: senior-engineer on branch `ux/experience-rebuild` only (`main` untouched;\
+      \ version `0.32.0` unchanged; `v1..v115` and all DONE steps/other phases strictly\
+      \ untouched; zero tags/releases/Pages/Homebrew/`/Applications` mutations; zero\
+      \ integration-specific logic in `core/` or `src/macos/`; `0` circular SCCs in\
+      \ `core/`).\n- scope.allowed_paths: [\"plugins/telegram/native.rs\", \"crates/cito-native/src/core/hub/worker.rs\"\
+      , \"crates/cito-native/src/core/hub/regression_tests.rs\", \"plugins/pi/cito-bridge.ts\"\
+      , \"plugins/pi/native.rs\", \"plugins/codex/native.rs\", \"plugins/codex/tests.rs\"\
+      , \"crates/cito-native/tests/support/pi-bridge.mjs\", \"crates/cito-native/tests/support/plugins/**\"\
+      , \"bin/cito-native-darwin-arm64\", \"bin/cito-ui-darwin-arm64\", \"plugins/*/bin/**\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"src/macos/**\", \"crates/cito-native/Cargo.toml\"\
+      , \"Cargo.toml\", \"packaging/**\"]\n- Rollback class: git revert of worktree\
+      \ commit.\n\nAdmit:\n- All 3 remaining delta gate findings (`V116-01`, `V116-03`,\
+      \ `V116-04`) closed with discriminating regression tests, ALL already-closed\
+      \ `V116-01..04` invariants preserved (cumulative ledger; `V116-02` untouched/preserved),\
+      \ zero weakened assertions, and zero `[REPAIR_REGRESSION]` across sibling paths.\n\
+      - `cargo fmt --check`, `git diff --check`, `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`, `cargo test --locked --workspace --lib --bins` (`0` failures),\
+      \ `node --test crates/cito-native/tests/support/pi-bridge.mjs` (`0` failures),\
+      \ `cargo build --locked --release` (`0.32.0`, 8 staged executables), `8/8` strict\
+      \ `codesign`, `0/48` marker hits (all 6 markers across all 8 executables), isolated\
+      \ signed-package `0.32.0` smoke, complete zero-failure `cargo nextest run --locked\
+      \ --test native` on the final committed candidate, and clean `git status --porcelain`.\n\
+      \nRecovery:\n- If any finding exposes a counterexample requiring edits outside\
+      \ `scope.allowed_paths` or in `scope.blocked_paths`, pause dependent work and\
+      \ report the exact `path:line` counterexample without mutating disallowed paths."
+    verification: Discriminating tests for V116-01, V116-03, V116-04 (preserving all
+      V116-01..04 invariants) && cargo fmt --check && git diff --check && cargo clippy
+      --workspace --all-targets -- -D warnings && cargo test --locked --workspace
+      --lib --bins && node --test crates/cito-native/tests/support/pi-bridge.mjs &&
+      cargo build --locked --release (0.32.0) && 8/8 strict codesign && 0/48 marker
+      hits (all 6 markers across all 8 executables) && isolated signed-package 0.32.0
+      smoke && cargo nextest run --locked --test native
+    evidence_template: '- Artifact SHA & changed-file summary (incl. all 8 restaged
+      `0.32.0` executables)
+
+      - Cumulative closure summary for `V116-01`, `V116-03`, `V116-04` (preserving
+      already-closed `V116-01..04` invariants) + discriminating test names
+
+      - Exact command receipts: `cargo fmt --check`, `git diff --check`, `cargo clippy
+      --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace
+      --lib --bins`, `node --test crates/cito-native/tests/support/pi-bridge.mjs`,
+      `cargo build --locked --release` (`0.32.0`), `8/8` strict `codesign`, `0/48`
+      marker hits, isolated signed-package `0.32.0` smoke, and full `cargo nextest
+      run --locked --test native` on final committed candidate'
+    refs:
+    - plugins/telegram/native.rs
+    - crates/cito-native/src/core/hub/worker.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - plugins/pi/cito-bridge.ts
+    - plugins/pi/native.rs
+    - plugins/codex/native.rs
+    - plugins/codex/tests.rs
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    - crates/cito-native/tests/support/plugins/codex.rs
+    - crates/cito-native/src/plugin_support/files.rs
+    - crates/cito-native/src/core/daemon/discovery.rs
+    depends_on:
+    - v116.fix-gate-1
+    agent: senior-engineer
 - id: v117
   name: 'V117 Domain D Remediation: macOS AppKit Companion, Authority Fences & UI/UX/A11y
     (B1-20..B1-24) [REQUIRES_SKILL: dse-closure]'
