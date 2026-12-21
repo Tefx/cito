@@ -92153,7 +92153,7 @@ phases:
   - id: v116.plugin-antigravity
     name: 'Harden Built-in Antigravity Plugin: Workspace Attribution, PreInvocation,
       Jetbox Timeout & user_turn Clock (B1-16 Antigravity)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [B1-16 Antigravity Plugin (`plugins/antigravity/**`, `bin/cito-plugin-antigravity.rs`)]:\n\
       \  1. Fix `$HOME` and multi-root workspace attribution.\n  2. Perform CLI `PreInvocation`\
@@ -92189,6 +92189,16 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-21T00:58:12.526884Z'
+    done_at: '2026-12-21T01:14:57.769822+00:00'
+    evidence: "- Artifact: 26b393273ff7c1770ead9c1fbd9b4d4a380adf83 (rebased from\
+      \ f2da786f onto 75e76eb4 and fast-forwarded onto ux/experience-rebuild; worktree\
+      \ and branch removed, RECLAIMED_KB=1656092). 1 file changed (`plugins/antigravity/native.rs`),\
+      \ +536/-137.\n- Verification (software-engineer 4e4ab228):\n  - `cargo fmt --check`,\
+      \ `cargo clippy --workspace --all-targets -- -D warnings`: PASS.\n  - Antigravity\
+      \ unit suite: 15/15 PASS covering all 5 invariants.\n  - Extra native integration\
+      \ probe: 12/14 (2 legacy assertions in blocked `crates/cito-native/tests/support/plugins/antigravity.rs:698`\
+      \ implicit HOME binding and `:1558` no revision increment on same clock — queued\
+      \ for `v116.domain-c-tests-and-consolidation`)."
   - id: v116.plugin-codex
     name: 'Harden Built-in Codex Plugin: URL-Only MCP, Probe Readiness, require_open,
       Timestamps & Wake-Turn Ordering (B1-16 Codex)'
