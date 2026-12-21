@@ -92107,7 +92107,7 @@ phases:
   - id: v116.plugin-claude
     name: 'Harden Built-in Claude Plugin: Profile Hooks, Dual-Config Atomic Commit,
       Token/ACK/Badge/Title Fixes (B1-16 Claude)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [B1-16 Claude Plugin (`plugins/claude/**`, `bin/cito-claude-hook.rs`,\
       \ `bin/cito-plugin-claude.rs`)]:\n  1. Bind non-default profile (`CITO_STATE_DIR`\
@@ -92150,6 +92150,18 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-21T00:58:12.526449Z'
+    done_at: '2026-12-21T01:20:03.564562+00:00'
+    evidence: "- Artifact: c0b1e91a00c2bd90b1210dc52dfe7682c2dcd778 (rebased from\
+      \ 3c024bf8 onto a522e177 and fast-forwarded onto ux/experience-rebuild; worktree\
+      \ and branch removed, RECLAIMED_KB=1739400, CodeGraph synced). 4 files changed\
+      \ (`plugins/claude/{hooks/hooks.json,native.rs,setup.rs,tests.rs}`), +1,219/-289.\n\
+      - Verification (software-engineer 872d5ea0):\n  - `cargo fmt --check`, `cargo\
+      \ clippy --workspace --all-targets -- -D warnings`: PASS.\n  - `cargo test --locked\
+      \ --bin cito-plugin-claude --bin cito-claude-hook`: 16 + 16 passed, 0 failed\
+      \ (Wave 1 `deliver_uds` single-deadline handoff closed).\n  - Extra native Claude\
+      \ integration run: 27/29 (2 legacy assertions in blocked `crates/cito-native/tests/support/plugins/claude.rs`\
+      \ expect basename deletion of `/old/cito-claude-hook` and a hook command without\
+      \ profile bindings — queued for `v116.domain-c-tests-and-consolidation`)."
   - id: v116.plugin-antigravity
     name: 'Harden Built-in Antigravity Plugin: Workspace Attribution, PreInvocation,
       Jetbox Timeout & user_turn Clock (B1-16 Antigravity)'
