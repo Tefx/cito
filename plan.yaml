@@ -92624,7 +92624,7 @@ phases:
     name: 'Fix V116 Delta Gate Findings (V116-01, V116-03, V116-04): Telegram Rollover/Non-Message
       Cursor, Pi Cold-Load Disconnect Fence, Codex Cumulative Attribution & 0.32.0
       Re-Stage'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- Close ALL 3 remaining validated findings from\
       \ `/tmp/cito-v116-gate.delta-564792c8.report.json` (`PHASE_GATE / DELTA`, `FAIL`,\
@@ -92759,6 +92759,8 @@ phases:
     depends_on:
     - v116.fix-gate-1
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-21T02:59:44.742378Z'
 - id: v117
   name: 'V117 Domain D Remediation: macOS AppKit Companion, Authority Fences & UI/UX/A11y
     (B1-20..B1-24) [REQUIRES_SKILL: dse-closure]'
