@@ -90619,7 +90619,7 @@ phases:
 - id: v115
   name: 'V115 Domain B Remediation: Config, Setup, Updater, Liveness & Resource Bounds
     (B1-13, B1-14, B1-17..B1-19) [REQUIRES_SKILL: dse-closure]'
-  status: in_progress
+  status: done
   gate: 'All Domain B findings (B1-13, B1-14, B1-17, B1-18, B1-19) closed on ux/experience-rebuild
     (version 0.32.0 unchanged; v1..v114 preserved): persisted Hub rename intent, APFS
     case-safe remove_hub, invalid host_name/daemonPort reset, decoupled disconnect_all/stop_sharing,
@@ -91134,7 +91134,7 @@ phases:
   - id: v115.gate
     name: 'Phase Gate (FULL): Verify Domain B Remediation (B1-13, B1-14, B1-17..B1-19)
       & Protected Invariants (no_repo_change)'
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent `PHASE_GATE / FULL` (`gate.report.v2`, 0 exemptions, immutable\
       \ per-SHA report `/tmp/cito-v115-gate.full-<sha8>.report.json`) auditing all\
@@ -91197,6 +91197,26 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-21T00:25:54.529907Z'
+    done_at: '2026-12-21T00:34:51.927312+00:00'
+    evidence: "## Independent Gate Verdict (v115.gate)\n- Target SHA: `cc35fc8350c6d817bd6de3802fc89d08afcfa4ca`\
+      \ (product-identical to `d69cf7879263385ce430174e55385aac92fd1f66`; `d69cf787..cc35fc83`\
+      \ is `plan.yaml` only)\n- Report path: `/tmp/cito-v115-gate.delta-cc35fc83.report.json`\
+      \ (binding: `/tmp/cito-v115-gate.delta-cc35fc83.binding.json`)\n- Validator:\
+      \ `valid:true`, `binding_checked:true`, `schema_version: gate.report.v2`, `evidence_disposition:\
+      \ POSITIVE_GATE_EVIDENCE`, `errors:[]`\n- Verdict: **`PASS`** (`0` exemptions,\
+      \ `0` findings)\n- Prior lineage:\n  - FULL FAIL `ff00746c` (`/tmp/cito-v115-gate.full-ff00746c.report.json`)\n\
+      \  - DELTA `4a433aec` (`/tmp/cito-v115-gate.delta-4a433aec.report.json`): closed\
+      \ `V115-01`, `V115-02`, `V115-04`, `V115-05`\n  - DELTA `44cc113b` (`/tmp/cito-v115-gate.delta-44cc113b.report.json`):\
+      \ proved `G3` (`752/752`)\n  - DELTA `d5d22376` (`/tmp/cito-v115-gate.delta-d5d22376.report.json`):\
+      \ proved all 12 families + CRLF interleaved HTML\n  - DELTA `cc35fc83`: proved\
+      \ `V115-03 / B1-18 / G1` — **45/45 measurements across 15 families** (`C5` prefix\
+      \ `19.82 s -> 172 ms`, middle `173 ms`, suffix `177 ms`), **590/590 independent\
+      \ `C5` cases / 1,180 exact Copy checks** (`0` mismatches), `fmt`, both Swift\
+      \ `-O -warnings-as-errors`, `8/8` strict `codesign`, `6/6` release markers `0/0/0`,\
+      \ isolated `0.32.0` smoke, and worker full native log **`752 passed, 0 failed,\
+      \ 5 skipped`** (`/tmp/cito-v115-fix4-d69cf787-native.log`).\n- Architect rulings\
+      \ honored: `local:sig_84c6e22206324783a687b49d06fd25cb`, `local:sig_0fe81d3a19834cc6a963b17dbcb3739d`,\
+      \ `local:sig_d81b1e49a9164ce5a4cbba9893fb9c9a`."
   - id: v115.fix-consolidation-1
     name: Fix CLI Hub Removal Ordering & Gate CITO_UI_HEADLESS Out of Release 0.32.0
       Binaries
@@ -91910,7 +91930,7 @@ phases:
 - id: v116
   name: 'V116 Domain C Remediation: Channels, Telegram, Webhooks & Built-in Plugins
     (B1-15, B1-16) [REQUIRES_SKILL: dse-closure]'
-  status: locked
+  status: pending
   gate: 'All Domain C findings (B1-15, B1-16) closed on ux/experience-rebuild (version
     0.32.0 unchanged; v1..v115 preserved): Telegram per-chunk POST generation/revocation
     fence, external_reply no-fallback, bare 408/400 no-duplicate-POST, SQLite transient
