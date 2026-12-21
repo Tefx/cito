@@ -91930,7 +91930,7 @@ phases:
 - id: v116
   name: 'V116 Domain C Remediation: Channels, Telegram, Webhooks & Built-in Plugins
     (B1-15, B1-16) [REQUIRES_SKILL: dse-closure]'
-  status: pending
+  status: in_progress
   gate: 'All Domain C findings (B1-15, B1-16) closed on ux/experience-rebuild (version
     0.32.0 unchanged; v1..v115 preserved): Telegram per-chunk POST generation/revocation
     fence, external_reply no-fallback, bare 408/400 no-duplicate-POST, SQLite transient
@@ -91961,7 +91961,7 @@ phases:
   - id: v116.plugin-substrate-and-wake-lease
     name: Harden Plugin Substrate, Subprocess PGID/UDS/Argv Guards & 30s Wake Lease
       Lifecycle (B1-16 Substrate)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-16 Shared Plugin Substrate, Subprocess & Wake\
       \ Lease]:\n  1. Fsync parent directory in `atomic_write_checked` (`crates/cito-native/src/plugin_support*`).\n\
@@ -92015,10 +92015,12 @@ phases:
     - crates/cito-native/src/core/receiver.rs
     - crates/cito-native/src/core/state.rs
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-21T00:35:25.205608Z'
   - id: v116.telegram-and-webhooks
     name: Harden Telegram Delivery/Reply/Batching, human_rpc Worker Fencing, Webhooks
       & HTTP 1xx Skipping (B1-15)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-15 Telegram, Human Channel Worker & Webhooks/Transport]:\n\
       \  1. `plugins/telegram/native.rs`:\n     - Fence per-chunk Telegram POSTs against\
@@ -92071,6 +92073,8 @@ phases:
     - crates/cito-native/src/core/hub/event_push.rs
     - crates/cito-native/src/core/transport.rs
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-21T00:35:25.206028Z'
   - id: v116.plugin-claude
     name: 'Harden Built-in Claude Plugin: Profile Hooks, Dual-Config Atomic Commit,
       Token/ACK/Badge/Title Fixes (B1-16 Claude)'
