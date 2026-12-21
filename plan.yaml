@@ -92319,7 +92319,7 @@ phases:
       \ `v114` `B1-07` pre-spawn failure & `v119` `daemon.secret` header auth preserved."
   - id: v116.domain-c-tests-and-consolidation
     name: Add Domain C Integration Tests (B1-15, B1-16) & Run V116 Consolidation Barrier
-    status: claimed
+    status: done
     description: 'step_type: consolidation
 
       repo_change_policy: modifies_repo
@@ -92402,6 +92402,32 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-21T01:20:09.422024Z'
+    done_at: '2026-12-21T01:57:30.402683+00:00'
+    evidence: "## Deliverables & Receipts (v116.domain-c-tests-and-consolidation)\n\
+      - Commit SHA: `5627bf2d7aeba74f02f9a2969408d0d0e68d2e59` (fast-forwarded onto\
+      \ ux/experience-rebuild; worktree and branch removed, RECLAIMED_KB=2770344,\
+      \ CodeGraph synced). 18 files changed, +160/-41 (incl. all 8 restaged `0.32.0`\
+      \ executables).\n- Domain C integration tests updated/added (software-engineer\
+      \ 32f57d2b):\n  - Updated legacy B1-16 contract assertions in `plugins/antigravity.rs`,\
+      \ `plugins/codex.rs`, `plugins/claude.rs` (+ `daemon/mcp_and_inbox.rs`, `distribution.rs`,\
+      \ `site-clipboard.mjs`).\n  - Added integration coverage in `daemon/human_and_channels.rs`,\
+      \ `pi-bridge.mjs`, `plugins/mod.rs`, `telegram-api.py` (cross-chat reply rejection,\
+      \ attachment guidance, bare 400/408 no duplicate POST, plugin PGID cancellation\
+      \ & pre-spawn NUL rejection, Pi transcript persistence & Disconnect repair fencing).\n\
+      - Full Consolidation Barrier Receipts:\n  - `cargo fmt --check` & `git diff\
+      \ --check`: PASS.\n  - `cargo clippy --workspace --all-targets -- -D warnings`:\
+      \ PASS.\n  - Swift debug & release `-O -warnings-as-errors`: PASS (16.205s /\
+      \ 14.798s).\n  - `cargo test --locked --workspace --lib --bins`: **961 passed,\
+      \ 0 failed, 7 ignored** (1m21.078s).\n  - `cargo nextest run --locked --test\
+      \ native`: **752 passed, 0 failed, 5 skipped** (6m22.939s).\n  - Python 3.11\
+      \ packaging tests: **72 passed, 0 failed, 2 skipped** (17.943s).\n  - Node Pi\
+      \ bridge tests: **1 passed, 0 failed**.\n  - `cargo build --locked --release`\
+      \ (0.32.0): PASS (2m19.127s). `8/8` strict `codesign`, `0/48` file/marker hits\
+      \ (all 6 markers across all 8 executables), isolated signed-package smoke PASS\
+      \ (`0.32.0` CLI, `/health`, MCP initialize; live `~/.cito` & `/Applications/Cito.app`\
+      \ untouched).\n- Gaps / notes: An earlier full native run had 3 transient failures\
+      \ (stream count 2 vs 1, SQLite busy in OIDC test, Copy feedback `@a` vs `✓ Copied`);\
+      \ all 3 passed in isolation and on the final full run with assertions unchanged."
   - id: v116.gate
     name: 'Phase Gate (FULL): Verify Domain C Remediation (B1-15, B1-16) & Protected
       Invariants (no_repo_change)'
