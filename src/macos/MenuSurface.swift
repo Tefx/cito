@@ -618,6 +618,8 @@ extension Companion: NSPopoverDelegate {
         }
         let selected: Selection?
         let choices: [InventoryPicker.Choice]
+        // The picker captures every destination, including collapsed Hub drawers.
+        let pickerAuthorities: [ControlAuthority]
         let attention: [String]
         let expanded: Drawer?
         let listeners: [Listener]
@@ -676,6 +678,7 @@ extension Companion: NSPopoverDelegate {
         }
         let attention = hubs.filter(needsAttention)
         return .init(selected: selected, choices: showsMenuHubControls ? menuHubChoices() : [],
+            pickerAuthorities: hubs.count > 1 ? hubs.map(ControlAuthority.init) : [],
             attention: attention.map(\.name), expanded: attention.first { $0.name == menuState.inspectedOtherHub }.map(drawer),
             listeners: listeners.filter { $0.hub == target && $0.harness != "human" },
             fleet: fleet.filter { $0.hub == target && $0.is_self_principal && $0.harness != "human" }
@@ -1307,8 +1310,8 @@ extension Companion: NSPopoverDelegate {
                 let label = textLabel(title, NSRect(x: titleX, y: titleY, width: titleWidth, height: 0),
                     size: CitoMetrics.rowText, weight: .semibold)
                 label.identifier = NSUserInterfaceItemIdentifier("session_title:\(id)")
-                let app = resolveHarnessVisual(listener.harness, harnesses: map).name
-                label.setAccessibilityLabel(listener.use_app_title == true ? title : "\(title), \(app)")
+                // The static text already exposes the authored title as its AXValue.
+                label.setAccessibilityLabel(map[listener.harness]?.display_name ?? "Agent")
                 label.showMenuOverflow()
                 row.addSubview(label)
                 for (index, indicator) in indicators.enumerated() {

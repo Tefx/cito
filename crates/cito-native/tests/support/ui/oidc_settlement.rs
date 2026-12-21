@@ -29,8 +29,13 @@ fn selecting_a_hub_that_needs_oidc_keeps_its_drawer_open_and_disables_listen() {
         .iter()
         .any(|node| node["text"] == "work · Sign-in required"));
 
+    // A slot replacement can leave the picker title and readiness unchanged.
+    control(&f, p, "other_hub_attention:work");
+    frame["hubs"][1]["authority_epoch"] = json!(2);
+    send_ui_fixture(&f, p, frame.clone());
     pick(&f, p, "menu_hub_picker", "work");
-    let selected = inspect(&f, p);
+    let selected = inspect_mounted(&f, p);
+    assert_eq!(selected.menu("menu_hub_picker")["selected_id"], "work");
     assert_eq!(selected.menu("drawer:work")["hidden"], false);
     assert_eq!(selected.menu("login:work")["text"], "Sign In…");
     assert_eq!(selected.menu("listen:fixture:open")["enabled"], false);
@@ -808,7 +813,10 @@ fn v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases() {
     );
     control(&f, p, "submit_add_hub");
     let saved = latest(&f, p, "setup_save_hub");
-    assert_eq!(saved["redirect_port"], 4317);
+    // Reverting the draft is not an override. Only a deliberate clear sends null.
+    for key in ["issuer", "client_id", "redirect_port"] {
+        assert!(saved.get(key).is_none(), "{key}");
+    }
     assert_eq!(inspect(&f, p).settings("submit_add_hub")["text"], "Saving…");
     f.send(p,json!({"op":"settings","source_op":"setup_save_hub","request_id":saved["request_id"],"ok":false,"settings":cfg,"error":"Try again"}));
     let failed = inspect(&f, p);
@@ -818,6 +826,10 @@ fn v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases() {
     f.send(p, json!({"op":"test_end_editing"}));
     let expanded = inspect_mounted(&f, p);
     assert_eq!(expanded["settings_rebuild_deferred"], false);
+    assert_eq!(
+        expanded.settings("settings_hub_redirect_port")["text"],
+        "4317"
+    );
     assert_eq!(
         expanded.settings("settings_hub_client_id")["text"],
         "desktop"
@@ -842,7 +854,13 @@ fn v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases() {
     }
     focus(&f, p, "settings_hub_url");
     f.send(p, json!({"op":"test_settings_key","key":"escape"}));
-    assert_eq!(inspect(&f, p)["pending_hub_save"], "");
+    let pending = inspect(&f, p);
+    assert_eq!(pending["pending_hub_save"], cleared["request_id"]);
+    assert!(pending.settings("confirmation_sheet").is_null());
+    f.send(p, json!({"op":"settings","source_op":"setup_save_hub","request_id":cleared["request_id"],"ok":true,"committed":true}));
+    let settled = inspect(&f, p);
+    assert_eq!(settled["pending_hub_save"], "");
+    assert!(settled.settings("add_hub_form").is_null());
     control(&f, p, "open_add_hub");
     control(&f, p, "settings_hub_auth:oidc");
     input(&f, p, "settings_hub_name", "studio");

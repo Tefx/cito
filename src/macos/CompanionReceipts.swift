@@ -232,7 +232,10 @@ extension Companion {
                             hubForm.error = .init(message ?? "Review the updated Hub name.", owner: pending?.bannerOwner, advisory: true)
                         }
                     } else if sameTarget {
-                        hubForm.failSave(message ?? "Hub save failed.", owner: pending?.bannerOwner)
+                        let conflict = receipt.error_code == .staleGeneration ? hubForm.initialHub.flatMap {
+                            hubEditConflict($0, replacement: controlHub($0.name))
+                        } : nil
+                        hubForm.failSave(conflict ?? message ?? "Hub save failed.", owner: pending?.bannerOwner)
                     } else {
                         hubForm.draft.pendingSave = nil
                         if let owner = pending?.bannerOwner { recordControlDiagnostic(message ?? "Hub save failed.", owner: owner) }

@@ -15,6 +15,17 @@ extension Companion {
         })
     }
 
+    func hubEditConflict(_ initial: HubFormProfile, replacement: Hub?) -> String? {
+        guard let current = replacement?.formProfile else { return nil }
+        if !initial.matches(url: current.url, endpoint: current.endpoint) {
+            return "Hub URL changed while editing. Cancel and reopen the Hub to review its new address."
+        }
+        if let generation = initial.profileGeneration, generation != current.profileGeneration {
+            return "Hub settings changed while editing. Cancel and reopen the Hub to review the changes."
+        }
+        return nil
+    }
+
     func invalidateHubAuthority(_ hub: String, replacement: Hub?) {
         let obsolete = pendingControls.filter { _, pending in
             pending.hub == hub && !permitsSignInTransition(pending, to: replacement)
@@ -38,11 +49,7 @@ extension Companion {
             }
             token?.stringValue = ""
             hubForm.token = ""
-            if let replacement, !initial.matches(url: replacement.formProfile.url, endpoint: replacement.formProfile.endpoint) {
-                hubForm.error = .init("Hub URL changed while editing. Cancel and reopen the Hub to review its new address.")
-            } else {
-                hubForm.error = nil
-            }
+            hubForm.error = hubEditConflict(initial, replacement: replacement).map { .init($0) }
         }
         if let join = hubForm.join, join.config.review?.rejoin == true,
            join.config.name == hub {

@@ -2647,6 +2647,10 @@ fn daemon_oidc_sign_in_rejection_stays_with_the_origin_after_switching_hubs() {
     assert_eq!(pending.settings("sign_in_inbox")["enabled"], false);
     cycle.control("sign_in_inbox");
     cycle.pick("channel_hub_picker", "local");
+    // Settings closed the popover. Only a mounted picker follows slot replacements
+    // between inspection and selection, even when the readiness text is unchanged.
+    cycle.send_command(json!({"op":"test_menu_open"}));
+    cycle.until(|s| s["popover_shown"] == true);
     cycle.pick("menu_hub_picker", "local");
     let away = cycle.inspect();
     assert_eq!(away["settings_channel_hub"], "local");
@@ -2655,10 +2659,21 @@ fn daemon_oidc_sign_in_rejection_stays_with_the_origin_after_switching_hubs() {
     assert_ne!(away["pending_controls"], json!([]));
 
     fs::write(f.home.join("complete-sign-in"), "").unwrap();
-    let settled = cycle.until(|s| s["pending_controls"] == json!([]));
+    // Credential publication can settle before the new slot reports Hub authorization.
+    let settled = cycle.until(|s| {
+        s["pending_controls"] == json!([])
+            && s.menu("other_hub_attention:work")["text"] == "work · Account lacks required role"
+    });
+    assert_eq!(settled["popover_shown"], true);
+    assert_eq!(settled.menu("menu_hub_picker")["selected_id"], "local");
+    assert_eq!(settled["settings_channel_hub"], "local");
     assert!(settled.menu("menu_error_row").is_null());
     assert!(settled.settings("settings_error_banner").is_null());
     cycle.pick("menu_hub_picker", "work");
+    assert_eq!(
+        cycle.inspect().menu("menu_hub_picker")["selected_id"],
+        "work"
+    );
     cycle.pick("channel_hub_picker", "work");
     let origin = cycle.until(|s| {
         s.menu("hub_error:work")["text"] == "work · Account lacks required role"
@@ -4181,6 +4196,46 @@ fn edit_hub_trust_settles_in_appkit_config_and_daemon_projection() {
     }
 }
 
+fn stale_hub_save(l: &mut RelayLoop<'_>, expected_url: &str) -> (Value, Value) {
+    let settled = l.until(|s| s["pending_hub_save"] == "");
+    let (save, status, response) = l
+        .results
+        .iter()
+        .rev()
+        .find(|(action, _, _)| action["op"] == "setup_save_hub")
+        .unwrap();
+    assert_eq!(*status, 400, "{response}");
+    assert_eq!(response["ok"], false);
+    assert_eq!(response["committed"], false);
+    assert_eq!(response["error_code"], "STALE_GENERATION");
+    assert_eq!(save["expected_url"], expected_url);
+    assert!(save["expected_profile_generation"].is_string());
+    assert!(save.get("url").is_none());
+    assert!(settled.settings("add_hub_form").is_object());
+    assert_eq!(settled.settings("settings_hub_url")["text"], expected_url);
+    (save.clone(), settled)
+}
+
+fn submit_reviewed_hub(l: &mut RelayLoop<'_>, stale: &Value, url: &str) -> Value {
+    l.control("submit_add_hub");
+    l.until(|s| s.settings("add_hub_form").is_null());
+    let (save, status, response) = l
+        .results
+        .iter()
+        .rev()
+        .find(|(action, _, _)| action["op"] == "setup_save_hub")
+        .unwrap();
+    assert_eq!(*status, 200, "{response}");
+    assert_eq!(save["expected_url"], url);
+    assert!(save.get("url").is_none());
+    assert!(save["expected_profile_generation"].is_string());
+    assert_ne!(
+        save["expected_profile_generation"],
+        stale["expected_profile_generation"]
+    );
+    save.clone()
+}
+
 #[test]
 fn trust_only_edit_stays_bound_to_the_displayed_endpoint_across_settings_refresh() {
     let original = "http://127.0.0.1:1/team/ ";
@@ -4223,37 +4278,40 @@ fn trust_only_edit_stays_bound_to_the_displayed_endpoint_across_settings_refresh
                         })
                 })
         });
+        // Canonical endpoint equivalence is not permission to advance a draft's generation.
         let form = inspect(&f, l.ui);
-        assert_eq!(
-            form.settings("settings_hub_url")["text"],
-            if equivalent { updated } else { original }
-        );
+        assert_eq!(form.settings("settings_hub_url")["text"], original);
         assert_eq!(
             form.settings("settings_hub_trust_track")["selected_id"],
             "settings_hub_trust:trusted"
         );
         l.control("submit_add_hub");
-        let settled = l.until(|s| s["pending_hub_save"] == "");
-        let (save, status, response) = l
-            .results
-            .iter()
-            .find(|(action, _, _)| action["op"] == "setup_save_hub")
-            .unwrap();
-        assert_eq!(*status, if equivalent { 200 } else { 400 }, "{response}");
-        assert_eq!(settled.settings("add_hub_form").is_null(), equivalent);
-        if !equivalent {
+        let (save, settled) = stale_hub_save(&mut l, original);
+        assert_eq!(save["trust_url"], original);
+        assert_eq!(save["trust"], "trusted");
+        assert_eq!(read_json(&f.config)["hubs"]["work"]["trust"], "untrusted");
+        if equivalent {
+            assert!(settled.settings("add_hub_error")["text"]
+                .as_str()
+                .unwrap()
+                .contains("Hub settings changed while editing"));
+            l.control("cancel_add_hub");
+            l.control("edit_hub:work");
+            assert_eq!(
+                inspect(&f, l.ui).settings("settings_hub_url")["text"],
+                updated
+            );
+            l.control("settings_hub_trust:trusted");
+            let reviewed = submit_reviewed_hub(&mut l, &save, updated);
+            assert_eq!(reviewed["trust_url"], updated);
+            assert_eq!(reviewed["trust"], "trusted");
+            assert!(reviewed.get("user").is_none());
+        } else {
             assert!(settled.settings("add_hub_error")["text"]
                 .as_str()
                 .unwrap()
                 .contains("Hub URL changed while editing"));
         }
-        assert!(save.get("url").is_none(), "{save}");
-        assert_eq!(
-            save["expected_url"],
-            if equivalent { updated } else { original }
-        );
-        assert_eq!(save["trust_url"], original);
-        assert_eq!(save["trust"], "trusted");
         let saved = &read_json(&f.config)["hubs"]["work"];
         assert_eq!(saved["url"], updated);
         assert_eq!(
@@ -4463,24 +4521,14 @@ fn stale_token_edit_is_rejected_before_contacting_the_replacement_hub() {
         "{}",
         submitted.settings("add_hub_error")
     );
-    let settled = l.until(|s| s["pending_hub_save"] == "");
-    let (save, status, response) = l
-        .results
-        .iter()
-        .rev()
-        .find(|(action, _, _)| action["op"] == "setup_save_hub")
-        .unwrap();
-    assert_eq!(*status, 400, "{response}");
-    assert_eq!(save["expected_url"], a);
-    assert!(save.get("url").is_none());
+    let (save, settled) = stale_hub_save(&mut l, &a);
     assert_eq!(save["token"], draft);
-    assert!(settled.settings("add_hub_form").is_object());
     let error = settled.settings("add_hub_error");
     assert!(
         error["text"]
             .as_str()
             .is_some_and(|text| text.contains("Hub URL changed while editing")),
-        "{error}; {response}"
+        "{error}"
     );
     assert_eq!(read_json(&f.config), before);
     wait(|| {
@@ -4542,24 +4590,36 @@ fn stale_token_edit_is_rejected_before_contacting_the_replacement_hub() {
         l.control("hub_options:work");
     }
     l.control("edit_hub:work");
-    l.input("settings_hub_user", "alice");
+    // The fixture inherits alice; use a distinct handle to exercise an actual patch.
+    assert_eq!(
+        inspect(&f, l.ui).settings("settings_hub_user")["text"],
+        "alice"
+    );
+    l.input("settings_hub_user", "bob");
     let equivalent = format!("{a}/");
     f.action_ok(json!({"op":"setup_save_hub","edit":true,"original_name":"work","url":equivalent}));
     let saves = f.frames_for(l.ui, "setup_save_hub").count();
     l.control("submit_add_hub");
     assert_eq!(f.frames_for(l.ui, "setup_save_hub").count(), saves + 1);
-    l.until(|s| s.settings("add_hub_form").is_null());
-    let (save, status, _) = l
-        .results
-        .iter()
-        .rev()
-        .find(|(action, _, _)| action["op"] == "setup_save_hub")
-        .unwrap();
-    assert_eq!(*status, 200);
-    assert_eq!(save["expected_url"], a);
+    let (stale, held) = stale_hub_save(&mut l, &a);
+    assert_eq!(held.settings("settings_hub_user")["text"], "bob");
+    assert_eq!(stale["user"], "bob");
+    let unchanged = &read_json(&f.config)["hubs"]["work"];
+    assert_eq!(unchanged["url"], equivalent);
+    assert!(unchanged.get("user").is_none());
+    l.control("cancel_add_hub");
+    l.control("edit_hub:work");
+    assert_eq!(
+        inspect(&f, l.ui).settings("settings_hub_url")["text"],
+        equivalent
+    );
+    l.input("settings_hub_user", "bob");
+    let reviewed = submit_reviewed_hub(&mut l, &stale, &equivalent);
+    assert_eq!(reviewed["user"], "bob");
+    assert!(reviewed.get("token").is_none());
     let saved = &read_json(&f.config)["hubs"]["work"];
     assert_eq!(saved["url"], equivalent);
-    assert_eq!(saved["user"], "alice");
+    assert_eq!(saved["user"], "bob");
     assert!(saved.get("expected_url").is_none());
     assert!(!f
         .frames_for(mount, "request")
@@ -8195,6 +8255,11 @@ fn correlation_editor_keys_and_modal_escape() {
     assert!(s.settings("add_hub_form").is_null());
 
     control(&f, p, "open_add_hub");
+    f.send(p, json!({"op":"test_settings_key","key":"escape"}));
+    let clean = inspect(&f, p);
+    assert!(clean.settings("confirmation_sheet").is_null());
+    assert!(clean.settings("add_hub_form").is_null());
+    control(&f, p, "open_add_hub");
     f.send(p, json!({"op":"test_settings_input","id":"settings_hub_url","value":"https://id.example.com"}));
     f.send(p, json!({"op":"test_focus_field","id":"settings_hub_url"}));
     let s = inspect(&f, p);
@@ -8242,8 +8307,19 @@ fn correlation_editor_keys_and_modal_escape() {
     );
     f.send(p, json!({"op":"test_focus_field","id":"settings_hub_url"}));
     f.send(p, json!({"op":"test_settings_key","key":"escape"}));
+    let dirty = inspect(&f, p);
+    assert_eq!(
+        dirty.settings("confirmation_accept")["text"],
+        "Discard Draft"
+    );
+    assert_eq!(
+        dirty.settings("settings_hub_url")["text"],
+        "https://id.example.com"
+    );
+    control(&f, p, "confirmation_accept");
     let cancelled = inspect(&f, p);
     assert_eq!(cancelled["settings_open"], true);
+    assert!(cancelled.settings("confirmation_sheet").is_null());
     assert!(cancelled.settings("add_hub_form").is_null());
 }
 
@@ -8427,7 +8503,8 @@ with open(os.environ['HOME'] + '/ui-frames', 'a') as out:
             .filter(|frame| frame["op"] == "error")
             .cloned()
             .collect::<Vec<_>>(),
-        vec![json!({"op":"error","error":"Message is too large to send"})]
+        vec![json!({"op":"error","ok":false,"committed":false,
+            "error_code":"RESOURCE_LIMIT","error":"Message is too large to send"})]
     );
     assert_eq!(
         f.db("hub.sqlite")
@@ -9026,6 +9103,8 @@ fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positive
     frame["hubs"][0]["status"] = json!("auth_required");
     frame["hubs"][0]["error"] = json!("Sign in to reconnect.");
     frame["hubs"][1]["status"] = json!("disconnected");
+    frame["harnesses"][0]["display_name"] = json!("Example Editor");
+    frame["harnesses"][0]["icon_path"] = json!(root().join("site/apple-touch-icon.png"));
     frame["listeners"][0]["title"] = json!("Fix invalid_grant and bearer token required");
     frame["listeners"][0]["about"] = json!("bearer token required in log");
     frame["activity"] = json!([{
@@ -9057,6 +9136,11 @@ fn headless_oracle_enforces_semantic_invariants_without_user_data_false_positive
     let violations = |s: &Value| s["semantic_violations"].as_array().unwrap().clone();
     let clean = inspect(&f, p);
     assert!(violations(&clean).is_empty());
+    assert!(clean.menu("plugin_icon:fixture").is_object());
+    assert_eq!(
+        clean.menu("session_title:personal:repo-abcdefghijkl")["accessibility_label"],
+        frame["harnesses"][0]["display_name"]
+    );
     let text = clean.directory("reader_text")["text"]
         .as_str()
         .unwrap()
