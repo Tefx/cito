@@ -94251,7 +94251,7 @@ phases:
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
-  status: in_progress
+  status: done
   gate: 'Cumulative 35299cc271880e3a5a9289a419ac5f48e1eaf9eb..HEAD MILESTONE_GATE
     / FULL and COMPLETION_REVIEW PASS (gate.report.v2, 0 exemptions, immutable per-SHA
     /tmp/cito-v118-milestone-gate.full-<sha8>.report.json): all 31 authoritative ledger
@@ -94379,7 +94379,7 @@ phases:
   - id: v118.milestone-gate
     name: Independent FULL MILESTONE_GATE & COMPLETION_REVIEW (Cumulative 35299cc2..HEAD,
       no_repo_change)
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent `MILESTONE_GATE / FULL` + `COMPLETION_REVIEW` (`gate.report.v2`,\
       \ `0` exemptions, immutable per-SHA report `/tmp/cito-v118-milestone-gate.full-<sha8>.report.json`)\
@@ -94466,6 +94466,34 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-21T12:02:44.926235Z'
+    done_at: '2026-12-21T12:12:20.152003+00:00'
+    evidence: "## Independent Milestone Gate & Completion Review Verdict (v118.milestone-gate)\n\
+      - Target SHA: `506376a0b1e1568eac79c564b01da986f1b2f239` (cumulative `35299cc2..506376a0`;\
+      \ product-identical to `c6cc5626186d6ee3ebd5ab505955fe576e71d627`, only `plan.yaml`\
+      \ differs)\n- Report path: `/tmp/cito-v118-milestone-gate.delta-506376a0.report.json`\
+      \ (validator: `valid=true`, `binding_checked=true`, `POSITIVE_GATE_EVIDENCE`,\
+      \ `errors=[]`)\n- Verdict: `PASS` (`MILESTONE_GATE / DELTA`, **0 new findings,\
+      \ 0 new exemptions**; all prior `FULL` findings from `/tmp/cito-v118-milestone-gate.full-fb9e3274.report.json`\
+      \ closed)\n- 31/31 Ledger Coverage (B2-01..B2-06, B1-25, B1-01..B1-24):\n  -\
+      \ Prior FULL proved 29/31; DELTA proved `B2-01` (independent `syn` AST: **0\
+      \ cyclic SCCs** across all depths on both macOS & Linux cfgs) and `B1-05` (`V114-G1-02-R2`\
+      \ explicitly carried forward on `plan.yaml#v118.milestone-gate` matching `plan.yaml:90290-90300`\
+      \ & `local:sig_194b67bad9244b6f974aab17569ce796`).\n- M1..M3 receipts & timings:\n\
+      \  - Product-identical `c6cc5626`: `fmt`, `diff --check`, Clippy `-D warnings`,\
+      \ Swift debug+release `-O -warnings-as-errors`, **`982 passed, 0 failed, 7 ignored`**\
+      \ lib+bins, **`74 run, 0 failures, 2 skipped`** packaging, **`8/8`** strict\
+      \ deep `codesign`, **`0/0 HeadlessOracle`**, extracted signed-app `0.32.0` smoke\
+      \ (`@self 0→1→0`, durable ACK in both SQLite stores, child reaped), **`763 passed,\
+      \ 0 failed, 2 slow, 5 skipped`** native nextest (`407.608s`).\n  - Independent\
+      \ DELTA checks: `syn` 0-SCC proof (macOS + Linux, all depths), `V114-G1-02-R2`\
+      \ match, `background_oidc_recovery_does_not_block_health_or_a_healthy_hub` **1/1**\
+      \ PASS, `fmt`, `diff`, packaging, **8/8** strict signatures, **0/0** `HeadlessOracle`,\
+      \ clean checkout.\n  - Pre-approved bound exclusions: `v114` same-UID ad-hoc\
+      \ seal forgery + `V114-G1-02-R2` (`local:sig_194b67bad9244b6f974aab17569ce796`),\
+      \ `v115` >32-probe CommonMark (`local:sig_0fe81d3a19834cc6a963b17dbcb3739d`),\
+      \ `v116` undated post-legacy_cursor new Telegram callback (`local:sig_659b7e15c2cf42488d13f6407830cdb8`),\
+      \ `v118` live Fedora 45 SELinux enforcing systemd linger (unit-tested argv/parsing\
+      \ in `08886f8f`)."
   - id: v118.pre-gate-polish
     name: 'Pre-Consolidation Polish: Systemd Linger EUID/Bus Gating & OS-Neutral DESIGN.md
       Wording'
