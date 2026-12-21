@@ -7,6 +7,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use toml_edit::{value, DocumentMut, Item, Table};
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;
+
 fn matches_process(command: &str) -> bool {
     agent_harness(command) == Some("codex")
 }
@@ -138,7 +143,7 @@ fn interactive_running(req: &Value) -> Result<bool> {
         .any(|pid| process_command(pid).is_ok_and(|command| interactive_process(pid, &command))))
 }
 fn db(req: &Value) -> PathBuf {
-    config_home(req, "CITO_CODEX_HOME", "~/.codex").join("state_5.sqlite")
+    codex_home(req).join("state_5.sqlite")
 }
 fn binary(req: &Value) -> Option<PathBuf> {
     let home = home(req);
@@ -171,8 +176,96 @@ fn mcp_entry(doc: &DocumentMut) -> Option<&Item> {
 fn mcp_command(entry: &Item) -> Option<&str> {
     entry.get("command").and_then(Item::as_str)
 }
+fn codex_home(req: &Value) -> PathBuf {
+    config_home(req, "CITO_CODEX_HOME", "~/.codex")
+}
+
+fn enabled(entry: &Item) -> bool {
+    entry.get("enabled").and_then(Item::as_bool) != Some(false)
+}
+
+fn direct_mcp_configured(doc: &DocumentMut) -> bool {
+    mcp_entry(doc).is_some_and(|entry| {
+        enabled(entry)
+            && entry.get("url").is_none()
+            && mcp_command(entry).is_some_and(|c| is_cito_mcp_command(c, true))
+    })
+}
+
+fn marketplace_mcp_configured(doc: &DocumentMut, home: &Path) -> Result<bool> {
+    let feature = doc
+        .get("features")
+        .and_then(|features| features.get("plugins"));
+    let Some(entry) = doc
+        .get("plugins")
+        .and_then(|plugins| plugins.get("cito@cito"))
+    else {
+        return Ok(false);
+    };
+    if feature.and_then(Item::as_bool) == Some(false)
+        || !entry.is_table_like()
+        || !enabled(entry)
+        || entry
+            .get("mcp_servers")
+            .and_then(|mcp| mcp.get("cito"))
+            .is_some_and(|mcp| !enabled(mcp))
+    {
+        return Ok(false);
+    }
+    // A retained enablement entry does not prove installation. Codex installs
+    // this marketplace's bundle under cito/cito, pruning superseded versions.
+    let cache = home.join("plugins/cache/cito/cito");
+    let roots = match std::fs::read_dir(&cache) {
+        Ok(roots) => roots,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(format!(
+                "Cannot inspect Codex marketplace installation: {e}"
+            ))
+        }
+    };
+    let mut versions = Vec::new();
+    for root in roots {
+        let root = root.map_err(|e| e.to_string())?;
+        if root.file_type().map_err(|e| e.to_string())?.is_dir() {
+            versions.push(root.path());
+        }
+    }
+    // Codex gives the unversioned local install precedence over versioned ones.
+    let local = cache.join("local");
+    let root = if versions.contains(&local) {
+        &local
+    } else if let [root] = versions.as_slice() {
+        root
+    } else if versions.is_empty() {
+        return Ok(false);
+    } else {
+        return Err("Cannot identify the active Cito marketplace installation".into());
+    };
+    let manifest = read_optional(&root.join(".codex-plugin/plugin.json"))?;
+    let Some(manifest) = manifest else {
+        return Ok(false);
+    };
+    let manifest: Value =
+        serde_json::from_str(&manifest).map_err(|_| "Invalid Cito marketplace manifest")?;
+    if manifest["name"] != "cito" || manifest["mcpServers"] != "./.mcp.json" {
+        return Ok(false);
+    }
+    let Some(mcp) = read_optional(&root.join(".mcp.json"))? else {
+        return Ok(false);
+    };
+    let mcp: Value =
+        serde_json::from_str(&mcp).map_err(|_| "Invalid Cito marketplace MCP configuration")?;
+    let entry = &mcp["mcpServers"]["cito"];
+    Ok(entry["enabled"] != false
+        && entry["url"].is_null()
+        && entry["command"]
+            .as_str()
+            .is_some_and(|c| is_cito_mcp_command(c, true)))
+}
+
 fn setup(req: &Value) -> Result<Value> {
-    let path = config_home(req, "CITO_CODEX_HOME", "~/.codex").join("config.toml");
+    let path = codex_home(req).join("config.toml");
     let command = state(req)
         .join("bin/cito-mcp")
         .to_string_lossy()
@@ -181,10 +274,7 @@ fn setup(req: &Value) -> Result<Value> {
     if op == "setup_inspect" {
         let old = read_optional(&path)?;
         let d = parse(old.as_deref())?;
-        let configured = mcp_entry(&d).is_some_and(|entry| {
-            entry.get("enabled").and_then(Item::as_bool) != Some(false)
-                && mcp_command(entry).is_some_and(|c| is_cito_mcp_command(c, true))
-        });
+        let configured = direct_mcp_configured(&d);
         return Ok(
             json!({"ok":true,"installed":path.parent().map(Path::exists).unwrap_or(false)||binary(req).is_some(),"configured":configured,"paths":[path]}),
         );
@@ -192,7 +282,14 @@ fn setup(req: &Value) -> Result<Value> {
     let remove = op == "setup_remove";
     let action = mutate(req, "codex", &path, |old| {
         let mut d = parse(old)?;
-        let existing_command = mcp_entry(&d).and_then(mcp_command);
+        let entry = mcp_entry(&d);
+        if entry.is_some_and(|entry| entry.get("url").is_some()) {
+            if remove {
+                return Ok(old.map(str::to_owned));
+            }
+            return Err("Cannot replace an external Cito MCP URL with a local command".into());
+        }
+        let existing_command = entry.and_then(mcp_command);
         if remove {
             if !existing_command.is_some_and(|c| is_cito_mcp_command(c, true)) {
                 return Ok(old.map(str::to_owned));
@@ -232,24 +329,53 @@ fn setup(req: &Value) -> Result<Value> {
     remove_setup_runtime(req, "activity/codex", None)?;
     Ok(json!({"ok":true,"actions":[action]}))
 }
-fn activity_at(row: &Value) -> Option<(u64, u64)> {
-    let revision = str_at(row, "recency_at_ms")
-        .or_else(|| str_at(row, "updated_at"))?
-        .parse::<u64>()
-        .ok()?;
-    Some((revision, normalize_epoch_ms(revision)))
+fn activity_at(row: &Value) -> Option<u64> {
+    str_at(row, "cito_recency_ms")?.parse().ok()
 }
-fn settle_effects(ledger: &mut Value, revision: u64, at: u64) {
+
+const WAKE_EFFECT_TAIL: usize = 256;
+
+fn settle_effects(ledger: &mut Value, at: u64) {
     // An observed DB revision covers all serialized insertions up to this point.
     if let Some(effects) = ledger["effects"].as_array_mut() {
-        for effect in effects {
+        for effect in effects.iter_mut() {
             if let Some(hash) = effect.get_mut("pending").map(Value::take) {
                 *effect = hash;
             }
         }
     }
-    ledger["fallback"] = json!({"revision":revision,"at_ms":at});
+    ledger["fallback"] = json!({"revision":at,"at_ms":at});
 }
+fn consume_effect(ledger: &mut Value, hash: &str) -> bool {
+    // Older checkpoints may have discarded prefix identities. Retire only
+    // that legacy count; new overflow always requires an exact match.
+    if let Some(n) = ledger["unscanned_prefix"].as_u64().filter(|&n| n > 0) {
+        if n == 1 {
+            ledger.as_object_mut().unwrap().remove("unscanned_prefix");
+        } else {
+            ledger["unscanned_prefix"] = json!(n - 1);
+        }
+        return true;
+    }
+    if let Some(older) = ledger["older_effects"].as_object_mut() {
+        if let Some(n) = older.get(hash).and_then(Value::as_u64).filter(|&n| n > 0) {
+            if n == 1 {
+                older.remove(hash);
+            } else {
+                older.insert(hash.into(), json!(n - 1));
+            }
+            return true;
+        }
+    }
+    if let Some(effects) = ledger["effects"].as_array_mut() {
+        if let Some(index) = effects.iter().position(|value| value == hash) {
+            effects.remove(index);
+            return true;
+        }
+    }
+    false
+}
+
 const WAKE_LEDGER: &str = "Codex wake batch ledger";
 
 fn wake_receipts(ledger: &Value) -> Result<WakeReceiptLedger> {
@@ -304,27 +430,31 @@ fn prepare_queue(
         None
     };
     let hash = json!(format!("{:x}", Sha256::digest(text.as_bytes())));
-    let mut effects = ledger["effects"].as_array().cloned().unwrap_or_default();
-    effects.push(json!({"pending":hash}));
-    let overflow = effects.len().saturating_sub(256);
-    if overflow > 0 {
-        // Reserve the evicted prefix before matching any retained (possibly
-        // identical) hashes. Stay conservative until the retained tail is seen.
-        ledger["unscanned_prefix"] = json!(ledger["unscanned_prefix"]
-            .as_u64()
-            .unwrap_or(0)
-            .saturating_add(overflow as u64));
-        effects.drain(..overflow);
+    if ledger["effects"].is_null() {
+        ledger["effects"] = json!([]);
     }
-    ledger["effects"] = json!(effects);
+    let effects = ledger["effects"]
+        .as_array_mut()
+        .ok_or("Invalid Codex wake effects")?;
+    effects.push(json!({"pending":hash}));
+    // The newest reservation stays in the tail for rollback. Older entries
+    // still need exact attribution, including when the rollout is unavailable.
+    let overflow = effects.len().saturating_sub(WAKE_EFFECT_TAIL);
+    let older = effects.drain(..overflow).collect::<Vec<_>>();
+    for effect in &older {
+        if let Some(hash) = effect.as_str().or_else(|| effect["pending"].as_str()) {
+            let count = &mut ledger["older_effects"][hash];
+            *count = json!(count.as_u64().unwrap_or(0).saturating_add(1));
+        }
+    }
     atomic_write(path, ledger.to_string().as_bytes())?;
     Ok(QueuePlan::Submit { bin, evicted })
 }
 
-fn record_effect(path: &Path, revision: u64, at: u64) -> Result<()> {
+fn record_effect(path: &Path, at: u64) -> Result<()> {
     let _lock = FileLock::acquire(&path.with_extension("lock"))?;
     let mut ledger = read_json(path)?;
-    settle_effects(&mut ledger, revision, at);
+    settle_effects(&mut ledger, at);
     atomic_write(path, ledger.to_string().as_bytes())
 }
 
@@ -445,7 +575,7 @@ fn source_activity(req: &Value, row: &Value) -> Result<Value> {
         .map_err(|_| "Cannot save session activity")?;
     let _lock = FileLock::acquire(&path.with_extension("lock"))?;
     let mut ledger = read_json(&path)?;
-    let Some((source_revision, recency)) = activity_at(row) else {
+    let Some(recency) = activity_at(row) else {
         return Ok(Value::Null);
     };
     // Migrate the legacy cursor on the first successful checkpoint. Take the
@@ -454,9 +584,15 @@ fn source_activity(req: &Value, row: &Value) -> Result<Value> {
         Some(cursor) => (cursor, false),
         None => (read_json(&path.with_extension("source.json"))?, true),
     };
-    // Retain the maximum observed source integer, never a refresh counter. This
-    // also prevents a source timestamp rollback from decreasing the revision.
-    let revision = source_revision.max(cached["revision"].as_u64().unwrap_or(0));
+    // Keep a source-derived high-water mark in milliseconds. The old cursor
+    // stored raw source units, so migrate both clocks together only once.
+    let legacy = cached["revision_ms"].is_null();
+    let revision = recency.max(
+        cached["revision_ms"]
+            .as_u64()
+            .or_else(|| cached["revision"].as_u64().map(normalize_epoch_ms))
+            .unwrap_or(0),
+    );
     // Do not consume a user-shaped queue record before its attribution commits.
     // Hold the shared guard through checkpointing so a wake cannot start mid-scan.
     // The nonblocking acquisition avoids waiting on a wake that needs our ledger lock.
@@ -469,11 +605,16 @@ fn source_activity(req: &Value, row: &Value) -> Result<Value> {
     }) {
         // The writer exited without publishing its receipt. Fence the observed revision
         // once; a later DB advance can qualify genuine work even without a transcript.
-        settle_effects(&mut ledger, source_revision, recency);
+        settle_effects(&mut ledger, recency);
         changed = true;
     }
     let mut scanned_activity = None;
     let mut user_activity = cached["user_activity"].clone();
+    if let Some(raw) = user_activity["revision"].as_u64().filter(|_| legacy) {
+        user_activity["revision"] = json!(normalize_epoch_ms(raw));
+        cached["user_activity"] = user_activity.clone();
+        changed = true;
+    }
     if let Some(rollout) = raw_str_at(row, "rollout_path") {
         match std::fs::File::open(rollout) {
             Ok(mut file) => {
@@ -557,7 +698,7 @@ fn source_activity(req: &Value, row: &Value) -> Result<Value> {
                     let Some(text) = text else {
                         continue;
                     };
-                    let hash = json!(format!("{:x}", Sha256::digest(text.as_bytes())));
+                    let hash = format!("{:x}", Sha256::digest(text.as_bytes()));
                     if carrier["hash"] == hash
                         && carrier["kind"] != payload["type"]
                         && carrier["turn_id"] == payload["turn_id"]
@@ -577,28 +718,7 @@ fn source_activity(req: &Value, row: &Value) -> Result<Value> {
                             *count = json!(left);
                             true
                         });
-                    let prefix = ledger["unscanned_prefix"].as_u64();
-                    let effect = if replayed {
-                        true
-                    } else if let Some(n) = prefix.filter(|&n| n > 0) {
-                        ledger["unscanned_prefix"] = json!(n - 1);
-                        true
-                    } else {
-                        let matched = ledger["effects"]
-                            .as_array_mut()
-                            .and_then(|effects| {
-                                let index = effects.iter().position(|value| value == &hash)?;
-                                effects.remove(index);
-                                Some(())
-                            })
-                            .is_some();
-                        if prefix.is_some()
-                            && ledger["effects"].as_array().is_some_and(Vec::is_empty)
-                        {
-                            ledger.as_object_mut().unwrap().remove("unscanned_prefix");
-                        }
-                        matched || prefix.is_some()
-                    };
+                    let effect = replayed || consume_effect(&mut ledger, &hash);
                     if effect {
                         let count = consumed.entry(fingerprint()).or_insert(json!(0));
                         *count = json!(count.as_u64().unwrap().saturating_add(1));
@@ -609,20 +729,18 @@ fn source_activity(req: &Value, row: &Value) -> Result<Value> {
                         latest = Some(latest.unwrap_or(0).max(at));
                     }
                 }
-                // Publish the two source observations together. A newer DB row
-                // alone cannot make a previously published rollout turn fresh.
+                // Transcript evidence wins over the fallback wake fence when a
+                // genuine turn shares its DB revision. The previously published
+                // user turn still fences refreshes and rollout-only advances.
                 if let Some(at) = latest {
-                    let effect_revision = ledger["fallback"]["revision"].as_u64().unwrap_or(0);
                     if user_activity.is_null()
                         || (at > user_activity["at_ms"].as_u64().unwrap_or(0)
-                            && source_revision
-                                > effect_revision
-                                    .max(user_activity["revision"].as_u64().unwrap_or(0)))
+                            && recency > user_activity["revision"].as_u64().unwrap_or(0))
                     {
                         user_activity = json!({"revision":revision,"at_ms":at,"kind":"user_turn"});
                     }
                 }
-                let next = json!({"device":metadata.dev(),"inode":metadata.ino(),"offset":offset,"user_at_ms":latest,"user_activity":user_activity,"saw_effect":saw_effect,"revision":revision,"carrier":carrier});
+                let next = json!({"device":metadata.dev(),"inode":metadata.ino(),"offset":offset,"user_at_ms":latest,"user_activity":user_activity,"saw_effect":saw_effect,"revision_ms":revision,"carrier":carrier});
                 changed |= cached != next;
                 cached = next;
                 cached["consumed"] = Value::Object(consumed);
@@ -636,8 +754,11 @@ fn source_activity(req: &Value, row: &Value) -> Result<Value> {
             Err(_) => return Err("Cannot read session activity".into()),
         }
     }
-    if changed || cached["revision"] != revision {
-        cached["revision"] = json!(revision);
+    if changed || cached["revision_ms"] != revision {
+        if let Some(cached) = cached.as_object_mut() {
+            cached.remove("revision");
+        }
+        cached["revision_ms"] = json!(revision);
         ledger["cursor"] = cached;
         atomic_write(&path, ledger.to_string().as_bytes())?;
     }
@@ -647,11 +768,8 @@ fn source_activity(req: &Value, row: &Value) -> Result<Value> {
     if let Some(activity) = scanned_activity {
         return Ok(activity);
     }
-    if let (Some(effect_revision), Some(effect_at)) = (
-        ledger["fallback"]["revision"].as_u64(),
-        ledger["fallback"]["at_ms"].as_u64(),
-    ) {
-        let kind = if source_revision <= effect_revision || recency <= effect_at {
+    if let Some(effect_at) = ledger["fallback"]["at_ms"].as_u64() {
+        let kind = if recency <= effect_at {
             "cito_effect"
         } else {
             "user_turn"
@@ -667,6 +785,24 @@ fn thread_source_predicates(columns: &[Value]) -> impl Iterator<Item = &str> {
     ]
     .into_iter()
     .filter_map(|(name, predicate)| columns.iter().any(|c| c["name"] == name).then_some(predicate))
+}
+
+// Normalize before comparison, including the inner display slice and the
+// explicit lookup used to fence wake activity. Prefer the new column per row.
+fn thread_recency_sql(columns: &[Value]) -> String {
+    let mut candidates = ["recency_at_ms", "updated_at"]
+        .into_iter()
+        .filter(|name| columns.iter().any(|c| c["name"] == *name))
+        .map(|name| {
+            let text = format!("CAST({name} AS TEXT)");
+            format!("CASE WHEN {text} != '' AND {text} NOT GLOB '*[^0-9]*' THEN CAST({name} AS INTEGER) END")
+        });
+    let raw = match (candidates.next(), candidates.next()) {
+        (Some(first), Some(second)) => format!("COALESCE({first}, {second})"),
+        (Some(only), None) => only,
+        _ => return "NULL".into(),
+    };
+    format!("(CASE WHEN {raw} < {EPOCH_MILLIS_THRESHOLD} THEN {raw} * {MILLIS_PER_SECOND} ELSE {raw} END)")
 }
 
 enum ThreadLookup {
@@ -685,7 +821,8 @@ fn row_for_id(req: &Value, id: &str) -> Result<ThreadLookup> {
     if columns.is_empty() {
         return Ok(ThreadLookup::Unindexed);
     }
-    let mut sql = String::from("SELECT * FROM threads WHERE id = ?");
+    let recency = thread_recency_sql(&columns);
+    let mut sql = format!("SELECT *, {recency} AS cito_recency_ms FROM threads WHERE id = ?");
     for predicate in thread_source_predicates(&columns) {
         sql.push_str(" AND ");
         sql.push_str(predicate);
@@ -730,8 +867,6 @@ fn try_rows(req: &Value) -> Result<Vec<Value>> {
         "title",
         "git_branch",
         "git_origin_url",
-        "recency_at_ms",
-        "updated_at",
         "archived",
         "thread_source",
         "source",
@@ -754,12 +889,9 @@ fn try_rows(req: &Value) -> Result<Vec<Value>> {
     if has("archived") && req["cli_cmd"] == "unlisten" {
         order.push("archived ASC");
     }
-    if has("recency_at_ms") {
-        order.push("recency_at_ms DESC");
-    }
-    if has("updated_at") {
-        order.push("updated_at DESC");
-    }
+    let recency = thread_recency_sql(&columns);
+    let recency_order = format!("{recency} DESC");
+    order.push(&recency_order);
     order.push("rowid DESC");
     let predicate = predicates.join(" AND ");
     let order = order.join(", ");
@@ -778,21 +910,15 @@ fn try_rows(req: &Value) -> Result<Vec<Value>> {
         };
         let retained = placeholders("retained_session_ids");
         let listening = placeholders("listening_session_ids");
-        let recency = match (has("recency_at_ms"), has("updated_at")) {
-            (true, true) => "COALESCE(recency_at_ms,updated_at,0)",
-            (true, false) => "COALESCE(recency_at_ms,0)",
-            (false, true) => "COALESCE(updated_at,0)",
-            (false, false) => "0",
-        };
         let cutoff = now_ms().saturating_sub(req["recent_window_ms"].as_u64().unwrap_or(900_000));
         // One coherent snapshot covers display, recent enrollment and restoration.
         // Reserve the display slice for open threads that are not already listening.
-        format!(" AND (id IN ({retained}) OR rowid IN (SELECT rowid FROM threads WHERE {predicate} AND id NOT IN ({listening}) ORDER BY {order} LIMIT 8) OR CASE WHEN {recency}<{EPOCH_MILLIS_THRESHOLD} THEN {recency}*{MILLIS_PER_SECOND} ELSE {recency} END >= {cutoff})")
+        format!(" AND (id IN ({retained}) OR rowid IN (SELECT rowid FROM threads WHERE {predicate} AND id NOT IN ({listening}) ORDER BY {order} LIMIT 8) OR {recency} >= {cutoff})")
     } else {
         String::new()
     };
     let rows = connection.rows_params(
-        &format!("SELECT {projection} FROM threads WHERE {predicate}{window} ORDER BY {order}"),
+        &format!("SELECT {projection}, {recency} AS cito_recency_ms FROM threads WHERE {predicate}{window} ORDER BY {order}"),
         &params,
     )?;
     drop(connection);
@@ -874,6 +1000,8 @@ fn row_caller(req: &Value, r: &Value) -> Value {
     }
     caller(req, "codex", sid, cwd, pid(req), title)
 }
+// Queue children inherit the cancelable plugin's process group. Local
+// cleanup only reaps the child; the host owns group-wide cancellation.
 fn wake_command(req: &Value, program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
     if let Some(env) = req["env"].as_object() {
@@ -883,10 +1011,7 @@ fn wake_command(req: &Value, program: impl AsRef<std::ffi::OsStr>) -> Command {
         );
     }
     command
-        .env(
-            "CODEX_HOME",
-            config_home(req, "CITO_CODEX_HOME", "~/.codex"),
-        )
+        .env("CODEX_HOME", codex_home(req))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -942,7 +1067,6 @@ impl Write for ProxyIo {
 // running app server without starting a second queue authority.
 fn queue_over_stdio(req: &Value, bin: &Path, sid: &str, text: &str) -> Result<Option<bool>> {
     use std::os::fd::OwnedFd;
-    use std::os::unix::process::CommandExt;
     use tungstenite::{client::client_with_config, protocol::WebSocketConfig, Message};
     const MAX_MESSAGE: usize = 2 * 1024 * 1024;
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -952,7 +1076,6 @@ fn queue_over_stdio(req: &Value, bin: &Path, sid: &str, text: &str) -> Result<Op
         .args(["app-server", "proxy"])
         .stdin(Stdio::from(OwnedFd::from(input)))
         .stdout(Stdio::from(OwnedFd::from(remote)))
-        .process_group(0)
         .spawn()
         .map_err(|error| error.to_string())?;
     let result = (|| -> Result<Option<bool>> {
@@ -1025,19 +1148,22 @@ fn queue_over_stdio(req: &Value, bin: &Path, sid: &str, text: &str) -> Result<Op
         }
         Ok(Some(true))
     })();
-    let _ = teardown_child_group(&mut child);
+    let _ = child.kill();
+    let _ = child.wait();
     result
 }
 
 fn submit_queue(req: &Value, bin: &Path, sid: &str, text: &str, tracked: bool) -> Result<bool> {
-    use std::os::unix::process::CommandExt;
     if text.len() < 64 * 1024 && !text.contains('\0') {
         let mut command = wake_command(req, bin);
         command.args(["queue", "--thread", sid, "--message", text]);
-        match command.process_group(0).spawn() {
+        match command.spawn() {
             Ok(mut child) => {
                 let exited = matches!(wait_child_exit(&child, Duration::from_secs(10)), Ok(true));
-                let status = teardown_child_group(&mut child);
+                if !exited {
+                    let _ = child.kill();
+                }
+                let status = child.wait();
                 let received = exited && status.is_ok();
                 let succeeded = received && status.is_ok_and(|s| s.success());
                 // Keep legacy, untracked exit reporting. A tracked batch must
@@ -1080,7 +1206,7 @@ pub fn handle(req: &Value) -> Result<Value> {
                         // One unreadable rollout must not discard unrelated threads.
                         // Unknown activity cannot enroll an idle activity-mode session.
                         c["activity"] = source_activity(req, r).unwrap_or(Value::Null);
-                        c["updated_at_ms"] = json!(activity_at(r).map(|(_, at)| at));
+                        c["updated_at_ms"] = json!(activity_at(r));
                         Ok(c)
                     })
                     .collect::<Result<Vec<_>>>()?
@@ -1145,12 +1271,7 @@ pub fn handle(req: &Value) -> Result<Value> {
             }
             let row = if let Some((id, thread)) = explicit.as_deref().zip(known_thread) {
                 match thread {
-                    ThreadLookup::Found(row) => {
-                        if req["require_open"] != false && !thread_open(&row)? {
-                            return Ok(error("SESSION_NOT_OPEN", "Codex thread is not open"));
-                        }
-                        row
-                    }
+                    ThreadLookup::Found(row) => row,
                     ThreadLookup::Unindexed if req["require_open"] == false => {
                         json!({"id":id,"cwd":req["cwd"]})
                     }
@@ -1197,33 +1318,32 @@ pub fn handle(req: &Value) -> Result<Value> {
                     "Codex thread metadata is required",
                 ));
             };
-            let c = row_caller(req, &row);
             // A generic session fence cannot turn an inferred thread into an
             // authoritative cross-provider conflict. Let other providers resolve it.
             if explicit.is_none()
-                && has_generic_session_mismatch(
-                    req,
-                    raw_str_at(&c, "session_id").unwrap_or(""),
-                    None,
-                )
+                && has_generic_session_mismatch(req, raw_str_at(&row, "id").unwrap_or(""), None)
             {
                 return Ok(error("BINDING_REQUIRED", "Caller session mismatch"));
             }
+            if req["require_open"] != false && !thread_open(&row)? {
+                return Ok(error("SESSION_NOT_OPEN", "Codex thread is not open"));
+            }
+            let c = row_caller(req, &row);
             if let Err(e) = verify(&c, req, None) {
                 return Ok(error("INVALID_INPUT", e));
             }
             Ok(json!({"ok":true,"caller":c}))
         }
         "probe" => {
-            let inspection = setup(
-                &json!({"op":"setup_inspect","env":req["env"],"state_dir":req["state_dir"],"plugin_dir":req["plugin_dir"]}),
-            )?;
-            if inspection["configured"] != true {
+            let id = raw_str_at(req, "session_id").unwrap_or("");
+            let home = codex_home(req);
+            let config = read_optional(&home.join("config.toml"))?;
+            let doc = parse(config.as_deref())?;
+            if !direct_mcp_configured(&doc) && !marketplace_mcp_configured(&doc, &home)? {
                 return Ok(
-                    json!({"ok":true,"status":"closed_definitive","reason":"Integration is disconnected"}),
+                    json!({"ok":true,"status":"closed_definitive","current_session_id":id,"reason":"Integration is disconnected"}),
                 );
             }
-            let id = raw_str_at(req, "session_id").unwrap_or("");
             let (status, reason) = match row_for_id(req, id) {
                 Ok(ThreadLookup::Found(row)) => match thread_open(&row) {
                     Ok(true) => ("alive", None),
@@ -1325,8 +1445,8 @@ pub fn handle(req: &Value) -> Result<Value> {
                         ThreadLookup::Found(row) if submitted => activity_at(&row),
                         _ => None,
                     };
-                    if let Some((revision, at)) = activity {
-                        record_effect(&path, revision, at)
+                    if let Some(at) = activity {
+                        record_effect(&path, at)
                             .map_err(|e| format!("Cannot save activity attribution: {e}"))?;
                     }
                     Ok(())
