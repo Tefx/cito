@@ -92624,7 +92624,7 @@ phases:
     name: 'Fix V116 Delta Gate Findings (V116-01, V116-03, V116-04): Telegram Rollover/Non-Message
       Cursor, Pi Cold-Load Disconnect Fence, Codex Cumulative Attribution & 0.32.0
       Re-Stage'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- Close ALL 3 remaining validated findings from\
       \ `/tmp/cito-v116-gate.delta-564792c8.report.json` (`PHASE_GATE / DELTA`, `FAIL`,\
@@ -92761,6 +92761,30 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-21T02:59:44.742378Z'
+    done_at: '2026-12-21T03:25:14.118896+00:00'
+    evidence: "- Artifact: a6a2ffcb459c4c3f95e02ec690f250c7c0d00d89 (fast-forwarded\
+      \ onto ux/experience-rebuild; worktree and branch removed, RECLAIMED_KB=2567968,\
+      \ CodeGraph synced). 15 files changed, +165/-55 (3 plugin impl files, 4 test\
+      \ files, 8 restaged `0.32.0` executables).\n- Findings closed (senior-engineer\
+      \ 48c98dd3):\n  - V116-01 (Telegram): `plugins/telegram/native.rs:2141` anchors\
+      \ rollover to first new-generation second while accounting for undated updates;\
+      \ excludes old `501` dated 1s past saved observation, preserves retry/restart\
+      \ offsets, progresses through 25 callbacks to reply `38` once.\n  - V116-03\
+      \ (Pi): `plugins/pi/cito-bridge.ts:696` captures package authority at load and\
+      \ rechecks around socket & lease publication; real native `setup_remove` during\
+      \ pending cold startup passes with and without inherited leases.\n  - V116-04\
+      \ (Codex): `plugins/codex/native.rs:338,460` preserves confirmed attribution\
+      \ across later ambiguous submissions and uses published (not merely scanned)\
+      \ activity as baseline; all 3 fixed-tick traces advance both clocks once.\n\
+      \  - V116-02 untouched (already closed).\n- Verification receipts:\n  - `cargo\
+      \ fmt --check`, `git diff --check`, `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`: PASS.\n  - `cargo test --locked --workspace --lib --bins`:\
+      \ **966 passed, 0 failed, 7 ignored**.\n  - Targeted native executable cone:\
+      \ **4 passed, 0 failed**.\n  - `node --test crates/cito-native/tests/support/pi-bridge.mjs`:\
+      \ **1 passed, 0 failed**.\n  - `cargo build --locked --release` (0.32.0): PASS.\
+      \ `codesign --verify --strict`: **8/8**. Six forbidden markers: **0/48 hits**.\
+      \ Isolated signed-package smoke: PASS.\n  - `cargo nextest run --locked --test\
+      \ native`: **753 passed, 0 failed, 5 skipped** (391.423s; `/tmp/cito-v116-g2-native.kxLy48`)."
 - id: v117
   name: 'V117 Domain D Remediation: macOS AppKit Companion, Authority Fences & UI/UX/A11y
     (B1-20..B1-24) [REQUIRES_SKILL: dse-closure]'
