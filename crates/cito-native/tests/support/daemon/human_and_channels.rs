@@ -1783,6 +1783,26 @@ sys.exit(worker.returncode)
     let confirmed_ids = |id: &Value| {
         hub.query("SELECT external_msg_id FROM hub_channel_delivery_msgs WHERE signal_id=? ORDER BY rowid", std::slice::from_ref(id)).unwrap()
     };
+    // A bare HTTP error is not a Telegram rejection and must not authorize
+    // an entity fallback or a Hub retry. A sibling proves the worker moves on.
+    for status in [400, 408] {
+        let start = count();
+        let chat = format!("bare-{status}");
+        f.action_ok(json!({"op":"channel_save","channel_id":"telegram","enabled":true,"values":{"chatId":chat}}));
+        let uncertain = deliver("**No matching Telegram rejection**");
+        wait(|| row(&uncertain)["status"] == "effect_unknown");
+        assert_eq!(row(&uncertain)["attempts"], 1);
+        assert!(row(&uncertain)["last_error"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("HTTP {status}")));
+        assert!(confirmed_ids(&uncertain).is_empty());
+        f.action_ok(json!({"op":"channel_save","channel_id":"telegram","enabled":true,"values":{"chatId":"sibling"}}));
+        let sibling = deliver("Accepted after the uncertain outcome");
+        wait(|| row(&sibling)["status"] == "delivered");
+        assert_eq!(row(&uncertain)["status"], "effect_unknown");
+        assert_eq!(count(), start + 2, "Bare HTTP {status} repeated a POST");
+    }
     for (case, a_body, chunks) in [("single", "One chunk", 1), ("multi", body.as_str(), 2)] {
         f.action_ok(json!({"op":"channel_save","channel_id":"telegram","enabled":true,"values":{"chatId":case}}));
         let start = count();

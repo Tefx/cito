@@ -245,8 +245,15 @@ try {
  assert.equal(steering.length,1,'A dropped steer must be eligible for reinjection');
  const memoryOnly=append(steering.shift(),false);
  assert.deepEqual(await request(wake),unconfirmed,'A session-manager entry alone is not a durable receipt');
- appendFileSync(transcript(),JSON.stringify(memoryOnly)+'\n');
- assert.deepEqual(await request(wake),{id:17,ok:true,delivered:true,persisted_batch_id:wake.batch_id,deduplicated:true});
+ const persistedWake=JSON.stringify(memoryOnly);
+ appendFileSync(transcript(),JSON.stringify({type:'message',message:{role:'assistant',content:'x'.repeat(70_000)}})+'\n'+persistedWake.slice(0,-1));
+ assert.deepEqual(await request(wake),unconfirmed,'A scan must not settle an incomplete tail after a multi-chunk append');
+ appendFileSync(transcript(),persistedWake.slice(-1));
+ assert.deepEqual(await request(wake),unconfirmed,'Even a complete JSON value needs a JSONL delimiter');
+ appendFileSync(transcript(),'\n');
+ const confirmed={id:17,ok:true,delivered:true,persisted_batch_id:wake.batch_id,deduplicated:true};
+ assert.deepEqual(await request(wake),confirmed,'The next scan must retain the partial record start');
+ assert.deepEqual(await request(wake),confirmed,'A repeat check must retain the matched record start');
  assert.equal(steering.length,0);
  streaming=false;
  await handlers.get('agent_settled')({},context);
@@ -650,6 +657,16 @@ try {
   if(existsSync(path))await unlinkAndResume();
   await new Promise(r=>setTimeout(r,50));assert.equal(existsSync(path),false);
  }
+ // A still-registered package does not authorize resurrection after its lease is revoked.
+ writeFileSync(join(home,'settings.json'),JSON.stringify({packages:[{source:'~/custom-pi',extensions:['cito-bridge.ts']}]}));
+ await handlers.get('session_start')({},context);
+ await waitForSocket();
+ unlinkSync(sentinel);
+ await handlers.get('session_start')({},context); // Disconnect has removed the lease, but not yet the socket.
+ assert.equal(existsSync(sentinel),false);
+ await unlinkAndResume();
+ assert.equal(existsSync(path),false);
+ await assert.rejects(request({op:'ping'}),{code:'ENOENT'});
 } finally {await handlers.get('session_shutdown')?.({},context);server.closeAllConnections();if(server.listening)await new Promise(r=>server.close(r));}
 assert.equal(existsSync(path),false);
 assert.equal(existsSync(sentinel),false);

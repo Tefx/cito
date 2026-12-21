@@ -1490,11 +1490,15 @@ fn setup_uses_selected_plugin_sources_and_rejects_stale_registrations() {
     assert_eq!(inspect(), true);
     let settings = f.home.join(".claude/settings.json");
     let original: Value = read_json(&settings);
-    for event in ["Stop", "SessionStart", "UserPromptSubmit"] {
-        assert_eq!(
-            original["hooks"][event][0]["hooks"][0]["command"],
-            json!(hook)
-        );
+    let quote = |path: &std::path::Path| cito_native::support::shell_quote(path.to_str().unwrap());
+    let bound = format!(
+        "CITO_STATE_DIR={} CITO_CONFIG_PATH={} {}",
+        quote(&f.state),
+        quote(&f.config),
+        hook.display()
+    );
+    for event in ["Stop", "SessionStart", "UserPromptSubmit", "SessionEnd"] {
+        assert_eq!(original["hooks"][event][0]["hooks"][0]["command"], bound);
         let mut stale = original.clone();
         stale["hooks"][event][0]["hooks"][0]["command"] =
             json!(f.state.join("plugins/claude/bin/cito-claude-hook"));
@@ -3026,6 +3030,42 @@ fn subprocess_readiness_drains_pipes_and_enforces_a_single_deadline() {
         iterations <= 12,
         "Consumed exit readiness caused {iterations} drain iterations"
     );
+
+    // Revoke only after the real child publishes both PIDs. A failed progress
+    // check must terminate the group rather than just abandoning stdout.
+    let marker = dir.join("live-pids");
+    let mut cancelable = plugin.clone();
+    cancelable.command[2] =
+        "/bin/sleep 30 & printf '%s %s\\n' \"$$\" \"$!\" > live-pids; wait".into();
+    let mut pids = None;
+    let result = cito_native::plugins::plugin_request_with_progress(
+        &cancelable,
+        &json!({}),
+        Duration::from_secs(3),
+        |_| {
+            if let Ok(text) = fs::read_to_string(&marker) {
+                if let Some((parent, child)) =
+                    text.strip_suffix('\n').and_then(|s| s.split_once(' '))
+                {
+                    pids = Some((
+                        parent.parse::<u32>().unwrap(),
+                        child.parse::<u32>().unwrap(),
+                    ));
+                    return Err("fixture revoked lease".into());
+                }
+            }
+            Ok(())
+        },
+    );
+    assert!(result.unwrap_err().ends_with("fixture revoked lease"));
+    let (parent, child) = pids.unwrap();
+    assert!(!cito_native::support::alive(parent));
+    wait(|| !cito_native::support::alive(child));
+
+    cancelable.command[2].push('\0');
+    fs::remove_file(&marker).unwrap();
+    assert!(cito_native::plugins::plugin_request(&cancelable, &json!({})).is_err());
+    assert!(!marker.exists(), "Invalid argv must fail before spawning");
     for _ in 0..8 {
         let command = f.command_builder("python3", &["-c", "pass"]);
         assert!(
@@ -3425,7 +3465,10 @@ server.serve_forever()
         {"update_id":5,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"photo":[],"caption":"/start cito-caption","reply_to_message":{"message_id":101}}},
         {"update_id":6,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"photo":[]}},
         {"update_id":7,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":"/start@ExAmPlE_BoT"}},
-        {"update_id":8,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":"Another reply"}}
+        {"update_id":11,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":"Another reply"}},
+        {"update_id":10,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"location":{"latitude":1,"longitude":2}}},
+        {"update_id":8,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":"Not a local reply","external_reply":{"message_id":101}}},
+        {"update_id":9,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"contact":{"first_name":"Alice","phone_number":"+15550100"}}}
     ]);
     let server = f.spawn("python3", &["-c", server_code, &updates.to_string()], &[]);
     wait(|| !f.frames(server).is_empty());
@@ -3445,7 +3488,7 @@ server.serve_forever()
         f.frames_for(p, "cursor_save")
             .any(|row| row["cursor"] == "4")
             && f.frames_for(p, "inbound_reply")
-                .any(|row| row["update_id"] == "8")
+                .any(|row| row["update_id"] == "11")
     });
     assert_eq!(
         f.frames_for(p, "chat_started").collect::<Vec<_>>(),
@@ -3455,7 +3498,7 @@ server.serve_forever()
         f.frames_for(p, "inbound_reply").collect::<Vec<_>>(),
         [
             json!({"op":"inbound_reply","update_id":"5","external_chat_id":"9","external_user_id":"9","reply_to_external_msg_id":"101","text":"/start cito-caption"}),
-            json!({"op":"inbound_reply","update_id":"8","external_chat_id":"9","external_user_id":"9","reply_to_external_msg_id":null,"text":"Another reply"})
+            json!({"op":"inbound_reply","update_id":"11","external_chat_id":"9","external_user_id":"9","reply_to_external_msg_id":null,"text":"Another reply"})
         ]
     );
     assert!(f.frames_for(p, "pair_redeem").next().is_none());
@@ -3464,11 +3507,11 @@ server.serve_forever()
         json!({"op":"reply_ack","update_id":"4","ok":true}),
         json!({"op":"reply_ack","update_id":"5","ok":true,"signal_id":"signal-a","error":null}),
         json!({"op":"reply_ack","update_id":"7","ok":false,"duplicate":true}),
-        json!({"op":"reply_ack","update_id":"8","ok":false,"error":"Target unavailable"}),
+        json!({"op":"reply_ack","update_id":"11","ok":false,"error":"Target unavailable"}),
     ] {
         f.send(p, ack);
     }
-    // Drain the FIFO control worker before asserting that success and duplicates sent nothing.
+    // The control receipt fences ingress, not the separate feedback worker.
     f.send(
         p,
         json!({"op":"format_pair","req_id":"barrier","code":"cito-test","hub_config":config}),
@@ -3479,11 +3522,19 @@ server.serve_forever()
     });
     assert!(f
         .frames_for(p, "cursor_save")
-        .any(|row| row["cursor"] == "9"));
+        .any(|row| row["cursor"] == "12"));
+    wait(|| {
+        f.frames(server)
+            .iter()
+            .any(|row| row["text"] == "Reply failed: Target unavailable")
+    });
     assert_eq!(
         f.frames(server).into_iter().skip(1).collect::<Vec<_>>(),
         [
             json!({"chat_id":"9","text":"Reply failed: Attachments without text are not supported; send a text message or add a caption."}),
+            json!({"chat_id":"9","text":"Reply failed: This quote is from another chat. Reply directly to a notification in this chat."}),
+            json!({"chat_id":"9","text":"Reply failed: Contact and location attachments are not supported. Send a text message instead."}),
+            json!({"chat_id":"9","text":"Reply failed: Contact and location attachments are not supported. Send a text message instead."}),
             json!({"chat_id":"9","text":"Reply failed: Target unavailable"})
         ]
     );

@@ -180,8 +180,9 @@ fn stdio_transport_provenance_allows_real_thread_provider_but_fences_bridge_clai
         json!({"op":"resolve_caller","explicit_session_id":"claude-session","meta":claude_meta}),
     );
     assert_eq!(direct["caller"]["harness"], "claude", "{direct}");
-    // Incompatible harness metadata cannot seed the thread provider directly.
-    let direct = f.plugin(CODEX, json!({"op":"resolve_caller","explicit_session_id":"claude-session","meta":{"expected_harness":"claude"}}));
+    // Test identity admission independently of liveness. The default open
+    // requirement is exercised below with an actual interactive Codex process.
+    let direct = f.plugin(CODEX, json!({"op":"resolve_caller","require_open":false,"explicit_session_id":"claude-session","meta":{"expected_harness":"claude"}}));
     assert_eq!(direct["ok"], false, "{direct}");
     assert_eq!(direct["error_code"], "INVALID_INPUT", "{direct}");
     for meta in [json!({}), json!({"expected_session_id":"thread-a"})] {

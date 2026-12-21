@@ -47,6 +47,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             result = dict(username='example_bot')
         elif method == 'sendMessage':
             chat = str(body['chat_id'])
+            if chat in ('bare-400', 'bare-408'):
+                self.send_response(int(chat[-3:]))
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
             if chat == 'stall':
                 threading.Event().wait(3)
             attempts[chat] = attempts.get(chat, 0) + 1

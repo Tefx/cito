@@ -788,10 +788,11 @@ fn codex_metadata_validation_and_sqlite_thread_projection() {
         "An absent threads table is not a database IO failure: {absent_table}"
     );
     db.execute("CREATE TABLE threads(id TEXT, cwd TEXT, archived INTEGER, recency_at_ms INTEGER, title TEXT, git_branch TEXT, git_origin_url TEXT); INSERT INTO threads VALUES('active','/repo',0,200,'Active work','main','git@example.com:acme/service.git'),('archived','/repo',1,300,'Archived','old','https://example.com/acme/service.git')",&[]).unwrap();
-    let result = f.plugin(
-        CODEX,
-        json!({"op":"resolve_caller","cli_cmd":"listen","cwd":"/repo"}),
-    );
+    let mut inferred = json!({"op":"resolve_caller","cli_cmd":"listen","cwd":"/repo"});
+    let closed = f.plugin(CODEX, inferred.clone());
+    assert_eq!(closed["error_code"], "SESSION_NOT_OPEN", "{closed}");
+    inferred["require_open"] = json!(false);
+    let result = f.plugin(CODEX, inferred.clone());
     assert_eq!(result["caller"]["session_id"], "active");
     assert_eq!(result["caller"]["repo"], "acme/service");
     assert_eq!(result["caller"]["branch"], "main");
@@ -881,6 +882,9 @@ fn codex_metadata_validation_and_sqlite_thread_projection() {
     );
     assert_eq!(forwarded["status"], "alive", "{forwarded}");
     assert_eq!(resolve("verify", "active", true)["ok"], true);
+    inferred.as_object_mut().unwrap().remove("require_open");
+    let open = f.plugin(CODEX, inferred);
+    assert_eq!(open["caller"]["session_id"], "active", "{open}");
     assert_eq!(
         resolve("verify", "archived", true)["error_code"],
         "SESSION_NOT_OPEN"

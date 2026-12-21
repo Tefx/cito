@@ -831,9 +831,10 @@ assert.ok(manifests.length, 'Missing bundled plugin manifests');
 const core = new URL('crates/cito-native/src/core/', root);
 const coreSource = file => readFileSync(new URL(file, core), 'utf8');
 
-// These reads exist in production source but are reserved for the test runner or
-// cfg(test) worker processes. Match exact names so new controls are not hidden.
+// Internal launcher handoffs and test-only reads are not operator settings.
+// Match exact names so new controls are not hidden.
 const internalEnv = new Set([
+  'CITO_PLUGIN_GROUP_OWNER', // Set by the plugin launcher and checked against process ancestry.
   'CITO_PROCESS_DISCOVERY_ROOT_PID', // Launcher/fixture ancestry boundary, not operator configuration.
   'CITO_CONFIG_LOCK_TEST_PATH',
   'CITO_SETUP_TEST_ARGS',

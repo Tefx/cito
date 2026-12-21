@@ -910,11 +910,14 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
     let command = settings["hooks"]["Stop"][0]["hooks"][0]["command"]
         .as_str()
         .unwrap();
-    assert_eq!(
-        std::path::Path::new(command),
-        f.state.join("runtime/plugins/claude/bin/cito-claude-hook")
+    let hook = f.state.join("runtime/plugins/claude/bin/cito-claude-hook");
+    assert!(command.ends_with(hook.to_str().unwrap()), "{command}");
+    let script = format!("unset CITO_STATE_DIR CITO_CONFIG_PATH; {command}");
+    let (ok, out, err) = f.command(
+        "/bin/sh",
+        &["-c", &script],
+        "{\"hook_event_name\":\"Stop\"}\n",
     );
-    let (ok, out, err) = f.command(command, &[], "{\"hook_event_name\":\"Stop\"}\n");
     assert!(ok, "{err}");
     assert_eq!(out, "{}\n");
     let personal = app.with_file_name("Personal.app");

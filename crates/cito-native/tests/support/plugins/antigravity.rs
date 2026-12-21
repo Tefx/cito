@@ -695,7 +695,15 @@ fn antigravity_without_hub_distinguishes_cli_from_language_server() {
     antigravity_insert(&db, "unique", json!([]), 1_704_067_200_000);
     let cli =
         json!({"op":"resolve_caller","http_client_pid":f.pid(agy),"cli_cmd":"listen","cwd":f.home});
-    assert_eq!(call(cli.clone())["caller"]["session_id"], "unique");
+    let unresolved = call(cli.clone());
+    assert_eq!(unresolved["error_code"], "BINDING_REQUIRED", "{unresolved}");
+    assert_eq!(
+        unresolved["message"],
+        "Antigravity workspace has no unique open conversation"
+    );
+    let rows = call(json!({"op":"discover_sessions"}));
+    assert_eq!(rows["sessions"][0]["session_id"], "unique", "{rows}");
+    assert_eq!(rows["sessions"][0]["cwd"], json!(f.home), "{rows}");
 
     // Exercise the script entrypoint recognized by agent_harness, not argv[0].
     let script = f.home.join("language_server_antigravity.js");
@@ -1550,14 +1558,18 @@ fn antigravity_real_driver_discovers_binds_probes_and_replays_wakes() {
             &[json!(at)],
         )
         .unwrap();
-        assert_eq!(
-            activity("open"),
-            json!({"kind":"cito_effect","revision":at,"at_ms":at})
-        );
+        let effect = activity("open");
+        assert_eq!(effect["kind"], "cito_effect", "{effect}");
+        assert_eq!(effect["at_ms"], at, "{effect}");
+        let revision = effect["revision"].as_u64().unwrap();
+        assert!(revision >= at, "{effect}");
         db.execute("UPDATE conversation_summaries SET last_user_input_time=last_user_input_time+1 WHERE conversation_id='open'", &[]).unwrap();
+        let user = json!({"kind":"user_turn","revision":revision+1,"at_ms":at});
+        assert_eq!(activity("open"), user);
         assert_eq!(
             activity("open"),
-            json!({"kind":"user_turn","revision":at,"at_ms":at})
+            user,
+            "Reopening the ledger must not count the same user turn twice"
         );
     }
     assert_eq!(

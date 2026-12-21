@@ -1359,7 +1359,7 @@ fn claude_hook_special_path_runs_as_one_shell_word_and_is_removed() {
     let dir = f.dir.join("Alice's $(echo example) plugin");
     script(
         &dir.join("bin/cito-claude-hook"),
-        "#!/bin/sh\nprintf 'hook invoked\\n'\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$CITO_STATE_DIR\" \"$CITO_CONFIG_PATH\"\n",
     );
     let call = |op| f.plugin(CLAUDE, json!({"op":op,"plugin_dir":dir}));
     assert_eq!(call("setup_apply")["ok"], true);
@@ -1369,9 +1369,13 @@ fn claude_hook_special_path_runs_as_one_shell_word_and_is_removed() {
     let cmd = configured["hooks"]["Stop"][0]["hooks"][0]["command"]
         .as_str()
         .unwrap();
-    let (ok, out, err) = f.command("/bin/sh", &["-c", cmd], "");
+    let shell = format!("unset CITO_STATE_DIR CITO_CONFIG_PATH; {cmd}");
+    let (ok, out, err) = f.command("/bin/sh", &["-c", &shell], "");
     assert!(ok, "{err}");
-    assert_eq!(out, "hook invoked\n");
+    assert_eq!(
+        out,
+        format!("{}\n{}\n", f.state.display(), f.config.display())
+    );
     assert_eq!(call("setup_inspect")["configured"], true);
     assert_eq!(call("setup_apply")["ok"], true);
     assert_eq!(read(), configured);
@@ -1512,17 +1516,18 @@ fn claude_setup_preserves_foreign_hooks_and_installs_absolute_paths() {
         json!(f.state.join("bin/cito-mcp"))
     );
     assert_eq!(servers, foreign);
-    assert!(v.to_string().contains(
-        f.state
-            .join("runtime/plugins/claude/bin/cito-claude-hook")
-            .to_str()
-            .unwrap()
-    ));
+    let hook = f.state.join("runtime/plugins/claude/bin/cito-claude-hook");
+    let stop = v["hooks"]["Stop"].as_array().unwrap();
+    assert_eq!(stop[0]["hooks"][0]["command"], "/old/cito-claude-hook");
+    let command = stop[1]["hooks"][0]["command"].as_str().unwrap();
+    assert!(command.starts_with("CITO_STATE_DIR="), "{command}");
+    assert!(command.contains(" CITO_CONFIG_PATH="), "{command}");
+    assert!(command.ends_with(hook.to_str().unwrap()), "{command}");
     assert_eq!(f.plugin(CLAUDE, json!({"op":"setup_remove"}))["ok"], true);
     let v: Value = read_json(path);
     assert_eq!(
         v,
-        json!({"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"keep"}]}]}})
+        json!({"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"/old/cito-claude-hook"},{"type":"command","command":"keep"}]}]}})
     );
     assert_eq!(read_json(&registration), foreign);
     let mut conflict = foreign;
