@@ -3223,6 +3223,84 @@ fn telegram_poll_health_reports_conflicts_and_credentials_without_mutating_webho
     );
 }
 #[test]
+fn telegram_mixed_rollover_retry_and_restart_keep_the_new_offset() {
+    let f = Fixture::new(json!({}));
+    let api = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let now = cito_native::plugins::now_ms();
+    let cutoff = now - 604_800_000;
+    let config =
+        json!({"botToken":"test","apiBaseUrl":format!("http://{}",api.local_addr().unwrap())});
+    let poll = |expected: Option<u64>, ids: &[u64]| loop {
+        wait_for_connection(&api);
+        let mut stream = api.accept().unwrap().0;
+        let request = read_mock_request(&stream).unwrap();
+        let updates = request.line.contains("/getUpdates ");
+        let result = if updates {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body["offset"], json!(expected));
+            json!(ids.iter().map(|&n| json!({"update_id":n,"message":{"date":(if n==501 {cutoff} else {now})/1000,"chat":{"id":9,"type":"private"},"from":{"id":9},"text":"Reply"}})).collect::<Vec<_>>())
+        } else {
+            assert!(request.line.contains("/getMe "));
+            json!({"id":1,"username":"sample_bot"})
+        };
+        reply_mock_http(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            json!({"ok":true,"result":result}).to_string().as_bytes(),
+        )
+        .unwrap();
+        if updates {
+            break;
+        }
+    };
+    let replies = |p| {
+        f.frames_for(p, "inbound_reply")
+            .map(|frame| frame["update_id"].clone())
+            .collect::<Vec<_>>()
+    };
+    let first = f.spawn(TELEGRAM, &[], &[]);
+    f.send(
+        first,
+        json!({"op":"configure","hub_config":config,"cursor":"500","cursor_last_update_ms":cutoff}),
+    );
+    poll(None, &[501, 10, 11, 12]);
+    wait(|| replies(first).len() >= 3);
+    assert_eq!(replies(first), ["10", "11", "12"]);
+    for id in ["10", "11", "12"] {
+        f.send(
+            first,
+            json!({"op":"reply_ack","update_id":id,"ok":id!="11","retryable":id=="11"}),
+        );
+    }
+    poll(Some(11), &[11, 12, 501]);
+    wait(|| replies(first).len() >= 5);
+    let checkpoint = f.frames_for(first, "cursor_save").last().unwrap();
+    assert_eq!(checkpoint["cursor"], "11");
+    assert_eq!(checkpoint["cutoff_ms"], cutoff);
+    f.eof(first);
+    wait(|| f.exited(first));
+    assert_eq!(replies(first), ["10", "11", "12", "11", "12"]);
+    let second = f.spawn(TELEGRAM, &[], &[]);
+    f.send(second,json!({"op":"configure","hub_config":config,"cursor":checkpoint["cursor"],"cursor_last_update_ms":checkpoint["last_update_ms"],"cursor_cutoff_ms":checkpoint["cutoff_ms"]}));
+    poll(Some(11), &[11, 12, 501]);
+    wait(|| replies(second).len() >= 2);
+    for id in ["11", "12"] {
+        f.send(
+            second,
+            json!({"op":"reply_ack","update_id":id,"ok":true,"duplicate":id=="12"}),
+        );
+    }
+    poll(Some(13), &[13, 501]);
+    wait(|| replies(second).len() >= 3);
+    assert_eq!(replies(second), ["11", "12", "13"]);
+    f.send(second, json!({"op":"reply_ack","update_id":"13","ok":true}));
+    poll(Some(14), &[]);
+    f.eof(second);
+    wait(|| f.exited(second));
+}
+
+#[test]
 fn telegram_oversized_poll_retries_one_update_then_advances_cursor() {
     let f = Fixture::new(json!({}));
     let server_code = r#"# purpose: exercise bounded Telegram polling against oversized API responses.

@@ -2054,6 +2054,7 @@ struct Runtime {
     inbound_mode: String,
     cursor: u64,
     last_update_ms: u64,
+    cutoff_ms: Option<u64>,
     pending: VecDeque<Pending>,
     reply_chats: HashMap<String, String>,
     pair_chats: HashMap<String, (String, String)>,
@@ -2066,6 +2067,7 @@ impl Runtime {
             inbound_mode: "primary".into(),
             cursor: 0,
             last_update_ms: 0,
+            cutoff_ms: None,
             pending: VecDeque::new(),
             reply_chats: HashMap::new(),
             pair_chats: HashMap::new(),
@@ -2104,6 +2106,9 @@ impl Runtime {
         if cursor > self.cursor || rollover {
             self.cursor = cursor;
             let mut frame = json!({"op":"cursor_save","cursor":cursor.to_string(),"last_update_ms":self.last_update_ms});
+            if let Some(cutoff) = self.cutoff_ms {
+                frame["cutoff_ms"] = json!(cutoff);
+            }
             if rollover {
                 frame["rollover"] = json!(true);
             }
@@ -2151,8 +2156,14 @@ impl Runtime {
                     && date_ms(u) > self.last_update_ms
             });
         if rollover {
-            // A stale high ID must neither hide the reset nor raise the new offset.
-            updates.retain(|u| date_ms(u) > self.last_update_ms);
+            // Freeze the old generation's watermark before observing any new dates.
+            // It must outlive both an ACK gap and a restart at the reset offset.
+            self.cutoff_ms = Some(self.last_update_ms);
+        }
+        if let Some(cutoff) = self.cutoff_ms {
+            updates.retain(|u| date_ms(u) > cutoff);
+        }
+        if rollover {
             self.cursor = 0;
             self.reply_chats.clear();
             self.pair_chats.clear();
@@ -2311,6 +2322,7 @@ impl Runtime {
                 if token_changed {
                     self.cursor = 0;
                     self.last_update_ms = 0;
+                    self.cutoff_ms = None;
                 } else if let Some(cursor) = id(&r["cursor"]).and_then(|s| s.parse().ok()) {
                     let update_ms = r["cursor_last_update_ms"].as_u64();
                     if cursor >= self.cursor
@@ -2318,6 +2330,9 @@ impl Runtime {
                     {
                         self.cursor = cursor;
                         self.last_update_ms = update_ms.unwrap_or(self.last_update_ms);
+                        if let Some(cutoff) = r["cursor_cutoff_ms"].as_u64() {
+                            self.cutoff_ms = Some(cutoff);
+                        }
                     }
                 }
                 if token_changed || old_mode != self.inbound_mode {
@@ -3910,7 +3925,8 @@ mod tests {
         runtime.last_update_ms = now_ms() - 604_800_000;
         let update = |n, date| json!({"update_id":n,"message":{"date":date,"chat":{"id":9,"type":"private"},"from":{"id":9},"text":"Hello"}});
         let recent = now_ms() / 1000;
-        let batch=api_result("getUpdates",json!({"ok":true,"result":[update(501,runtime.last_update_ms/1000),update(12,recent),update(10,recent),update(11,recent),update(10,recent)]})).unwrap();
+        let old = update(501, runtime.last_update_ms / 1000);
+        let batch=api_result("getUpdates",json!({"ok":true,"result":[old,update(12,recent),update(10,recent),update(11,recent),update(10,recent)]})).unwrap();
         runtime.updates(batch, true);
         assert_eq!(runtime.reply_chats.len(), 3);
         assert_eq!(runtime.cursor, 0);
@@ -3924,10 +3940,11 @@ mod tests {
         assert_eq!(runtime.outbound.feedback_pending, 0);
         let retry = api_result(
             "getUpdates",
-            json!({"ok":true,"result":[update(12,recent),update(11,recent)]}),
+            json!({"ok":true,"result":[update(12,recent),update(11,recent),old]}),
         )
         .unwrap();
         runtime.updates(retry, false);
+        assert!(!runtime.reply_chats.contains_key("501"));
         runtime.request(json!({"op":"reply_ack","update_id":"11","ok":true}));
         runtime.request(json!({"op":"reply_ack","update_id":"12","ok":true,"duplicate":true}));
         assert_eq!(runtime.cursor, 13);

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import {syncBuiltinESMExports} from 'node:module';
-import {createConnection} from 'node:net';
+import {createConnection, createServer as createSocketServer} from 'node:net';
 import {createServer} from 'node:http';
 import {appendFileSync, mkdirSync, writeFileSync, existsSync, statSync, unlinkSync} from 'node:fs';
 import {execFile, execFileSync} from 'node:child_process';
@@ -689,6 +689,43 @@ try {
 } finally {
  await headless.get('session_shutdown')?.({},context);fs.watch=originalWatch;syncBuiltinESMExports();process.argv.splice(0,process.argv.length,...savedArgs);
  if(savedHeadless===undefined)delete process.env.CITO_PI_ALLOW_HEADLESS_DISCOVERY;else process.env.CITO_PI_ALLOW_HEADLESS_DISCOVERY=savedHeadless;
+}
+// A successful connect is enough, even if the peer never answers a ping.
+// Also race a replacement against a refusal already in flight and against close.
+for(const phase of ['slow','recover','shutdown','disconnect']) {
+ const events=new Map();
+ const load=()=>bridge({on:(n,f)=>events.set(n,f)});
+ const peer=createSocketServer(socket=>{socket.on('error',()=>{});socket.resume();});
+ try {
+  if(phase==='recover'||phase==='disconnect') {
+   if(phase==='disconnect')writeFileSync(sentinel,'');
+   execFileSync('python3',['-c','import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.close()',path]);
+   load(); // Let the bridge observe the abandoned inode, then replace it before returning to the loop.
+   if(phase==='disconnect')unlinkSync(sentinel);
+   unlinkSync(path);
+   if(phase==='disconnect') {
+    await events.get('session_start')({},context);
+    await events.get('session_start')({},context);
+    assert(!existsSync(path)&&!existsSync(sentinel),'Revoked startup lease must not be re-created');
+    continue;
+   }
+  } else if(phase==='shutdown') {
+   load();await events.get('session_start')({},context);await waitForSocket();unlinkSync(path);
+  }
+  await new Promise((resolve,reject)=>peer.once('error',reject).listen(path,resolve));
+  const inode=statSync(path).ino;
+  if(phase==='slow')load();
+  if(phase!=='shutdown')await assert.rejects(events.get('session_start')({},context),{code:'EADDRINUSE'});
+  await events.get('session_shutdown')({},context);events.clear();
+  assert.equal(statSync(path).ino,inode,phase);
+  await new Promise((resolve,reject)=>{
+   peer.once('connection',socket=>{socket.destroy();resolve();});
+   const client=createConnection(path);client.once('error',reject);client.once('connect',()=>client.end());
+  });
+ } finally {
+  await events.get('session_shutdown')?.({},context);
+  if(peer.listening)await new Promise(resolve=>peer.close(resolve));
+ }
 }
 const broken=new Map();
 try {

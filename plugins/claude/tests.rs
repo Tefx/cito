@@ -1,5 +1,6 @@
 use super::*;
 use cito_native::core::state::LocalState;
+use std::os::unix::net::UnixListener;
 
 pub(super) struct Sandbox(pub(super) PathBuf);
 impl Sandbox {
@@ -249,6 +250,42 @@ fn standalone_bound_keeps_unrendered_and_tracked_rows() {
     assert!(!rows.iter().any(|row| row["batch_id"] == "standalone-0"));
     assert!(rows.iter().any(|row| row["batch_id"] == "tracked"));
     assert!(rows.iter().any(|row| row["batch_id"] == "fresh"));
+}
+
+#[test]
+fn concurrent_sidecar_starts_recover_only_the_abandoned_socket() {
+    let root = Sandbox::new();
+    let path = root.0.join("bridge.sock");
+    drop(UnixListener::bind(&path).unwrap());
+    let gate = std::sync::Barrier::new(4);
+    let listeners = std::thread::scope(|scope| {
+        let starts: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    gate.wait();
+                    bind_bridge(&path)
+                })
+            })
+            .collect();
+        starts
+            .into_iter()
+            .filter_map(|start| start.join().unwrap().ok())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(listeners.len(), 1);
+    let inode = fs::metadata(&path).unwrap().ino();
+    // No reader responds to probes, but a completed connect proves ownership.
+    assert!(bind_bridge(&path).is_err());
+    assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+    let mut client = UnixStream::connect(&path).unwrap();
+    client.write_all(b"winner").unwrap();
+    drop(client);
+    listeners[0].set_nonblocking(true).unwrap();
+    let mut bytes = Vec::new();
+    while let Ok((mut peer, _)) = listeners[0].accept() {
+        peer.read_to_end(&mut bytes).unwrap();
+    }
+    assert_eq!(bytes, b"winner");
 }
 
 #[test]

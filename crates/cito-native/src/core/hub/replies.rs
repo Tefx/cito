@@ -2,8 +2,28 @@
 use super::*;
 
 impl HubEngine {
+    #[cfg(test)]
     pub(super) fn redeem(&self, id: &str, f: &Value) -> Result<Value, String> {
+        self.redeem_pair(id, f, false)
+    }
+    pub(super) fn redeem_pair(
+        &self,
+        id: &str,
+        f: &Value,
+        from_reader: bool,
+    ) -> Result<Value, String> {
         let plugin = self.plugin(id)?;
+        // A detached reader may already be inside its callback when shutdown
+        // begins. Serialize its entire binding commit with checked removal.
+        let processes = self
+            .inner
+            .processes
+            .lock()
+            .map_err(|_| "Process lock poisoned")?;
+        let process = processes.get(id).cloned();
+        if from_reader && process.is_none() {
+            return Err("UNAVAILABLE: Channel reader is stopping".into());
+        }
         let mut events = Vec::new();
         let mut ack_frames = Vec::new();
         let (mut result, changed) = self.inner.db.transaction(|c| {
@@ -48,18 +68,13 @@ impl HubEngine {
             self.settle_fanout_acks(c, id, &candidates, &mut events, &mut ack_frames)?;
             Ok((json!({"op":"pair_ack","code":code,"ok":true,"owner_user":row["owner_user"],"error":null}), true))
         })?;
+        drop(processes);
         self.publish_post_commit(events, ack_frames);
         if !changed {
             return Ok(result);
         }
         self.emit(json!({"type":"kv"}));
         // The callback runs on the child's reader thread; configure is a one-way write.
-        let process = self
-            .inner
-            .processes
-            .lock()
-            .ok()
-            .and_then(|p| p.get(id).cloned());
         if let Some(p) = process {
             if let Err(error) = self.configure_process(id, &p) {
                 result["maintenance_warning"] = json!(error);

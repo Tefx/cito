@@ -451,10 +451,15 @@ fn prepare_queue(
     Ok(QueuePlan::Submit { bin, evicted })
 }
 
-fn record_effect(path: &Path, at: u64) -> Result<()> {
+fn record_effect(path: &Path, at: u64, confirmed: bool) -> Result<()> {
     let _lock = FileLock::acquire(&path.with_extension("lock"))?;
     let mut ledger = read_json(path)?;
     settle_effects(&mut ledger, at);
+    if confirmed {
+        // One confirmed insertion can share the DB tick with a real user turn.
+        // Fence off rollout-only changes already seen before this insertion.
+        ledger["fallback"]["user_at_ms"] = ledger["cursor"]["user_at_ms"].clone();
+    }
     atomic_write(path, ledger.to_string().as_bytes())
 }
 
@@ -729,18 +734,33 @@ fn source_activity(req: &Value, row: &Value) -> Result<Value> {
                         latest = Some(latest.unwrap_or(0).max(at));
                     }
                 }
-                // Transcript evidence wins over the fallback wake fence when a
-                // genuine turn shares its DB revision. The previously published
-                // user turn still fences refreshes and rollout-only advances.
+                // Keep the source clock distinct from the logical revision published
+                // to the daemon. A shared wake tick is usable once, never on replay.
+                let previous = user_activity["revision"].as_u64().unwrap_or(0);
+                let mut user_db_ms = cached["user_db_ms"].as_u64().unwrap_or(previous);
                 if let Some(at) = latest {
+                    let shared_tick = recency == user_db_ms
+                        && ledger["fallback"]["revision"] == recency
+                        && ledger["fallback"]["user_at_ms"]
+                            .as_u64()
+                            .is_some_and(|before| at > before);
                     if user_activity.is_null()
                         || (at > user_activity["at_ms"].as_u64().unwrap_or(0)
-                            && recency > user_activity["revision"].as_u64().unwrap_or(0))
+                            && (recency > user_db_ms || shared_tick))
                     {
-                        user_activity = json!({"revision":revision,"at_ms":at,"kind":"user_turn"});
+                        let published = if user_activity.is_null() {
+                            revision
+                        } else {
+                            revision.max(previous.saturating_add(1))
+                        };
+                        user_activity = json!({"revision":published,"at_ms":at,"kind":"user_turn"});
+                        user_db_ms = revision;
+                        if let Some(fallback) = ledger["fallback"].as_object_mut() {
+                            fallback.remove("user_at_ms");
+                        }
                     }
                 }
-                let next = json!({"device":metadata.dev(),"inode":metadata.ino(),"offset":offset,"user_at_ms":latest,"user_activity":user_activity,"saw_effect":saw_effect,"revision_ms":revision,"carrier":carrier});
+                let next = json!({"device":metadata.dev(),"inode":metadata.ino(),"offset":offset,"user_at_ms":latest,"user_activity":user_activity,"user_db_ms":user_db_ms,"saw_effect":saw_effect,"revision_ms":revision,"carrier":carrier});
                 changed |= cached != next;
                 cached = next;
                 cached["consumed"] = Value::Object(consumed);
@@ -1446,7 +1466,7 @@ pub fn handle(req: &Value) -> Result<Value> {
                         _ => None,
                     };
                     if let Some(at) = activity {
-                        record_effect(&path, at)
+                        record_effect(&path, at, queue_confirmed)
                             .map_err(|e| format!("Cannot save activity attribution: {e}"))?;
                     }
                     Ok(())

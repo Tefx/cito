@@ -2179,6 +2179,105 @@ fn stale_channel_revision_keeps_the_live_reader_across_admin_operations() -> Res
 }
 
 #[test]
+fn redemption_during_pair_preparation_preserves_reader_until_a_current_edit() -> Result<(), String>
+{
+    let f = Fixture::new();
+    let owner = principal("alice");
+    f.load_channels(&["sample"])?;
+    f.bind("sample", &owner, "primary")?;
+    f.hub.inner.db.execute("INSERT INTO hub_pairing_codes(code,plugin_id,principal_id,owner_user,created_ms,expires_ms) VALUES('pending','sample','none#alice','alice',?,?)", &[json!(now_ms()), json!(now_ms()+60000)])?;
+    // Emit a real callback on the reader between the admin snapshot and the
+    // preparation receipt. The reader processes these frames in wire order.
+    let script = r#"
+import json, sys
+for line in sys.stdin:
+    r = json.loads(line)
+    if r['op'] == 'shutdown': break
+    if r['op'] == 'format_pair':
+        print(json.dumps(dict(op='pair_redeem',code='pending',is_private_chat=True,external_chat_id='paired',external_user_id='alice',user_config_patch=dict(address='paired'))),flush=True)
+    if 'req_id' in r:
+        print(json.dumps(dict(op='rpc_result',req_id=r['req_id'],ok=True,instruction='Pair')),flush=True)
+"#;
+    f.hub.inner.plugins.lock().unwrap()[0].command =
+        vec!["python3".into(), "-c".into(), script.into()];
+    f.hub.set_channels_active(true);
+    let plugin = f.hub.plugin("sample")?;
+    let reader = f.hub.ensure_process(&plugin)?;
+    let revision = || -> Result<Value, String> {
+        Ok(f.hub.channel_list(&owner)?["channels"][0]["channel_binding_revision"].clone())
+    };
+    let old = revision()?;
+    let error = f.hub.rpc("human_channel_pair_start", &json!({"plugin_id":"sample","hub_config":{"credential":"replacement"},"expected_channel_binding":old}),Some(&owner)).unwrap_err();
+    assert!(error.starts_with("CHANNEL_AUTHORITY_MISMATCH:"), "{error}");
+    let current = revision()?;
+    assert_ne!(current, old);
+    assert!(Arc::ptr_eq(&reader, &f.hub.ensure_process(&plugin)?));
+    assert_eq!(reader.request(json!({"op":"test"}))?["ok"], true);
+    let result = f.hub.rpc("human_channels_configure", &json!({"plugin_id":"sample","inbound_mode":"outbound_only","expected_channel_binding":current}),Some(&owner))?;
+    assert_eq!(result["committed"], true);
+    assert!(!reader.alive());
+    assert!(f.hub.ensure_process(&plugin)?.alive());
+    Ok(())
+}
+
+#[test]
+fn cursor_generation_and_gap_receipts_survive_reader_replacement() -> Result<(), String> {
+    let f = Fixture::new();
+    let owner = principal("alice");
+    f.load_channels(&["sample"])?;
+    f.bind("sample", &owner, "primary")?;
+    let db = &f.hub.inner.db;
+    db.execute("UPDATE hub_human_channels SET user_config_json=json_set(user_config_json,'$._external_chat_id','room','$._external_user_id','alice') WHERE plugin_id='sample'",&[])?;
+    f.hub.rpc(
+        "kv_put",
+        &json!({"key":"sender","data":{"state":"ACTIVE","binding_generation":1}}),
+        None,
+    )?;
+    f.publish(&listener_id("none#alice", "human", "default"), "question")?;
+    f.hub.delivery_result(
+        "sample",
+        &json!({"delivery_id":f.reserve("sample")?,"ok":true,"external_msg_id":"question"}),
+    )?;
+    let send = |frame| f.hub.plugin_frame("sample", &frame);
+    let reply = |update| {
+        send(json!({"op":"inbound_reply","update_id":update,"external_chat_id":"room","external_user_id":"alice","text":"Answer"})).unwrap()
+    };
+    send(json!({"op":"cursor_save","cursor":"500","last_update_ms":1000}));
+    send(
+        json!({"op":"cursor_save","rollover":true,"cursor":"0","last_update_ms":9000,"cutoff_ms":1000}),
+    );
+    assert!(reply("10")["signal_id"].is_string());
+    db.execute("PRAGMA busy_timeout=1", &[])?;
+    let other = Database::open(&f.dir.join("hub.sqlite"))?;
+    other.execute("BEGIN IMMEDIATE", &[])?;
+    let busy = reply("11");
+    other.execute("ROLLBACK", &[])?;
+    assert_eq!(busy["retryable"], true);
+    assert!(reply("12")["signal_id"].is_string());
+    send(json!({"op":"cursor_save","cursor":"11","last_update_ms":9000}));
+    f.hub.set_channels_active(true);
+    let reader = f.hub.ensure_process(&f.hub.plugin("sample")?)?;
+    reader.request(json!({"op":"test"}))?;
+    let log = std::fs::read_to_string(f.dir.join("fixture-plugins/sample/frames.jsonl")).unwrap();
+    let configure: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    assert_eq!(configure["cursor"], 11);
+    assert_eq!(configure["cursor_last_update_ms"], 9000);
+    assert_eq!(configure["cursor_cutoff_ms"], 1000);
+    assert_eq!(reply("10")["duplicate"], true);
+    assert!(reply("11")["signal_id"].is_string());
+    assert_eq!(reply("12")["duplicate"], true);
+    assert_eq!(
+        db.query(
+            "SELECT seq FROM hub_signals WHERE subject='cito.signal.sender'",
+            &[]
+        )?
+        .len(),
+        3
+    );
+    Ok(())
+}
+
+#[test]
 fn delivery_permits_expire_on_personal_edits_and_local_deferral_preserves_attempts(
 ) -> Result<(), String> {
     let f = Fixture::new();

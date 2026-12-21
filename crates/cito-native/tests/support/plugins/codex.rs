@@ -120,7 +120,7 @@ fn codex_checkpoint_migrates_and_consumes_each_effect_once() {
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::MetadataExt;
     let _discovery = discovery_serial();
-    let f = Fixture::new(json!({}));
+    let mut f = Fixture::new(json!({}));
     let app = f.dir.join("codex.mjs");
     fs::write(&app, "console.log('ready'); setInterval(()=>{},1000);").unwrap();
     let process = spawn_interactive(&f, "node", &[app.to_str().unwrap()], &[]);
@@ -149,6 +149,10 @@ fn codex_checkpoint_migrates_and_consumes_each_effect_once() {
     // Legacy state migrates on the next successful atomic publication.
     fs::write(&checkpoint, json!({"effects":effects}).to_string()).unwrap();
     fs::write(checkpoint.with_extension("source.json"), "{}").unwrap();
+    f.env.insert(
+        "CITO_CODEX_BIN".into(),
+        f.dir.join("queue").display().to_string(),
+    );
     let discover = || {
         let response = f.plugin(CODEX, json!({"op":"discover_sessions"}));
         assert_eq!(response["ok"], true, "{response}");
@@ -180,6 +184,25 @@ fn codex_checkpoint_migrates_and_consumes_each_effect_once() {
     assert_eq!(user["kind"], "user_turn");
     assert_eq!(user["at_ms"], 1_767_225_660_000u64);
     assert_eq!(discover(), user);
+    let queue = f.dir.join("queue");
+    script(&queue, "#!/bin/sh\nexit 0\n");
+    let wake = |batch| {
+        f.plugin(
+            CODEX,
+            json!({"op":"wake","session_id":"thread","batch_id":batch,"text":batch,"wake":false}),
+        )
+    };
+    assert_eq!(wake("notification")["queue_confirmed"], true);
+    write!(file, "{}", event("2026-01-01T00:02:00.000Z")).unwrap();
+    writeln!(file, "{}", json!({"timestamp":"2026-01-01T00:03:00Z","payload":{"type":"user_message","message":"notification"}})).unwrap();
+    let advanced = discover();
+    assert_eq!(advanced["kind"], "user_turn");
+    assert_eq!(advanced["at_ms"], 1_767_225_720_000u64);
+    assert_eq!(advanced["revision"], user["revision"].as_u64().unwrap() + 1);
+    assert_eq!(discover(), advanced);
+    assert_eq!(wake("echo")["queue_confirmed"], true);
+    writeln!(file, "{}", json!({"timestamp":"2026-01-01T00:04:00Z","payload":{"type":"user_message","message":"echo"}})).unwrap();
+    assert_eq!(discover(), advanced);
     f.stop(process);
 }
 

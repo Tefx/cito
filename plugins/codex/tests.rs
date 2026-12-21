@@ -256,6 +256,48 @@ fn same_revision_wake_does_not_mask_a_new_user_turn() {
 }
 
 #[test]
+fn confirmed_wake_shares_a_fixed_sqlite_tick_with_one_genuine_turn() {
+    let f = Fixture::new();
+    let (db, rollout) = rollout_fixture(&f);
+    append_turn(&rollout, "2026-02-02T10:00:00Z", "previous work");
+    let before = rollout_activity(&f);
+    let mut req = f.request("wake");
+    req["session_id"] = json!("thread");
+    req["wake"] = json!(false);
+    for (batch, timestamp) in [
+        ("first", "2026-02-02T10:02:00Z"),
+        ("second", "2026-02-02T10:03:00Z"),
+    ] {
+        req["batch_id"] = json!(batch);
+        req["text"] = json!(batch);
+        assert_eq!(handle(&req).unwrap()["queue_confirmed"], true);
+        if batch == "first" {
+            append_turn(&rollout, "2026-02-02T10:01:00Z", "genuine work");
+        }
+        append_turn(&rollout, timestamp, batch);
+        let activity = rollout_activity(&f);
+        assert_eq!(activity["kind"], "user_turn");
+        assert_eq!(
+            activity["revision"],
+            before["revision"].as_u64().unwrap() + 1
+        );
+        assert_eq!(
+            activity["at_ms"],
+            parse_rfc3339_ms("2026-02-02T10:01:00Z").unwrap()
+        );
+        assert_eq!(rollout_activity(&f), activity);
+    }
+    // A real advance in the source clock must not collide with the logical +1.
+    db.execute("UPDATE threads SET updated_at=1770000000001", &[])
+        .unwrap();
+    append_turn(&rollout, "2026-02-02T10:04:00Z", "later work");
+    assert_eq!(
+        rollout_activity(&f)["revision"],
+        before["revision"].as_u64().unwrap() + 2
+    );
+}
+
+#[test]
 fn both_queue_transports_inherit_the_plugin_process_group() {
     let f = Fixture::new();
     let bin = f.queue("#!/bin/sh\n/bin/ps -o pgid= -p $$ > \"$HOME/$1-pgid\"\n");

@@ -123,6 +123,12 @@ impl HubEngine {
             }
             Ok(())
         };
+        let stop_reader = || {
+            self.stop_process_if(id, || self.inner.db.read(check_binding))?;
+            // Reconcile the live service even if the subsequent transaction conflicts.
+            self.wake_worker();
+            Ok::<_, String>(())
+        };
         let reconcile_bindings = |c: &Connection,
                                   cfg: &Value,
                                   changed: bool|
@@ -264,9 +270,7 @@ impl HubEngine {
             })?;
             // Reap the previous reader (and any outstanding poll) before switching modes or credentials.
             if changed || mode_changed {
-                self.stop_process(id)?;
-                // Reconcile the live service even if the subsequent transaction conflicts.
-                self.wake_worker();
+                stop_reader()?;
             }
             let mut events = Vec::new();
             let mut ack_frames = Vec::new();
@@ -281,7 +285,6 @@ impl HubEngine {
                 let destination_edit = if edit_user {
                     let old = channel_binding(c, id, pid)?;
                     let binding_pid = old.as_ref().map_or(pid, |b| s(b,"principal_id"));
-                    // Pairing callbacks may have updated the binding while its reader was reaped.
                     let (config, serialized, label) = destination(old.as_ref())?;
                     let remote_ingress = match &old {
                         Some(binding) if !reset_user && serialized == s(binding, "user_config_json") => {
@@ -428,29 +431,20 @@ impl HubEngine {
             }
             return Ok(result);
         }
-        if changed {
-            self.stop_process(id)?;
-        }
-        // Prepare the pairing instruction before committing either configuration
-        // or the code, so an unavailable executable leaves no partial mutation.
+        // Prepare on the current reader with the draft credentials in the request.
+        // Do not retire it before a pending redemption can win during preparation.
         let process = self.ensure_process(&plugin)?;
         self.configure_process(id, &process)?;
         let code = pair_code()?;
         let expires = now_ms() + 600_000;
-        let prepared = process.request(json!({"op":"format_pair","code":code,"hub_config":cfg}));
-        // Reap the old credential reader before replacing service identity; retain
-        // the live process on re-pair so its destination cooldown is not lost.
-        if changed {
-            // A pairing callback can supersede the captured binding during preparation.
-            self.inner.db.read(check_binding)?;
-            self.stop_process(id)?;
-            self.wake_worker();
-        }
-        let result = prepared?;
+        let result = process.request(json!({"op":"format_pair","code":code,"hub_config":cfg}))?;
         if result["ok"] != true {
             return Err(format!("PLUGIN_EXEC_FAILED: {}", s(&result, "error")));
         }
         let instruction = required(&result, "instruction")?;
+        if changed {
+            stop_reader()?;
+        }
         let mut events = Vec::new();
         let mut ack_frames = Vec::new();
         self.inner.db.transaction(|c| {

@@ -3,7 +3,8 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixStream;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -41,6 +42,58 @@ fn socket_io_error(error: std::io::Error) -> String {
     }
 }
 
+fn socket_identity(path: &Path) -> Option<(u64, u64, i64, i64)> {
+    fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| m.file_type().is_socket())
+        .map(|m| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
+}
+
+// Lock the directory, not the replaceable socket. Hold only for the local
+// pathname operations; a slow endpoint must not block other bridge starts.
+fn socket_directory_lock(path: &Path) -> std::io::Result<fs::File> {
+    let dir = fs::File::open(path.parent().unwrap_or(Path::new(".")))?;
+    dir.lock()?;
+    Ok(dir)
+}
+
+/// Stop only the listener this process published. A successor may already
+/// own the same pathname by the time a shutdown handler runs.
+pub fn remove_owned_bridge(path: &Path, inode: (u64, u64)) {
+    if let Ok(_lock) = socket_directory_lock(path) {
+        if socket_identity(path).is_some_and(|(dev, ino, _, _)| (dev, ino) == inode) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+pub fn bind_bridge(path: &Path) -> Result<UnixListener> {
+    let original = {
+        let _lock = socket_directory_lock(path).map_err(|e| e.to_string())?;
+        match UnixListener::bind(path) {
+            Ok(listener) => return Ok(listener),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                socket_identity(path).ok_or_else(|| e.to_string())?
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let mut refused = false;
+    let deadline = Instant::now() + Duration::from_millis(250);
+    let _ = connect_bridge(path, deadline, |kind| {
+        refused = kind == std::io::ErrorKind::ConnectionRefused
+    });
+    if !refused {
+        return Err("An existing endpoint already owns the socket".into());
+    }
+    let _lock = socket_directory_lock(path).map_err(|e| e.to_string())?;
+    if socket_identity(path) != Some(original) {
+        return Err("An existing endpoint already owns the socket".into());
+    }
+    fs::remove_file(path).map_err(|e| e.to_string())?;
+    UnixListener::bind(path).map_err(|e| e.to_string())
+}
+
 /// Share bridge-clear settlement while each plugin supplies its process identity policy.
 pub fn update_badge(
     req: &Value,
@@ -50,14 +103,7 @@ pub fn update_badge(
     matches: impl Fn(&str) -> bool,
 ) -> Result<Value> {
     let clearing = req["badge"].is_null();
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
-    let socket_identity = || {
-        fs::symlink_metadata(path)
-            .ok()
-            .filter(|m| m.file_type().is_socket())
-            .map(|m| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
-    };
-    let original = clearing.then(socket_identity).flatten();
+    let original = clearing.then(|| socket_identity(path)).flatten();
     if clearing && original.is_none() && !path.exists() {
         return Ok(json!({"ok":true}));
     }
@@ -72,8 +118,12 @@ pub fn update_badge(
         Ok(reply) if clearing && reply["error"] == "SESSION_MISMATCH" => Ok(json!({"ok":true})),
         Err(_) if clearing && !process_command(pid).is_ok_and(|command| matches(&command)) => {
             // Neither a lost reply nor a replacement at the same name proves a stale socket.
-            if refused && original.is_some() && original == socket_identity() {
-                let _ = fs::remove_file(path);
+            if refused && original.is_some() {
+                if let Ok(_lock) = socket_directory_lock(path) {
+                    if original == socket_identity(path) {
+                        let _ = fs::remove_file(path);
+                    }
+                }
             }
             Ok(json!({"ok":true}))
         }
@@ -104,16 +154,13 @@ pub fn socket_call_observe_connect(
     socket_call_observe_connect_with_timeout(path, req, Duration::from_millis(750), connect_failed)
 }
 
-/// Report connect failures while sharing one budget across connect, write, and reply.
-pub fn socket_call_observe_connect_with_timeout(
+fn connect_bridge(
     path: &Path,
-    req: &Value,
-    timeout: Duration,
+    deadline: Instant,
     mut connect_failed: impl FnMut(std::io::ErrorKind),
-) -> Result<Value> {
+) -> Result<UnixStream> {
     use std::os::fd::FromRawFd;
     use std::os::unix::ffi::OsStrExt;
-    let deadline = Instant::now() + timeout;
     // SAFETY: sockaddr_un contains only integer fields. Reserve the trailing NUL.
     let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     let bytes = path.as_os_str().as_bytes();
@@ -136,13 +183,12 @@ pub fn socket_call_observe_connect_with_timeout(
     if fd < 0 {
         return Err(std::io::Error::last_os_error().to_string());
     }
-    let mut s = unsafe { UnixStream::from_raw_fd(fd) };
+    let s = unsafe { UnixStream::from_raw_fd(fd) };
     // SAFETY: fd is live until s drops. No inherited bridge connection is needed.
     if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
         return Err(std::io::Error::last_os_error().to_string());
     }
     s.set_nonblocking(true).map_err(socket_io_error)?;
-    let ready = |events| bridge_ready(fd, events, deadline);
     // SAFETY: addr holds len initialized bytes and a terminated pathname.
     if unsafe { libc::connect(fd, (&addr as *const libc::sockaddr_un).cast(), len) } < 0 {
         let error = std::io::Error::last_os_error();
@@ -150,17 +196,29 @@ pub fn socket_call_observe_connect_with_timeout(
             connect_failed(error.kind());
             return Err(socket_io_error(error));
         }
-        ready(libc::POLLOUT)?;
+        bridge_ready(fd, libc::POLLOUT, deadline)?;
         if let Some(error) = s.take_error().map_err(socket_io_error)? {
             connect_failed(error.kind());
             return Err(socket_io_error(error));
         }
     }
+    Ok(s)
+}
+
+/// Report connect failures while sharing one budget across connect, write, and reply.
+pub fn socket_call_observe_connect_with_timeout(
+    path: &Path,
+    req: &Value,
+    timeout: Duration,
+    connect_failed: impl FnMut(std::io::ErrorKind),
+) -> Result<Value> {
+    let deadline = Instant::now() + timeout;
+    let mut s = connect_bridge(path, deadline, connect_failed)?;
     let mut frame = serde_json::to_vec(req).map_err(|e| e.to_string())?;
     frame.push(b'\n');
     let mut rest = frame.as_slice();
     while !rest.is_empty() {
-        ready(libc::POLLOUT)?;
+        bridge_ready(s.as_raw_fd(), libc::POLLOUT, deadline)?;
         match s.write(rest) {
             Ok(0) => return Err("Socket closed before write".into()),
             Ok(n) => rest = &rest[n..],

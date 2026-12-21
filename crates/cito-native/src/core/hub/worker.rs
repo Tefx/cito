@@ -222,7 +222,7 @@ impl HubEngine {
         id: &str,
         process: &ChannelProcess,
     ) -> Result<(), String> {
-        let frame=self.inner.db.transaction(|c|{let(cfg,state)=service(c,id)?;save_service(c,id,&cfg)?;let bindings=c.query("SELECT principal_id,owner_user,user_config_json FROM hub_human_channels WHERE plugin_id=? AND enabled=1",&[json!(id)])?.iter().map(|b|json!({"principal_id":b["principal_id"],"user":b["owner_user"],"config":parse(b,"user_config_json")})).collect::<Vec<_>>();Ok(json!({"op":"configure","hub_config":cfg,"bindings":bindings,"cursor":state["cursor"],"cursor_last_update_ms":state["cursor_last_update_ms"],"inbound_mode":inbound_mode(&state)}))})?;
+        let frame=self.inner.db.transaction(|c|{let(cfg,state)=service(c,id)?;save_service(c,id,&cfg)?;let bindings=c.query("SELECT principal_id,owner_user,user_config_json FROM hub_human_channels WHERE plugin_id=? AND enabled=1",&[json!(id)])?.iter().map(|b|json!({"principal_id":b["principal_id"],"user":b["owner_user"],"config":parse(b,"user_config_json")})).collect::<Vec<_>>();Ok(json!({"op":"configure","hub_config":cfg,"bindings":bindings,"cursor":state["cursor"],"cursor_last_update_ms":state["cursor_last_update_ms"],"cursor_cutoff_ms":state["cursor_cutoff_ms"],"inbound_mode":inbound_mode(&state)}))})?;
         process.send(&frame)?;
         self.inner.db.diagnostic_transaction(|c| {
             // Serialize with the reader's terminal health update. An exit after this
@@ -237,12 +237,23 @@ impl HubEngine {
         })
     }
     pub(super) fn stop_process(&self, id: &str) -> Result<(), String> {
-        let old = self
+        self.stop_process_if(id, || Ok(()))
+    }
+    pub(super) fn stop_process_if(
+        &self,
+        id: &str,
+        admit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        // Same registry -> database order as spawn and pairing redemption. Removal
+        // revokes callback admission; never join a reader while holding either lock.
+        let mut processes = self
             .inner
             .processes
             .lock()
-            .map_err(|_| "Process lock poisoned")?
-            .remove(id);
+            .map_err(|_| "Process lock poisoned")?;
+        admit()?;
+        let old = processes.remove(id);
+        drop(processes);
         if let Some(process) = old {
             process.shutdown();
         }
@@ -334,6 +345,7 @@ impl HubEngine {
                     }
                 }
                 if rollover {
+                    state["cursor_cutoff_ms"] = json!(frame["cutoff_ms"].as_u64());
                     c.execute("DELETE FROM hub_processed_replies WHERE plugin_id=?", &[json!(id)])?;
                 } else {
                     c.execute("DELETE FROM hub_processed_replies WHERE plugin_id=? AND update_id!='' AND update_id NOT GLOB '*[^0-9]*' AND CAST(update_id AS INTEGER)<?",&[json!(id),json!(floor)])?;
@@ -379,7 +391,7 @@ impl HubEngine {
         "delivery_check" => return Some(json!({"op":"delivery_permit", "delivery_id":frame["delivery_id"],
             "allowed":self.inner.channels_active.load(Ordering::Acquire) && self.inner.db.read(|c| Self::delivery_allowed(c,id,frame)).unwrap_or(false)})),
         "delivered"=>self.delivery_result(id,frame),
-        "pair_redeem"=>self.redeem(id,frame),
+        "pair_redeem"=>self.redeem_pair(id,frame,true),
         "inbound_reply"=>self.inbound_reply(id,frame),
         "chat_started"=>self.chat_started(id,frame),
         _=>Ok(Value::Null),

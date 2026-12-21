@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::net::Shutdown;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -2022,12 +2022,7 @@ impl SidecarCleanup {
                 }
             }
             guard.1.clear();
-            if fs::metadata(&self.path)
-                .map(|m| (m.dev(), m.ino()) == self.inode)
-                .unwrap_or(false)
-            {
-                let _ = fs::remove_file(&self.path);
-            }
+            remove_owned_bridge(&self.path, self.inode);
         }
     }
 }
@@ -2155,19 +2150,7 @@ fn sidecar(req: Value) -> Result<()> {
     let parent = path.parent().ok_or("Invalid socket path")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
-    let listener = match UnixListener::bind(&path) {
-        Ok(listener) => listener,
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            match UnixStream::connect(&path) {
-                Ok(_) => return Err("A live bridge already owns the socket".into()),
-                Err(probe) if unavailable(&probe) => {}
-                Err(_) => return Err("An existing endpoint already owns the socket".into()),
-            }
-            fs::remove_file(&path).map_err(|e| e.to_string())?;
-            UnixListener::bind(&path).map_err(|e| e.to_string())?
-        }
-        Err(e) => return Err(e.to_string()),
-    };
+    let listener = bind_bridge(&path)?;
     let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
     let cleanup = Arc::new(SidecarCleanup {
         path: path.clone(),

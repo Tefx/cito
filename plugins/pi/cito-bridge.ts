@@ -1,4 +1,5 @@
-import { chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, watch } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, watch, type BigIntStats } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
@@ -448,7 +449,7 @@ export default function citoBridge(pi: BridgeAPI): void {
   const pending = session.pending ??= new Set<string>();
   let lastActiveMs = Date.now();
   let server: Server | undefined;
-  let ownsSocket = false;
+  let ownedSocket: BigIntStats | undefined;
   const connections = new Set<Socket>();
   const directory = join(resolvedStateDir, "sockets");
   const socketPath = join(directory, `pi-pid-${process.pid}.sock`);
@@ -578,11 +579,39 @@ export default function citoBridge(pi: BridgeAPI): void {
     renderedContext = ctx;
     renderedStatus = status;
   }
-  function unlinkSocket(): void {
-    if (!ownsSocket) return;
-    try { unlinkSync(socketPath); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-    ownsSocket = false;
+  function socketBusy(): Error {
+    return Object.assign(new Error("An existing endpoint already owns the socket"), { code: "EADDRINUSE" });
+  }
+  function socketIdentity(): BigIntStats | undefined {
+    const file = lstatSync(socketPath, { bigint: true, throwIfNoEntry: false });
+    return file?.isSocket() ? file : undefined;
+  }
+  function publishSocket(original: BigIntStats | undefined, staging?: string): void {
+    if (!original && !staging) return;
+    // Darwin's O_EXLOCK (sys/fcntl.h) shares the Rust bridge directory flock.
+    // Never wait in the host event loop or yield between checking and publishing.
+    let lock: number | undefined;
+    try {
+      if (process.platform === "darwin") {
+        lock = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NONBLOCK | 0x20);
+      }
+      if (original) {
+        const current = socketIdentity();
+        if (current && current.dev === original.dev && current.ino === original.ino && current.ctimeNs === original.ctimeNs) unlinkSync(socketPath);
+        else if (current && staging) throw socketBusy();
+      }
+      ownedSocket = undefined;
+      if (staging) {
+        linkSync(staging, socketPath);
+        unlinkSync(staging);
+        chmodSync(socketPath, 0o600);
+        ownedSocket = socketIdentity();
+      }
+    } catch (error) {
+      // A busy directory on shutdown can leave a refused socket for the next start.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (staging || code !== "ENOENT" && code !== "EAGAIN") throw error;
+    } finally { if (lock !== undefined) closeSync(lock); }
   }
   async function handle(req: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> {
     const ctx = session.context;
@@ -664,6 +693,9 @@ export default function citoBridge(pi: BridgeAPI): void {
   let repair: Promise<void> | undefined;
   let serverReady: Promise<void> | undefined;
   let endpointStarted = false;
+  // A crashed owner can leave both an abandoned socket and its repair lease.
+  // Disconnect may revoke that lease while startup is probing the socket.
+  const inheritedLease = discoveryAllowed && existsSync(watchFile);
   let shuttingDown = false;
   function ensureServer(): Promise<void> {
     return serverReady ??= startServer().then(() => {
@@ -674,7 +706,7 @@ export default function citoBridge(pi: BridgeAPI): void {
   async function startServer(): Promise<void> {
     // Startup also supports manual extension loading. Once started, only a
     // still-configured endpoint with its original repair sentinel may rebind.
-    const canBind = () => !shuttingDown && (!endpointStarted || repairAllowed());
+    const canBind = () => !shuttingDown && (endpointStarted ? repairAllowed() : !inheritedLease || existsSync(watchFile));
     if (server || !discoveryAllowed || !canBind()) return;
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     chmodSync(directory, 0o700);
@@ -708,64 +740,44 @@ export default function citoBridge(pi: BridgeAPI): void {
     });
     server = instance;
     try {
-      const listen = () => new Promise<boolean>((resolve, reject) => {
-        if (!canBind()) { resolve(false); return; }
-        instance.once("error", reject);
-        instance.listen(socketPath, () => {
-          ownsSocket = true;
-          instance.removeListener("error", reject);
-          resolve(true);
-        });
-      });
-      let bound: boolean;
-      try { bound = await listen(); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE") throw error;
-        const live = await new Promise<boolean>(resolve => {
+      const original = socketIdentity();
+      if (original) {
+        const refused = await new Promise<boolean>(resolve => {
           const peer = createConnection(socketPath);
-          let buffer = "";
-          let finished = false;
-          const finish = (alive: boolean) => {
-            if (finished) return;
-            finished = true;
-            clearTimeout(timer);
-            peer.destroy();
-            resolve(alive);
-          };
-          const timer = setTimeout(() => finish(false), 250);
-          peer.once("error", () => finish(false));
+          const finish = (refused: boolean) => { peer.destroy(); resolve(refused); };
+          peer.setTimeout(250, () => finish(false));
+          peer.once("error", error => finish((error as NodeJS.ErrnoException).code === "ECONNREFUSED"));
+          peer.once("connect", () => finish(false));
           peer.once("close", () => finish(false));
-          peer.once("connect", () => peer.write('{"op":"ping"}\n'));
-          peer.on("data", chunk => {
-            buffer += chunk.toString("utf8");
-            if (buffer.length > MAX_REQUEST_BYTES) { finish(false); return; }
-            const end = buffer.indexOf("\n");
-            if (end < 0) return;
-            try { finish((JSON.parse(buffer.slice(0, end)) as { ok?: unknown }).ok === true); }
-            catch { finish(false); }
-          });
         });
-        if (!canBind()) { server = undefined; return; }
-        if (live) throw error;
-        try { unlinkSync(socketPath); }
-        catch (unlinkError) { if ((unlinkError as NodeJS.ErrnoException).code !== "ENOENT") throw unlinkError; }
-        bound = await listen();
+        if (!refused) throw socketBusy();
       }
-      if (!bound || !canBind()) {
+      // Node unlinks its listen path on close, even after replacement. Give it
+      // a private name and publish with link(2), which never overwrites a peer.
+      const staging = join(directory, `.${randomBytes(6).toString("hex")}`);
+      await new Promise<void>((resolve, reject) => {
+        instance.once("error", reject);
+        instance.listen(staging, () => { instance.removeListener("error", reject); resolve(); });
+      });
+      if (!canBind()) {
         server = undefined;
-        for (const socket of connections) socket.destroy();
-        if (bound) await new Promise<void>(resolve => instance.close(() => resolve()));
-        unlinkSocket();
+        instance.close();
+        return;
+      }
+      publishSocket(original, staging);
+      if (!canBind()) {
+        server = undefined;
+        instance.close();
+        publishSocket(ownedSocket);
         return;
       }
       endpointStarted = true;
-      chmodSync(socketPath, 0o600);
       // Listen errors after startup must not become unhandled process errors.
       instance.on("error", () => { for (const socket of connections) socket.destroy(); });
     } catch (error) {
       server = undefined;
       instance.close();
-      unlinkSocket();
+      publishSocket(ownedSocket);
       throw error;
     }
   }
@@ -773,7 +785,7 @@ export default function citoBridge(pi: BridgeAPI): void {
   let sentinelWatcher: ReturnType<typeof watch> | undefined;
   let ownsSentinel = false;
   function cleanupEndpoint(): void {
-    try { unlinkSocket(); }
+    try { publishSocket(ownedSocket); }
     finally {
       if (ownsSentinel) {
         try { unlinkSync(watchFile); }
@@ -804,7 +816,7 @@ export default function citoBridge(pi: BridgeAPI): void {
       if (shuttingDown || existsSync(socketPath)) return;
       const stale = server;
       server = undefined;
-      ownsSocket = false;
+      ownedSocket = undefined;
       for (const socket of connections) socket.destroy();
       if (stale) await new Promise<void>(resolve => stale.close(() => resolve()));
       if (shuttingDown) return;
@@ -827,12 +839,13 @@ export default function citoBridge(pi: BridgeAPI): void {
     if (!sentinelWatcher) {
       // Once published, a removed sentinel must not be recreated by a lifecycle
       // event that races Disconnect's subsequent socket unlink.
-      if (!ownsSentinel) mkdirSync(join(resolvedStateDir, "pi", "endpoints"), { recursive: true, mode: 0o700 });
+      const create = !ownsSentinel && !inheritedLease;
+      if (create) mkdirSync(join(resolvedStateDir, "pi", "endpoints"), { recursive: true, mode: 0o700 });
       let fd: number;
       try {
-        fd = openSync(watchFile, (ownsSentinel ? 0 : constants.O_CREAT) | constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+        fd = openSync(watchFile, (create ? constants.O_CREAT : 0) | constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
       } catch (error) {
-        if (ownsSentinel && (error as NodeJS.ErrnoException).code === "ENOENT") return;
+        if (!create && (error as NodeJS.ErrnoException).code === "ENOENT") return;
         throw error;
       }
       try {
