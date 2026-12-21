@@ -693,20 +693,21 @@ export default function citoBridge(pi: BridgeAPI): void {
   let repair: Promise<void> | undefined;
   let serverReady: Promise<void> | undefined;
   let endpointStarted = false;
-  // A crashed owner can leave both an abandoned socket and its repair lease.
-  // Disconnect may revoke that lease while startup is probing the socket.
+  // Capture startup authority before the first asynchronous probe or listen.
+  // A registered package losing its registration is not a manual load.
+  const registeredAtLoad = discoveryAllowed && packageRegistered();
   const inheritedLease = discoveryAllowed && existsSync(watchFile);
   let shuttingDown = false;
   function ensureServer(): Promise<void> {
     return serverReady ??= startServer().then(() => {
-      if (server) watchForRepair();
-      else serverReady = undefined;
+      if (!server) serverReady = undefined;
     }).catch(error => { serverReady = undefined; throw error; });
   }
   async function startServer(): Promise<void> {
     // Startup also supports manual extension loading. Once started, only a
     // still-configured endpoint with its original repair sentinel may rebind.
-    const canBind = () => !shuttingDown && (endpointStarted ? repairAllowed() : !inheritedLease || existsSync(watchFile));
+    const canBind = () => !shuttingDown && (endpointStarted ? repairAllowed()
+      : (!inheritedLease || existsSync(watchFile)) && (!registeredAtLoad || packageRegistered()));
     if (server || !discoveryAllowed || !canBind()) return;
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     chmodSync(directory, 0o700);
@@ -765,10 +766,13 @@ export default function citoBridge(pi: BridgeAPI): void {
         return;
       }
       publishSocket(original, staging);
+      // Include lease creation in the publication fence: Disconnect removes
+      // settings before draining the lease and unlinking the public socket.
+      watchForRepair();
       if (!canBind()) {
         server = undefined;
         instance.close();
-        publishSocket(ownedSocket);
+        cleanupEndpoint();
         return;
       }
       endpointStarted = true;
@@ -777,7 +781,9 @@ export default function citoBridge(pi: BridgeAPI): void {
     } catch (error) {
       server = undefined;
       instance.close();
-      publishSocket(ownedSocket);
+      // A failed repair must leave its existing lease available for the next event.
+      if (canBind()) publishSocket(ownedSocket);
+      else cleanupEndpoint();
       throw error;
     }
   }
@@ -796,7 +802,9 @@ export default function citoBridge(pi: BridgeAPI): void {
   }
   process.once("exit", cleanupEndpoint);
   function repairAllowed(): boolean {
-    if (!existsSync(watchFile)) return false; // Disconnect removes the repair lease before the socket.
+    return existsSync(watchFile) && packageRegistered();
+  }
+  function packageRegistered(): boolean {
     try {
       const settings = object(JSON.parse(readFileSync(join(piHome, "settings.json"), "utf8")));
       return Array.isArray(settings?.packages) && settings.packages.some((entry: unknown) => {

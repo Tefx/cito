@@ -2142,37 +2142,36 @@ impl Runtime {
         let Value::Array(mut updates) = updates else {
             return;
         };
+        let observed = now_ms();
         let date_ms = |u: &Value| {
             u["message"]["date"]
                 .as_u64()
-                .unwrap_or(0)
-                .saturating_mul(1000)
+                .map(|seconds| seconds.min(observed / 1000) * 1000)
         };
-        let rollover = rollover_probe
-            && self.cursor > 0
-            && self.pending.is_empty()
-            && updates.iter().any(|u| {
-                u["update_id"].as_u64().is_some_and(|n| n < self.cursor)
-                    && date_ms(u) > self.last_update_ms
-            });
-        if rollover {
-            // Freeze the old generation's watermark before observing any new dates.
-            // It must outlive both an ACK gap and a restart at the reset offset.
-            self.cutoff_ms = Some(self.last_update_ms);
+        let generation_start = if rollover_probe && self.cursor > 0 && self.pending.is_empty() {
+            updates
+                .iter()
+                .filter(|u| u["update_id"].as_u64().is_some_and(|n| n < self.cursor))
+                .filter_map(date_ms)
+                .filter(|&date| date > self.last_update_ms)
+                .min()
+        } else {
+            None
+        };
+        if let Some(start) = generation_start {
+            // The old observation may predate unread high IDs. Persist the exclusive
+            // boundary just before the first new second, including ties on replay.
+            self.cutoff_ms = Some(start - 1);
         }
         if let Some(cutoff) = self.cutoff_ms {
-            updates.retain(|u| date_ms(u) > cutoff);
+            // Buffered non-message updates have no date but still occupy offsets.
+            updates.retain(|u| date_ms(u).is_none_or(|date| date > cutoff));
         }
-        if rollover {
+        if generation_start.is_some() {
             self.cursor = 0;
             self.reply_chats.clear();
             self.pair_chats.clear();
-            self.last_update_ms = updates
-                .iter()
-                .map(date_ms)
-                .max()
-                .unwrap_or_default()
-                .min(now_ms());
+            self.last_update_ms = updates.iter().filter_map(date_ms).max().unwrap_or_default();
             // Reset the Hub deduplication floor before any reply from this batch.
             self.save_with_rollover(true);
         }
@@ -2182,12 +2181,7 @@ impl Runtime {
             if n < self.cursor {
                 continue;
             }
-            let date = date_ms(&u);
-            self.last_update_ms = self.last_update_ms.max(if date == 0 {
-                now_ms()
-            } else {
-                date.min(now_ms())
-            });
+            self.last_update_ms = self.last_update_ms.max(date_ms(&u).unwrap_or(observed));
             let outcome = match self.update(&u, n) {
                 Ok(Some(key)) => UpdateOutcome::Awaiting(key),
                 Ok(None) => UpdateOutcome::Done,

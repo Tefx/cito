@@ -136,7 +136,7 @@ fn codex_checkpoint_migrates_and_consumes_each_effect_once() {
     };
     fs::write(&rollout, event("2026-01-01T00:00:00.000Z")).unwrap();
     db.execute(
-        "INSERT INTO threads VALUES('thread','/repo',0,1,?)",
+        "INSERT INTO threads VALUES('thread','/repo',0,1770000000000,?)",
         &[json!(rollout)],
     )
     .unwrap();
@@ -200,9 +200,26 @@ fn codex_checkpoint_migrates_and_consumes_each_effect_once() {
     assert_eq!(advanced["at_ms"], 1_767_225_720_000u64);
     assert_eq!(advanced["revision"], user["revision"].as_u64().unwrap() + 1);
     assert_eq!(discover(), advanced);
-    assert_eq!(wake("echo")["queue_confirmed"], true);
-    writeln!(file, "{}", json!({"timestamp":"2026-01-01T00:04:00Z","payload":{"type":"user_message","message":"echo"}})).unwrap();
+    // A fresh provider may scan the next turn before the queue receipt. The
+    // following lost receipt cannot revoke a confirmation at this tick.
+    write!(file, "{}", event("2026-01-01T00:06:00.000Z")).unwrap();
     assert_eq!(discover(), advanced);
+    assert_eq!(wake("confirmed")["queue_confirmed"], true);
+    writeln!(file, "{}", json!({"timestamp":"2026-01-01T00:07:00Z","payload":{"type":"user_message","message":"confirmed"}})).unwrap();
+    script(&queue, "#!/bin/sh\nexit 2\n");
+    let ambiguous = wake("unknown");
+    assert_eq!(ambiguous["queue_written"], true);
+    assert_eq!(ambiguous["queue_confirmed"], false);
+    assert_eq!(ambiguous["insertion_unknown"], true);
+    let published = discover();
+    assert_eq!(published["kind"], "user_turn");
+    assert_eq!(published["revision"], 1_770_000_000_002u64);
+    assert_eq!(published["at_ms"], 1_767_225_960_000u64);
+    assert_eq!(discover(), published);
+    script(&queue, "#!/bin/sh\nexit 0\n");
+    assert_eq!(wake("echo")["queue_confirmed"], true);
+    writeln!(file, "{}", json!({"timestamp":"2026-01-01T00:08:00Z","payload":{"type":"user_message","message":"echo"}})).unwrap();
+    assert_eq!(discover(), published);
     f.stop(process);
 }
 

@@ -12,6 +12,7 @@ import {appendFileSync, mkdirSync, writeFileSync, existsSync, statSync, unlinkSy
 import {execFile, execFileSync} from 'node:child_process';
 import {promisify} from 'node:util';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import bridge from '../../../../plugins/pi/cito-bridge.ts';
 test('Pi bridge rendering, socket repair, and shutdown', async t => {
 const [pluginBin, daemonStatusPath] = process.argv.slice(2);
@@ -726,6 +727,39 @@ for(const phase of ['slow','recover','shutdown','disconnect']) {
   await events.get('session_shutdown')?.({},context);
   if(peer.listening)await new Promise(resolve=>peer.close(resolve));
  }
+}
+// listen() binds its private name synchronously, then yields until 'listening'.
+// Run real Disconnect in that gap, without stubbing net or either setup operation.
+const setupBin=pluginBin ?? fileURLToPath(new URL('../../../../plugins/pi/bin/cito-plugin-pi',import.meta.url));
+const setup=op=>{
+ const env={HOME:root,CITO_PI_HOME:process.env.CITO_PI_HOME,CITO_STATE_DIR:state};
+ const input=JSON.stringify({op,state_dir:state,env})+'\n';
+ const result=JSON.parse(execFileSync(setupBin,[],{env,input,timeout:3000,encoding:'utf8'}));
+ assert.equal(result.ok,true,JSON.stringify(result));
+ return result;
+};
+for(const inherited of [false,true]) {
+ const events=new Map();
+ writeFileSync(join(process.env.CITO_PI_HOME,'settings.json'),'{}');
+ setup('setup_apply');
+ assert.equal(setup('setup_inspect').configured,true);
+ if(inherited)mkdirSync(join(state,'pi','endpoints'),{recursive:true});
+ if(inherited)writeFileSync(sentinel,'');
+ try {
+  bridge({on:(n,f)=>events.set(n,f)});
+  assert.equal(existsSync(sentinel),inherited);
+  assert(!existsSync(path));
+  assert(fs.readdirSync(join(state,'sockets')).some(name=>name.startsWith('.')),'First listen must be pending');
+  setup('setup_remove');
+  assert.equal(setup('setup_inspect').configured,false);
+  assert(!existsSync(path)&&!existsSync(sentinel));
+  for(const event of ['session_start','session_tree','session_info_changed','agent_settled','session_start']) {
+   await events.get(event)({},context);
+   assert(!existsSync(path)&&!existsSync(sentinel),`Disconnect must survive ${event}, inherited=${inherited}`);
+   await assert.rejects(request({op:'ping'}),{code:'ENOENT'});
+  }
+  assert.deepEqual(fs.readdirSync(join(state,'sockets')),[]);
+ } finally {await events.get('session_shutdown')?.({},context);}
 }
 const broken=new Map();
 try {

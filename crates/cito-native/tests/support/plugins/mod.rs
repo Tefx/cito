@@ -3227,10 +3227,16 @@ fn telegram_mixed_rollover_retry_and_restart_keep_the_new_offset() {
     let f = Fixture::new(json!({}));
     let api = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let now = cito_native::plugins::now_ms();
-    let cutoff = now - 604_800_000;
+    let cutoff = now - 604_802_000;
     let config =
         json!({"botToken":"test","apiBaseUrl":format!("http://{}",api.local_addr().unwrap())});
-    let poll = |expected: Option<u64>, ids: &[u64]| loop {
+    let messages = |ids: &[u64]| {
+        ids.iter().map(|&n| {
+            let date = if n == 501 { cutoff / 1000 + 1 } else { now / 1000 };
+            json!({"update_id":n,"message":{"date":date,"chat":{"id":9,"type":"private"},"from":{"id":9},"text":"Reply"}})
+        }).collect::<Vec<_>>()
+    };
+    let poll = |expected: Option<u64>, page: Vec<Value>| loop {
         wait_for_connection(&api);
         let mut stream = api.accept().unwrap().0;
         let request = read_mock_request(&stream).unwrap();
@@ -3238,7 +3244,8 @@ fn telegram_mixed_rollover_retry_and_restart_keep_the_new_offset() {
         let result = if updates {
             let body: Value = serde_json::from_slice(&request.body).unwrap();
             assert_eq!(body["offset"], json!(expected));
-            json!(ids.iter().map(|&n| json!({"update_id":n,"message":{"date":(if n==501 {cutoff} else {now})/1000,"chat":{"id":9,"type":"private"},"from":{"id":9},"text":"Reply"}})).collect::<Vec<_>>())
+            assert_eq!(body["limit"], 25);
+            json!(page)
         } else {
             assert!(request.line.contains("/getMe "));
             json!({"id":1,"username":"sample_bot"})
@@ -3264,7 +3271,7 @@ fn telegram_mixed_rollover_retry_and_restart_keep_the_new_offset() {
         first,
         json!({"op":"configure","hub_config":config,"cursor":"500","cursor_last_update_ms":cutoff}),
     );
-    poll(None, &[501, 10, 11, 12]);
+    poll(None, messages(&[501, 10, 11, 12]));
     wait(|| replies(first).len() >= 3);
     assert_eq!(replies(first), ["10", "11", "12"]);
     for id in ["10", "11", "12"] {
@@ -3273,17 +3280,21 @@ fn telegram_mixed_rollover_retry_and_restart_keep_the_new_offset() {
             json!({"op":"reply_ack","update_id":id,"ok":id!="11","retryable":id=="11"}),
         );
     }
-    poll(Some(11), &[11, 12, 501]);
+    poll(Some(11), messages(&[11, 12, 501]));
     wait(|| replies(first).len() >= 5);
     let checkpoint = f.frames_for(first, "cursor_save").last().unwrap();
     assert_eq!(checkpoint["cursor"], "11");
-    assert_eq!(checkpoint["cutoff_ms"], cutoff);
+    assert_eq!(checkpoint["cutoff_ms"], now / 1000 * 1000 - 1);
     f.eof(first);
     wait(|| f.exited(first));
     assert_eq!(replies(first), ["10", "11", "12", "11", "12"]);
-    let second = f.spawn(TELEGRAM, &[], &[]);
-    f.send(second,json!({"op":"configure","hub_config":config,"cursor":checkpoint["cursor"],"cursor_last_update_ms":checkpoint["last_update_ms"],"cursor_cutoff_ms":checkpoint["cutoff_ms"]}));
-    poll(Some(11), &[11, 12, 501]);
+    let restart = |checkpoint: &Value| {
+        let p = f.spawn(TELEGRAM, &[], &[]);
+        f.send(p,json!({"op":"configure","hub_config":config,"cursor":checkpoint["cursor"],"cursor_last_update_ms":checkpoint["last_update_ms"],"cursor_cutoff_ms":checkpoint["cutoff_ms"]}));
+        p
+    };
+    let second = restart(&checkpoint);
+    poll(Some(11), messages(&[11, 12, 501]));
     wait(|| replies(second).len() >= 2);
     for id in ["11", "12"] {
         f.send(
@@ -3291,13 +3302,33 @@ fn telegram_mixed_rollover_retry_and_restart_keep_the_new_offset() {
             json!({"op":"reply_ack","update_id":id,"ok":true,"duplicate":id=="12"}),
         );
     }
-    poll(Some(13), &[13, 501]);
+    poll(Some(13), messages(&[13, 501]));
     wait(|| replies(second).len() >= 3);
     assert_eq!(replies(second), ["11", "12", "13"]);
     f.send(second, json!({"op":"reply_ack","update_id":"13","ok":true}));
-    poll(Some(14), &[]);
+    poll(Some(14), vec![]);
     f.eof(second);
     wait(|| f.exited(second));
+    assert_eq!(replies(second), ["11", "12", "13"]);
+
+    // Replay the actual gap-free checkpoint with a different buffered queue:
+    // a full page of non-message updates must not strand the next reply.
+    let checkpoint = f
+        .frames_for(second, "cursor_save")
+        .find(|v| v["cursor"] == "13")
+        .unwrap();
+    let third = restart(&checkpoint);
+    let callbacks = (13..38)
+        .map(|n| json!({"update_id":n,"callback_query":{"id":n.to_string()}}))
+        .collect();
+    poll(Some(13), callbacks);
+    poll(Some(38), messages(&[38]));
+    wait(|| !replies(third).is_empty());
+    f.send(third, json!({"op":"reply_ack","update_id":"38","ok":true}));
+    poll(Some(39), vec![]);
+    f.eof(third);
+    wait(|| f.exited(third));
+    assert_eq!(replies(third), ["38"]);
 }
 
 #[test]

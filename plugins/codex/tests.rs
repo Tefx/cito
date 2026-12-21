@@ -257,10 +257,22 @@ fn same_revision_wake_does_not_mask_a_new_user_turn() {
 
 #[test]
 fn confirmed_wake_shares_a_fixed_sqlite_tick_with_one_genuine_turn() {
+    for (scan_first, ambiguous) in [(false, false), (false, true), (true, false)] {
+        check_shared_tick(scan_first, ambiguous);
+    }
+}
+
+fn check_shared_tick(scan_first: bool, ambiguous: bool) {
     let f = Fixture::new();
     let (db, rollout) = rollout_fixture(&f);
     append_turn(&rollout, "2026-02-02T10:00:00Z", "previous work");
     let before = rollout_activity(&f);
+    assert_eq!(before["revision"], 1_770_000_000_000u64);
+    let genuine = || append_turn(&rollout, "2026-02-02T10:01:00Z", "genuine work");
+    if scan_first {
+        genuine();
+        assert_eq!(rollout_activity(&f), before);
+    }
     let mut req = f.request("wake");
     req["session_id"] = json!("thread");
     req["wake"] = json!(false);
@@ -271,10 +283,20 @@ fn confirmed_wake_shares_a_fixed_sqlite_tick_with_one_genuine_turn() {
         req["batch_id"] = json!(batch);
         req["text"] = json!(batch);
         assert_eq!(handle(&req).unwrap()["queue_confirmed"], true);
-        if batch == "first" {
-            append_turn(&rollout, "2026-02-02T10:01:00Z", "genuine work");
+        if batch == "first" && !scan_first {
+            genuine();
         }
         append_turn(&rollout, timestamp, batch);
+        if batch == "first" && ambiguous {
+            f.queue("#!/bin/sh\nexit 2\n");
+            req["batch_id"] = json!("uncertain");
+            req["text"] = json!("uncertain");
+            let receipt = handle(&req).unwrap();
+            assert_eq!(receipt["queue_written"], true);
+            assert_eq!(receipt["queue_confirmed"], false);
+            assert_eq!(receipt["insertion_unknown"], true);
+            f.queue("#!/bin/sh\nexit 0\n");
+        }
         let activity = rollout_activity(&f);
         assert_eq!(activity["kind"], "user_turn");
         assert_eq!(

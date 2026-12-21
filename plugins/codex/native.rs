@@ -344,7 +344,11 @@ fn settle_effects(ledger: &mut Value, at: u64) {
             }
         }
     }
-    ledger["fallback"] = json!({"revision":at,"at_ms":at});
+    // Another submission (including an interrupted one) at the same source
+    // tick cannot revoke an earlier confirmed insertion's unspent credit.
+    if ledger["fallback"]["revision"] != at {
+        ledger["fallback"] = json!({"revision":at,"at_ms":at});
+    }
 }
 fn consume_effect(ledger: &mut Value, hash: &str) -> bool {
     // Older checkpoints may have discarded prefix identities. Retire only
@@ -456,9 +460,9 @@ fn record_effect(path: &Path, at: u64, confirmed: bool) -> Result<()> {
     let mut ledger = read_json(path)?;
     settle_effects(&mut ledger, at);
     if confirmed {
-        // One confirmed insertion can share the DB tick with a real user turn.
-        // Fence off rollout-only changes already seen before this insertion.
-        ledger["fallback"]["user_at_ms"] = ledger["cursor"]["user_at_ms"].clone();
+        // A scan can precede confirmation. Only published work has already
+        // been credited, not every genuine turn seen by the rollout scanner.
+        ledger["fallback"]["user_at_ms"] = ledger["cursor"]["user_activity"]["at_ms"].clone();
     }
     atomic_write(path, ledger.to_string().as_bytes())
 }
