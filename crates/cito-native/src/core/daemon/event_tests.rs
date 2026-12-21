@@ -373,6 +373,125 @@ fn directory_revision_covers_same_count_replacements_and_permissions_in_scope() 
 }
 
 #[test]
+fn disabled_profile_generations_fence_queued_edits_and_reverts() -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    let s = &mut f.service;
+    let profile = |s: &DaemonService| {
+        s.settings()["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == "work")
+            .unwrap()
+            .clone()
+    };
+    let enabled = profile(s);
+    assert_eq!(enabled["saved_url"], enabled["url"]);
+    s.action(&json!({"op":"setup_toggle_hub","hub":"work","enabled":false,"expected_profile_generation":enabled["profile_generation"]}))?;
+    let disabled = profile(s);
+    assert!(disabled["profile_generation"].is_string());
+    assert_ne!(
+        disabled["profile_generation"],
+        enabled["profile_generation"]
+    );
+    for trust in [Some("trusted"), None] {
+        s.mutate_config(|raw| {
+            let work = raw["hubs"]["work"].as_object_mut().unwrap();
+            if let Some(trust) = trust {
+                work.insert("trust".into(), json!(trust));
+            } else {
+                work.remove("trust");
+            }
+            Ok(())
+        })?;
+        s.reload_slots()?;
+    }
+    let before = s.raw_config()?;
+    for op in [
+        "setup_toggle_hub",
+        "hub_action",
+        "setup_set_default_hub",
+        "setup_reorder_hub",
+        "setup_remove_hub",
+    ] {
+        let edit = json!({"op":op,"hub":"work","enabled":true,"action":"reconnect","direction":"up","expected_profile_generation":disabled["profile_generation"]});
+        let error = s.action(&edit).unwrap_err();
+        assert!(error.starts_with("STALE_GENERATION:"), "{op}: {error}");
+        assert_eq!(s.raw_config()?, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn directory_captured_scope_and_rename_fence_replacement_before_writes() -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    let s = &mut f.service;
+    let call = json!({"op":"listen_session","hub":"local","harness":"agent","session_id":"initial","title":"Before"});
+    let enrolled = s.action(&call)?;
+    let id = string(&enrolled, "canonical_listener_id");
+    let query = json!({"op":"query_directory","hub":"local","query":"Before"});
+    let peers = s.action(&query)?;
+    let peer = peers["peers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["listener_id"] == id)
+        .unwrap();
+    assert!(peer["scope_generation"].is_string());
+    assert!(peer["local_binding"].is_object());
+    let slot = s.slot("local")?.clone();
+    let authority = s.hub_authority(&slot);
+    let scope = json!({"op":"set_scope","hub":"local","listener_id":id,"scope":"workspace","expected_scope_generation":peer["scope_generation"],"expected_authority":authority,"expected_binding":peer["local_binding"]});
+    let rename = json!({"op":"rename_session","hub":"local","listener_id":id,"title":"New title","session_id":"initial","harness":"agent","expected_authority":authority,"expected_binding":peer["local_binding"]});
+    let (record, revision) = slot.kv_get(id)?.unwrap();
+    slot.kv_save(id, &record, Some(revision))?;
+    assert!(s
+        .action(&scope)
+        .unwrap_err()
+        .starts_with("STALE_GENERATION:"));
+    s.action(&rename)?;
+    assert_eq!(
+        s.state.custom_title("agent", "initial")?.as_deref(),
+        Some("New title")
+    );
+    s.retire_id("local", id, "hard_exit")?;
+    s.action(&call)?;
+    let title = s.state.custom_title("agent", "initial")?;
+    assert!(s
+        .action(&rename)
+        .unwrap_err()
+        .starts_with("STALE_GENERATION:"));
+    assert_eq!(s.state.custom_title("agent", "initial")?, title);
+    Ok(())
+}
+
+#[test]
+fn retained_inbox_and_directory_diagnostics_survive_unlisten() -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    let s = &mut f.service;
+    let call = json!({"op":"listen_session","hub":"local","harness":"agent","session_id":"initial","title":"Before"});
+    let enrolled = s.action(&call)?;
+    let id = &enrolled["canonical_listener_id"];
+    s.state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) SELECT hub,'inbound',listener_id,1,binding_generation,'bob','host','Sender','message','now',?,'RECEIVED',hub_url,principal_id FROM local_listeners WHERE hub='local' AND listener_id=?", &[json!(now_ms()+60_000),id.clone()])?;
+    s.action(
+        &json!({"op":"unlisten_session","hub":"local","harness":"agent","session_id":"initial"}),
+    )?;
+    let status = s.tool(
+        "cito_status",
+        &json!({"hub":"local"}),
+        &json!({"expected_harness":"agent"}),
+    )?;
+    assert_eq!(status["registered"], false);
+    assert_eq!(status["unread_count"], 1);
+    for query in ["hub:missing", "hub:work hub:local"] {
+        let found = s.tool("cito_find", &json!({"query":query}), &json!({}))?;
+        assert_eq!(found["listeners"], json!([]));
+        assert_eq!(found["warnings"].as_array().unwrap().len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
 fn session_actions_validate_selectors_titles_and_retained_sessions() -> Result<(), String> {
     let mut f = Fixture::new()?;
     let mut raw = f.service.raw_config()?;

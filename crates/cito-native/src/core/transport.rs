@@ -1224,6 +1224,7 @@ impl HubClient {
         let mut value = value.clone();
         if let Some(fields) = value.as_object_mut() {
             fields.remove("server_now_ms");
+            fields.remove("directory_kv_revision");
         }
         let data = STANDARD.encode(serde_json::to_vec(&value).map_err(|e| e.to_string())?);
         self.rpc(
@@ -1285,8 +1286,10 @@ impl HubClient {
                     )
                     .map_err(|e| e.to_string())?;
                 // KV also carries arbitrary bytes and non-registration JSON.
-                if let Ok(row) = serde_json::from_slice::<Value>(&data) {
+                if let Ok(mut row) = serde_json::from_slice::<Value>(&data) {
                     if row["listener_id"].as_str().is_some_and(|id| !id.is_empty()) {
+                        // The revision belongs to the KV envelope, never its payload.
+                        row["directory_kv_revision"] = item["revision"].clone();
                         rows.push(row);
                     }
                 }

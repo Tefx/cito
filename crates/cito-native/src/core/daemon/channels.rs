@@ -297,6 +297,16 @@ fn channel_rpc(action: &Value) -> Result<&'static str, String> {
     }
 }
 
+// Inventory and legacy forms carry text. The target schema, not the form,
+// determines the value type used for comparison and for the plugin request.
+fn channel_value(field: &Value, value: &Value) -> Value {
+    match (field["type"].as_str(), value.as_str()) {
+        (Some("boolean"), Some("true")) => Value::Bool(true),
+        (Some("boolean"), Some("false")) => Value::Bool(false),
+        _ => value.clone(),
+    }
+}
+
 fn run_channel_action(
     slot: &HubClient,
     plugins: &LoadedPlugins,
@@ -310,6 +320,7 @@ fn run_channel_action(
     let target_revision = slot.channel_authority_revision();
     let target_inventory = (source.is_some()
         || action.get("expected_channel_binding").is_some()
+        || action.get("expected_service_config_generation").is_some()
         || action["values"].is_object())
     .then(|| slot.observe_channels())
     .transpose()?;
@@ -326,6 +337,13 @@ fn run_channel_action(
             );
         }
     }
+    if let Some(expected) = action.get("expected_service_config_generation") {
+        if !expected.is_string()
+            || !target.is_some_and(|row| *expected == row["service_config_generation"])
+        {
+            return Err("CHANNEL_AUTHORITY_MISMATCH: Channel service configuration changed. Review it before retrying.".into());
+        }
+    }
     let mut source_revision = None;
     if let Some(source) = source {
         let revision = source.channel_authority_revision();
@@ -336,11 +354,24 @@ fn run_channel_action(
         if !source.channel_rpc_current() || revision != current {
             return Err("CHANNEL_AUTHORITY_MISMATCH: Reuse source authorization changed".into());
         }
-        let binding = target
+        let conflict = "CONFLICT: The selected reusable binding changed. Review it before linking.";
+        let row = target
             .filter(|row| row["service_identity"] == action["expected_service_identity"])
-            .and_then(|row| reusable_binding(row, &observed))
-            .filter(|binding| binding["values"] == action["values"])
-            .ok_or("CONFLICT: The selected reusable binding changed. Review it before linking.")?;
+            .ok_or(conflict)?;
+        let binding = reusable_binding(row, &observed).ok_or(conflict)?;
+        let mut submitted = action["values"].clone();
+        let mut offered = binding["values"].clone();
+        for field in row["fields"].as_array().into_iter().flatten() {
+            let key = string(field, "key");
+            for values in [&mut submitted, &mut offered] {
+                if let Some(value) = values.get_mut(key) {
+                    *value = channel_value(field, value);
+                }
+            }
+        }
+        if submitted != offered {
+            return Err(conflict.into());
+        }
         params = json!({"scope":"user","enabled":true,"expected_service_identity":action["expected_service_identity"],
             "expected_authority":action["expected_authority"],"display_label":binding["display_label"]});
         source_revision = Some((source, current));
@@ -356,6 +387,7 @@ fn run_channel_action(
         for field in fields {
             let key = string(field, "key");
             if let Some(value) = values.get(key) {
+                let value = channel_value(field, value);
                 if field["scope"] == "hub" {
                     if action["scope"] == "user" {
                         return Err(
@@ -363,9 +395,9 @@ fn run_channel_action(
                                 .into(),
                         );
                     }
-                    hub_config.insert(key.into(), value.clone());
+                    hub_config.insert(key.into(), value);
                 } else {
-                    user_config.insert(key.into(), value.clone());
+                    user_config.insert(key.into(), value);
                 }
             }
         }
@@ -414,8 +446,13 @@ fn run_channel_action(
     }
     if let Some(fields) = params.as_object_mut() {
         fields.remove("expected_reuse_source");
-        if let Some(expected) = action.get("expected_channel_binding") {
-            fields.insert("expected_channel_binding".into(), expected.clone());
+        for key in [
+            "expected_channel_binding",
+            "expected_service_config_generation",
+        ] {
+            if let Some(expected) = action.get(key) {
+                fields.insert(key.into(), expected.clone());
+            }
         }
     }
     let result = slot.rpc(rpc, &params)?;

@@ -26,6 +26,7 @@ pub(in crate::core::daemon) struct LoginRequest {
     pub(super) received_at: Instant,
     pub(super) profile: Value,
     mode: RequestedLoginMode,
+    expected_profile_generation: Option<Value>,
     intent: Mutex<Option<LoginIntent>>,
 }
 
@@ -45,7 +46,18 @@ impl LoginRequest {
             }
             Some(_) => return Err("INVALID_INPUT: Unknown login mode".into()),
         };
-        let profile = login_profile(path, hub)?;
+        let profile = match login_profile(path, hub) {
+            Err(error)
+                if action.get("expected_profile_generation").is_some()
+                    && action_error_code(&error) == Some(ErrorCode::NotFound) =>
+            {
+                return Err(super::super::mcp::STALE_HUB.into())
+            }
+            other => other?,
+        };
+        if profile["authMode"] != "oidc" && action.get("expected_profile_generation").is_some() {
+            return Err(super::super::mcp::STALE_HUB.into());
+        }
         if profile["authMode"] != "oidc" {
             return Err("INVALID_INPUT: Hub does not use OIDC sign-in".into());
         }
@@ -53,6 +65,7 @@ impl LoginRequest {
             received_at,
             profile,
             mode,
+            expected_profile_generation: action.get("expected_profile_generation").cloned(),
             intent: Mutex::new(Some(if action["action"] == "switch_account" {
                 LoginIntent::SelectAccount
             } else {
@@ -64,7 +77,10 @@ impl LoginRequest {
     // Upgrade the pending request in place. Once the worker has sealed its
     // outcome a new switch needs its own request, not a coalesced receipt.
     pub(in crate::core::daemon) fn coalesce(&self, action: &Value) -> bool {
-        if validate_action_flags(action).is_err() {
+        if validate_action_flags(action).is_err()
+            || self.expected_profile_generation.as_ref()
+                != action.get("expected_profile_generation")
+        {
             return false;
         }
         let mut intent = self.intent.lock().unwrap();
@@ -159,6 +175,7 @@ pub(super) fn run_login(
         profile: config,
         mode,
         intent,
+        ..
     }: &LoginRequest,
 ) -> Result<Value, String> {
     let cli = !matches!(mode, RequestedLoginMode::Companion);
@@ -197,7 +214,11 @@ pub(super) fn run_login(
             Ok(())
         };
         if hub_enabled(config) {
-            check_profile()?;
+            let target = crate::support::publication_target(&config_path)?;
+            crate::core::config::with_config_lock(&target, || {
+                s.check_profile_generation(action, &s.raw_config()?, &hub)?;
+                check_profile()
+            })?;
         } else if cli {
             return Err(
                 "HUB_DISABLED: Hub is disabled. Enable it explicitly before signing in.".into(),
@@ -205,6 +226,7 @@ pub(super) fn run_login(
         } else {
             // The companion's explicit Sign In action also enables the Hub.
             s.mutate_config(|raw| {
+                s.check_profile_generation(action, raw, &hub)?;
                 check_profile()?;
                 set_profile_enabled(&s, raw, &hub, true)
             })?;

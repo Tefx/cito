@@ -4,7 +4,7 @@ use crate::core::{
         available_hub_name, canonicalize_hub_aliases, merge_hub_config, normalize_saved_hub_auth,
         unique_hub_at_endpoint, valid_advertised_name, validate_hub_draft, HubNameUse,
     },
-    identity::{os_host_name, resolve_explicit_hub_name, string},
+    identity::{resolve_explicit_hub_name, string},
 };
 use serde_json::{json, Value};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
@@ -131,8 +131,12 @@ pub(super) fn tailscale_advertised_host() -> Option<String> {
     cached.1.clone()
 }
 
+pub(super) fn unspecified_bind(bind: &str) -> bool {
+    bind.is_empty() || bind.parse::<IpAddr>().is_ok_and(|ip| ip.is_unspecified())
+}
+
 pub(super) fn advertised_hub_host(bind: &str) -> String {
-    if !matches!(bind, "" | "0.0.0.0" | "::") {
+    if !unspecified_bind(bind) {
         return bind.into();
     }
     if let Some(host) = tailscale_advertised_host() {
@@ -142,7 +146,7 @@ pub(super) fn advertised_hub_host(bind: &str) -> String {
 }
 
 pub(super) fn lan_advertised_host(bind: &str) -> String {
-    if !matches!(bind, "" | "0.0.0.0" | "::") {
+    if !unspecified_bind(bind) {
         return bind.into();
     }
     // A UDP connect selects the default route's source IPv4 without sending traffic.
@@ -244,18 +248,8 @@ pub(super) fn classify_host(
     if let Ok(ip) = host.parse() {
         return Ok(reaches(address.ip(), ip));
     }
-    let hostname = os_host_name();
-    let matches = |s: &str| host.eq_ignore_ascii_case(s.trim_end_matches('.'));
-    if !(matches("localhost")
-        || matches(&hostname)
-        || matches(&format!("{}.local", hostname.trim_end_matches(".local")))
-        // A MagicDNS self-invite can arrive before the first probe completes.
-        // Still require the resolved address to reach this listener below.
-        || host.to_ascii_lowercase().ends_with(".ts.net")
-        || tailscale_advertised_host().as_deref().is_some_and(matches))
-    {
-        return Ok(false);
-    }
+    // Any same-port DNS alias can resolve to the shared listener. The daemon
+    // resolves these lookups outside the service and publication locks.
     Err(HostLookup(host.to_owned(), address))
 }
 

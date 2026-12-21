@@ -692,7 +692,11 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             if s.host_server.as_ref().map(|server| server.address) != address {
                 return Err("STALE_GENERATION: Shared Hub changed during discovery; retry".into());
             }
-            if s.raw_config()? != before {
+            let current = s.raw_config()?;
+            if let Some(name) = edited_hub(&submitted) {
+                s.check_profile_generation(action, &current, &name)?;
+            }
+            if current != before {
                 return Err("INVALID_INPUT: Configuration changed during discovery; retry".into());
             }
             s.host_checks = current_checks;
@@ -937,18 +941,20 @@ pub(super) fn mutating_action(action: &Value) -> bool {
 }
 
 fn authority_bound_action(action: &Value) -> bool {
-    matches!(
-        string(action, "op"),
-        "listen_session"
-            | "unlisten_session"
-            | "unlisten_all"
-            | "set_auto_listen"
-            | "set_listen_mode"
-            | "set_human_device"
-            | "cli_human_device"
-            | "human_inbox_update"
-            | "set_scope"
-    )
+    (action["op"] == "rename_session"
+        && (action.get("expected_authority").is_some() || action.get("expected_binding").is_some()))
+        || matches!(
+            string(action, "op"),
+            "listen_session"
+                | "unlisten_session"
+                | "unlisten_all"
+                | "set_auto_listen"
+                | "set_listen_mode"
+                | "set_human_device"
+                | "cli_human_device"
+                | "human_inbox_update"
+                | "set_scope"
+        )
 }
 
 impl DaemonService {

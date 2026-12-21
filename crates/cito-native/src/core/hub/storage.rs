@@ -73,6 +73,16 @@ impl HubEngine {
             for sql in ["CREATE INDEX IF NOT EXISTS idx_hub_signals_subject_seq ON hub_signals(subject,seq)","CREATE INDEX IF NOT EXISTS idx_hub_signals_signal_id ON hub_signals(signal_id)"]{c.execute(sql,&[])?;}
             c.execute("CREATE INDEX IF NOT EXISTS idx_hub_kv_principal ON hub_kv(principal_id)", &[])?;
             c.execute("INSERT OR IGNORE INTO hub_meta(key,int_val) VALUES('kv_seq',0)",&[])?;
+            if !c.query("PRAGMA table_info(hub_plugin_services)", &[])?.iter().any(|col| col["name"] == "config_generation") {
+                c.execute("ALTER TABLE hub_plugin_services ADD COLUMN config_generation TEXT;
+                    UPDATE hub_plugin_services SET config_generation=lower(hex(randomblob(16)))", &[])?;
+            }
+            // A previous-version writer can share this WAL. Keep credential rotation
+            // atomic even when its statement knows nothing about the generation.
+            c.execute("CREATE TRIGGER IF NOT EXISTS hub_service_installed AFTER INSERT ON hub_plugin_services WHEN NEW.config_generation IS NULL BEGIN
+                UPDATE hub_plugin_services SET config_generation=lower(hex(randomblob(16))) WHERE plugin_id=NEW.plugin_id; END;
+                CREATE TRIGGER IF NOT EXISTS hub_service_replaced AFTER UPDATE OF config_json ON hub_plugin_services WHEN NEW.config_json!=OLD.config_json BEGIN
+                UPDATE hub_plugin_services SET config_generation=lower(hex(randomblob(16))) WHERE plugin_id=NEW.plugin_id; END;", &[])?;
             c.execute("DROP INDEX IF EXISTS idx_hub_channel_deliveries_ext_msg", &[])?;
             let delivery_columns = c.query("PRAGMA table_info(hub_channel_deliveries)", &[])?;
             if !delivery_columns.iter().any(|col| col["name"] == "outcome_ms") {

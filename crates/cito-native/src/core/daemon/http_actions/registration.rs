@@ -19,7 +19,10 @@ fn action_binding(
         Some("set_human_device" | "cli_human_device")
     ) {
         local_node(state, slot, "human", "default")?
-    } else if action["op"] == "unlisten_session" {
+    } else if matches!(
+        action["op"].as_str(),
+        Some("unlisten_session" | "rename_session")
+    ) {
         let row = local_node(
             state,
             slot,
@@ -133,11 +136,28 @@ pub(in crate::core::daemon) fn hub_control(
         return Err("INVALID_INPUT: Invalid scope".into());
     }
     for attempt in 0..3 {
-        let (mut row, rev) = slot
-            .kv_get(id)?
-            .ok_or("LISTENER_NOT_FOUND: Session is no longer listening")?;
+        let (mut row, rev) =
+            slot.kv_get(id)?
+                .ok_or(if action.get("expected_scope_generation").is_some() {
+                    "STALE_GENERATION: The Directory registration was removed"
+                } else {
+                    "LISTENER_NOT_FOUND: Session is no longer listening"
+                })?;
         if !row.is_object() {
             return Err("INVALID_INPUT: Listener must be an object".into());
+        }
+        if action
+            .get("expected_scope_generation")
+            .is_some_and(|expected| {
+                *expected != super::super::projection::scope_generation(id, rev)
+                    || row["listener_id"] != id
+                    || !crate::core::auth::principal_matches(
+                        string(&row, "principal_id"),
+                        &slot.identity,
+                    )
+            })
+        {
+            return Err("STALE_GENERATION: The Directory registration changed".into());
         }
         if row["harness"] == "human" {
             return human_update(
@@ -242,8 +262,10 @@ impl DaemonService {
         {
             return Err("INVALID_INPUT: Missing captured Hub or target binding".into());
         }
-        let slot = self.slot(string(action, "hub"))?;
-        if !self.hub_authority_matches(slot, expected) {
+        if !self
+            .slot(string(action, "hub"))
+            .is_ok_and(|slot| self.hub_authority_matches(slot, expected))
+        {
             return Err(super::super::mcp::STALE_HUB.into());
         }
         if channel_mutation
@@ -322,6 +344,18 @@ impl DaemonService {
         let op = string(action, "op");
         let mut detaches = Detaches::default();
         match op {
+            "rename_session" => {
+                let harness = string(action, "harness");
+                let session = string(action, "session_id");
+                super::super::mcp::validate_agent_session(harness, session)?;
+                let title = string(action, "title");
+                self.state.set_custom_title(harness, session, title)?;
+                // The title is durable. Propagate it only after dropping the registration guard.
+                Ok(ToolCall::PropagateTitle {
+                    caller: action.clone(),
+                    title: title.into(),
+                })
+            }
             "set_human_device" => {
                 let id = self.session_node_id(&hub, "human", "default")?;
                 let removed = detaches.retire(self, &hub, &id, "user")?;
@@ -653,6 +687,10 @@ fn companion_listen_rejects_missing_and_replaced_authority_before_enrollment() -
         Ok(())
     })?;
     s.reload_slots()?;
+    assert_eq!(
+        s.validate_companion_action(&listen).unwrap_err(),
+        super::super::mcp::STALE_HUB
+    );
     s.mutate_config(|raw| {
         raw["hubs"]["work"]["enabled"] = json!(true);
         Ok(())

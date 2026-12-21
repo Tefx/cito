@@ -377,6 +377,25 @@ fn outbound_activity_scopes_membership_counts_and_clear_by_normalized_authority(
 }
 
 #[test]
+fn later_agent_admission_replaces_only_the_matching_sent_activity() -> Result<(), String> {
+    let f = Fixture::new()?;
+    f.state.db.execute("INSERT INTO local_outbound_activity(hub,signal_id,hub_url,principal_id,listener_id,target_public_id,target_user,target_harness,target_title,from_user,from_host_name,message,created_at) VALUES('local','echo','local://','none#alice','c_1','agent','alice','agent','Review','alice','host','hello','now')", &[])?;
+    assert_eq!(
+        f.state.query_activity("all", "", "")?.rows[0]["outbound"],
+        1
+    );
+    let mut echo = signal("echo", "none#alice", 1);
+    echo["from"]["harness"] = json!("human");
+    assert!(admit(&f, &echo, 42)?);
+    let page = f.state.query_activity("all", "", "")?;
+    assert_eq!(page.total, 1);
+    assert_eq!(page.rows[0]["state"], "RECEIVED");
+    assert_eq!(f.state.activity_counts()?, (1, 0));
+    assert_eq!(f.state.unread_count("local", "c_1", false)?, 1);
+    Ok(())
+}
+
+#[test]
 fn agent_to_agent_activity_is_visible_but_not_human_unread() -> Result<(), String> {
     let f = Fixture::new()?;
     assert!(admit(&f, &signal("agent-inbox", "none#bob", 1), 1)?);

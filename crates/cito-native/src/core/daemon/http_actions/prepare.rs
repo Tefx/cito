@@ -205,6 +205,18 @@ impl DaemonService {
             }
             _ => {}
         }
+        if action.get("expected_profile_generation").is_some()
+            && matches!(
+                op,
+                "hub_action"
+                    | "setup_toggle_hub"
+                    | "setup_remove_hub"
+                    | "setup_reorder_hub"
+                    | "setup_set_default_hub"
+            )
+        {
+            self.check_profile_generation(action, &self.raw_config()?, action_hub(action)?)?;
+        }
         if matches!(op, "hub_action" | "setup_toggle_hub") {
             let hub = action_hub(action)?;
             if op == "setup_toggle_hub" && !action["enabled"].is_boolean() {
@@ -252,6 +264,26 @@ impl DaemonService {
                 "INVALID_INPUT: This Mac device edits require the captured Hub and local binding"
                     .into(),
             );
+        }
+        if op == "rename_session"
+            && (action.get("expected_authority").is_some()
+                || action.get("expected_binding").is_some())
+        {
+            let hub = action_hub(action)?;
+            if !action["expected_authority"].is_object()
+                || !action["expected_binding"].is_object()
+                || !action["listener_id"].is_string()
+            {
+                return Err(
+                    "INVALID_INPUT: Rename requires the captured Hub and local binding".into(),
+                );
+            }
+            return Ok(ToolCall::RegistrationEdit {
+                action: action.clone(),
+                hubs: vec![hub.to_owned()],
+                ui_generation,
+                expected_profile: None,
+            });
         }
         if (matches!(op, "cli_human_device" | "set_human_device") && action["attach"] == false)
             || matches!(
@@ -402,6 +434,7 @@ impl DaemonService {
                     string(action, "action") != "disconnect"
                 };
                 self.mutate_config(|v| {
+                    self.check_profile_generation(action, v, &hub)?;
                     if !enabled {
                         check_last_enabled_hub(v, &hub)?;
                     }
@@ -460,6 +493,7 @@ impl DaemonService {
                     }
                 } else {
                     self.mutate_config(|v| {
+                        self.check_profile_generation(action, v, &hub)?;
                         if v["hubs"].get(&hub).is_none() {
                             return Err("NOT_FOUND: Unknown hub".into());
                         }
@@ -511,6 +545,7 @@ impl DaemonService {
             "setup_reorder_hub" | "setup_set_default_hub" => {
                 let hub = action_hub(action)?;
                 self.mutate_config(|v| {
+                    self.check_profile_generation(action, v, hub)?;
                     let (_, hubs, _) =
                         crate::core::config::try_normalize_existing_config(Some(&v.to_string()))?;
                     // Use the inventory Settings displayed, including the implicit local Hub.
@@ -726,7 +761,7 @@ impl DaemonService {
             }
             _ => return Err(format!("INVALID_INPUT: Unknown UI action: {op}")),
         }
-        if op == "setup_set_default_hub" {
+        if matches!(op, "setup_set_default_hub" | "setup_reorder_hub") {
             let reload = self.reload_current();
             return Ok(ToolCall::Ready(committed_projection(
                 json!({"ok":true}),

@@ -42,7 +42,9 @@ pub(super) fn run_directory_action(
                 && guard.directory_open
                 && guard.directory_request == request
             {
-                guard.emit(json!({"op":"error","error":error,"source_op":action["op"],"request_id":action["request_id"],"hub":action["hub"]}));
+                let mut frame = json!({"op":"error","ok":false,"committed":false,"error":error,"source_op":action["op"],"request_id":action["request_id"],"hub":action["hub"]});
+                correlate_receipt(&mut frame, action, action["hub"].as_str(), Value::Null);
+                guard.emit(frame);
                 guard.push_ui();
             }
         }
@@ -164,7 +166,24 @@ impl DaemonService {
         )?;
         frame["local_candidates"] = json!(local_candidates);
         frame["local_candidate_total"] = json!(local_candidate_total);
-        self.project_activity_from(&mut frame, &self.address_book(), &samples)?;
+        let continuation = match action.get("activity_offset") {
+            Some(value) if action["mode"] == "activity" => {
+                match value
+                    .as_u64()
+                    .ok_or("INVALID_INPUT: Invalid Activity offset")?
+                {
+                    0 => None,
+                    offset => Some((
+                        offset,
+                        action["activity_snapshot"]
+                            .as_str()
+                            .ok_or("INVALID_INPUT: Activity continuation requires a snapshot")?,
+                    )),
+                }
+            }
+            _ => None,
+        };
+        self.project_activity_from(&mut frame, &self.address_book(), &samples, continuation)?;
         // /control retains its legacy warning page. A failed Find is not a
         // replacement page for the companion, even if Activity was readable.
         let mut projection = if let Some(error) = query_error {

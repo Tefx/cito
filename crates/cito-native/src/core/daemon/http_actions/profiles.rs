@@ -206,6 +206,7 @@ pub(super) fn save_hub_base(
     let Some(original) = edited_hub(action) else {
         return checked(&Value::Null);
     };
+    service.check_profile_generation(action, before, &original)?;
     if let Some(source) = hubs.get(&original) {
         return checked(source);
     }
@@ -491,6 +492,7 @@ impl DaemonService {
                     "discovered_name",
                     "request_id",
                     "expected_url",
+                    "expected_profile_generation",
                     "expected_name",
                     "trust_url",
                     "token_url",
@@ -660,6 +662,7 @@ impl DaemonService {
             .to_value();
         }
         let commit = |raw: &mut Value| {
+            self.check_profile_generation(action, raw, &original)?;
             if before != raw {
                 return Err("INVALID_INPUT: Configuration changed during discovery; retry".into());
             }

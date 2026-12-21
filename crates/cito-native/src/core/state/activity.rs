@@ -1,7 +1,10 @@
 //! Activity persistence transitions; HTTP/UI callers only select operations and project results.
 use super::*;
 use sha2::{Digest, Sha256};
-use std::{borrow::Cow, collections::HashSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, HashSet},
+};
 
 pub(in crate::core) struct ActivityPage {
     pub rows: Vec<Value>,
@@ -12,6 +15,8 @@ pub(in crate::core) struct ActivityPage {
     pub snapshot: String,
     pub mark_read_snapshot: Option<String>,
     pub clear_history_snapshot: Option<String>,
+    pub mark_read_hubs: BTreeSet<String>,
+    pub clear_history_hubs: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -174,6 +179,20 @@ fn activity_membership(filter: &str, hub: &str, query: &str) -> Sha256 {
     digest
 }
 
+fn activity_identity(row: &Value) -> String {
+    json!([
+        row["outbound"],
+        row["activity_row_id"],
+        row["hub"],
+        row["signal_id"],
+        row["listener_id"],
+        row["seq"],
+        row["hub_url"],
+        row["principal_id"]
+    ])
+    .to_string()
+}
+
 fn add_activity_member(digest: &mut Sha256, row: &Value) {
     digest.update(
         json!([
@@ -211,17 +230,7 @@ impl ProtectedMembership {
             self.history = None;
             return false;
         }
-        let key = json!([
-            row["outbound"],
-            row["activity_row_id"],
-            row["hub"],
-            row["signal_id"],
-            row["listener_id"],
-            row["seq"],
-            row["hub_url"],
-            row["principal_id"]
-        ])
-        .to_string();
+        let key = activity_identity(row);
         if let Some(history) = &mut self.history {
             history.update(&key);
         }
@@ -256,33 +265,54 @@ fn is_human_unread(row: &Value) -> bool {
 }
 
 impl LocalState {
+    #[cfg(test)]
     pub(in crate::core) fn query_activity(
         &self,
         filter: &str,
         hub: &str,
         query: &str,
     ) -> Result<ActivityPage, String> {
+        self.query_activity_page(filter, hub, query, None)
+    }
+
+    pub(in crate::core) fn query_activity_page(
+        &self,
+        filter: &str,
+        hub: &str,
+        query: &str,
+        continuation: Option<(u64, &str)>,
+    ) -> Result<ActivityPage, String> {
         let query = query.trim().to_lowercase();
         self.db.read(|c| {
-            let limits = c.query("SELECT (SELECT COALESCE(MAX(rowid),0) FROM local_signals) AS received,(SELECT COALESCE(MAX(id),0) FROM local_outbound_activity) AS sent", &[])?;
-            let ceiling = (limits[0]["received"].as_i64().unwrap_or_default(), limits[0]["sent"].as_i64().unwrap_or_default());
             let scope = self.activity_scope()?;
+            let (offset, ceiling) = match continuation {
+                Some((offset, token)) => (offset, scope.validate_activity_snapshot(token)?.0),
+                None => {
+                    let limits = c.query("SELECT (SELECT COALESCE(MAX(rowid),0) FROM local_signals) AS received,(SELECT COALESCE(MAX(id),0) FROM local_outbound_activity) AS sent", &[])?;
+                    (0, (limits[0]["received"].as_i64().unwrap_or_default(), limits[0]["sent"].as_i64().unwrap_or_default()))
+                }
+            };
             let snapshot = scope.activity_snapshot(ceiling);
             let selection = (filter, hub, query.as_str());
             let mut membership = activity_membership(filter, hub, &query);
             let mut protected = ProtectedMembership::new(&snapshot, selection);
             let mut rows = Vec::new();
+            let mut mark_read_hubs = BTreeSet::new();
+            let mut clear_history_hubs = BTreeSet::new();
             let (mut total, mut unread) = (0, 0);
             // Bind the entire filtered membership, not just the displayed page.
             visit_activity(&scope, c, selection, ceiling, "", |row| {
                 let is_unread = is_human_unread(&row);
                 add_activity_member(&mut membership, &row);
-                protected.add(&scope, &row, is_unread);
+                let eligible = protected.add(&scope, &row, is_unread);
+                let name = string(&row, "hub");
+                if eligible && !mark_read_hubs.contains(name) { mark_read_hubs.insert(name.to_owned()); }
+                if protected.history.is_some() && !clear_history_hubs.contains(name) { clear_history_hubs.insert(name.to_owned()); }
                 total += 1;
                 unread += u64::from(is_unread);
-                if rows.len() < 80 {
+                if total > offset && rows.len() < 80 {
                     // The outer statement pins the read snapshot while we fetch this page row.
-                    rows.extend(c.query(
+                    let mut item = c.query(
                         if row["outbound"] == 1 {
                             "SELECT hub,signal_id,listener_id,hub_url,principal_id,from_user,from_host_name,
                                     target_public_id,target_harness,target_user,target_title,message,in_reply_to,created_at,1 AS outbound
@@ -293,7 +323,9 @@ impl LocalState {
                                     state,held_reason,acknowledged_at_ms FROM local_signals WHERE rowid=?"
                         },
                         std::slice::from_ref(&row["activity_row_id"]),
-                    )?);
+                    )?.pop().ok_or("STATE_ERROR: Activity row missing")?;
+                    if eligible { item["row_generation"] = json!(scope.row_generation(&row)); }
+                    rows.push(item);
                 }
                 Ok(())
             })?;
@@ -303,13 +335,19 @@ impl LocalState {
                 .then(|| protected.seal(ActivityBulk::ClearHistory))
                 .flatten()
                 .map(|seal| format!("{snapshot}:{seal}"));
+            let snapshot = format!("{snapshot}:{:x}", membership.finalize());
+            if continuation.is_some_and(|(_, token)| token != snapshot) {
+                return Err("STALE_GENERATION: Activity page changed. Refresh the list.".into());
+            }
             Ok(ActivityPage {
                 rows,
+                mark_read_hubs,
+                clear_history_hubs,
                 total,
                 unread,
                 eligible_unread: protected.eligible_unread,
                 skipped_unread: unread - protected.eligible_unread,
-                snapshot: format!("{snapshot}:{:x}", membership.finalize()),
+                snapshot,
                 mark_read_snapshot,
                 clear_history_snapshot,
             })
@@ -345,6 +383,10 @@ impl LocalState {
 }
 
 impl ActivityScope {
+    fn row_generation(&self, row: &Value) -> String {
+        hash(&format!("{}:{}", self.epoch, activity_identity(row)))
+    }
+
     fn activity_snapshot(&self, ceiling: (i64, i64)) -> String {
         format!(
             "{},{}:{}",
@@ -491,6 +533,10 @@ impl LocalState {
     ) -> Result<(), String> {
         let hub = optional_string(action, "hub")?;
         let query = optional_string(action, "query")?;
+        let expected = action.get("expected_row_generation");
+        if expected.is_some() && (bulk || !action["signal_id"].is_string()) {
+            return Err("INVALID_INPUT: A row generation requires an exact signal".into());
+        }
         let exact = if bulk {
             HashSet::new()
         } else {
@@ -514,11 +560,20 @@ impl LocalState {
                 "",
                 |row| {
                     if bulk || exact.contains(&(string(&row, "hub"), string(&row, "signal_id"))) {
+                        if expected.is_some_and(|token| {
+                            !scope.row_authority_is_current(&row)
+                                || *token != scope.row_generation(&row)
+                        }) {
+                            return Err("STALE_GENERATION: Activity message changed".into());
+                        }
                         changes.add(&row, true);
                     }
                     Ok(())
                 },
             )?;
+            if expected.is_some() && changes.received.is_empty() {
+                return Err("STALE_GENERATION: Activity message no longer unread".into());
+            }
             changes
                 .apply(c, host_id, ActivityBulk::MarkRead)
                 .map(|_| ())

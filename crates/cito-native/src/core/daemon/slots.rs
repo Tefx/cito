@@ -1,6 +1,35 @@
 //! Hub profile reconciliation, authority lifetimes and health observations.
 use super::*;
 
+// The saved profile outlives the slot. Track its observed incarnation separately
+// so even a disabled profile and an edit followed by a revert invalidate old forms.
+pub(super) struct ProfileRevision {
+    fingerprint: String,
+    generation: String,
+}
+
+fn profile_inventory(raw: &Value) -> String {
+    let names = raw["hubs"]
+        .as_object()
+        .into_iter()
+        .flat_map(|profiles| profiles.keys())
+        .collect::<Vec<_>>();
+    crate::core::identity::hash(
+        &json!([
+            raw["user"],
+            raw["default_hub"],
+            raw["defaultHub"],
+            raw["hub_order"],
+            names
+        ])
+        .to_string(),
+    )
+}
+
+fn profile_fingerprint(raw: &Value, name: &str, inventory: &str) -> String {
+    crate::core::identity::hash(&json!([inventory, name, raw["hubs"][name]]).to_string())
+}
+
 fn jwt_exp(token: &str) -> Option<u64> {
     crate::core::login::unverified_payload(token).ok()?["exp"]
         .as_f64()
@@ -21,6 +50,37 @@ impl DaemonService {
     pub(super) fn hub_authority_epoch(&self, name: &str) -> u64 {
         self.hub_control(name)
             .map_or(1, |c| c.authority_epoch.max(1))
+    }
+
+    pub(super) fn profile_generation(&self, name: &str) -> Option<String> {
+        let revision = self.hub_control(name)?.profile.as_ref()?;
+        let instance = self.slots.get(name).map(|slot| slot.authority_id.as_ref());
+        Some(crate::core::identity::hash(
+            &json!([revision.generation, instance]).to_string(),
+        ))
+    }
+
+    pub(super) fn check_profile_generation(
+        &self,
+        action: &Value,
+        raw: &Value,
+        name: &str,
+    ) -> Result<(), String> {
+        if let Some(expected) = action.get("expected_profile_generation") {
+            if !self
+                .hub_control(name)
+                .and_then(|c| c.profile.as_ref())
+                .is_some_and(|p| {
+                    p.fingerprint == profile_fingerprint(raw, name, &profile_inventory(raw))
+                        && self
+                            .profile_generation(name)
+                            .is_some_and(|token| *expected == token)
+                })
+            {
+                return Err(mcp::STALE_HUB.into());
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn hub_authority(&self, slot: &HubClient) -> Value {
@@ -353,6 +413,7 @@ impl DaemonService {
         }
         // Settle non-admissible profiles first: a single file edit can hand a
         // live endpoint to a sibling that sorts before its previous owner.
+        let inventory = profile_inventory(&raw);
         let mut candidates = Vec::with_capacity(hubs.len());
         for (name, mut hub) in hubs {
             let file_url = hub["url"].clone();
@@ -374,6 +435,17 @@ impl DaemonService {
                 .or_default()
                 .control
                 .get_or_insert_with(HubControl::default);
+            let fingerprint = profile_fingerprint(&raw, &name, &inventory);
+            if control
+                .profile
+                .as_ref()
+                .is_none_or(|p| p.fingerprint != fingerprint)
+            {
+                control.profile = Some(ProfileRevision {
+                    fingerprint,
+                    generation: random_uuid_v4(),
+                });
+            }
             // Profile authority outlives a connected slot. Only a static token
             // in active use is an authority coordinate not already in the DTO.
             let fingerprint = hub["token"]

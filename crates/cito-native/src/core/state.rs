@@ -557,6 +557,13 @@ impl LocalState {
                 if already_acked { acked.clone() } else { Value::Null },
                 current["hub_url"].clone(), current["principal_id"].clone(), json!(signal["remote_ingress"].as_bool())
             ])?;
+            // The recipient can enroll here after the sender recorded remote history.
+            // The incoming copy now owns Activity as well as delivery and ACK state.
+            if changed > 0 && signal["from"]["harness"] == "human" {
+                if let Some(sent) = c.query("SELECT id,hub_url,principal_id FROM local_outbound_activity WHERE hub=? AND signal_id=? AND listener_id=?", &[json!(hub), signal["signal_id"].clone(), current["listener_id"].clone()])?.first().filter(|sent| signal_matches_listener(sent, &current)) {
+                    c.execute("DELETE FROM local_outbound_activity WHERE id=?", std::slice::from_ref(&sent["id"]))?;
+                }
+            }
             if changed > 0 && !stale && !already_acked && current["harness"] != "human" {
                 c.execute("UPDATE local_listeners SET last_activity_at_ms=MAX(COALESCE(last_activity_at_ms,0),?) WHERE hub=? AND listener_id=?", &[json!(now_ms()),json!(hub),listener["listener_id"].clone()])?;
             }

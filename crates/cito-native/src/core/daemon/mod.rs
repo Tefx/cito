@@ -103,6 +103,7 @@ fn same_profile_authority(before: &Value, after: &Value) -> bool {
 struct HubControl {
     authority_epoch: u64,
     static_token_hash: Option<String>,
+    profile: Option<slots::ProfileRevision>,
     login_cancelled_at: Option<Instant>,
     login: Option<Arc<InteractiveLogin>>,
     recovery: Option<OidcRecovery>,

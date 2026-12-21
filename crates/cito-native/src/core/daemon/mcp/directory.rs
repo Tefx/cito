@@ -211,6 +211,17 @@ impl HubAccess {
         };
         let mut groups = BTreeMap::<_, Vec<DirectoryCandidate>>::new();
         let mut warnings = Vec::new();
+        if let Err(error) = route {
+            use crate::core::mcp_protocol::HubConstraintError;
+            let message = match error {
+                HubConstraintError::UnknownOrAmbiguous => {
+                    "Unknown, disabled or ambiguous Hub filter"
+                }
+                HubConstraintError::Conflict => "Conflicting Hub filters",
+            };
+            warnings
+                .push(json!({"hub":args["hub"].as_str().unwrap_or_default(),"message":message}));
+        }
         let mut retry_auth = false;
         let mut snapshots = thread::scope(|scope| {
             let workers: Vec<_> = self

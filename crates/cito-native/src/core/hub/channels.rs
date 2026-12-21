@@ -104,6 +104,11 @@ impl HubEngine {
         // Pairing redemption and another Mac's edits can race the daemon's read.
         // Compare the same row that channel_list projects, inside the write transaction.
         let check_binding = |c: &Connection| -> Result<(), String> {
+            if let Some(expected) = p.get("expected_service_config_generation") {
+                if !expected.is_string() || *expected != service_config_generation(c, id)? {
+                    return Err("CHANNEL_AUTHORITY_MISMATCH: Channel service configuration changed. Review it before retrying.".into());
+                }
+            }
             if let Some(expected) = p.get("expected_channel_binding") {
                 let (cfg, health) = service(c, id)?;
                 let binding = channel_binding(c, id, pid)?.unwrap_or(Value::Null);
@@ -595,6 +600,10 @@ impl HubEngine {
                     }
                 }
                 channel["channel_binding_revision"] = json!(channel_binding_revision(plugin, &cfg, &health, &binding, &pair, is_admin));
+                channel["expires_at_ms"] = pair["expires_at_ms"].clone();
+                if can_configure_hub {
+                    channel["service_config_generation"] = service_config_generation(c, &plugin.id)?;
+                }
                 bytes += channel.to_string().len() + 1;
                 if bytes >= MAX_RPC_BYTES {
                     return Err("RESOURCE_LIMIT: Channel inventory exceeds response frame budget".into());

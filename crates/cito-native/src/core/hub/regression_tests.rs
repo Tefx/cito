@@ -768,6 +768,14 @@ fn mcp_app_poll_is_read_only_and_only_reports_acks_for_the_selected_inbox() -> R
         "UPDATE hub_signals SET created_ms=0 WHERE signal_id=?",
         std::slice::from_ref(&expired),
     )?;
+    let mut renamed = HubAuth::new("token", Some("test".into()), None, None)?;
+    renamed.advertise_name(Some("personal"))?;
+    let watched_after_rename = f.mcp(&renamed, &alice, "cito_poll", json!({"watched_signal_ids":[first["watch_id"]]}), json!({"gen_ai.conversation.id":"chat","cito/listenerId":node["listener_id"],"cito/bindingGeneration":node["binding_generation"]}));
+    assert_eq!(
+        watched_after_rename["acked_signal_ids"],
+        json!([first["watch_id"]]),
+        "{watched_after_rename}"
+    );
     let watched = json!({"watched_signal_ids":[first["signal_ref"],expired]});
     let handled = f.mcp(&auth, &alice, "cito_poll", watched.clone(), meta);
     assert_eq!(handled["total_unread_count"], 0);
@@ -2132,6 +2140,76 @@ fn signal_cutoff_respects_zero_and_nanosecond_expiry_boundaries() {
     for (age_ns, cutoff) in [(0, i64::MIN), (1, 100), (2_000_000, 99), (2_000_001, 98)] {
         assert_eq!(signal_cutoff(&json!({"max_age":age_ns}), 100), cutoff);
     }
+}
+
+#[test]
+fn pairing_expiration_is_identical_in_the_receipt_and_inventory() -> Result<(), String> {
+    let f = Fixture::new();
+    let owner = principal("alice");
+    f.load_channels(&["sample"])?;
+    f.bind("sample", &owner, "primary")?;
+    f.hub.set_channels_active(true);
+    let receipt = f.hub.rpc(
+        "human_channel_pair_start",
+        &json!({"plugin_id":"sample"}),
+        Some(&owner),
+    )?;
+    let inventory = f.hub.channel_list(&owner)?;
+    let row = &inventory["channels"][0];
+    assert!(receipt["expires_at_ms"].as_i64().unwrap() > now_ms());
+    assert_eq!(row["expires_at_ms"], receipt["expires_at_ms"]);
+    assert_eq!(row["pairing_code"], receipt["code"]);
+    f.hub
+        .inner
+        .db
+        .execute("UPDATE hub_pairing_codes SET expires_ms=0", &[])?;
+    let expired = f.hub.channel_list(&owner)?;
+    assert_eq!(expired["channels"][0]["pairing_pending"], false);
+    assert!(expired["channels"][0]["expires_at_ms"].is_null());
+    Ok(())
+}
+
+#[test]
+fn service_clear_fences_credential_rotation_and_manual_saves_preserve_pause() -> Result<(), String>
+{
+    let f = Fixture::new();
+    let owner = principal("alice");
+    f.load_channels(&["sample"])?;
+    f.bind("sample", &owner, "primary")?;
+    let configure = |p| f.hub.rpc("human_channels_configure", &p, Some(&owner));
+    configure(json!({"plugin_id":"sample","enabled":false}))?;
+    configure(json!({"plugin_id":"sample","user_config":{"address":"new"}}))?;
+    let old = f.hub.channel_list(&owner)?["channels"][0].clone();
+    assert_eq!(old["enabled"], false);
+    assert!(old["service_config_generation"].is_string());
+    for value in ["replacement", "test-only"] {
+        configure(json!({"plugin_id":"sample","hub_config":{"credential":value}}))?;
+    }
+    let current = f.hub.channel_list(&owner)?["channels"][0].clone();
+    assert_eq!(
+        current["channel_binding_revision"],
+        old["channel_binding_revision"]
+    );
+    assert_ne!(
+        current["service_config_generation"],
+        old["service_config_generation"]
+    );
+    let clear = |row: &Value| {
+        f.hub.rpc("human_channel_disconnect", &json!({"plugin_id":"sample","reset_hub":true,"expected_authority":owner,"expected_service_identity":row["service_identity"],"expected_channel_binding":row["channel_binding_revision"],"expected_service_config_generation":row["service_config_generation"]}), Some(&owner))
+    };
+    assert!(clear(&old)
+        .unwrap_err()
+        .starts_with("CHANNEL_AUTHORITY_MISMATCH:"));
+    assert_eq!(
+        f.hub.channel_list(&owner)?["channels"][0]["hub_ready"],
+        true
+    );
+    assert_eq!(clear(&current)?["committed"], true);
+    assert_eq!(
+        f.hub.channel_list(&owner)?["channels"][0]["hub_ready"],
+        false
+    );
+    Ok(())
 }
 
 #[test]

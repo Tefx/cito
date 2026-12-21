@@ -241,7 +241,9 @@ pub(super) fn spawn_ui_binary(
             if line.len() > REQUEST_LIMIT {
                 // Discard the rest without allocating or interpreting a partial UTF-8 action.
                 let drained = reader.skip_until(b'\n');
-                mailbox.emit(json!({"op":"error","error":"Message is too large to send"}));
+                // No trustworthy correlation fields exist until a complete frame
+                // has been decoded. The companion preflights its own request ID.
+                mailbox.emit(json!({"op":"error","ok":false,"committed":false,"error_code":"RESOURCE_LIMIT","error":"Message is too large to send"}));
                 if drained.is_err() {
                     break;
                 }
@@ -298,6 +300,11 @@ pub(super) fn spawn_ui_binary(
                         .map_err(|_| "Daemon lock poisoned".to_owned())
                         .and_then(|s| {
                             s.validate_ui_generation(Some(ui_generation))?;
+                            if action["op"] == "quit" {
+                                // EOF revokes ordinary queued actions. An admitted Quit is
+                                // terminal even while the dispatcher is reading Settings.
+                                super::request_shutdown();
+                            }
                             s.validate_companion_action(&action)
                         });
                     if let Err(error) = bound {
@@ -310,10 +317,12 @@ pub(super) fn spawn_ui_binary(
                             action["expected_authority"].clone(),
                         );
                         mailbox.emit(frame);
-                    } else if actions.try_send(action).is_err() {
+                    } else if action["op"] == "quit" || actions.try_send(action).is_err() {
                         break;
                     }
                 }
+            } else {
+                mailbox.emit(json!({"op":"error","ok":false,"committed":false,"error_code":"INVALID_INPUT","error":"Invalid companion request"}));
             }
         }
         if let Ok(mut s) = service.lock() {

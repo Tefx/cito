@@ -199,7 +199,11 @@ impl HubAccess {
             return Err("INVALID_INPUT: An agent session is required".into());
         }
         self.state.set_custom_title(harness, session, title)?;
-        Ok(self.propagate_session_title(harness,session,title).unwrap_or_else(|error|json!({"ok":true,"committed":true,"title":title,"warning":error,"warnings":[{"message":error}]})))
+        Ok(self.settle_title(harness, session, title))
+    }
+
+    pub(super) fn settle_title(&self, harness: &str, session: &str, title: &str) -> Value {
+        self.propagate_session_title(harness,session,title).unwrap_or_else(|error|json!({"ok":true,"committed":true,"title":title,"warning":error,"warnings":[{"message":error}]}))
     }
 
     fn propagate_session_title(

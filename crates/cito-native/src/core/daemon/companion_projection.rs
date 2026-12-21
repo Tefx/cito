@@ -15,6 +15,15 @@ pub(super) fn correlate_receipt(
     hub: Option<&str>,
     authority: Value,
 ) {
+    if let Some(error) = frame["error"].as_str() {
+        let code = crate::core::http_boundary::coded_error(error).0;
+        if matches!(code, "STALE_GENERATION" | "CHANNEL_AUTHORITY_MISMATCH") {
+            frame["error_code"] = json!(code);
+            if frame["committed"].is_null() {
+                frame["committed"] = json!(false);
+            }
+        }
+    }
     let mut target = serde_json::Map::new();
     if let Some(hub) = hub.filter(|hub| !hub.is_empty()) {
         target.insert("hub".into(), json!(hub));

@@ -52,6 +52,7 @@ const SESSION_FIELDS: &[&str] = &[
     "channels",
 ];
 const FLEET_NODE_FIELDS: &[&str] = &[
+    "local_binding",
     "listener_id",
     "harness",
     "session_id",
@@ -68,6 +69,7 @@ const FLEET_NODE_FIELDS: &[&str] = &[
     "can_set_scope",
 ];
 const ACTIVITY_FIELDS: &[&str] = &[
+    "row_generation",
     "hub",
     "signal_id",
     "listener_id",
@@ -429,11 +431,13 @@ impl HubAccess {
     }
 
     pub(super) fn directory_enabled_hubs(&self) -> Vec<String> {
-        let (order, configured, _) = self.hub_projection_config();
-        order
-            .into_iter()
-            .filter(|name| configured[name]["enabled"] != false)
-            .collect()
+        self.directory_config().0
+    }
+
+    fn directory_config(&self) -> (Vec<String>, Value) {
+        let (mut order, configured, host) = self.hub_projection_config();
+        order.retain(|name| configured[name]["enabled"] != false);
+        (order, host)
     }
 }
 
@@ -489,6 +493,8 @@ impl DaemonService {
     fn hub_dto(&self, name: &str, config: &Value, live: Option<(&HubClient, &HubSample)>) -> Value {
         let enabled = config["enabled"].as_bool().unwrap_or(true);
         let live = live.filter(|_| enabled);
+        let saved_url = &config["url"];
+        let config = live.map_or(config, |(slot, _)| &slot.config);
         let status = if enabled {
             live.map_or("disconnected", |(_, sample)| sample.capabilities.status())
         } else {
@@ -504,6 +510,8 @@ impl DaemonService {
             "is_default":name==self.config.default_hub,"is_builtin":builtin,"supports_workspace_scope":oidc,
             "can_login":enabled && oidc && status != "connected",
             "error":live.filter(|(_,sample)| sample.capabilities.role_denied()).map(|_|crate::core::http_boundary::OIDC_ROLE_DENIAL).or_else(|| self.hub_error(name).filter(|_| enabled).map(|(error,_)|error.as_str()))});
+        hub["saved_url"] = saved_url.clone();
+        hub["profile_generation"] = json!(self.profile_generation(name));
         if !builtin {
             // Legacy token-mode profiles may have an empty or missing credential.
             hub["has_saved_token"] = json!(config["token"]
@@ -594,12 +602,21 @@ impl DaemonService {
             "can_detach":attached,"cleanup_pending":cleanup})
     }
 
-    fn enabled_hubs(&self, order: &[String], samples: &HashMap<&str, HubSample>) -> Vec<Value> {
+    fn enabled_hubs(
+        &self,
+        order: &[String],
+        configured: &Map<String, Value>,
+        samples: &HashMap<&str, HubSample>,
+    ) -> Vec<Value> {
         order
             .iter()
             .filter_map(|name| {
                 let slot = self.slots.get(name)?;
-                Some(self.hub_dto(name, &slot.config, Some((slot, &samples[name.as_str()]))))
+                Some(self.hub_dto(
+                    name,
+                    &configured[name],
+                    Some((slot, &samples[name.as_str()])),
+                ))
             })
             .collect()
     }
@@ -775,6 +792,7 @@ impl DaemonService {
             // Only the Hub owns the destination generation, including redacted fields.
             if status != InventoryStatus::Current {
                 channel["channel_binding_revision"] = Value::Null;
+                channel["service_config_generation"] = Value::Null;
             }
             // Suggestions and file paths belong to this daemon, not the target Hub.
             let icon_path = self
@@ -852,6 +870,21 @@ impl DaemonService {
         (channels, status, None)
     }
 
+    fn effective_sharing<'a>(&'a self, saved: &'a Value) -> (&'a Value, bool, u64) {
+        match self
+            .host_server
+            .as_ref()
+            .filter(|server| server.is_running())
+        {
+            Some(server) => (
+                self.applied_host_config.as_ref().unwrap_or(saved),
+                true,
+                u64::from(server.port()),
+            ),
+            None => (saved, false, saved["port"].as_u64().unwrap_or(4291)),
+        }
+    }
+
     fn settings_snapshot(
         &self,
         hub: &str,
@@ -864,16 +897,13 @@ impl DaemonService {
             .iter()
             .map(|name| {
                 let config = &configured[name];
-                if config["enabled"] != false {
-                    if let Some(slot) = self.slots.get(name) {
-                        return self.hub_dto(
-                            name,
-                            &slot.config,
-                            Some((slot, &samples[name.as_str()])),
-                        );
-                    }
-                }
-                self.hub_dto(name, config, None)
+                self.hub_dto(
+                    name,
+                    config,
+                    self.slots
+                        .get(name)
+                        .map(|slot| (slot, &samples[name.as_str()])),
+                )
             })
             .collect();
         let projected_channels =
@@ -881,19 +911,7 @@ impl DaemonService {
         let channel_inventory_error = projected_channels
             .as_ref()
             .and_then(|(_, _, error)| error.as_deref());
-        let host = &host;
-        let running = self.host_server.as_ref().is_some_and(HubServer::is_running);
-        let host = if running {
-            self.applied_host_config.as_ref().unwrap_or(host)
-        } else {
-            host
-        };
-        let port = self
-            .host_server
-            .as_ref()
-            .filter(|_| running)
-            .map(|server| u64::from(server.port()))
-            .unwrap_or_else(|| host["port"].as_u64().unwrap_or(4291));
+        let (host, running, port) = self.effective_sharing(&host);
         let token = string(host, "token");
         let endpoint = |host: &str| {
             let authority = if host.contains(':') {
@@ -923,7 +941,7 @@ impl DaemonService {
         let invite_command = invite(&endpoint_url);
         // Explicit binds only accept traffic on that interface. A Tailscale
         // alternative is valid only when the listener accepts all interfaces.
-        let tailscale_url = if matches!(string(host, "bind"), "" | "0.0.0.0" | "::") {
+        let tailscale_url = if super::host_hub::unspecified_bind(string(host, "bind")) {
             tailscale_advertised_host().map(|host| endpoint(&host))
         } else {
             None
@@ -1202,12 +1220,18 @@ impl DaemonService {
         frame: &mut Value,
         addresses: &HashMap<&str, Vec<Value>>,
         samples: &HashMap<&str, HubSample>,
+        continuation: Option<(u64, &str)>,
     ) -> Result<(), String> {
-        let page = self.state.query_activity(
+        let offset = continuation.map_or(0, |(offset, _)| offset);
+        let page = self.state.query_activity_page(
             &self.activity_filter,
             &self.activity_hub,
             &self.activity_query,
+            continuation,
         )?;
+        let next = offset.saturating_add(page.rows.len() as u64);
+        frame["activity_offset"] = json!(offset);
+        frame["activity_next_offset"] = json!((next < page.total).then_some(next));
         let (total, unread) = if self.activity_filter == "all"
             && self.activity_hub.is_empty()
             && self.activity_query.trim().is_empty()
@@ -1230,7 +1254,17 @@ impl DaemonService {
             "mark_read_snapshot": page.mark_read_snapshot,
             "clear_history_snapshot": page.clear_history_snapshot,
         });
+        let accounts = |hubs: &std::collections::BTreeSet<String>| {
+            hubs.iter().map(|hub| {
+                let identity = &self.slots[hub].identity;
+                json!({"hub":hub,"user":identity["owner_user"],"principal_id":identity["principal_id"]})
+            }).collect::<Vec<_>>()
+        };
+        if page.clear_history_snapshot.is_some() {
+            bulk["clear_history_accounts"] = json!(accounts(&page.clear_history_hubs));
+        }
         if page.eligible_unread > 0 {
+            bulk["mark_read_accounts"] = json!(accounts(&page.mark_read_hubs));
             bulk["mark_read_count"] = json!(page.eligible_unread);
             if page.skipped_unread > 0 {
                 bulk["skipped_unread_count"] = json!(page.skipped_unread);
@@ -1281,7 +1315,7 @@ impl DaemonService {
         frame["global_shortcut"] = settings["global_shortcut"].clone();
         frame["fleet"] = json!(fleet);
         frame["directory_revision"] = self.directory_invalidation(&order)?;
-        self.project_activity_from(&mut frame, &addresses, samples)?;
+        self.project_activity_from(&mut frame, &addresses, samples, None)?;
         Ok(frame)
     }
 
@@ -1647,6 +1681,31 @@ impl DaemonService {
         (remote, online.len())
     }
 }
+fn directory_availability(row: &Value, now: u64) -> (&'static str, Vec<&'static str>) {
+    let clock = registration_now(row, now);
+    let devices = row["channels"]
+        .as_object()
+        .into_iter()
+        .flat_map(|channels| channels.values())
+        .map(|channel| attachment_availability(channel, clock))
+        .collect();
+    (evaluate_node_lease(row, clock), devices)
+}
+
+#[test]
+fn sibling_lease_transitions_invalidate_even_when_the_node_stays_active() {
+    let row = json!({"channels":{"a":{"state":"ACTIVE","updated_at_ms":1},"b":{"state":"ACTIVE","updated_at_ms":50000}}});
+    let before = directory_availability(&row, 60000);
+    let after = directory_availability(&row, 60001);
+    assert_eq!(before.0, after.0);
+    assert_eq!(before.1, ["ACTIVE", "ACTIVE"]);
+    assert_eq!(after.1, ["DISCONNECTED_RETAINED", "ACTIVE"]);
+}
+
+pub(super) fn scope_generation(listener: &str, revision: u64) -> String {
+    hash(&json!([listener, revision]).to_string())
+}
+
 fn project_fleet_counts(hub: &mut Value, fleet: &[Value]) {
     let (mut active, mut offline) = (0, 0);
     for row in fleet
@@ -1767,6 +1826,12 @@ impl super::HubAccess {
             .collect::<Vec<_>>());
         result["attachments"] = json!(attachments);
         self.project_session_controls(&mut result, &sample.capabilities);
+        if result["is_self_principal"] == true {
+            if let Some(revision) = row["directory_kv_revision"].as_u64() {
+                result["scope_generation"] =
+                    json!(scope_generation(string(row, "listener_id"), revision));
+            }
+        }
         if row["harness"] == "human" {
             let human = self.project_human(
                 Some(row),
@@ -2019,6 +2084,8 @@ impl DaemonService {
                 .or_default()
                 .push(row);
         }
+        let (enabled, saved_host) = self.directory_config();
+        let (host, running, port) = self.effective_sharing(&saved_host);
         let local_revision = hash(
             &json!([
                 self.discovery_revision,
@@ -2027,11 +2094,13 @@ impl DaemonService {
                     .iter()
                     .map(|(id, entry)| (id, &entry.value))
                     .collect::<BTreeMap<_, _>>(),
-                self.host_name.current()
+                self.host_name.current(),
+                running,
+                port,
+                host["token"]
             ])
             .to_string(),
         );
-        let enabled = self.directory_enabled_hubs();
         let now = now_ms();
         let by_hub: BTreeMap<_, _> = order
             .iter()
@@ -2041,12 +2110,7 @@ impl DaemonService {
                     let availability: Vec<_> = slot
                         .cached_directory()
                         .iter()
-                        .map(|row| {
-                            crate::core::lease::evaluate_node_lease(
-                                row,
-                                row["server_now_ms"].as_u64().unwrap_or(now),
-                            )
-                        })
+                        .map(|row| directory_availability(row, now))
                         .collect();
                     json!([
                         slot.authority_id.as_ref(),
@@ -2126,6 +2190,7 @@ impl DaemonService {
                     hub,
                     configured[hub]["enabled"] != false,
                     self.hub_authority_epoch(hub),
+                    self.profile_generation(hub),
                 )
             })
             .collect();
@@ -2178,6 +2243,8 @@ impl DaemonService {
                 "activity_query",
                 "activity_hub",
                 "activity_snapshot",
+                "activity_offset",
+                "activity_next_offset",
                 "activity_bulk",
                 "ok",
                 "request_id",
@@ -2206,7 +2273,7 @@ impl DaemonService {
         } else {
             "active"
         });
-        let (order, _, _) = self.hub_projection_config();
+        let (order, configured, _) = self.hub_projection_config();
         let (remote, online) = self.remote_listeners(&order, &samples, &sessions, &addresses);
         let fleet = self.fleet(
             &order,
@@ -2218,7 +2285,7 @@ impl DaemonService {
         frame["my_remote_listeners"] = json!(remote);
         frame["directory_online_count"] = json!(online);
         frame["listeners"] = json!(sessions);
-        let mut hubs = self.enabled_hubs(&order, &samples);
+        let mut hubs = self.enabled_hubs(&order, &configured, &samples);
         for hub in &mut hubs {
             project_fleet_counts(hub, &fleet);
             let name = string(hub, "name");

@@ -27,6 +27,10 @@ impl ActionReply {
                 {
                     super::super::channels::encode_channel_error(&mut body, &error)
                 } else {
+                    if action_error_code(&error) == Some(ErrorCode::StaleGeneration) {
+                        body["error_code"] = json!(ErrorCode::StaleGeneration.wire());
+                        body["committed"] = json!(false);
+                    }
                     400
                 };
                 Self { status, body }

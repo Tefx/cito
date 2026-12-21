@@ -194,6 +194,9 @@ pub(super) fn validate_inbound_mode(
 // The caller saves the service row in this same transaction before setting its mode.
 pub(super) fn save_inbound_mode(c: &Connection, id: &str, mode: &str) -> Result<(), String> {
     let (_, mut state) = service(c, id)?;
+    if inbound_mode(&state) != mode {
+        c.execute("UPDATE hub_plugin_services SET config_generation=lower(hex(randomblob(16))) WHERE plugin_id=?", &[json!(id)])?;
+    }
     state["inbound_mode"] = json!(mode);
     if mode == "outbound_only" {
         if let Some(fields) = state.as_object_mut() {
@@ -444,7 +447,18 @@ pub(super) fn replace_destination(
 }
 // Preserve the stored binding key: delivery reservations and reply mappings refer to it.
 pub(super) fn pending_pair(c: &Connection, id: &str, pid: &str) -> Result<Value, String> {
-    Ok(one(c,"SELECT code,instruction,pairing_command,pairing_url,bot_username FROM hub_pairing_codes WHERE principal_id IN (?,?) AND plugin_id=? AND consumed_ms IS NULL AND expires_ms>? ORDER BY created_ms DESC, rowid DESC LIMIT 1", &[json!(pid),json!(alternate_oidc_principal(pid)),json!(id),json!(now_ms())])?.unwrap_or(Value::Null))
+    Ok(one(c,"SELECT code,instruction,pairing_command,pairing_url,bot_username,expires_ms AS expires_at_ms FROM hub_pairing_codes WHERE principal_id IN (?,?) AND plugin_id=? AND consumed_ms IS NULL AND expires_ms>? ORDER BY created_ms DESC, rowid DESC LIMIT 1", &[json!(pid),json!(alternate_oidc_principal(pid)),json!(id),json!(now_ms())])?.unwrap_or(Value::Null))
+}
+
+// Service credentials can rotate underneath the same public account. Keep this
+// token independent of runtime service health, cursors and personal edits.
+pub(super) fn service_config_generation(c: &Connection, id: &str) -> Result<Value, String> {
+    Ok(one(
+        c,
+        "SELECT config_generation FROM hub_plugin_services WHERE plugin_id=?",
+        &[json!(id)],
+    )?
+    .map_or(Value::Null, |mut row| row["config_generation"].take()))
 }
 
 /// Personal writes, including redacted edits and pairing callbacks, advance the

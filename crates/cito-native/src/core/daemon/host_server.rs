@@ -174,7 +174,7 @@ impl DaemonService {
             .filter(|_| running)
             .unwrap_or(host);
         if self.active_settings_hub.is_some()
-            && matches!(string(advertised_config, "bind"), "" | "0.0.0.0" | "::")
+            && host_hub::unspecified_bind(string(advertised_config, "bind"))
         {
             let observed = tailscale_advertised_host();
             let projected = self.last_ui_frame.lock().ok().and_then(|frame| {

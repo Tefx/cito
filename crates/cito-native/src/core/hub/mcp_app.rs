@@ -29,7 +29,7 @@ pub(super) fn signal(hub: &str, session: &str, row: &Value, data: &Value) -> Val
     );
     let fenced = format_wake_payload(HubTrust::Untrusted, &source);
     let prompt = format!("Incoming listener signal:\n{fenced}\n\nUse the session above. Read truncated bodies with cito_inbox(ack_all: false). After handling, acknowledge the signal reference with cito_inbox(ack_ids: [...]).");
-    json!({"signal_id":format_signal_reference(hub,id,false), "signal_ref":reference, "seq":row["seq"],
+    json!({"signal_id":format_signal_reference(hub,id,false), "signal_ref":reference, "watch_id":format!("signal/local:{id}"), "seq":row["seq"],
         "from":data["from"], "trust":"untrusted", "created_at_ms":row["created_ms"], "message":data["message"], "wake_prompt":prompt})
 }
 
@@ -129,9 +129,11 @@ function retire(ref) {
   return true;
 }
 function showSignal(signal) {
-  const ref = signal.signal_ref;
+  // The hosted poll always accepts local. The advertised name may change
+  // between polls; refresh its prompt without losing this binding's draft.
+  const ref = signal.watch_id ?? signal.signal_ref;
   const previous = items.get(ref);
-  if (previous?.card && previous.seq === signal.seq) return;
+  if (previous?.card && previous.seq === signal.seq && previous.reference === signal.signal_ref) return;
   if (previous) retire(ref);
   const card = element('article','',el('signals'));
   element('h2',signal.from?.title || signal.from?.user || 'Incoming signal',card);
@@ -140,15 +142,16 @@ function showSignal(signal) {
   element('pre',signal.message,card);
   const details = element('details','',card);
   element('summary','Signal details',details);
-  element('p',ref,details);
+  element('p',signal.signal_ref,details);
   if (signal.from?.listener_id) element('p','Sender ID: '+signal.from.listener_id,details);
   if (signal.created_at_ms) element('p','Received: '+new Date(signal.created_at_ms).toLocaleString(),details);
   const actions = element('div','',card); actions.className = 'actions';
   const delivery = previous?.seq === signal.seq ? previous.delivery : 'unread';
-  const item = {card,state,seq:signal.seq,delivery}; items.set(ref,item);
+  const item = previous?.seq === signal.seq ? previous : {};
+  Object.assign(item,{card,state,seq:signal.seq,delivery,reference:signal.signal_ref}); items.set(ref,item);
   item.deliver = button('',actions,async () => {
     if (items.get(ref) !== item || item.deliver.disabled) return;
-    const attemptId = binding.target.scoped_id;
+    const attemptId = binding.target.listener_id;
     const attempt = draftAttempt = {deck:decks.get(attemptId),item};
     item.delivery = 'pending'; items.forEach(updateDelivery);
     let delivery = 'unknown';
@@ -231,13 +234,13 @@ function clearProjection() {
 }
 function select(target) {
   clearProjection(); notify('');
-  let deck = decks.get(target?.scoped_id);
+  let deck = decks.get(target?.listener_id);
   if (target && (!deck || deck.generation !== target.binding_generation)) {
     deck = {generation:target.binding_generation,items:new Map()};
   }
   if (target) {
-    decks.delete(target.scoped_id);
-    decks.set(target.scoped_id,deck);
+    decks.delete(target.listener_id);
+    decks.set(target.listener_id,deck);
     trimDecks();
   }
   items = deck?.items ?? new Map();
@@ -251,7 +254,7 @@ function bind(result) {
   const authoritative = Array.isArray(payload?.nodes);
   const nodes = payload?.ok ? (authoritative ? payload.nodes : [payload]) : [];
   if (authoritative) {
-    const generations = new Map(nodes.map(n => [n.scoped_id,n.binding_generation]));
+    const generations = new Map(nodes.map(n => [n.listener_id,n.binding_generation]));
     for (const [id,deck] of decks) if (generations.get(id) !== deck.generation) decks.delete(id);
   }
   pickerOptions(nodes);

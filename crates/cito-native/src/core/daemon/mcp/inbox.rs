@@ -9,6 +9,40 @@ pub(in crate::core::daemon) struct AckRetry {
 
 type InboxQualifiers<'a> = HashMap<&'a str, QualifierResolution>;
 
+#[test]
+fn legacy_single_row_without_room_for_reply_does_not_auto_ack() -> Result<(), String> {
+    use crate::core::state::{INBOX_SIGNAL_BYTES, SINGLE_ROW_RESERVE};
+    let mut f = super::super::event_tests::Fixture::new()?;
+    let s = &mut f.service;
+    let caller = json!({"harness":"agent","session_id":"initial","title":"Review"});
+    let node = s.listen("local", &json!({"about":"Review"}), &caller)?;
+    let id = &node["canonical_listener_id"];
+    let sender = crate::core::identity::listener_id("none#bob", "agent", "other");
+    s.state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_harness,from_listener_id,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) SELECT hub,'prior',listener_id,1,binding_generation,'bob','host','agent',?,'Sender','','now',?,'RECEIVED',hub_url,principal_id FROM local_listeners WHERE hub='local' AND listener_id=?", &[json!(sender),json!(now_ms()+60_000),id.clone()])?;
+    let mut base =
+        s.inbox("local", &json!({"hub":"local","ack_all":false}), &caller)?["signals"][0].take();
+    let from = base["from"].as_object_mut().unwrap();
+    assert!(from.remove("reply_address").is_some());
+    from.remove("display_address");
+    let size = INBOX_SIGNAL_BYTES + SINGLE_ROW_RESERVE - json!(base.to_string()).to_string().len();
+    s.state.db.execute(
+        "UPDATE local_signals SET message=? WHERE signal_id='prior'",
+        &[json!("x".repeat(size))],
+    )?;
+    let result = s.inbox("local", &json!({"hub":"local"}), &caller)?;
+    assert_eq!(
+        result["signals"][0]["message"].as_str().unwrap().len(),
+        size
+    );
+    assert!(result["signals"][0]["from"].get("reply_address").is_none());
+    assert_eq!(result["acknowledged_count"], 0);
+    assert_eq!(
+        s.inbox("local", &json!({"hub":"local","ack_all":true}), &caller)?["acknowledged_count"],
+        1
+    );
+    Ok(())
+}
+
 impl DaemonService {
     pub(super) fn inbox(&self, hub: &str, args: &Value, caller: &Value) -> Result<Value, String> {
         let limit = args
@@ -136,16 +170,23 @@ impl DaemonService {
                 string(&row, "from_user"), string(&row, "from_harness"),
                 addresses.get(hub).map(Vec::as_slice).unwrap_or_default(), &slot.identity,
             ));
-            if write!(budget, ",\"display_address\":{address}").is_ok() {
+            // Never spend the last bytes on a label and implicitly acknowledge a
+            // replyable signal without its route. Retry a partial page on the next read.
+            let route = super::super::projection::sender_route(hub, row["from_listener_id"].as_str());
+            let mut route_omitted = false;
+            if let Some(route) = route {
+                let reply = json!(format!("{hub}:{route}"));
+                if write!(budget, ",\"reply_address\":{reply}").is_ok() {
+                    signal["from"]["reply_address"] = reply;
+                } else if !signals.is_empty() {
+                    return Ok(false);
+                } else {
+                    route_omitted = true;
+                }
+            }
+            if !route_omitted && write!(budget, ",\"display_address\":{address}").is_ok() {
                 remaining = budget.0.saturating_sub(reserve);
                 signal["from"]["display_address"] = address;
-                if let Some(route) = super::super::projection::sender_route(hub, row["from_listener_id"].as_str()) {
-                    let address = json!(format!("{hub}:{route}"));
-                    if write!(budget, ",\"reply_address\":{address}").is_ok() {
-                        remaining = budget.0.saturating_sub(reserve);
-                        signal["from"]["reply_address"] = address;
-                    }
-                }
             } else if signals.is_empty() {
                 // A legacy base row can spend the reserve itself. Omit the
                 // optional address rather than charging a second reserve.
@@ -153,7 +194,7 @@ impl DaemonService {
             } else {
                 return Ok(false);
             }
-            if ack_all { select(&key); }
+            if ack_all && (!route_omitted || args["ack_all"] == true) { select(&key); }
             signals.push(signal);
             Ok(remaining > 0 && signals.len() < limit)
         })?;

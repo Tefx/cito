@@ -189,6 +189,10 @@ pub(super) enum ToolCall {
         caller: Value,
         title: String,
     },
+    PropagateTitle {
+        caller: Value,
+        title: String,
+    },
     Unlisten {
         hubs: Vec<String>,
         caller: Value,
@@ -302,6 +306,11 @@ impl ToolCall {
                 caller,
                 meta,
             } => snapshot.send_from_mcp(hub, args, caller.as_ref(), meta),
+            Self::PropagateTitle { caller, title } => Ok(snapshot.settle_title(
+                string(caller, "harness"),
+                string(caller, "session_id"),
+                title,
+            )),
             Self::Rename { caller, title } => snapshot.rename_session(
                 string(caller, "harness"),
                 string(caller, "session_id"),
@@ -405,7 +414,7 @@ impl ToolCall {
                 args["hub"].as_str().is_none_or(|hub| hub == name)
             }
             Self::Listen { hub, .. } | Self::HubControl { hub, .. } => hub == name,
-            Self::Rename { .. } => true,
+            Self::Rename { .. } | Self::PropagateTitle { .. } => true,
             Self::Send {
                 hub, args, caller, ..
             }
@@ -756,12 +765,14 @@ impl DaemonService {
             }
             "cito_status" => {
                 let caller = caller.ok_or("BINDING_REQUIRED: Caller required")?;
-                let row = self.state.active()?.into_iter().find(|r| {
-                    r["hub"] == hub
-                        && r["harness"] == caller["harness"]
-                        && r["session_id"] == caller["session_id"]
-                });
-                let unread = if let Some(row) = &row {
+                let retained = crate::core::registration::local_node(
+                    &self.state,
+                    self.slot(&hub)?,
+                    string(&caller, "harness"),
+                    string(&caller, "session_id"),
+                )?;
+                let row = retained.as_ref().filter(|row| row["status"] == "ACTIVE");
+                let unread = if let Some(row) = &retained {
                     json!(self
                         .state
                         .unread_count(&hub, string(row, "listener_id"), false)?)
