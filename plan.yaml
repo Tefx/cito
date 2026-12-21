@@ -93886,7 +93886,7 @@ phases:
   - id: v117.fix-consolidation-8
     name: Close All 8 V117 Consolidation Native Failures (Menu VoiceOver, Escape,
       Oversized Stream Envelope, Hubs/OIDC Projection)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\nClose ALL 8 failures observed in `/tmp/cito-v117-consolidation-native-final.log`\
       \ (`750 passed, 8 failed, 5 skipped`) across 4 root-cause clusters with ZERO\
@@ -93965,6 +93965,8 @@ phases:
     depends_on:
     - v117.update-staged-precedence-fix
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-21T07:54:52.985013Z'
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
