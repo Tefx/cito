@@ -94554,7 +94554,7 @@ phases:
       - `cargo test --locked --workspace --lib -- systemd`: **3 passed, 0 failed**.'
   - id: v118.break-nested-sccs
     name: Break All Non-Test Nested Production Module SCCs in core/setup and core/daemon
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- Break **ALL** non-test production module SCCs\
       \ reported in `/tmp/cito-v118-milestone-gate.full-fb9e3274.scc.log` via pure\
@@ -94631,6 +94631,24 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-21T11:33:57.606552Z'
+    done_at: '2026-12-21T12:02:38.153305+00:00'
+    evidence: "- Commit SHA: `c6cc5626186d6ee3ebd5ab505955fe576e71d627` (fast-forwarded\
+      \ onto ux/experience-rebuild; worktree & branch removed, RECLAIMED_KB=2892288,\
+      \ CodeGraph synced 31 files). 38 files changed, +638/-612 (30 Rust sources +\
+      \ 8 restaged `0.32.0` executables).\n- New acyclic leaf modules: `core/daemon/{action,hub_control}.rs`,\
+      \ `core/hub/mcp_node.rs`, `core/setup/login_item.rs` (authorized `core/setup.rs`\
+      \ + `core/hub/{mcp,event_push,streams,mcp_node}.rs` to break the 3rd real SCC\
+      \ discovered by `syn`).\n- AST-based `#[cfg(test)]`- & bare-`#[test]`-stripped\
+      \ SCC proof (all depths):\n  - **macOS**: 81 files, 82 modules, 408 edges →\
+      \ **0 cyclic SCCs**.\n  - **Linux**: 80 files, 79 modules, 390 edges → **0 cyclic\
+      \ SCCs**.\n- Verification receipts (`/tmp/cito-v118-break-sccs-*.log`):\n  -\
+      \ `cargo fmt --check`, `git diff --check`, Clippy `--workspace --all-targets\
+      \ -- -D warnings`: PASS.\n  - `cargo test --locked --workspace --lib --bins`:\
+      \ **982 passed, 0 failed, 7 ignored**.\n  - `cargo build --locked --release`\
+      \ (0.32.0): PASS (2m 27s); **8/8** strict deep `codesign`; **0/0 `HeadlessOracle`**;\
+      \ extracted signed-package smoke (`@self 0→1→0`, durable ACK in both SQLite\
+      \ stores, child reaped): PASS.\n  - Committed `cargo nextest run --locked --test\
+      \ native --no-fail-fast`: **763 passed, 0 failed, 2 slow, 5 skipped** (`407.608s`)."
 - id: v119
   name: 'V119 First-Class CLI-Only Linux Support — Phase 1: Pi Only'
   status: done
