@@ -93077,7 +93077,7 @@ phases:
   - id: v117.swift-core-models-and-companion
     name: Wire Swift Authority Models, Pending-Send Map, Quit/Update/Icon/UTF-8 Lifecycle
       & Menu A11y (B1-20, B1-22..B1-24 Core Swift)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-20 Shared Models/Menu/UIPrimitives]: Carry\
       \ opaque row/profile/binding/service-config authority generation through Swift\
@@ -93141,6 +93141,34 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-21T04:45:43.649149Z'
+    done_at: '2026-12-21T05:12:50.576488+00:00'
+    evidence: "## Deliverables & Receipts (v117.swift-core-models-and-companion)\n\
+      - Commit SHA: `2529272f6e7f17d34500ab8df4b6431eed4e23ea` (fast-forwarded onto\
+      \ ux/experience-rebuild; worktree & branch removed, RECLAIMED_KB=1641468, CodeGraph\
+      \ synced 14 files). 14 files changed, +519/-156.\n- Shared Swift models/companion/menu/update\
+      \ items closed (B1-20/22/23/24):\n  - B1-20: Decoded generation, paging, bulk-account,\
+      \ saved_url, expires_at_ms, and error_code fields; Menu Rename forwards displayed\
+      \ authority, binding, and canonical listener_id; Menu Hub actions forward displayed\
+      \ profile_generation.\n  - B1-22: Bounded pending-send receipt map keeps draft\
+      \ A when draft B is submitted; whitespace-only/reverted payload edits recover\
+      \ original idempotency key; unresolved sends expose `Check Send Status`; saved\
+      \ shortcut preference separated from active Carbon binding.\n  - B1-23: Quit\
+      \ latched through EOF/fallback teardown; bounded local reopen handling; deferred\
+      \ update approval resumes after competing sheets close + post-stage `Retry Install`\
+      \ + notice dismissal preserves retry; non-Channels `open_settings` errors reach\
+      \ Settings banner; Directory preflight failures call `settleDirectoryQueryFailure(_:request:)`\
+      \ directly with original request ID; standalone Settings frames apply Menu input\
+      \ diff; versioned icon cache invalidates on same-path replacement; `OpaqueString`/`OptionalOpaqueString`\
+      \ preserve UTF-8 byte identity on `session_id`.\n  - B1-24: Menu session titles\
+      \ include app name for PNG-icon rows in VoiceOver; Menu Channels entries preserve\
+      \ selected Hub.\n- Verification commands & results:\n  - Swift `-O -warnings-as-errors`\
+      \ typecheck (debug `-DCITO_HEADLESS_ORACLE` & release): PASS. Release binary:\
+      \ 0 oracle symbols / 0 oracle strings.\n  - `cargo test --locked --test native\
+      \ -- ui::menu ui::settlement`: **95 passed, 0 failed** (10 threads).\n  - `git\
+      \ diff --check`: PASS.\n- Gaps / notes: Producer gap spotted at `crates/cito-native/src/core/daemon/companion_projection.rs:96`\
+      \ (legacy diagnostic formatter still word-matches `invalid_grant` in prose —\
+      \ tracked for Wave 3C / pre-gate Rust repair). `DirectorySurfaceFacets.swift:270`\
+      \ `configureHumanChannels(on:)` wired in Wave 3A."
   - id: v117.swift-directory-inbox-reader
     name: Close Directory, Inbox & MessageReaderView Authority, Markdown, Pagination
       & UX/A11y Contracts (B1-20..B1-22, B1-24 Workspace Swift)
