@@ -93488,7 +93488,7 @@ phases:
   - id: v117.cross-file-seam-fixes
     name: Close Wave 1..3 Cross-File Seams (invalid_grant Diagnostic, Receipt UTF-8,
       Menu Hover Press, Reopened Draft Intent & Legacy Reply Row Generation)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -93596,6 +93596,32 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-21T05:58:06.292369Z'
+    done_at: '2026-12-21T06:27:32.365848+00:00'
+    evidence: "## Deliverables & Receipts (v117.cross-file-seam-fixes)\n- Commit SHA:\
+      \ `e860e6c8dabbbd97cf57eb06e42d9395aa2ef00f` (fast-forwarded onto ux/experience-rebuild;\
+      \ worktree & branch removed, RECLAIMED_KB=2952620, CodeGraph synced 7 files).\
+      \ 7 files changed, +245/-53.\n- 5 Cross-File Seams Closed (+ adjacent Directory\
+      \ viewport fix):\n  1. `companion_projection.rs:96` (B1-23): restricted legacy\
+      \ `invalid_grant` handling to exact error code; Hub named `invalid_grant` no\
+      \ longer rewritten.\n  2. `CompanionReceipts.swift` (B1-22): save/reset settlement\
+      \ compares draft values by UTF-8 `Data` bytes (NFC/NFD-distinct edits survive\
+      \ delayed receipts).\n  3. `MenuSurface.swift:773-776` (B1-24): unchanged Message\
+      \ & Human Channels destinations stay clickable during deferred refresh; revoked/stale\
+      \ mutation controls remain blocked.\n  4. `WorkspaceState.swift` (B1-22): scoped\
+      \ intent recovery to original draft generation; reopened drafts get independent\
+      \ send identities without discarding earlier unresolved receipts.\n  5. Legacy\
+      \ `ReplyAck` vs. `row_generation` (B1-20 / v110/v111): separated genuine legacy\
+      \ page coverage from modern generation-fenced pages; `Mark Read` / `expected_row_generation`\
+      \ fences intact.\n  - Adjacent: restored Directory-only viewport invalidation\
+      \ on authority replacement without resetting Inbox anchors.\n- Verification\
+      \ commands & results:\n  - `cargo fmt --check`, `git diff --check`, `RUSTC_WRAPPER=''\
+      \ cargo clippy --workspace --all-targets -- -D warnings`: PASS.\n  - Swift `-O\
+      \ -warnings-as-errors` typecheck (debug `-DCITO_HEADLESS_ORACLE` & release):\
+      \ PASS.\n  - `cargo test --locked --workspace --lib -- core::daemon`: **206\
+      \ passed, 0 failed** (13.73s).\n  - `cargo test --locked --test native -- ui::directory\
+      \ ui::menu ui::settings_hubs ui::settings_channels ui::settlement ui::render_stability`:\
+      \ **312 passed, 0 failed** (230.36s; Directory 69, Menu 43, Settings Hubs 67,\
+      \ Settings Channels 49, Settlement 52, Render Stability 32)."
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
