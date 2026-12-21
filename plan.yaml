@@ -92791,7 +92791,7 @@ phases:
   - id: v116.fix-gate-3
     name: 'Fix V116 Delta Gate Finding V116-01: Persist legacy_cursor Alongside cutoff_ms
       & Clean Rollover Retirement'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- Implement upstream Architect binding ruling `local:sig_659b7e15c2cf42488d13f6407830cdb8`\
       \ (**Option 1**) to close `V116-01` cleanly while preserving `V116-02`, `V116-03`,\
@@ -92874,6 +92874,29 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-21T03:36:34.451642Z'
+    done_at: '2026-12-21T04:01:41.716680+00:00'
+    evidence: "- Artifact: 054282d96a33876aee3b47c817852b8d381929c2 (fast-forwarded\
+      \ onto ux/experience-rebuild; worktree and branch removed, RECLAIMED_KB=2561168,\
+      \ CodeGraph synced). 12 files changed, +211/-42 (4 Rust files + 8 restaged `0.32.0`\
+      \ executables).\n- Implements Architect ruling `local:sig_659b7e15c2cf42488d13f6407830cdb8`\
+      \ (Option 1):\n  - `plugins/telegram/native.rs:2110,2172,2185,2351`: captures\
+      \ & restores `legacy_cursor` alongside `cutoff_ms`, filters stale dated updates\
+      \ (`<= cutoff`) and undated updates (`>= legacy_cursor`), retires both markers\
+      \ cleanly upon acknowledged dated crossing `>= legacy_cursor`.\n  - `crates/cito-native/src/core/hub/worker.rs:234,365`:\
+      \ round-trips generic checkpoint markers and removes omitted/null markers from\
+      \ SQLite (zero Telegram-specific core branches).\n  - Regression tests cover\
+      \ mixed dated/undated rollover (with and without restart), 25-callback pagination,\
+      \ ACK gaps, and real Hub SQLite retirement. Explicit `SCOPE_BOUNDARY_CLOSE`\
+      \ floor preserved.\n- Verification receipts (`58c42775`, logs in `/tmp/cito-v116-g3.OkAh84/`):\n\
+      \  - `cargo fmt --check`, `git diff --check`, `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`: PASS.\n  - Targeted Telegram + Hub tests: **57 passed**.\
+      \ Targeted native rollover tests: **2 passed**. Pi bridge Node test: **1 passed**.\n\
+      \  - `cargo test --locked --workspace --lib --bins`: **966 passed, 0 failed,\
+      \ 7 ignored**.\n  - `cargo build --locked --release` (0.32.0): PASS. `codesign\
+      \ --verify --strict`: **8/8**. Six forbidden markers: **0/48 hits**.\n  - Isolated\
+      \ signed-package smoke (incl. fixture-backed `@self` unread 0→1→0 + persisted\
+      \ ACK): PASS.\n  - `cargo nextest run --locked --test native`: **754 passed,\
+      \ 0 failed, 5 skipped** (382.168s, run `0af9449e-1fd6-4620-930c-6691af7c6469`)."
 - id: v117
   name: 'V117 Domain D Remediation: macOS AppKit Companion, Authority Fences & UI/UX/A11y
     (B1-20..B1-24) [REQUIRES_SKILL: dse-closure]'
