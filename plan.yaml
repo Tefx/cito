@@ -94288,7 +94288,7 @@ phases:
   - id: v118.milestone-consolidation
     name: Cumulative 35299cc2..HEAD Cross-Domain Consolidation, Release Staging &
       Full Verification Barrier
-    status: claimed
+    status: done
     description: "step_type: consolidation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [Cross-Domain Parity & Architecture Hygiene Check\
       \ (`35299cc2..HEAD`)]:\n  1. Verify all 31 ledger items (`B2-01..B2-06`, `B1-25`,\
@@ -94347,6 +94347,35 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-21T10:43:09.557028Z'
+    done_at: '2026-12-21T11:07:26.082601+00:00'
+    evidence: "## Deliverables & Receipts (v118.milestone-consolidation)\n- Commit\
+      \ SHA: `241ffcfea7ee069e89444e46033e8ea6d7291131` (fast-forwarded onto ux/experience-rebuild;\
+      \ worktree & branch removed, RECLAIMED_KB=2529576, CodeGraph synced). 9 files\
+      \ changed: 8 freshly staged `0.32.0` executables (incl. `08886f8f` `systemd.rs`)\
+      \ + 1-line `docs/DESIGN.md:482` correction (`CITO_UI_HEADLESS=1` debug-only\
+      \ behavior).\n- Architecture hygiene checks (`35299cc2..a58ead9d`):\n  - **0-SCC\
+      \ `core/` production graph**: 78 production file modules, 165 edges, 78 singleton\
+      \ SCCs, **0 cyclic SCCs**.\n  - **0 `test_*` hooks** in shipping `src/macos/*.swift`.\n\
+      \  - **0 integration-specific references** (`claude`/`codex`/`telegram`/`pi`/`antigravity`)\
+      \ in `core/` or shipping `src/macos/*.swift`.\n  - **0 prohibited names** and\
+      \ **0 non-fixture CJK lines** across 188 changed text files (40 CJK lines are\
+      \ intentional validator/IME/width/rendering test fixtures).\n- Cumulative Verification\
+      \ Barrier Receipts:\n  - `cargo fmt --check`, `git diff --check`, Clippy `--workspace\
+      \ --all-targets -- -D warnings`, Swift debug & release `-O -warnings-as-errors`:\
+      \ PASS.\n  - `cargo test --locked --workspace --lib --bins`: **982 passed, 0\
+      \ failed, 7 ignored** (`/tmp/cito-v118-unit.log`).\n  - `python3.12 -B packaging/test_release.py`:\
+      \ **74 run, 0 failures, 2 skipped** (`/tmp/cito-v118-packaging.log`).\n  - `cargo\
+      \ build --locked --release` (0.32.0): PASS; **8/8** strict deep `codesign`;\
+      \ **0/0 `HeadlessOracle`** symbols/strings in `bin/cito-ui-darwin-arm64`; isolated\
+      \ signed-package smoke (`@self 0→1→0`, durable ACK in `state.sqlite` + `hub.sqlite`,\
+      \ clean shutdown): PASS (`/tmp/cito-v118-release.log`).\n  - `cargo nextest\
+      \ run --locked --test native --no-fail-fast`: **761 passed, 2 failed, 5 skipped**\
+      \ (`415.262s`, `/tmp/cito-v118-native.log`); both failures (`directory_copy_feedback_is_keyed_to_the_latest_successful_route`\
+      \ 1.460s, `closed_loop_matrix_oidc_missing_and_role_forbidden_cover_four_surfaces`\
+      \ 3.540s) **immediately passed 2/2** isolated (`3.541s`, run `567b1116-47b9-4389-b1af-bf3a280ed76a`).\
+      \ Independent `v118.milestone-gate` will execute a fresh full `nextest` run.\n\
+      - Gaps / notes: Live Fedora 45 SELinux enforcing systemd linger not re-run on\
+      \ macOS arm64."
   - id: v118.milestone-gate
     name: Independent FULL MILESTONE_GATE & COMPLETION_REVIEW (Cumulative 35299cc2..HEAD,
       no_repo_change)
