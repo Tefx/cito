@@ -1289,7 +1289,11 @@ impl HubClient {
                 if let Ok(mut row) = serde_json::from_slice::<Value>(&data) {
                     if row["listener_id"].as_str().is_some_and(|id| !id.is_empty()) {
                         // The revision belongs to the KV envelope, never its payload.
-                        row["directory_kv_revision"] = item["revision"].clone();
+                        if let Some(revision) = item["revision"].as_u64() {
+                            row["directory_kv_revision"] = json!(revision);
+                        } else if let Some(fields) = row.as_object_mut() {
+                            fields.remove("directory_kv_revision");
+                        }
                         rows.push(row);
                     }
                 }
