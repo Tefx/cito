@@ -94251,7 +94251,7 @@ phases:
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
-  status: pending
+  status: in_progress
   gate: 'Cumulative 35299cc271880e3a5a9289a419ac5f48e1eaf9eb..HEAD MILESTONE_GATE
     / FULL and COMPLETION_REVIEW PASS (gate.report.v2, 0 exemptions, immutable per-SHA
     /tmp/cito-v118-milestone-gate.full-<sha8>.report.json): all 31 authoritative ledger
@@ -94418,7 +94418,7 @@ phases:
   - id: v118.pre-gate-polish
     name: 'Pre-Consolidation Polish: Systemd Linger EUID/Bus Gating & OS-Neutral DESIGN.md
       Wording'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -94482,6 +94482,8 @@ phases:
     - crates/cito-native/src/core/setup/tests.rs
     - docs/DESIGN.md
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-21T10:36:04.334043Z'
 - id: v119
   name: 'V119 First-Class CLI-Only Linux Support — Phase 1: Pi Only'
   status: done
