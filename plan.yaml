@@ -91811,7 +91811,7 @@ phases:
   - id: v115.fix-gate-4
     name: Per-Block invalidBlocks Exclusion Replacing Document-Wide canBatch Kill
       Switch (PIVOT_PI_DOWN) & 0.32.0 Re-Stage
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nUpstream Architect Binding Ruling: `local:sig_d81b1e49a9164ce5a4cbba9893fb9c9a`\
       \ (Option 1 `PIVOT_PI_DOWN`). Single cohesive Swift + Rust-test + staged-release-binary\
@@ -91875,6 +91875,8 @@ phases:
     depends_on:
     - v115.fix-gate-3
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-21T00:03:38.658242Z'
 - id: v116
   name: 'V116 Domain C Remediation: Channels, Telegram, Webhooks & Built-in Plugins
     (B1-15, B1-16) [REQUIRES_SKILL: dse-closure]'
