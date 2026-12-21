@@ -159,6 +159,26 @@ fn global_shortcut_projects_committed_choices_and_runtime_conflict_separately() 
         default["active_global_shortcut"]
     );
     assert_eq!(f.frames_for(ui, "set_global_shortcut").count(), 0);
+    for tab in ["channels", "hubs"] {
+        control(&f, ui, "record_global_shortcut");
+        assert_eq!(
+            key(" ", 49, &[]).settings("record_global_shortcut")["text"],
+            "Recording…"
+        );
+        control(&f, ui, &format!("settings_tab:{tab}"));
+        assert_eq!(inspect(&f, ui)["settings_tab"], tab);
+        control(&f, ui, "settings_tab:apps");
+        let returned = key("j", 38, &["control", "option"]);
+        assert_eq!(
+            returned.settings("record_global_shortcut")["text"],
+            default.settings("record_global_shortcut")["text"]
+        );
+        assert_eq!(
+            returned.settings("global_shortcut_status")["text"],
+            default.settings("global_shortcut_status")["text"]
+        );
+        assert_eq!(f.frames_for(ui, "set_global_shortcut").count(), 0);
+    }
     control(&f, ui, "record_global_shortcut");
     f.send(ui, json!({"op":"test_key_event","surface":"settings","character":"j","key_code":38,"modifiers":["shift"]}));
     assert_eq!(

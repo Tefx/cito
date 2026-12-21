@@ -3934,10 +3934,16 @@ fn overlapping_channel_receipts_acknowledge_only_the_matching_scope_and_draft() 
         latest(&f, p, op)
     };
     let gateway = |v| save("secret", v, "save_hub_service:channel", "save_hub_service");
-    let old = gateway("first");
-    // Editing a second draft is allowed, but one authority/channel/operation
-    // owns the wire slot until the first save settles.
-    assert_eq!(gateway("second")["request_id"], old["request_id"]);
+    let composed = "caf\u{00e9}";
+    let decomposed = "cafe\u{0301}";
+    let old = gateway(composed);
+    assert_eq!(
+        old["values"]["secret"].as_str().unwrap().as_bytes(),
+        composed.as_bytes()
+    );
+    // Swift's String equality equates these spellings; a credential receipt
+    // must compare the submitted UTF-8 bytes without clearing the newer draft.
+    assert_eq!(gateway(decomposed)["request_id"], old["request_id"]);
     assert_eq!(f.frames_for(p, "save_hub_service").count(), 1);
     let personal = save(
         "account",
@@ -3956,7 +3962,10 @@ fn overlapping_channel_receipts_acknowledge_only_the_matching_scope_and_draft() 
     control(&f, p, "save_hub_service:channel");
     let newer = latest(&f, p, "save_hub_service");
     assert_ne!(newer["request_id"], old["request_id"]);
-    assert_eq!(newer["values"]["secret"], "second");
+    assert_eq!(
+        newer["values"]["secret"].as_str().unwrap().as_bytes(),
+        decomposed.as_bytes()
+    );
     control(&f, p, "save_channel:channel");
     assert_eq!(latest(&f, p, "channel_save")["values"], json!({}));
     input(&f, p, "channel_field:channel:secret", "edited-after-submit");
@@ -4238,6 +4247,30 @@ fn this_mac_and_destination_pause_are_independent_of_the_shared_inbox() {
             status
         );
         assert_eq!(after.settings("toggle_channel:channel")["enabled"], true);
+        if paused {
+            relay.control("edit_user_channel:channel");
+            relay.input("channel_field:channel:address", "alice-other-room");
+            relay.control("save_channel:channel");
+            let save = latest(&f, relay.ui, "channel_save");
+            assert_eq!(save["values"]["address"], "alice-other-room");
+            assert!(
+                save.get("enabled").is_none(),
+                "Manual Save must not change pause state: {save}"
+            );
+            relay.until(|s| {
+                s.settings("edit_user_channel:channel")["enabled"] == true
+                    && s.settings("channel_field:channel:address").is_null()
+            });
+            let (_, saved) = settle(&mut relay, true, false, true);
+            assert!(
+                saved["fields"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|field| field["key"] == "address" && field["value"] == "alice-other-room"),
+                "{saved}"
+            );
+        }
         for id in [
             "toggle_inbox",
             "toggle_this_mac",

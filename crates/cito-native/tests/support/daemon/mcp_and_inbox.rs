@@ -5652,6 +5652,12 @@ fn local_mcp_listen_find_send_inbox_ack_idempotency_and_channel_detach() {
         f.tool("cito_inbox", json!({}), meta.clone())["signals"],
         json!([])
     );
+    let retained = send_human(
+        &f,
+        json!({"to":target["listener_id"],"message":"Keep this unread after unlisten"}),
+    );
+    assert_eq!(retained["status"], "wake_accepted");
+    wait(|| f.tool("cito_status", json!({}), meta.clone())["unread_count"] == 1);
     assert_eq!(
         f.tool("cito_unlisten", json!({}), meta.clone())["status"],
         "unlistened"
@@ -5660,10 +5666,13 @@ fn local_mcp_listen_find_send_inbox_ack_idempotency_and_channel_detach() {
         f.rows("SELECT status FROM local_listeners WHERE harness='fixture'")[0]["status"],
         "UNLISTENED"
     );
-    assert_eq!(
-        f.tool("cito_status", json!({}), meta.clone())["registered"],
-        false
-    );
+    let stopped = f.tool("cito_status", json!({}), meta.clone());
+    assert_eq!(stopped["registered"], false);
+    assert_eq!(stopped["unread_count"], 1);
+    let inbox = f.tool("cito_inbox", json!({"ack_all":false}), meta.clone());
+    assert_eq!(inbox["signals"].as_array().unwrap().len(), 1);
+    assert_eq!(inbox["signals"][0]["signal_id"], retained["signal_id"]);
+    assert_eq!(inbox["acknowledged_count"], 0);
     let (ok, out, err) = f.command(
         NATIVE,
         &[

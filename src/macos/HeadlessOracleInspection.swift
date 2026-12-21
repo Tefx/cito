@@ -809,7 +809,7 @@ extension Companion {
                 result["selection_emphasized"] = tableRow.isSelected && tableRow.isEmphasized
                 result["row_height"] = tableRow.frame.height
             }
-            if name(view) == "reader_text" || name(view).hasPrefix("act_title:") {
+            if ["reader_text", "directory_summary", "directory_shortcuts"].contains(name(view)) || name(view).hasPrefix("act_title:") {
                 result["accessibility_value"] = view.accessibilityValue() as? String
                 result["accessibility_label"] = view.accessibilityLabel() ?? ""
                 result["tooltip"] = view.toolTip ?? ""

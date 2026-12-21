@@ -274,8 +274,16 @@ fn local_candidate_sections_and_actions_render_at_both_widths() {
             });
             f.send(ui, json!({"op":"test_focus_field","id":"directory_table"}));
             f.send(ui, json!({"op":"test_key_event","surface":"directory","character":"\u{f700}","key_code":126}));
+            if compact {
+                f.send(
+                    ui,
+                    json!({"op":"test_resize_panel","width":480,"height":440}),
+                );
+            }
             for appearance in ["light", "dark"] {
-                let s = inspect_unchecked(&f, ui, Some(appearance));
+                let mut s = inspect_unchecked(&f, ui, Some(appearance));
+                let measured_width = s.directory("directory_panel")["width"].as_u64().unwrap();
+                assert_eq!(measured_width, if compact { 480 } else { width });
                 assert_eq!(s["directory_matched_count"], 0);
                 assert_eq!(s["composer_open"], false);
                 assert_eq!(
@@ -293,6 +301,25 @@ fn local_candidate_sections_and_actions_render_at_both_widths() {
                 assert_eq!(row["selection_emphasized"], true, "{appearance}: {row}");
                 assert_eq!(row["background"].as_array().unwrap().len(), 4);
                 assert_eq!(s["low_contrast_labels"], json!([]), "{appearance}: {row}");
+                if measured_width == 480 {
+                    let summary = s.directory("directory_summary");
+                    assert_eq!(summary["hidden"], false);
+                    assert_eq!(
+                        summary["text"],
+                        "0 shown · 0 matched · 0 online · 2 on this Mac"
+                    );
+                    assert_eq!(summary["accessibility_value"], summary["text"]);
+                    let hint = s.directory("directory_shortcuts");
+                    assert_eq!(hint["tooltip"], shortcuts);
+                    assert_eq!(hint["accessibility_value"], shortcuts);
+                    // Only the shortcut hint may give up width to the count.
+                    let truncated = &mut s["truncated_labels"];
+                    assert!(
+                        *truncated == json!([]) || *truncated == json!(["directory_shortcuts"]),
+                        "{truncated}"
+                    );
+                    *truncated = json!([]);
+                }
                 assert_snapshot_clean(&s);
                 for part in ["title", "detail"] {
                     let label = s.directory(&format!("dir_candidate_{part}:{id}"));
@@ -311,6 +338,12 @@ fn local_candidate_sections_and_actions_render_at_both_widths() {
                 } else {
                     assert_eq!(s.directory(ready)["enabled"], true);
                 }
+            }
+            if compact {
+                f.send(
+                    ui,
+                    json!({"op":"test_resize_panel","width":width,"height":440}),
+                );
             }
             if session == "session-1" {
                 for focus in ["directory_search", "directory_table"] {
@@ -7282,7 +7315,16 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
         cycle.until(|s| s["directory_hub"] == "work" && s["directory_query"] == text);
     };
     query(&mut cycle, "Review");
-    cycle.until(|s| s.directory("activity_list_actions")["enabled"] == true);
+    let first = "activity_first_page";
+    let next = "activity_next_page";
+    let on_first_page = |s: &Value| {
+        s.directory("activity_list_actions")["enabled"] == true
+            && s.directory("directory_summary")["text"] == "1–80 of 82 · 81 unread"
+            && s.directory(next)["hidden"] == false
+            && s.directory(next)["enabled"] == true
+    };
+    let first_page = cycle.until(on_first_page);
+    assert_eq!(first_page.directory(first)["hidden"], true);
     let page = cycle
         .frames
         .iter()
@@ -7290,10 +7332,62 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
         .find(|frame| frame["op"] == "directory" && frame["activity_query"] == "Review")
         .unwrap();
     assert_eq!(page["activity"].as_array().unwrap().len(), 80);
-    assert!(page["activity_total"].as_u64().unwrap() > 80);
+    assert_eq!(page["activity_total"], 82);
     assert_eq!(page["activity_unread_count"], 81);
+    assert_eq!(page["activity_next_offset"], 80);
+    let first_ids = page["activity"].as_array().unwrap().clone();
+    let snapshot = page["activity_snapshot"].clone();
 
     let ui = cycle.ui;
+    let on_tail = |s: &Value| {
+        s.directory("directory_summary")["text"] == "81–82 of 82 · 81 unread"
+            && s.directory(first)["hidden"] == false
+            && s.directory(first)["enabled"] == true
+    };
+    for reset_with_search in [false, true] {
+        f.send(ui, json!({"op":"test_control","id":next,"pointer":true}));
+        let tail = cycle.until(on_tail);
+        assert_eq!(tail.directory(next)["hidden"], true);
+        let request = latest(&f, ui, "query_directory");
+        assert_eq!(request["activity_offset"], 80);
+        assert_eq!(request["activity_snapshot"], snapshot);
+        let page = cycle
+            .frames
+            .iter()
+            .find(|frame| {
+                frame["op"] == "directory" && frame["request_id"] == request["request_id"]
+            })
+            .unwrap();
+        assert_eq!(page["activity_offset"], 80);
+        assert!(page["activity_next_offset"].is_null());
+        let tail_rows = page["activity"].as_array().unwrap();
+        assert_eq!(tail_rows.len(), 2);
+        for row in tail_rows {
+            assert_eq!(row["hub"], "work");
+            assert!(first_ids
+                .iter()
+                .all(|head| head["signal_id"] != row["signal_id"]));
+        }
+
+        if reset_with_search {
+            query(&mut cycle, "Other topic");
+            let reset =
+                cycle.until(|s| s.directory("directory_summary")["text"] == "1 message · 1 unread");
+            assert_eq!(reset.directory(first)["hidden"], true);
+            assert_eq!(reset.directory(next)["hidden"], true);
+        } else {
+            f.send(ui, json!({"op":"test_control","id":first,"pointer":true}));
+            cycle.until(on_first_page);
+        }
+        let reset = latest(&f, ui, "query_directory");
+        assert!(reset.get("activity_offset").is_none(), "{reset}");
+        assert!(reset.get("activity_snapshot").is_none(), "{reset}");
+        if reset_with_search {
+            query(&mut cycle, "Review");
+            cycle.until(on_first_page);
+        }
+    }
+
     cycle.control(&format!("activity_row:work:{shared}"));
     f.send(ui, json!({"op":"test_clipboard","text":"Unchanged"}));
     cycle.control(&format!("reader_copy:work:{shared}"));
@@ -8464,6 +8558,9 @@ fn check_inbox_markdown_cases(cases: MarkdownCases) {
                 "  plain\n  whitespace\n",
                 "```swift\nline\nnot closed ```",
                 "```swift\nline\n```not-a-close",
+                "````swift\nline\n```",
+                "~~~swift\nline\n```",
+                "```swift\nline\n    ```",
                 "```swift\nlet x = **unfinished**",
                 "[reference]: https://id.example.com\n\nKeep this",
                 "x\0y",

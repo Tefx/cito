@@ -128,18 +128,26 @@ extension Companion {
             diagnostic("window-button-event key-activation \(pendingControls.count - beforeActivation)")
             return true
         }
-        if op == "test_tracked_row_press", let id = object["id"] as? String, let window = directoryPanel,
+        if op == "test_tracked_row_press", let id = object["id"] as? String,
+           let window = object["surface"] as? String == "menu" ? menuPopover.rows.window : directoryPanel,
            let root = window.contentView, let control: MenuControl = findView(in: root, id: id),
            !control.isHiddenOrHasHiddenAncestor,
            let down = mouseEvent(.leftMouseDown, in: control), let up = mouseEvent(.leftMouseUp, in: control) {
             let parentPoint = root.convert(down.locationInWindow, from: nil)
             let hit = root.hitTest(root.convert(parentPoint, to: root.superview))
+            guard hit === control else { diagnostic("tracked-row-press miss: \(id)"); return true }
             // Retain the original native item: resolving by title after the
             // refresh would exercise the replacement reader instead.
             let item = (object["title"] as? String).flatMap { control.menu?.item(withTitle: $0) }
             let timer = Timer(timeInterval: 0, repeats: false) { _ in
                 if let refresh = object["refresh"], let data = try? JSONSerialization.data(withJSONObject: refresh) {
+                    let tracking = control.isPressed
+                    let frame = control.frame
                     self.receive(data)
+                    if object["surface"] as? String == "menu" {
+                        let mounted: MenuControl? = self.findView(in: root, id: id)
+                        diagnostic("tracked-menu-press \(id) \(tracking) \(mounted === control) \(control.frame == frame) \(control.isEnabled) \(control.isHovered) \(control.isPressed)")
+                    }
                 }
                 if object["refresh"] != nil {
                     let mounted: MenuControl? = self.findView(in: root, id: id)
@@ -148,7 +156,7 @@ extension Companion {
                 NSApp.postEvent(up, atStart: true)
             }
             RunLoop.main.add(timer, forMode: .eventTracking)
-            hit?.mouseDown(with: down)
+            control.mouseDown(with: down)
             timer.invalidate()
             if let item, item.isEnabled, let action = item.action {
                 let delivered = NSApp.sendAction(action, to: item.target, from: item)

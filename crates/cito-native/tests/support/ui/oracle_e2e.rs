@@ -2108,8 +2108,9 @@ fn daemon_inbox_reader_reaches_the_full_message_in_both_scroller_styles() {
         caller.clone(),
     );
     let tail = "TERMINAL-SENTINEL";
+    let url = "https://id.example.com/review";
     let raw = format!(
-        "**Review** `build`\n\n{}\n\n{tail}",
+        "**Review** `build`\n\n[Release notes]({url})\n\n{}\n\n{tail}",
         "- 更新已完成，请检查版本号和会话切换是否正常。\n".repeat(120)
     );
     f.tool("cito_send", json!({"to":"@self","message":raw}), caller);
@@ -2125,6 +2126,12 @@ fn daemon_inbox_reader_reaches_the_full_message_in_both_scroller_styles() {
     let parent = item["signal_id"].as_str().unwrap();
     let target = &item["from_scoped_id"];
     assert_eq!(item["message_truncated"], true);
+    let excerpt = item["message"].as_str().unwrap();
+    assert!(excerpt.len() <= 512, "{} UTF-8 bytes", excerpt.len());
+    assert!(
+        excerpt.contains(url),
+        "The link is wholly inside the preview"
+    );
     assert_eq!(item["unread"], true);
     let button = |action: &str| format!("{action}:local:{parent}");
     f.send(ui, page.clone());
@@ -2144,6 +2151,11 @@ fn daemon_inbox_reader_reaches_the_full_message_in_both_scroller_styles() {
         .unwrap()
         .iter()
         .any(|run| run["text"] == "Review" && run["bold"] == true));
+    assert!(preview["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|run| run["link"] == ""));
     let mut rejected = latest(&f, ui, "read_activity_message");
     rejected["activity_snapshot"] = json!("stale");
     assert_eq!(f.action(rejected.clone()).0, 400);
@@ -2177,7 +2189,12 @@ fn daemon_inbox_reader_reaches_the_full_message_in_both_scroller_styles() {
     assert!(reader["text"]
         .as_str()
         .unwrap()
-        .contains("Review build\n\n• 更新"));
+        .contains("Review build\n\nRelease notes\n\n• 更新"));
+    assert!(reader["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|run| run["text"] == "Release notes" && run["link"] == url));
     assert!(full.directory(&button("expand_activity")).is_null());
     control(&f, ui, &button("reader_reply"));
     let draft = "Approved\nSecond line";

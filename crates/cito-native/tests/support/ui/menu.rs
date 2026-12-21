@@ -3597,6 +3597,49 @@ fn hovered_entrances_keep_hit_targets_while_unread_and_online_counts_change() {
 }
 
 #[test]
+fn unchanged_menu_button_accepts_a_click_across_a_hover_deferred_refresh() {
+    for refresh in [false, true] {
+        let (f, ui) = ui_fixture();
+        let mut frame = state();
+        send_ui_fixture(&f, ui, frame.clone());
+        f.send(ui, json!({"op":"test_menu_open"}));
+        let id = "menu_hub_options";
+        f.send(ui, json!({"op":"test_hover","id":id,"hovered":true}));
+        let before = inspect_mounted(&f, ui);
+        assert_eq!(before.menu(id)["hovered"], true);
+        assert_eq!(before.menu(id)["enabled"], true);
+        assert!(before.menu("account_drawer:personal").is_null());
+        // The unrelated Hub needs a new attention control, not a new binding
+        // or geometry for the currently selected Hub's account options.
+        frame["hubs"][1]["status"] = json!("disconnected");
+        let mut press = json!({"op":"test_tracked_row_press","surface":"menu","id":id});
+        if refresh {
+            press["refresh"] = frame;
+        }
+        f.send(ui, press);
+        wait(|| f.output(ui, true).contains("tracked-row-release"));
+        if refresh {
+            let trace = f.output(ui, true);
+            assert!(
+                trace.contains("tracked-menu-press menu_hub_options true true true true true"),
+                "No hit-target stability evidence after hover-deferred refresh"
+            );
+        }
+        let after = inspect_mounted(&f, ui);
+        assert_eq!(
+            after.menu("account_drawer:personal")["hidden"],
+            false,
+            "The same pointer click must open the account options (refresh={refresh}); {}",
+            f.output(ui, true)
+                .lines()
+                .filter(|line| line.starts_with("cito-ui: tracked-"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+    }
+}
+
+#[test]
 fn dismissed_attention_rearms_across_daemon_recovery_during_hover() {
     let remote = Fixture::new(json!({}));
     let hub_port = port();
