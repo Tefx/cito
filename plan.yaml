@@ -93428,7 +93428,7 @@ phases:
     - crates/cito-native/tests/support/ui/oracle_e2e.rs
     - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
     depends_on:
-    - v117.menu-navigation-targets-fix
+    - v117.transport-revision-omit-null
     agent: software-engineer
   - id: v117.gate
     name: 'Phase Gate (FULL): Verify Domain D Remediation (B1-20..B1-24) & Protected
@@ -93704,6 +93704,70 @@ phases:
 
       - Verification: Both Swift `-O -warnings-as-errors` typechecks (debug & release),
       Clippy `-D warnings`, `git diff --check`: PASS. `ui::menu`: **43 passed, 0 failed**.'
+  - id: v117.transport-revision-omit-null
+    name: Omit null directory_kv_revision on Legacy Snapshot Rows in transport.rs
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [B1-20 Legacy Snapshot Row Shape]: `crates/cito-native/src/core/transport.rs:1292`
+      (`HubClient::directory`) — set `row["directory_kv_revision"] = json!(revision)`
+      ONLY when `let Some(revision) = item["revision"].as_u64()`, omitting `directory_kv_revision`
+      when the KV envelope `revision` is absent or null (and never trusting any payload-supplied
+      `directory_kv_revision`), so legacy snapshot rows preserve exact JSON shape
+      and `malformed_snapshot_pages_preserve_the_last_complete_observation` passes
+      untouched while sole consumer `crates/cito-native/src/core/daemon/projection.rs:1830`
+      continues reading `.as_u64()`.
+
+      - Hard Guardrails: `ux/experience-rebuild` only (`main` untouched); version
+      `0.32.0` unchanged; zero integration-specific logic in `core/`; English-only/vendor-neutral
+      prose.
+
+
+      Implementation Notes (Non-Binding):
+
+      - At `crates/cito-native/src/core/transport.rs:1291-1292`, replace `row["directory_kv_revision"]
+      = item["revision"].clone();` with `if let Some(revision) = item["revision"].as_u64()
+      { row["directory_kv_revision"] = json!(revision); } else if let Some(fields)
+      = row.as_object_mut() { fields.remove("directory_kv_revision"); }` so payload-supplied
+      values cannot leak and absent/null envelope revisions omit the key.
+
+
+      Boundary:
+
+      - Owner: software-engineer on branch ux/experience-rebuild only (diagnosed 1-line
+      Rust fix).
+
+      - scope.allowed_paths: ["crates/cito-native/src/core/transport.rs"]
+
+      - scope.blocked_paths: ["plan.yaml", "src/macos/**", "plugins/**", "bin/**"]
+
+      - Rollback class: git revert of worktree commit.
+
+
+      Admit:
+
+      - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+      and `cargo test --locked --workspace --lib -- malformed_snapshot_pages_preserve_the_last_complete_observation`
+      pass with 0 failures and 0 warnings.
+
+
+      Recovery:
+
+      - Keep edits strictly scoped to `crates/cito-native/src/core/transport.rs` without
+      weakening `malformed_snapshot_pages_preserve_the_last_complete_observation`
+      or `daemon/projection.rs` revision handling.'
+    verification: cargo fmt --check && cargo clippy --workspace --all-targets -- -D
+      warnings && cargo test --locked --workspace --lib -- malformed_snapshot_pages_preserve_the_last_complete_observation
+    refs:
+    - crates/cito-native/src/core/transport.rs
+    depends_on:
+    - v117.menu-navigation-targets-fix
+    agent: software-engineer
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
