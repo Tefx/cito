@@ -16,6 +16,7 @@ const RPC_TIMEOUT: Duration = Duration::from_millis(1500);
 const QUERY_BUDGET: Duration = Duration::from_millis(1200);
 const MAX_LIST_PAGES: usize = 5;
 const WAKE_LEDGER: &str = "Antigravity wake batch ledger";
+const JETBOX_TIMEOUT: &str = "Antigravity state subscription timed out";
 
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 const MAX_HOOK_INPUT: u64 = 1024 * 1024;
@@ -88,6 +89,28 @@ enum RpcFailure {
     NotFound,
     Rejected,
     Uncertain,
+}
+
+enum ConfigError {
+    Timeout,
+    Other(String),
+}
+
+impl ConfigError {
+    fn message(self) -> String {
+        match self {
+            Self::Timeout => "Antigravity state subscription failed".into(),
+            Self::Other(message) => message,
+        }
+    }
+
+    fn frame(error: std::io::Error) -> Self {
+        if error.kind() == ErrorKind::TimedOut {
+            Self::Timeout
+        } else {
+            Self::Other("Incomplete Antigravity state frame".into())
+        }
+    }
 }
 
 impl Hub {
@@ -195,42 +218,36 @@ impl Hub {
         }
     }
 
-    fn user_config(&self, deadline: Instant) -> Result<Value> {
+    fn user_config(&self, deadline: Instant) -> std::result::Result<Value, ConfigError> {
         if !self.is_live() {
-            return Err("Antigravity endpoint is no longer live".into());
+            return Err(ConfigError::Other(
+                "Antigravity endpoint is no longer live".into(),
+            ));
         }
+        let failed = || ConfigError::Other("Antigravity state subscription failed".into());
         let response = self
             .request(
                 LS,
                 "JetboxSubscribeToState",
                 "application/connect+json",
-                remaining(deadline).ok_or("Antigravity state subscription timed out")?,
+                remaining(deadline).ok_or(ConfigError::Timeout)?,
             )
             .send_bytes(b"\x00\x00\x00\x00\x02{}")
-            .map_err(|_| "Antigravity state subscription failed")?;
+            .map_err(|error| match error {
+                ureq::Error::Transport(ref transport)
+                    if remaining(deadline).is_none()
+                        || std::error::Error::source(transport)
+                            .and_then(|source| source.downcast_ref::<std::io::Error>())
+                            .is_some_and(|source| source.kind() == ErrorKind::TimedOut) =>
+                {
+                    ConfigError::Timeout
+                }
+                _ => failed(),
+            })?;
         if response.status() != 200 {
-            return Err("Antigravity state subscription failed".into());
+            return Err(failed());
         }
-        let mut reader = response.into_reader();
-        let mut header = [0; 5];
-        reader
-            .read_exact(&mut header)
-            .map_err(|_| "Incomplete Antigravity state frame")?;
-        let [flags, a, b, c, d] = header;
-        let size = u32::from_be_bytes([a, b, c, d]) as usize;
-        if flags != 0 || size > MAX_FRAME {
-            return Err("Invalid Antigravity state frame".into());
-        }
-        let mut data = vec![0; size];
-        reader
-            .read_exact(&mut data)
-            .map_err(|_| "Incomplete Antigravity state frame")?;
-        let mut snapshot: Value =
-            serde_json::from_slice(&data).map_err(|_| "Invalid Antigravity state JSON")?;
-        if !snapshot["userConfig"].is_object() {
-            return Err("Antigravity state is missing userConfig".into());
-        }
-        Ok(snapshot["userConfig"].take())
+        read_user_config(response.into_reader())
     }
 
     fn get(&self, sid: &str, deadline: Instant) -> std::result::Result<Value, RpcFailure> {
@@ -255,6 +272,26 @@ impl Hub {
         }
         Ok(response)
     }
+}
+
+fn read_user_config(mut reader: impl Read) -> std::result::Result<Value, ConfigError> {
+    let mut header = [0; 5];
+    reader.read_exact(&mut header).map_err(ConfigError::frame)?;
+    let [flags, a, b, c, d] = header;
+    let size = u32::from_be_bytes([a, b, c, d]) as usize;
+    if flags != 0 || size > MAX_FRAME {
+        return Err(ConfigError::Other("Invalid Antigravity state frame".into()));
+    }
+    let mut data = vec![0; size];
+    reader.read_exact(&mut data).map_err(ConfigError::frame)?;
+    let mut snapshot: Value = serde_json::from_slice(&data)
+        .map_err(|_| ConfigError::Other("Invalid Antigravity state JSON".into()))?;
+    if !snapshot["userConfig"].is_object() {
+        return Err(ConfigError::Other(
+            "Antigravity state is missing userConfig".into(),
+        ));
+    }
+    Ok(snapshot["userConfig"].take())
 }
 
 fn read_rpc_body(response: ureq::Response) -> Option<Value> {
@@ -554,6 +591,37 @@ fn owns_mcp_entry(entry: &Value, command: &str) -> bool {
     raw_str_at(entry, "command").is_some_and(|cmd| cmd == command || is_cito_mcp_command(cmd, true))
 }
 
+fn disconnect_mcp(path: &Path, mut config: Value, dry_run: bool) -> Result<Value> {
+    let config_map = config
+        .as_object_mut()
+        .ok_or("Invalid Antigravity MCP configuration")?;
+    let servers = config_map
+        .get_mut("mcpServers")
+        .and_then(Value::as_object_mut)
+        .ok_or("Invalid Antigravity MCP servers")?;
+    servers.remove("cito");
+    if servers.is_empty() && config_map.len() == 1 {
+        return remove_setup_file(path, dry_run, "Antigravity MCP registration");
+    }
+    if !dry_run {
+        atomic_write(path, config.to_string().as_bytes())?;
+    }
+    Ok(action(path, "updated", "Antigravity MCP registration"))
+}
+
+fn remove_setup_file(path: &Path, dry_run: bool, detail: &str) -> Result<Value> {
+    if !dry_run {
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Ok(action(path, "missing", detail))
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(action(path, "removed", detail))
+}
+
 fn desired_hooks(req: &Value) -> Result<Value> {
     let bin = raw_str_at(req, "plugin_dir")
         .map(|s| expand(req, s))
@@ -598,31 +666,59 @@ fn setup_config<'a>(
     endpoints: &'a [Hub],
     path: &Path,
     deadline: Instant,
-) -> Result<(Option<&'a Hub>, Value)> {
-    let mut desktop_error = None;
+) -> std::result::Result<(Option<&'a Hub>, Value), ConfigError> {
+    let mut live_error = None;
     let replies = query_endpoints(endpoints, |hub| hub.user_config(deadline));
     for (hub, reply) in endpoints.iter().zip(replies) {
         match reply {
             Ok(config) if hub.is_live() => return Ok((Some(hub), config)),
-            // A Desktop registration was admitted for this operation. A failed
-            // or superseded reply cannot authorize an offline write mid-request.
-            reply if hub.desktop.is_some() => {
-                desktop_error.get_or_insert_with(|| {
+            // A timed-out endpoint or superseded Desktop registration cannot
+            // authorize an offline write. CLI hosts that don't implement Jetbox
+            // continue to use disk configuration.
+            reply if hub.desktop.is_some() || matches!(reply, Err(ConfigError::Timeout)) => {
+                live_error.get_or_insert_with(|| {
                     reply.err().unwrap_or_else(|| {
-                        "Antigravity desktop endpoint changed during setup".into()
+                        ConfigError::Other(
+                            "Antigravity desktop endpoint changed during setup".into(),
+                        )
                     })
                 });
             }
             _ => {}
         }
     }
-    if let Some(error) = desktop_error {
+    if let Some(error) = live_error {
         return Err(error);
     }
-    Ok((None, read_json(path)?))
+    Ok((None, read_json(path).map_err(ConfigError::Other)?))
 }
 
-fn inspect_setup(req: &Value, endpoints: &[Hub], deadline: Instant) -> Result<Value> {
+#[derive(PartialEq, Eq)]
+enum SetupStatus {
+    Configured,
+    Disconnected,
+    Offline,
+}
+
+struct SetupInspection {
+    installed: bool,
+    paths: [PathBuf; 4],
+    status: SetupStatus,
+}
+
+impl SetupInspection {
+    fn reply(self) -> Value {
+        let mut reply = json!({"ok":true,"installed":self.installed,
+            "configured":self.status == SetupStatus::Configured,"paths":self.paths});
+        if self.status == SetupStatus::Offline {
+            reply["status"] = json!("offline");
+            reply["reason"] = json!(JETBOX_TIMEOUT);
+        }
+        reply
+    }
+}
+
+fn inspect_setup(req: &Value, endpoints: &[Hub], deadline: Instant) -> Result<SetupInspection> {
     let root = root(req);
     let config_dir = root.join("config");
     let dir = config_dir.join("plugins/cito");
@@ -634,14 +730,29 @@ fn inspect_setup(req: &Value, endpoints: &[Hub], deadline: Instant) -> Result<Va
         .to_str()
         .ok_or("MCP command must be valid UTF-8")?;
     let hooks_path = dir.join("hooks.json");
-    let paths = [&manifest_path, &mcp_path, &hooks_path, &config_path];
-    if plugin_symlink([&dir, &manifest_path, &mcp_path, &hooks_path])?.is_some() {
-        return Ok(json!({"ok":true,"installed":true,"configured":false,"paths":paths}));
+    let paths = [manifest_path, mcp_path, hooks_path, config_path];
+    let [manifest_path, mcp_path, hooks_path, config_path] = &paths;
+    if plugin_symlink([&dir, manifest_path, mcp_path, hooks_path])?.is_some() {
+        return Ok(SetupInspection {
+            installed: true,
+            paths,
+            status: SetupStatus::Disconnected,
+        });
     }
-    let manifest = read_json(&manifest_path)?;
-    let mcp = read_json(&mcp_path)?;
-    let hooks = read_json(&hooks_path)?;
-    let (_, config) = setup_config(endpoints, &config_path, deadline)?;
+    let manifest = read_json(manifest_path)?;
+    let mcp = read_json(mcp_path)?;
+    let hooks = read_json(hooks_path)?;
+    let config = match setup_config(endpoints, config_path, deadline) {
+        Ok((_, config)) => config,
+        Err(ConfigError::Timeout) => {
+            return Ok(SetupInspection {
+                installed: true,
+                paths,
+                status: SetupStatus::Offline,
+            });
+        }
+        Err(error) => return Err(error.message()),
+    };
     let configured = manifest["name"] == "cito"
         && owns_mcp_entry(&mcp["mcpServers"]["cito"], command)
         && hooks == desired_hooks(req)?
@@ -655,12 +766,22 @@ fn inspect_setup(req: &Value, endpoints: &[Hub], deadline: Instant) -> Result<Va
         || home(req).join(".gemini/antigravity-cli").exists()
         || Path::new("/Applications/Antigravity.app").exists()
         || resolve_cli_binary(req, "CITO_ANTIGRAVITY_BIN", "agy", &[]).is_some();
-    Ok(json!({"ok":true,"installed":installed,"configured":configured,"paths":paths}))
+    let status = if configured {
+        SetupStatus::Configured
+    } else {
+        SetupStatus::Disconnected
+    };
+    Ok(SetupInspection {
+        installed,
+        paths,
+        status,
+    })
 }
 
 fn setup(req: &Value) -> Result<Value> {
     if req["op"] == "setup_inspect" {
-        return inspect_setup(req, &find_endpoints(req), Instant::now() + RPC_TIMEOUT);
+        return inspect_setup(req, &find_endpoints(req), Instant::now() + RPC_TIMEOUT)
+            .map(SetupInspection::reply);
     }
     let config_dir = root(req).join("config");
     let dir = config_dir.join("plugins/cito");
@@ -710,7 +831,8 @@ fn setup(req: &Value) -> Result<Value> {
     };
     let mut endpoints = find_endpoints(req);
     // Inspect before taking the offline lock: a conflict and a preview must not create files.
-    let (mut hub, mut old) = setup_config(&endpoints, &config_path, Instant::now() + RPC_TIMEOUT)?;
+    let (mut hub, mut old) = setup_config(&endpoints, &config_path, Instant::now() + RPC_TIMEOUT)
+        .map_err(ConfigError::message)?;
     let change = |old: &Value| -> Result<std::result::Result<Value, Value>> {
         if let Some(grant) = denied(old).filter(|_| !remove) {
             return Ok(Err(conflict(
@@ -729,7 +851,8 @@ fn setup(req: &Value) -> Result<Value> {
     let lock = if !dry_run && hub.is_none() {
         let lock = FileLock::acquire(&config_dir.join("config.json.lock"))?;
         endpoints = find_endpoints(req);
-        (hub, old) = setup_config(&endpoints, &config_path, Instant::now() + RPC_TIMEOUT)?;
+        (hub, old) = setup_config(&endpoints, &config_path, Instant::now() + RPC_TIMEOUT)
+            .map_err(ConfigError::message)?;
         next = match change(&old)? {
             Ok(next) => next,
             Err(conflict) => return Ok(conflict),
@@ -758,9 +881,8 @@ fn setup(req: &Value) -> Result<Value> {
     };
     let mut actions = vec![config_action];
     if remove {
-        // Ownership is established by either Cito's manifest or its registration,
-        // but a foreign manifest or registration was fenced above.
-        let owned = manifest["name"] == "cito" || mcp_owned;
+        let manifest_owned = manifest["name"] == "cito";
+        let owned = manifest_owned || mcp_owned;
         // A registration that has already checked the hook must finish before
         // Disconnect removes its configuration and endpoint record.
         let dir_endpoints = endpoint_dir(req);
@@ -769,14 +891,36 @@ fn setup(req: &Value) -> Result<Value> {
         } else {
             None
         };
-        if owned && !dry_run {
-            fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+        if owned {
+            if hooks_path.exists() {
+                actions.push(remove_setup_file(
+                    &hooks_path,
+                    dry_run,
+                    "Antigravity Cito hooks",
+                )?);
+            }
+            if mcp_owned {
+                actions.push(disconnect_mcp(&mcp_path, mcp, dry_run)?);
+            }
+            if manifest_owned {
+                actions.push(remove_setup_file(
+                    &manifest_path,
+                    dry_run,
+                    "Antigravity Cito manifest",
+                )?);
+            }
+            if !dry_run {
+                match fs::remove_dir(&dir) {
+                    Ok(()) => {}
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            ErrorKind::DirectoryNotEmpty | ErrorKind::NotFound
+                        ) => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
         }
-        actions.push(action(
-            &dir,
-            if owned { "removed" } else { "missing" },
-            "Antigravity Cito plugin",
-        ));
         remove_setup_runtime(req, ACTIVITY, None)?;
     } else if let Some((hooks, desired)) = hooks {
         actions.push(publish_setup(
@@ -1004,7 +1148,7 @@ impl Conversation {
         timestamp(&self.db["last_user_input_time"]).unwrap_or(0)
     }
 
-    fn cwd(&self, req: &Value) -> PathBuf {
+    fn workspace_root(&self, mut matches: impl FnMut(&Path) -> bool) -> Option<PathBuf> {
         let workspace = self.db["workspace_uris"]
             .as_str()
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
@@ -1017,12 +1161,21 @@ impl Conversation {
             .flatten()
             .filter_map(Value::as_str)
             .filter_map(|s| url::Url::parse(s).ok())
-            .find_map(|uri| uri.to_file_path().ok())
-            .unwrap_or_else(|| config_home(req, "HOME", "~"))
+            .filter_map(|uri| uri.to_file_path().ok())
+            .find(|root| matches(root))
     }
 
-    fn caller(&self, req: &Value, sid: &str) -> Value {
-        let cwd = self.cwd(req);
+    fn in_workspace(&self, cwd: &Path) -> bool {
+        self.workspace_root(|root| root.canonicalize().is_ok_and(|root| root == cwd))
+            .is_some()
+    }
+
+    fn caller(&self, req: &Value, sid: &str, workspace: Option<&Path>) -> Value {
+        // HOME is a display fallback, not evidence of a workspace membership.
+        let cwd = workspace
+            .map(Path::to_path_buf)
+            .or_else(|| self.workspace_root(|_| true))
+            .unwrap_or_else(|| expand(req, "~"));
         let title = [
             str_at(&self.rpc["annotations"], "title"),
             str_at(&self.db, "title"),
@@ -1241,7 +1394,9 @@ struct Fence {
 #[derive(Default)]
 struct Ledger {
     revision: u64,
+    observed_at: u64,
     last_user: u64,
+    reported_user: u64,
     fence: Option<Fence>,
     batches: WakeReceiptLedger,
     extra: Map<String, Value>,
@@ -1269,9 +1424,25 @@ impl Ledger {
             v => v.as_u64().ok_or(corrupt)?,
         }
         .max(fence.map_or(0, |f| f.user));
+        let clock = |key: &str, legacy| match value.get(key) {
+            None => Ok(legacy),
+            Some(v) => v.as_u64().ok_or(corrupt),
+        };
+        let observed_at = clock("observed_at_ms", revision)?;
+        let reported_user = clock("reported_user_ms", last_user)?;
+        if observed_at > revision || reported_user > last_user {
+            return Err(corrupt.into());
+        }
         let batches = WakeReceiptLedger::from_ordered_object(&value).ok_or(corrupt)?;
         let mut extra = std::mem::take(value.as_object_mut().ok_or(corrupt)?);
-        for key in ["revision", "last_user_ms", "batch_order", "batches"] {
+        for key in [
+            "revision",
+            "observed_at_ms",
+            "last_user_ms",
+            "reported_user_ms",
+            "batch_order",
+            "batches",
+        ] {
             extra.remove(key);
         }
         if let Some(fields) = extra.get_mut("fence").and_then(Value::as_object_mut) {
@@ -1281,7 +1452,9 @@ impl Ledger {
         }
         Ok(Self {
             revision,
+            observed_at,
             last_user,
+            reported_user,
             fence,
             batches,
             extra,
@@ -1292,7 +1465,9 @@ impl Ledger {
         let mut value = self.extra.clone();
         self.batches.write_ordered_object(&mut value);
         value.insert("revision".into(), json!(self.revision));
+        value.insert("observed_at_ms".into(), json!(self.observed_at));
         value.insert("last_user_ms".into(), json!(self.last_user));
+        value.insert("reported_user_ms".into(), json!(self.reported_user));
         let mut fence = value.remove("fence").unwrap_or_default();
         if let Some(f) = self.fence {
             fence["at_ms"] = json!(f.at);
@@ -1318,35 +1493,44 @@ impl Ledger {
         Ok(())
     }
 
-    fn activity(&mut self, at: u64, user: u64, wake_idle: bool) -> (&'static str, bool) {
-        let changed = at > self.revision || user > self.last_user;
+    fn observe_at(&mut self, at: u64) {
+        self.observed_at = self.observed_at.max(at);
         self.revision = self.revision.max(at);
+    }
+
+    fn activity(&mut self, at: u64, user: u64, wake_idle: bool) -> (&'static str, bool) {
+        let previous_revision = self.revision;
+        let changed = at > self.observed_at || user > self.last_user;
+        self.observe_at(at);
         self.last_user = self.last_user.max(user);
         if !wake_idle {
             return ("cito_effect", changed);
         }
-        let Some(fence) = &mut self.fence else {
+        if let Some(fence) = &mut self.fence {
+            if user <= fence.user {
+                if fence.user > 0 {
+                    // Agent output can arrive after the wake acknowledgement and readback.
+                    return ("cito_effect", changed);
+                }
+                if fence.pending {
+                    // Without a user clock, fence the first visible update of an interrupted wake.
+                    fence.at = fence.at.max(self.observed_at);
+                    fence.pending = false;
+                    return ("cito_effect", true);
+                }
+                if at <= fence.at {
+                    return ("cito_effect", changed);
+                }
+            }
+            self.fence = None;
+        } else if user <= self.reported_user {
             return (if user > 0 { "user_turn" } else { "unknown" }, changed);
-        };
-        if user > fence.user {
-            self.fence = None;
-            return ("user_turn", true); // Persist removal even without a new revision.
         }
-        if fence.user > 0 {
-            // Agent output can arrive after the wake acknowledgement and readback.
-            return ("cito_effect", changed);
-        }
-        if fence.pending {
-            // Without a user clock, fence the first visible revision of an interrupted wake.
-            fence.at = fence.at.max(self.revision);
-            fence.pending = false;
-            return ("cito_effect", true);
-        }
-        if at > fence.at {
-            self.fence = None;
-            return ("user_turn", true);
-        }
-        ("cito_effect", changed)
+        // Publish newly admitted user input even when the wider conversation
+        // clock hasn't advanced. Never use this logical increment as a host clock.
+        self.reported_user = self.reported_user.max(user);
+        self.revision = self.revision.max(previous_revision.saturating_add(1));
+        ("user_turn", true)
     }
 }
 
@@ -1427,7 +1611,11 @@ fn resolve(req: &Value) -> Result<Value> {
     }
     let deadline = Instant::now() + QUERY_BUDGET;
     let endpoints = find_endpoints(req);
-    let (sid, row) = if let Some(sid) = explicit {
+    let cli_workspace = || {
+        req["cli_cmd"].as_str()?;
+        fs::canonicalize(raw_str_at(req, "cwd")?).ok()
+    };
+    let (sid, row, workspace) = if let Some(sid) = explicit {
         let lookup = lookup(req, &endpoints, &sid, deadline);
         if req["require_open"] != false {
             if lookup.closed() {
@@ -1446,7 +1634,8 @@ fn resolve(req: &Value) -> Result<Value> {
                 ));
             }
         }
-        (sid, lookup.conversation)
+        let workspace = cli_workspace().filter(|cwd| lookup.conversation.in_workspace(cwd));
+        (sid, lookup.conversation, workspace)
     } else {
         if !req["cli_cmd"].is_string()
             || !transport.is_some_and(|p| {
@@ -1455,31 +1644,29 @@ fn resolve(req: &Value) -> Result<Value> {
         {
             return binding("Antigravity conversation metadata is required");
         }
-        let Some(cwd) = raw_str_at(req, "cwd").and_then(|cwd| fs::canonicalize(cwd).ok()) else {
+        let Some(cwd) = cli_workspace() else {
             return binding("Antigravity CLI workspace is unavailable");
         };
         let Ok(rows) = discover(req, &endpoints, true, deadline) else {
             return binding("Antigravity conversation listing is unavailable");
         };
-        let in_workspace =
-            |row: &Conversation| fs::canonicalize(row.cwd(req)).is_ok_and(|dir| dir == cwd);
-        let mut matching = rows.into_iter().filter(|(_, row)| in_workspace(row));
+        let mut matching = rows.into_iter().filter(|(_, row)| row.in_workspace(&cwd));
         match (matching.next(), matching.next()) {
             (Some((sid, _)), None) => {
                 let current = lookup(req, &endpoints, &sid, deadline);
                 if current.closed()
                     || current.transient
                     || !current.conversation.eligible()
-                    || !in_workspace(&current.conversation)
+                    || !current.conversation.in_workspace(&cwd)
                 {
                     return binding("Antigravity workspace has no unique open conversation");
                 }
-                (sid, current.conversation)
+                (sid, current.conversation, Some(cwd))
             }
             _ => return binding("Antigravity workspace has no unique open conversation"),
         }
     };
-    let caller = row.caller(req, &sid);
+    let caller = row.caller(req, &sid, workspace.as_deref());
     if let Err(e) = verify(&caller, req, None) {
         return Ok(error("INVALID_INPUT", e));
     }
@@ -1490,7 +1677,7 @@ fn probe(req: &Value) -> Result<Value> {
     let deadline = Instant::now() + QUERY_BUDGET;
     let sid = session_id(req)?;
     let endpoints = find_endpoints(req);
-    let status = |status, reason| {
+    let status = |status, reason: &str| {
         Ok(json!({"ok":true,"status":status,"current_session_id":sid,"reason":reason}))
     };
     // Reserve time for GetConversation when setup inspection has to wait on
@@ -1501,7 +1688,20 @@ fn probe(req: &Value) -> Result<Value> {
         deadline
     };
     match inspect_setup(req, &endpoints, setup_deadline) {
-        Ok(value) if value["configured"] == true => {}
+        Ok(SetupInspection {
+            status: SetupStatus::Configured,
+            ..
+        }) => {}
+        Ok(SetupInspection {
+            status: SetupStatus::Offline,
+            ..
+        }) => {
+            return if antigravity_running(&endpoints)? {
+                status("transient_error", JETBOX_TIMEOUT)
+            } else {
+                status("closed_definitive", "Antigravity is no longer running")
+            };
+        }
         Ok(_) if !endpoints.iter().any(Hub::is_live) && language_server_running()? => {
             return status(
                 "transient_error",
@@ -1592,7 +1792,7 @@ fn wake(req: &Value) -> Result<Value> {
             Ok(evicted) => evicted,
             Err(reason) => return unavailable(&reason),
         };
-        ledger.revision = ledger.revision.max(current.conversation.at_ms());
+        ledger.observe_at(current.conversation.at_ms());
         let user = current
             .conversation
             .user_ms()
@@ -1600,7 +1800,7 @@ fn wake(req: &Value) -> Result<Value> {
             .max(ledger.fence.map_or(0, |f| f.user));
         ledger.last_user = user;
         ledger.fence = Some(Fence {
-            at: ledger.revision.max(ledger.fence.map_or(0, |f| f.at)),
+            at: ledger.observed_at.max(ledger.fence.map_or(0, |f| f.at)),
             user,
             pending: true,
         });
@@ -1628,7 +1828,7 @@ fn wake(req: &Value) -> Result<Value> {
                 let _cursor = FileLock::acquire(&cursor)?;
                 let mut ledger = Ledger::read(&path)?;
                 if let Some(fence) = &mut ledger.fence {
-                    fence.at = fence.at.max(at).max(ledger.revision);
+                    fence.at = fence.at.max(at).max(ledger.observed_at);
                     fence.pending = false;
                 }
                 if !ledger.batches.confirm(batch) {
@@ -1672,7 +1872,7 @@ fn handle(req: &Value) -> Result<Value> {
             let mut sessions = rows
                 .iter()
                 .map(|(sid, row)| {
-                    let mut caller = row.caller(req, sid);
+                    let mut caller = row.caller(req, sid, None);
                     caller["activity"] = activity(req, sid, row).unwrap_or(Value::Null);
                     caller
                 })
@@ -1702,6 +1902,26 @@ fn handle(req: &Value) -> Result<Value> {
     }
 }
 
+fn owns_hook(hooks: &Value, event: &str, command: &str) -> bool {
+    matches!(event, "SessionStart" | "PreInvocation")
+        && hooks["cito"][event].as_array().is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry["type"] == "command" && entry["command"] == command)
+        })
+}
+
+fn publish_registration(path: &Path, record: &Value, check: impl Fn() -> bool) -> Result<()> {
+    let validate = || {
+        if path.is_symlink() || !check() {
+            return Err("Antigravity hook or process changed during registration".into());
+        }
+        Ok(())
+    };
+    validate()?;
+    atomic_write_checked(path, record.to_string().as_bytes(), Some(0o600), validate)
+}
+
 fn register_hook(bin: &Path, mut args: std::env::ArgsOs) -> Option<()> {
     let explicit_dir = match args.next() {
         None => None,
@@ -1711,34 +1931,29 @@ fn register_hook(bin: &Path, mut args: std::env::ArgsOs) -> Option<()> {
     if args.next().is_some() || explicit_dir.as_deref() == Some("") {
         return None;
     }
-    let req = explicit_dir.map_or(Value::Null, |dir| json!({"state_dir":dir}));
+    let req = explicit_dir
+        .as_ref()
+        .map_or_else(|| json!({}), |dir| json!({"state_dir":dir}));
     admit_plugin_request(&req).ok()?;
-    let command = hook_command(bin, req.is_object().then(|| state(&req)).as_deref()).ok()?;
+    let command = hook_command(bin, explicit_dir.map(|_| state(&req)).as_deref()).ok()?;
     let plugin = root(&req).join("config/plugins/cito");
     let hooks_path = plugin.join("hooks.json");
-    let installed = || {
-        !plugin.is_symlink()
-            && endpoint_record(&hooks_path).is_some_and(|(_, hooks)| {
-                ["SessionStart", "PreInvocation"].into_iter().any(|event| {
-                    hooks["cito"][event].as_array().is_some_and(|entries| {
-                        entries
-                            .iter()
-                            .any(|entry| entry["type"] == "command" && entry["command"] == command)
-                    })
-                })
-            })
-    };
     let mut input = Vec::new();
     std::io::stdin()
         .lock()
         .take(MAX_HOOK_INPUT + 1)
         .read_to_end(&mut input)
         .ok()?;
-    if input.len() as u64 > MAX_HOOK_INPUT
-        || !serde_json::from_slice::<Value>(&input).ok()?.is_object()
-    {
+    if input.len() as u64 > MAX_HOOK_INPUT {
         return None;
     }
+    let input: Value = serde_json::from_slice(&input).ok()?;
+    let event = input["hook_event_name"].as_str()?;
+    let installed = || {
+        !plugin.is_symlink()
+            && endpoint_record(&hooks_path)
+                .is_some_and(|(_, hooks)| owns_hook(&hooks, event, &command))
+    };
     let address = std::env::var("ANTIGRAVITY_LS_ADDRESS").ok()?;
     let (host, port) = address.split_once(':')?;
     let port = port.parse::<u16>().ok().filter(|p| *p != 0)?;
@@ -1765,11 +1980,14 @@ fn register_hook(bin: &Path, mut args: std::env::ArgsOs) -> Option<()> {
     }
     let path = dir.join(format!("{pid}.json"));
     let _lock = FileLock::acquire(&dir.join(".lock")).ok()?;
-    if !installed() || path.is_symlink() || process_start(pid).as_ref() != Some(&started_at) {
-        return None;
-    }
     let record = json!({"pid":pid,"started_at":started_at,"port":port,"token":token});
-    atomic_write_with_mode(&path, record.to_string().as_bytes(), Some(0o600)).ok()
+    publish_registration(&path, &record, || {
+        !dir.is_symlink()
+            && installed()
+            && own_process(pid)
+            && process_start(pid).as_ref() == Some(&started_at)
+    })
+    .ok()
 }
 
 pub fn main() {
@@ -1820,6 +2038,175 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn workspace_attribution_matches_secondary_roots_without_binding_to_fallback_home() -> Result<()>
+    {
+        let scratch = Scratch::new();
+        let primary = scratch.0.join("primary");
+        let secondary = scratch.0.join("secondary");
+        fs::create_dir(&primary).map_err(|e| e.to_string())?;
+        fs::create_dir(&secondary).map_err(|e| e.to_string())?;
+        let req = json!({"env":{"HOME":scratch.0}});
+        let home = scratch.0.canonicalize().unwrap();
+        let cwd = secondary.canonicalize().unwrap();
+        let fallback = Conversation::default();
+        assert_eq!(
+            fallback.caller(&req, "session", None)["cwd"],
+            json!(scratch.0)
+        );
+        assert!(!fallback.in_workspace(&home));
+        let uri = |path: &Path| url::Url::from_file_path(path).unwrap().to_string();
+        let mut row = Conversation {
+            rpc: json!({"metadata":{"workspaceUris":["https://example.com",uri(&primary),uri(&secondary)]}}),
+            db: json!({"workspace_uris":json!([uri(&home)]).to_string()}),
+        };
+        assert!(row.in_workspace(&cwd));
+        assert!(!row.in_workspace(&home));
+        assert_eq!(row.caller(&req, "session", Some(&cwd))["cwd"], json!(cwd));
+        assert_eq!(row.caller(&req, "session", None)["cwd"], json!(primary));
+        row.rpc["metadata"]["workspaceUris"] = json!([]);
+        assert!(!row.in_workspace(&cwd));
+        assert!(
+            !row.in_workspace(&home),
+            "A stale SQLite root cannot override live metadata"
+        );
+        row.rpc = Value::Null;
+        assert!(
+            row.in_workspace(&home),
+            "An explicitly recorded HOME is a valid root"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pre_invocation_checks_its_own_hook_again_before_publishing() {
+        use std::cell::Cell;
+        let scratch = Scratch::new();
+        let path = scratch.0.join("endpoint.json");
+        let hooks = scratch.0.join("hooks.json");
+        let command = "'plugin' --hook";
+        let hook = json!({"type":"command","command":command});
+        let both = json!({"cito":{"SessionStart":[hook],"PreInvocation":[hook]}});
+        let start_only = json!({"cito":{"SessionStart":[hook]}});
+        fs::write(&hooks, both.to_string()).unwrap();
+        let prior = json!({"port":1234});
+        let next = json!({"port":4321});
+        publish_registration(&path, &prior, || {
+            owns_hook(&read_json(&hooks).unwrap(), "SessionStart", command)
+        })
+        .unwrap();
+
+        let checked = Cell::new(false);
+        assert!(publish_registration(&path, &next, || {
+            if checked.replace(true) {
+                fs::write(&hooks, start_only.to_string()).unwrap();
+            }
+            owns_hook(&read_json(&hooks).unwrap(), "PreInvocation", command)
+        })
+        .is_err());
+        assert_eq!(read_json(&path).unwrap(), prior);
+        assert_eq!(
+            fs::read_dir(&scratch.0).unwrap().count(),
+            2,
+            "No staged endpoint remains"
+        );
+        fs::write(&hooks, both.to_string()).unwrap();
+        publish_registration(&path, &next, || {
+            owns_hook(&read_json(&hooks).unwrap(), "PreInvocation", command)
+        })
+        .unwrap();
+        assert_eq!(read_json(&path).unwrap(), next);
+    }
+
+    #[test]
+    fn jetbox_timeout_reports_offline_without_falling_back_to_disk() {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let scratch = Scratch::new();
+        let req = json!({"env":{"HOME":scratch.0,"CITO_ANTIGRAVITY_HOME":scratch.0},"state_dir":scratch.0.join("state")});
+        let disk = root(&req).join("config/config.json");
+        let disk_value = json!({"diskOnly":true});
+        atomic_write(&disk, disk_value.to_string().as_bytes()).unwrap();
+        let server = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = server.local_addr().unwrap().port();
+        server.set_nonblocking(true).unwrap();
+        let mut provider = Command::new("/bin/bash")
+            .arg0("agy")
+            .args(["-c", "read -r line"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = provider.id();
+        let wait = Instant::now() + Duration::from_secs(1);
+        while !own_process(pid) && Instant::now() < wait {
+            std::thread::yield_now();
+        }
+        let hub = Hub {
+            pid,
+            started_at: process_start(pid).unwrap_or_default(),
+            port,
+            token: "test-token".into(),
+            desktop: None,
+            agent: ureq::AgentBuilder::new().try_proxy_from_env(false).build(),
+        };
+        let endpoints = [hub];
+        let observed = inspect_setup(
+            &req,
+            &endpoints,
+            Instant::now() + Duration::from_millis(150),
+        );
+        let expired = setup_config(&endpoints, &disk, Instant::now()).err();
+        drop(provider.stdin.take());
+        provider.wait().unwrap();
+        assert!(
+            server.accept().is_ok(),
+            "The live endpoint received the connection"
+        );
+        let reply = observed.unwrap().reply();
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["installed"], true);
+        assert_eq!(reply["configured"], false);
+        assert_eq!(reply["status"], "offline");
+        assert!(matches!(expired, Some(ConfigError::Timeout)));
+        assert_eq!(read_json(&disk).unwrap(), disk_value);
+        assert!(!disk.with_extension("json.lock").exists());
+    }
+
+    #[test]
+    fn disconnect_keeps_neighboring_mcp_registrations_and_files() {
+        let scratch = Scratch::new();
+        let state_dir = scratch.0.join("state");
+        let mut req = json!({"op":"setup_apply","state_dir":state_dir,
+            "env":{"HOME":scratch.0,"CITO_ANTIGRAVITY_HOME":scratch.0}});
+        setup(&req).unwrap();
+        let dir = root(&req).join("config/plugins/cito");
+        let path = dir.join("mcp_config.json");
+        let neighbor = json!({"command":"helper","args":["serve"]});
+        let sibling_file = dir.join("notes.txt");
+        fs::write(&sibling_file, "Keep these notes").unwrap();
+        let mut mcp = read_json(&path).unwrap();
+        mcp["mcpServers"]["helper"] = neighbor.clone();
+        mcp["schemaVersion"] = json!(1);
+        fs::write(&path, mcp.to_string()).unwrap();
+        req["op"] = json!("setup_remove");
+        req["dry_run"] = json!(true);
+        setup(&req).unwrap();
+        assert_eq!(read_json(&path).unwrap(), mcp);
+        assert!(dir.join("hooks.json").exists());
+        req["dry_run"] = json!(false);
+        setup(&req).unwrap();
+        assert_eq!(
+            read_json(&path).unwrap(),
+            json!({"mcpServers":{"helper":neighbor},"schemaVersion":1})
+        );
+        assert_eq!(
+            fs::read_to_string(&sibling_file).unwrap(),
+            "Keep these notes"
+        );
+        assert!(!dir.join("plugin.json").exists());
+        assert!(!dir.join("hooks.json").exists());
     }
 
     #[test]
@@ -1982,7 +2369,7 @@ mod tests {
     }
 
     #[test]
-    fn activity_persists_a_new_user_clock_without_a_new_revision() {
+    fn activity_versions_distinct_user_turns_at_the_same_max_clock() {
         let scratch = Scratch::new();
         let req = json!({"state_dir":scratch.0});
         let sid = "session";
@@ -1996,16 +2383,23 @@ mod tests {
             activity(&req, sid, &observed(at - 2)).unwrap()["revision"],
             at
         );
-        assert_eq!(
-            activity(&req, sid, &observed(at - 1)).unwrap()["revision"],
-            at
-        );
-        assert_eq!(
-            activity(&req, sid, &observed(at - 2)).unwrap()["revision"],
-            at
-        );
-        assert_eq!(read_json(&path).unwrap()["last_user_ms"], at - 1);
-        assert_eq!(Ledger::read(&path).unwrap().last_user, at - 1);
+        for (user, revision) in [
+            (at - 1, at + 1),
+            (at - 2, at + 1),
+            (at, at + 2),
+            (at, at + 2),
+        ] {
+            let reply = activity(&req, sid, &observed(user)).unwrap();
+            assert_eq!(
+                reply,
+                json!({"kind":"user_turn","revision":revision,"at_ms":at})
+            );
+        }
+        let ledger = Ledger::read(&path).unwrap();
+        assert_eq!(ledger.last_user, at);
+        assert_eq!(ledger.reported_user, at);
+        assert_eq!(ledger.observed_at, at);
+        assert_eq!(ledger.revision, at + 2);
     }
 
     #[test]
@@ -2049,8 +2443,12 @@ mod tests {
         latest.write(&path).unwrap();
         let mut expected = before;
         expected["revision"] = json!(130);
+        expected["observed_at_ms"] = json!(130);
         expected["last_user_ms"] = json!(110);
+        expected["reported_user_ms"] = json!(100);
         assert_eq!(read_json(&path).unwrap(), expected);
+        assert_eq!(latest.activity(130, 110, true), ("user_turn", true));
+        assert_eq!(latest.revision, 131);
     }
 
     #[test]
@@ -2067,6 +2465,7 @@ mod tests {
         let locked = FileLock::acquire(&path.with_extension("wake.lock")).unwrap();
         let ledger = Ledger {
             revision: t,
+            observed_at: t,
             fence: Some(Fence {
                 at: t,
                 user: t,
@@ -2082,19 +2481,19 @@ mod tests {
         let delayed = activity(&req, sid, &observed(t + 11, t)).unwrap();
         assert_eq!(delayed["kind"], "cito_effect");
         assert_eq!(delayed["revision"], t + 11);
-        assert_eq!(
-            activity(&req, sid, &observed(t + 9, t + 1)).unwrap()["kind"],
-            "user_turn"
-        );
+        let turn = activity(&req, sid, &observed(t + 9, t + 1)).unwrap();
+        assert_eq!(turn["kind"], "user_turn");
+        assert_eq!(turn["revision"], t + 12);
         let stale = activity(&req, sid, &observed(t + 8, 0)).unwrap();
         assert_eq!(stale["kind"], "unknown", "The user turn cleared the fence");
-        assert_eq!(stale["revision"], t + 11);
+        assert_eq!(stale["revision"], t + 12);
     }
 
     #[test]
     fn clockless_interrupted_wake_fences_first_visible_revision_only() {
         let mut ledger = Ledger {
             revision: 100,
+            observed_at: 100,
             fence: Some(Fence {
                 at: 100,
                 user: 0,
