@@ -93624,7 +93624,7 @@ phases:
       \ Settings Channels 49, Settlement 52, Render Stability 32)."
   - id: v117.menu-navigation-targets-fix
     name: Fix B1-24 MenuSurface Navigation Targets for Hover-Deferred Rebuilds
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -93691,6 +93691,19 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-21T06:40:55.931769Z'
+    done_at: '2026-12-21T06:48:57.891277+00:00'
+    evidence: '## Deliverables & Receipts (v117.menu-navigation-targets-fix)
+
+      - Commit SHA: `b6baf1cdf6921619d2f06db17d61936ee99b998a` (fast-forwarded onto
+      ux/experience-rebuild; worktree & branch removed, RECLAIMED_KB=1474956). 1 file
+      changed (`src/macos/MenuSurface.swift`), +26/-3.
+
+      - Registered pure-navigation targets during deferred rebuild: `menu_hub_options`,
+      `menu_hub_picker` (validated against exact chosen Hub), `open_hub_settings:<hub>`.
+      All mutation actions remain strictly behind the stale-action guard.
+
+      - Verification: Both Swift `-O -warnings-as-errors` typechecks (debug & release),
+      Clippy `-D warnings`, `git diff --check`: PASS. `ui::menu`: **43 passed, 0 failed**.'
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
