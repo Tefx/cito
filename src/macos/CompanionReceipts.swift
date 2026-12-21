@@ -98,10 +98,13 @@ extension Companion {
         }
         guard frame.authority_changed != true, !frame.failed, frame.ok == true || frame.committed == true else { return }
         let fields = settingsChannels.inventory[hub]?.first { $0.id == pending.target }?.fields ?? []
+        func matchesDraft(_ current: String?, _ submitted: String?) -> Bool {
+            current.map { Data($0.utf8) } == submitted.map { Data($0.utf8) }
+        }
         if let reset = pending.channelReset, var ui = settingsChannels.editors[key] {
             let sent = reset.submitted
             let samePair = sent.pairing?.origin.id.map { ui.pairing?.origin.id == $0 } ?? (ui.pairing == sent.pairing)
-            let unchanged = ui == sent
+            let unchanged = ui.drafts.allSatisfy { matchesDraft($0.value, sent.drafts[$0.key]) } && ui == sent
             if samePair {
                 if let id = ui.pairing?.origin.id { pendingControls.removeValue(forKey: id) }
                 ui.pairing = nil
@@ -109,7 +112,7 @@ extension Companion {
             }
             for field in fields where (reset.hub && field.scope == "hub") || (reset.user && field.scope == "user") {
                 let draftKey = channelDraftKey(scope: field.scope, key: field.key)
-                if ui.drafts[draftKey] == sent.drafts[draftKey] { ui.drafts.removeValue(forKey: draftKey) }
+                if matchesDraft(ui.drafts[draftKey], sent.drafts[draftKey]) { ui.drafts.removeValue(forKey: draftKey) }
             }
             if reset.hub, ui.deliveryModeDraft == sent.deliveryModeDraft { ui.deliveryModeDraft = nil }
             if unchanged {
@@ -126,7 +129,7 @@ extension Companion {
             // until a fresh projection reconciles their values.
             for field in fields where field.type == "secret" && field.scope == save.scope {
                 let draftKey = channelDraftKey(scope: field.scope, key: field.key)
-                if let sent = save.values[field.key], settingsChannels.editors[key]?.drafts[draftKey] == sent {
+                if let sent = save.values[field.key], matchesDraft(settingsChannels.editors[key]?.drafts[draftKey], sent) {
                     settingsChannels.editors[key]?.drafts.removeValue(forKey: draftKey)
                 }
             }

@@ -87,15 +87,17 @@ pub(super) fn correlate_receipt(
 
 // Legacy action receipts do not carry a sampled Hub capability row.
 pub(super) fn diagnostic(raw: &str, auth_mode: Option<&str>) -> String {
+    // Hub status and auth_reason take precedence in hub_diagnostic. Older
+    // receipts can carry the OAuth error code itself, not a phrase to search for.
+    if raw.trim() == "invalid_grant" {
+        return "Sign in to this Hub again in Cito.".into();
+    }
     let message = companion_error(raw);
     let lower = message.to_ascii_lowercase();
     let words: Vec<_> = lower
         .split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|word| !word.is_empty())
         .collect();
-    if words.contains(&"invalid_grant") {
-        return "Sign in to this Hub again in Cito.".into();
-    }
     if words
         .windows(3)
         .any(|w| w == ["bearer", "token", "required"])
@@ -361,6 +363,19 @@ mod tests {
             assert_eq!(frame["hubs"][index]["error"], error);
             assert_eq!(frame["hubs"][index]["capabilities"], hubs[index]["capabilities"]);
         }
+    }
+
+    #[test]
+    fn hub_named_invalid_grant_does_not_turn_profile_errors_into_sign_in_requests() {
+        let error = "INVALID_INPUT: Hub URL is already configured under 'invalid_grant'.";
+        let hub = json!({"name":"invalid_grant","status":"disconnected","auth_mode":"oidc","error":error});
+        let mut frame =
+            json!({"op":"settings","error":error,"hubs":[hub],"settings":{"hubs":[hub]}});
+        project_companion_frame(&mut frame, Path::new("/home/alice"));
+        let detail = "Hub URL is already configured under 'invalid_grant'.";
+        assert_eq!(frame["error"], detail);
+        assert_eq!(frame["hubs"][0]["error"], detail);
+        assert_eq!(frame["settings"]["hubs"], frame["hubs"]);
     }
 
     #[test]

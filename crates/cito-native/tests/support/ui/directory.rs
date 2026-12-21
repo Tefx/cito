@@ -2007,6 +2007,12 @@ r.urlopen(p['redirect_uri'][0] + '?' + u.urlencode({'state': p['state'][0], 'cod
 
 #[test]
 fn reply_route_survives_real_hub_membership_changes_and_legacy_spelling() {
+    for legacy_page in [true, false] {
+        check_reply_route_across_membership(legacy_page);
+    }
+}
+
+fn check_reply_route_across_membership(legacy_page: bool) {
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
     let f = Fixture::new(json!({}));
@@ -2031,7 +2037,23 @@ fn reply_route_survives_real_hub_membership_changes_and_legacy_spelling() {
     let bare = local["activity"][0]["from_scoped_id"].as_str().unwrap();
     assert!(!bare.contains(':'));
     let qualified = format!("local:{bare}");
-    f.send(ui, local.clone());
+    // A legacy daemon supplied neither row generations nor page offsets. Keep
+    // a second run with modern pages to verify a late legacy receipt cannot
+    // acknowledge a replacement generation, even on the same local route.
+    let project = |mut page: Value| {
+        assert!(page["activity"][0]["row_generation"].is_string());
+        if legacy_page {
+            let fields = page.as_object_mut().unwrap();
+            fields.remove("activity_offset");
+            fields.remove("activity_next_offset");
+            fields["activity"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("row_generation");
+        }
+        f.send(ui, page);
+    };
+    project(local.clone());
     let membership = |multi: bool| {
         if multi {
             let saved = f.action_ok(json!({"op":"setup_save_hub","name":"work","name_explicit":true,"enabled":true,"url":format!("http://127.0.0.1:{port}"),"auth_mode":"none"}));
@@ -2063,10 +2085,13 @@ fn reply_route_survives_real_hub_membership_changes_and_legacy_spelling() {
     // on the genuine multi-Hub page; all identity and authority data stay real.
     let mut multi = membership(true);
     multi["activity"][0]["from_scoped_id"] = json!(qualified);
-    f.send(ui, multi);
+    let opened = multi["activity"][0]["row_generation"].clone();
+    project(multi);
     control(&f, ui, &format!("reader_reply:local:{parent}"));
     f.send(ui, json!({"op":"test_composer_input","value":"Approved"}));
-    f.send(ui, membership(false));
+    let single = membership(false);
+    assert_ne!(single["activity"][0]["row_generation"], opened);
+    project(single);
     let rebased = inspect(&f, ui);
     assert_eq!(rebased["composer_reply_signal_id"], parent);
     assert_eq!(rebased.directory("composer_input")["text"], "Approved");
@@ -2077,8 +2102,10 @@ fn reply_route_survives_real_hub_membership_changes_and_legacy_spelling() {
     assert!(send["idempotency_key"]
         .as_str()
         .is_some_and(|s| !s.is_empty()));
-    f.send(ui, membership(true));
-    f.send(ui, membership(false));
+    project(membership(true));
+    let refreshed = membership(false);
+    assert_ne!(refreshed["activity"][0]["row_generation"], opened);
+    project(refreshed);
     assert_eq!(
         inspect(&f, ui).directory("composer_send")["text"],
         "Sending…"
@@ -2098,11 +2125,16 @@ fn reply_route_survives_real_hub_membership_changes_and_legacy_spelling() {
         legacy.as_object_mut().unwrap().remove(key);
     }
     f.send(ui, legacy);
-    let ack = latest(&f, ui, "ack_signals");
-    assert_eq!(ack["hub"], "local");
-    assert_eq!(ack["signal_id"], parent);
-    assert_eq!(f.frames_for(ui, "ack_signals").count(), 1);
     assert_eq!(inspect(&f, ui)["composer_open"], false);
+    if legacy_page {
+        let ack = latest(&f, ui, "ack_signals");
+        assert_eq!(ack["hub"], "local");
+        assert_eq!(ack["signal_id"], parent);
+        assert!(ack.get("expected_row_generation").is_none());
+        assert_eq!(f.frames_for(ui, "ack_signals").count(), 1);
+    } else {
+        assert_eq!(f.frames_for(ui, "ack_signals").count(), 0);
+    }
 }
 
 #[test]
@@ -5579,6 +5611,142 @@ fn directory_type_picker_retains_long_titles_at_minimum_width() {
         inspect(&f, p).directory("directory_type_picker")["selected_id"],
         "dir_harness:fixture"
     );
+}
+
+#[test]
+fn menu_navigation_revalidates_the_destination_during_a_deferred_refresh() {
+    for id in ["message:remote:personal:review", "menu_human_channels"] {
+        for replaced in [false, true] {
+            let (f, ui) = ui_fixture();
+            let mut frame = state();
+            let mut remote = peer("review");
+            remote["is_self_principal"] = json!(true);
+            frame["remote_fleet_fixture"] = json!([remote]);
+            send_ui_fixture(&f, ui, frame.clone());
+            f.send(ui, json!({"op":"test_menu_open"}));
+            f.send(ui, json!({"op":"test_hover","id":id,"hovered":true}));
+            let before = inspect_mounted(&f, ui).menu(id);
+            assert_eq!(before["hovered"], true);
+            frame["hubs"][1]["status"] = json!("disconnected");
+            if replaced {
+                if id == "menu_human_channels" {
+                    frame["hubs"][0]["authority_epoch"] = json!(2);
+                } else {
+                    frame["remote_fleet_fixture"][0]["can_message"] = json!(false);
+                }
+            }
+            send_ui_fixture(&f, ui, frame);
+            assert_eq!(
+                inspect_mounted(&f, ui).menu(id)["instance"],
+                before["instance"]
+            );
+            control(&f, ui, id);
+            let after = inspect(&f, ui);
+            assert_eq!(after["popover_shown"], replaced);
+            if id == "menu_human_channels" {
+                assert_eq!(
+                    f.frames_for(ui, "open_settings").count(),
+                    usize::from(!replaced)
+                );
+                if !replaced {
+                    assert_eq!(latest(&f, ui, "open_settings")["hub"], "personal");
+                }
+            } else {
+                assert_eq!(after["composer_open"], !replaced);
+                if !replaced {
+                    assert_eq!(after["composer_target"], remote["scoped_id"]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn inbox_channel_navigation_preserves_byte_distinct_edits_across_receipts() {
+    use super::{settings_channels::channel_menu, settlement::input};
+    let (f, ui) = ui_fixture();
+    let mut cfg = settings();
+    cfg["channels"][0]["configured"] = json!(true);
+    cfg["channels"][0]["status"] = json!("ready");
+    send_ui_fixture(&f, ui, state_with_settings(cfg));
+    control(&f, ui, "menu_human_channels");
+    let (sent, edited) = ("café", "cafe\u{301}");
+    let secret = "channel_field:channel:secret";
+    control(&f, ui, "edit_hub_service:channel");
+    input(&f, ui, secret, sent);
+    control(&f, ui, "save_hub_service:channel");
+    assert_eq!(latest(&f, ui, "save_hub_service")["values"]["secret"], sent);
+    input(&f, ui, secret, edited);
+    confirm_channel_action(&f, ui, "save_hub_service");
+    control(&f, ui, "save_hub_service:channel");
+    assert_eq!(
+        latest(&f, ui, "save_hub_service")["values"]["secret"],
+        edited
+    );
+    confirm_channel_action(&f, ui, "save_hub_service");
+
+    let account = "channel_field:channel:account";
+    control(&f, ui, "edit_user_channel:channel");
+    input(&f, ui, account, sent);
+    channel_menu(&f, ui, "more_channel:channel", "Unpair");
+    control(&f, ui, "confirmation_accept");
+    input(&f, ui, account, edited);
+    confirm_channel_action(&f, ui, "channel_unpair");
+    assert_eq!(inspect(&f, ui).settings(account)["text"], edited);
+    control(&f, ui, "save_channel:channel");
+    assert_eq!(latest(&f, ui, "channel_save")["values"]["account"], edited);
+}
+
+#[test]
+fn reopened_composer_does_not_recover_a_timed_out_draft_with_identical_text() {
+    let (f, ui) = super::settlement::ui_with_short_receipt_timeout();
+    let mut live = state();
+    live["composer_reconcile_only"] = json!(true);
+    live["hubs"][0]["authority_epoch"] = json!(1);
+    live["hubs"][0]["principal_id"] = json!("alice-id");
+    send_ui_fixture(&f, ui, live);
+    control(&f, ui, "open_directory");
+    send_fixture(&f, ui, json!({"op":"directory","peers":[peer("one")]}));
+    let edit = |text: &str| f.send(ui, json!({"op":"test_composer_input","value":text}));
+    control(&f, ui, "msg_dir:personal:one");
+    edit("Identical draft");
+    control(&f, ui, "composer_send");
+    let first = latest(&f, ui, "send_signal");
+    wait(|| inspect(&f, ui).directory("composer_send")["text"] == "Check Send Status");
+    edit("Another payload");
+    edit("Identical draft");
+    assert_eq!(
+        inspect(&f, ui).directory("composer_send")["text"],
+        "Check Send Status"
+    );
+    edit("");
+    control(&f, ui, "composer_cancel");
+    control(&f, ui, "msg_dir:personal:one");
+    edit("Identical draft");
+    control(&f, ui, "composer_send");
+    let second = latest(&f, ui, "send_signal");
+    assert_ne!(first["idempotency_key"], second["idempotency_key"]);
+    assert!(second.get("reconcile_only").is_none());
+    f.send(
+        ui,
+        json!({"op":"composer_result","ok":true,"committed":true,"hub":"personal",
+        "signal_id":"personal:first","request_id":first["request_id"]}),
+    );
+    let pending = inspect(&f, ui);
+    assert_eq!(pending.directory("composer_send")["text"], "Sending…");
+    assert_eq!(
+        pending.directory("composer_input")["text"],
+        second["message"]
+    );
+    assert_eq!(
+        render_state(&f, ui)["composer_reference"]["signal_id"],
+        "personal:first"
+    );
+    f.send(
+        ui,
+        json!({"op":"composer_result","ok":true,"request_id":second["request_id"]}),
+    );
+    assert_eq!(inspect(&f, ui)["composer_open"], false);
 }
 
 #[test]

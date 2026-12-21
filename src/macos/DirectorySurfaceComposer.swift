@@ -104,6 +104,7 @@ extension Companion {
             composerState.draft?.displayTarget = display
             composerState.draft?.error = ""
         } else {
+            composerAttempts.draftGeneration += 1
             composerState = .open(.init(target: target, hub: targetHub, replySignalId: replySignalId,
                                         displayTarget: display, acknowledgeReply: acknowledgeReply,
                                         authority: hubs.first { $0.name == targetHub && $0.enabled }))
@@ -247,7 +248,8 @@ extension Companion {
                 return
             }
             if submission.acknowledgeReply, let current, current.isUnreadHuman {
-                replyAck = .init(identity: reply, listenerID: current.listener_id, target: submission.target)
+                replyAck = .init(identity: reply, listenerID: current.listener_id, target: submission.target,
+                                 rowGeneration: submission.replyRowGeneration)
             }
             action["in_reply_to"] = reply.hub.isEmpty ? reply.signalID : "\(reply.hub):\(reply.signalID)"
         }
@@ -273,7 +275,8 @@ extension Companion {
         }
         composerState.draft = submission
         pendingComposer = PendingComposerSend(intent: submission.intent, owner: owner, replyAck: replyAck,
-                                             authority: authority, scopeRevision: workspaceNavigation.scopeRevision)
+                                             authority: authority, scopeRevision: workspaceNavigation.scopeRevision,
+                                             draftGeneration: composerAttempts.draftGeneration)
         setComposerStatus("")
         emit(action)
     }

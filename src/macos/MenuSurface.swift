@@ -7,6 +7,8 @@ struct MenuState {
     var frozenFleetOrder: [Companion.FleetRoute]?
     var inspectedOtherHub: String?
     var iconVersions: [String: PluginIconVersion] = [:]
+    // Only navigation with a still-current destination can survive a deferred rebuild.
+    fileprivate var navigationTargets: [ObjectIdentifier: (Companion) -> Bool] = [:]
 }
 
 struct MenuRenameDraft {
@@ -253,6 +255,7 @@ extension Companion: NSPopoverDelegate {
 
     private func canUseMountedMenuAction(_ view: NSView) -> Bool {
         guard view.isDescendant(of: menuPopover.rows) else { return false }
+        if let current = menuState.navigationTargets[ObjectIdentifier(view)] { return current(self) }
         guard menuState.isOpen && menuState.dirty else { return true }
         settleMenuTracking()
         return false
@@ -491,12 +494,25 @@ extension Companion: NSPopoverDelegate {
         return picker
     }
 
-    private func makeSessionMessageControl(_ listener: FleetEntry, id: String, height: CGFloat) -> MenuControl {
+    private func bindChannelsNavigation(_ control: MenuControl, to hub: Hub?) {
+        menuState.navigationTargets[ObjectIdentifier(control)] = { owner in
+            hub.map { owner.isCurrentMenuHub($0) } ?? owner.effectiveTargetHub.isEmpty
+        }
+        control.pressed = { [weak self] in self?.configureHumanChannels(on: hub?.name ?? "") }
+    }
+
+    private func makeSessionMessageControl(_ listener: FleetEntry, hub: Hub?, id: String, height: CGFloat) -> MenuControl {
         let message = MenuControl("Message", frame: NSRect(x: 0, y: 0, width: 0, height: height), paddingX: 3)
         message.identifier = NSUserInterfaceItemIdentifier("message:\(id)")
         message.style = .subtleHeader
         message.isEnabled = !draftEditFenceActive && listener.can_message
         message.toolTip = listener.can_message ? "Message this session" : "Restore access to \(listener.hub) to message this session"
+        if let hub, listener.can_message {
+            let destination = listener.withoutRecency
+            menuState.navigationTargets[ObjectIdentifier(message)] = { owner in
+                owner.isCurrentMenuHub(hub) && owner.fleet.contains { $0.withoutRecency == destination }
+            }
+        }
         message.pressed = { [weak self] in
             guard let self, !self.draftEditFenceActive, self.confirmationSheet == nil, listener.can_message else { return }
             self.closeStatusPopover()
@@ -771,7 +787,8 @@ extension Companion: NSPopoverDelegate {
         // Preserve the hit target, not its authority to dispatch old actions.
         if menuState.isOpen && preservingEditor && !allowMovingTrackedActions,
            hoveredMenuControl != nil || menuPopover.trackingMenu != nil {
-            if let control = hoveredMenuControl, mountedMenuEntrances.map({ control.isDescendant(of: $0) }) != true {
+            if let control = hoveredMenuControl, mountedMenuEntrances.map({ control.isDescendant(of: $0) }) != true,
+               menuState.navigationTargets[ObjectIdentifier(control)]?(self) != true {
                 control.invalidatePress()
             }
             refreshMenuUnreadBadge()
@@ -785,6 +802,7 @@ extension Companion: NSPopoverDelegate {
         }
         guard menuState.isOpen || renderingForInspection else { return }
         menuState.iconVersions = menuIconVersions
+        menuState.navigationTargets.removeAll(keepingCapacity: true)
         let map = harnessMap
         let localListeners = menuLocalListeners(for: targetHub)
         let localSessionIDs = localListeners.mapValues(\.scoped_id)
@@ -1084,10 +1102,7 @@ extension Companion: NSPopoverDelegate {
             }
             let channels = MenuControl("Channels", frame: NSRect(x: 0, y: 0, width: 0, height: 22))
             channels.identifier = NSUserInterfaceItemIdentifier("paused_inbox_channels")
-            channels.pressed = { [weak self] in
-                guard let self, isCurrentMenuHub(hub) else { return }
-                configureHumanChannels(on: hub.name)
-            }
+            bindChannelsNavigation(channels, to: hub)
             row.addSubview(notice); row.addSubview(resume); row.addSubview(channels)
             layoutBar(in: row, y: 4, height: 22, flexible: notice, trailing: [resume, channels])
             host(row, id: "inbox_notice_row")
@@ -1204,7 +1219,7 @@ extension Companion: NSPopoverDelegate {
             row.addSubview(badge)
             let title = menuFleetTitle(listener, harnesses: map)
             let device = labels[listener.host_id] ?? (listener.is_local ? "This Mac" : "Remote Host")
-            let message = makeSessionMessageControl(listener, id: id, height: 22)
+            let message = makeSessionMessageControl(listener, hub: targetHubObj, id: id, height: 22)
             row.addSubview(message)
             let more = mountSessionActions(in: row, listener: listener, hub: targetHubObj, local: localListeners[listener.listener_id],
                 id: id, title: title, device: device, pinned: pinned,
@@ -1340,7 +1355,7 @@ extension Companion: NSPopoverDelegate {
                 card.addSubview(apps)
                 let channels = MenuControl("Human Channels…", frame:NSRect(x:0,y:8,width:0,height:22), paddingX: 7)
                 channels.identifier=NSUserInterfaceItemIdentifier("empty_open_channels")
-                channels.pressed={ [weak self] in self?.configureHumanChannels(on: targetHub) }
+                bindChannelsNavigation(channels, to: targetHubObj)
                 card.addSubview(channels)
                 layoutBar(in: card, insetLeft: 44, y: 8, height: 22, leading: [apps, channels])
                 row.addSubview(card); host(row, id: "empty")
@@ -1692,10 +1707,7 @@ extension Companion: NSPopoverDelegate {
         let channels = MenuControl("Human Channels…", frame: controlFrame, paddingX: gap)
         channels.identifier = NSUserInterfaceItemIdentifier("menu_human_channels")
         channels.style = .subtleHeader
-        channels.pressed = { [weak self] in
-            guard let self, isCurrentMenuHub(hub) else { return }
-            configureHumanChannels(on: hub.name)
-        }
+        bindChannelsNavigation(channels, to: hub)
         var controls = [channels]
         if let device = hub.this_mac_human, device.state != .unknown {
             let attach = device.state == .detached

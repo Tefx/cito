@@ -156,6 +156,10 @@ extension Companion {
         // The mounted array is also the pre-image for table selection and
         // scroll anchors. Let the normal render retire its removed rows.
         if watched && (serverDirectoryHub == hub || serverDirectoryHub.isEmpty) {
+            // Do not recapture the revoked Directory viewport on the next render.
+            // Inbox has its own selection and scroll anchor across Hub changes.
+            directoryViewports[.directory] = nil
+            if mountedDirectoryMode == .directory { mountedDirectoryMode = nil }
             directoryProjectionRevision = nil
             directoryMatchedCount = directoryAllPeers.count
             scopedDirectoryOnlineCount = directoryAllPeers.count

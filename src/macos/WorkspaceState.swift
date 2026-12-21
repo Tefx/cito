@@ -149,6 +149,8 @@ struct ComposerAttempts {
     private static let requestsPerIntent = 64
     private var receipts: [String: Companion.PendingComposerSend] = [:]
     var pending: Companion.PendingComposerSend?
+    // Undo may recover a send only within the editor that submitted it.
+    var draftGeneration = 0
 
     mutating func admit(_ submission: Companion.PendingComposerSend, now: Date) -> Bool {
         let key = submission.intent.key
@@ -164,8 +166,8 @@ struct ComposerAttempts {
 
     func unresolvedIntent(for draft: ComposerDraft, text: String) -> ComposerDraft.Intent? {
         receipts.values.first { send in
-            send.owner.hub == draft.hub && send.authority.sharesChannelAuthority(with: draft.authority) &&
-                send.payload?.matches(draft, text: text) == true
+            send.draftGeneration == draftGeneration && send.authority.sharesChannelAuthority(with: draft.authority) &&
+                send.intent.text.trimmedWhitespace.utf8.elementsEqual(text.utf8)
         }?.intent
     }
     struct ScopedReference {
@@ -399,16 +401,7 @@ extension Companion {
             let identity: ActivityIdentity
             let listenerID: String
             let target: String
-            var rowGeneration: String? = nil
-        }
-        struct Payload {
-            let target: String
-            let reply: ActivityIdentity?
-            let text: String
-
-            func matches(_ draft: ComposerDraft, text: String) -> Bool {
-                target.utf8.elementsEqual(draft.target.utf8) && reply == draft.replyIdentity && self.text.utf8.elementsEqual(text.utf8)
-            }
+            let rowGeneration: String?
         }
         // Capture the unresolved intent, including this request and any earlier lookups.
         let intent: ComposerDraft.Intent
@@ -417,7 +410,7 @@ extension Companion {
         var replyAck: ReplyAck?
         let authority: Hub
         let scopeRevision: Int
-        var payload: Payload? = nil
+        let draftGeneration: Int
         var protectionDeadline: Date? {
             if case .unresolved(_, let since) = intent.publication { return since.addingTimeInterval(ComposerDraft.Intent.protectionWindow) }
             return nil
@@ -436,12 +429,7 @@ extension Companion {
     var pendingComposer: PendingComposerSend? {
         get { composerAttempts.pending }
         set {
-            var submission = newValue
-            if let draft = composerState.draft, submission?.intent.key == draft.intent.key {
-                submission?.payload = .init(target: draft.target, reply: draft.replyIdentity, text: draft.intent.text.trimmedWhitespace)
-                submission?.replyAck?.rowGeneration = draft.replyRowGeneration
-            }
-            composerAttempts.pending = submission
+            composerAttempts.pending = newValue
             updateComposerPendingPresentation()
         }
     }
@@ -583,13 +571,12 @@ extension Companion {
                 announceComposerSettlement(message)
             }
         case let .accepted(submission, reference, warning):
-            if let ack = submission.replyAck, activityAllItems.contains(where: {
+            if let ack = submission.replyAck, let item = activityAllItems.first(where: {
                 $0.activityIdentity == ack.identity && $0.listener_id == ack.listenerID &&
                     (submission.authority.human_listener_id == nil || $0.listener_id == submission.authority.human_listener_id) &&
-                    Self.sameReplyTarget($0.replyTarget, ack.target, in: ack.identity.hub) && $0.isUnreadHuman &&
-                    $0.row_generation == ack.rowGeneration
-            }) {
-                emit(ack.identity.acknowledgement(expectedRowGeneration: ack.rowGeneration), userInitiated: false, from: .directory)
+                    Self.sameReplyTarget($0.replyTarget, ack.target, in: ack.identity.hub) && $0.row_generation == ack.rowGeneration
+            }), let action = activityAcknowledgement(for: item) {
+                emit(action, userInitiated: false, from: .directory)
             }
             if ownsComposerDraft(submission) {
                 composerExpiryTimer?.invalidate()
