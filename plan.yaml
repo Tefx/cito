@@ -94014,7 +94014,7 @@ phases:
   - id: v117.fix-gate-1
     name: Close All 5 V117 FULL Gate Findings (B1-20..B1-24), Add Discriminating Regressions
       & Re-Stage 0.32.0
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -94183,6 +94183,54 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-21T08:55:53.125027Z'
+    done_at: '2026-12-21T10:23:20.403994+00:00'
+    evidence: 'Commit SHA: `8a081d1d7af623de4a7fecfca05768ca35a84477` (fast-forwarded
+      onto ux/experience-rebuild; worktree & branch removed, RECLAIMED_KB=3872048,
+      CodeGraph synced 18 files). 25 files changed, +599/-89 (incl. 8 restaged `0.32.0`
+      executables).
+
+      Findings closed (5/5 + deterministic paging tail regression):
+
+      1. `V117-DIRECTORY-LOGIN-PROFILE-FENCE`: `DirectorySurfaceFacets.swift`, `DirectorySurfaceRows.swift`
+      capture `displayedHub` / `expected_profile_generation`; replaced profiles reject
+      queued login actions before browser launch.
+
+      2. `V117-RETAINED-ACTIVITY-EXACT-ACK`: `core/daemon/slots.rs`, `core/state/activity.rs`,
+      `core/daemon/tests.rs` issue stale-safe exact ACK tokens for disabled-Hub unread
+      rows independently of protected bulk eligibility; replacement accounts cannot
+      reuse old token.
+
+      3. `V117-CHANNEL-SAVE-RECEIPT-WITHOUT-PROJECTION`: `CompanionReceipts.swift`,
+      `SettingsChannelsTabInventory.swift` retain non-secret submissions by editor/scope
+      across payload-free commit; authoritative recovery retires only matching submitted
+      values.
+
+      4. `V117-OPEN-SETTINGS-NON-CHANNELS-ERROR`: `SettingsSurface.swift`, `CompanionProjection.swift`
+      show subscription failures on cached Agent Apps & Hubs & Network while mounted
+      Channels inline owner suppresses duplicate banners.
+
+      5. `V117-MENU-NAVIGATION-PRESS-SIBLINGS`: `MenuSurface.swift` registers remaining
+      unchanged navigation/fold siblings; revoked destinations & stale mutations remain
+      fenced.
+
+      6. Bonus deterministic paging fix (`CompanionProjection.swift`, `directory.rs`):
+      revalidating an unchanged Inbox tail now restores **First** after settlement
+      (`tail-red.log` → `tail-green.log`).
+
+      Verification receipts (`/tmp/cito-v117-fix-gate-1-*.log`):
+
+      - `cargo fmt --check && git diff --check`, Clippy `--workspace --all-targets
+      -- -D warnings`, Swift debug & release `-O -warnings-as-errors`: PASS.
+
+      - `cargo test --locked --workspace --lib --bins`: **981 passed, 0 failed, 7
+      ignored**.
+
+      - `cargo build --locked --release` (0.32.0): PASS, **8/8** strict `codesign`,
+      **0/0 `HeadlessOracle`**, isolated signed-app smoke (`@self 0→1→0` + persisted
+      exact ACK in both SQLite stores): PASS.
+
+      - `cargo nextest run --locked --test native --no-fail-fast`: **763 passed, 0
+      failed, 5 skipped** (408.926s, run `a1081814-9552-435a-a231-8bb67539c5c3`).'
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
