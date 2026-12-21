@@ -93706,7 +93706,7 @@ phases:
       Clippy `-D warnings`, `git diff --check`: PASS. `ui::menu`: **43 passed, 0 failed**.'
   - id: v117.transport-revision-omit-null
     name: Omit null directory_kv_revision on Legacy Snapshot Rows in transport.rs
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -93768,6 +93768,8 @@ phases:
     depends_on:
     - v117.menu-navigation-targets-fix
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-21T07:04:29.112732Z'
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
