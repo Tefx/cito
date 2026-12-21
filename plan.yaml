@@ -92919,7 +92919,7 @@ phases:
 - id: v117
   name: 'V117 Domain D Remediation: macOS AppKit Companion, Authority Fences & UI/UX/A11y
     (B1-20..B1-24) [REQUIRES_SKILL: dse-closure]'
-  status: in_progress
+  status: done
   gate: 'All Domain D findings (B1-20..B1-24) closed on ux/experience-rebuild (version
     0.32.0 unchanged; v1..v116 preserved): opaque row/profile/binding/service-config
     authority generation carried and re-verified under write/registration lock across
@@ -93459,7 +93459,7 @@ phases:
   - id: v117.gate
     name: 'Phase Gate (FULL): Verify Domain D Remediation (B1-20..B1-24) & Protected
       Invariants (no_repo_change)'
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent `PHASE_GATE / FULL` (`gate.report.v2`, 0 exemptions, immutable\
       \ per-SHA report `/tmp/cito-v117-gate.full-<sha8>.report.json`) auditing all\
@@ -93513,6 +93513,21 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-21T10:23:31.526267Z'
+    done_at: '2026-12-21T10:33:56.507596+00:00'
+    evidence: "## Independent Gate Verdict (v117.gate)\n- Target SHA: `4784cc097adcc06ec53b4162ae470621195bbb54`\
+      \ (product-identical to `8a081d1d7af623de4a7fecfca05768ca35a84477`; only `plan.yaml`\
+      \ differs)\n- Report path: `/tmp/cito-v117-gate.delta-4784cc09.report.json`\
+      \ (validator: `valid=true`, `binding_checked=true`, `POSITIVE_GATE_EVIDENCE`,\
+      \ `errors=[]`)\n- Verdict: `PASS` (`PHASE_GATE / DELTA`, **0 exemptions**, **0\
+      \ new blocking findings**; all 5 prior `FULL` findings from `/tmp/cito-v117-gate.full-fb63d744.report.json`\
+      \ + Inbox tail-paging fix CLOSED)\n- G1..G4 receipts:\n  - Independent checks:\
+      \ 10 targeted native tests, replacement-account ACK unit test, `fmt`, Clippy\
+      \ `-D warnings`, both Swift `-O -warnings-as-errors` profiles, `8/8` strict\
+      \ `codesign`, `0/0 HeadlessOracle`, isolated signed `0.32.0` smoke (`@self 0→1→0`,\
+      \ durable ACK in both SQLite stores, clean shutdown).\n  - Retained full-suite\
+      \ receipts on product-identical `8a081d1d`: **`763 passed, 0 failed, 5 skipped`**\
+      \ native nextest (`408.926s`), **`981 passed, 0 failed, 7 ignored`** lib+bins,\
+      \ **`74/74`** packaging (`2` skipped)."
   - id: v117.cross-file-seam-fixes
     name: Close Wave 1..3 Cross-File Seams (invalid_grant Diagnostic, Receipt UTF-8,
       Menu Hover Press, Reopened Draft Intent & Legacy Reply Row Generation)
@@ -94236,7 +94251,7 @@ phases:
 - id: v118
   name: 'V118 Final Cumulative Milestone Consolidation & Independent FULL MILESTONE_GATE
     / COMPLETION_REVIEW (35299cc2..HEAD) [REQUIRES_SKILL: dse-closure]'
-  status: locked
+  status: pending
   gate: 'Cumulative 35299cc271880e3a5a9289a419ac5f48e1eaf9eb..HEAD MILESTONE_GATE
     / FULL and COMPLETION_REVIEW PASS (gate.report.v2, 0 exemptions, immutable per-SHA
     /tmp/cito-v118-milestone-gate.full-<sha8>.report.json): all 31 authoritative ledger
