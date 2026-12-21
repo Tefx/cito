@@ -93234,7 +93234,7 @@ phases:
   - id: v117.swift-settings-surfaces
     name: Close Settings Hubs/Channels/Apps Authority, Byte-Exact Drafts, Clipboard
       Expiry & Escape Contracts (B1-20, B1-22..B1-24 Settings Swift)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-20 Settings Authority]: Carry opaque authority\
       \ generation on Hub remove/toggle/default/reorder/reconnect/login (`SettingsHubsTab*.swift`)\
@@ -93288,6 +93288,30 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-21T05:12:58.184766Z'
+    done_at: '2026-12-21T05:37:43.947752+00:00'
+    evidence: "## Deliverables & Receipts (v117.swift-settings-surfaces)\n- Commit\
+      \ SHA: `51e8cf89a2f8718681d3993f28e442da18639e83` (fast-forwarded onto ux/experience-rebuild;\
+      \ worktree & branch removed, RECLAIMED_KB=1640148, CodeGraph synced 10 files).\
+      \ 10 files changed, +233/-125.\n- Settings items closed (B1-20, B1-22..B1-24):\n\
+      \  - B1-20: Hub remove/toggle/default/reorder/reconnect/sign-in forward displayed\
+      \ `profile_generation`; Clear Service revalidates & forwards displayed `service_config_generation`.\n\
+      \  - B1-22: Saved vs effective URL baseline separated, inherited usernames &\
+      \ untouched access fields omitted, dirty Escape confirms discard; Channels UTF-8\
+      \ `Data` draft comparison, matching-receipt/discard clear only, paused manual\
+      \ Save omits `enabled`, Discard Draft preserves independent pairing, `expires_at_ms`\
+      \ + `changeCount` clipboard expiry, healthy badge preserved on test failure;\
+      \ tab switch ends shortcut recording.\n  - B1-23: Apply Port reads live focused\
+      \ field editor; Start at Login visible with zero configured apps.\n  - B1-24:\
+      \ Channel field Escape returns handled only when cancelling an editor or opening\
+      \ discard confirmation; focused Settings pickers receive Up/Down arrows.\n-\
+      \ Verification commands & results:\n  - Swift `-O -warnings-as-errors` typecheck\
+      \ (debug `-DCITO_HEADLESS_ORACLE` & release): PASS.\n  - `cargo test --locked\
+      \ --test native -- ui::settings_hubs ui::settings_channels`: **116 passed, 0\
+      \ failed**.\n  - `git diff --check`, `git diff --cached --check`: PASS.\n- Gaps\
+      \ / notes: Two tiny shared-path follow-ups noted for pre-gate closure alongside\
+      \ `companion_projection.rs:96`: `CompanionReceipts.swift` uses `String` equality\
+      \ for payload-free save/reset receipts; Link sends text-valued booleans converted\
+      \ by daemon."
   - id: v117.domain-d-tests-and-consolidation
     name: Add Domain D UI/Oracle & Daemon Tests (B1-20..B1-24) & Run V117 Consolidation
       Barrier
