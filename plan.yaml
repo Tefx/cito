@@ -92037,7 +92037,7 @@ phases:
   - id: v116.telegram-and-webhooks
     name: Harden Telegram Delivery/Reply/Batching, human_rpc Worker Fencing, Webhooks
       & HTTP 1xx Skipping (B1-15)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-15 Telegram, Human Channel Worker & Webhooks/Transport]:\n\
       \  1. `plugins/telegram/native.rs`:\n     - Fence per-chunk Telegram POSTs against\
@@ -92092,6 +92092,18 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-21T00:35:25.206028Z'
+    done_at: '2026-12-21T00:59:20.264331+00:00'
+    evidence: "- Artifact: 3f347e7a0f0a829c2f0d72eecfc6a12c7b02a9c5 (rebased from\
+      \ 5b2f2d60 onto 7de5da3a and fast-forwarded onto ux/experience-rebuild; worktree\
+      \ and branch removed, RECLAIMED_KB=3014780). 8 files changed, +1,033/-473 (`core/http_client.rs`,\
+      \ `core/hub/{channels,delivery,event_push,regression_tests,worker}.rs`, `core/transport_tests.rs`,\
+      \ `plugins/telegram/native.rs`).\n- Verification (senior-engineer f5905b81):\n\
+      \  - `cargo fmt --check`, `git diff --check`, `cargo clippy --workspace --all-targets\
+      \ -- -D warnings`: PASS.\n  - Hub & transport library tests: 224 passed, 3 existing\
+      \ ignored.\n  - Telegram binary tests: 40 passed.\n  - Targeted native Telegram\
+      \ integration tests: 9 passed.\n  - Total: 273 passed, 0 failed.\n- Note: `crates/cito-native/src/core/http_client.rs`\
+      \ added under explicit zero-overlap scope amendment (`read_response:549`, `exchange_via:701`,\
+      \ `post_with_options:865`). Zero integration-specific logic inside `core/`."
   - id: v116.plugin-claude
     name: 'Harden Built-in Claude Plugin: Profile Hooks, Dual-Config Atomic Commit,
       Token/ACK/Badge/Title Fixes (B1-16 Claude)'
