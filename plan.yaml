@@ -92972,7 +92972,7 @@ phases:
   - id: v117.rust-authority-and-projection
     name: Implement Backend Authority-Generation Fences, Activity Pagination/Dedup,
       Pairing Expiry & Invalidation Projections (B1-20..B1-23 Rust)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [B1-20 Rust Authority Fences]: Emit and re-verify\
       \ opaque row/profile/binding/service-config authority generation under write/registration\
@@ -93041,6 +93041,39 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-21T04:09:40.767226Z'
+    done_at: '2026-12-21T04:45:37.705847+00:00'
+    evidence: "## Deliverables & Receipts (v117.rust-authority-and-projection)\n-\
+      \ Commit SHA: `9c00e9cfd09aeb657929dc60b56048767dec2db9` (fast-forwarded onto\
+      \ ux/experience-rebuild; worktree & branch removed, RECLAIMED_KB=3468944, CodeGraph\
+      \ synced 30 files). 30 files changed, +1,096/-148.\n- Rust backend items closed\
+      \ (B1-20..B1-23; canonical shared modules `core/host_hub.rs` & `core/transport.rs`\
+      \ authorized in-place):\n  - B1-20: opaque optional generation fences for Mark\
+      \ Read (`activity[].row_generation` -> `expected_row_generation`), Hub profile\
+      \ actions incl. disabled (`profile_generation` -> `expected_profile_generation`),\
+      \ Rename (`action_authority` + `local_binding` -> `expected_authority` + `expected_binding`),\
+      \ Directory scope (`scope_generation` -> `expected_scope_generation`), Clear\
+      \ Service (`channels.service_config_generation` -> `disconnect_human_channel(reset_hub:true).expected_service_config_generation`).\n\
+      \  - B1-21: bounded Activity pagination (`activity_offset`, `activity_next_offset`,\
+      \ `activity_snapshot`, max 80/page), daemon-sourced `activity_bulk.{mark_read_accounts,clear_history_accounts}`\
+      \ & correlated settlement, late local enroll dedup, retained unread on `cito_status`\
+      \ after `unlisten`, omitted reply-route ACK guard, Directory filter warnings.\n\
+      \  - B1-22: `settings.hubs[].saved_url` vs effective `url`, pairing `expires_at_ms`\
+      \ propagation, omitted `enabled` preserves paused state, schema-typed boolean\
+      \ string/JSON conversion for Link/Test/Save.\n  - B1-23: Quit latch before queued\
+      \ teardown, `directory_revision` includes per-device availability/lease & effective\
+      \ Host Sharing endpoint/credential (opaque), IPv6 unspecified & resolved self-join\
+      \ detection in `core/host_hub.rs`, hard 1 MiB ingress admission with structured\
+      \ error & following-frame recovery, binding-stable hosted App watches (`watch_id:\"\
+      signal/local:<id>\"`).\n- Verification commands & results:\n  - `cargo fmt --check`,\
+      \ `git diff --check`, `git diff --cached --check`: PASS.\n  - `RUSTC_WRAPPER=''\
+      \ cargo clippy --workspace --all-targets -- -D warnings`: PASS (10.57s).\n \
+      \ - `RUSTC_WRAPPER='' cargo test --locked --workspace --lib -- core::daemon\
+      \ core::hub core::state`: **460 passed, 0 failed, 3 ignored** (19.99s).\n  -\
+      \ `RUSTC_WRAPPER='' cargo test --locked --test native -- listener_app_fences_reordered_host_messages_and_binding_loss`:\
+      \ **1 passed, 0 failed**.\n- Gaps / notes: Swift-side preflight `>1 MiB` / serialization\
+      \ correlation (`src/macos/CompanionControl.swift:218` -> `DirectorySurfaceQuery.swift:106`)\
+      \ and all Swift wire consumers belong to the next `v117.swift-*` steps. Legacy\
+      \ `v110/v111` contracts preserved."
   - id: v117.swift-core-models-and-companion
     name: Wire Swift Authority Models, Pending-Send Map, Quit/Update/Icon/UTF-8 Lifecycle
       & Menu A11y (B1-20, B1-22..B1-24 Core Swift)
