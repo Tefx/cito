@@ -94387,18 +94387,34 @@ phases:
       \ to all prior phase gate reports (`v113.gate..v117.gate`):\n  1. [M1 — Complete\
       \ 31-Item Authoritative Ledger Closure]: Independently verify closure of every\
       \ item across Prerequisite (`B2-01..B2-06`, `B1-25`) and Domains A–D (`B1-01..B1-24`)\
-      \ with zero `[REPAIR_REGRESSION]` and zero `[UNCLOSED_ORIGINAL]`.\n  2. [M2\
-      \ — Hard Guardrails & Protected Invariants]: Independently verify:\n     - Branch\
-      \ strictly `ux/experience-rebuild` (`main` untouched), `crates/cito-native/Cargo.toml`\
+      \ with zero `[REPAIR_REGRESSION]` and zero `[UNCLOSED_ORIGINAL]`.\n     - **Already-Approved\
+      \ Exclusion (`V114-G1-02-R2`, `crates/cito-native/src/core/hub/channel_config.rs:25-77`,\
+      \ recorded in `v114.gate` via Architect Binding Ruling `local:sig_194b67bad9244b6f974aab17569ce796`,\
+      \ `SCOPE_BOUNDARY_CLOSE`)**: The `v113` producer (`hub.rs:1927-2038`) logged\
+      \ only `{\"enabled\": ...}` in `hub_audit_log` for `channel_configure`, left\
+      \ consumed `hub_pairing_codes` intact on `reset_user`, and wrote identical `_external_chat_id\
+      \ = _external_user_id = chat_id` on manual Save for private chats; thus legacy\
+      \ `v113` DBs with post-pair `channel_configure` edits are information-theoretically\
+      \ indistinguishable between benign metadata edits (`display_label`/pause) and\
+      \ unpair + manual re-entry. Fail-closed conservative migration is retained for\
+      \ `B1-05` security (all 4 primary real `3b34fe6d` upgrade rows pass; outbound\
+      \ Chat ID delivery remains intact). Legacy `v113` post-pair benign `channel_configure`\
+      \ edits requiring one `/start` re-pair (and pending-only `cancel_pair` preserving\
+      \ an active verified receipt) are explicit pre-approved exclusions/clarifications\
+      \ under `v114.gate` and are not a `B1-05` contradiction or unapproved exemption.\n\
+      \  2. [M2 — Hard Guardrails & Protected Invariants]: Independently verify:\n\
+      \     - Branch strictly `ux/experience-rebuild` (`main` untouched), `crates/cito-native/Cargo.toml`\
       \ version `0.32.0` unchanged, zero Git tags/releases/Pages/Homebrew/`/Applications/Cito.app`\
       \ mutations, `v1..v112` DONE history (including `v110.gate` skipped) strictly\
       \ preserved.\n     - Zero integration-specific logic (`claude`/`codex`/`telegram`/`pi`/`antigravity`)\
-      \ in `crates/cito-native/src/core/` or `src/macos/`.\n     - 0-SCC acyclic `core/`\
-      \ graph, all 11 monoliths cleanly split, 0 `test_*` hooks in production Swift.\n\
-      \     - Unified SQLite WAL `HubEngine`, symmetric `Node <-> Hub <-> Channels`,\
-      \ `v110/v111` Inbox & Foundation Markdown contracts/shims (`ProtectedActivityBulk.supported`,\
-      \ `PendingComposerSend.ReplyAck`, legacy `ack_signals(ack_all:true)`, `clear_activity_history(bulk:true)`),\
-      \ and `v112` build/test velocity (`nextest`, scoped `discovery_serial()`/`desktop_serial()`\
+      \ in `crates/cito-native/src/core/` or `src/macos/`.\n     - 0-SCC acyclic non-test\
+      \ `core/` production graph across all depths on both macOS and Linux cfgs (`host_hub\
+      \ -> daemon` is `#[cfg(test)]`-only), all 11 monoliths cleanly split, 0 `test_*`\
+      \ hooks in production Swift.\n     - Unified SQLite WAL `HubEngine`, symmetric\
+      \ `Node <-> Hub <-> Channels`, `v110/v111` Inbox & Foundation Markdown contracts/shims\
+      \ (`ProtectedActivityBulk.supported`, `PendingComposerSend.ReplyAck`, legacy\
+      \ `ack_signals(ack_all:true)`, `clear_activity_history(bulk:true)`), and `v112`\
+      \ build/test velocity (`nextest`, scoped `discovery_serial()`/`desktop_serial()`\
       \ only, `build.rs` `-O`/`-warnings-as-errors`, `0/0 HeadlessOracle` in release,\
       \ `[profile.dev.package.\"*\"] opt-level = 2`, Python >=3.11 resolution, zero\
       \ artificial `CARGO_BUILD_JOBS=3` or `--test-threads=1`).\n     - English-only\
@@ -94413,10 +94429,12 @@ phases:
       \ (`MILESTONE_GATE / FULL` + `COMPLETION_REVIEW`, strictly `no_repo_change`).\n\
       - scope.allowed_paths: []\n- scope.blocked_paths: [\"plan.yaml\", \"**\"]\n\
       - Rollback class: read-only.\n\nAdmit:\n- Independent `gate.report.v2` `PASS`\
-      \ (`0` exemptions, `0` `[REPAIR_REGRESSION]`, `31/31` ledger items PROVEN, M1..M3\
-      \ PROVEN).\n\nRecovery:\n- On FAIL, emit structured finding ledger with exact\
-      \ `path:line` counterexamples and immutable report path without modifying the\
-      \ repository so Orchestrator/Planner can schedule targeted remediation."
+      \ (`0` exemptions beyond the pre-approved `v114.gate` `V114-G1-02-R2` legacy\
+      \ `v113` `channel_configure` re-pair exclusion, `0` `[REPAIR_REGRESSION]`, `31/31`\
+      \ ledger items PROVEN, M1..M3 PROVEN).\n\nRecovery:\n- On FAIL, emit structured\
+      \ finding ledger with exact `path:line` counterexamples and immutable report\
+      \ path without modifying the repository so Orchestrator/Planner can schedule\
+      \ targeted remediation."
     verification: Independently audit cumulative 35299cc2..HEAD across all 31 ledger
       items (B2-01..B2-06, B1-25, B1-01..B1-24) and all protected invariants; execute
       cargo fmt --check, git diff --check, cargo clippy --workspace --all-targets
@@ -94444,7 +94462,7 @@ phases:
     - packaging/test_release.py
     - bin/cito-test-runner
     depends_on:
-    - v118.milestone-consolidation
+    - v118.break-nested-sccs
     agent: gate-reviewer
   - id: v118.pre-gate-polish
     name: 'Pre-Consolidation Polish: Systemd Linger EUID/Bus Gating & OS-Neutral DESIGN.md
@@ -94534,6 +94552,83 @@ phases:
       -- -D warnings`: PASS.
 
       - `cargo test --locked --workspace --lib -- systemd`: **3 passed, 0 failed**.'
+  - id: v118.break-nested-sccs
+    name: Break All Non-Test Nested Production Module SCCs in core/setup and core/daemon
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- Break **ALL** non-test production module SCCs\
+      \ reported in `/tmp/cito-v118-milestone-gate.full-fb9e3274.scc.log` via pure\
+      \ downward-projection refactoring (zero behavior change, zero compatibility\
+      \ shims, zero new cross-layer cycles):\n  1. **`setup::launch_agent <-> setup::systemd`\
+      \ (Linux production cfg)**:\n     - Current cycle: `setup::launch_agent` calls\
+      \ `super::systemd::{refresh_user_manager, UserUnit}` under `#[cfg(target_os\
+      \ = \"linux\")]` while `setup::systemd` imports `super::launch_agent::{publish,\
+      \ LoginItemUpdate}`.\n     - Closure: Move shared `publish` / `LoginItemUpdate`\
+      \ helper(s) into a shared acyclic leaf/parent layer inside `crates/cito-native/src/core/setup/`\
+      \ so neither `setup::launch_agent` nor `setup::systemd` imports the other.\n\
+      \  2. **`daemon::{channels, http_actions, mcp, projection, ui_ipc}` (all 10\
+      \ cycle edges)**:\n     - Eliminate all 10 cycle edges (`channels->mcp`, `http_actions->{channels,mcp,ui_ipc}`,\
+      \ `mcp->{http_actions,projection}`, `projection->{channels,http_actions,mcp}`,\
+      \ `ui_ipc->http_actions`, plus any nested submodule edge such as `mcp/directory.rs\
+      \ -> ui_ipc::REQUEST_LIMIT`) by sinking shared helpers/types/predicates into\
+      \ clean acyclic leaf modules inside `crates/cito-native/src/core/daemon/` (pure\
+      \ downward projection; zero pass-through compatibility shims).\n  3. **AST SCC\
+      \ Verification & Release Re-staging**:\n     - Verify **both** macOS AND Linux\
+      \ cfg arms with a real AST-based `#[cfg(test)]`-stripped SCC checker reporting\
+      \ **0 cyclic SCCs** across all depths (top-level and nested; note `host_hub\
+      \ -> daemon` in `crates/cito-native/src/core/host_hub.rs:217` is `#[cfg(test)]`-only).\n\
+      \     - Rebuild and stage shipping release artifacts via `cargo build --locked\
+      \ --release` (unchanged version `0.32.0`, 8/8 strict codesign, 0/0 HeadlessOracle\
+      \ in `bin/cito-ui-darwin-arm64`, isolated packaged `0.32.0` smoke).\n\nBoundary:\n\
+      - Owner: senior-engineer on branch `ux/experience-rebuild` only (`main` untouched,\
+      \ `0.32.0` unchanged, zero tags/releases/Pages/Homebrew/`/Applications` mutations).\n\
+      - scope.allowed_paths: [\"crates/cito-native/src/core/setup/**\", \"crates/cito-native/src/core/daemon/**\"\
+      , \"bin/cito-native-darwin-arm64\", \"bin/cito-ui-darwin-arm64\", \"plugins/*/bin/**\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"src/macos/**\", \"plugins/*/*.rs\"\
+      , \"plugins/*/*.ts\", \"docs/**\"]\n- Rollback class: git revert of worktree\
+      \ commit.\n\nAdmit:\n- AST-based non-test SCC check (macOS + Linux cfgs, all\
+      \ depths) reports **0 cyclic SCCs**.\n- `cargo fmt --check`, `git diff --check`,\
+      \ `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --locked\
+      \ --workspace --lib --bins`, `cargo build --locked --release` (`0.32.0`, 8/8\
+      \ strict codesign, 0/0 HeadlessOracle, isolated smoke), and full committed `cargo\
+      \ nextest run --locked --test native --no-fail-fast` pass with **0 failures**.\n\
+      \nRecovery:\n- Keep all edits strictly within `scope.allowed_paths`; if any\
+      \ unexpected cycle edge outside `core/setup/**` or `core/daemon/**` is discovered,\
+      \ report the exact `path:line` witness before widening scope."
+    verification: 'AST-based #[cfg(test)]-stripped SCC check (macOS + Linux cfgs,
+      all depths) reports 0 cyclic SCCs; cargo fmt --check && git diff --check &&
+      cargo clippy --workspace --all-targets -- -D warnings && cargo test --locked
+      --workspace --lib --bins && cargo build --locked --release (0.32.0, 8/8 strict
+      codesign, 0/0 HeadlessOracle, isolated smoke) && cargo nextest run --locked
+      --test native --no-fail-fast (0 failures).'
+    evidence_template: '- Commit SHA & changed files strictly within allowed_paths
+
+      - AST-based #[cfg(test)]-stripped SCC check (macOS + Linux cfgs, all depths):
+      0 cyclic SCCs
+
+      - cargo fmt --check, git diff --check, cargo clippy --workspace --all-targets
+      -- -D warnings
+
+      - cargo test --locked --workspace --lib --bins (passed/failed/ignored)
+
+      - cargo build --locked --release (0.32.0, 8/8 strict codesign, 0/0 HeadlessOracle,
+      isolated smoke)
+
+      - Full committed cargo nextest run --locked --test native --no-fail-fast (0
+      failures)'
+    refs:
+    - crates/cito-native/src/core/setup/launch_agent.rs
+    - crates/cito-native/src/core/setup/systemd.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/channels.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/ui_ipc.rs
+    - crates/cito-native/src/core/host_hub.rs
+    depends_on:
+    - v118.milestone-consolidation
+    agent: senior-engineer
 - id: v119
   name: 'V119 First-Class CLI-Only Linux Support — Phase 1: Pi Only'
   status: done
