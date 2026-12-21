@@ -48,7 +48,7 @@ final class WorkspaceEmptyState: NSView {
             case let (.command(a), .command(b)): return a == b
             case let (.recovery(a, action, visit), .recovery(b, other, otherVisit)):
                 return visit == otherVisit && action == other && a.name == b.name &&
-                    a.action_authority == b.action_authority && a.sharesChannelAuthority(with: b)
+                    a.profile_generation == b.profile_generation && a.action_authority == b.action_authority && a.sharesChannelAuthority(with: b)
             default: return false
             }
         }
@@ -299,7 +299,8 @@ extension Companion {
             let button: MenuControl
             switch key {
             case let .recovery(hub, recovery, visit):
-                button = makeHubRecoveryControl(hub: hub.name, recovery: recovery, id: id, frame: .zero, from: .directory) { [weak self, weak box] in
+                button = makeHubRecoveryControl(hub: hub.name, recovery: recovery, id: id, frame: .zero, from: .directory,
+                    displayedHub: hub) { [weak self, weak box] in
                     guard let self, self.directoryVisitGeneration == visit,
                           box?.isHidden == false, box?.action?.key == key, box?.action?.control.isHidden == false,
                           let current = self.hubs.first(where: { $0.name == hub.name && $0.enabled }) else { return false }

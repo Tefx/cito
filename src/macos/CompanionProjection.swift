@@ -20,6 +20,12 @@ extension Companion {
             sendReopenAcknowledgement(id, before: deadline)
             return
         }
+        func retireAuthority(_ hub: String, replacement: Hub?) {
+            invalidateHubAuthority(hub, replacement: replacement)
+            if let root = settingsRoot {
+                root.committedChannelSaves = root.committedChannelSaves.filter { settingsChannels.editors[$0.key] != nil }
+            }
+        }
         let previousSettings = settingsPanel == nil ? nil : settingsPresentation()
         let previousMenuBanner = visibleMenuBanner
         let previousStandaloneMenu = envelope.op == "settings" ? menuInputs : nil
@@ -87,7 +93,7 @@ extension Companion {
         let purged = matched?.purgesData == true && committed
         if let matched {
             if envelope.authority_changed == true, envelope.target?.hub == matched.hub, !matched.hub.isEmpty {
-                invalidateHubAuthority(matched.hub, replacement: nil)
+                retireAuthority(matched.hub, replacement: nil)
             } else {
                 applyControlReceipt(envelope, pending: matched, hasSaveProjection: projectedSave != nil)
             }
@@ -294,7 +300,7 @@ extension Companion {
             changedHubAuthorities(from: settings?.hubs ?? hubs, to: $0.hubs, live: settings == nil)
         } ?? []
         if frame.op == "settings" {
-            for hub in settingsChanges { invalidateHubAuthority(hub, replacement: nextSettings?.hubs.first { $0.name == hub }) }
+            for hub in settingsChanges { retireAuthority(hub, replacement: nextSettings?.hubs.first { $0.name == hub }) }
         }
         if frame.op == "settings", let value = nextSettings, frame.ok == false {
             // Only the dedicated action field can be correlated to this receipt.
@@ -384,7 +390,7 @@ extension Companion {
             let authorityChanges = changedHubAuthorities(from: hubs, to: h, live: true).union(settingsChanges)
             for hub in authorityChanges {
                 let replacement = settingsChanges.contains(hub) ? nextSettings?.hubs.first { $0.name == hub } : h.first { $0.name == hub }
-                invalidateHubAuthority(hub, replacement: replacement)
+                retireAuthority(hub, replacement: replacement)
             }
             let listenerRowsChanged = l != listeners
             let directoryChange = frame.directory_revision.map { revision in
@@ -397,9 +403,15 @@ extension Companion {
                 directoryProjectionRevision = nil
                 listenAndCompose = nil
             }
-            let readinessChanged = !h.elementsEqual(hubs) { $0.name == $1.name && $0.readiness == $1.readiness }
+            let readinessChanged = !h.elementsEqual(hubs) {
+                $0.name == $1.name && $0.readiness == $1.readiness && $0.profile_generation == $1.profile_generation
+            }
             if readinessChanged, localCandidates.contains(where: { candidate in
-                blockedDirectoryRoute(for: candidate) != candidate.blockedRoute(h.first { $0.name == candidate.hub }?.readiness)
+                let before = hubs.first { $0.name == candidate.hub }
+                let after = h.first { $0.name == candidate.hub }
+                let route = candidate.blockedRoute(after?.readiness)
+                return candidate.blockedRoute(before?.readiness) != route ||
+                    (route != nil && before?.profile_generation != after?.profile_generation)
             }) { directoryDirty = true }
             hubs = h
             let supportsReconciliation = frame.composer_reconcile_only == true
@@ -506,6 +518,10 @@ extension Companion {
             }
             if let u = frame.unread_count { unreadCount = u }
             if directoryDirty || rowsChanged || warningsChanged { refreshDirectoryViews(resetDirectoryViewport: selectorChanged) }
+            else if activeDirectoryMode == .activity {
+                // An unchanged page still settles the query that disabled its navigation.
+                updateDirectoryShortcuts()
+            }
             if hasRenderedState && settledControl { rebuild(preservingEditor: true) }
             else if menuChanged { refreshMenuActivity() }
             if headless { diagnostic("directory peers=\(peers.count) matched=\(directoryMatchedCount) online=\(scopedDirectoryOnlineCount)") }

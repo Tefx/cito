@@ -153,7 +153,8 @@ import pathlib, sys, time, urllib.parse as u, urllib.request as r
 home = pathlib.Path.home()
 with (home / 'browser-invocations').open('a') as log:
     log.write('opened\n')
-deadline = time.monotonic() + 8
+# Keep the callback gated for the full ClosedLoop observation budget.
+deadline = time.monotonic() + 24
 while not (home / 'complete-sign-in').exists():
     if time.monotonic() >= deadline:
         sys.exit(1)

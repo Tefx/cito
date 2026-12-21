@@ -69,6 +69,8 @@ pub(super) struct ActivityScope {
     epoch: String,
     // None only until a daemon publishes its slots; an empty map admits no history.
     authorities: Option<HashMap<String, (String, String)>>,
+    // Disabled profiles have no slot. Their endpoint and revision fence exact local ACKs only.
+    disabled: HashMap<String, (String, Option<String>, String)>,
 }
 
 impl ActivityScope {
@@ -76,6 +78,7 @@ impl ActivityScope {
         Self {
             epoch: crate::support::random_uuid_v4(),
             authorities: None,
+            disabled: HashMap::new(),
         }
     }
 
@@ -324,7 +327,9 @@ impl LocalState {
                         },
                         std::slice::from_ref(&row["activity_row_id"]),
                     )?.pop().ok_or("STATE_ERROR: Activity row missing")?;
-                    if eligible { item["row_generation"] = json!(scope.row_generation(&row)); }
+                    if is_unread {
+                        if let Some(token) = scope.row_generation(&row) { item["row_generation"] = json!(token); }
+                    }
                     rows.push(item);
                 }
                 Ok(())
@@ -369,22 +374,50 @@ impl LocalState {
             .map_err(|_| "Activity scope lock poisoned".into())
     }
 
+    #[cfg(test)]
     pub(in crate::core) fn sync_activity_authorities(
         &self,
         authorities: HashMap<String, (String, String)>,
+    ) -> Result<(), String> {
+        self.sync_activity_profiles(authorities, HashMap::new())
+    }
+
+    pub(in crate::core) fn sync_activity_profiles(
+        &self,
+        authorities: HashMap<String, (String, String)>,
+        disabled: HashMap<String, (String, Option<String>, String)>,
     ) -> Result<(), String> {
         let mut scope = self.activity_scope()?;
         if scope.authorities.as_ref() != Some(&authorities) {
             scope.invalidate_activity_snapshots();
             scope.authorities = Some(authorities);
         }
+        scope.disabled = disabled;
         Ok(())
     }
 }
 
 impl ActivityScope {
-    fn row_generation(&self, row: &Value) -> String {
-        hash(&format!("{}:{}", self.epoch, activity_identity(row)))
+    fn row_generation(&self, row: &Value) -> Option<String> {
+        // visit_activity already checked the retained listener's endpoint and principal.
+        let revision = if self.row_authority_is_current(row) {
+            ""
+        } else {
+            let (endpoint, principal, revision) = self.disabled.get(string(row, "hub"))?;
+            if !same_canonical_hub_endpoint(string(row, "hub_url"), endpoint)
+                || principal
+                    .as_ref()
+                    .is_some_and(|owner| !principal_ids_equal(string(row, "principal_id"), owner))
+            {
+                return None;
+            }
+            revision.as_str()
+        };
+        Some(hash(&format!(
+            "{}:{revision}:{}",
+            self.epoch,
+            activity_identity(row)
+        )))
     }
 
     fn activity_snapshot(&self, ceiling: (i64, i64)) -> String {
@@ -561,8 +594,9 @@ impl LocalState {
                 |row| {
                     if bulk || exact.contains(&(string(&row, "hub"), string(&row, "signal_id"))) {
                         if expected.is_some_and(|token| {
-                            !scope.row_authority_is_current(&row)
-                                || *token != scope.row_generation(&row)
+                            !scope
+                                .row_generation(&row)
+                                .is_some_and(|generation| *token == generation)
                         }) {
                             return Err("STALE_GENERATION: Activity message changed".into());
                         }

@@ -1694,9 +1694,7 @@ fn mounted_hub_sign_in_settles_without_replacing_the_host_name_editor() {
     }
     let mut state = state_with_settings(cfg.clone());
     state["hubs"] = cfg["hubs"].clone();
-    send_ui_fixture(&f, p, state);
-    control(&f, p, "open_settings");
-    control(&f, p, "settings_tab:hubs");
+    open_hubs_for_control_timeout(&f, p, state);
     f.send(p, json!({"op":"test_focus_field","id":"host_name"}));
     f.send(
         p,
@@ -1929,6 +1927,23 @@ fn work_sign_in_banner_is_not_owned_by_the_personal_settings_row() {
     assert!(inline.settings("settings_error_banner").is_null());
 }
 
+fn open_hubs_for_control_timeout(f: &Fixture, p: usize, state: Value) {
+    let cfg = state["settings"].clone();
+    send_ui_fixture(f, p, state);
+    control(f, p, "open_settings");
+    // Settle the subscription before timing out a different operation with the same message.
+    wait(|| f.frames_for(p, "open_settings").next().is_some());
+    let request = f.frames_for(p, "open_settings").next().unwrap();
+    send_ui_fixture(
+        f,
+        p,
+        json!({"op":"settings","source_op":"open_settings","ok":true,
+        "request_id":request["request_id"],"hub":request["hub"],"settings":cfg}),
+    );
+    control(f, p, "settings_tab:hubs");
+    assert!(inspect(f, p).settings("settings_error_banner").is_null());
+}
+
 #[test]
 fn host_port_timeout_does_not_suppress_an_independent_work_sign_in_timeout() {
     let (f, p) = settlement::ui_with_short_receipt_timeout();
@@ -1937,7 +1952,7 @@ fn host_port_timeout_does_not_suppress_an_independent_work_sign_in_timeout() {
     cfg["hubs"][1]["status"] = json!("auth_required");
     cfg["hubs"][1]["auth_mode"] = json!("oidc");
     cfg["hubs"][1]["can_login"] = json!(true);
-    open_settings(&f, p, &cfg, "hubs");
+    open_hubs_for_control_timeout(&f, p, state_with_settings(cfg));
 
     control(&f, p, "host_hub_options");
     input(&f, p, "host_hub_port", "4292");
@@ -1971,7 +1986,7 @@ fn host_port_and_other_host_targets_keep_independent_timeout_diagnostics() {
             let (f, p) = settlement::ui_with_short_receipt_timeout();
             let mut cfg = settings();
             cfg["host_hub"]["enabled"] = json!(true);
-            open_settings(&f, p, &cfg, "hubs");
+            open_hubs_for_control_timeout(&f, p, state_with_settings(cfg));
             control(&f, p, "host_hub_options");
             input(&f, p, "host_hub_port", "4292");
             for (index, id) in order.into_iter().enumerate() {
@@ -2978,7 +2993,7 @@ fn clipboard_review_does_not_replace_a_pending_hub_save() {
     let mut cfg = settings();
     cfg["hubs"].as_array_mut().unwrap().pop();
     let (f, p) = settlement::ui_with_short_receipt_timeout();
-    open_settings(&f, p, &cfg, "hubs");
+    open_hubs_for_control_timeout(&f, p, state_with_settings(cfg));
     control(&f, p, "open_add_hub");
     input(&f, p, "settings_hub_url", "https://work.example.com");
     input(&f, p, "settings_hub_name", "work");
@@ -2998,7 +3013,7 @@ fn clipboard_review_does_not_replace_a_pending_hub_save() {
 #[test]
 fn clipboard_review_does_not_end_marked_text() {
     let (f, p) = settlement::ui_with_short_receipt_timeout();
-    open_settings(&f, p, &settings(), "hubs");
+    open_hubs_for_control_timeout(&f, p, state_with_settings(settings()));
     control(&f, p, "open_add_hub");
     let field = "settings_hub_user";
     f.send(p, json!({"op":"test_focus_field","id":field}));

@@ -487,14 +487,16 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         case .sectionHeader(let id, let title):
             return directorySectionCell(id: id, title: title, width: width)
         case .candidate(let candidate):
-            let blocked = blockedDirectoryRoute(for: candidate)
+            let displayedHub = hubs.first { $0.name == candidate.hub }
+            let blocked = candidate.blockedRoute(displayedHub?.readiness)
             let recoveryControl = blocked.map { route in
                 let recovery = route.recovery ?? .hubSettings
                 let session = "\(candidate.hub):\(candidate.harness):\(candidate.session_id)"
                 let id = candidate.endpoint_pid.map { "\(session)@\($0)" } ?? session
                 return makeHubRecoveryControl(hub: candidate.hub, recovery: recovery, id: "recover_directory:\(id)",
-                    frame: .zero, from: .directory) { [weak self] in
+                    frame: .zero, from: .directory, displayedHub: displayedHub) { [weak self] in
                     guard let self, self.directoryResultsUsable, self.localCandidates.contains(candidate),
+                          self.hubs.first(where: { $0.name == candidate.hub })?.profile_generation == displayedHub?.profile_generation,
                           let current = self.blockedDirectoryRoute(for: candidate) else { return false }
                     return (current.recovery ?? .hubSettings) == recovery
                 }

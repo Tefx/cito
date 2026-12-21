@@ -7,7 +7,7 @@ extension Companion {
 
     func channelSaveProjection(_ frame: Frame, for pending: PendingControl) -> PendingControl? {
         guard frame.op == "settings" || (frame.op == "state" && frame.hubs != nil && frame.listeners != nil),
-              frame.ok != false, let value = frame.settings,
+              frame.ok != false, let value = frame.settings, value.channel_inventory_status == .current,
               settingsHub(value, hub: settingsFrameHub(frame, pending: pending)) == pending.hub,
               channelEditorKey(hub: pending.hub, principal: channelPrincipal(for: pending.hub, in: value), channel: pending.target) == pending.channelEditor,
               value.channels?.contains(where: { $0.id == pending.target }) == true else { return nil }
@@ -17,6 +17,10 @@ extension Companion {
     func channelInventoryChanged(_ value: SettingsPayload, hub: String?) -> Bool {
         let target = settingsHub(value, hub: hub)
         guard let status = value.channel_inventory_status else { return false }
+        if status == .current, let root = settingsRoot, !root.committedChannelSaves.isEmpty,
+           value.channels?.contains(where: { root.committedChannelSaves[channelEditorKey(hub: target, channel: $0.id)] != nil }) == true {
+            return true
+        }
         return settingsChannels.inventoryStatus[target] != status ||
             settingsChannels.errors[target] != value.inventoryFailure ||
             (value.channels.map { settingsChannels.inventory[target] != $0 } ?? false)
@@ -102,6 +106,8 @@ extension Companion {
             current.map { Data($0.utf8) } == submitted.map { Data($0.utf8) }
         }
         if let reset = pending.channelReset, var ui = settingsChannels.editors[key] {
+            if reset.hub { settingsRoot?.committedChannelSaves[key]?["hub"] = nil }
+            if reset.user { settingsRoot?.committedChannelSaves[key]?["user"] = nil }
             let sent = reset.submitted
             let samePair = sent.pairing?.origin.id.map { ui.pairing?.origin.id == $0 } ?? (ui.pairing == sent.pairing)
             let unchanged = ui.drafts.allSatisfy { matchesDraft($0.value, sent.drafts[$0.key]) } && ui == sent
@@ -124,15 +130,23 @@ extension Companion {
             }
             settingsChannels.editors[key] = ui
         }
-        if let save = pending.channelSave, !hasSaveProjection {
-            // Settings never echo submitted secrets. Keep non-secret drafts
-            // until a fresh projection reconciles their values.
-            for field in fields where field.type == "secret" && field.scope == save.scope {
-                let draftKey = channelDraftKey(scope: field.scope, key: field.key)
-                if let sent = save.values[field.key], matchesDraft(settingsChannels.editors[key]?.drafts[draftKey], sent) {
-                    settingsChannels.editors[key]?.drafts.removeValue(forKey: draftKey)
-                }
+        guard let save = pending.channelSave else { return }
+        settingsRoot?.committedChannelSaves[key]?[save.scope] = nil
+        guard !hasSaveProjection else { return }
+        // Never retain secret submissions past settlement. Only the correlated
+        // commit can authorize a later inventory to retire non-secret drafts.
+        var values: [String: String] = [:]
+        for field in fields where field.scope == save.scope {
+            guard let sent = save.values[field.key] else { continue }
+            let draftKey = channelDraftKey(scope: field.scope, key: field.key)
+            if field.type != "secret" { values[field.key] = sent }
+            else if matchesDraft(settingsChannels.editors[key]?.drafts[draftKey], sent) {
+                settingsChannels.editors[key]?.drafts.removeValue(forKey: draftKey)
             }
+        }
+        if !values.isEmpty || save.deliveryMode != nil {
+            settingsRoot?.committedChannelSaves[key, default: [:]][save.scope] = .init(
+                scope: save.scope, values: values, deliveryMode: save.deliveryMode)
         }
     }
 

@@ -969,6 +969,11 @@ extension Companion: NSPopoverDelegate {
                 disclosure.label.alignment = .left
                 disclosure.style = .subtleHeader
                 disclosure.setHelp("\(expanded ? "Hide" : "Show") recovery for \(hub.name)")
+                menuState.navigationTargets[ObjectIdentifier(disclosure)] = { owner in
+                    owner.effectiveTargetHub != hub.name && owner.isCurrentMenuHub(hub, selected: false) &&
+                        (owner.menuState.inspectedOtherHub == hub.name) == expanded &&
+                        owner.hubs.contains { $0.name == hub.name && owner.showsAttentionDrawer($0) }
+                }
                 disclosure.pressed = { [weak self] in
                     guard let self else { return }
                     menuState.inspectedOtherHub = expanded ? nil : hub.name
@@ -1005,13 +1010,14 @@ extension Companion: NSPopoverDelegate {
             let settingsAction = hubSettingsDestination(hub)
             let settings = makeHubRecoveryControl(hub: hub.name, recovery: settingsAction, id: "open_hub_settings:\(hub.name)", frame: buttonFrame, from: .menu,
                 isCurrent: { [weak self] in self?.isCurrentMenuHub(hub, selected: false) == true })
-            if current {
-                menuState.navigationTargets[ObjectIdentifier(settings)] = { owner in
-                    owner.showsMenuHubControls && owner.isCurrentMenuHub(hub) && owner.hubs.contains { live in
-                        live.name == hub.name && hubSettingsDestination(live) == settingsAction &&
-                            (owner.showsAttentionDrawer(live) || (owner.inspectingSelectedHubAccount && !owner.needsAttention(live)))
-                    }
+            menuState.navigationTargets[ObjectIdentifier(settings)] = { owner in
+                guard owner.showsMenuHubControls, owner.isCurrentMenuHub(hub, selected: current),
+                      let live = owner.hubs.first(where: { $0.name == hub.name }),
+                      hubSettingsDestination(live) == settingsAction else { return false }
+                if !current {
+                    return owner.effectiveTargetHub != hub.name && owner.menuState.inspectedOtherHub == hub.name && owner.showsAttentionDrawer(live)
                 }
+                return owner.showsAttentionDrawer(live) || (owner.inspectingSelectedHubAccount && !owner.needsAttention(live))
             }
             drawer.addSubview(settings); controls.append(settings)
             if attention {
@@ -1102,6 +1108,13 @@ extension Companion: NSPopoverDelegate {
         let showAvailable = !visibleAvailable.isEmpty || !targetHub.isEmpty
         let revealAvailable = sortedFleet.isEmpty && !visibleAvailable.isEmpty
         let availableExpanded = revealAvailable || !availableCollapsed
+        func currentAvailability(_ owner: Companion) -> (rows: [MenuInputs.MenuCandidate], emptyFleet: Bool, expanded: Bool)? {
+            guard targetHubObj.map({ owner.isCurrentMenuHub($0) }) ?? owner.effectiveTargetHub.isEmpty else { return nil }
+            let map = owner.harnessMap
+            let rows = owner.visibleMenuCandidates(for: targetHub, harnesses: map)
+            let empty = owner.menuFleet(for: targetHub, localSessionIDs: owner.menuLocalSessionIDs(for: targetHub), harnesses: map).isEmpty
+            return (rows, empty, (empty && !rows.isEmpty) || !owner.availableCollapsed)
+        }
         let autoListen = targetHubObj?.auto_listen == true
         host(entrances ?? makeMenuEntrances(), id: "directory_row")
         refreshMenuUnreadBadge()
@@ -1377,6 +1390,10 @@ extension Companion: NSPopoverDelegate {
                 card.addSubview(emptyHint)
                 let apps = MenuControl("Set Up Agent Apps…", frame:NSRect(x:0,y:8,width:0,height:22), paddingX: 7)
                 apps.identifier=NSUserInterfaceItemIdentifier("empty_open_setup")
+                menuState.navigationTargets[ObjectIdentifier(apps)] = { owner in
+                    guard let live = currentAvailability(owner) else { return false }
+                    return live.emptyFleet && live.rows.isEmpty
+                }
                 apps.pressed={ [weak self] in self?.closeStatusPopover(); self?.openSettingsPanel(tab: .apps) }
                 card.addSubview(apps)
                 let channels = MenuControl("Human Channels…", frame:NSRect(x:0,y:8,width:0,height:22), paddingX: 7)
@@ -1400,6 +1417,10 @@ extension Companion: NSPopoverDelegate {
             toggleAvailable.label.font = CitoMetrics.sectionFont
             toggleAvailable.label.alignment = .left
             toggleAvailable.isEnabled = !revealAvailable
+            menuState.navigationTargets[ObjectIdentifier(toggleAvailable)] = { owner in
+                guard let live = currentAvailability(owner), live.expanded == availableExpanded else { return false }
+                return !targetHub.isEmpty && (!live.emptyFleet || live.rows.isEmpty)
+            }
             toggleAvailable.pressed = { [weak self] in
                 guard let self = self else { return }
                 self.availableCollapsed.toggle()
@@ -1546,6 +1567,10 @@ extension Companion: NSPopoverDelegate {
                 if visual.tier == "experimental" || groupControl.label.requiredSingleLineWidth > groupControl.label.bounds.width {
                     groupControl.toolTip = groupControl.accessibilityLabel()
                 }
+                menuState.navigationTargets[ObjectIdentifier(groupControl)] = { owner in
+                    guard let live = currentAvailability(owner), live.expanded else { return false }
+                    return owner.collapsedGroups.contains(groupKey) == isCollapsed && live.rows.contains { $0.harness == harness }
+                }
                 groupControl.pressed = { [weak self] in
                     guard let self = self else { return }
                     if self.collapsedGroups.contains(groupKey) { self.collapsedGroups.remove(groupKey) }
@@ -1638,6 +1663,11 @@ extension Companion: NSPopoverDelegate {
                     : "Show all \(availableTotal) in Directory…"
                 let all = MenuControl(title, frame: NSRect(x: 0, y: 0, width: 0, height: 22))
                 all.identifier = NSUserInterfaceItemIdentifier("show_all_available")
+                menuState.navigationTargets[ObjectIdentifier(all)] = { owner in
+                    guard let live = currentAvailability(owner), live.expanded, !live.rows.isEmpty,
+                          let hub = owner.hubs.first(where: { $0.name == targetHub }) else { return false }
+                    return owner.menuAvailability(for: hub, preview: live.rows, harnesses: owner.harnessMap).total > live.rows.count
+                }
                 all.pressed = { [weak self] in
                     guard let self else { return }
                     closeStatusPopover()

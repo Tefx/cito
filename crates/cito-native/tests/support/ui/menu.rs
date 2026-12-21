@@ -3640,6 +3640,96 @@ fn unchanged_menu_button_accepts_a_click_across_a_hover_deferred_refresh() {
 }
 
 #[test]
+fn menu_navigation_and_folds_survive_only_current_tracked_presses() {
+    for (id, revoked) in [
+        ("other_hub_attention:work", false),
+        ("open_hub_settings:work", false),
+        ("open_hub_settings:personal", false),
+        ("empty_open_setup", false),
+        ("toggle_available", false),
+        ("toggle_group:fixture", false),
+        ("show_all_available", false),
+        ("listen:fixture:open", false),
+        ("open_hub_settings:work", true),
+        ("show_all_available", true),
+    ] {
+        let (f, ui) = ui_fixture();
+        let mut frame = state_with_settings(settings());
+        if id.ends_with(":work") {
+            frame["hubs"][1]["status"] = json!("disconnected");
+        }
+        if id == "empty_open_setup" {
+            frame["listeners"] = json!([]);
+        } else {
+            frame["available"] = json!([{"harness":"fixture","session_id":"open","title":"Review","cwd":"/tmp","endpoint_pid":4242}]);
+            frame["hubs"][0]["available_count"] = json!(60);
+        }
+        send_ui_fixture(&f, ui, frame.clone());
+        f.send(ui, json!({"op":"test_menu_open"}));
+        match id {
+            "open_hub_settings:work" => control(&f, ui, "other_hub_attention:work"),
+            "open_hub_settings:personal" => control(&f, ui, "menu_hub_options"),
+            "toggle_group:fixture" | "show_all_available" | "listen:fixture:open" => {
+                control(&f, ui, "toggle_available")
+            }
+            _ => (),
+        }
+        f.send(ui, json!({"op":"test_hover","id":id,"hovered":true}));
+        assert_eq!(inspect_mounted(&f, ui).menu(id)["hovered"], true, "{id}");
+        frame["hubs"][0]["fleet_offline_count"] = json!(1);
+        if revoked {
+            frame["hubs"][1]["status"] = json!("connected");
+            frame["hubs"][0]["available_count"] = json!(1);
+        }
+        complete_fixture_fleet(&mut frame);
+        cito_native::daemon::project_companion_frame(&mut frame, &f.home);
+        f.send(
+            ui,
+            json!({"op":"test_tracked_row_press","surface":"menu","id":id,"refresh":frame}),
+        );
+        let after = inspect_mounted(&f, ui);
+        let trace = f.output(ui, true);
+        let survives = !revoked && id != "listen:fixture:open";
+        assert!(
+            trace.contains(&format!(
+                "tracked-menu-press {id} true true true true true {survives}"
+            )),
+            "{id}: {:?}",
+            trace
+                .lines()
+                .filter(|l| l.contains("tracked-"))
+                .collect::<Vec<_>>()
+        );
+        if revoked {
+            assert_eq!(f.frames_for(ui, "open_settings").count(), 0);
+            assert_eq!(f.frames_for(ui, "open_directory").count(), 0);
+            continue;
+        }
+        match id {
+            "other_hub_attention:work" => assert_eq!(after.menu("drawer:work")["hidden"], false),
+            "toggle_available" => assert_eq!(after.menu("toggle_group:fixture")["hidden"], false),
+            "toggle_group:fixture" => assert!(after.menu("listen:fixture:open").is_null()),
+            "show_all_available" => {
+                assert_eq!(after["directory_hub"], "personal");
+                assert_eq!(f.frames_for(ui, "open_directory").count(), 1);
+            }
+            "listen:fixture:open" => assert_eq!(f.frames_for(ui, "listen_session").count(), 0),
+            _ => {
+                assert_eq!(
+                    after["settings_tab"],
+                    if id == "empty_open_setup" {
+                        "apps"
+                    } else {
+                        "hubs"
+                    }
+                );
+                assert_eq!(f.frames_for(ui, "open_settings").count(), 1);
+            }
+        }
+    }
+}
+
+#[test]
 fn dismissed_attention_rearms_across_daemon_recovery_during_hover() {
     let remote = Fixture::new(json!({}));
     let hub_port = port();

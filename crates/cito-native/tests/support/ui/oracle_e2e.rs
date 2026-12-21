@@ -2045,6 +2045,37 @@ fn daemon_inbox_bulk_leaves_disabled_hub_rows_unread_and_visible() {
     assert_eq!(settled[1]["hub"], "work");
     assert!(settled[1]["acknowledged_at_ms"].is_null());
     assert!(settled.iter().all(|row| row["activity_hidden"] == 0));
+
+    relay.control("act_filter:unread");
+    let selected =
+        relay.until(|s| s.directory("directory_summary")["text"] == "1 message · 1 unread");
+    let page = relay
+        .frames
+        .iter()
+        .rev()
+        .find(|frame| frame["op"] == "directory" && frame["activity_filter"] == "unread")
+        .unwrap();
+    assert_eq!(page["activity_offset"], 0);
+    let retained = &page["activity"][0];
+    assert_eq!(retained["hub"], "work");
+    assert!(retained["row_generation"].is_string());
+    let mark = format!(
+        "mark_read_activity:work:{}",
+        retained["signal_id"].as_str().unwrap()
+    );
+    assert_eq!(selected.directory(&mark)["enabled"], true);
+    control(&f, ui, &mark);
+    let ack = settlement::latest(&f, ui, "ack_signals");
+    assert_eq!(ack["hub"], "work");
+    assert_eq!(ack["signal_id"], retained["signal_id"]);
+    assert_eq!(ack["expected_row_generation"], retained["row_generation"]);
+    assert!(ack.get("ack_all").is_none());
+    relay.until(|s| s.directory("directory_summary")["text"] == "0 messages · 0 unread");
+    assert!(rows()[1]["acknowledged_at_ms"].is_number());
+    assert_eq!(
+        f.rows("SELECT hub FROM pending_hub_acks WHERE hub='work'"),
+        [json!({"hub":"work"})]
+    );
 }
 
 #[test]

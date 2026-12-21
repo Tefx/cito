@@ -142,6 +142,70 @@ fn hub_commit_rejects_a_second_macs_destination_replacement_after_preflight() {
 }
 
 #[test]
+fn committed_channel_save_recovers_after_reload_without_a_projection() {
+    let host = Fixture::new(json!({}));
+    install_test_channel(&host.state.join("hub"));
+    let (_, hub_port) = host.hub();
+    let proxy = port();
+    host.inventory_proxy(proxy, hub_port);
+    let f = Fixture::new(
+        json!({"default_hub":"work","hubs":{"work":{"url":format!("http://127.0.0.1:{proxy}"),"authMode":"none"}}}),
+    );
+    let mut relay = RelayLoop::new(&f);
+    f.action_ok(json!({"op":"save_hub_service","hub":"work","channel_id":"channel","values":{"credential":"valid"}}));
+    f.action_ok(json!({"op":"channel_save","hub":"work","channel_id":"channel","enabled":true,"values":{"address":"original"}}));
+    relay.until(|s| s.menu("header").is_object());
+    relay.control("open_settings");
+    relay.control("settings_tab:channels");
+    relay.until(|s| s.settings("edit_user_channel:channel")["enabled"] == true);
+    relay.control("edit_user_channel:channel");
+    let field = "channel_field:channel:address";
+    relay.input(field, "new-room");
+    relay.control("save_channel:channel");
+    let save = latest(&f, relay.ui, "channel_save");
+    assert_eq!(save["values"]["address"], "new-room");
+    let config = fs::read(&f.config).unwrap();
+    assert_eq!(http(proxy, "/gate", Some(&json!({"name":"save"}))).0, 200);
+    let daemon = f.daemon_client();
+    std::thread::scope(|scope| {
+        let mutation = scope.spawn(|| daemon.http("/ui", &save));
+        wait(|| http(proxy, "/status", None).1["waiting"] == json!(["save"]));
+        fs::write(&f.config, "{").unwrap();
+        assert_eq!(http(proxy, "/release/save", None).0, 200);
+        let (status, result) = mutation.join().unwrap();
+        fs::write(&f.config, config).unwrap();
+        assert_eq!(status, 200, "{result}");
+        assert_eq!(result["committed"], true, "{result}");
+    });
+    let receipt = || {
+        ui_frames(&f)
+            .into_iter()
+            .find(|frame| frame["request_id"] == save["request_id"])
+    };
+    wait(|| receipt().is_some());
+    let receipt = receipt().unwrap();
+    assert_eq!(receipt["committed"], true);
+    assert_eq!(receipt["authority_changed"], false);
+    assert!(receipt["settings"].is_null());
+    f.send(relay.ui, receipt);
+    let settled = inspect_mounted(&f, relay.ui);
+    assert_eq!(settled["pending_channel_saves"], json!([]));
+    assert_eq!(settled.settings(field)["text"], "new-room");
+    f.action_ok(json!({"op":"open_settings","hub":"work"}));
+    let recovered = f.snapshot();
+    assert_eq!(recovered["settings"]["channel_inventory_status"], "current");
+    assert!(recovered["settings"]["channels"][0]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|field| field["key"] == "address" && field["value"] == "new-room"));
+    send_ui_fixture(&f, relay.ui, recovered);
+    let fresh = inspect_mounted(&f, relay.ui);
+    assert!(fresh.settings(field).is_null());
+    assert_eq!(fresh.settings("edit_user_channel:channel")["enabled"], true);
+}
+
+#[test]
 fn same_id_daemon_receipt_does_not_interrupt_the_other_hubs_editor() {
     let remote = Fixture::new(json!({}));
     install_test_channel(&remote.state.join("hub"));
@@ -3917,6 +3981,52 @@ fn sibling_channel_diagnostic_retiles_document_without_replacing_the_editor() {
             delta
         );
     }
+}
+
+#[test]
+fn deferred_channel_save_retires_only_confirmed_draft_bytes() {
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    let channel = &mut cfg["channels"][0];
+    channel["configured"] = json!(true);
+    channel["status"] = json!("ready");
+    channel["fields"][1]["value"] = json!("original");
+    let mut second = channel["fields"][1].clone();
+    second["key"] = json!("second");
+    channel["fields"].as_array_mut().unwrap().push(second);
+    open_settings(&f, p, &cfg, "channels");
+    control(&f, p, "edit_user_channel:channel");
+    control(&f, p, "edit_hub_service:channel");
+    let account = "channel_field:channel:account";
+    let second = "channel_field:channel:second";
+    input(&f, p, "channel_field:channel:secret", "sibling");
+    input(&f, p, account, "first");
+    input(&f, p, second, "caf\u{e9}");
+    control(&f, p, "save_channel:channel");
+    let action = latest(&f, p, "channel_save");
+    input(&f, p, second, "cafe\u{301}");
+    cfg["channels"][0]["fields"][1]["value"] = json!("first");
+    cfg["channels"][0]["fields"][2]["value"] = json!("caf\u{e9}");
+    let publish = |cfg: &Value| send_ui_fixture(&f, p, state_with_settings(cfg.clone()));
+    publish(&cfg);
+    let mut changed = cfg.clone();
+    changed["channels"][0]["fields"][1]["value"] = json!("changed");
+    changed["channels"][0]["fields"][2]["value"] = json!("changed");
+    publish(&changed);
+    assert_eq!(inspect(&f, p).settings(account)["text"], "first");
+    publish(&cfg);
+    f.send(p, json!({"op":"settings","hub":action["hub"],"source_op":"channel_save","request_id":action["request_id"],"committed":true}));
+    // An identical authoritative projection still owes reconciliation.
+    publish(&cfg);
+    publish(&changed);
+    let fresh = inspect(&f, p);
+    assert_eq!(fresh.settings(account)["text"], "changed");
+    assert_eq!(fresh.settings(second)["text"], "cafe\u{301}");
+    control(&f, p, "save_hub_service:channel");
+    assert_eq!(
+        latest(&f, p, "save_hub_service")["values"]["secret"],
+        "sibling"
+    );
 }
 
 #[test]

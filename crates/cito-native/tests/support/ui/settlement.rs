@@ -222,6 +222,38 @@ fn inbox_receipt_enables_resume_after_the_paused_projection_arrives_first() {
 }
 
 #[test]
+fn cached_settings_shows_subscription_errors_only_on_the_active_surface() {
+    for tab in ["apps", "hubs", "channels"] {
+        let (f, p) = ui_fixture();
+        open_settings(&f, p, &settings(), tab);
+        let request = latest(&f, p, "open_settings");
+        let message = "Could not refresh the selected Hub.";
+        let mut failure = json!({"op":"error","source_op":"open_settings","hub":request["hub"],"request_id":"unrelated","error":message});
+        f.send(p, failure.clone());
+        let unrelated = inspect_mounted(&f, p);
+        assert!(unrelated.settings("settings_error_label").is_null());
+        assert!(unrelated.settings("channel_inventory_error").is_null());
+        failure["request_id"] = request["request_id"].clone();
+        f.send(p, failure);
+        let failed = inspect_mounted(&f, p);
+        let inline = tab == "channels";
+        assert_eq!(failed["settings_tab"], tab);
+        for (id, visible) in [
+            ("settings_error_label", !inline),
+            ("channel_inventory_error", inline),
+        ] {
+            let label = failed.settings(id);
+            if visible {
+                assert_eq!(label["text"], message, "{tab}");
+                assert_eq!(label["hidden"], false);
+            } else {
+                assert!(label.is_null() || label["hidden"] == true);
+            }
+        }
+    }
+}
+
+#[test]
 fn channel_subscription_timeout_waits_for_explicit_recovery() {
     let mut f = Fixture::new(json!({}));
     f.env
@@ -239,6 +271,9 @@ fn channel_subscription_timeout_waits_for_explicit_recovery() {
         "No confirmation was received. Refresh before retrying."
     );
     assert_eq!(f.frames_for(p, "open_settings").count(), 1);
+    assert!(inspect_mounted(&f, p)
+        .settings("settings_error_label")
+        .is_null());
     f.send(p, json!({"op":"test_settings_key","key":"command-2"}));
     wait(|| f.frames_for(p, "open_settings").count() == 2);
     assert_ne!(
@@ -2101,18 +2136,9 @@ fn verify_composer_reconciliation(cases: [ComposerReconciliationCase; 4]) {
         let mut pipe = composer_pipe(&f);
         let listen = || f.tool("cito_listen", json!({"about":"Review"}), caller.clone());
         listen();
-        // Keep the real first-receipt timeout, with enough headroom for the
-        // in-flight duplicate inputs on reconciliation retries under parallel load.
-        let timeout = if matches!(case, Expired | Pruned | Pending | Recovered | Late) {
-            "2.0"
-        } else {
-            "0.5"
-        };
-        let ui = f.spawn(
-            test_ui_binary(),
-            &[],
-            &[("CITO_UI_RECEIPT_TIMEOUT", timeout)],
-        );
+        // The initial Directory round trip shares the composer receipt timer.
+        // Allow the same parallel-load headroom in every case, before any send.
+        let ui = f.spawn(test_ui_binary(), &[], &[("CITO_UI_RECEIPT_TIMEOUT", "2.0")]);
         let mut live = f.snapshot();
         assert_eq!(live["composer_reconcile_only"], true);
         if matches!(case, Legacy | LegacySuccess) {

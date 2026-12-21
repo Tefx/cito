@@ -6,6 +6,7 @@ use super::*;
 pub(super) struct ProfileRevision {
     fingerprint: String,
     generation: String,
+    disabled_binding: Option<(String, Option<String>)>,
 }
 
 fn profile_inventory(raw: &Value) -> String {
@@ -247,13 +248,28 @@ impl DaemonService {
     }
 
     pub(super) fn sync_activity_authorities(&self) -> Result<(), String> {
-        self.state.sync_activity_authorities(
+        self.state.sync_activity_profiles(
             self.slots
                 .iter()
                 .filter_map(|(name, slot)| {
                     let owner = string(&slot.identity, "principal_id");
                     (Self::established(slot) && !owner.is_empty())
                         .then(|| (name.clone(), (slot.endpoint().to_owned(), owner.to_owned())))
+                })
+                .collect(),
+            self.hubs
+                .iter()
+                .filter_map(|(name, runtime)| {
+                    let profile = runtime.control.as_ref()?.profile.as_ref()?;
+                    let (endpoint, principal) = profile.disabled_binding.as_ref()?;
+                    Some((
+                        name.clone(),
+                        (
+                            endpoint.clone(),
+                            principal.clone(),
+                            profile.generation.clone(),
+                        ),
+                    ))
                 })
                 .collect(),
         )
@@ -429,6 +445,15 @@ impl DaemonService {
                 self.retire_slot(&name)?;
             }
             self.sync_hub_binding(&name, binding_url)?;
+            let disabled_binding = (hub["enabled"] == false).then(|| {
+                // A disabled OIDC profile has no active subject; its retained listener
+                // owns local mail. Static profiles still name a concrete account.
+                let owner = (hub["authMode"] != "oidc").then(|| {
+                    let user = hub["user"].as_str().unwrap_or(&self.config.user);
+                    format!("none#{}", user.to_ascii_lowercase())
+                });
+                (effective_url.to_owned(), owner)
+            });
             let control = self
                 .hubs
                 .entry(name.clone())
@@ -436,14 +461,13 @@ impl DaemonService {
                 .control
                 .get_or_insert_with(HubControl::default);
             let fingerprint = profile_fingerprint(&raw, &name, &inventory);
-            if control
-                .profile
-                .as_ref()
-                .is_none_or(|p| p.fingerprint != fingerprint)
-            {
+            if control.profile.as_ref().is_none_or(|p| {
+                p.fingerprint != fingerprint || p.disabled_binding != disabled_binding
+            }) {
                 control.profile = Some(ProfileRevision {
                     fingerprint,
                     generation: random_uuid_v4(),
+                    disabled_binding,
                 });
             }
             // Profile authority outlives a connected slot. Only a static token

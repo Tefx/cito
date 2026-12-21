@@ -43,6 +43,7 @@ final class SettingsRootView: NSView {
     enum JoinReview { case implicit, explicit(Bool) }
     var joinReview: JoinReview?
     var firstSignal: FirstSignalFlow?
+    var committedChannelSaves: [String: [String: Companion.PendingControl.ChannelSave]] = [:]
     var pairingClipboard: PairingClipboard?
     var pairingExpiry: Timer?
 
@@ -130,11 +131,10 @@ struct SettingsPresentation {
 extension Companion {
     func settingsProjectionRepresents(_ diagnostic: Diagnostic) -> Bool {
         guard settingsVisible, mountedUpdates == nil else { return false }
-        // Once Settings has loaded, a failed inventory subscription has its
-        // own retry and diagnostic in Channels, not in the Hub or App tabs.
-        if settings != nil, !diagnostic.advisory, let owner = diagnostic.owner, owner.op == "open_settings",
+        if activeSettingsTab == .channels, !diagnostic.advisory, let owner = diagnostic.owner, owner.op == "open_settings",
            let subscription = settingsChannels.subscription, subscription.hub == owner.hub,
-           subscription.error != nil { return true }
+           subscription.error != nil, let mounted = mountedChannelsSettings, mounted.hub == owner.hub,
+           !mounted.isHiddenOrHasHiddenAncestor { return true }
         guard activeSettingsTab == .hubs else { return false }
         let inline = [hubForm.isOpen ? hubForm.error : nil, hostPort.error].compactMap { $0 }
         // Passive Hub readiness has no request owner, even when its text matches.

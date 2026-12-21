@@ -8524,6 +8524,50 @@ fn protected_mark_read_projects_only_eligible_unread_across_hubs() -> Result<(),
 }
 
 #[test]
+fn disabled_exact_ack_fences_a_replacement_account() -> Result<(), String> {
+    let (_dir, mut service) = activity_pair()?;
+    let mut config = json!({"user":"alice","hubs":{"local":{"url":"local://","enabled":false}}});
+    fs::write(&service.config.config_path, config.to_string()).map_err(|e| e.to_string())?;
+    service.reload_current()?;
+    let query = json!({"op":"query_directory","mode":"activity","hub":"local","filter":"unread"});
+    let page = service.action(&query)?;
+    let row = &page["activity"][0];
+    assert!(row["row_generation"].is_string(), "{page}");
+    let ack = json!({"op":"ack_signals","hub":"local","signal_id":row["signal_id"],"expected_row_generation":row["row_generation"]});
+    config["user"] = json!("bob");
+    fs::write(&service.config.config_path, config.to_string()).map_err(|e| e.to_string())?;
+    service.reload_current()?;
+    assert!(service
+        .action(&ack)
+        .unwrap_err()
+        .starts_with("STALE_GENERATION:"));
+    let replaced = service.action(&query)?;
+    assert_eq!(replaced["activity_unread_count"], 2);
+    assert!(replaced["activity"][0].get("row_generation").is_none());
+    config["hubs"]["local"]["enabled"] = json!(true);
+    fs::write(&service.config.config_path, config.to_string()).map_err(|e| e.to_string())?;
+    service.reload_current()?;
+    assert_eq!(service.slot("local")?.identity["owner_user"], "bob");
+    assert!(service
+        .action(&ack)
+        .unwrap_err()
+        .starts_with("STALE_GENERATION:"));
+    assert!(service
+        .state
+        .db
+        .query("SELECT 1 FROM pending_hub_acks", &[])?
+        .is_empty());
+    assert_eq!(
+        service.state.db.query(
+            "SELECT COUNT(*) AS n FROM local_signals WHERE acknowledged_at_ms IS NULL",
+            &[]
+        )?[0]["n"],
+        2
+    );
+    Ok(())
+}
+
+#[test]
 fn activity_authority_requires_an_established_oidc_principal() -> Result<(), String> {
     let (_dir, mut service) = activity_pair()?;
     let endpoint = "https://work.example.com";
@@ -8557,6 +8601,7 @@ fn activity_authority_requires_an_established_oidc_principal() -> Result<(), Str
         );
         assert_eq!(page.mark_read_snapshot.is_some(), count > 0);
         assert_eq!(page.clear_history_snapshot.is_some(), count > 0);
+        assert_eq!(page.rows[0]["row_generation"].is_string(), count > 0);
     }
     Ok(())
 }

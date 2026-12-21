@@ -266,34 +266,37 @@ extension Companion {
             }
             // An older acknowledgement cannot clear a newer draft or a failed
             // save, and test/pair result refreshes are not save acknowledgements.
-            var acknowledged: (scope: String, values: [String: String], unchanged: Bool)?
-            if previousChannels != nil, let pending = channelSave, pending.target == channel.id, pending.hub == target,
-               let entry = pending.channelSave {
-                let unchanged = channel.fields.filter { $0.scope == entry.scope }.allSatisfy { field in
-                    let draft = ui.drafts[channelDraftKey(scope: field.scope, key: field.key)]
-                    let current = channelFieldBytes(draft ?? field.value, type: field.type)
+            var saves = value.channel_inventory_status == .current ? settingsRoot?.committedChannelSaves.removeValue(forKey: key) ?? [:] : [:]
+            if previousChannels != nil, let pending = channelSave, pending.channelEditor == key, let entry = pending.channelSave {
+                saves[entry.scope] = entry
+            }
+            var acknowledged: [String: Bool] = [:]
+            for (scope, entry) in saves {
+                let recovering = channelSave?.channelEditor != key || channelSave?.channelSave?.scope != scope
+                var unchanged = true
+                for field in channel.fields where field.scope == scope {
+                    let draftKey = channelDraftKey(scope: scope, key: field.key)
+                    let draft = ui.drafts[draftKey]
+                    let projected = channelFieldBytes(field.value, type: field.type)
+                    let current = draft.map { channelFieldBytes($0, type: field.type) } ?? projected
                     if let sent = entry.values[field.key] {
-                        return current == channelFieldBytes(sent, type: field.type)
-                    }
-                    return draft == nil || current == channelFieldBytes(field.value, type: field.type)
+                        let submitted = channelFieldBytes(sent, type: field.type)
+                        if current == submitted && (!recovering || projected == submitted) {
+                            ui.drafts.removeValue(forKey: draftKey)
+                        } else { unchanged = false }
+                    } else if current != projected { unchanged = false }
                 }
-                let modeUnchanged = ui.deliveryModeDraft == nil || ui.deliveryModeDraft == entry.deliveryMode
-                if entry.scope == "hub", modeUnchanged { ui.deliveryModeDraft = nil }
-                acknowledged = (scope: entry.scope, values: entry.values, unchanged: unchanged && (entry.scope != "hub" || modeUnchanged))
-            }
-            if let acknowledged {
-                for field in channel.fields where field.scope == acknowledged.scope {
-                    let key = channelDraftKey(scope: field.scope, key: field.key)
-                    if let sent = acknowledged.values[field.key], let draft = ui.drafts[key],
-                       channelFieldBytes(draft, type: field.type) == channelFieldBytes(sent, type: field.type) {
-                        ui.drafts.removeValue(forKey: key)
-                    }
+                if scope == "hub", let mode = ui.deliveryModeDraft {
+                    if mode == entry.deliveryMode && (!recovering || mode.rawValue == channel.inbound_mode) {
+                        ui.deliveryModeDraft = nil
+                    } else { unchanged = false }
                 }
+                acknowledged[scope] = unchanged
             }
-            let personalSave = acknowledged?.scope == "user"
+            let personalSave = acknowledged["user"] != nil
             if channel.configured && channel.status != "pairing_pending" && (personalSave || (!preservePairing &&
                 (previous?.configured == false || (!ui.pairingInstruction.isEmpty && (channel.pairing_instruction ?? "").isEmpty)))) {
-                if channel.fields.contains(where: { $0.scope == "user" && ui.drafts[channelDraftKey(scope: $0.scope, key: $0.key)] != nil }) || (personalSave && acknowledged?.unchanged == false) {
+                if channel.fields.contains(where: { $0.scope == "user" && ui.drafts[channelDraftKey(scope: $0.scope, key: $0.key)] != nil }) || acknowledged["user"] == false {
                     ui.editingPersonal = true
                 } else {
                     ui.resetPersonal(preservePendingPair: ui.waitingForPairCode)
@@ -301,8 +304,8 @@ extension Companion {
                     feedback.expire(channelSaveFeedbackKey(key, scope: "user"))
                 }
             }
-            if let acknowledged, acknowledged.scope == "hub" {
-                ui.editingGateway = !acknowledged.unchanged || channel.hub_ready != true
+            if let unchanged = acknowledged["hub"] {
+                ui.editingGateway = !unchanged || channel.hub_ready != true
             }
             let command = channel.pairing_command ?? channel.pairing_code
             let samePairing = command.map { ui.pairing?.command?.utf8.elementsEqual($0.utf8) == true } ??
@@ -318,17 +321,17 @@ extension Companion {
                 feedback.expire(.init(.channelPair, key))
             }
             settingsChannels.editors[key] = ui
-            if let acknowledged {
-                let gateway = acknowledged.scope == "hub"
+            for (scope, unchanged) in acknowledged {
+                let gateway = scope == "hub"
                 let collapsed = gateway ? channel.hub_ready == true && !ui.editingGateway :
                     isPersonalChannelCollapsed(channel, ui: ui)
                 if !gateway || !collapsed {
-                    feedback.set(channelSaveFeedbackKey(key, scope: acknowledged.scope),
-                                 until: acknowledged.unchanged ? Date().addingTimeInterval(1.5) : nil)
+                    feedback.set(channelSaveFeedbackKey(key, scope: scope),
+                                 until: unchanged ? Date().addingTimeInterval(1.5) : nil)
                 }
-                if acknowledged.unchanged && collapsed, settingsVisible, activeSettingsTab == .channels,
+                if unchanged && collapsed, settingsVisible, activeSettingsTab == .channels,
                    let mounted = mountedChannelsSettings, mounted.hub == target, mounted.ownsAuthority(in: self) {
-                    mounted.settleFocus(channel: channel.id, scope: acknowledged.scope)
+                    mounted.settleFocus(channel: channel.id, scope: scope)
                 }
             }
         }
@@ -400,6 +403,7 @@ extension Companion {
 
     func clearChannelDrafts(_ channel: ChannelSetupItem, scope: String, hub: String) {
         let key = channelEditorKey(hub: hub, channel: channel.id)
+        settingsRoot?.committedChannelSaves[key]?[scope] = nil
         if scope == "hub" { settingsChannels.editors[key]?.deliveryModeDraft = nil }
         feedback.expire(channelSaveFeedbackKey(key, scope: scope))
         let remaining = settingsChannels.editors[key]?.drafts.filter { !$0.key.hasPrefix(scope + "|") } ?? [:]

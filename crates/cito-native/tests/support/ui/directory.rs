@@ -513,6 +513,58 @@ fn real_daemon_pid_bound_candidate_without_an_endpoint_stays_visible() {
 }
 
 #[test]
+fn directory_login_fences_the_displayed_profile_before_opening_a_browser() {
+    for candidate in [false, true] {
+        let mut f = Fixture::new(json!({}));
+        let browser = oidc_settlement::install_delayed_role_denied_sign_in(&f);
+        f.env
+            .insert("CITO_BROWSER_BIN".into(), browser.display().to_string());
+        if candidate {
+            install_directory_provider(&f, false);
+        }
+        let mut relay = RelayLoop::new(&f);
+        if candidate {
+            f.action_ok(json!({"op":"refresh_available"}));
+        }
+        relay.until(|s| s.menu("menu_hub_picker").option("work").is_object());
+        relay.control("open_directory");
+        pick(&f, relay.ui, "directory_hub_picker", "work");
+        let id = if candidate {
+            "recover_directory:work:fixture:session-1"
+        } else {
+            "dir_empty_sign_in"
+        };
+        relay.until(|s| s.directory(id)["text"] == "Sign In…");
+        let generation = relay
+            .frames
+            .iter()
+            .rev()
+            .flat_map(|frame| frame["hubs"].as_array().into_iter().flatten())
+            .find(|hub| hub["name"] == "work")
+            .unwrap()["profile_generation"]
+            .clone();
+        assert!(generation.is_string());
+        relay.control(id);
+        let queued = latest(&f, relay.ui, "hub_action");
+        assert_eq!(queued["action"], "login");
+        assert_eq!(queued["expected_profile_generation"], generation);
+        let mut config = read_json(&f.config);
+        config["hubs"]["work"]["clientId"] = json!("other-client");
+        fs::write(&f.config, config.to_string()).unwrap();
+        let (status, error) = f.action(queued);
+        assert_eq!(status, 400, "{error}");
+        assert!(
+            error["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("STALE_GENERATION:"),
+            "{error}"
+        );
+        assert!(!f.home.join("browser-invocations").exists());
+    }
+}
+
+#[test]
 fn local_candidates_recover_their_resolved_hub_without_listening() {
     let (f, p) = ui_fixture();
     let mut cfg = settings();
@@ -597,6 +649,7 @@ fn local_candidates_recover_their_resolved_hub_without_listening() {
             let hub = &mut blocked["hubs"][1];
             hub["status"] = json!(status);
             hub["capabilities"] = json!({"auth_reason":reason});
+            hub["profile_generation"] = json!("displayed");
             send_ui_fixture(&f, p, blocked);
             // The live Hub transition must repaint before a new Directory receipt arrives.
             let changed = inspect(&f, p);
@@ -644,6 +697,7 @@ fn local_candidates_recover_their_resolved_hub_without_listening() {
                 assert_eq!(f.frames_for(p, "hub_action").count(), actions + 1);
                 assert_eq!(request["hub"], "work");
                 assert_eq!(request["action"], intent);
+                assert_eq!(request["expected_profile_generation"], "displayed");
                 assert_eq!(s["directory_open"], true);
                 f.send(
                     p,
@@ -7376,6 +7430,19 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
             assert_eq!(reset.directory(first)["hidden"], true);
             assert_eq!(reset.directory(next)["hidden"], true);
         } else {
+            // A passive state frame carries page zero. Revalidating the same tail
+            // must re-enable First even if none of its projected rows changed.
+            f.send(ui, f.snapshot());
+            let refresh = latest(&f, ui, "query_directory");
+            assert_ne!(refresh["request_id"], request["request_id"]);
+            assert_eq!(refresh["activity_offset"], 80);
+            assert_eq!(inspect_mounted(&f, ui).directory(first)["enabled"], false);
+            wait(|| {
+                cycle.pump_through(|frame| {
+                    frame["op"] == "directory" && frame["request_id"] == refresh["request_id"]
+                })
+            });
+            assert!(on_tail(&inspect_mounted(&f, ui)));
             f.send(ui, json!({"op":"test_control","id":first,"pointer":true}));
             cycle.until(on_first_page);
         }
