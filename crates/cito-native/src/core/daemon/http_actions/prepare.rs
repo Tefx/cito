@@ -1,5 +1,6 @@
 //! Action admission, local edits and capture of deferred Hub work.
 use super::*;
+use crate::core::state::{ActivityBulk, ActivityMutation};
 
 pub(super) fn edit_host<S: std::borrow::BorrowMut<DaemonService>>(
     owner: &Mutex<S>,
@@ -246,6 +247,23 @@ impl DaemonService {
         if op == "get_snapshot" && action["read_only"] == true {
             return self.snapshot().map(ToolCall::Ready);
         }
+        // Reject conflicting Activity selectors before reload or any local write.
+        let default_filter;
+        let activity = match op {
+            "ack_signals" => Some(ActivityMutation::acknowledge(action)?),
+            "clear_activity_history" => {
+                default_filter = self.activity_filter.clone();
+                Some(ActivityMutation::clear(action, &default_filter)?)
+            }
+            "mark_activity_read" => {
+                Some(ActivityMutation::protected(action, ActivityBulk::MarkRead)?)
+            }
+            "clear_activity_history_protected" => Some(ActivityMutation::protected(
+                action,
+                ActivityBulk::ClearHistory,
+            )?),
+            _ => None,
+        };
         // Reconcile a CLI commit before reload consumes the runtime pre-image
         // (and turns a credential cleanup warning into an admission failure).
         let removed_from = action
@@ -255,6 +273,23 @@ impl DaemonService {
             self.reload_current()?;
         }
         self.validate_action_authority(action)?;
+        if let Some(mutation) = activity {
+            let acknowledged_count = self.state.mutate_activity(mutation, &self.host_id)?;
+            self.flush_acks();
+            let receipt = match op {
+                "clear_activity_history" => {
+                    json!({"ok":true,"committed":true,"acknowledged_count":acknowledged_count})
+                }
+                "ack_signals" => {
+                    if !mutating_action(action) {
+                        self.push_ui_result(Some(action));
+                    }
+                    json!({"ok":true})
+                }
+                _ => json!({"ok":true,"committed":true}),
+            };
+            return Ok(ToolCall::Ready(receipt));
+        }
         if op == "set_human_device"
             && (action.get("expected_authority").is_none()
                 || action.get("expected_binding").is_none()
@@ -578,28 +613,6 @@ impl DaemonService {
                     Ok(())
                 })?;
             }
-            "mark_activity_read" | "clear_activity_history_protected" => {
-                use crate::core::state::ActivityBulk;
-                let operation = if op == "mark_activity_read" {
-                    ActivityBulk::MarkRead
-                } else {
-                    ActivityBulk::ClearHistory
-                };
-                self.state
-                    .apply_protected_activity(action, &self.host_id, operation)?;
-                self.flush_acks();
-                return Ok(ToolCall::Ready(json!({"ok":true,"committed":true})));
-            }
-            "ack_signals" => {
-                let bulk = action["ack_all"] == true;
-                self.state.acknowledge_activity(
-                    action,
-                    &self.activity_filter,
-                    &self.host_id,
-                    bulk,
-                )?;
-                self.flush_acks();
-            }
             "copy_activity_message" | "read_activity_message" => {
                 let snapshot = action
                     .get("activity_snapshot")
@@ -619,17 +632,6 @@ impl DaemonService {
                 let frame = json!({"op":"activity_message_body","ok":true,"source_op":op,"request_id":action["request_id"],"hub":hub,"signal_id":action["signal_id"],"message":row["message"]});
                 self.emit(frame.clone());
                 return Ok(ToolCall::Ready(frame));
-            }
-            "clear_activity_history" => {
-                let acknowledged_count = self.state.clear_activity_history(
-                    action,
-                    &self.activity_filter,
-                    &self.host_id,
-                )?;
-                self.flush_acks();
-                return Ok(ToolCall::Ready(
-                    json!({"ok":true,"committed":true,"acknowledged_count":acknowledged_count}),
-                ));
             }
             "listen_session" => {
                 // Directory candidates submit the canonical Hub. Do not fall back

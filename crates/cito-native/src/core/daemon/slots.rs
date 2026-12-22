@@ -1,12 +1,13 @@
 //! Hub profile reconciliation, authority lifetimes and health observations.
 use super::*;
+use crate::core::state::ActivityProfile;
 
 // The saved profile outlives the slot. Track its observed incarnation separately
 // so even a disabled profile and an edit followed by a revert invalidate old forms.
 pub(super) struct ProfileRevision {
     fingerprint: String,
     generation: String,
-    disabled_binding: Option<(String, Option<String>)>,
+    retained_binding: (String, Option<String>),
 }
 
 fn profile_inventory(raw: &Value) -> String {
@@ -247,32 +248,46 @@ impl DaemonService {
             || (slot.identity["oidc"] == true && !string(&slot.identity, "principal_id").is_empty())
     }
 
+    fn activity_profile(slot: &HubClient, saved: Option<&ProfileRevision>) -> ActivityProfile {
+        let principal = string(&slot.identity, "principal_id");
+        if Self::established(slot) && !principal.is_empty() {
+            ActivityProfile::Established {
+                endpoint: slot.endpoint().to_owned(),
+                principal: principal.to_owned(),
+            }
+        } else {
+            ActivityProfile::Retained {
+                endpoint: slot.endpoint().to_owned(),
+                principal: None,
+                revision: saved.map_or_else(String::new, |profile| profile.generation.clone()),
+            }
+        }
+    }
+
     pub(super) fn sync_activity_authorities(&self) -> Result<(), String> {
-        self.state.sync_activity_profiles(
-            self.slots
-                .iter()
-                .filter_map(|(name, slot)| {
-                    let owner = string(&slot.identity, "principal_id");
-                    (Self::established(slot) && !owner.is_empty())
-                        .then(|| (name.clone(), (slot.endpoint().to_owned(), owner.to_owned())))
-                })
-                .collect(),
-            self.hubs
-                .iter()
-                .filter_map(|(name, runtime)| {
-                    let profile = runtime.control.as_ref()?.profile.as_ref()?;
-                    let (endpoint, principal) = profile.disabled_binding.as_ref()?;
-                    Some((
-                        name.clone(),
-                        (
-                            endpoint.clone(),
-                            principal.clone(),
-                            profile.generation.clone(),
-                        ),
-                    ))
-                })
-                .collect(),
-        )
+        let mut profiles: HashMap<_, _> = self
+            .hubs
+            .iter()
+            .filter_map(|(name, runtime)| {
+                let saved = runtime.control.as_ref()?.profile.as_ref()?;
+                let (endpoint, principal) = &saved.retained_binding;
+                Some((
+                    name.clone(),
+                    ActivityProfile::Retained {
+                        endpoint: endpoint.clone(),
+                        principal: principal.clone(),
+                        revision: saved.generation.clone(),
+                    },
+                ))
+            })
+            .collect();
+        for (name, slot) in self.slots.iter() {
+            let saved = self
+                .hub_control(name)
+                .and_then(|control| control.profile.as_ref());
+            profiles.insert(name.clone(), Self::activity_profile(slot, saved));
+        }
+        self.state.sync_activity_profiles(profiles)
     }
 
     // Standalone owners can prepare the listener synchronously. Shared
@@ -445,15 +460,13 @@ impl DaemonService {
                 self.retire_slot(&name)?;
             }
             self.sync_hub_binding(&name, binding_url)?;
-            let disabled_binding = (hub["enabled"] == false).then(|| {
-                // A disabled OIDC profile has no active subject; its retained listener
-                // owns local mail. Static profiles still name a concrete account.
-                let owner = (hub["authMode"] != "oidc").then(|| {
-                    let user = hub["user"].as_str().unwrap_or(&self.config.user);
-                    format!("none#{}", user.to_ascii_lowercase())
-                });
-                (effective_url.to_owned(), owner)
+            // When no slot establishes a subject, the saved endpoint and (for
+            // static auth) account still constrain retained listener attribution.
+            let owner = (hub["authMode"] != "oidc").then(|| {
+                let user = hub["user"].as_str().unwrap_or(&self.config.user);
+                format!("none#{}", user.to_ascii_lowercase())
             });
+            let retained_binding = (effective_url.to_owned(), owner);
             let control = self
                 .hubs
                 .entry(name.clone())
@@ -462,12 +475,12 @@ impl DaemonService {
                 .get_or_insert_with(HubControl::default);
             let fingerprint = profile_fingerprint(&raw, &name, &inventory);
             if control.profile.as_ref().is_none_or(|p| {
-                p.fingerprint != fingerprint || p.disabled_binding != disabled_binding
+                p.fingerprint != fingerprint || p.retained_binding != retained_binding
             }) {
                 control.profile = Some(ProfileRevision {
                     fingerprint,
                     generation: random_uuid_v4(),
-                    disabled_binding,
+                    retained_binding,
                 });
             }
             // Profile authority outlives a connected slot. Only a static token
@@ -844,16 +857,16 @@ impl DaemonService {
             // This query observes any commit admitted before close.
             // Disabled profiles have no previous slot. Durable binding identity must
             // still be checked before any receiver can use the replacement client.
+            let activity_profile = Self::activity_profile(&client, None);
             for row in self.state.db.query(
-                "SELECT * FROM local_listeners WHERE hub=? AND status != \'FENCED_INACTIVE\'",
+                "SELECT * FROM local_listeners WHERE hub=? AND status != 'FENCED_INACTIVE'",
                 &[json!(name)],
             )? {
-                let changed = !crate::core::auth::principal_ids_equal(
-                    string(&row, "principal_id"),
-                    string(&client.identity, "principal_id"),
-                ) || row["hub_url"]
-                    .as_str()
-                    .is_some_and(|url| !client.matches_endpoint(url));
+                let changed = if row["hub_url"].is_null() {
+                    !activity_profile.matches_principal(string(&row, "principal_id"))
+                } else {
+                    !activity_profile.matches(&row)
+                };
                 if changed {
                     self.state
                         .fence_listener_for(&row, "fenced_before_dispatch")?;

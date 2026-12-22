@@ -22,7 +22,7 @@ use std::{
 };
 
 mod activity;
-pub(super) use activity::ActivityBulk;
+pub(super) use activity::{ActivityBulk, ActivityMutation, ActivityProfile};
 
 pub(super) const SINGLE_ROW_RESERVE: usize = 1024;
 pub(super) const INBOX_SIGNAL_BYTES: usize = 7 * 1024 * 1024 - SINGLE_ROW_RESERVE;
@@ -1005,20 +1005,14 @@ impl LocalState {
         self.db.read(|db| {
             let scope = self.activity_scope()?;
             let rows = db.query(
-                &format!("SELECT NULL AS hub,{ACTIVITY_ORIGIN},
+                &format!("SELECT s.hub,{ACTIVITY_ORIGIN},0 AS outbound,
                     sum(?1='' OR s.hub=?1) AS total,sum(l.harness='human' AND s.acknowledged_at_ms IS NULL) AS unread
                  FROM local_signals s JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id
-                 WHERE s.activity_hidden=0 AND l.status!='FENCED_INACTIVE'
-                 GROUP BY s.hub_url,s.principal_id,l.hub_url,l.principal_id,l.status
-                 UNION ALL SELECT hub,hub_url,principal_id,NULL,NULL,NULL,count(*),0 FROM local_outbound_activity
+                 WHERE s.activity_hidden=0
+                 GROUP BY s.hub,s.hub_url,s.principal_id,l.hub_url,l.principal_id,l.status
+                 UNION ALL SELECT hub,hub_url,principal_id,NULL,NULL,NULL,1,count(*),0 FROM local_outbound_activity
                  WHERE ?1='' OR hub=?1 GROUP BY hub,hub_url,principal_id"), &[json!(hub)])?;
-            Ok(rows.iter().filter(|row| {
-                if row["hub"].is_null() {
-                    joined_signal_is_current(row)
-                } else {
-                    scope.row_authority_is_current(row)
-                }
-            }).fold((0, 0), |(total, unread), row| {
+            Ok(rows.iter().filter(|row| scope.admits(row)).fold((0, 0), |(total, unread), row| {
                 (total + row["total"].as_u64().unwrap_or(0), unread + row["unread"].as_u64().unwrap_or(0))
             }))
         })

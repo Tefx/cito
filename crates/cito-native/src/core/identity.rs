@@ -393,6 +393,7 @@ pub(super) fn format_signal_reference(hub: &str, id: &str, qualify: bool) -> Str
     }
 }
 
+// Raw wire IDs preserve whitespace as part of their identity.
 pub(super) fn valid_raw_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
 }

@@ -1,5 +1,6 @@
 //! Activity persistence transitions; HTTP/UI callers only select operations and project results.
 use super::*;
+use crate::core::identity::valid_raw_id;
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
@@ -35,6 +36,62 @@ fn optional_string<'a>(action: &'a Value, key: &str) -> Result<&'a str, String> 
     })
 }
 
+fn activity_filter<'a>(action: &'a Value, default: &'a str) -> Result<&'a str, String> {
+    let filter = if action.get("filter").is_some() {
+        optional_string(action, "filter")?
+    } else {
+        default
+    };
+    if matches!(filter, "all" | "me" | "unread") {
+        Ok(filter)
+    } else {
+        Err("INVALID_INPUT: Unknown Activity filter".into())
+    }
+}
+
+fn bulk_flag(action: &Value, field: &str, incompatible: &[&str]) -> Result<bool, String> {
+    let bulk = action
+        .get(field)
+        .map_or(Some(false), Value::as_bool)
+        .ok_or_else(|| format!("INVALID_INPUT: {field} must be a boolean"))?;
+    if incompatible.iter().any(|key| action.get(*key).is_some())
+        || (bulk
+            && ["signal_id", "signal_ids", "expected_row_generation"]
+                .iter()
+                .any(|key| action.get(*key).is_some()))
+    {
+        return Err("INVALID_INPUT: Conflicting Activity selectors".into());
+    }
+    Ok(bulk)
+}
+
+// Each variant carries only the selectors and confirmation data it consumes.
+pub(in crate::core) enum ActivityMutation<'a> {
+    ExactAck {
+        hub: &'a str,
+        ids: HashSet<(&'a str, &'a str)>,
+        generation: Option<&'a str>,
+    },
+    LegacyAck {
+        hub: &'a str,
+        query: &'a str,
+    },
+    ExactClear {
+        hub: &'a str,
+        id: &'a str,
+        snapshot: &'a str,
+    },
+    LegacyClear {
+        selection: ActivitySelection<'a>,
+        snapshot: &'a str,
+    },
+    ProtectedBulk {
+        operation: ActivityBulk,
+        selection: ActivitySelection<'a>,
+        snapshot: &'a str,
+    },
+}
+
 fn exact_ack_ids<'a>(
     action: &'a Value,
     hub: &'a str,
@@ -42,7 +99,7 @@ fn exact_ack_ids<'a>(
     let missing = "INVALID_INPUT: A Hub and signal ID are required";
     if action.get("signal_id").is_some() {
         let id = optional_string(action, "signal_id")?;
-        if hub.is_empty() || id.trim().is_empty() || action.get("signal_ids").is_some() {
+        if hub.is_empty() || !valid_raw_id(id) || action.get("signal_ids").is_some() {
             return Err(missing.into());
         }
         return Ok(HashSet::from([(hub, id)]));
@@ -59,41 +116,92 @@ fn exact_ack_ids<'a>(
             } else {
                 Some((hub, id))
             };
-            pair.filter(|(hub, id)| !hub.is_empty() && !id.trim().is_empty())
+            pair.filter(|(hub, id)| !hub.is_empty() && valid_raw_id(id))
                 .ok_or_else(|| missing.into())
         })
         .collect()
 }
 
+#[derive(PartialEq, Eq)]
+pub(in crate::core) enum ActivityProfile {
+    Established {
+        endpoint: String,
+        principal: String,
+    },
+    Retained {
+        endpoint: String,
+        principal: Option<String>,
+        revision: String,
+    },
+}
+
+impl ActivityProfile {
+    pub(in crate::core) fn matches_principal(&self, principal: &str) -> bool {
+        match self {
+            Self::Established {
+                principal: owner, ..
+            } => principal_ids_equal(principal, owner),
+            Self::Retained {
+                principal: owner, ..
+            } => owner
+                .as_ref()
+                .is_none_or(|owner| principal_ids_equal(principal, owner)),
+        }
+    }
+
+    pub(in crate::core) fn matches(&self, row: &Value) -> bool {
+        let endpoint = match self {
+            Self::Established { endpoint, .. } | Self::Retained { endpoint, .. } => endpoint,
+        };
+        same_canonical_hub_endpoint(string(row, "hub_url"), endpoint)
+            && self.matches_principal(string(row, "principal_id"))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActivityAccess {
+    // Can read locally, but cannot authorize a protected bulk confirmation.
+    Retained,
+    Established,
+}
+
 pub(super) struct ActivityScope {
     epoch: String,
-    // None only until a daemon publishes its slots; an empty map admits no history.
-    authorities: Option<HashMap<String, (String, String)>>,
-    // Disabled profiles have no slot. Their endpoint and revision fence exact local ACKs only.
-    disabled: HashMap<String, (String, Option<String>, String)>,
+    // None means a standalone store, not a daemon with zero established Hubs.
+    profiles: Option<HashMap<String, ActivityProfile>>,
 }
 
 impl ActivityScope {
     pub(super) fn new() -> Self {
         Self {
             epoch: crate::support::random_uuid_v4(),
-            authorities: None,
-            disabled: HashMap::new(),
+            profiles: None,
         }
     }
 
-    pub(super) fn row_authority_is_current(&self, row: &Value) -> bool {
-        let url = string(row, "hub_url");
-        let principal = string(row, "principal_id");
-        !url.is_empty()
-            && !principal.is_empty()
-            && self.authorities.as_ref().is_none_or(|map| {
-                map.get(string(row, "hub"))
-                    .is_some_and(|(endpoint, owner)| {
-                        same_canonical_hub_endpoint(url, endpoint)
-                            && principal_ids_equal(principal, owner)
-                    })
-            })
+    pub(super) fn admits(&self, row: &Value) -> bool {
+        self.access(row).is_some()
+    }
+
+    fn access(&self, row: &Value) -> Option<ActivityAccess> {
+        let received = row["outbound"] != 1;
+        if string(row, "hub_url").is_empty()
+            || string(row, "principal_id").is_empty()
+            || (received && !joined_signal_is_current(row))
+        {
+            return None;
+        }
+        match self.profiles.as_ref() {
+            None => Some(ActivityAccess::Established),
+            Some(profiles) => match profiles.get(string(row, "hub")) {
+                Some(profile) if !profile.matches(row) => None,
+                Some(ActivityProfile::Established { .. }) => Some(ActivityAccess::Established),
+                // Unconfigured legacy recovery rows are retained, too. An outbound
+                // row has no listener and always needs an established authority.
+                _ if received => Some(ActivityAccess::Retained),
+                _ => None,
+            },
+        }
     }
 
     fn invalidate_activity_snapshots(&mut self) {
@@ -127,7 +235,7 @@ fn visit_activity(
     (filter, hub, query): ActivitySelection<'_>,
     ceiling: (i64, i64),
     signal_id: &str,
-    mut visit: impl FnMut(Value) -> Result<(), String>,
+    mut visit: impl FnMut(Value, ActivityAccess) -> Result<(), String>,
 ) -> Result<(), String> {
     let Some((facet, query)) = activity_search(query) else {
         return Ok(());
@@ -164,13 +272,10 @@ fn visit_activity(
         json!(facet),
     ];
     c.query_while(&sql, &args, |row| {
-        let current = if row["outbound"] == 1 {
-            scope.row_authority_is_current(&row)
-        } else {
-            joined_signal_is_current(&row)
-        };
-        if current && (query.is_empty() || matches_activity(&row, &query)) {
-            visit(row)?;
+        if let Some(access) = scope.access(&row) {
+            if query.is_empty() || matches_activity(&row, &query) {
+                visit(row, access)?;
+            }
         }
         Ok(true)
     })
@@ -228,8 +333,8 @@ impl ProtectedMembership {
     }
 
     // Returns whether the row belongs to the protected Mark Read subset.
-    fn add(&mut self, scope: &ActivityScope, row: &Value, unread: bool) -> bool {
-        if !scope.row_authority_is_current(row) {
+    fn add(&mut self, access: ActivityAccess, row: &Value, unread: bool) -> bool {
+        if access == ActivityAccess::Retained {
             self.history = None;
             return false;
         }
@@ -304,10 +409,10 @@ impl LocalState {
             let mut clear_history_hubs = BTreeSet::new();
             let (mut total, mut unread) = (0, 0);
             // Bind the entire filtered membership, not just the displayed page.
-            visit_activity(&scope, c, selection, ceiling, "", |row| {
+            visit_activity(&scope, c, selection, ceiling, "", |row, access| {
                 let is_unread = is_human_unread(&row);
                 add_activity_member(&mut membership, &row);
-                let eligible = protected.add(&scope, &row, is_unread);
+                let eligible = protected.add(access, &row, is_unread);
                 let name = string(&row, "hub");
                 if eligible && !mark_read_hubs.contains(name) { mark_read_hubs.insert(name.to_owned()); }
                 if protected.history.is_some() && !clear_history_hubs.contains(name) { clear_history_hubs.insert(name.to_owned()); }
@@ -328,7 +433,7 @@ impl LocalState {
                         std::slice::from_ref(&row["activity_row_id"]),
                     )?.pop().ok_or("STATE_ERROR: Activity row missing")?;
                     if is_unread {
-                        if let Some(token) = scope.row_generation(&row) { item["row_generation"] = json!(token); }
+                        item["row_generation"] = json!(scope.row_generation(&row));
                     }
                     rows.push(item);
                 }
@@ -379,45 +484,39 @@ impl LocalState {
         &self,
         authorities: HashMap<String, (String, String)>,
     ) -> Result<(), String> {
-        self.sync_activity_profiles(authorities, HashMap::new())
+        self.sync_activity_profiles(
+            authorities
+                .into_iter()
+                .map(|(hub, (endpoint, principal))| {
+                    (
+                        hub,
+                        ActivityProfile::Established {
+                            endpoint,
+                            principal,
+                        },
+                    )
+                })
+                .collect(),
+        )
     }
 
     pub(in crate::core) fn sync_activity_profiles(
         &self,
-        authorities: HashMap<String, (String, String)>,
-        disabled: HashMap<String, (String, Option<String>, String)>,
+        profiles: HashMap<String, ActivityProfile>,
     ) -> Result<(), String> {
         let mut scope = self.activity_scope()?;
-        if scope.authorities.as_ref() != Some(&authorities) {
+        if scope.profiles.as_ref() != Some(&profiles) {
             scope.invalidate_activity_snapshots();
-            scope.authorities = Some(authorities);
+            scope.profiles = Some(profiles);
         }
-        scope.disabled = disabled;
         Ok(())
     }
 }
 
 impl ActivityScope {
-    fn row_generation(&self, row: &Value) -> Option<String> {
-        // visit_activity already checked the retained listener's endpoint and principal.
-        let revision = if self.row_authority_is_current(row) {
-            ""
-        } else {
-            let (endpoint, principal, revision) = self.disabled.get(string(row, "hub"))?;
-            if !same_canonical_hub_endpoint(string(row, "hub_url"), endpoint)
-                || principal
-                    .as_ref()
-                    .is_some_and(|owner| !principal_ids_equal(string(row, "principal_id"), owner))
-            {
-                return None;
-            }
-            revision.as_str()
-        };
-        Some(hash(&format!(
-            "{}:{revision}:{}",
-            self.epoch,
-            activity_identity(row)
-        )))
+    // Only issued and checked after access has admitted this row.
+    fn row_generation(&self, row: &Value) -> String {
+        hash(&json!([self.epoch, activity_identity(row)]).to_string())
     }
 
     fn activity_snapshot(&self, ceiling: (i64, i64)) -> String {
@@ -505,13 +604,11 @@ impl ActivityChanges {
     }
 }
 
-impl LocalState {
-    pub(in crate::core) fn apply_protected_activity(
-        &self,
-        action: &Value,
-        host_id: &str,
+impl<'a> ActivityMutation<'a> {
+    pub(in crate::core) fn protected(
+        action: &'a Value,
         operation: ActivityBulk,
-    ) -> Result<(), String> {
+    ) -> Result<Self, String> {
         let required = |key| {
             action[key]
                 .as_str()
@@ -519,16 +616,91 @@ impl LocalState {
         };
         let (filter, hub, query) = (required("filter")?, required("hub")?, required("query")?);
         if !matches!(filter, "all" | "me" | "unread")
-            || ["signal_id", "signal_ids", "bulk", "ack_all"]
-                .iter()
-                .any(|key| action.get(key).is_some())
+            || [
+                "signal_id",
+                "signal_ids",
+                "bulk",
+                "ack_all",
+                "expected_row_generation",
+            ]
+            .iter()
+            .any(|key| action.get(key).is_some())
         {
             return Err(
                 "INVALID_INPUT: Protected bulk Activity requires an exact view scope".into(),
             );
         }
+        Ok(Self::ProtectedBulk {
+            operation,
+            selection: (filter, hub, query),
+            snapshot: required("activity_snapshot")?,
+        })
+    }
+
+    pub(in crate::core) fn acknowledge(action: &'a Value) -> Result<Self, String> {
+        activity_filter(action, "all")?;
+        let hub = optional_string(action, "hub")?;
+        let query = optional_string(action, "query")?;
+        if bulk_flag(action, "ack_all", &["bulk", "activity_snapshot"])? {
+            return Ok(Self::LegacyAck { hub, query });
+        }
+        let generation = action
+            .get("expected_row_generation")
+            .map(|value| {
+                value
+                    .as_str()
+                    .filter(|_| action["signal_id"].is_string())
+                    .ok_or("INVALID_INPUT: A row generation requires an exact signal")
+            })
+            .transpose()?;
+        Ok(Self::ExactAck {
+            hub,
+            ids: exact_ack_ids(action, hub)?,
+            generation,
+        })
+    }
+
+    pub(in crate::core) fn clear(
+        action: &'a Value,
+        default_filter: &'a str,
+    ) -> Result<Self, String> {
+        let hub = optional_string(action, "hub")?;
+        let query = optional_string(action, "query")?;
+        let filter = activity_filter(action, default_filter)?;
+        let snapshot = optional_string(action, "activity_snapshot")?;
+        if bulk_flag(
+            action,
+            "bulk",
+            &["ack_all", "signal_ids", "expected_row_generation"],
+        )? {
+            return Ok(Self::LegacyClear {
+                selection: (filter, hub, query),
+                snapshot,
+            });
+        }
+        let id = optional_string(action, "signal_id")?;
+        if !valid_raw_id(id) || hub.is_empty() {
+            return Err("INVALID_INPUT: Specify bulk: true or an exact Hub and signal ID".into());
+        }
+        Ok(Self::ExactClear { hub, id, snapshot })
+    }
+}
+
+impl LocalState {
+    pub(in crate::core) fn mutate_activity(
+        &self,
+        mutation: ActivityMutation<'_>,
+        host_id: &str,
+    ) -> Result<usize, String> {
+        let ActivityMutation::ProtectedBulk {
+            operation,
+            selection: (filter, hub, query),
+            snapshot,
+        } = mutation
+        else {
+            return self.mutate_legacy_activity(mutation, host_id);
+        };
         let query = query.trim().to_lowercase();
-        let snapshot = required("activity_snapshot")?;
         self.db.transaction(|c| {
             let scope = self.activity_scope()?;
             let (ceiling, confirmed) = scope.validate_activity_snapshot(snapshot)?;
@@ -538,9 +710,9 @@ impl LocalState {
                 ActivityBulk::MarkRead => "unread",
                 ActivityBulk::ClearHistory => filter,
             };
-            visit_activity(&scope, c, (selected_filter, hub, &query), ceiling, "", |row| {
+            visit_activity(&scope, c, (selected_filter, hub, &query), ceiling, "", |row, access| {
                 let unread = is_human_unread(&row);
-                let eligible = membership.add(&scope, &row, unread);
+                let eligible = membership.add(access, &row, unread);
                 if operation == ActivityBulk::ClearHistory || eligible {
                     changes.add(&row, unread);
                 }
@@ -553,72 +725,40 @@ impl LocalState {
             {
                 return Err("STALE_GENERATION: Activity selection has changed. Confirm the updated selection.".into());
             }
-            changes.apply(c, host_id, operation).map(|_| ())
+            changes.apply(c, host_id, operation)
         })
     }
 
+    #[cfg(test)]
     pub(in crate::core) fn acknowledge_activity(
         &self,
         action: &Value,
-        _default_filter: &str,
         host_id: &str,
-        bulk: bool,
     ) -> Result<(), String> {
-        let hub = optional_string(action, "hub")?;
-        let query = optional_string(action, "query")?;
-        let expected = action.get("expected_row_generation");
-        if expected.is_some() && (bulk || !action["signal_id"].is_string()) {
-            return Err("INVALID_INPUT: A row generation requires an exact signal".into());
-        }
-        let exact = if bulk {
-            HashSet::new()
-        } else {
-            exact_ack_ids(action, hub)?
-        };
-        // All Activity filters have the same acknowledgment scope: unread human rows.
-        let query = if bulk {
-            query.trim().to_lowercase()
-        } else {
-            String::new()
-        };
-        // Legacy actions have no snapshot ceiling, but select the same unread rows.
-        self.db.transaction(|c| {
-            let mut changes = ActivityChanges::default();
-            let scope = self.activity_scope()?;
-            visit_activity(
-                &scope,
-                c,
-                ("unread", hub, &query),
-                (i64::MAX, i64::MAX),
-                "",
-                |row| {
-                    if bulk || exact.contains(&(string(&row, "hub"), string(&row, "signal_id"))) {
-                        if expected.is_some_and(|token| {
-                            !scope
-                                .row_generation(&row)
-                                .is_some_and(|generation| *token == generation)
-                        }) {
-                            return Err("STALE_GENERATION: Activity message changed".into());
-                        }
-                        changes.add(&row, true);
-                    }
-                    Ok(())
-                },
-            )?;
-            if expected.is_some() && changes.received.is_empty() {
-                return Err("STALE_GENERATION: Activity message no longer unread".into());
-            }
-            changes
-                .apply(c, host_id, ActivityBulk::MarkRead)
-                .map(|_| ())
-        })
+        self.mutate_activity(ActivityMutation::acknowledge(action)?, host_id)
+            .map(|_| ())
     }
+
+    #[cfg(test)]
+    pub(in crate::core) fn apply_protected_activity(
+        &self,
+        action: &Value,
+        host_id: &str,
+        operation: ActivityBulk,
+    ) -> Result<(), String> {
+        self.mutate_activity(ActivityMutation::protected(action, operation)?, host_id)
+            .map(|_| ())
+    }
+
     pub(in crate::core) fn activity_message(
         &self,
         hub: &str,
         signal_id: &Value,
         snapshot: Option<&str>,
     ) -> Result<Value, String> {
+        if !signal_id.as_str().is_some_and(valid_raw_id) {
+            return Err("INVALID_INPUT: Invalid signal ID".into());
+        }
         self.db.read(|db| {
             let scope = self.activity_scope()?;
             if let Some(snapshot) = snapshot {
@@ -626,60 +766,103 @@ impl LocalState {
             }
             let key = [json!(hub), signal_id.clone()];
             let received = db.query(
-                &format!("SELECT s.message,{ACTIVITY_ORIGIN} FROM local_signals s LEFT JOIN local_listeners l ON s.hub=l.hub AND s.listener_id=l.listener_id WHERE s.hub=? AND s.signal_id=? AND s.activity_hidden=0"),
+                &format!("SELECT s.hub,s.message,{ACTIVITY_ORIGIN} FROM local_signals s LEFT JOIN local_listeners l ON s.hub=l.hub AND s.listener_id=l.listener_id WHERE s.hub=? AND s.signal_id=? AND s.activity_hidden=0"),
                 &key,
-            )?.pop().filter(joined_signal_is_current);
+            )?.pop().filter(|row| scope.admits(row));
             if let Some(row) = received {
                 return Ok(row);
             }
-            db.query("SELECT hub,hub_url,principal_id,message FROM local_outbound_activity WHERE hub=? AND signal_id=?", &key)?
+            db.query("SELECT hub,hub_url,principal_id,message,1 AS outbound FROM local_outbound_activity WHERE hub=? AND signal_id=?", &key)?
                 .pop()
-                .filter(|row| scope.row_authority_is_current(row))
+                .filter(|row| scope.admits(row))
                 .ok_or_else(|| "LISTENER_NOT_FOUND: Message no longer available".into())
         })
     }
+    #[cfg(test)]
     pub(in crate::core) fn clear_activity_history(
         &self,
         action: &Value,
         default_filter: &str,
         host_id: &str,
     ) -> Result<usize, String> {
-        let hub = optional_string(action, "hub")?;
-        let signal_id = optional_string(action, "signal_id")?;
-        let bulk = action["bulk"] == true;
-        if (bulk && action.get("signal_id").is_some())
-            || (!bulk && (signal_id.trim().is_empty() || hub.is_empty()))
-        {
-            return Err("INVALID_INPUT: Specify bulk: true or an exact Hub and signal ID".into());
-        }
-        let query = optional_string(action, "query")?.trim().to_lowercase();
-        let (filter, query) = if bulk {
-            (
-                action["filter"].as_str().unwrap_or(default_filter),
-                query.as_str(),
-            )
-        } else {
-            ("all", "")
-        };
-        let snapshot = optional_string(action, "activity_snapshot")?;
+        self.mutate_activity(ActivityMutation::clear(action, default_filter)?, host_id)
+    }
+
+    fn mutate_legacy_activity(
+        &self,
+        mutation: ActivityMutation<'_>,
+        host_id: &str,
+    ) -> Result<usize, String> {
         self.db.transaction(|c| {
             let scope = self.activity_scope()?;
-            let (ceiling, confirmed_membership) = scope.validate_activity_snapshot(snapshot)?;
-            let mut membership = bulk.then(|| activity_membership(filter, hub, query));
             let mut changes = ActivityChanges::default();
-            visit_activity(&scope, c, (filter, hub, query), ceiling, signal_id, |row| {
+            let (operation, filter, hub, query, id, snapshot) = match &mutation {
+                ActivityMutation::ExactAck { hub, .. } => {
+                    (ActivityBulk::MarkRead, "unread", *hub, "", "", None)
+                }
+                ActivityMutation::LegacyAck { hub, query } => {
+                    (ActivityBulk::MarkRead, "unread", *hub, *query, "", None)
+                }
+                ActivityMutation::ExactClear { hub, id, snapshot } => (
+                    ActivityBulk::ClearHistory,
+                    "all",
+                    *hub,
+                    "",
+                    *id,
+                    Some(*snapshot),
+                ),
+                ActivityMutation::LegacyClear {
+                    selection: (filter, hub, query),
+                    snapshot,
+                } => (
+                    ActivityBulk::ClearHistory,
+                    *filter,
+                    *hub,
+                    *query,
+                    "",
+                    Some(*snapshot),
+                ),
+                ActivityMutation::ProtectedBulk { .. } => unreachable!(),
+            };
+            let query = query.trim().to_lowercase();
+            let (ceiling, confirmed) = snapshot
+                .map(|token| scope.validate_activity_snapshot(token))
+                .transpose()?
+                .unwrap_or(((i64::MAX, i64::MAX), ""));
+            let mut membership = matches!(mutation, ActivityMutation::LegacyClear { .. })
+                .then(|| activity_membership(filter, hub, &query));
+            visit_activity(&scope, c, (filter, hub, &query), ceiling, id, |row, _| {
+                if let ActivityMutation::ExactAck {
+                    ids, generation, ..
+                } = &mutation
+                {
+                    if !ids.contains(&(string(&row, "hub"), string(&row, "signal_id"))) {
+                        return Ok(());
+                    }
+                    if generation.is_some_and(|token| token != scope.row_generation(&row)) {
+                        return Err("STALE_GENERATION: Activity message changed".into());
+                    }
+                }
                 if let Some(digest) = &mut membership {
                     add_activity_member(digest, &row);
                 }
                 changes.add(&row, is_human_unread(&row));
                 Ok(())
             })?;
-            if membership
-                .is_some_and(|digest| format!("{:x}", digest.finalize()) != confirmed_membership)
+            if matches!(
+                mutation,
+                ActivityMutation::ExactAck {
+                    generation: Some(_),
+                    ..
+                }
+            ) && changes.received.is_empty()
             {
+                return Err("STALE_GENERATION: Activity message no longer unread".into());
+            }
+            if membership.is_some_and(|digest| format!("{:x}", digest.finalize()) != confirmed) {
                 return Err("STALE_GENERATION: Activity selection has changed".into());
             }
-            changes.apply(c, host_id, ActivityBulk::ClearHistory)
+            changes.apply(c, host_id, operation)
         })
     }
 }

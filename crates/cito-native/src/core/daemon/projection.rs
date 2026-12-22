@@ -1232,7 +1232,8 @@ impl DaemonService {
         let next = offset.saturating_add(page.rows.len() as u64);
         frame["activity_offset"] = json!(offset);
         frame["activity_next_offset"] = json!((next < page.total).then_some(next));
-        let (total, unread) = if self.activity_filter == "all"
+        let (total, unread) = if continuation.is_none()
+            && self.activity_filter == "all"
             && self.activity_hub.is_empty()
             && self.activity_query.trim().is_empty()
         {
@@ -1266,9 +1267,9 @@ impl DaemonService {
         if page.eligible_unread > 0 {
             bulk["mark_read_accounts"] = json!(accounts(&page.mark_read_hubs));
             bulk["mark_read_count"] = json!(page.eligible_unread);
-            if page.skipped_unread > 0 {
-                bulk["skipped_unread_count"] = json!(page.skipped_unread);
-            }
+        }
+        if page.skipped_unread > 0 {
+            bulk["skipped_unread_count"] = json!(page.skipped_unread);
         }
         frame["activity_bulk"] = bulk;
         frame["unread_count"] = json!(unread);

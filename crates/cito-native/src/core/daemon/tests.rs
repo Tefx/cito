@@ -8420,9 +8420,9 @@ fn ui_acknowledgements_preserve_other_hubs_with_colliding_signal_ids() -> Result
     let mut service = TestService::open(&config, &plugins)?;
     assert!(service.slots.is_empty());
     let result = (|| {
-        for hub in ["local", "work"] {
-            service.state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,hub_url,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status) VALUES(?,'node','none#alice','local://','alice','host','host','human','s','','Target','','self','ACTIVE')", &[json!(hub)])?;
-            service.state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES(?,'shared','node',1,1,'alice','host','','message','now',?,'RECEIVED','local://','none#alice')", &[json!(hub),json!(now_ms()+60_000)])?;
+        for (hub, url) in [("local", "local://"), ("work", "https://work.example.com")] {
+            service.state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,hub_url,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status) VALUES(?,'node','none#alice',?,'alice','host','host','human','s','','Target','','self','ACTIVE')", &[json!(hub),json!(url)])?;
+            service.state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES(?,'shared','node',1,1,'alice','host','','message','now',?,'RECEIVED',?,'none#alice')", &[json!(hub),json!(now_ms()+60_000),json!(url)])?;
         }
         let all = service.action(&json!({"op":"query_directory","mode":"activity","hub":""}))?;
         assert_eq!(all["hub"], "");
@@ -8441,13 +8441,23 @@ fn ui_acknowledgements_preserve_other_hubs_with_colliding_signal_ids() -> Result
         assert_eq!(passive["activity_snapshot"], work["activity_snapshot"]);
         assert_eq!(
             passive["activity_bulk"],
-            json!({"version":1,"mark_read_snapshot":null,"clear_history_snapshot":null}),
+            json!({"version":1,"mark_read_snapshot":null,"clear_history_snapshot":null,"skipped_unread_count":1}),
             "Retained history for disabled Hubs is not a protected action"
         );
         assert!(service
             .action(&json!({"op":"ack_signals","signal_ids":["shared"]}))
             .is_err());
-        service.action(&json!({"op":"ack_signals","hub":"local","signal_id":"shared"}))?;
+        let row = all["activity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["hub"] == "local")
+            .unwrap();
+        assert!(row["row_generation"].is_string());
+        service.action(&json!({"op":"ack_signals","hub":"local","signal_id":"shared","expected_row_generation":row["row_generation"]}))?;
+        let after = service.action(&json!({"op":"query_directory","mode":"activity","hub":""}))?;
+        assert_eq!(after["activity_total"], 2);
+        assert_eq!(after["unread_count"], 1);
         let state = service.state.clone();
         let unread = || {
             state.db.query(
@@ -8511,7 +8521,7 @@ fn protected_mark_read_projects_only_eligible_unread_across_hubs() -> Result<(),
     assert_eq!(settled["unread_count"], 1);
     assert_eq!(
         settled["activity_bulk"],
-        json!({"version":1,"mark_read_snapshot":null,"clear_history_snapshot":null})
+        json!({"version":1,"mark_read_snapshot":null,"clear_history_snapshot":null,"skipped_unread_count":1})
     );
     assert_eq!(
         service.state.db.query(
@@ -8542,8 +8552,21 @@ fn disabled_exact_ack_fences_a_replacement_account() -> Result<(), String> {
         .unwrap_err()
         .starts_with("STALE_GENERATION:"));
     let replaced = service.action(&query)?;
-    assert_eq!(replaced["activity_unread_count"], 2);
-    assert!(replaced["activity"][0].get("row_generation").is_none());
+    assert_eq!(replaced["activity_unread_count"], 0);
+    assert_eq!(replaced["unread_count"], 0);
+    assert_eq!(replaced["activity"], json!([]));
+    let mut continuation = query.clone();
+    continuation["activity_offset"] = json!(1);
+    continuation["activity_snapshot"] = page["activity_snapshot"].clone();
+    assert!(service
+        .action(&continuation)
+        .unwrap_err()
+        .starts_with("STALE_GENERATION:"));
+    let read = json!({"op":"read_activity_message","hub":"local","signal_id":row["signal_id"]});
+    assert!(service
+        .action(&read)
+        .unwrap_err()
+        .starts_with("LISTENER_NOT_FOUND:"));
     config["hubs"]["local"]["enabled"] = json!(true);
     fs::write(&service.config.config_path, config.to_string()).map_err(|e| e.to_string())?;
     service.reload_current()?;
@@ -8601,8 +8624,76 @@ fn activity_authority_requires_an_established_oidc_principal() -> Result<(), Str
         );
         assert_eq!(page.mark_read_snapshot.is_some(), count > 0);
         assert_eq!(page.clear_history_snapshot.is_some(), count > 0);
-        assert_eq!(page.rows[0]["row_generation"].is_string(), count > 0);
+        assert!(page
+            .rows
+            .iter()
+            .all(|row| row["row_generation"].is_string()));
+        assert_eq!(service.state.activity_counts()?, (2, 2));
     }
+    Ok(())
+}
+
+#[test]
+fn activity_local_read_survives_oidc_disconnect_but_not_disabled_repoint() -> Result<(), String> {
+    let (_dir, mut service) = activity_pair()?;
+    let endpoint = "http://127.0.0.1:1";
+    service.state.db.execute("UPDATE local_listeners SET hub='work',hub_url='http://127.0.0.1:1',principal_id='http://127.0.0.1:1#alice' WHERE listener_id='node'; UPDATE local_signals SET hub='work',hub_url='http://127.0.0.1:1',principal_id='http://127.0.0.1:1#alice',state='STORED_PASSIVE',held_reason='fenced_before_dispatch',expires_at_ms=1 WHERE listener_id='node'", &[])?;
+    service.mutate_config(|raw| {
+        raw["hubs"]["work"] =
+            json!({"url":endpoint,"authMode":"oidc","issuer":endpoint,"clientId":"client"});
+        Ok(())
+    })?;
+    service.reload_current()?;
+    assert!(!DaemonService::established(service.slot("work")?));
+    let query = json!({"op":"query_directory","mode":"activity","hub":"work","filter":"all"});
+    let page = service.action(&query)?;
+    assert_eq!(page["activity_total"], 2);
+    assert_eq!(page["unread_count"], 2);
+    assert_eq!(page["activity_bulk"]["skipped_unread_count"], 2);
+    assert!(page["activity_bulk"]["mark_read_snapshot"].is_null());
+    let row = &page["activity"][0];
+    assert!(row["row_generation"].is_string(), "{page}");
+    service.action(&json!({"op":"ack_signals","hub":"work","signal_id":row["signal_id"],"expected_row_generation":row["row_generation"]}))?;
+    let updated = service.action(&query)?;
+    assert_eq!(updated["activity_total"], 2);
+    assert_eq!(updated["activity_unread_count"], 1);
+    assert_eq!(updated["unread_count"], 1);
+    assert_eq!(
+        service.state.db.query(
+            "SELECT signal_id FROM pending_hub_acks WHERE hub='work'",
+            &[]
+        )?,
+        [json!({"signal_id":row["signal_id"]})]
+    );
+
+    service.mutate_config(|raw| {
+        raw["hubs"]["work"]["enabled"] = json!(false);
+        Ok(())
+    })?;
+    service.reload_current()?;
+    let retained = service.action(&query)?;
+    assert_eq!(retained["unread_count"], 1);
+    let unread = retained["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["unread"] == true)
+        .unwrap();
+    assert!(unread["row_generation"].is_string());
+    service.mutate_config(|raw| {
+        raw["hubs"]["work"]["url"] = json!("http://127.0.0.1:2");
+        Ok(())
+    })?;
+    service.reload_current()?;
+    let replaced = service.action(&query)?;
+    assert_eq!(replaced["activity_total"], 0);
+    assert_eq!(replaced["unread_count"], 0);
+    let continued = json!({"op":"query_directory","mode":"activity","hub":"work","activity_offset":1,"activity_snapshot":retained["activity_snapshot"]});
+    assert!(service
+        .action(&continued)
+        .unwrap_err()
+        .starts_with("STALE_GENERATION:"));
+    assert!(service.action(&json!({"op":"ack_signals","hub":"work","signal_id":unread["signal_id"],"expected_row_generation":unread["row_generation"]})).unwrap_err().starts_with("STALE_GENERATION:"));
     Ok(())
 }
 
@@ -8731,6 +8822,38 @@ fn activity_response_counts_and_protects_matches_outside_the_visible_window() ->
             )?,
             [json!({"n":1})]
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn unfiltered_activity_continuation_keeps_the_global_badge_live() -> Result<(), String> {
+    let (_dir, mut service) = activity_pair()?;
+    let state = service.state.clone();
+    state.db.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<80) INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) SELECT 'local','signal-'||i,'node',i+10,1,'alice','host','','message','now',1,'STORED_PASSIVE','local://','none#alice' FROM n", &[])?;
+    let query = json!({"op":"query_directory","mode":"activity","filter":"all","hub":""});
+    let head = service.action(&query)?;
+    assert_eq!(head["activity_offset"], 0);
+    assert_eq!(head["activity_next_offset"], 80);
+    let mut continuation = query.clone();
+    continuation["activity_offset"] = head["activity_next_offset"].clone();
+    continuation["activity_snapshot"] = head["activity_snapshot"].clone();
+    let before = service.action(&continuation)?;
+    assert_eq!(before["activity"].as_array().unwrap().len(), 2);
+    state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES('local','backdated','node',900,1,'alice','host','','new arrival','1999-01-01T00:00:00Z',1,'STORED_PASSIVE','local://','none#alice')", &[])?;
+    let current = service.action(&query)?;
+    assert_eq!(current["activity_total"], 83);
+    assert_eq!(current["unread_count"], 83);
+    let after = service.action(&continuation)?;
+    assert_eq!(after["unread_count"], current["unread_count"]);
+    for key in [
+        "activity",
+        "activity_total",
+        "activity_unread_count",
+        "activity_snapshot",
+        "activity_bulk",
+    ] {
+        assert_eq!(after[key], before[key], "{key}");
     }
     Ok(())
 }
@@ -8903,7 +9026,7 @@ fn bulk_acknowledgements_roll_back_on_queue_failure() -> Result<(), String> {
     state.db.execute("CREATE TRIGGER reject_second_ack BEFORE INSERT ON pending_hub_acks WHEN NEW.signal_id IN ('matching','unmatched') AND EXISTS (SELECT 1 FROM pending_hub_acks WHERE signal_id IN ('matching','unmatched')) BEGIN SELECT RAISE(ABORT,'second ack rejected'); END", &[])?;
     assert_eq!(
         state
-            .acknowledge_activity(&json!({"hub":"local"}), "all", "host", true)
+            .acknowledge_activity(&json!({"hub":"local","ack_all":true}), "host")
             .unwrap_err(),
         "second ack rejected"
     );
@@ -8987,6 +9110,15 @@ fn activity_counts_include_legacy_principal_and_endpoint_aliases() -> Result<(),
     let (_dir, mut service) = activity_pair()?;
     service.state.db.execute("UPDATE local_listeners SET principal_id='oidc:https://id.example.com|alice',hub_url='https://work.example.com' WHERE listener_id='node';
         UPDATE local_signals SET principal_id='https://id.example.com#alice',hub_url='https://work.example.com:443/' WHERE listener_id='node'",&[])?;
+    let mut slot = HubClient::new(
+        "local".into(),
+        json!({"url":"https://work.example.com","authMode":"oidc"}),
+        "alice",
+        None,
+    );
+    slot.identity =
+        json!({"oidc":true,"principal_id":"https://id.example.com#alice","owner_user":"alice"});
+    service.replace_slot(slot);
     let filtered = service.action(
         &json!({"op":"query_directory","mode":"activity","hub":"local","query":"review"}),
     )?;
@@ -10314,6 +10446,79 @@ fn oidc_activity_requires_an_established_subject_and_scopes_reply_previews() -> 
         }
         previous = Some(frame["activity_snapshot"].clone());
     }
+    Ok(())
+}
+
+#[test]
+fn activity_mutations_validate_selectors_and_preserve_opaque_ids() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let slot = service.slot("local")?;
+    let human = crate::core::registration::local_node_id(&service.state, slot, "human", "default")?;
+    for id in ["   ", "   : "] {
+        service.local.rpc("js_publish", &json!({"subject":format!("cito.signal.{human}"),"data":{"to":human,"signal_id":id,"message":"Message","from":{"user":"bob","host_name":"desk"}}}), None)?;
+    }
+    let human_row = service
+        .state
+        .listener("local", &human)?
+        .ok_or("Missing Human listener")?;
+    poll_listener(
+        &service.state,
+        slot,
+        &human_row,
+        None,
+        &service.config.state_dir,
+        |_| {},
+    )?;
+    let query = json!({"op":"query_directory","mode":"activity","hub":"local"});
+    let before = service.action(&query)?;
+    assert_eq!(before["unread_count"], 2);
+    let snapshot = &before["activity_snapshot"];
+    for invalid in [
+        json!({"op":"ack_signals","hub":"local","signal_id":"   ","ack_all":true}),
+        json!({"op":"ack_signals","hub":"local","signal_ids":["   "],"ack_all":true}),
+        json!({"op":"ack_signals","hub":"local","ack_all":true,"filter":"typo"}),
+        json!({"op":"clear_activity_history","hub":"local","bulk":true,"filter":"typo","activity_snapshot":snapshot}),
+        json!({"op":"clear_activity_history","hub":"local","signal_id":"   ","bulk":true,"activity_snapshot":snapshot}),
+        json!({"op":"mark_activity_read","hub":"local","filter":"typo","query":"","activity_snapshot":before["activity_bulk"]["mark_read_snapshot"]}),
+    ] {
+        assert!(
+            service
+                .action(&invalid)
+                .unwrap_err()
+                .starts_with("INVALID_INPUT:"),
+            "{invalid}"
+        );
+    }
+    let unchanged = service.action(&query)?;
+    assert_eq!(unchanged["activity"], before["activity"]);
+    assert_eq!(unchanged["unread_count"], 2);
+    assert!(service
+        .state
+        .db
+        .query("SELECT 1 FROM pending_hub_acks", &[])?
+        .is_empty());
+    let row = before["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["signal_id"] == "   ")
+        .unwrap();
+    assert_eq!(
+        service.action(
+            &json!({"op":"read_activity_message","hub":"local","signal_id":row["signal_id"]})
+        )?["message"],
+        "Message"
+    );
+    service.action(&json!({"op":"ack_signals","hub":"local","signal_id":row["signal_id"],"expected_row_generation":row["row_generation"]}))?;
+    let after = service.action(&query)?;
+    assert_eq!(after["activity_total"], 2);
+    assert_eq!(after["unread_count"], 1);
+    service.action(&json!({"op":"ack_signals","signal_ids":["local:   : "]}))?;
+    service.action(&json!({"op":"clear_activity_history","hub":"local","signal_id":"   ","activity_snapshot":after["activity_snapshot"]}))?;
+    let final_page = service.action(&query)?;
+    assert_eq!(final_page["unread_count"], 0);
+    assert_eq!(final_page["activity_total"], 1);
+    assert_eq!(final_page["activity"][0]["signal_id"], "   : ");
     Ok(())
 }
 

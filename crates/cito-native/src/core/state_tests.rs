@@ -445,19 +445,13 @@ fn activity_acknowledgment_preserves_agent_inbox_and_wake_retries() -> Result<()
 
             if bulk {
                 f.state.acknowledge_activity(
-                    &json!({"bulk":true,"hub":"local","filter":"all","query":"message"}),
-                    "all",
+                    &json!({"ack_all":true,"hub":"local","filter":"all","query":"message"}),
                     "host",
-                    true,
                 )?;
             } else {
                 for id in ["agent-inbox", "human-inbox"] {
-                    f.state.acknowledge_activity(
-                        &json!({"hub":"local","signal_id":id}),
-                        "all",
-                        "host",
-                        false,
-                    )?;
+                    f.state
+                        .acknowledge_activity(&json!({"hub":"local","signal_id":id}), "host")?;
                 }
             }
 
@@ -496,9 +490,7 @@ fn activity_acknowledgment_deduplicates_within_each_current_authority() -> Resul
     for _ in 0..2 {
         f.state.acknowledge_activity(
             &json!({"signal_ids":["local:shared","local:shared","work:shared","local:foreign"]}),
-            "all",
             "host",
-            false,
         )?;
     }
     assert_eq!(
@@ -523,15 +515,16 @@ fn activity_acknowledgment_deduplicates_within_each_current_authority() -> Resul
 fn malformed_activity_selectors_cannot_clear_or_ack_the_unfiltered_history() -> Result<(), String> {
     let f = Fixture::with_harness("human")?;
     f.seed("signal", 1)?;
-    for action in [json!({"query": false}), json!({"hub": null})] {
+    for action in [
+        json!({"query": false}),
+        json!({"hub": null}),
+        json!({"filter":"typo"}),
+    ] {
         assert!(f
             .state
             .clear_activity_history(&action, "all", "host")
             .is_err());
-        assert!(f
-            .state
-            .acknowledge_activity(&action, "all", "host", true)
-            .is_err());
+        assert!(f.state.acknowledge_activity(&action, "host").is_err());
     }
     let ActivityPage {
         rows,
@@ -690,12 +683,8 @@ fn protected_read_ignores_changes_to_skipped_membership() -> Result<(), String> 
     );
     assert!(page.clear_history_snapshot.is_none());
     let token = page.mark_read_snapshot.ok_or("Missing read snapshot")?;
-    f.state.acknowledge_activity(
-        &json!({"hub":"work","signal_id":"retained"}),
-        "all",
-        "host",
-        false,
-    )?;
+    f.state
+        .acknowledge_activity(&json!({"hub":"work","signal_id":"retained"}), "host")?;
     let refreshed = f.state.query_activity("all", "", "")?;
     assert_eq!(refreshed.skipped_unread, 0);
     assert_eq!(refreshed.mark_read_snapshot.as_ref(), Some(&token));
