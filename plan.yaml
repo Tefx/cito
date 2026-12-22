@@ -96342,7 +96342,7 @@ phases:
   - id: v120.fix-gate-2
     name: 'Wave 4 Repair 2: Close Gate Finding F2-REPLY-CONTEXT (Exact parent_seq
       Reply Context Across Received & Outbound Activity) + Restage 0.32.0'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/hub/replies.rs\n    - crates/cito-native/src/core/daemon/mcp/send.rs\n\
       \    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/state/activity.rs\n\
@@ -96448,3 +96448,5 @@ phases:
     depends_on:
     - v120.fix-gate-1
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-22T06:44:33.494629Z'
