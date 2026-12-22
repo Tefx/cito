@@ -95712,3 +95712,379 @@ phases:
       \ 0 failed (0.58s)\n- Spec link: v119.gate DELTA 6456c50e finding (G3 stale\
       \ Linux expectation at mcp_and_inbox.rs:5256); MCP, companion, and macOS CLI\
       \ assertions unchanged."
+- id: v120
+  name: Cito Unread & Activity DSE Closure
+  status: pending
+  gate: 'All 11 obligations (B2-1..B2-3, B1-1..B1-8) and all 7 protected invariants
+    verified on ux/experience-rebuild (base 7386daff9ad328a79f76529e712fbc12c31d5f61,
+    product version 0.32.0 unchanged): (1) reading/TTL expiry never auto-ACKs human
+    inbox messages; (2) STORED_PASSIVE / fenced_before_dispatch human signals remain
+    unread; (3) protected bulk mark_activity_read / clear_activity_history_protected
+    keep distinct token formats, confirmation sheets, and authority pinning without
+    forcing destructive deletion; (4) Hub absence is never fabricated as read (local-committed
+    vs Hub-confirmed vs Hub-pruned/tombstoned remain distinct); (5) backward-compatible
+    schema/RPC evolution (A_persisted^(t-1) <= A_load^(t), rolling-upgrade safe);
+    (6) English-only UI/code/comments/docs with vendor-neutral examples; (7) 0 cyclic
+    SCCs across macOS & Linux cfgs and 0 HeadlessOracle/test_* symbols in shipping
+    Swift. Consolidation passes cargo nextest run --locked --test native, workspace
+    lib+bins tests, clippy (0 warnings), Swift debug+release -O -warnings-as-errors,
+    8/8 strict deep codesign, isolated signed-package smoke, and independent gate-reviewer
+    FULL PASS before pushing origin/ux/experience-rebuild.'
+  depends_on:
+  - v118
+  - v119
+  steps:
+  - id: v120.core-activity-scope
+    name: 'Wave 1: Core ActivityScope, Row-Generation Closure, Pagination Guard &
+      Activity Selector Enum (B2-1, B1-1, B1-4, B1-8)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/state/activity.rs\n\
+      \    - crates/cito-native/src/core/daemon/slots.rs\n    - crates/cito-native/src/core/daemon/projection.rs\n\
+      \    - crates/cito-native/src/core/daemon/http_actions/directory.rs\n    - crates/cito-native/src/core/daemon/http_actions/prepare.rs\n\
+      \    - crates/cito-native/src/core/identity.rs\n    - crates/cito-native/src/core/state_tests.rs\n\
+      \    - crates/cito-native/src/core/daemon/tests.rs\n    - crates/cito-native/src/core/daemon/event_tests.rs\n\
+      \    - crates/cito-native/tests/support/daemon/config_and_hubs.rs\n    - crates/cito-native/tests/support/daemon/human_and_channels.rs\n\
+      \    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - crates/cito-native/Cargo.toml\n  \
+      \  - bin/**\n    - packaging/**\n    - site/**\n\nDeliver:\n- [B2-1/Rust] crates/cito-native/src/core/state.rs\
+      \ (activity_counts, scoped_activity_counts), crates/cito-native/src/core/state/activity.rs,\
+      \ and crates/cito-native/src/core/daemon/slots.rs: Consolidate Rust local activity,\
+      \ unread counting, and operation admission onto one authoritative ActivityScope\
+      \ model.\n- [B1-1/Rust] crates/cito-native/src/core/daemon/slots.rs, crates/cito-native/src/core/state.rs,\
+      \ crates/cito-native/src/core/state/activity.rs, and crates/cito-native/src/core/daemon/projection.rs:\
+      \ Close the 3-way authority gap so every unread human signal counted in global\
+      \ unread_count and visible in Activity—including enabled-but-unestablished OIDC/disconnected\
+      \ Hubs and disabled Hubs—receives a valid row_generation for non-destructive\
+      \ local Mark Read; reconcile retained listener attribution and snapshot invalidation\
+      \ whenever a disabled Hub changes endpoint or static account so orphaned old-account/old-endpoint\
+      \ rows never impersonate current unread; preserve accurate skipped_unread_count\
+      \ and mark_read_count projections for Swift bulk availability.\n- [B1-4/Rust]\
+      \ crates/cito-native/src/core/daemon/projection.rs (project_activity_from) and\
+      \ crates/cito-native/src/core/daemon/http_actions/directory.rs: Guard the unfiltered\
+      \ fast path in project_activity_from with continuation.is_none() so page 2+\
+      \ pagination freezes activity_total / activity_unread_count / membership only\
+      \ and never overwrites live global unread_count backwards.\n- [B1-8] crates/cito-native/src/core/daemon/http_actions/prepare.rs,\
+      \ crates/cito-native/src/core/state/activity.rs, and crates/cito-native/src/core/identity.rs:\
+      \ Parse activity mutations via an explicit enum distinguishing exact / legacy\
+      \ bulk / protected bulk, rejecting contradictory fields (e.g. signal_id + ack_all:\
+      \ true) and unknown filter values (strictly \"all\" | \"me\" | \"unread\") with\
+      \ zero mutation; unify opaque signal_id whitespace admission across Hub ingress\
+      \ (valid_raw_id) and local exact ACK/delete (exact_ack_ids / clear_activity_history)\
+      \ so admitted IDs are never rejected downstream by .trim().\n- Protected invariants:\
+      \ preserve v110/v111 read/TTL non-auto-ACK, STORED_PASSIVE/fenced_before_dispatch\
+      \ unread counting, distinct protected bulk token formats/authority pinning,\
+      \ backward-compatible SQLite/RPC contracts, English-only vendor-neutral code,\
+      \ 0.32.0 version, and 0 cyclic SCCs across macOS & Linux cfgs.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Base commit 7386daff9ad328a79f76529e712fbc12c31d5f61\
+      \ (ux/experience-rebuild); source authority local:sig_03db1fbd91e54d0da28f95a80fd12c6a.\n\
+      - Check ActivityScope::row_authority_is_current vs joined_signal_is_current\
+      \ in state.rs:1004-1025 and state/activity.rs:146-258,400-421; keep ProtectedMembership\
+      \ history/unread digests decoupled while issuing row_generation whenever an\
+      \ unread human row is admitted by the unified scope.\n- In slots.rs:440-496,\
+      \ audit disabled_binding and retained listener/snapshot invalidation on endpoint\
+      \ or static-user edits.\n- Check identity.rs:396-398 valid_raw_id callers across\
+      \ state/activity.rs (exact_ack_ids, clear_activity_history, activity_message)\
+      \ so whitespace rules match 1-to-1.\n\nBoundary:\nOwner software-engineer in\
+      \ isolated worktree off ux/experience-rebuild. Zero pushes, zero main edits,\
+      \ zero release binary staging, zero tags/Pages/Homebrew or /Applications/Cito.app\
+      \ edits. Rollback via git revert or worktree discard.\n\nAdmit:\nDiscriminating\
+      \ unit/integration regressions pass for enabled-unestablished OIDC & disabled-repointed\
+      \ profiles (B1-1/B2-1), unfiltered page-2+ pagination with concurrent arrival\
+      \ (B1-4), and contradictory selectors + opaque whitespace signal_id admission\
+      \ (B1-8); cargo clippy passes with 0 warnings.\n\nRecovery:\nDefer seq-keyed\
+      \ local_signals/pending_hub_acks dedup & outbox changes to Wave 2A (v120.hub-ack-convergence);\
+      \ stop and escalate on contradictory contract evidence."
+    verification: cargo test --locked -p cito-native --lib -- state_tests daemon::tests
+      daemon::event_tests && cargo test --locked --test native -- --test-threads=6
+      human_and_channels config_and_hubs mcp_and_inbox && cargo clippy --locked --workspace
+      --all-targets -- -D warnings
+    evidence_template: Commands run, targeted test + clippy outputs, regressions added
+      for B2-1/B1-1/B1-4/B1-8, and confirmed commit SHA.
+    refs:
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/src/core/daemon/slots.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/http_actions/directory.rs
+    - crates/cito-native/src/core/daemon/http_actions/prepare.rs
+    - crates/cito-native/src/core/identity.rs
+    agent: software-engineer
+  - id: v120.hub-ack-convergence
+    name: 'Wave 2A: Hub ACK Tombstones, Cross-Device Convergence & Seq-Keyed Signal/Outbox
+      Dedup (B1-2, B1-7)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/hub/storage.rs\n    - crates/cito-native/src/core/hub/streams.rs\n\
+      \    - crates/cito-native/src/core/hub/rpc.rs\n    - crates/cito-native/src/core/receiver.rs\n\
+      \    - crates/cito-native/src/core/daemon/poll.rs\n    - crates/cito-native/src/core/daemon/mcp/inbox.rs\n\
+      \    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/state/activity.rs\n\
+      \    - crates/cito-native/src/core/hub/regression_tests.rs\n    - crates/cito-native/src/core/hub/resilience_tests.rs\n\
+      \    - crates/cito-native/src/core/receiver_tests.rs\n    - crates/cito-native/src/core/state_tests.rs\n\
+      \    - crates/cito-native/tests/hub/cases.rs\n    - crates/cito-native/tests/hub/auth_cases.rs\n\
+      \    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n    - crates/cito-native/tests/support/daemon/human_and_channels.rs\n\
+      \    - crates/cito-native/tests/support/daemon/config_and_hubs.rs\n    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n\
+      \    - crates/cito-native/tests/support/plugins/claude.rs\n  blocked_paths:\n\
+      \    - plan.yaml\n    - crates/cito-native/Cargo.toml\n    - bin/**\n    - packaging/**\n\
+      \    - site/**\n\nDeliver:\n- [B1-2] crates/cito-native/src/core/hub/storage.rs,\
+      \ crates/cito-native/src/core/hub/streams.rs, crates/cito-native/src/core/hub/rpc.rs,\
+      \ crates/cito-native/src/core/receiver.rs, and crates/cito-native/src/core/daemon/poll.rs:\
+      \ Fix cross-device Human ACK convergence beyond Hub's 30-minute hub_signals\
+      \ retention window. Persist bounded Human business-ACK tombstones/watermarks\
+      \ on Hub with retention significantly longer than the 30-minute signal body\
+      \ TTL (backward-compatible Hub SQLite schema & RPC), returning tombstone ACK\
+      \ state during stream_get_message / ACK reconciliation so an offline or sleeping\
+      \ device catches up on ACKs committed on another Mac or channel after hub_signals\
+      \ prune. Explicitly distinguish local-committed, Hub-confirmed, and Hub-pruned/tombstoned\
+      \ states; NEVER fabricate \"Hub returned no record\" as \"user read it\".\n\
+      - [B1-7] crates/cito-native/src/core/hub/streams.rs, crates/cito-native/src/core/state.rs,\
+      \ crates/cito-native/src/core/state/activity.rs, crates/cito-native/src/core/daemon/mcp/inbox.rs,\
+      \ and crates/cito-native/src/core/receiver.rs: Include publish sequence (seq)\
+      \ in local signal deduplication, pending_hub_acks outbox rows (handling pre-existing\
+      \ rows without seq cleanly on upgrade), and Hub business ACK matching (backward-compatible\
+      \ with older callers/Hubs omitting seq) so post-prune signal_id reuse S2 is\
+      \ never swallowed by INSERT OR IGNORE and a delayed ACK for S1 can never mark\
+      \ S2 read.\n- Protected invariants: preserve backward-compatible schema/RPC\
+      \ evolution (A_persisted^(t-1) <= A_load^(t), rolling-upgrade safe, PRAGMA user_version\
+      \ compatibility), v110/v111 read/TTL non-auto-ACK, STORED_PASSIVE/fenced_before_dispatch\
+      \ unread counting, 0 cyclic SCCs across macOS & Linux cfgs, English-only vendor-neutral\
+      \ code, and 0.32.0 version.\n\nImplementation Notes (Non-Binding):\n- In hub/storage.rs:168-176,\
+      \ ensure Hub tombstone table is cleared in clear_tables(), created idempotently\
+      \ in open_database(), and pruned with a bounded retention window significantly\
+      \ longer than the 30-min signal body TTL.\n- In hub/rpc.rs:212-241 (stream_get_message),\
+      \ return ACK status from live hub_signals and persisted Human ACK tombstones\
+      \ without conflating unacked/pruned-absent rows with read.\n- In state.rs:288-335,530-559,1228-1234\
+      \ and daemon/mcp/inbox.rs:329-376, handle pre-existing local_signals and pending_hub_acks\
+      \ rows cleanly (additive migration / nullable or legacy seq handling) and ensure\
+      \ state/activity.rs handles same-(hub, signal_id) rows with distinct seq cleanly.\n\
+      - File-disjoint from parallel Wave 2B (v120.macos-inbox-ui).\n\nBoundary:\n\
+      Owner software-engineer in isolated worktree off ux/experience-rebuild after\
+      \ v120.core-activity-scope. Zero pushes, zero main edits, zero release binary\
+      \ staging, zero tags/Pages/Homebrew or /Applications/Cito.app edits. Rollback\
+      \ via git revert or worktree discard.\n\nAdmit:\nDiscriminating regressions\
+      \ pass for cross-device ACK convergence inside & outside 30-min signal TTL without\
+      \ fabricating absence as read (B1-2), post-prune same-ID S1/S2 arrival + delayed\
+      \ S1 ACK isolation + legacy pre-upgrade pending_hub_acks rows without seq (B1-7);\
+      \ cargo clippy passes with 0 warnings.\n\nRecovery:\nKeep cross-branch UI integration\
+      \ verification for v120.consolidate; stop and escalate if rolling-upgrade RPC/schema\
+      \ invariants conflict."
+    verification: 'cargo test --locked -p cito-native --lib -- hub::regression_tests
+      hub::resilience_tests receiver_tests state_tests && cargo test --locked --test
+      native -- --test-threads=6 hub:: mcp_and_inbox human_and_channels && cargo clippy
+      --locked --workspace --all-targets -- -D warnings'
+    evidence_template: Commands run, targeted hub/receiver/state/daemon test + clippy
+      outputs, regressions added for B1-2 and B1-7, and confirmed commit SHA.
+    refs:
+    - crates/cito-native/src/core/hub/storage.rs
+    - crates/cito-native/src/core/hub/streams.rs
+    - crates/cito-native/src/core/hub/rpc.rs
+    - crates/cito-native/src/core/receiver.rs
+    - crates/cito-native/src/core/daemon/poll.rs
+    - crates/cito-native/src/core/daemon/mcp/inbox.rs
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state/activity.rs
+    depends_on:
+    - v120.core-activity-scope
+    agent: software-engineer
+  - id: v120.macos-inbox-ui
+    name: 'Wave 2B: macOS AppKit Companion Scope Decoupling, Bulk Availability, Tooltips
+      & Settlement Closure (B2-1..B2-3, B1-1, B1-3..B1-6)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - src/macos/WorkspaceState.swift\n    - src/macos/DirectorySurface.swift\n\
+      \    - src/macos/DirectorySurfaceActivity.swift\n    - src/macos/DirectorySurfaceFacets.swift\n\
+      \    - src/macos/DirectorySurfaceQuery.swift\n    - src/macos/DirectorySurfaceRows.swift\n\
+      \    - src/macos/DirectorySurfaceComposer.swift\n    - src/macos/InboxSurface.swift\n\
+      \    - src/macos/MenuSurface.swift\n    - src/macos/CompanionProjection.swift\n\
+      \    - src/macos/Companion.swift\n    - src/macos/CompanionControl.swift\n \
+      \   - src/macos/DiagnosticBannerStore.swift\n    - src/macos/SettingsSurface.swift\n\
+      \    - src/macos/HeadlessOracleInspection.swift\n    - crates/cito-native/tests/support/ui/capabilities.rs\n\
+      \    - crates/cito-native/tests/support/ui/directory.rs\n    - crates/cito-native/tests/support/ui/menu.rs\n\
+      \    - crates/cito-native/tests/support/ui/oracle_e2e.rs\n    - crates/cito-native/tests/support/ui/render_stability.rs\n\
+      \    - crates/cito-native/tests/support/ui/settings_hubs.rs\n    - crates/cito-native/tests/support/ui/settlement.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - crates/cito-native/Cargo.toml\n  \
+      \  - bin/**\n    - packaging/**\n    - site/**\n\nDeliver:\n- [B2-1/Swift &\
+      \ B1-1/Swift] src/macos/DirectorySurfaceActivity.swift, src/macos/InboxSurface.swift,\
+      \ and src/macos/DirectorySurfaceRows.swift: Delete dead activityOffset == nil\
+      \ fallback in activityAcknowledgement(for:); extract one Swift bulkActionAvailability(_:)\
+      \ helper driving both bulk menu enablement and confirmation; surface explicit\
+      \ skipped-Hub explanation on List Actions… / disabled bulk items whenever skipped_unread_count\
+      \ > 0 && mark_read_count == 0; ensure individual non-destructive Mark Read works\
+      \ for every unread human row carrying row_generation (including enabled-unestablished\
+      \ OIDC/disconnected & disabled Hubs).\n- [B2-2] src/macos/WorkspaceState.swift,\
+      \ src/macos/DirectorySurface.swift, and src/macos/MenuSurface.swift (+ sibling\
+      \ scope callers in SettingsSurface.swift, DirectorySurface*.swift, Companion*.swift,\
+      \ DiagnosticBannerStore.swift, HeadlessOracleInspection.swift): Decouple Directory\
+      \ (hub, query) from Activity (hub, query) inside WorkspaceNavigation.Scope and\
+      \ consolidate all 6 panel entrypoints (openMenuInbox, Quick Search, Cmd+K, Cmd+1,\
+      \ Cmd+2, openAvailableDirectory — plus First Signal guide callers) onto one\
+      \ canonical scope-entry transition.\n- [B2-3] src/macos/MenuSurface.swift: Decouple\
+      \ global status-item tooltip (updateStatusItem() / humanListening) from effectiveTargetHub\
+      \ so it reports consistent all-Hub paused/active state; clarify \"All Hubs\"\
+      \ on open_activity tooltip when hubs.count > 1.\n- [B1-3] src/macos/DirectorySurfaceFacets.swift,\
+      \ src/macos/CompanionProjection.swift, src/macos/DirectorySurface.swift, and\
+      \ src/macos/MenuSurface.swift: Clamp Hub filter to \"\" whenever enabledDirectoryHubs.count\
+      \ <= 1 || !enabledDirectoryHubs.contains(hub) (never hold a non-empty filter\
+      \ behind a hidden directory_hub_picker); when clicking Menu Inbox [N] (openMenuInbox())\
+      \ with unreadCount > 0, land at page 0 in a scope where unread messages are\
+      \ reachable (auto-switching to All Hubs + Unread and clearing blocking search\
+      \ if current scope has 0 unread); when an empty Activity view has non-empty\
+      \ Hub filter or unreadCount > activityUnreadCount, never print \"All caught\
+      \ up\"—name the Hub filter / other-Hub unread and provide a 1-click \"Show All\
+      \ Hubs\" action.\n- [B1-4/Swift] src/macos/CompanionProjection.swift: Verify\
+      \ and preserve pagination projection handling against Wave 1's continuation.is_none()\
+      \ daemon guard so page 2+ pagination never regresses live global unreadCount\
+      \ backwards.\n- [B1-5] src/macos/WorkspaceState.swift, src/macos/DirectorySurfaceQuery.swift,\
+      \ src/macos/InboxSurface.swift, and src/macos/Companion*.swift: Settle Hub-matching\
+      \ pendingActivityDeletions and pendingBulkActivityRequest in invalidateDirectoryAuthority(_\
+      \ hub:), and scope .awaitingRefresh settlement so a timed-out bulk clear on\
+      \ Hub H never wedges List Actions… or pagination on unrelated Hub H' or after\
+      \ retiring H.\n- [B1-6] src/macos/InboxSurface.swift: Drive updateActivityBulkMenu\
+      \ enablement and click execution from the same hasActivityAuthorities predicate;\
+      \ route mid-open drift on click through stale-scope notice + queryDirectory()\
+      \ instead of silent return.\n- Protected invariants: keep distinct protected\
+      \ bulk confirmation sheets/authority pinning without forcing destructive Remove…;\
+      \ English-only UI with vendor-neutral examples; zero test_* hooks or HeadlessOracle\
+      \ symbols in release Swift build; 0.32.0 unchanged.\n\nImplementation Notes\
+      \ (Non-Binding):\n- Watch sibling callers of directoryHub / directoryQuery:\
+      \ SettingsSurface.swift:262-285 (First Signal Open Local Directory / Open Local\
+      \ Inbox), DirectorySurfaceComposer.swift:90, DiagnosticBannerStore.swift:108,\
+      \ HeadlessOracleInspection.swift:1114.\n- Watch existing test assertion in crates/cito-native/tests/support/ui/settlement.rs:378\
+      \ asserting open_activity help tooltip text when updating B2-3.\n- File-disjoint\
+      \ from parallel Wave 2A (v120.hub-ack-convergence).\n\nBoundary:\nOwner frontend-engineer\
+      \ in isolated worktree off ux/experience-rebuild after v120.core-activity-scope.\
+      \ Zero pushes, zero main edits, zero release binary staging, zero tags/Pages/Homebrew\
+      \ or /Applications/Cito.app edits. Rollback via git revert or worktree discard.\n\
+      \nAdmit:\nSwift debug (-DCITO_HEADLESS_ORACLE) and release (excluding HeadlessOracle.swift)\
+      \ typecheck cleanly with -O -warnings-as-errors; discriminating UI regressions\
+      \ pass for skipped-Hub explanation & bulkActionAvailability (B2-1/B1-1), decoupled\
+      \ Directory vs Activity scope + hidden Hub picker + empty state + openMenuInbox()\
+      \ (B2-2/B1-3), global status-item & \"All Hubs\" tooltips (B2-3), timed-out\
+      \ bulk clear on another Hub (B1-5), and updateActivityBulkMenu mid-open drift\
+      \ (B1-6).\n\nRecovery:\nIf an unmodeled Swift caller outside allowed_paths references\
+      \ directoryHub/directoryQuery, report the exact file:line rather than editing\
+      \ out of scope; defer release binary staging in bin/ to v120.consolidate."
+    verification: swiftc -typecheck -O -warnings-as-errors -target arm64-apple-macos13.0
+      -DCITO_HEADLESS_ORACLE src/macos/*.swift && swiftc -typecheck -O -warnings-as-errors
+      -target arm64-apple-macos13.0 $(ls src/macos/*.swift | grep -v '/HeadlessOracle.swift$')
+      && cargo test --locked --test native -- --test-threads=6 ui::capabilities ui::directory
+      ui::menu ui::render_stability ui::settlement ui::oracle_e2e
+    evidence_template: Swift debug+release compile commands, targeted UI test suite
+      outputs, regressions added for B2-1..B2-3 and B1-1/B1-3..B1-6, and confirmed
+      commit SHA.
+    refs:
+    - src/macos/WorkspaceState.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/DirectorySurfaceActivity.swift
+    - src/macos/DirectorySurfaceFacets.swift
+    - src/macos/DirectorySurfaceQuery.swift
+    - src/macos/DirectorySurfaceRows.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/CompanionProjection.swift
+    - src/macos/SettingsSurface.swift
+    depends_on:
+    - v120.core-activity-scope
+    agent: frontend-engineer
+  - id: v120.consolidate
+    name: 'Wave 3: Cross-Track Integration, 0.32.0 Binary Staging & Full Consolidation
+      Barrier'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/**\n    - src/macos/**\n    - bin/cito-native-darwin-arm64\n\
+      \    - bin/cito-ui-darwin-arm64\n    - plugins/*/bin/*\n  blocked_paths:\n \
+      \   - plan.yaml\n    - crates/cito-native/Cargo.toml\n    - packaging/homebrew/**\n\
+      \    - site/**\n\nDeliver:\n- Integrate merged Wave 2A (v120.hub-ack-convergence)\
+      \ and Wave 2B (v120.macos-inbox-ui) cleanly on ux/experience-rebuild, resolving\
+      \ any cross-track seam gaps and verifying end-to-end Consumer(Producer(x)) behavior\
+      \ across Hub ACK convergence, local state/projection, and AppKit Inbox UI.\n\
+      - Restage release 0.32.0 binaries in bin/ (and plugins/*/bin/* ONLY if changed)\
+      \ via cargo build --release --locked while keeping product version strictly\
+      \ 0.32.0 (zero tags, releases, Pages, Homebrew, or /Applications/Cito.app edits;\
+      \ never commit to or push main).\n- Run the full consolidation verification\
+      \ barrier once:\n  1. cargo nextest run --locked --test native\n  2. cargo test\
+      \ --locked --workspace --lib --bins\n  3. cargo clippy --locked --workspace\
+      \ --all-targets -- -D warnings (0 warnings)\n  4. Swift debug (-DCITO_HEADLESS_ORACLE)\
+      \ + release (excluding HeadlessOracle.swift) compile with -O -warnings-as-errors\n\
+      \  5. 8/8 strict deep codesign verification on staged binaries + 0/0 HeadlessOracle\
+      \ / test_* symbol audit on shipping bin/cito-ui-darwin-arm64\n  6. Acyclic production\
+      \ module graph check (0 cyclic SCCs across macOS & Linux cfgs via syn)\n  7.\
+      \ Isolated signed-package smoke verification (without touching /Applications/Cito.app)\n\
+      \nImplementation Notes (Non-Binding):\n- bin/cito-linker and crates/cito-native/build.rs\
+      \ automatically stage signed release binaries into bin/ and plugins/*/bin/ on\
+      \ cargo build --release --locked; verify git diff --stat to commit only genuinely\
+      \ changed binaries and confirm crates/cito-native/Cargo.toml stays at 0.32.0.\n\
+      - Run heavy suites in foreground with explicit bash timeouts and per-stage stdout\
+      \ markers.\n\nBoundary:\nOwner software-engineer in isolated worktree off ux/experience-rebuild\
+      \ after Wave 2 merges. Zero pushes, zero main edits, zero git tags, zero Pages/Homebrew\
+      \ or /Applications/Cito.app modifications. Rollback via git revert or worktree\
+      \ discard.\n\nAdmit:\nFull nextest native suite, workspace lib+bins tests, clippy\
+      \ (0 warnings), Swift debug+release -O -warnings-as-errors, 8/8 strict deep\
+      \ codesign, 0/0 HeadlessOracle/test_* symbols, 0-SCC macOS+Linux check, and\
+      \ isolated signed-package smoke all pass with captured receipts.\n\nRecovery:\n\
+      Fix localized post-merge regressions in place; if a major architectural contradiction\
+      \ surfaces, stop and escalate with minimal counterexample."
+    verification: cargo build --release --locked && cargo nextest run --locked --test
+      native && cargo test --locked --workspace --lib --bins && cargo clippy --locked
+      --workspace --all-targets -- -D warnings
+    evidence_template: Receipts for binary restaging (0.32.0 unchanged), cargo nextest
+      run --locked --test native, workspace lib+bins tests, clippy (0 warnings), Swift
+      debug+release, 8/8 codesign, 0/0 HeadlessOracle, 0-SCC check (macOS & Linux
+      cfgs), isolated signed-package smoke, and commit SHA.
+    refs:
+    - crates/cito-native/Cargo.toml
+    - crates/cito-native/build.rs
+    - bin/cito-linker
+    depends_on:
+    - v120.hub-ack-convergence
+    - v120.macos-inbox-ui
+    agent: software-engineer
+  - id: v120.gate
+    name: 'Wave 4: Independent Phase FULL Gate (B2-1..B2-3, B1-1..B1-8, 7 Invariants
+      & 0-SCC)'
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\nscope:\n  allowed_paths:\
+      \ []\n  blocked_paths:\n    - \"**/*\"\n\n[REQUIRES_SKILL: dse-closure]\nDeliver:\n\
+      - Independent PHASE_GATE / FULL acceptance audit (gate.report.v2) over 7386daff9ad328a79f76529e712fbc12c31d5f61..HEAD\
+      \ on ux/experience-rebuild before pushing origin/ux/experience-rebuild.\n- Verify\
+      \ all 11 obligations (B2-1, B2-2, B2-3, B1-1..B1-8) against live source, git\
+      \ diff, and executable test/build receipts.\n- Verify all 7 protected invariants:\n\
+      \  1. Reading or message TTL expiry NEVER auto-acknowledges human inbox messages\
+      \ (v110/v111 contract).\n  2. STORED_PASSIVE / held_reason = 'fenced_before_dispatch'\
+      \ human signals remain counted as unread.\n  3. Protected bulk confirmation\
+      \ (mark_activity_read / clear_activity_history_protected) retains distinct token\
+      \ formats, confirmation sheets, and authority pinning; users are never forced\
+      \ to delete history (Remove…) to clear unread.\n  4. Never fabricate \"Hub returned\
+      \ no record\" as \"user read it\"; local-committed, Hub-confirmed, and Hub-pruned/tombstoned\
+      \ remain distinct.\n  5. Backward-compatible schema/RPC evolution (A_persisted^(t-1)\
+      \ <= A_load^(t) and rolling-upgrade safe across Hub/daemon).\n  6. English-only\
+      \ UI/code/comments/docs with vendor-neutral examples; product version remains\
+      \ 0.32.0 with zero tags/releases/Pages/Homebrew or /Applications/Cito.app edits\
+      \ and zero main mutations.\n  7. Acyclic production module graph (0 cyclic SCCs\
+      \ across macOS & Linux cfgs via syn) and zero test_* hooks / HeadlessOracle\
+      \ symbols in shipping Swift.\n- Verify v120.consolidate receipts (nextest native,\
+      \ workspace lib+bins, clippy 0 warnings, Swift debug+release -O -warnings-as-errors,\
+      \ 8/8 strict deep codesign, isolated signed-package smoke) match HEAD without\
+      \ stale-receipt drift.\n\nBoundary:\nOwner gate-reviewer; read-only inspection\
+      \ and read-only verification commands only (no_repo_change).\n\nAdmit:\nEmits\
+      \ gate.report.v2 with explicit PASS/FAIL verdict, item-by-item B2-1..B2-3 and\
+      \ B1-1..B1-8 disposition, 7-invariant audit, 0-SCC & symbol-hygiene verification,\
+      \ and exact HEAD SHA.\n\nRecovery:\nOn FAIL, return actionable minimal counterexamples\
+      \ grouped by family/cut-set for bounded repair without mutating the repo."
+    verification: Read-only git diff 7386daff9ad328a79f76529e712fbc12c31d5f61..HEAD
+      audit, 0-SCC syn verification (macOS & Linux cfgs), codesign/nm HeadlessOracle
+      verification on bin/cito-ui-darwin-arm64, and receipt parity verification against
+      HEAD.
+    evidence_template: gate.report.v2 verdict (PASS/FAIL), HEAD SHA, 11-item & 7-invariant
+      checklist, 0-SCC + codesign + 0/0 HeadlessOracle verification, and receipt parity
+      check.
+    refs:
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/src/core/hub/storage.rs
+    - src/macos/WorkspaceState.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/MenuSurface.swift
+    depends_on:
+    - v120.consolidate
+    agent: gate-reviewer
