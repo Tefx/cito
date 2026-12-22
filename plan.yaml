@@ -96181,4 +96181,126 @@ phases:
     - src/macos/MenuSurface.swift
     depends_on:
     - v120.consolidate
+    - v120.fix-gate-1
     agent: gate-reviewer
+  - id: v120.fix-gate-1
+    name: 'Wave 4 Repair: Close Gate Findings F1 (Rolling-Upgrade Reply ACK), F2 (Activity
+      Publication Identity) & F3 (Continuation Count Freeze) + Restage 0.32.0'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/**\n    - crates/cito-native/tests/**\n\
+      \    - src/macos/**\n    - bin/cito-native-darwin-arm64\n    - bin/cito-ui-darwin-arm64\n\
+      \    - plugins/*/bin/*\n  blocked_paths:\n    - plan.yaml\n    - crates/cito-native/Cargo.toml\n\
+      \    - packaging/homebrew/**\n    - site/**\n\n[REQUIRES_SKILL: dse-closure]\n\
+      Deliver:\nClose all 3 MUST_FIX findings from v120.gate (PHASE_GATE / FULL at\
+      \ 76705406, /tmp/cito-v120-gate.full-76705406.report.json) across the coupled\
+      \ Rust + Swift Producer-Consumer seam, restage 0.32.0 release binaries, and\
+      \ pass the full consolidation verification barrier on ux/experience-rebuild\
+      \ (product version 0.32.0 unchanged):\n\n1. [F1 | B1-7, INV-5 — Rolling-upgrade\
+      \ sequence-qualified Human reply ACK safety]\n   - Surfaces: crates/cito-native/src/core/daemon/mcp/send.rs,\
+      \ crates/cito-native/src/core/hub/replies.rs, crates/cito-native/src/core/daemon/mcp/inbox.rs\
+      \ (plus minimal acyclic capability/health/RPC helper across hub/rpc.rs, hub/http.rs,\
+      \ core/transport.rs, or daemon/http_actions/transport.rs as needed to distinguish\
+      \ seq-safe reply ACK Hubs from predecessor Hubs without breaking rolling-upgrade\
+      \ safety).\n   - Problem: New daemon sends parent_seq in send_reply_from_human,\
+      \ which the predecessor (7386daff) Hub ignores and ACKs the currently retained\
+      \ S2 by bare ID, bypassing the safe exact signal_ack outbox.\n   - Closure:\
+      \ With a new daemon and a predecessor Hub, an exact reply to retained-local\
+      \ S1 either fails before remote effects or publishes without a bare-id ACK;\
+      \ S2 remains unread and an unresolved exact ACK is never downgraded. Preserve\
+      \ rolling-upgrade compatibility in both directions (new daemon -> old Hub, old\
+      \ daemon -> new Hub) and current/current through production RPCs.\n\n2. [F2\
+      \ | B1-7 — Publication-distinct Activity row identity & exact selectors across\
+      \ Rust/Swift seam]\n   - Surfaces: src/macos/Models.swift, src/macos/DirectorySurfaceRows.swift,\
+      \ src/macos/DirectorySurfaceActivity.swift, src/macos/DirectorySurfaceComposer.swift,\
+      \ src/macos/InboxSurface.swift, src/macos/CompanionProjection.swift, src/macos/WorkspaceState.swift\
+      \ (plus companion HeadlessOracle/CompanionControl helpers if needed), crates/cito-native/src/core/state/activity.rs,\
+      \ crates/cito-native/src/core/daemon/mcp/send.rs, crates/cito-native/src/core/daemon/projection.rs,\
+      \ crates/cito-native/src/core/daemon/http_actions/{prepare,directory}.rs, plus\
+      \ matching tests in crates/cito-native/src/core/ and crates/cito-native/tests/.\n\
+      \   - Problem: Swift ActivityIdentity keys rows by (Hub, signal_id), losing\
+      \ publication identity when two same-ID publications with distinct seq are retained;\
+      \ the older row's context-menu Mark Read silently returns; body/copy/remove/reply\
+      \ requests carry only bare ID and become ambiguous.\n   - Closure: Use a publication-distinct\
+      \ row identity for rendering, selection, backfill, and row actions; carry a\
+      \ matching exact selector (including seq when known) for read/copy/remove/reply\
+      \ while retaining legacy ID behavior for unambiguous rows. Exercise real Hub\
+      \ publish/prune/reuse into the AppKit consumer verifying actions affect only\
+      \ the clicked row.\n\n3. [F3 | B1-4 — Unfiltered All-Activity continuation count\
+      \ freeze & stale renewal]\n   - Surfaces: crates/cito-native/src/core/state/activity.rs,\
+      \ crates/cito-native/src/core/daemon/projection.rs, src/macos/CompanionProjection.swift,\
+      \ crates/cito-native/src/core/daemon/tests.rs.\n   - Problem: In an unfiltered\
+      \ All-Activity continuation, membership digest excludes read status while page.unread\
+      \ is computed from live acknowledged_at_ms, so an exact Mark Read changes activity_unread_count\
+      \ from 2 to 1 without renewing via the stale path.\n   - Closure: For the declared\
+      \ freeze contract, a successful continuation keeps the snapshot's Activity total/unread\
+      \ values while publishing live global unread_count; when a read invalidates\
+      \ the snapshot, renew via the stale path instead of silently changing a frozen\
+      \ count. Exercise both scope-count retention/renewal and live global updates\
+      \ after in-window ACKs AND late arrivals.\n\n4. [0.32.0 Release Binary Staging\
+      \ & Full Consolidation Verification Barrier]\n   - Restage 0.32.0 release binaries\
+      \ in bin/cito-native-darwin-arm64, bin/cito-ui-darwin-arm64, and plugins/*/bin/*\
+      \ via cargo build --release --locked (keeping product version strictly 0.32.0;\
+      \ zero tags, releases, Pages, Homebrew, or /Applications/Cito.app edits; never\
+      \ commit to or push main).\n   - Verify on the final committed SHA:\n     1.\
+      \ 8/8 strict deep codesign verification on staged binaries + 0/0 HeadlessOracle\
+      \ and 0/0 test_* symbol audit on shipping bin/cito-ui-darwin-arm64\n     2.\
+      \ Swift debug (-DCITO_HEADLESS_ORACLE) + release (excluding HeadlessOracle.swift)\
+      \ compile with -O -warnings-as-errors\n     3. cargo clippy --locked --workspace\
+      \ --all-targets -- -D warnings (0 warnings)\n     4. syn 0-SCC production module\
+      \ graph delta check across macOS & Linux cfgs (no new cyclic SCCs)\n     5.\
+      \ Isolated signed-package smoke verification (without touching /Applications/Cito.app)\n\
+      \     6. Full committed cargo nextest run --locked --test native\n     7. Full\
+      \ committed cargo test --locked --workspace --lib --bins\n     8. Formatting,\
+      \ git diff --check, English-only & vendor-neutral hygiene check\n\nBoundary:\n\
+      Owner senior-engineer in isolated worktree off ux/experience-rebuild. Zero pushes,\
+      \ zero main edits, zero git tags, zero Pages/Homebrew or /Applications/Cito.app\
+      \ modifications, and zero edits to blocked_paths (plan.yaml, crates/cito-native/Cargo.toml,\
+      \ packaging/homebrew/**, site/**). Rollback via git revert or worktree discard.\n\
+      \nAdmit:\nAll 3 gate findings (F1, F2, F3) closed with discriminating production-path\
+      \ tests (mixed-version RPCs for F1, real Hub publish/prune/reuse into AppKit\
+      \ consumer for F2, in-window ACK + late-arrival continuation freeze/renewal\
+      \ for F3), and all 8 consolidation barrier checks pass on the committed SHA\
+      \ with captured receipts.\n\nRecovery:\nResolve coupled Rust+Swift seam issues\
+      \ within this single-owner step; if an irreconcilable wire/contract contradiction\
+      \ surfaces, pause and escalate with a minimal counterexample."
+    verification: cargo build --release --locked && cargo clippy --locked --workspace
+      --all-targets -- -D warnings && cargo test --locked --workspace --lib --bins
+      && cargo nextest run --locked --test native (+ Swift debug/release -O -warnings-as-errors,
+      8/8 strict deep codesign, 0/0 HeadlessOracle/test_* audit, syn 0-SCC macOS+Linux
+      delta check, isolated signed-package smoke)
+    evidence_template: "- Commit SHA: `<sha>` (0 blocked paths touched; version strictly\
+      \ `0.32.0`)\n- F1 (`B1-7`, `INV-5`): <root cause fix + mixed-version new->old,\
+      \ old->new, current->current RPC test receipts>\n- F2 (`B1-7`): <publication-distinct\
+      \ row identity + exact seq selectors for read/copy/remove/reply + real Hub publish/prune/reuse\
+      \ AppKit consumer test receipts>\n- F3 (`B1-4`): <snapshot Activity total/unread\
+      \ freeze vs stale renewal + live global unread_count test receipts covering\
+      \ in-window ACKs and late arrivals>\n- Full consolidation barrier receipts on\
+      \ committed SHA:\n  1. Release build + 8/8 strict deep `codesign` + 0/0 `HeadlessOracle`\
+      \ & `test_*` in `bin/cito-ui-darwin-arm64`\n  2. Swift debug + release `-O -warnings-as-errors`\n\
+      \  3. `cargo clippy --locked --workspace --all-targets -- -D warnings` (0 warnings)\n\
+      \  4. `syn` 0-SCC delta check (macOS & Linux cfgs)\n  5. Isolated signed-package\
+      \ smoke\n  6. `cargo nextest run --locked --test native`\n  7. `cargo test --locked\
+      \ --workspace --lib --bins`\n  8. Formatting / `git diff --check` / English\
+      \ & vendor-neutral hygiene"
+    refs:
+    - crates/cito-native/src/core/daemon/mcp/send.rs
+    - crates/cito-native/src/core/daemon/mcp/inbox.rs
+    - crates/cito-native/src/core/hub/replies.rs
+    - crates/cito-native/src/core/hub/rpc.rs
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/http_actions/prepare.rs
+    - crates/cito-native/src/core/daemon/http_actions/directory.rs
+    - src/macos/Models.swift
+    - src/macos/DirectorySurfaceRows.swift
+    - src/macos/DirectorySurfaceActivity.swift
+    - src/macos/DirectorySurfaceComposer.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/CompanionProjection.swift
+    - src/macos/WorkspaceState.swift
+    depends_on:
+    - v120.consolidate
+    agent: senior-engineer
