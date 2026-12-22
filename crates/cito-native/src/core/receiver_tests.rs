@@ -296,6 +296,62 @@ fn local_registration_failure_compensates_only_new_remote_attachments() -> Resul
 }
 
 #[test]
+fn poll_keeps_predecessor_replies_unread_after_transport_ack() -> Result<(), String> {
+    let f = Fixture::for_harness("human", "default")?;
+    let publish = |data: &Value| {
+        f.client.rpc(
+            "js_publish",
+            &json!({"subject":format!("cito.signal.{}", f.listener_id()),"data":data}),
+        )
+    };
+    let mut reply = json!({"signal_id":"reply","to":f.listener_id(),"message":"Review",
+        "from":{"user":"alice","principal_id":"none#alice","host_name":"desk"},"in_reply_to":"thread:one"});
+    let seq = publish(&reply)?["seq"].clone();
+    // Restore the bytes of a predecessor-accepted publication before the first poll.
+    reply["parent_seq"] = json!(0);
+    let hub = f.hub_db()?;
+    assert_eq!(
+        hub.execute(
+            "UPDATE hub_signals SET data=CAST(? AS BLOB) WHERE seq=?",
+            &[json!(reply.to_string()), seq.clone()]
+        )?,
+        1
+    );
+    let replay = publish(&reply)?;
+    assert_eq!(replay["duplicate"], true);
+    assert_eq!(replay["seq"], seq);
+    let mut control = reply.clone();
+    control["signal_id"] = json!("control");
+    control["message"] = json!("Next");
+    control["parent_seq"] = Value::Null;
+    let next = publish(&control)?["seq"].clone();
+    poll_listener(&f.state, &f.client, &f.row, None, &f.dir, |_| {})?;
+    let page = f.state.query_activity("unread", "local", "")?;
+    assert_eq!(page.unread, 2);
+    for (data, seq) in [(&reply, &seq), (&control, &next)] {
+        let row = page.rows.iter().find(|r| &r["seq"] == seq).unwrap();
+        for field in ["signal_id", "message", "in_reply_to", "parent_seq"] {
+            assert_eq!(row.get(field), data.get(field));
+        }
+        let receipt = f.client.rpc(
+            "stream_get_message",
+            &json!({"stream":"CITO_SIGNALS","seq":seq}),
+        )?;
+        assert_eq!(receipt["received"], true);
+        assert_eq!(receipt.get("acked_at_ms"), Some(&Value::Null));
+    }
+    f.state.acknowledge_activity(
+        &json!({"hub":"local","signal_id":"reply","seq":seq}),
+        "host",
+    )?;
+    assert_eq!(
+        f.state.db.query("SELECT seq FROM pending_hub_acks", &[])?,
+        [json!({"seq":seq})]
+    );
+    Ok(())
+}
+
+#[test]
 fn poll_settles_over_budget_delivery_and_admits_the_following_signal() -> Result<(), String> {
     let f = Fixture::new()?;
     for (id, message) in [

@@ -1252,16 +1252,58 @@ fn v4_pending_ack_migration_never_guesses_original_hub_identity() -> Result<(), 
     Ok(())
 }
 #[test]
+fn unusable_reply_metadata_never_becomes_a_legacy_or_exact_parent() -> Result<(), String> {
+    let f = Fixture::with_harness("human")?;
+    assert!(admit(&f, &signal("thread:one", "none#alice", 1), 7)?);
+    let mut reply = signal("reply", "none#alice", 1);
+    reply["in_reply_to"] = json!("thread:one");
+    let invalid = [
+        json!("7"),
+        json!(0),
+        json!(-1),
+        json!(7.5),
+        json!(7.0),
+        json!(u64::MAX),
+        json!(true),
+        json!({}),
+        json!([]),
+    ];
+    for (index, value) in invalid.iter().enumerate() {
+        reply["parent_seq"] = value.clone();
+        assert!(admit(&f, &reply, 8 + index as u64)?);
+    }
+    reply["parent_seq"] = json!(7);
+    reply.as_object_mut().unwrap().remove("in_reply_to");
+    assert!(admit(&f, &reply, 30)?);
+    let reopened = LocalState::open(&f.dir)?;
+    let page = reopened.query_activity("unread", "local", "")?;
+    assert_eq!(page.rows.len(), invalid.len() + 2);
+    assert!(reopened
+        .activity_message("local", &json!({"signal_id":"thread:one"}))
+        .is_ok());
+    for row in page.rows.iter().filter(|row| row["signal_id"] == "reply") {
+        assert_eq!(row["message"], reply["message"]);
+        assert_eq!(row["parent_seq"], 0);
+        if row["seq"] == 30 {
+            assert!(row["in_reply_to"].is_null());
+        } else {
+            assert_eq!(row["in_reply_to"], "thread:one");
+            assert!(reopened
+                .activity_message(
+                    "local",
+                    &json!({"signal_id":row["in_reply_to"],"seq":row["parent_seq"]})
+                )
+                .is_err());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn activity_row_generation_and_outbox_distinguish_reused_signal_ids() -> Result<(), String> {
     let f = Fixture::with_harness("human")?;
     for seq in [7, 8] {
         assert!(admit(&f, &signal("reused", "none#alice", 1), seq)?);
-    }
-    let mut reply = signal("reply", "none#alice", 1);
-    reply["in_reply_to"] = json!("reused");
-    for invalid in [json!("7"), json!(0), json!(-1), json!(7.5), json!(u64::MAX)] {
-        reply["parent_seq"] = invalid;
-        assert!(!admit(&f, &reply, 9)?);
     }
     let page = f.state.query_activity("unread", "local", "")?;
     assert_eq!(page.unread, 2);

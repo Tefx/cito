@@ -163,12 +163,6 @@ const ACTIVITY_ORIGIN: &str = "s.hub_url,s.principal_id,l.hub_url AS target_hub_
 /// escapes, fully qualified IDs and the longest subsequent wake disposition.
 fn fits_inbox(hub: &str, signal: &Value, seq: u64, created: &str) -> Result<bool, String> {
     let from = &signal["from"];
-    if !signal["parent_seq"].is_null()
-        && (!signal["in_reply_to"].is_string()
-            || signal["parent_seq"].as_i64().is_none_or(|s| s <= 0))
-    {
-        return Ok(false);
-    }
     if [
         &signal["in_reply_to"],
         &from["harness"],
@@ -612,12 +606,19 @@ impl LocalState {
             let stale = current["harness"] != "human"
                 && signal["target_generation"] != current["binding_generation"];
             let already_acked = acked.as_i64().is_some_and(|at| at >= 0);
+            // Older Hubs accepted arbitrary parent metadata. Only NULL permits legacy
+            // ID lookup; zero fails exact lookup without SQLite coercing e.g. "7" to 7.
+            let parent_seq = match &signal["parent_seq"] {
+                Value::Null => Value::Null,
+                seq if signal["in_reply_to"].is_string() && seq.as_i64().is_some_and(|n| n > 0) => seq.clone(),
+                _ => json!(0),
+            };
             let changed = c.execute("INSERT OR IGNORE INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_harness,from_listener_id,from_title,from_about,message,held_reason,in_reply_to,parent_seq,created_at,expires_at_ms,state,acknowledged_at_ms,hub_url,principal_id,remote_ingress,hub_ack_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", &[
                 json!(hub), signal["signal_id"].clone(), listener["listener_id"].clone(), json!(seq), current["binding_generation"].clone(),
                 signal["from"]["user"].clone(), signal["from"]["host_name"].clone(), signal["from"]["harness"].clone(), signal["from"]["listener_id"].clone(),
                 json!(string(&signal["from"], "title")), signal["from"]["about"].clone(), signal["message"].clone(),
                 if stale { json!("stale_generation") } else { Value::Null },
-                signal["in_reply_to"].clone(), signal["parent_seq"].clone(), json!(created), json!(expires), json!(if stale || already_acked { "STORED_PASSIVE" } else { "RECEIVED" }),
+                signal["in_reply_to"].clone(), parent_seq, json!(created), json!(expires), json!(if stale || already_acked { "STORED_PASSIVE" } else { "RECEIVED" }),
                 if already_acked { acked.clone() } else { Value::Null },
                 current["hub_url"].clone(), current["principal_id"].clone(), json!(signal["remote_ingress"].as_bool()), json!(already_acked.then_some("live"))
             ])?;

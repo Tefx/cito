@@ -269,6 +269,39 @@ fn signal_references_share_a_raw_utf8_byte_budget() {
 }
 
 #[test]
+fn new_stream_publications_require_usable_parent_sequences() {
+    let dir = temp();
+    let e = test_engine(&dir);
+    let publish = |op, data: Value| {
+        e.rpc(
+            op,
+            &json!({"subject":"cito.signal.target","data_b64":encoded(&data)}),
+            None,
+        )
+    };
+    for op in ["js_publish", "stream_publish", "nc_publish"] {
+        for seq in [json!(0), json!(-1), json!("1"), json!(1.5), json!(u64::MAX)] {
+            assert!(
+                publish(op, json!({"in_reply_to":"thread:one","parent_seq":seq}))
+                    .unwrap_err()
+                    .starts_with("INVALID_INPUT:")
+            );
+        }
+        assert!(publish(op, json!({"parent_seq":1}))
+            .unwrap_err()
+            .starts_with("INVALID_INPUT:"));
+    }
+    for (expected, seq) in [(1, Value::Null), (2, json!(i64::MAX))] {
+        let receipt = publish(
+            "js_publish",
+            json!({"in_reply_to":"thread:one","parent_seq":seq}),
+        )
+        .unwrap();
+        assert_eq!(receipt["seq"], expected);
+    }
+}
+
+#[test]
 fn committed_msg_id_replays_before_checking_a_disappeared_target() {
     let dir = temp();
     let e = test_engine(&dir);
@@ -411,6 +444,8 @@ fn current_reply_keys_reject_conflicting_payloads() {
     assert!(exact(&req).unwrap_err().starts_with("INVALID_INPUT:"));
     let mut req = req;
     req["msg_id"] = json!("exact");
+    req["parent_seq"] = json!(0);
+    assert!(exact(&req).unwrap_err().starts_with("INVALID_INPUT:"));
     req["parent_seq"] = json!(1);
     let first = exact(&req).unwrap();
     assert_eq!(exact(&req).unwrap()["seq"], first["seq"]);

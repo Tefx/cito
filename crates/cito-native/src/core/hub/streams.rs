@@ -284,6 +284,13 @@ pub(super) fn publish_payload(
             return Ok(receipt);
         }
     }
+    // Older publications can still be replayed above, but new replies must
+    // not supply an unusable exact reference.
+    if !data["parent_seq"].is_null()
+        && (!data["in_reply_to"].is_string() || !valid_seq(&data["parent_seq"]))
+    {
+        return Err("INVALID_INPUT: parent_seq requires an exact reply parent".into());
+    }
     let target_row = kv_row(c, target)?;
     if target_row.as_ref().is_some_and(|row| {
         s(row, "scope") == "self"
