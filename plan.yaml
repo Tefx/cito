@@ -95837,7 +95837,7 @@ phases:
   - id: v120.hub-ack-convergence
     name: 'Wave 2A: Hub ACK Tombstones, Cross-Device Convergence & Seq-Keyed Signal/Outbox
       Dedup (B1-2, B1-7)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/hub/storage.rs\n    - crates/cito-native/src/core/hub/streams.rs\n\
       \    - crates/cito-native/src/core/hub/rpc.rs\n    - crates/cito-native/src/core/receiver.rs\n\
@@ -95912,6 +95912,23 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-22T04:43:25.258329Z'
+    done_at: '2026-12-22T05:13:07.149988+00:00'
+    evidence: "- Commit SHA: `3603139064acdf5c3b952a7099ae7fad2ac0dcb8` (fast-forwarded\
+      \ onto `ux/experience-rebuild`; worktree & branch removed, `RECLAIMED_KB=3092948`,\
+      \ CodeGraph synced 13 files). 13 files changed, +697/-187, 0 blocked paths touched.\n\
+      - Scope closed (`B1-2`, `B1-7`, plus authorized sibling PK orbit `daemon/mcp/send.rs`,\
+      \ `registration.rs`, `hub/replies.rs`):\n  - **Hub ACK convergence (`B1-2`)**:\
+      \ Human business ACKs persist 7-day tombstones without extending the 30-min\
+      \ signal-body TTL; reconciliation distinguishes local commit, live Hub confirmation,\
+      \ and tombstone; absent record never marks a message read.\n  - **Sequence isolation\
+      \ (`B1-7`)**: Local deduplication, `pending_hub_acks`, and exact Hub ACKs carry\
+      \ publication `seq`. Delayed exact ACK for `S1` cannot read `S2` after ID reuse.\
+      \ Legacy upgrade recovers outbox `seq` only when original local commit matches;\
+      \ bare legacy ACKs remain best-effort while exact ACKs stay queued against older\
+      \ Hubs. Reused IDs retain distinct `row_generation` values.\n- Verification\
+      \ receipts: 232 unit tests PASS, 103 native integration tests PASS (0 failures),\
+      \ workspace Clippy `--all-targets -- -D warnings` PASS, `cargo fmt --check`\
+      \ & `git diff --check` PASS. No module dependency edges added."
   - id: v120.macos-inbox-ui
     name: 'Wave 2B: macOS AppKit Companion Scope Decoupling, Bulk Availability, Tooltips
       & Settlement Closure (B2-1..B2-3, B1-1, B1-3..B1-6)'
