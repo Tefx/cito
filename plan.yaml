@@ -95737,7 +95737,7 @@ phases:
   - id: v120.core-activity-scope
     name: 'Wave 1: Core ActivityScope, Row-Generation Closure, Pagination Guard &
       Activity Selector Enum (B2-1, B1-1, B1-4, B1-8)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/state/activity.rs\n\
       \    - crates/cito-native/src/core/daemon/slots.rs\n    - crates/cito-native/src/core/daemon/projection.rs\n\
@@ -95812,6 +95812,28 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-22T04:20:24.057781Z'
+    done_at: '2026-12-22T04:43:13.176167+00:00'
+    evidence: "- Commit SHA: `f7631d87fad7ae9c09d53a678878c2891a08487d` (fast-forwarded\
+      \ onto `ux/experience-rebuild`; worktree & branch removed, `RECLAIMED_KB=3184448`,\
+      \ CodeGraph synced 8 files). 8 files changed, +662/-274, 0 blocked paths touched,\
+      \ `git diff --check` clean.\n- Scope closed:\n  - `[B2-1/Rust]` Unified `ActivityScope`\
+      \ governing visibility, unread counts, message lookup, and mutation admission\
+      \ (`state.rs`, `state/activity.rs`, `daemon/slots.rs`).\n  - `[B1-1/Rust]` Every\
+      \ visible unread human row (including retained rows on disabled or disconnected\
+      \ OIDC Hubs) receives `row_generation` for non-destructive local `Mark Read`;\
+      \ disabled endpoint and static-account edits exclude old rows and invalidate\
+      \ stale snapshots; `mark_read_count` and `skipped_unread_count` remain accurate\
+      \ even when every unread row is skipped.\n  - `[B1-4/Rust]` Activity continuation\
+      \ pages (`continuation.is_none()` guard in `project_activity_from`) preserve\
+      \ selected membership and Activity counts without rolling back live global `unread_count`.\n\
+      \  - `[B1-8]` Explicit activity mutation enum (exact / legacy bulk / protected\
+      \ bulk) parsed before reload/writes; contradictory selectors and unknown filters\
+      \ rejected with zero mutation; exact ACK & delete preserve whitespace in opaque\
+      \ `signal_id`.\n- Verification receipts: 257 unit tests PASS, 157 native integration\
+      \ tests PASS (0 failures), workspace Clippy `-D warnings` PASS, `cargo fmt --check`\
+      \ PASS, conservative dependency-delta check **0 cyclic SCCs** (macOS & Linux\
+      \ cfgs).\n- Cross-track handoff: Wave 2A (`hub-ack-convergence`) no ACK convergence\
+      \ interface/schema changes; Wave 2B (`macos-inbox-ui`) no wire fields renamed."
   - id: v120.hub-ack-convergence
     name: 'Wave 2A: Hub ACK Tombstones, Cross-Device Convergence & Seq-Keyed Signal/Outbox
       Dedup (B1-2, B1-7)'
