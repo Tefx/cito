@@ -96186,7 +96186,7 @@ phases:
   - id: v120.fix-gate-1
     name: 'Wave 4 Repair: Close Gate Findings F1 (Rolling-Upgrade Reply ACK), F2 (Activity
       Publication Identity) & F3 (Continuation Count Freeze) + Restage 0.32.0'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/**\n    - crates/cito-native/tests/**\n\
       \    - src/macos/**\n    - bin/cito-native-darwin-arm64\n    - bin/cito-ui-darwin-arm64\n\
@@ -96304,3 +96304,5 @@ phases:
     depends_on:
     - v120.consolidate
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-22T05:56:50.096910Z'
