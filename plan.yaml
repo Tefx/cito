@@ -96056,7 +96056,7 @@ phases:
   - id: v120.consolidate
     name: 'Wave 3: Cross-Track Integration, 0.32.0 Binary Staging & Full Consolidation
       Barrier'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/**\n    - src/macos/**\n    - bin/cito-native-darwin-arm64\n\
       \    - bin/cito-ui-darwin-arm64\n    - plugins/*/bin/*\n  blocked_paths:\n \
@@ -96106,6 +96106,8 @@ phases:
     - v120.hub-ack-convergence
     - v120.macos-inbox-ui
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-22T05:15:30.729999Z'
   - id: v120.gate
     name: 'Wave 4: Independent Phase FULL Gate (B2-1..B2-3, B1-1..B1-8, 7 Invariants
       & 0-SCC)'
