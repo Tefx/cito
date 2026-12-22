@@ -95714,7 +95714,7 @@ phases:
       \ assertions unchanged."
 - id: v120
   name: Cito Unread & Activity DSE Closure
-  status: in_progress
+  status: done
   gate: 'All 11 obligations (B2-1..B2-3, B1-1..B1-8) and all 7 protected invariants
     verified on ux/experience-rebuild (base 7386daff9ad328a79f76529e712fbc12c31d5f61,
     product version 0.32.0 unchanged): (1) reading/TTL expiry never auto-ACKs human
@@ -96136,7 +96136,7 @@ phases:
   - id: v120.gate
     name: 'Wave 4: Independent Phase FULL Gate (B2-1..B2-3, B1-1..B1-8, 7 Invariants
       & 0-SCC)'
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\nscope:\n  allowed_paths:\
       \ []\n  blocked_paths:\n    - \"**/*\"\n\n[REQUIRES_SKILL: dse-closure]\nDeliver:\n\
       - Independent PHASE_GATE / FULL acceptance audit (gate.report.v2) over 7386daff9ad328a79f76529e712fbc12c31d5f61..HEAD\
@@ -96187,6 +96187,29 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-22T07:40:18.605542Z'
+    done_at: '2026-12-22T07:43:27.752163+00:00'
+    evidence: "## Independent Phase Gate Verdict (v120.gate)\n- Target SHA: `c2ff542903582d50cc025de22205185f79ddae40`\
+      \ (product-identical to `53ce9f0b79d38ea3e9bc2fb96546c22b070c91bd`, only `plan.yaml`\
+      \ differs; cumulative `7386daff..c2ff5429`)\n- Report path: `/tmp/cito-v120-gate.delta-c2ff5429.report.json`\
+      \ (validator: `valid=true`, `binding_checked=true`, **`POSITIVE_GATE_EVIDENCE`**,\
+      \ `errors=[]`, **0 findings, 0 exemptions**)\n- Prior reports: `/tmp/cito-v120-gate.full-76705406.report.json`\
+      \ (15/18, F1/F2/F3), `/tmp/cito-v120-gate.delta-20632b32.report.json` (F1/F3\
+      \ closed, F2-REPLY-CONTEXT), `/tmp/cito-v120-gate.delta-26c513f8.report.json`\
+      \ (B1-7/F2-REPLY-CONTEXT closed, INV5-OPTIONAL-PARENT-METADATA).\n- **18/18\
+      \ Cumulative Proven**: `B2-1..B2-3`, `B1-1..B1-8`, `INV-1..INV-7` (`0` new findings,\
+      \ `0` exemptions).\n- **Final delta checks (`c2ff5429`)**:\n  - Independent\
+      \ signed-binary matrix reproduced prior silent drop and confirmed fix across\
+      \ all 10 malformed legacy reply variants (body & opaque parent ID preserved,\
+      \ zero `S2` fabrication, control delivered, transport ACK separate from explicit\
+      \ Mark Read, predecessor Hub stores reopened cleanly, fresh malformed writes/invalid\
+      \ exact replies return HTTP 400 `INVALID_INPUT` before insertion). `F1`, `F2`,\
+      \ `F3`, `F2-REPLY-CONTEXT` unregressed.\n  - Receipts matching `53ce9f0b` (`/tmp/cito-v120-fix-gate-3-*.log`):\
+      \ **992 passed, 0 failed, 7 ignored** lib+bins; **309 + 33 = 342 passed, 0 failed**\
+      \ affected native/render; **8/8** strict deep `codesign`; **0/0** `HeadlessOracle`\
+      \ & standalone `test_*`; **0** added/removed `syn` edges, **0** new cycles,\
+      \ **0** cyclic core SCCs (macOS 98 / Linux 95); Swift debug+release `-O -warnings-as-errors`\
+      \ PASS; Clippy `0` warnings; isolated signed-package smoke PASS (`2.387s`);\
+      \ `0.32.0` unchanged; `main` untouched at `da9d3856`."
   - id: v120.fix-gate-1
     name: 'Wave 4 Repair: Close Gate Findings F1 (Rolling-Upgrade Reply ACK), F2 (Activity
       Publication Identity) & F3 (Continuation Count Freeze) + Restage 0.32.0'
