@@ -96186,7 +96186,7 @@ phases:
   - id: v120.fix-gate-1
     name: 'Wave 4 Repair: Close Gate Findings F1 (Rolling-Upgrade Reply ACK), F2 (Activity
       Publication Identity) & F3 (Continuation Count Freeze) + Restage 0.32.0'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/**\n    - crates/cito-native/tests/**\n\
       \    - src/macos/**\n    - bin/cito-native-darwin-arm64\n    - bin/cito-ui-darwin-arm64\n\
@@ -96306,3 +96306,35 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-22T05:56:50.096910Z'
+    done_at: '2026-12-22T06:37:39.444956+00:00'
+    evidence: "- Commit SHA: `21415e662521c664e76d689b0b2a1b3b238660ce` (fast-forwarded\
+      \ onto `ux/experience-rebuild`; worktree & branch removed, `RECLAIMED_KB=3340424`,\
+      \ CodeGraph synced 20 files; 29 files changed, +515/-150, 0 blocked paths touched;\
+      \ version strictly `0.32.0`).\n- **F1 (`B1-7`, `INV-5`)**: Known-sequence human\
+      \ replies use `send_exact_reply_from_human`, which predecessor (`7386daff`)\
+      \ Hubs reject (`HTTP 400`) before publication; exact retry intent and ACK sequences\
+      \ are preserved. Signed predecessor/current matrix PASS (`1.859s`). Tests: `current_reply_keys_reject_conflicting_payloads`,\
+      \ `human_reply_converges_local_copies_with_both_pruned_parent_receipts`.\n-\
+      \ **F2 (`B1-7`)**: AppKit and daemon actions distinguish retained publications\
+      \ sharing a `signal_id` across body, copy, Mark Read, removal, and reply; legacy\
+      \ ID-only selection requires an unambiguous row. Tests: `activity_routes_reused_publications_from_hub_through_appkit`,\
+      \ `activity_row_generation_and_outbox_distinguish_reused_signal_ids`.\n- **F3\
+      \ (`B1-4`)**: Snapshot unread counts fenced independently of history membership;\
+      \ in-window ACKs invalidate continuations while late arrivals keep frozen counts\
+      \ intact and update live global badge. Test: `unfiltered_activity_continuation_keeps_the_global_badge_live`.\n\
+      - **Full 8-stage consolidation barrier receipts** (Stages 1–7 on production\
+      \ commit `160c0854`, Stage 8 fixture-only repair on `21415e66`; `/tmp/cito-v120-fix-gate-1-*.log`):\n\
+      \  1. Release build, **8/8** strict deep `codesign`, **0/0** `HeadlessOracle`\
+      \ & standalone `test_*`: PASS (`0.306s` warm).\n  2. Swift debug & release `-O\
+      \ -warnings-as-errors`: PASS (`16.368s` / `15.544s`).\n  3. Formatting, whitespace,\
+      \ protected paths, English/vendor-neutral: PASS (`2.778s`).\n  4. Clippy `--locked\
+      \ --workspace --all-targets -- -D warnings`: **0 warnings** (`0.282s` warm;\
+      \ final recheck `9.532s`).\n  5. Workspace lib & bins: **989 passed, 0 failed,\
+      \ 7 ignored** (`60.844s`).\n  6. Signed-package isolated smoke: PASS (`2.332s`;\
+      \ real companion, `@self`, stale/current row fencing, durable same-sequence\
+      \ ACK, clean exit).\n  7. `syn` AST comparison (`14.167s`): macOS/Linux `core`\
+      \ **0 cyclic SCCs**; wider lib 1 unchanged SCC; **0 edge changes** vs base.\n\
+      \  8. Native nextest: original **764/765 passed, 5 skipped** (`417.582s`); sole\
+      \ failure (`same_name_oidc_switch_fences_in_flight_pair_test_and_save_but_keeps_the_service`)\
+      \ fixed via minimal readiness wait (`tests/support/daemon/human_and_channels.rs:1004`),\
+      \ then **5/5** isolated (`21.639s`) + **23/23** module (`12.714s`) PASS."
