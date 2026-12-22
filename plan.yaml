@@ -96342,7 +96342,7 @@ phases:
   - id: v120.fix-gate-2
     name: 'Wave 4 Repair 2: Close Gate Finding F2-REPLY-CONTEXT (Exact parent_seq
       Reply Context Across Received & Outbound Activity) + Restage 0.32.0'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/hub/replies.rs\n    - crates/cito-native/src/core/daemon/mcp/send.rs\n\
       \    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/state/activity.rs\n\
@@ -96450,3 +96450,31 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-22T06:44:33.494629Z'
+    done_at: '2026-12-22T07:08:42.047594+00:00'
+    evidence: "- Commit SHA: `42662ccc0f28005c4e23a420b71ebf3cbe901794` (fast-forwarded\
+      \ onto `ux/experience-rebuild`; worktree & branch removed, `RECLAIMED_KB=3212216`,\
+      \ CodeGraph synced 9 files; 17 files changed, +118/-7, 0 blocked paths touched;\
+      \ version strictly `0.32.0`).\n- **F2-REPLY-CONTEXT (`B1-7`) closed**:\n  -\
+      \ Both `local_signals` and `local_outbound_activity` persist nullable `parent_seq`\
+      \ via additive SQLite migration with independent `v7` fast-path markers (`state.rs`,\
+      \ `receiver.rs`, `daemon/mcp/send.rs`).\n  - Activity projection resolves known\
+      \ parents using exact `(hub, signal_id, seq)` (`state/activity.rs`, `daemon/projection.rs`);\
+      \ removing `S1` never displays `S2`'s text — AppKit displays opaque reference\
+      \ `In reply to: reused`, `S2` stays unread, and unambiguous legacy `parent_seq\
+      \ IS NULL` rows remain usable.\n  - Extended regressions: `activity_routes_reused_publications_from_hub_through_appkit`\
+      \ (sent & received reply previews + AppKit reader before/after `S1` removal),\
+      \ `human_send_preserves_the_raw_reply_id_after_source_retention`, `existing_v7_gains_missing_history_tables_without_rewriting_existing_state`,\
+      \ `recovered_human_reply_settles_pruned_parent_and_remote_history_once`.\n-\
+      \ **All 8 verification stages PASS on final SHA** (`/tmp/cito-v120-fix-gate-2-*.log`):\n\
+      \  1. Release build (`148.449s` cold, `0.652s` warm): **8/8** strict deep `codesign`,\
+      \ **0/0** `HeadlessOracle` & standalone `test_*`.\n  2. Swift debug & release\
+      \ `-O -warnings-as-errors`: PASS (`17.697s` / `15.198s`).\n  3. Formatting,\
+      \ whitespace, English/vendor-neutral, protected paths, `0.32.0`: PASS (`3.091s`).\n\
+      \  4. Clippy `--locked --workspace --all-targets -- -D warnings`: **0 warnings**\
+      \ (`137.061s`).\n  5. Workspace lib & bins: **989 passed, 0 failed, 7 ignored**\
+      \ (`63.542s`).\n  6. Affected native nextest: **342 passed, 0 failed, 428 filtered\
+      \ out** (`269.971s`).\n  7. Isolated signed-package smoke: PASS (`2.794s`; `@self\
+      \ 0→1→0`, stale/current generation fencing, durable same-sequence ACKs in both\
+      \ SQLite stores, clean exit).\n  8. `syn` AST delta (`8.524s`): **0 added/removed\
+      \ edges, 0 new cycles, 0 cyclic core SCCs** on macOS (98 modules) & Linux (95\
+      \ modules)."
