@@ -96136,7 +96136,7 @@ phases:
   - id: v120.gate
     name: 'Wave 4: Independent Phase FULL Gate (B2-1..B2-3, B1-1..B1-8, 7 Invariants
       & 0-SCC)'
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\nscope:\n  allowed_paths:\
       \ []\n  blocked_paths:\n    - \"**/*\"\n\n[REQUIRES_SKILL: dse-closure]\nDeliver:\n\
       - Independent PHASE_GATE / FULL acceptance audit (gate.report.v2) over 7386daff9ad328a79f76529e712fbc12c31d5f61..HEAD\
@@ -96185,6 +96185,8 @@ phases:
     - v120.fix-gate-2
     - v120.fix-gate-3
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-22T07:40:18.605542Z'
   - id: v120.fix-gate-1
     name: 'Wave 4 Repair: Close Gate Findings F1 (Rolling-Upgrade Reply ACK), F2 (Activity
       Publication Identity) & F3 (Continuation Count Freeze) + Restage 0.32.0'
