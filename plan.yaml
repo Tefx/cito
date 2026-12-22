@@ -96056,7 +96056,7 @@ phases:
   - id: v120.consolidate
     name: 'Wave 3: Cross-Track Integration, 0.32.0 Binary Staging & Full Consolidation
       Barrier'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/**\n    - src/macos/**\n    - bin/cito-native-darwin-arm64\n\
       \    - bin/cito-ui-darwin-arm64\n    - plugins/*/bin/*\n  blocked_paths:\n \
@@ -96108,6 +96108,31 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-22T05:15:30.729999Z'
+    done_at: '2026-12-22T05:47:46.663850+00:00'
+    evidence: "- Commit SHA: `4d14aeefd4c4b9324ae71c48325c869fba0792a5` (fast-forwarded\
+      \ onto `ux/experience-rebuild`; worktree & branch removed, `RECLAIMED_KB=3254620`,\
+      \ CodeGraph synced 2 files). 10 files changed, +18/-0 (8 restaged `0.32.0` executables\
+      \ + `hub/streams.rs` restoring legacy dispatch-claim response for missing signals\
+      \ while keeping exact claims distinct from ACKs + `tests/hub/cases.rs` regression).\
+      \ Version strictly `0.32.0`; 0 blocked paths touched.\n- Full 8-stage consolidation\
+      \ barrier receipts (`/tmp/cito-v120-consolidate-*.log`):\n  1. Release build\
+      \ + staging: PASS (`147.50s` initial, `53.77s` final); **8/8** strict deep `codesign`\
+      \ (`0.36s`); `nm` & `strings` **0/0 `HeadlessOracle`** and **0/0 `test_*`**\
+      \ in shipping `bin/cito-ui-darwin-arm64`.\n  2. Swift typechecks: **2/2 PASS**\
+      \ (`-O -warnings-as-errors`, debug `17.37s`, release `14.20s`).\n  3. Formatting\
+      \ & hygiene: `fmt`, working-tree & range `diff --check`, English/vendor-neutral\
+      \ PASS (`2.85s`).\n  4. Clippy: `--locked --workspace --all-targets -- -D warnings`\
+      \ **0 warnings** (`10.63s`).\n  5. Workspace lib & bins: **989 passed, 0 failed,\
+      \ 7 ignored** (`54.68s`) on committed SHA.\n  6. Signed-package smoke (`0.32.0`):\
+      \ PASS (`2.14s` bundle, `0.31s` runtime); real companion spawned, `@self` unread\
+      \ `0→1→0`, stale `/ui` row generation rejected, current accepted, durable ACK\
+      \ in both SQLite stores, daemon exit 0, companion reaped.\n  7. Production module\
+      \ graph (`syn`, `1.264s`): **0 cyclic SCCs** in `core` at all depths (`313`\
+      \ macOS / `301` Linux edges); wider non-hierarchical library graph reported\
+      \ 1 pre-existing cyclic SCC per platform unchanged from `7386daff` (to be independently\
+      \ verified by `v120.gate`).\n  8. Full native suite: **`764 passed, 0 failed,\
+      \ 5 skipped`** (incl. 2 slow passes; `452.69s` wall / `431.235s` nextest) on\
+      \ committed SHA."
   - id: v120.gate
     name: 'Wave 4: Independent Phase FULL Gate (B2-1..B2-3, B1-1..B1-8, 7 Invariants
       & 0-SCC)'
