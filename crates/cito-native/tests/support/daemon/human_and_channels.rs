@@ -966,7 +966,6 @@ fn lifecycle_remote_only_channel_schema_and_selected_settings_hub() {
 #[test]
 fn same_name_oidc_switch_fences_in_flight_pair_test_and_save_but_keeps_the_service() {
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
-    use std::net::TcpStream;
     use std::os::unix::fs::PermissionsExt;
 
     let host = Fixture::new(json!({}));
@@ -1002,7 +1001,8 @@ fn same_name_oidc_switch_fences_in_flight_pair_test_and_save_but_keeps_the_servi
     );
     wait(|| {
         assert!(!host.exited(server), "{}", host.output(server, true));
-        TcpStream::connect(("127.0.0.1", hub_port)).is_ok()
+        try_http(hub_port, "/health", None)
+            .is_ok_and(|(status, health)| status == 200 && health["oidc"]["issuer"] == issuer)
     });
     let hub = host.db("hub/hub.sqlite");
     let proxy = port();
