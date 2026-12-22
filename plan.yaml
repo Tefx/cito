@@ -95714,7 +95714,7 @@ phases:
       \ assertions unchanged."
 - id: v120
   name: Cito Unread & Activity DSE Closure
-  status: pending
+  status: in_progress
   gate: 'All 11 obligations (B2-1..B2-3, B1-1..B1-8) and all 7 protected invariants
     verified on ux/experience-rebuild (base 7386daff9ad328a79f76529e712fbc12c31d5f61,
     product version 0.32.0 unchanged): (1) reading/TTL expiry never auto-ACKs human
@@ -95737,7 +95737,7 @@ phases:
   - id: v120.core-activity-scope
     name: 'Wave 1: Core ActivityScope, Row-Generation Closure, Pagination Guard &
       Activity Selector Enum (B2-1, B1-1, B1-4, B1-8)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/state/activity.rs\n\
       \    - crates/cito-native/src/core/daemon/slots.rs\n    - crates/cito-native/src/core/daemon/projection.rs\n\
@@ -95810,6 +95810,8 @@ phases:
     - crates/cito-native/src/core/daemon/http_actions/prepare.rs
     - crates/cito-native/src/core/identity.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-22T04:20:24.057781Z'
   - id: v120.hub-ack-convergence
     name: 'Wave 2A: Hub ACK Tombstones, Cross-Device Convergence & Seq-Keyed Signal/Outbox
       Dedup (B1-2, B1-7)'
