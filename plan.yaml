@@ -96482,7 +96482,7 @@ phases:
   - id: v120.fix-gate-3
     name: 'Wave 4 Repair 3: Close Gate Finding INV5-OPTIONAL-PARENT-METADATA (Optional
       parent_seq Receiver & Stream Compatibility) + Restage 0.32.0'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/state/activity.rs\n\
       \    - crates/cito-native/src/core/receiver.rs\n    - crates/cito-native/src/core/hub/rpc.rs\n\
@@ -96592,3 +96592,5 @@ phases:
     depends_on:
     - v120.fix-gate-2
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-22T07:18:33.173626Z'
