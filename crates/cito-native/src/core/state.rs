@@ -40,7 +40,9 @@ const LOCAL_SIGNALS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS local_signals (
 const PENDING_ACK_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS pending_hub_acks(
     hub TEXT NOT NULL,node_id TEXT NOT NULL,signal_id TEXT NOT NULL,seq INTEGER,channel_id TEXT NOT NULL,
     acked_at_ms INTEGER NOT NULL,hub_url TEXT,principal_id TEXT,PRIMARY KEY(hub,node_id,signal_id,seq));";
+const PARENT_SEQ_COLUMN: (&str, &str) = ("parent_seq", "INTEGER");
 const ADDED_SIGNAL_COLUMNS: &[(&str, &str)] = &[
+    PARENT_SEQ_COLUMN,
     ("remote_ingress", "INTEGER DEFAULT NULL"),
     ("card_trust", "TEXT DEFAULT NULL"),
     ("batch_submitted", "INTEGER NOT NULL DEFAULT 0"),
@@ -161,6 +163,12 @@ const ACTIVITY_ORIGIN: &str = "s.hub_url,s.principal_id,l.hub_url AS target_hub_
 /// escapes, fully qualified IDs and the longest subsequent wake disposition.
 fn fits_inbox(hub: &str, signal: &Value, seq: u64, created: &str) -> Result<bool, String> {
     let from = &signal["from"];
+    if !signal["parent_seq"].is_null()
+        && (!signal["in_reply_to"].is_string()
+            || signal["parent_seq"].as_i64().is_none_or(|s| s <= 0))
+    {
+        return Ok(false);
+    }
     if [
         &signal["in_reply_to"],
         &from["harness"],
@@ -303,6 +311,7 @@ impl LocalState {
                     .iter()
                     .any(|r| r["name"] == "fallback_key")
                 && c.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('local_instance','directory_mru','local_outbound_activity')", &[])?.len() == 3
+                && has_columns(&c.query("PRAGMA table_info(local_outbound_activity)", &[])?, &[PARENT_SEQ_COLUMN])
                 && has_columns(&c.query("PRAGMA table_info(local_hub_aliases)", &[])?, HUB_ALIAS_COLUMNS)
                 && c.query(
                     "SELECT 1 FROM local_hub_aliases WHERE route_url='' AND source_config IS NULL LIMIT 1",
@@ -362,6 +371,7 @@ impl LocalState {
                 CREATE TABLE IF NOT EXISTS wake_retries(hub TEXT NOT NULL,listener_id TEXT NOT NULL,retry_at_ms INTEGER NOT NULL,PRIMARY KEY(hub,listener_id));
                 CREATE TABLE IF NOT EXISTS directory_mru(scoped_id TEXT PRIMARY KEY, last_referenced_at_ms INTEGER NOT NULL);
                 PRAGMA user_version=7;",&[])?;
+            add_missing_columns(c, "local_outbound_activity", &[PARENT_SEQ_COLUMN])?;
             add_missing_columns(c, "local_hub_aliases", HUB_ALIAS_COLUMNS)?;
             // Legacy aliases can still lack route identity after the column was added.
             c.execute("UPDATE local_hub_aliases SET route_url = hub_url WHERE route_url = '' AND source_config IS NULL", &[])?;
@@ -602,12 +612,12 @@ impl LocalState {
             let stale = current["harness"] != "human"
                 && signal["target_generation"] != current["binding_generation"];
             let already_acked = acked.as_i64().is_some_and(|at| at >= 0);
-            let changed = c.execute("INSERT OR IGNORE INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_harness,from_listener_id,from_title,from_about,message,held_reason,in_reply_to,created_at,expires_at_ms,state,acknowledged_at_ms,hub_url,principal_id,remote_ingress,hub_ack_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", &[
+            let changed = c.execute("INSERT OR IGNORE INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_harness,from_listener_id,from_title,from_about,message,held_reason,in_reply_to,parent_seq,created_at,expires_at_ms,state,acknowledged_at_ms,hub_url,principal_id,remote_ingress,hub_ack_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", &[
                 json!(hub), signal["signal_id"].clone(), listener["listener_id"].clone(), json!(seq), current["binding_generation"].clone(),
                 signal["from"]["user"].clone(), signal["from"]["host_name"].clone(), signal["from"]["harness"].clone(), signal["from"]["listener_id"].clone(),
                 json!(string(&signal["from"], "title")), signal["from"]["about"].clone(), signal["message"].clone(),
                 if stale { json!("stale_generation") } else { Value::Null },
-                signal["in_reply_to"].clone(), json!(created), json!(expires), json!(if stale || already_acked { "STORED_PASSIVE" } else { "RECEIVED" }),
+                signal["in_reply_to"].clone(), signal["parent_seq"].clone(), json!(created), json!(expires), json!(if stale || already_acked { "STORED_PASSIVE" } else { "RECEIVED" }),
                 if already_acked { acked.clone() } else { Value::Null },
                 current["hub_url"].clone(), current["principal_id"].clone(), json!(signal["remote_ingress"].as_bool()), json!(already_acked.then_some("live"))
             ])?;

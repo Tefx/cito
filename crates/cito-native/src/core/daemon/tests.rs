@@ -10267,6 +10267,7 @@ fn check_pruned_parent_settlement(legacy: bool) -> Result<(), String> {
         assert_eq!(rows[0]["target_harness"], "fixture");
         assert_eq!(rows[0]["target_title"], "Reviewer");
         assert_eq!(rows[0]["in_reply_to"], *parent_id);
+        assert_eq!(rows[0]["parent_seq"], parent["seq"]);
         assert_eq!(rows[0]["message"], "Approved");
     }
     assert_eq!(
@@ -10631,6 +10632,38 @@ fn human_send_preserves_the_raw_reply_id_after_source_retention() -> Result<(), 
     check("local:thread:missing", "thread:missing")?;
     check("thread:source", "thread:source")?;
     check("plain", "plain")?;
+    let recipient = state
+        .listener("local", string(&target, "canonical_listener_id"))?
+        .unwrap();
+    poll_listener(
+        &state,
+        service.slot("local")?,
+        &recipient,
+        None,
+        &service.config.state_dir,
+        |_| {},
+    )?;
+    let received = state.query_activity("all", "local", "Reply")?.rows;
+    let reply = received
+        .iter()
+        .find(|row| row["in_reply_to"] == "pruned:parent")
+        .unwrap();
+    assert_eq!(reply["parent_seq"], pruned["seq"]);
+    // A pre-upgrade copy has only the raw reference. Migration must not guess its sequence.
+    state
+        .db
+        .execute("ALTER TABLE local_signals DROP COLUMN parent_seq", &[])?;
+    let reopened = crate::core::state::LocalState::open(&service.config.state_dir)?;
+    let rows = reopened.query_activity("all", "local", "Reply")?.rows;
+    let legacy = rows
+        .into_iter()
+        .find(|row| row["seq"] == reply["seq"])
+        .unwrap();
+    assert_eq!(legacy.get("parent_seq"), Some(&Value::Null));
+    assert_eq!(
+        service.activity_dto(vec![legacy], &service.address_book())[0]["reply_preview"],
+        "Please reply"
+    );
     service.action(&json!({"op":"setup_save_hub","name":"Work","name_explicit":true,"url":"https://old.example.com","enabled":false}))?;
     service.action(&json!({"op":"setup_save_hub","name":"work","edit":true,"original_name":"Work","url":"https://new.example.com"}))?;
     let raw = "Work:review";

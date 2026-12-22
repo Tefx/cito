@@ -600,6 +600,7 @@ fn dispatch_listener(
                     "batch_expires_at_ms",
                     "acknowledged_at_ms",
                     "hub_ack_source",
+                    "parent_seq",
                     "queue_written",
                     "queue_confirmed",
                 ] {

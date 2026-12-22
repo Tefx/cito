@@ -958,6 +958,8 @@ fn existing_v7_gains_missing_history_tables_without_rewriting_existing_state() -
     for (table, marker, ddl) in [
         ("local_listeners", "ack_scan_seq", "ALTER TABLE local_listeners DROP COLUMN ack_scan_seq"),
         ("local_signals", "queue_confirmed", "ALTER TABLE local_signals DROP COLUMN queue_confirmed"),
+        ("local_signals", "parent_seq", "ALTER TABLE local_signals DROP COLUMN parent_seq"),
+        ("local_outbound_activity", "parent_seq", "ALTER TABLE local_outbound_activity DROP COLUMN parent_seq"),
         ("local_listeners", "updated_at", "ALTER TABLE local_listeners DROP COLUMN updated_at"),
         // Older v7 alias layouts had no route_url, but did have source_config.
         ("local_hub_aliases", "route_url", "DROP TABLE local_hub_aliases; CREATE TABLE local_hub_aliases(hub_url TEXT NOT NULL, alias TEXT NOT NULL, target_hub TEXT, source_config TEXT, PRIMARY KEY(hub_url,alias)); INSERT INTO local_hub_aliases VALUES('https://hub.example.com','previous','work',NULL)"),
@@ -1254,6 +1256,12 @@ fn activity_row_generation_and_outbox_distinguish_reused_signal_ids() -> Result<
     let f = Fixture::with_harness("human")?;
     for seq in [7, 8] {
         assert!(admit(&f, &signal("reused", "none#alice", 1), seq)?);
+    }
+    let mut reply = signal("reply", "none#alice", 1);
+    reply["in_reply_to"] = json!("reused");
+    for invalid in [json!("7"), json!(0), json!(-1), json!(7.5), json!(u64::MAX)] {
+        reply["parent_seq"] = invalid;
+        assert!(!admit(&f, &reply, 9)?);
     }
     let page = f.state.query_activity("unread", "local", "")?;
     assert_eq!(page.unread, 2);

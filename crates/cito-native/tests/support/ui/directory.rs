@@ -7353,10 +7353,62 @@ fn activity_routes_reused_publications_from_hub_through_appkit() {
         .unwrap()
         .starts_with("IDEMPOTENCY_KEY_CONFLICT:"));
     assert_eq!(db.query("SELECT json_extract(CAST(data AS TEXT),'$.parent_seq') AS parent FROM hub_signals WHERE signal_id!='reused'", &[]).unwrap(), [json!({"parent":old})]);
+    let incoming = rpc(
+        json!({"op":"js_publish","subject":format!("cito.signal.{node}"),"data":{
+        "signal_id":"follow-up","to":node,"message":"Follow-up","in_reply_to":"reused","parent_seq":old,
+        "from":{"principal_id":"none#bob","user":"bob","host_name":"desktop","harness":"agent","listener_id":"bob-1000000000000000","title":"Review"}}}),
+    );
+    wait(|| {
+        !f.rows("SELECT seq FROM local_signals WHERE signal_id='follow-up'")
+            .is_empty()
+    });
+    control(&f, ui, "act_filter:all");
+    let check_context = |expected: Option<&str>| {
+        f.send(ui, json!({"op":"test_directory_query","query":""}));
+        let page = f.action_ok(latest(&f, ui, "query_directory"));
+        assert_eq!(page["activity_filter"], "all");
+        f.send(ui, page.clone());
+        let rows = page["activity"].as_array().unwrap();
+        let sent = rows.iter().find(|row| row["outbound"] == true).unwrap();
+        assert_eq!(sent["message"], "Approved");
+        let received = rows
+            .iter()
+            .find(|row| row["seq"] == incoming["seq"])
+            .unwrap();
+        for (row, key) in [
+            (
+                sent,
+                format!("work:{}", sent["signal_id"].as_str().unwrap()),
+            ),
+            (received, received_key(received)),
+        ] {
+            assert_eq!(row["in_reply_to"], "reused");
+            assert_eq!(row["reply_preview"].as_str(), expected);
+            control(&f, ui, &format!("activity_row:{key}"));
+            let reader = inspect(&f, ui).directory("reader_text");
+            let text = reader["text"].as_str().unwrap();
+            assert!(text.ends_with(row["message"].as_str().unwrap()), "{text}");
+            let context = text
+                .lines()
+                .find(|line| line.starts_with("In reply to: "))
+                .unwrap();
+            if expected.is_some() {
+                assert!(
+                    context.starts_with("In reply to: First publication."),
+                    "{text}"
+                );
+            } else {
+                assert_eq!(context, "In reply to: reused");
+            }
+            assert!(!text.contains("Second publication."), "{text}");
+        }
+    };
+    check_context(Some(rows[1]["message"].as_str().unwrap()));
     directory_command(&f, ui, &first, "Remove…");
     let remove = latest(&f, ui, "clear_activity_history");
     assert_eq!(remove["seq"], old);
     f.action_ok(remove);
+    check_context(None);
     let remaining = local();
     assert_eq!(remaining[0]["activity_hidden"], 1);
     assert!(remaining[0]["hub_ack_source"].is_null());

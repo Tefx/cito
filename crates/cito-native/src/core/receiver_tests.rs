@@ -1802,7 +1802,7 @@ fn reply_addresses_qualify_non_default_or_named_hubs() {
 fn colon_bearing_wake_references_round_trip_without_changing_hub_ack_keys() -> Result<(), String> {
     let f = Fixture::seeded(&["local:part:two"])?;
     f.state.db.execute(
-        "UPDATE local_signals SET in_reply_to='other:one',from_listener_id='sender:node'",
+        "UPDATE local_signals SET in_reply_to='other:one',parent_seq=7,from_listener_id='sender:node'",
         &[],
     )?;
     f.dispatch(&f.plugin(DELIVER))?;
@@ -1814,6 +1814,7 @@ fn colon_bearing_wake_references_round_trip_without_changing_hub_ack_keys() -> R
         Some(("local", "local:part:two"))
     );
     assert_eq!(signal["in_reply_to"], "local:other:one");
+    assert!(signal.get("parent_seq").is_none());
     let acks = f
         .hub_db()?
         .query("SELECT signal_id,acked_at_ms FROM hub_signals", &[])?;
