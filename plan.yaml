@@ -96182,6 +96182,7 @@ phases:
     depends_on:
     - v120.consolidate
     - v120.fix-gate-1
+    - v120.fix-gate-2
     agent: gate-reviewer
   - id: v120.fix-gate-1
     name: 'Wave 4 Repair: Close Gate Findings F1 (Rolling-Upgrade Reply ACK), F2 (Activity
@@ -96338,3 +96339,112 @@ phases:
       \ failure (`same_name_oidc_switch_fences_in_flight_pair_test_and_save_but_keeps_the_service`)\
       \ fixed via minimal readiness wait (`tests/support/daemon/human_and_channels.rs:1004`),\
       \ then **5/5** isolated (`21.639s`) + **23/23** module (`12.714s`) PASS."
+  - id: v120.fix-gate-2
+    name: 'Wave 4 Repair 2: Close Gate Finding F2-REPLY-CONTEXT (Exact parent_seq
+      Reply Context Across Received & Outbound Activity) + Restage 0.32.0'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/hub/replies.rs\n    - crates/cito-native/src/core/daemon/mcp/send.rs\n\
+      \    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/state/activity.rs\n\
+      \    - crates/cito-native/src/core/daemon/projection.rs\n    - crates/cito-native/src/core/receiver.rs\n\
+      \    - crates/cito-native/src/core/daemon/tests.rs\n    - crates/cito-native/src/core/state_tests.rs\n\
+      \    - crates/cito-native/src/core/receiver_tests.rs\n    - crates/cito-native/tests/support/ui/directory.rs\n\
+      \    - src/macos/MessageReaderView.swift\n    - src/macos/Models.swift\n   \
+      \ - bin/cito-native-darwin-arm64\n    - bin/cito-ui-darwin-arm64\n    - plugins/*/bin/*\n\
+      \  blocked_paths:\n    - plan.yaml\n    - crates/cito-native/Cargo.toml\n  \
+      \  - packaging/homebrew/**\n    - site/**\n\n[REQUIRES_SKILL: dse-closure]\n\
+      Deliver:\nClose the sole remaining MUST_FIX finding from v120.gate (PHASE_GATE\
+      \ / DELTA at 20632b32, /tmp/cito-v120-gate.delta-20632b32.report.json), restage\
+      \ 0.32.0 release binaries, and pass the verification barrier on ux/experience-rebuild\
+      \ (product version 0.32.0 unchanged):\n\n1. [F2-REPLY-CONTEXT | B1-7 — Exact\
+      \ parent_seq preservation & non-conflated reply-context projection across received\
+      \ and outbound Activity paths]\n   - Problem: After creating two retained local\
+      \ publications S1 and S2 sharing a raw signal_id (via real Hub publication,\
+      \ retention, and reuse), replying exactly to S1 (Hub stores parent_seq=S1),\
+      \ and removing only S1 via /ui, the local sent-history writer (local_outbound_activity)\
+      \ stored only the bare signal_id (in_reply_to), and Activity projection resolves\
+      \ parent preview by bare signal_id alone. The next All-Activity query resolves\
+      \ the now-unique bare ID to S2 and displays S2's text under \"In reply to\"\
+      \ (S2 remains unread — false reply attribution). Audit and close the symmetric\
+      \ received-reply sibling in receiver.rs + local_signals as well.\n   - Surfaces:\n\
+      \     - crates/cito-native/src/core/hub/replies.rs (verify parent_seq propagation\
+      \ on published reply payload and receipt)\n     - crates/cito-native/src/core/daemon/mcp/send.rs\
+      \ (persist exact parent_seq on local_outbound_activity alongside in_reply_to)\n\
+      \     - crates/cito-native/src/core/state.rs (backward-compatible additive nullable\
+      \ parent_seq column & migration on local_outbound_activity and local_signals;\
+      \ preserve A_persisted^(t-1) <= A_load^(t) schema admission)\n     - crates/cito-native/src/core/state/activity.rs\
+      \ (select/project parent_seq on both outbound and received Activity rows)\n\
+      \     - crates/cito-native/src/core/daemon/projection.rs (pass exact seq=parent_seq\
+      \ when resolving parent reply_preview; never fall back to bare signal_id when\
+      \ parent_seq is known and that exact parent is absent/removed; keep unambiguous\
+      \ legacy rows with parent_seq IS NULL usable)\n     - crates/cito-native/src/core/receiver.rs\
+      \ (persist exact parent_seq on received reply signals in local_signals when\
+      \ present in Hub payload)\n     - src/macos/MessageReaderView.swift, src/macos/Models.swift\
+      \ (if an exact parent is no longer visible/removed, display unavailable or an\
+      \ opaque reference — never a different seq sharing the same raw signal_id)\n\
+      \     - Tests: crates/cito-native/src/core/daemon/tests.rs, crates/cito-native/src/core/state_tests.rs,\
+      \ crates/cito-native/src/core/receiver_tests.rs, crates/cito-native/tests/support/ui/directory.rs\n\
+      \   - Closure: Preserve available exact parent sequence identity (parent_seq,\
+      \ nullable/backward-compatible additive SQLite column/migration) through BOTH\
+      \ received and outbound Activity persistence and projection paths without regressing\
+      \ F1, F2 clicked-row actions, F3 continuation freeze, or unambiguous legacy\
+      \ rows with parent_seq IS NULL. If an exact parent is no longer visible (e.g.\
+      \ removed), show unavailable or an opaque reference — never a different seq\
+      \ sharing the same raw signal_id. Add discriminating tests verifying the sent\
+      \ reply's (and received reply's) projected and displayed parent across two retained\
+      \ same-ID publications AND after removing only its exact parent S1.\n\n2. [0.32.0\
+      \ Release Binary Staging & Verification Barrier]\n   - Restage 0.32.0 release\
+      \ binaries in bin/cito-native-darwin-arm64, bin/cito-ui-darwin-arm64, and plugins/*/bin/*\
+      \ via cargo build --release --locked (keeping product version strictly 0.32.0;\
+      \ zero tags, releases, Pages, Homebrew, or /Applications/Cito.app edits; never\
+      \ commit to or push main).\n   - Verify on the final committed SHA:\n     1.\
+      \ Targeted regression tests (daemon, state, receiver, and UI directory reuse/remove\
+      \ reply-context tests) + full cargo test --locked --workspace --lib --bins\n\
+      \     2. Swift debug (-DCITO_HEADLESS_ORACLE) + release (excluding HeadlessOracle.swift)\
+      \ compile with -O -warnings-as-errors\n     3. cargo clippy --locked --workspace\
+      \ --all-targets -- -D warnings (0 warnings)\n     4. 8/8 strict deep codesign\
+      \ verification on staged binaries + 0/0 HeadlessOracle and 0/0 test_* symbol\
+      \ audit on shipping bin/cito-ui-darwin-arm64\n     5. syn AST production module\
+      \ graph delta check across macOS & Linux cfgs (0 edge changes / 0 new cyclic\
+      \ SCCs)\n     6. Isolated signed-package smoke verification (without touching\
+      \ /Applications/Cito.app)\n     7. Formatting, git diff --check, English-only\
+      \ & vendor-neutral hygiene check\n\nBoundary:\nOwner senior-engineer in isolated\
+      \ worktree off ux/experience-rebuild. Zero pushes, zero main edits, zero git\
+      \ tags, zero Pages/Homebrew or /Applications/Cito.app modifications, and zero\
+      \ edits to blocked_paths (plan.yaml, crates/cito-native/Cargo.toml, packaging/homebrew/**,\
+      \ site/**). Rollback via git revert or worktree discard.\n\nAdmit:\nF2-REPLY-CONTEXT\
+      \ (B1-7) closed across both received and outbound Activity persistence/projection\
+      \ and AppKit display paths with discriminating tests (two retained same-ID publications\
+      \ S1 & S2, exact reply to S1, remove S1 only -> reply never attributes S2; legacy\
+      \ parent_seq IS NULL rows preserved), 0.32.0 binaries restaged, and all verification\
+      \ barrier checks passing on the committed SHA with captured receipts.\n\nRecovery:\n\
+      Resolve coupled Rust+Swift/SQLite schema issues within this single-owner step;\
+      \ if an irreconcilable wire/schema contradiction surfaces, pause and escalate\
+      \ with a minimal counterexample."
+    verification: cargo build --release --locked && cargo clippy --locked --workspace
+      --all-targets -- -D warnings && cargo test --locked --workspace --lib --bins
+      && targeted native UI/directory tests (+ Swift debug/release -O -warnings-as-errors,
+      8/8 strict deep codesign, 0/0 HeadlessOracle/test_* audit, syn 0-edge macOS+Linux
+      delta check, isolated signed-package smoke)
+    evidence_template: Commit SHA, F2-REPLY-CONTEXT closure summary (schema migration
+      + received/outbound Activity persistence + exact parent_seq projection + Swift
+      reader display + legacy parent_seq IS NULL preservation), targeted + workspace
+      unit test counts, Swift debug/release -O -warnings-as-errors, clippy (0 warnings),
+      8/8 strict deep codesign + 0/0 HeadlessOracle/test_* audit, syn 0-edge check
+      across macOS+Linux cfgs, and isolated signed-package smoke receipt.
+    refs:
+    - crates/cito-native/src/core/hub/replies.rs
+    - crates/cito-native/src/core/daemon/mcp/send.rs
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/receiver.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/src/core/state_tests.rs
+    - crates/cito-native/src/core/receiver_tests.rs
+    - crates/cito-native/tests/support/ui/directory.rs
+    - src/macos/MessageReaderView.swift
+    - src/macos/Models.swift
+    depends_on:
+    - v120.fix-gate-1
+    agent: senior-engineer
