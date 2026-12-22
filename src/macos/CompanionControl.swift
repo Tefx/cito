@@ -112,9 +112,9 @@ extension Companion {
     func awaitsReceipt(_ request: String) -> Bool {
         if case .pending(let owner, _) = hostNameEditor.settlement, owner.requestID == request { return true }
         if case .pending(_, let pendingRequest) = activityBody, pendingRequest == request { return true }
-        if pendingActivityDeletions[request] != nil { return true }
+        if pendingActivityMutations[request] != nil { return true }
         return directoryQueryState.attempt.isPending(request) || pendingControls[request] != nil || pendingComposer?.requestId == request ||
-            latestDirectoryActionRequestId == request || pendingBulkActivityRequest == request || pendingMessageCopy?.requestId == request ||
+            latestDirectoryActionRequestId == request || pendingMessageCopy?.requestId == request ||
             hubForm.draft.pendingSave?.requestId == request || hostPort.submission?.requestId == request ||
             hubForm.parseRequest == request || settingsChannels.subscription?.request == request
     }
@@ -128,7 +128,7 @@ extension Companion {
             guard self.awaitsReceipt(request) else { return }
             if operation == "send_signal", self.advanceComposer(.timeout(request: request, deadline: deadline)) { return }
             let message = "No confirmation was received. Refresh before retrying."
-            if self.pendingActivityDeletions[request] != nil {
+            if self.pendingActivityMutations[request] != nil {
                 _ = self.settleDirectoryAction(request: request, operation: operation, outcome: .timedOut, message: message)
                 return
             }
@@ -202,7 +202,7 @@ extension Companion {
     }
 
     func emit(_ action: [String: Any], userInitiated: Bool = true, appCheck: Bool = false, from origin: ActionSurface? = nil,
-              deletion: ActivityDeletionTarget? = nil) {
+              activityMutation: ActivityMutationTarget? = nil) {
         guard quitState == .running else { return }
         let operation = action["op"] as? String ?? ""
         if operation == "quit" { NSApp.terminate(nil); return }
@@ -233,7 +233,7 @@ extension Companion {
                 _ = directoryQueryState.attempt.fail(request, retryable: false)
                 _ = settleDirectoryQueryFailure(message, request: request)
                 return
-            } else if deletion != nil {
+            } else if activityMutation != nil {
                 showDirectoryActionError(message)
                 loadVisibleActivityBody()
             } else if operation == "setup_save_hub" { hubForm.failSave(message) }
@@ -336,10 +336,7 @@ extension Companion {
             }
         }
         if directoryActionOps.contains(operation), let request = outgoing["request_id"] as? String {
-            if let deletion { pendingActivityDeletions[request] = .init(target: deletion) }
-            if operation == ActivityBulkIntent.markRead.operation || operation == ActivityBulkIntent.clearHistory.operation {
-                pendingBulkActivityRequest = request
-            }
+            if let activityMutation { pendingActivityMutations[request] = .init(target: activityMutation) }
             directoryActionOwner = bannerOwner(surface: .directory, op: operation, hub: action["hub"] as? String ?? directoryHub,
                                                requestID: request, inlineTarget: .directoryAction)
             clearDirectoryActionError()

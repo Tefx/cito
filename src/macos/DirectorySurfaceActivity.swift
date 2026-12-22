@@ -8,7 +8,7 @@ extension Companion {
               current.activityIdentity == item.activityIdentity, let snapshot = activitySnapshot else { return }
         func submit(_ app: Companion) {
             app.emit(["op":"clear_activity_history", "hub":current.hub, "signal_id":current.signal_id,
-                      "activity_snapshot":snapshot], from: .directory, deletion: .exact(current.activityIdentity))
+                      "activity_snapshot":snapshot], from: .directory, activityMutation: .exact(current.activityIdentity))
             app.refreshMessageReader()
         }
         guard current.isUnreadHuman else { submit(self); return }
@@ -100,10 +100,7 @@ extension Companion {
 
     func activityAcknowledgement(for item: ActivityItem) -> [String: Any]? {
         guard !activityDeletionPending(for: item) else { return nil }
-        if let action = item.unreadAcknowledgement { return action }
-        // Only a legacy projection lacks the page coordinates and row fences.
-        guard activityProjection.activityOffset == nil, item.isUnreadHuman else { return nil }
-        return item.activityIdentity.acknowledgement(expectedRowGeneration: nil)
+        return item.unreadAcknowledgement
     }
 
     func markActivityRead(_ item: ActivityItem) {

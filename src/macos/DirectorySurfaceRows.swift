@@ -556,7 +556,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         if row.replyTarget != nil {
             add("Reply", when: { _, item in item.replyTarget != nil }) { app, item, _ in app.replyToActivity(item) }
         }
-        if canMarkActivityRead, activityAcknowledgement(for: row) != nil {
+        if row.isUnreadHuman {
             add("Mark Read", when: { app, item in app.canMarkActivityRead && app.activityAcknowledgement(for: item) != nil }) { app, _, _ in
                 app.markActivityRead(row)
             }

@@ -75,6 +75,10 @@ final class WorkspaceEmptyState: NSView {
 }
 
 extension Companion {
+    func clampedWorkspaceHub(_ hub: String, enabled: [String]) -> String {
+        enabled.count > 1 && enabled.contains(hub) ? hub : ""
+    }
+
     func rebuildDirectoryFacetBar() {
         guard directoryVisible || renderingForInspection else { directoryDirty = true; return }
         guard let facetBar = directoryFacetBar,
@@ -84,7 +88,7 @@ extension Companion {
             .map { (id: $0.id, display_name: $0.display_name) }
         if case .plugin(let id) = directoryHarnessFilter, !signature.contains(where: { $0.id == id }) {
             directoryHarnessFilter = .all
-            if directoryVisible { queryDirectory() }
+            if directoryVisible, activeDirectoryMode == .directory { queryDirectory() }
         }
         if let lastDirectoryFacetSignature, signature.elementsEqual(lastDirectoryFacetSignature, by: ==) {
             updateDirectoryFacetStyles()
@@ -260,6 +264,23 @@ extension Companion {
                     self.updateDirectoryEmptyState()
                     self.queryDirectory()
                 } else { self.setDirectoryHub("") }
+            }
+        } else if !directoryHub.isEmpty || unreadCount > activityUnreadCount {
+            title = directoryHub.isEmpty ? "Unread messages outside this view" : "No matching messages on \(directoryHub)"
+            subtitle = unreadCount > activityUnreadCount
+                ? "There are unread messages outside the current view."
+                : "Activity is filtered to \(directoryHub)."
+            id = "act_empty_show_all_hubs"; label = "Show All Hubs"
+            action = { [weak self] in
+                guard let self else { return }
+                let showUnread = unreadCount > activityUnreadCount
+                switchDirectoryMode(.activity) {
+                    $0.activity.hub = ""
+                    if showUnread {
+                        $0.activity.query = ""
+                        $0.activeActivityFilter = .unread
+                    }
+                }
             }
         } else if !directoryQuery.trimmedWhitespace.isEmpty {
             title="No matching messages"; subtitle="No messages match your search."

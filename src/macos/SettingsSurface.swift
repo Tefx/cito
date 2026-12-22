@@ -261,13 +261,11 @@ extension Companion {
             detail = "\(reload) In Directory, choose Listen next to your \(name) session under Available on This Mac, then return here."
             action = ("Open Local Directory…", { [weak self] in
                 guard let self, let app = settingsRoot?.firstSignal?.app else { return }
-                directoryHub = hub
-                directoryHarnessFilter = .plugin(app)
-                activeDirectoryScope = .all
-                directoryQuery = ""
-                directorySearchField?.stringValue = ""
-                openDirectoryPanel()
-                refreshDirectoryViews(resetDirectoryViewport: true)
+                openDirectoryPanel(resetViewport: true) {
+                    $0.directory = .init(hub: hub)
+                    $0.directoryHarnessFilter = .plugin(app)
+                    $0.activeDirectoryScope = .all
+                }
             })
         case .test(let hub):
             title = "First Signal · Try the Local Inbox"
@@ -275,12 +273,10 @@ extension Companion {
             testCommand = "cito send --hub \(hub) --to @self --message 'Hello from Cito'"
             action = ("Open Local Inbox", { [weak self] in
                 guard let self else { return }
-                directoryHub = hub
-                directoryQuery = ""
-                directorySearchField?.stringValue = ""
-                activeActivityFilter = .me
-                openDirectoryPanel(mode: .activity)
-                refreshDirectoryViews(resetDirectoryViewport: true)
+                openDirectoryPanel(mode: .activity, resetViewport: true, firstActivityPage: true) {
+                    $0.activity = .init(hub: hub)
+                    $0.activeActivityFilter = .me
+                }
             })
         }
         let inset = CitoMetrics.cardInset

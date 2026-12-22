@@ -2126,7 +2126,7 @@ fn check_reply_route_across_membership(legacy_page: bool) {
     let qualified = format!("local:{bare}");
     // A legacy daemon supplied neither row generations nor page offsets. Keep
     // a second run with modern pages to verify a late legacy receipt cannot
-    // acknowledge a replacement generation, even on the same local route.
+    // acknowledge either an unfenced row or a replacement generation.
     let project = |mut page: Value| {
         assert!(page["activity"][0]["row_generation"].is_string());
         if legacy_page {
@@ -2213,15 +2213,7 @@ fn check_reply_route_across_membership(legacy_page: bool) {
     }
     f.send(ui, legacy);
     assert_eq!(inspect(&f, ui)["composer_open"], false);
-    if legacy_page {
-        let ack = latest(&f, ui, "ack_signals");
-        assert_eq!(ack["hub"], "local");
-        assert_eq!(ack["signal_id"], parent);
-        assert!(ack.get("expected_row_generation").is_none());
-        assert_eq!(f.frames_for(ui, "ack_signals").count(), 1);
-    } else {
-        assert_eq!(f.frames_for(ui, "ack_signals").count(), 0);
-    }
+    assert_eq!(f.frames_for(ui, "ack_signals").count(), 0);
 }
 
 #[test]
@@ -3241,9 +3233,92 @@ fn fitting_reload_hint_has_no_tooltip_and_activity_reset_requeries() {
     let empty_hub = inspect(&f, p);
     assert_eq!(
         empty_hub.directory("directory_empty_heading")["text"],
-        "All caught up"
+        "No matching messages on work"
     );
-    assert!(empty_hub.directory("act_empty_show_all").is_null());
+    assert_eq!(
+        empty_hub.directory("act_empty_show_all_hubs")["text"],
+        "Show All Hubs"
+    );
+    control(&f, p, "act_empty_show_all_hubs");
+    assert_eq!(latest(&f, p, "query_directory")["hub"], "");
+
+    let key = |key| f.send(p, json!({"op":"test_directory_key","key":key}));
+    let pick_hub = |hub| {
+        f.send(
+            p,
+            json!({"op":"test_pick","id":"directory_hub_picker","choice":hub}),
+        )
+    };
+    let search = |query| f.send(p, json!({"op":"test_directory_query","query":query}));
+    let check = |mode, hub, query, op| {
+        let action = latest(&f, p, op);
+        assert_eq!(action["mode"], mode);
+        assert_eq!(action["hub"], hub);
+        assert_eq!(action["query"], query);
+        assert_eq!(inspect(&f, p).directory("directory_search")["text"], query);
+    };
+    pick_hub("work");
+    search("No matching messages");
+    control(&f, p, "open_directory");
+    check("directory", "", "", "open_directory");
+    pick_hub("personal");
+    search("Review sessions");
+    key("command-2");
+    check(
+        "activity",
+        "work",
+        "No matching messages",
+        "query_directory",
+    );
+    key("command-1");
+    check(
+        "directory",
+        "personal",
+        "Review sessions",
+        "query_directory",
+    );
+    key("command-k");
+    check(
+        "directory",
+        "personal",
+        "Review sessions",
+        "query_directory",
+    );
+
+    key("command-2");
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","hub":"work","peers":[],"activity":[],
+        "activity_total":0,"activity_unread_count":0,"unread_count":1}),
+    );
+    let missing = inspect(&f, p);
+    assert_eq!(
+        missing.directory("act_empty_show_all_hubs")["text"],
+        "Show All Hubs"
+    );
+    assert!(missing.directory("directory_empty_detail")["text"]
+        .as_str()
+        .unwrap()
+        .contains("unread messages outside"));
+    control(&f, p, "open_activity");
+    check("activity", "", "", "open_directory");
+    let inbox = latest(&f, p, "open_directory");
+    assert_eq!(inbox["filter"], "unread");
+    assert!(inbox.get("activity_offset").is_none());
+
+    pick_hub("work");
+    key("command-1");
+    let mut single = state();
+    single["hubs"][1]["enabled"] = json!(false);
+    send_ui_fixture(&f, p, single);
+    check("directory", "", "Review sessions", "query_directory");
+    assert_eq!(
+        inspect(&f, p).directory("directory_hub_picker")["hidden"],
+        true
+    );
+    key("command-2");
+    check("activity", "", "", "query_directory");
 }
 
 #[test]
@@ -3960,7 +4035,7 @@ fn activity_projection_is_atomic_and_only_unread_human_replies_acknowledge() {
             "from_host_name":"laptop","from_harness":"fixture","from_title":"Schema work",
             "from_scoped_id":"personal:sender","target_harness":target,"target_title":"Review",
             "target_scoped_id":"personal:target","message":"Approve?","created_at":"2030-01-01T00:00:00Z",
-            "unread":unread,"for_me":true,"can_reply":true})
+            "unread":unread,"for_me":true,"can_reply":true,"row_generation":format!("generation-{id}")})
     };
     let mut outbound = item("outbound", "human", true);
     outbound["outbound"] = json!(true);
@@ -4218,7 +4293,7 @@ fn activity_context_menu_routes_the_clicked_row_and_fences_stale_projection() {
     snapshot["hubs"][0]["principal_id"] = json!("alice-id");
     send_ui_fixture(&f, ui, snapshot.clone());
     control(&f, ui, "open_activity");
-    let items = ["one", "two"].map(|id| json!({"hub":"personal","signal_id":id,"listener_id":"inbox","from_user":"alice","from_host_name":"desktop","from_scoped_id":"personal:alice","can_reply":id == "one","target_harness":"human","target_title":"Inbox","message":format!("Message {id}"),"created_at":"2030-01-01T00:00:00Z","unread":id == "one"}));
+    let items = ["one", "two"].map(|id| json!({"hub":"personal","signal_id":id,"listener_id":"inbox","from_user":"alice","from_host_name":"desktop","from_scoped_id":"personal:alice","can_reply":id == "one","target_harness":"human","target_title":"Inbox","message":format!("Message {id}"),"created_at":"2030-01-01T00:00:00Z","unread":id == "one","row_generation":format!("generation-{id}")}));
     let page =
         json!({"op":"directory","peers":[],"activity":items,"activity_snapshot":"1:fixture"});
     send_fixture(&f, ui, page.clone());
@@ -7966,6 +8041,8 @@ fn multi_hub_directory_keeps_viewports_and_clears_only_the_confirmed_snapshot() 
     );
 
     control(&f, p, "dir_mode:activity");
+    assert_eq!(latest(&f, p, "query_directory")["hub"], "");
+    choose("work");
     assert_eq!(latest(&f, p, "query_directory")["hub"], "work");
     let item = json!({"hub":"work","signal_id":"thread:one","listener_id":"me","from_user":"bob","from_host_name":"laptop","from_title":"Review","target_harness":"human","target_title":"Me","message":"Ready","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":true});
     send_fixture(

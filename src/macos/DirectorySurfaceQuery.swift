@@ -42,8 +42,9 @@ extension Companion {
     }
 
     func setDirectoryHub(_ hub: String) {
-        guard hub != directoryHub, hub.isEmpty || enabledDirectoryHubs.contains(hub) else { return }
-        directoryHub = hub
+        let selected = clampedWorkspaceHub(hub, enabled: enabledDirectoryHubs)
+        guard selected != directoryHub else { return }
+        directoryHub = selected
         refreshDirectoryViews()
         if directoryVisible { queryDirectory() }
     }
@@ -64,32 +65,21 @@ extension Companion {
     func settleDirectoryAction(request: String, operation: String?, outcome: DirectoryActionOutcome, message: String?) -> Bool {
         // A later copy or read may own the banner without settling an earlier delete.
         let owner = request == latestDirectoryActionRequestId ? directoryActionOwner : nil
-        let bulk = request == pendingBulkActivityRequest
-        let deletion = pendingActivityDeletions[request]
-        guard let expected = owner?.op ?? deletion?.target.operation ?? (bulk ? ActivityBulkIntent.markRead.operation : nil),
-              operation == nil || operation == expected else { return false }
-        if deletion != nil {
-            switch outcome {
-            case .timedOut:
-                pendingActivityDeletions[request]?.phase = .awaitingRefresh(minQuerySeq: directoryQueryState.attempt.nextQuerySeq)
-            case .committed, .rejected:
-                // Retire the pre-commit snapshot before any repaint can fetch a removed row.
-                if outcome == .committed {
-                    let projectedOffset = activityProjection.activityOffset
-                    activitySnapshot = nil
-                    // Losing the snapshot must not downgrade modern row ACKs.
-                    activityProjection.activityOffset = projectedOffset
+        let mutation = pendingActivityMutations[request]?.target
+        guard let expected = owner?.op ?? mutation?.operation, operation == nil || operation == expected else { return false }
+        let affectsActiveScope = activeDirectoryMode == .activity && mutation?.overlaps(hub: directoryHub) == true
+        let removesHistory = mutation?.removesHistory == true
+        if let mutation {
+            if outcome == .timedOut && removesHistory {
+                pendingActivityMutations[request]?.phase = .awaitingRefresh(minQuerySeq: directoryQueryState.attempt.nextQuerySeq)
+            } else {
+                if outcome == .committed && mutation.overlaps(hub: serverActivityHub) {
+                    // Retire the pre-commit fence before repainting the affected page.
+                    if removesHistory { activitySnapshot = nil }
+                    else { activityProjection.protectedBulk?.mark_read_snapshot = nil }
                 }
-                pendingActivityDeletions.removeValue(forKey: request)
+                pendingActivityMutations.removeValue(forKey: request)
             }
-        }
-        if bulk, outcome != .timedOut {
-            if outcome == .committed, deletion == nil, activityProjection.activityOffset != nil {
-                // Retire the consumed Mark All Read token. Clear History owns
-                // a distinct confirmation; the daemon revalidates its fence.
-                activityProjection.protectedBulk?.mark_read_snapshot = nil
-            }
-            pendingBulkActivityRequest = nil
         }
         if let owner {
             if outcome != .timedOut { directoryActionOwner = nil }
@@ -101,11 +91,13 @@ extension Companion {
                 updateDirectoryWarnings()
             }
         }
-        if deletion != nil { refreshMessageReader() }
-        if deletion != nil, outcome == .rejected { loadVisibleActivityBody() }
-        if bulk || (deletion != nil && outcome != .rejected) {
-            if directoryVisible, activeDirectoryMode == .activity { queryDirectory() }
-            else { directoryDirty = true }
+        if affectsActiveScope {
+            if removesHistory { refreshMessageReader() }
+            if removesHistory, outcome == .rejected { loadVisibleActivityBody() }
+            if mutation?.isBulk == true || outcome != .rejected {
+                if directoryVisible { queryDirectory() }
+                else { directoryDirty = true }
+            }
         }
         return true
     }
@@ -141,6 +133,9 @@ extension Companion {
 
     func invalidateDirectoryAuthority(_ hub: String) {
         let watched = directoryWatch.includes(hub)
+        for (request, pending) in pendingActivityMutations where pending.target.overlaps(hub: hub) {
+            retireActivityMutation(request)
+        }
         // Fence the open draft even if live Hub metadata has not caught up to Settings.
         if composerState.draft?.hub == hub {
             composerState.draft?.authority = nil
@@ -262,7 +257,7 @@ extension Companion {
             "scope":activeDirectoryScope.rawValue,"harness":directoryHarnessFilter.wireHarness,
             "harness_mode":directoryHarnessFilter.wireMode,"mode":activeDirectoryMode.rawValue,"filter":activeActivityFilter.rawValue]
         workspaceView?.activityContinuationRequest = nil
-        if activeDirectoryMode == .activity, matchesActivityProjection,
+        if activeDirectoryMode == .activity, matchesActivityProjection, !activityNeedsFreshPage,
            let offset = activityOffset ?? activityProjection.activityOffset, offset > 0, let snapshot = activitySnapshot {
             fields["activity_offset"] = offset
             fields["activity_snapshot"] = snapshot

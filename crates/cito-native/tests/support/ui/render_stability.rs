@@ -989,7 +989,7 @@ fn activity_reads_the_selected_body_and_acknowledges_only_a_sent_reply() {
     let (f, p) = ui_fixture();
     send_ui_fixture(&f, p, state());
     control(&f, p, "open_activity");
-    let item = json!({"hub":"personal","signal_id":"review","listener_id":"inbox","from_user":"bob","from_host_name":"laptop","from_scoped_id":"personal:sender","can_reply":true,"target_harness":"human","target_title":"Inbox","in_reply_to":"parent","reply_preview":"3. **Please** `review`\n4. Later","message":"**Partial** `preview`","message_truncated":true,"created_at":"2030-01-01T00:00:00Z","unread":true});
+    let item = json!({"hub":"personal","signal_id":"review","listener_id":"inbox","from_user":"bob","from_host_name":"laptop","from_scoped_id":"personal:sender","can_reply":true,"target_harness":"human","target_title":"Inbox","in_reply_to":"parent","reply_preview":"3. **Please** `review`\n4. Later","message":"**Partial** `preview`","message_truncated":true,"created_at":"2030-01-01T00:00:00Z","unread":true,"row_generation":"review-generation"});
     send_fixture(
         &f,
         p,
@@ -1274,7 +1274,7 @@ fn activity_follows_reader_visibility_without_prefetching_the_compact_list() {
             json!({"op":"test_open_panel","mode":"activity","width":width}),
         )
     };
-    let items = ["one", "two"].map(|id| json!({"hub":"personal","signal_id":id,"listener_id":"inbox","from_user":"bob","from_host_name":"desktop","target_harness":"human","target_title":"Inbox","message":"**Preview**","message_truncated":true,"created_at":"2030-01-01T00:00:00Z","unread":true}));
+    let items = ["one", "two"].map(|id| json!({"hub":"personal","signal_id":id,"listener_id":"inbox","from_user":"bob","from_host_name":"desktop","target_harness":"human","target_title":"Inbox","message":"**Preview**","message_truncated":true,"created_at":"2030-01-01T00:00:00Z","unread":true,"row_generation":format!("generation-{id}")}));
     let page = || {
         send_fixture(
             &f,
@@ -1531,6 +1531,104 @@ fn activity_bulk_delete_settles_late_or_missing_receipts() {
         ("Clear History", true, LateCommit),
         ("Clear History", true, NoReceipt),
     ]);
+}
+
+#[test]
+fn expired_bulk_clear_does_not_own_other_hubs_or_survive_retirement() {
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    let f = Fixture::new(json!({"default_hub":"local","hubs":{
+        "local":{"url":"local://"},
+        "work":{"url":format!("http://127.0.0.1:{port}"),"authMode":"none"}
+    }}));
+    let sender = f.provider("delivered_unconfirmed");
+    f.recording_daemon();
+    f.tool(
+        "cito_listen",
+        json!({"hub":"work","about":"Review"}),
+        sender.clone(),
+    );
+    f.tool(
+        "cito_send",
+        json!({"hub":"work","to":"@self","message":"Review on work"}),
+        sender,
+    );
+    wait(|| f.snapshot()["unread_count"] == 1);
+    let seed = |start, end| {
+        f.db("state.sqlite").execute("WITH RECURSIVE deliveries(n) AS (SELECT ? UNION ALL SELECT n+1 FROM deliveries WHERE n<?) INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) SELECT hub,'review-'||n,listener_id,1000+n,1,'bob','desktop','Review','Ready','now',?,'RECEIVED',hub_url,principal_id FROM local_listeners CROSS JOIN deliveries WHERE hub='local' AND harness='human' AND status='ACTIVE'", &[json!(start), json!(end), json!(cito_native::plugins::now_ms() + 120_000)]).unwrap();
+    };
+    seed(1, 81);
+    let ui = f.spawn(test_ui_binary(), &[], &[("CITO_UI_RECEIPT_TIMEOUT", "2")]);
+    f.send(ui, f.snapshot());
+    control(&f, ui, "open_activity");
+    control(&f, ui, "act_filter:all");
+    let pick = |hub| {
+        f.send(
+            ui,
+            json!({"op":"test_pick","id":"directory_hub_picker","choice":hub}),
+        )
+    };
+    let query = || latest(&f, ui, "query_directory");
+    let project = || {
+        f.send(ui, f.action_ok(query()));
+        inspect_mounted(&f, ui)
+    };
+    pick("work");
+    assert_eq!(query()["hub"], "work");
+    assert_eq!(
+        project().directory("activity_list_actions")["enabled"],
+        true
+    );
+    super::directory::directory_command(&f, ui, "activity_list_actions", "Clear History");
+    control(&f, ui, "confirmation_accept");
+    let clear = latest(&f, ui, "clear_activity_history_protected");
+    assert_eq!(clear["hub"], "work");
+    // Do not submit the clear or deliver a result: observe the real receipt timer.
+    wait(|| {
+        inspect_mounted(&f, ui).directory("directory_warning_label")["text"]
+            == "No confirmation was received. Refresh before retrying."
+    });
+    assert_eq!(
+        inspect_mounted(&f, ui).directory("activity_list_actions")["enabled"],
+        false
+    );
+    pick("local");
+    let local = project();
+    assert_eq!(local["directory_hub"], "local");
+    assert_eq!(local.directory("activity_list_actions")["enabled"], true);
+    assert_eq!(local.directory("activity_next_page")["enabled"], true);
+
+    // Retiring work clamps the now-hidden picker to All Hubs, which would
+    // overlap the expired clear if the revoked mutation still owned a fence.
+    f.action_ok(json!({"op":"setup_toggle_hub","hub":"work","enabled":false}));
+    f.send(ui, f.snapshot());
+    assert_eq!(query()["hub"], "");
+    let all = project();
+    assert_eq!(all.directory("directory_hub_picker")["hidden"], true);
+    assert_eq!(
+        all.directory("activity_list_actions")["options"][0]["enabled"],
+        true
+    );
+    assert_eq!(all.directory("activity_next_page")["enabled"], true);
+    control(&f, ui, "activity_next_page");
+    let continuation = query();
+    assert_eq!(continuation["activity_offset"], 80);
+    seed(82, 82);
+    let tail = f.action_ok(continuation);
+    assert_eq!(
+        tail["unread_count"].as_u64(),
+        Some(all["unread_count"].as_u64().unwrap() + 1)
+    );
+    assert_eq!(tail["activity_unread_count"], all["unread_count"]);
+    f.send(ui, tail.clone());
+    assert_eq!(
+        inspect_mounted(&f, ui)["unread_count"],
+        tail["unread_count"]
+    );
+    control(&f, ui, "open_activity");
+    let first = latest(&f, ui, "open_directory");
+    assert!(first.get("activity_offset").is_none());
+    assert_eq!(f.action_ok(first)["activity_offset"], 0);
 }
 
 fn check_delayed_activity_deletes(

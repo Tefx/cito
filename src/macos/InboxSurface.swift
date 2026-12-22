@@ -35,35 +35,53 @@ final class WorkspaceView: NSView {
 extension Companion {
     var workspaceView: WorkspaceView? { directoryPanel?.contentView as? WorkspaceView }
 
-    struct PendingActivityDeletion {
+    struct PendingActivityMutation {
         enum Phase { case submitted, awaitingRefresh(minQuerySeq: UInt64) }
-        let target: ActivityDeletionTarget
+        let target: ActivityMutationTarget
         var phase = Phase.submitted
+
+        func refreshSequence(coveredBy hub: String) -> UInt64? {
+            guard hub.isEmpty || hub == target.hub, case .awaitingRefresh(let minimum) = phase else { return nil }
+            return minimum
+        }
     }
 
-    enum ActivityDeletionTarget {
+    enum ActivityMutationTarget {
         case exact(ActivityIdentity)
-        case bulkClear(hub: String, filter: ActivityFilter)
+        case bulk(ActivityBulkIntent, hub: String, filter: ActivityFilter)
 
         var hub: String {
             switch self {
             case .exact(let identity): return identity.hub
-            case .bulkClear(let hub, _): return hub
+            case .bulk(_, let hub, _): return hub
             }
         }
 
         var operation: String {
             switch self {
             case .exact: return "clear_activity_history"
-            case .bulkClear: return ActivityBulkIntent.clearHistory.operation
+            case .bulk(let intent, _, _): return intent.operation
             }
         }
+
+        var isBulk: Bool {
+            if case .bulk = self { return true }
+            return false
+        }
+
+        var removesHistory: Bool {
+            if case .bulk(.markRead, _, _) = self { return false }
+            return true
+        }
+
+        func overlaps(hub other: String) -> Bool { hub.isEmpty || other.isEmpty || hub == other }
 
         func covers(_ item: ActivityItem) -> Bool {
             switch self {
             case .exact(let identity): return identity == item.activityIdentity
-            case .bulkClear(let hub, let filter):
-                guard hub.isEmpty || hub == item.hub else { return false }
+            case .bulk(.markRead, _, _): return false
+            case .bulk(.clearHistory, _, let filter):
+                guard overlaps(hub: item.hub) else { return false }
                 switch filter {
                 case .all: return true
                 case .me: return item.isIncomingHuman
@@ -89,13 +107,46 @@ extension Companion {
     }
 
     private var activityAuthorities: [Hub] {
-        hubs.filter { $0.hasEstablishedAuthority && (directoryHub.isEmpty || $0.name == directoryHub) }.sorted { $0.name < $1.name }
+        hubs.filter { $0.enabled && $0.hasEstablishedAuthority && (directoryHub.isEmpty || $0.name == directoryHub) }.sorted { $0.name < $1.name }
     }
 
-    func activityBulkCount(_ intent: ActivityBulkIntent) -> Int {
-        guard pendingBulkActivityRequest == nil, activeDirectoryMode == .activity, activityResultsUsable,
-              intent.token(in: activityProjection.protectedBulk) != nil else { return 0 }
-        return intent == .markRead ? activityProjection.protectedBulk?.mark_read_count ?? activityUnreadCount : activityTotal ?? 0
+    var hasPendingBulkInActivityScope: Bool {
+        pendingActivityMutations.values.contains { $0.target.isBulk && $0.target.overlaps(hub: directoryHub) }
+    }
+
+    var activityNeedsFreshPage: Bool {
+        pendingActivityMutations.values.contains { $0.refreshSequence(coveredBy: directoryHub) != nil }
+    }
+
+    func retireActivityMutation(_ request: String) {
+        pendingActivityMutations.removeValue(forKey: request)
+        receiptTimers.removeValue(forKey: request)?.invalidate()
+        if request == latestDirectoryActionRequestId { directoryActionOwner = nil }
+        if request == directoryActionNotice?.owner?.requestID { directoryActionNotice = nil }
+    }
+
+    private struct ActivityBulkAvailability {
+        let snapshot: String
+        let count: Int
+        let unread: Int
+        let skipped: Int
+        let authorities: [Hub]
+        let accounts: [ProtectedActivityBulk.Account]?
+    }
+
+    private var canUseActivityBulk: Bool {
+        activeDirectoryMode == .activity && directoryVisible && activityResultsUsable &&
+            !showingCompactReader && !hasPendingBulkInActivityScope
+    }
+
+    private func bulkActionAvailability(_ intent: ActivityBulkIntent) -> ActivityBulkAvailability? {
+        guard canUseActivityBulk, let bulk = activityProjection.protectedBulk, let snapshot = intent.token(in: bulk) else { return nil }
+        let skipped = bulk.skipped_unread_count ?? 0
+        let count = intent == .markRead ? bulk.mark_read_count ?? max(0, activityUnreadCount - skipped) : activityTotal ?? 0
+        let accounts = intent.accounts(in: bulk)
+        let authorities = activityAuthorities.filter { hub in accounts?.contains { $0.hub == hub.name } ?? true }
+        guard count > 0, hasActivityAuthorities(authorities, accounts: accounts) else { return nil }
+        return .init(snapshot: snapshot, count: count, unread: activityUnreadCount, skipped: skipped, authorities: authorities, accounts: accounts)
     }
 
     var activityClearHistoryHelp: String? {
@@ -111,33 +162,39 @@ extension Companion {
         let revision = workspaceNavigation.scopeRevision
         let visit = directoryVisitGeneration
         let bulk = activityProjection.protectedBulk
-        let unread = activityUnreadCount
-        let skipped = scope.directoryHub.isEmpty ? bulk?.skipped_unread_count ?? 0 : 0
+        let skipped = bulk?.skipped_unread_count ?? 0
+        let skippedHelp = skipped > 0 && (bulk?.mark_read_count ?? 0) == 0 && activityResultsUsable
+            ? "\(skipped) unread on inactive Hubs will be skipped by Mark All Read. You can mark retained messages read individually."
+            : nil
         let clearHelp = activityClearHistoryHelp
         for intent: ActivityBulkIntent in [.markRead, .clearHistory] {
-            let count = activityBulkCount(intent)
-            let snapshot = intent.token(in: bulk)
-            let accounts = intent.accounts(in: bulk)
-            let authorities = activityAuthorities.filter { hub in accounts?.contains { $0.hub == hub.name } ?? true }
-            menu.addCommand(intent.title, enabled: count > 0 && snapshot != nil, help: intent == .clearHistory ? clearHelp : nil) { [weak self, weak control] in
-                guard let self, let snapshot, self.activeDirectoryMode == .activity,
-                      self.directoryVisible, self.directoryVisitGeneration == visit, self.workspaceNavigation.scopeRevision == revision,
-                      self.activityResultsUsable, !self.showingCompactReader, self.pendingBulkActivityRequest == nil,
-                      self.activityProjection.protectedBulk?.supported == true, self.hasActivityAuthorities(authorities, accounts: accounts) else { return }
-                self.confirmActivityBulk(intent, snapshot: snapshot, count: count, unread: unread,
-                                         skipped: skipped, authorities: authorities, accounts: accounts,
-                                         scope: scope, revision: revision, visit: visit, invoker: control)
+            let available = bulkActionAvailability(intent)
+            let help = available == nil ? [skippedHelp, intent == .clearHistory ? clearHelp : nil].compactMap { $0 }.joined(separator: " ") : ""
+            menu.addCommand(intent.title, enabled: available != nil, help: help.isEmpty ? nil : help) { [weak self, weak control] in
+                guard let self, let available else { return }
+                let isCurrent = { [weak self] in
+                    guard let self else { return false }
+                    return canUseActivityBulk && directoryVisitGeneration == visit && workspaceNavigation.scopeRevision == revision &&
+                        activityProjection.protectedBulk?.supported == true && hasActivityAuthorities(available.authorities, accounts: available.accounts)
+                }
+                guard isCurrent(), bulkActionAvailability(intent)?.snapshot == available.snapshot else {
+                    showStaleActivityBulkNotice()
+                    if directoryVisible { queryDirectory() }
+                    return
+                }
+                confirmActivityBulk(intent, available: available, scope: scope, isCurrent: isCurrent, invoker: control)
             }
         }
         control.menu = menu
         control.isEnabled = menu.items.contains(where: \.isEnabled)
-        let help = clearHelp ?? (bulk?.supported == true ? nil :
+        let help = skippedHelp ?? clearHelp ?? (bulk?.supported == true ? nil :
             "List actions require a newer Cito daemon. Individual message actions remain available.")
         control.toolTip = help ?? "List Actions"
         control.setAccessibilityHelp(help)
     }
 
     private func hasActivityAuthorities(_ authorities: [Hub], accounts: [ProtectedActivityBulk.Account]?) -> Bool {
+        guard !authorities.isEmpty else { return false }
         let current = activityAuthorities
         guard let accounts else {
             return current.count == authorities.count && zip(authorities, current).allSatisfy {
@@ -152,34 +209,31 @@ extension Companion {
         }
     }
 
-    private func confirmActivityBulk(_ intent: ActivityBulkIntent, snapshot: String, count: Int, unread: Int,
-                                     skipped: Int, authorities: [Hub], accounts: [ProtectedActivityBulk.Account]?,
-                                     scope: WorkspaceNavigation.Scope, revision: Int, visit: Int,
-                                     invoker: NSView?) {
+    private func showStaleActivityBulkNotice() {
+        showDirectoryActionError("The activity scope changed. Review it and confirm again.")
+    }
+
+    private func confirmActivityBulk(_ intent: ActivityBulkIntent, available: ActivityBulkAvailability,
+                                     scope: WorkspaceNavigation.Scope, isCurrent: @escaping () -> Bool, invoker: NSView?) {
         guard let window = directoryPanel, confirmationSheet == nil else { return }
         let filter = scope.activeActivityFilter == .me ? "For Me" : scope.activeActivityFilter == .unread ? "Unread" : "All Activity"
-        let names = accounts?.map { "\($0.hub) (\($0.user.isEmpty ? "account not shown" : $0.user))" } ?? authorities.map { hub in
+        let names = available.accounts?.map { "\($0.hub) (\($0.user.isEmpty ? "account not shown" : $0.user))" } ?? available.authorities.map { hub in
             let user = hub.user.flatMap { $0.isEmpty ? nil : $0 } ?? (hub.is_builtin == true ? "local account" : "account not shown")
             return "\(hub.name) (\(user))"
         }
-        let search = scope.directoryQuery.isEmpty ? "None" : scope.directoryQuery
-        let consequence = intent == .markRead ? "Mark \(count) unread inbox messages read across devices. No history will be removed." :
-            "Remove \(count) local history records and mark \(unread) unread inbox messages read across devices. Agent work is not removed."
-        let retained = intent == .markRead && skipped > 0 ? "\nSkipped: \(skipped) unread on disabled or signed-out Hubs will stay unread." : ""
+        let search = scope.activity.query.isEmpty ? "None" : scope.activity.query
+        let consequence = intent == .markRead ? "Mark \(available.count) unread inbox messages read across devices. No history will be removed." :
+            "Remove \(available.count) local history records and mark \(available.unread) unread inbox messages read across devices. Agent work is not removed."
+        let retained = intent == .markRead && available.skipped > 0 ? "\nSkipped: \(available.skipped) unread on inactive Hubs will stay unread." : ""
         let description = "Hub and account: \(names.isEmpty ? "Unavailable" : names.joined(separator: ", "))\nFilter: \(filter) · Search: \(search)\n\(consequence)\(retained)"
         let alert = makeConfirmationAlert(title: "\(intent.title)?", detail: description,
             confirm: intent.title, destructive: intent == .clearHistory)
-        let binding = ConfirmationSheet.Binding(isCurrent: { [weak self] in
-            guard let self else { return false }
-            return directoryVisible && activityResultsUsable && workspaceNavigation.scopeRevision == revision &&
-                directoryVisitGeneration == visit && pendingBulkActivityRequest == nil &&
-                activityProjection.protectedBulk?.supported == true && hasActivityAuthorities(authorities, accounts: accounts)
-        }, showStaleNotice: { [weak self] in
-            self?.showDirectoryActionError("The activity scope changed. Review it and confirm again.")
+        let binding = ConfirmationSheet.Binding(isCurrent: isCurrent, showStaleNotice: { [weak self] in
+            self?.showStaleActivityBulkNotice()
         })
         presentConfirmationSheet(alert, over: window, from: invoker, binding: binding) { [weak self] confirmed in
             guard let self else { return }
-            if confirmed { submitActivityBulk(intent, snapshot: snapshot, scope: scope) }
+            if confirmed { submitActivityBulk(intent, snapshot: available.snapshot, scope: scope) }
             refreshMessageReader()
             loadVisibleActivityBody()
         }
@@ -190,14 +244,14 @@ extension Companion {
     }
 
     private func submitActivityBulk(_ intent: ActivityBulkIntent, snapshot: String, scope: WorkspaceNavigation.Scope) {
-        emit(["op": intent.operation, "hub": scope.directoryHub,
-              "filter": scope.activeActivityFilter.rawValue, "query": scope.directoryQuery, "activity_snapshot": snapshot], from: .directory,
-             deletion: intent == .clearHistory ? .bulkClear(hub: scope.directoryHub, filter: scope.activeActivityFilter) : nil)
+        emit(["op": intent.operation, "hub": scope.activity.hub,
+              "filter": scope.activeActivityFilter.rawValue, "query": scope.activity.query, "activity_snapshot": snapshot], from: .directory,
+             activityMutation: .bulk(intent, hub: scope.activity.hub, filter: scope.activeActivityFilter))
     }
 
     var canNavigateActivityPages: Bool {
         guard directoryVisible, activeDirectoryMode == .activity, activityResultsUsable, !activityClearConfirm,
-              !showingCompactReader, pendingBulkActivityRequest == nil,
+              !showingCompactReader, !hasPendingBulkInActivityScope,
               let request = directoryQueryState.owner?.requestID else { return false }
         return !directoryQueryState.attempt.isPending(request)
     }
@@ -262,7 +316,7 @@ extension Companion {
     }
 
     func activityDeletionPending(for item: ActivityItem) -> Bool {
-        pendingActivityDeletions.values.contains { $0.target.covers(item) }
+        pendingActivityMutations.values.contains { $0.target.covers(item) }
     }
 
     func canCopyActivity(_ item: ActivityItem) -> Bool {

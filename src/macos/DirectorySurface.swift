@@ -251,6 +251,7 @@ extension Companion {
         searchField.font = .systemFont(ofSize: CitoMetrics.rowText)
         searchField.setEntryPlaceholder(directorySearchPlaceholder)
         searchField.delegate = self
+        searchField.stringValue = directoryQuery
         searchField.searchShortcut = { [weak self] in self?.focusDirectorySearch() }
         searchBar.addSubview(searchField)
         directorySearchField = searchField
@@ -637,60 +638,62 @@ extension Companion {
         layoutBar(in: bar, insetLeft: 78, insetRight: 14, y: 9, height: 28, spacing: 4, leading: [track], flexible: search)
     }
 
-    private func prepareDirectoryMode(_ mode: DirectoryMode) {
-        guard activeDirectoryMode != mode else { return }
-        if mountedDirectoryMode == activeDirectoryMode { saveDirectoryViewport() }
-        directoryWarnings.removeAll()
-        directoryWarningKinds.removeAll()
-        activeDirectoryMode = mode
-        endDirectoryVisit()
-        directoryDirty = true
-    }
-
-    func switchDirectoryMode(_ mode: DirectoryMode) {
-        prepareDirectoryMode(mode)
-        refreshDirectoryViews()
-        queryDirectory()
+    func switchDirectoryMode(_ mode: DirectoryMode, configure: (inout WorkspaceNavigation.Scope) -> Void = { _ in }) {
+        enterWorkspace(mode, operation: "query_directory", configure: configure)
     }
 
     func openAvailableDirectory(hub: String) {
-        directoryQuery = ""
-        directorySearchField?.stringValue = ""
-        directoryHarnessFilter = .all
-        activeDirectoryScope = .all
-        if enabledDirectoryHubs.contains(hub) { directoryHub = hub }
-        openDirectoryPanel()
-        refreshDirectoryViews(resetDirectoryViewport: true)
+        openDirectoryPanel(resetViewport: true) {
+            $0.directory = .init(hub: hub)
+            $0.directoryHarnessFilter = .all
+            $0.activeDirectoryScope = .all
+        }
     }
 
     func focusDirectorySearch() {
-        // An explicit refocus targets an existing workspace, not a newly
-        // opened external picker. Keep that workspace open after copying.
-        guard !activityClearConfirm, (directoryPanel?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return }
-        previousFrontmostApp = nil
-        exitActivityReader()
-        (directorySearchField as? DirectorySearchField)?.focusForSearch()
-        layoutWorkspaceChrome()
+        enterWorkspace(activeDirectoryMode, operation: nil, focusSearch: true)
     }
 
-    func openDirectoryPanel(mode: DirectoryMode = .directory, returningTo application: NSRunningApplication? = nil) {
-        previousFrontmostApp = application
+    func openDirectoryPanel(mode: DirectoryMode = .directory, returningTo application: NSRunningApplication? = nil,
+                            focusSearch: Bool = false, resetViewport: Bool = false, firstActivityPage: Bool = false,
+                            configure: (inout WorkspaceNavigation.Scope) -> Void = { _ in }) {
+        enterWorkspace(mode, operation: "open_directory", returningTo: application, focusSearch: focusSearch,
+                       resetViewport: resetViewport, firstActivityPage: firstActivityPage, configure: configure)
+    }
+
+    private func enterWorkspace(_ mode: DirectoryMode, operation: String?, returningTo application: NSRunningApplication? = nil,
+                                focusSearch: Bool = false, resetViewport: Bool = false, firstActivityPage: Bool = false,
+                                configure: (inout WorkspaceNavigation.Scope) -> Void = { _ in }) {
+        guard !activityClearConfirm, (directoryPanel?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return }
+        let opening = operation == "open_directory"
+        if opening || focusSearch { previousFrontmostApp = application }
+        var scope = workspaceNavigation.scope
+        let previousMode = scope.activeDirectoryMode
+        let revision = workspaceNavigation.scopeRevision
+        scope.activeDirectoryMode = mode
+        configure(&scope)
         ensureDirectoryPanel()
-        if !directoryVisible || activeDirectoryMode != mode {
-            prepareDirectoryMode(mode)
-            dismissActivityBulkConfirmation()
-            directoryVisible = true
-            refreshDirectoryViews()
-            updateDirectoryFacetStyles()
+        if previousMode != mode || !scope.search.query.utf8.elementsEqual(directoryQuery.utf8) {
+            if directorySearchField?.currentEditor() != nil { directoryPanel?.makeFirstResponder(nil) }
+            directorySearchField?.stringValue = scope.search.query
         }
-        updateDirectoryShortcuts()
-        queryDirectory(op:"open_directory")
-        if !headless, let window = directoryPanel {
+        selectWorkspace(scope)
+        if !directoryVisible || revision != workspaceNavigation.scopeRevision || resetViewport {
+            directoryVisible = true
+            if resetViewport { directoryViewports[mode] = nil }
+            refreshDirectoryViews(resetDirectoryViewport: resetViewport)
+        }
+        if let operation { queryDirectory(op: operation, activityOffset: firstActivityPage ? 0 : nil) }
+        if opening && !headless, let window = directoryPanel {
             presentPanel(window) { [weak self] in
                 guard let self else { return nil }
-                if self.composerState.draft != nil, let field = self.composerInputField { return field }
-                return self.directorySearchField
+                return focusSearch || composerState.draft == nil ? directorySearchField : composerInputField
             }
+        }
+        if focusSearch {
+            exitActivityReader()
+            (directorySearchField as? DirectorySearchField)?.focusForSearch()
+            layoutWorkspaceChrome()
         }
     }
 

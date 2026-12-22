@@ -4,16 +4,32 @@ struct WorkspaceNavigation {
     struct Scope: Equatable {
         var activeDirectoryMode: DirectoryMode = .directory
         var activeActivityFilter: ActivityFilter = .me
-        var directoryQuery: String = ""
+        struct Search: Equatable {
+            var hub = ""
+            var query = ""
+
+            static func == (lhs: Self, rhs: Self) -> Bool {
+                lhs.hub == rhs.hub && lhs.query.utf8.elementsEqual(rhs.query.utf8)
+            }
+        }
+
+        var directory = Search()
+        var activity = Search()
         var activeDirectoryScope: DirectoryScopeFilter = .all
         var directoryHarnessFilter: DirectoryHarnessSelection = .all
-        var directoryHub: String = ""
 
-        static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.activeDirectoryMode == rhs.activeDirectoryMode && lhs.activeActivityFilter == rhs.activeActivityFilter &&
-                lhs.directoryQuery.utf8.elementsEqual(rhs.directoryQuery.utf8) &&
-                lhs.activeDirectoryScope == rhs.activeDirectoryScope && lhs.directoryHarnessFilter == rhs.directoryHarnessFilter &&
-                lhs.directoryHub == rhs.directoryHub
+        var search: Search {
+            get { activeDirectoryMode == .activity ? activity : directory }
+            set {
+                if activeDirectoryMode == .activity { activity = newValue }
+                else { directory = newValue }
+            }
+        }
+
+        func matchesActiveSelection(_ other: Self) -> Bool {
+            guard activeDirectoryMode == other.activeDirectoryMode, search == other.search else { return false }
+            if activeDirectoryMode == .activity { return activeActivityFilter == other.activeActivityFilter }
+            return activeDirectoryScope == other.activeDirectoryScope && directoryHarnessFilter == other.directoryHarnessFilter
         }
     }
     private(set) var scope = Scope()
@@ -51,7 +67,7 @@ struct WorkspaceNavigation {
         guard scope != requested else { return nil }
         var next = self
         next.scope = requested
-        next.scopeRevision += 1
+        if !scope.matchesActiveSelection(requested) { next.scopeRevision += 1 }
         return next
     }
 }
@@ -120,11 +136,11 @@ struct ActivityProjection {
         let scope = navigation.scope
         let hub = frame.activity_hub ?? ""
         let query = frame.activity_query ?? ""
-        guard let items = frame.activity, hub == scope.directoryHub else { return nil }
+        guard scope.activeDirectoryMode == .activity, let items = frame.activity, hub == scope.activity.hub else { return nil }
         // Legacy frames without these coordinates can only supply all-Hubs history.
         if frame.activity_hub != nil {
             guard frame.activity_filter == scope.activeActivityFilter.rawValue,
-                  query.utf8.elementsEqual((scope.activeDirectoryMode == .activity ? scope.directoryQuery : "").utf8) else {
+                  query.utf8.elementsEqual(scope.activity.query.utf8) else {
                 return nil
             }
         }
@@ -295,30 +311,38 @@ extension Companion {
     private func selectWorkspace<Value>(_ key: WritableKeyPath<WorkspaceNavigation.Scope, Value>, _ value: Value) {
         var scope = workspaceNavigation.scope
         scope[keyPath: key] = value
-        guard let next = workspaceNavigation.selecting(scope) else { return }
-        let changedHub = next.scope.directoryHub != workspaceNavigation.scope.directoryHub
-        let changedMode = next.scope.activeDirectoryMode != workspaceNavigation.scope.activeDirectoryMode
+        selectWorkspace(scope)
+    }
+
+    func selectWorkspace(_ requested: WorkspaceNavigation.Scope) {
+        var scope = requested
+        let enabled = enabledDirectoryHubs
+        scope.directory.hub = clampedWorkspaceHub(scope.directory.hub, enabled: enabled)
+        scope.activity.hub = clampedWorkspaceHub(scope.activity.hub, enabled: enabled)
+        let changedMode = scope.activeDirectoryMode != activeDirectoryMode
+        if changedMode, mountedDirectoryMode == activeDirectoryMode { saveDirectoryViewport() }
+        let previous = workspaceNavigation
+        guard let next = previous.selecting(scope) else { return }
         workspaceNavigation = next
+        guard next.scopeRevision != previous.scopeRevision else { return }
         directoryQueryState.coverage = nil
-        if changedHub {
+        if changedMode || next.scope.search.hub != previous.scope.search.hub {
+            directoryWarnings = []
+            directoryWarningKinds = [:]
             endDirectoryVisit()
             directoryDirty = true
-        } else if !changedMode {
-            // Mode changes already begin a new visit in the mounted view.
+        } else {
             resetDirectoryActionContext()
         }
     }
-    var activeDirectoryMode: DirectoryMode {
-        get { workspaceNavigation.scope.activeDirectoryMode }
-        set { selectWorkspace(\.activeDirectoryMode, newValue) }
-    }
+    var activeDirectoryMode: DirectoryMode { workspaceNavigation.scope.activeDirectoryMode }
     var activeActivityFilter: ActivityFilter {
         get { workspaceNavigation.scope.activeActivityFilter }
         set { selectWorkspace(\.activeActivityFilter, newValue) }
     }
     var directoryQuery: String {
-        get { workspaceNavigation.scope.directoryQuery }
-        set { selectWorkspace(\.directoryQuery, newValue) }
+        get { workspaceNavigation.scope.search.query }
+        set { selectWorkspace(\.search.query, newValue) }
     }
     var activeDirectoryScope: DirectoryScopeFilter {
         get { workspaceNavigation.scope.activeDirectoryScope }
@@ -329,8 +353,8 @@ extension Companion {
         set { selectWorkspace(\.directoryHarnessFilter, newValue) }
     }
     var directoryHub: String {
-        get { workspaceNavigation.scope.directoryHub }
-        set { selectWorkspace(\.directoryHub, newValue) }
+        get { workspaceNavigation.scope.search.hub }
+        set { selectWorkspace(\.search.hub, newValue) }
     }
     var directoryViewports: [DirectoryMode: DirectoryViewport] {
         get { workspaceNavigation.viewports }
@@ -603,16 +627,13 @@ extension Companion {
     func updateActivity(_ frame: Frame) -> Bool {
         guard let (next, changed) = activityProjection.applying(frame, in: workspaceNavigation) else { return false }
         activityProjection = next
-        guard activeDirectoryMode == .activity, activityResultsUsable else { return changed }
-        // Even a byte-identical page can confirm that a timed-out target survived.
+        guard activityResultsUsable, (next.activityOffset ?? 0) == 0 else { return changed }
+        // A first page supplies a fresh fence for this Hub, even if its rows did not change.
         var resumed = false
-        for (request, deletion) in pendingActivityDeletions {
-            guard case .awaitingRefresh(let minimum) = deletion.phase, directoryQueryState.attempt.querySeq >= minimum,
-                  serverActivityHub.isEmpty || serverActivityHub == deletion.target.hub else { continue }
-            pendingActivityDeletions.removeValue(forKey: request)
-            if request == pendingBulkActivityRequest { pendingBulkActivityRequest = nil }
-            if request == latestDirectoryActionRequestId { directoryActionOwner = nil }
-            if request == directoryActionNotice?.owner?.requestID { directoryActionNotice = nil }
+        for (request, mutation) in pendingActivityMutations {
+            guard let minimum = mutation.refreshSequence(coveredBy: serverActivityHub),
+                  directoryQueryState.attempt.querySeq >= minimum else { continue }
+            retireActivityMutation(request)
             resumed = true
         }
         return changed || resumed

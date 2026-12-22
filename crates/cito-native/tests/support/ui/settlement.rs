@@ -475,6 +475,16 @@ c.testUnavailableGlobalHotKey = nil
 c.setGlobalHotKeyBinding(custom)
 receive()
 precondition(c.activeGlobalHotKeyBinding == custom)
+c.openMenuInbox()
+receive() // real Activity query result, with both bulk commands available
+let listActions = c.directoryFacetControls["activity_list_actions"]!
+let tracked = listActions.menu!.items.first { $0.title == "Mark All Read" }!
+precondition(tracked.isEnabled)
+c.updateDirectoryQuery("No matching messages")
+// AppKit can dispatch the item from the menu that was already tracking.
+precondition(NSApp.sendAction(tracked.action!, to: tracked.target, from: tracked))
+precondition(c.confirmationSheet == nil)
+precondition(c.directoryActionNotice?.message == "The activity scope changed. Review it and confirm again.")
 defaults.set(legacy, forKey: key)
 c.recordingGlobalHotKey = true
 c.emit(["op":"setup_disconnect_all","purge_data":true])
@@ -586,6 +596,27 @@ print(String(decoding: try JSONSerialization.data(withJSONObject: ["op":"observe
     f.send(p, peer);
     assert!(action("listen_session", 4).get("title").is_none());
     f.send(p, receipt(&action("set_global_shortcut", 2)));
+    let sender = f.provider("delivered_unconfirmed");
+    f.tool(
+        "cito_send",
+        json!({"to":"@self","message":"Review"}),
+        sender,
+    );
+    wait(|| f.snapshot()["unread_count"] == 1);
+    f.send(p, f.action_ok(action("open_directory", 1)));
+    let matching_queries = || {
+        f.frames_for(p, "query_directory")
+            .filter(|frame| frame["mode"] == "activity" && frame["query"] == "No matching messages")
+            .collect::<Vec<_>>()
+    };
+    wait(|| {
+        assert!(!f.exited(p), "{}", f.output(p, true));
+        matching_queries().len() >= 2
+    });
+    let queries = matching_queries();
+    assert_eq!(queries.len(), 2);
+    assert_ne!(queries[0]["request_id"], queries[1]["request_id"]);
+    assert_eq!(f.frames_for(p, "mark_activity_read").count(), 0);
     let before = read_json(&f.config);
     assert!(before["global_shortcut"].is_object());
     assert_eq!(before["launch_at_login"], true);

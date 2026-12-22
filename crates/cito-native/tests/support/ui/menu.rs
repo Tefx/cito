@@ -21,7 +21,7 @@ fn single_line_entrances_and_available_updates_fit_the_menu_in_both_appearances(
                 "open_activity",
                 "Inbox",
                 "tray",
-                "Inbox (⌘2 in the Cito menu)",
+                "Inbox across All Hubs (⌘2 in the Cito menu)",
             ),
             (
                 "open_directory",
@@ -697,7 +697,7 @@ fn real_anonymous_denial_keeps_menu_diagnostic_and_status_button_actionable() {
     assert_eq!(
         denied["button_tooltip"],
         format!(
-            "Cito · Hub connection needs attention · {} online across Hubs",
+            "Cito · Hub connection needs attention · Personal inbox active · {} online across Hubs",
             denied["network_online_count"]
         )
     );
@@ -3827,7 +3827,7 @@ fn connection_status_ignores_search_counts_and_reports_nonselected_listeners() {
 
     frame["directory_online_count"] = json!(5);
     frame["listeners"] = json!([]);
-    send_ui_fixture(&f, p, frame);
+    send_ui_fixture(&f, p, frame.clone());
     let idle = inspect(&f, p);
     assert_eq!(
         idle["button_tooltip"],
@@ -3838,6 +3838,36 @@ fn connection_status_ignores_search_counts_and_reports_nonselected_listeners() {
     assert_eq!(
         idle.directory("directory_summary")["text"],
         "0 shown · 0 matched · 0 online"
+    );
+
+    frame["hubs"][0]["human_paused"] = json!(true);
+    frame["hubs"][1]["human_availability"] = json!("ACTIVE");
+    send_ui_fixture(&f, p, frame.clone());
+    let mixed = inspect(&f, p);
+    let entrance = mixed.menu("open_activity");
+    assert_eq!(
+        entrance["tooltip"],
+        "Inbox across All Hubs (⌘2 in the Cito menu)"
+    );
+    assert_eq!(entrance["accessibility_help"], entrance["tooltip"]);
+    assert_eq!(
+        mixed["button_tooltip"],
+        "Cito · Inbox paused on some Hubs · Personal inbox active · 5 online across Hubs"
+    );
+    for hub in ["work", "personal"] {
+        f.send(
+            p,
+            json!({"op":"test_pick","id":"menu_hub_picker","choice":hub}),
+        );
+        let selected = inspect(&f, p);
+        assert_eq!(selected.menu("menu_hub_picker")["selected_id"], hub);
+        assert_eq!(selected["button_tooltip"], mixed["button_tooltip"]);
+    }
+    frame["hubs"][1]["human_availability"] = json!("OFFLINE");
+    send_ui_fixture(&f, p, frame);
+    assert_eq!(
+        inspect(&f, p)["button_tooltip"],
+        "Cito · Inbox paused · 5 online across Hubs"
     );
 }
 

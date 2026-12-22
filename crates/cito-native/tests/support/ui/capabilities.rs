@@ -47,7 +47,7 @@ fn inbox_bulk_uses_established_hubs_and_preserves_legacy_counts() {
     assert_eq!(signed_out["principal_id"], "none#alice");
     assert_eq!(signed_out["established"], false);
     let ui = start(&f);
-    f.send(ui, snapshot);
+    f.send(ui, snapshot.clone());
     control(&f, ui, "open_activity");
     // Compare current and legacy count fields against the same real Hub projection.
     let mut page = json!({"op":"directory","peers":[],"activity":[],"activity_total":3,"activity_unread_count":3,
@@ -82,6 +82,28 @@ fn inbox_bulk_uses_established_hubs_and_preserves_legacy_counts() {
         detail.contains("Mark 1 unread") && detail.contains("Skipped: 2 unread"),
         "{detail}"
     );
+    page["activity_bulk"] = json!({"version":1,"skipped_unread_count":3});
+    send_fixture(&f, ui, page.clone());
+    let skipped = inspect(&f, ui).directory("activity_list_actions");
+    assert_eq!(skipped["enabled"], false);
+    for item in skipped["options"].as_array().unwrap() {
+        assert_eq!(item["enabled"], false);
+        assert!(item["accessibility_help"]
+            .as_str()
+            .unwrap()
+            .contains("3 unread on inactive Hubs"));
+    }
+    assert!(skipped["tooltip"]
+        .as_str()
+        .unwrap()
+        .contains("mark retained messages read individually"));
+    page["activity_bulk"] = json!({"version":1,"mark_read_snapshot":"wrong-authority","mark_read_count":1,
+        "mark_read_accounts":[{"hub":"work","user":"alice","principal_id":signed_out["principal_id"]}]});
+    send_fixture(&f, ui, page.clone());
+    assert_eq!(
+        inspect(&f, ui).directory("activity_list_actions")["options"][0]["enabled"],
+        false
+    );
     page["activity_bulk"] = json!({"version":1,"mark_read_snapshot":"legacy"});
     send_fixture(&f, ui, page);
     let legacy = confirm();
@@ -90,6 +112,41 @@ fn inbox_bulk_uses_established_hubs_and_preserves_legacy_counts() {
         "{legacy}"
     );
     assert_eq!(f.frames_for(ui, "mark_activity_read").count(), 0);
+
+    // Retained history from an earlier sign-in is a real local row, even
+    // though this live OIDC Hub has not established an account.
+    let store = f.db("state.sqlite");
+    let principal = format!("{issuer}#alice");
+    store.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,hub_url,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status) VALUES('work','inbox',?,?,'alice','device','desktop','human','default','','Inbox','','self','ACTIVE')", &[json!(principal),json!(issuer)]).unwrap();
+    store.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,held_reason,hub_url,principal_id) VALUES('work','retained','inbox',1,1,'bob','desktop','Review','Ready','now',1,'STORED_PASSIVE','fenced_before_dispatch',?,?)", &[json!(issuer),json!(principal)]).unwrap();
+    control(&f, ui, "act_filter:all");
+    let page = f.action_ok(settlement::latest(&f, ui, "query_directory"));
+    let row = &page["activity"][0];
+    assert_eq!(row["signal_id"], "retained");
+    assert!(row["row_generation"].is_string());
+    assert_eq!(page["activity_bulk"]["skipped_unread_count"], 1);
+    assert!(page["activity_bulk"]["mark_read_snapshot"].is_null());
+    f.send(ui, page.clone());
+    assert_eq!(
+        inspect(&f, ui).directory("mark_read_activity:work:retained")["enabled"],
+        true
+    );
+    super::directory::directory_command(&f, ui, "activity_row:work:retained", "Mark Read");
+    let ack = settlement::latest(&f, ui, "ack_signals");
+    assert_eq!(ack["hub"], "work");
+    assert_eq!(ack["signal_id"], "retained");
+    assert_eq!(ack["expected_row_generation"], row["row_generation"]);
+    f.action_ok(ack);
+    f.send(ui, f.snapshot());
+    let settled = f.action_ok(settlement::latest(&f, ui, "query_directory"));
+    assert_ne!(settled["request_id"], page["request_id"]);
+    assert_eq!(settled["activity_total"], 1);
+    assert_eq!(settled["unread_count"], 0);
+    f.send(ui, settled);
+    assert!(inspect(&f, ui)
+        .directory("mark_read_activity:work:retained")
+        .is_null());
+    assert_eq!(f.frames_for(ui, "clear_activity_history").count(), 0);
 }
 
 #[test]

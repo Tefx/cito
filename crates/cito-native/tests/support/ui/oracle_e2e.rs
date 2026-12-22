@@ -2013,6 +2013,13 @@ fn daemon_inbox_bulk_leaves_disabled_hub_rows_unread_and_visible() {
     let list = unavailable.directory("activity_list_actions");
     assert_eq!(list["options"][0]["enabled"], false);
     assert_eq!(list["options"][1]["enabled"], false);
+    for help in [&list["tooltip"], &list["options"][0]["accessibility_help"]] {
+        assert!(help.as_str().unwrap().contains("1 unread on inactive Hubs"));
+        assert!(help
+            .as_str()
+            .unwrap()
+            .contains("mark retained messages read individually"));
+    }
     let help = &list["options"][1]["accessibility_help"];
     assert!(help
         .as_str()
@@ -2022,7 +2029,10 @@ fn daemon_inbox_bulk_leaves_disabled_hub_rows_unread_and_visible() {
     let control_view = unavailable.directory(guidance);
     assert_eq!(control_view["accessibility_element"], true);
     assert_eq!(control_view["accessibility_role"], "AXButton");
-    assert_eq!(control_view["accessibility_help"], *help);
+    assert!(help
+        .as_str()
+        .unwrap()
+        .ends_with(control_view["accessibility_help"].as_str().unwrap()));
     assert_eq!(control_view["hidden"], false);
     assert_eq!(control_view["can_become_key_view"], true);
     f.send(ui, json!({"op":"test_focus_field","id":"directory_table"}));
@@ -2037,7 +2047,10 @@ fn daemon_inbox_bulk_leaves_disabled_hub_rows_unread_and_visible() {
         ui,
         json!({"op":"test_directory_key","key":"space","via":"responder"}),
     );
-    assert_eq!(inspect(&f, ui).directory("details_text")["text"], *help);
+    assert_eq!(
+        inspect(&f, ui).directory("details_text")["text"],
+        control_view["accessibility_help"]
+    );
     control(&f, ui, "details_done");
     let settled = rows();
     assert_eq!(settled[0]["hub"], "local");
@@ -3487,7 +3500,10 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     assert!(s["button_tooltip"].as_str().unwrap().contains("unread"));
     let activity = s.menu("open_activity");
     assert_eq!(activity["accessibility_label"], "Inbox, 2 unread");
-    assert_eq!(activity["tooltip"], "Inbox (⌘2 in the Cito menu)");
+    assert_eq!(
+        activity["tooltip"],
+        "Inbox across All Hubs (⌘2 in the Cito menu)"
+    );
     assert_eq!(s.menu("activity_unread_badge")["text"], "2");
     assert!(s["button_accessibility_label"]
         .as_str()
@@ -3604,7 +3620,7 @@ fn activity_clear_confirmation_and_dynamic_accessibility() {
     send_fixture(
         &f,
         p,
-        json!({"op":"directory","peers":[],"activity":[],"activity_total":0,"activity_filter":"all","activity_query":"Build passed on"}),
+        json!({"op":"directory","peers":[],"activity":[],"activity_total":0,"activity_filter":"all","activity_query":"Build passed on","unread_count":0}),
     );
     control(&f, p, "act_reset_search");
     let reset = inspect(&f, p);
@@ -8764,7 +8780,7 @@ fn assert_row(cycle: &mut ClosedLoop<'_>, state: HubMatrixState) {
                 && if state == HubMatrixState::Connected {
                     s["directory_selected_activity"]["hub"] == "work"
                 } else {
-                    s.directory("act_empty_open_channels")["text"] == "Configure Human Channels…"
+                    s.directory("act_empty_show_all_hubs")["text"] == "Show All Hubs"
                 }
         });
         assert_eq!(act["semantic_violations"], json!([]));

@@ -86,12 +86,11 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     }
     var directoryActionOwner: DiagnosticOwner?
     var latestDirectoryActionRequestId: String? { directoryActionOwner?.requestID }
-    var pendingBulkActivityRequest: String? {
+    var pendingActivityMutations: [String: PendingActivityMutation] = [:] {
         didSet {
             if let control = directoryFacetControls["activity_list_actions"] { updateActivityBulkMenu(control) }
         }
     }
-    var pendingActivityDeletions: [String: PendingActivityDeletion] = [:]
     let directoryActionOps = ["clear_activity_history", "ack_signals", "copy_activity_message", "read_activity_message",
                               "mark_activity_read", "clear_activity_history_protected"]
     var directoryWarningLabel: NSTextField?

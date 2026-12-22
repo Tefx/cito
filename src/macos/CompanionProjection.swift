@@ -381,7 +381,6 @@ extension Companion {
             if let discovery = frame.discovery { self.discovery = discovery }
             // Only state carries the unfiltered network count; Directory replies are query-scoped.
             let onlineCount = frame.directory_online_count ?? networkOnlineCount
-            let networkCountChanged = onlineCount != networkOnlineCount
             let nextUnread = frame.unread_count ?? unreadCount
             let previouslyShowHub = showDirectoryRowHub
             let previousDirectoryHubs = enabledDirectoryHubs
@@ -392,7 +391,6 @@ extension Companion {
                 let replacement = settingsChanges.contains(hub) ? nextSettings?.hubs.first { $0.name == hub } : h.first { $0.name == hub }
                 retireAuthority(hub, replacement: replacement)
             }
-            let listenerRowsChanged = l != listeners
             let directoryChange = frame.directory_revision.map { revision in
                 let previous = workspaceNavigation.directoryRevision ?? DirectoryRevision(order: previousDirectoryHubs, by_hub: [:])
                 workspaceNavigation.directoryRevision = revision
@@ -402,6 +400,9 @@ extension Companion {
                 // The same picker and text may now select a different route.
                 directoryProjectionRevision = nil
                 listenAndCompose = nil
+            }
+            let activityAuthoritiesChanged = !h.elementsEqual(hubs) {
+                $0.name == $1.name && $0.hasEstablishedAuthority == $1.hasEstablishedAuthority
             }
             let readinessChanged = !h.elementsEqual(hubs) {
                 $0.name == $1.name && $0.readiness == $1.readiness && $0.profile_generation == $1.profile_generation
@@ -423,7 +424,9 @@ extension Companion {
                 updateDirectoryWarnings()
             }
             showStateBanner()
-            if !directoryHub.isEmpty && !enabledDirectoryHubs.contains(directoryHub) { directoryHub = "" }
+            let previousScopeRevision = workspaceNavigation.scopeRevision
+            selectWorkspace(workspaceNavigation.scope)
+            let hubFilterClamped = workspaceNavigation.scopeRevision != previousScopeRevision
             if previouslyShowHub != showDirectoryRowHub { directoryDirty = true }
             let directoryHubsChanged = previousDirectoryHubs != enabledDirectoryHubs
             if (previousDirectoryHubs.count > 1) != (enabledDirectoryHubs.count > 1) {
@@ -457,12 +460,14 @@ extension Companion {
                 hasRenderedState = true
                 rebuild(preservingEditor: true)
             } else if activityChanged { refreshMenuActivity() }
-            else if listenerRowsChanged || networkCountChanged { updateStatusItem() }
+            else { updateStatusItem() }
             if directoryDirty || directoryHubsChanged || activityChanged { refreshDirectoryViews() }
+            else if activityAuthoritiesChanged, activeDirectoryMode == .activity,
+                    let control = directoryFacetControls["activity_list_actions"] { updateActivityBulkMenu(control) }
             let directoryNeedsRefresh = activeDirectoryMode == .directory && directoryChange != .unchanged
             let scopedAuthorityChanged = authorityChanges.contains(where: watch.includes)
             if directoryVisible {
-                if scopedAuthorityChanged || activityNeedsRefresh || directoryNeedsRefresh {
+                if hubFilterClamped || scopedAuthorityChanged || activityNeedsRefresh || directoryNeedsRefresh {
                     queryDirectory()
                 } else if readinessChanged {
                     // Local recovery controls and an open draft follow connectivity
@@ -516,6 +521,8 @@ extension Companion {
                 directoryMatchedCount = matched
                 scopedDirectoryOnlineCount = online
             }
+            // Continuations freeze activity_unread_count, not unread_count. The
+            // daemon counts the latter live across Hubs, even on a scoped page.
             if let u = frame.unread_count { unreadCount = u }
             if directoryDirty || rowsChanged || warningsChanged { refreshDirectoryViews(resetDirectoryViewport: selectorChanged) }
             else if activeDirectoryMode == .activity {

@@ -160,7 +160,6 @@ extension Companion: NSPopoverDelegate {
         Dictionary(grouping: listeners.filter { $0.harness != "human" && (hub.isEmpty || $0.hub == hub) }, by: \.harness)
             .values.reduce(0) { $0 + Set($1.map { OpaqueString(wrappedValue: $0.session_id) }).count }
     }
-    var humanListening: Bool { hubs.first { $0.name == effectiveTargetHub }?.human_availability == "ACTIVE" }
 
     #if CITO_HEADLESS_ORACLE
     func statusColor(_ status: String) -> NSColor { HubReadiness(status: status).color }
@@ -348,12 +347,13 @@ extension Companion: NSPopoverDelegate {
         let warning = hubs.contains(where: needsAttention)
         let count = uniqueSessionCount()
         let icon: StatusIconState = warning ? .warning : (count > 0 || unreadCount > 0) ? .active : .idle
-        let paused = hubs.first { $0.name == effectiveTargetHub }?.human_paused == true
+        let listening = hubs.contains { $0.enabled && $0.human_paused != true && $0.human_availability == "ACTIVE" }
+        let paused = hubs.contains { $0.enabled && $0.human_paused == true }
         let detail = [warning ? "Hub connection needs attention" : nil,
-                      paused ? "Inbox paused" : nil,
+                      paused ? (listening ? "Inbox paused on some Hubs" : "Inbox paused") : nil,
+                      listening ? "Personal inbox active" : nil,
                       count > 0 ? "\(count) session\(count == 1 ? "" : "s") listening"
-                        : humanListening && !paused ? "Personal inbox active"
-                        : !warning && !paused ? "Not listening" : nil,
+                        : !warning && !paused && !listening ? "Not listening" : nil,
                       unreadCount > 0 ? "\(unreadCount) unread" : nil,
                       "\(networkOnlineCount) online across Hubs"]
             .compactMap { $0 }.joined(separator: " · ")
@@ -545,8 +545,7 @@ extension Companion: NSPopoverDelegate {
             ("open_directory", "Quick Search", "magnifyingglass", { [weak self] in
                 guard let self, self.confirmationSheet == nil else { return }
                 self.closeStatusPopover()
-                self.openDirectoryPanel()
-                self.focusDirectorySearch()
+                self.openDirectoryPanel(focusSearch: true)
             }),
             ("open_settings", "Settings", "gearshape", { [weak self] in self?.openSettingsShortcut() })
         ]
@@ -579,7 +578,6 @@ extension Companion: NSPopoverDelegate {
             button.style = .subtleHeader
             button.pressed = action
             row.addSubview(button)
-            if id == "open_activity" { button.setHelp("Inbox (⌘2 in the Cito menu)") }
             if id == "open_settings" { button.setHelp("Settings (⌘, in Cito)") }
         }
         row.addSubview(separator(NSRect(x: CitoMetrics.menuInset, y: 0, width: CitoMetrics.menuRailWidth, height: 1)))
@@ -738,6 +736,7 @@ extension Companion: NSPopoverDelegate {
     private func configureMenuUnreadBadge(in button: MenuControl) {
         button.inlineBadge?.stringValue = unreadCount > 99 ? "99+" : unreadCount > 0 ? String(unreadCount) : ""
         button.inlineBadge?.isHidden = unreadCount <= 0
+        button.setHelp(hubs.count > 1 ? "Inbox across All Hubs (⌘2 in the Cito menu)" : "Inbox (⌘2 in the Cito menu)")
         button.setAccessibilityLabel("Inbox, \(unreadCount) unread")
     }
 
@@ -938,7 +937,7 @@ extension Companion: NSPopoverDelegate {
             else if humanHub?.human_paused == true { subtitleText = "Inbox paused" }
             else if humanHub?.error != nil { subtitleText = "Hub needs attention" }
             else if hubCounts.active > 0 { subtitleText = "Sessions listening" }
-            else if humanListening { subtitleText = "Personal inbox active" }
+            else if humanHub?.human_availability == "ACTIVE" { subtitleText = "Personal inbox active" }
             else { subtitleText = "Not listening" }
             let limit: CGFloat = showsMenuHubControls ? 140 : CitoMetrics.menuWidth - CitoMetrics.menuInset - subtitleX
             let font = NSFont.systemFont(ofSize: CitoMetrics.supportingBodyText)
@@ -1801,7 +1800,13 @@ extension Companion: NSPopoverDelegate {
     @objc func openMenuInbox() {
         guard confirmationSheet == nil else { return }
         closeStatusPopover()
-        openDirectoryPanel(mode: .activity)
+        openDirectoryPanel(mode: .activity, firstActivityPage: true) { scope in
+            let constrained = !scope.activity.hub.isEmpty || !scope.activity.query.trimmedWhitespace.isEmpty
+            if unreadCount > 0, activityResultsUsable ? activityUnreadCount == 0 : constrained {
+                scope.activity = .init()
+                scope.activeActivityFilter = .unread
+            }
+        }
     }
     @objc func openSettingsShortcut() { closeStatusPopover(); openSettingsPanel() }
 }
