@@ -95932,7 +95932,7 @@ phases:
   - id: v120.macos-inbox-ui
     name: 'Wave 2B: macOS AppKit Companion Scope Decoupling, Bulk Availability, Tooltips
       & Settlement Closure (B2-1..B2-3, B1-1, B1-3..B1-6)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - src/macos/WorkspaceState.swift\n    - src/macos/DirectorySurface.swift\n\
       \    - src/macos/DirectorySurfaceActivity.swift\n    - src/macos/DirectorySurfaceFacets.swift\n\
@@ -96031,6 +96031,28 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-22T04:43:25.258865Z'
+    done_at: '2026-12-22T05:15:16.934719+00:00'
+    evidence: "- Commit SHA: `a2a42428593f70122dcd0829d040676c2bcaa93d` (rebased cleanly\
+      \ from `a3329172` onto `36031390`/`a9d51991`, zero conflicts, fast-forwarded\
+      \ onto `ux/experience-rebuild`; worktree & branch removed, `RECLAIMED_KB=1681612`,\
+      \ CodeGraph synced 19 files). 18 files changed, +630/-226, 0 blocked paths touched.\n\
+      - Scope closed (`B2-1/Swift`, `B2-2`, `B2-3`, `B1-1/Swift`, `B1-3`, `B1-4/Swift`,\
+      \ `B1-5`, `B1-6`):\n  - Independent Directory vs Activity Hub filters & searches\
+      \ through one canonical workspace entry transition; menu Inbox opens at page\
+      \ 0 falling back to `All Hubs → Unread` when saved view hides unread; hidden\
+      \ Hub picker clamping & non-`\"All caught up\"` empty state with `\"Show All\
+      \ Hubs\"`.\n  - Shared `bulkActionAvailability(_:)` drives both bulk menu enablement\
+      \ and confirmation; dead `activityOffset == nil` fallback removed; stale menu\
+      \ clicks show notice and refresh; timed-out clears no longer wedge unrelated\
+      \ Hubs or survive Hub retirement.\n  - Explicit skipped-Hub explanation on `List\
+      \ Actions…` / disabled bulk items; individual non-destructive `Mark Read` preserves\
+      \ `row_generation` fence (incl. retained rows on disabled/unestablished Hubs).\n\
+      \  - Global status-item tooltip reports all-Hub Inbox state independently of\
+      \ selected Hub; `\"All Hubs\"` clarified on `open_activity` tooltip when `hubs.count\
+      \ > 1`; pagination keeps global unread badge live.\n- Verification receipts:\
+      \ both Swift `-O -warnings-as-errors` typechecks PASS, native UI suites **283\
+      \ passed, 0 failed, 1 ignored** (opt-in screenshot generator), `git diff --check`\
+      \ & scoped `rustfmt --check` PASS."
   - id: v120.consolidate
     name: 'Wave 3: Cross-Track Integration, 0.32.0 Binary Staging & Full Consolidation
       Barrier'
