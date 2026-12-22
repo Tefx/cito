@@ -96183,6 +96183,7 @@ phases:
     - v120.consolidate
     - v120.fix-gate-1
     - v120.fix-gate-2
+    - v120.fix-gate-3
     agent: gate-reviewer
   - id: v120.fix-gate-1
     name: 'Wave 4 Repair: Close Gate Findings F1 (Rolling-Upgrade Reply ACK), F2 (Activity
@@ -96478,3 +96479,116 @@ phases:
       \ SQLite stores, clean exit).\n  8. `syn` AST delta (`8.524s`): **0 added/removed\
       \ edges, 0 new cycles, 0 cyclic core SCCs** on macOS (98 modules) & Linux (95\
       \ modules)."
+  - id: v120.fix-gate-3
+    name: 'Wave 4 Repair 3: Close Gate Finding INV5-OPTIONAL-PARENT-METADATA (Optional
+      parent_seq Receiver & Stream Compatibility) + Restage 0.32.0'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/state/activity.rs\n\
+      \    - crates/cito-native/src/core/receiver.rs\n    - crates/cito-native/src/core/hub/rpc.rs\n\
+      \    - crates/cito-native/src/core/hub/streams.rs\n    - crates/cito-native/src/core/state_tests.rs\n\
+      \    - crates/cito-native/src/core/receiver_tests.rs\n    - crates/cito-native/src/core/hub/regression_tests.rs\n\
+      \    - crates/cito-native/tests/hub/cases.rs\n    - bin/cito-native-darwin-arm64\n\
+      \    - bin/cito-ui-darwin-arm64\n    - plugins/*/bin/*\n  blocked_paths:\n \
+      \   - plan.yaml\n    - crates/cito-native/Cargo.toml\n    - packaging/homebrew/**\n\
+      \    - site/**\n\n[REQUIRES_SKILL: dse-closure]\nDeliver:\nClose the sole remaining\
+      \ MUST_FIX regression from v120.gate (PHASE_GATE / DELTA at 26c513f8, /tmp/cito-v120-gate.delta-26c513f8.report.json),\
+      \ restage 0.32.0 release binaries, and pass the verification barrier on ux/experience-rebuild\
+      \ (product version 0.32.0 unchanged):\n\n1. [INV5-OPTIONAL-PARENT-METADATA |\
+      \ INV-5 — Preserve legacy/peer message bodies with invalid optional parent_seq\
+      \ & align structured parent_seq write/read admission]\n   - Problem: fits_inbox\
+      \ (crates/cito-native/src/core/state.rs:164-170) rejects messages carrying optional\
+      \ invalid/non-positive parent_seq (e.g., parent_seq: 0, previously ignored extra\
+      \ field on raw js_publish), causing LocalState::admit (state.rs:585-644) to\
+      \ drop the message body (Ok(false)) while receiver.rs:284-351 still records\
+      \ a durable transport consumer_ack (hub/rpc.rs:723-761). Both predecessor and\
+      \ current Hubs accept and persist such js_publish messages (hub/rpc.rs:553-609,\
+      \ hub/streams.rs:206-338), so an otherwise valid message body silently disappears\
+      \ from the recipient's inbox while carrying a transport ACK and no business\
+      \ ACK.\n   - Surfaces:\n     - crates/cito-native/src/core/state.rs (fits_inbox\
+      \ & admit: never drop a valid message body solely because optional parent_seq\
+      \ cannot establish an exact reference; ensure invalid/uncertain optional parent_seq\
+      \ metadata is represented safely without spuriously attributing to a same-ID\
+      \ sibling)\n     - crates/cito-native/src/core/state/activity.rs (preserve safe\
+      \ parent lookup semantics across valid exact parent_seq, unambiguous legacy\
+      \ NULL parent_seq, and invalid/uncertain optional parent_seq — never resolving\
+      \ invalid/uncertain parent metadata to a sibling seq while preserving opaque\
+      \ in_reply_to)\n     - crates/cito-native/src/core/receiver.rs (ensure receiver\
+      \ admission + transport ACK settlement never silently drops a readable legacy/peer\
+      \ body with invalid optional parent_seq)\n     - crates/cito-native/src/core/hub/rpc.rs,\
+      \ crates/cito-native/src/core/hub/streams.rs (align new-write structured parent_seq\
+      \ admission with receiver admission while preserving strict exact-reply validation\
+      \ on send_exact_reply_from_human and backward-compatible reading of already-persisted/predecessor\
+      \ Hub stream data)\n     - Tests: crates/cito-native/src/core/state_tests.rs,\
+      \ crates/cito-native/src/core/receiver_tests.rs, crates/cito-native/src/core/hub/regression_tests.rs,\
+      \ crates/cito-native/tests/hub/cases.rs\n   - Closure: Keep legacy persisted\
+      \ and peer message bodies readable when optional parent_seq cannot establish\
+      \ an exact reference (never silently dropping a valid body while recording a\
+      \ transport ACK), with zero unsafe attribution to a same-ID sibling (preserve\
+      \ opaque in_reply_to, never resolve invalid/uncertain parent metadata to a sibling\
+      \ seq). Align new-write structured parent_seq admission with receiver admission\
+      \ while preserving strict exact-reply validation (send_exact_reply_from_human)\
+      \ and all proven F1, F2, F3, and F2-REPLY-CONTEXT behaviors (B1-7). Add discriminating\
+      \ tests and verify via real js_publish with parent_seq: 0 + subsequent ordinary\
+      \ control message across predecessor/current Hub/daemon combinations (verifying\
+      \ readable body preservation, no unsafe sibling attribution, and clean delivery\
+      \ of the control message).\n\n2. [0.32.0 Release Binary Staging & Verification\
+      \ Barrier]\n   - Restage 0.32.0 release binaries in bin/cito-native-darwin-arm64,\
+      \ bin/cito-ui-darwin-arm64, and plugins/*/bin/* via cargo build --release --locked\
+      \ (keeping product version strictly 0.32.0; zero tags, releases, Pages, Homebrew,\
+      \ or /Applications/Cito.app edits; never commit to or push main).\n   - Verify\
+      \ on the final committed SHA:\n     1. Real js_publish probe with parent_seq:\
+      \ 0 + control message across predecessor/current Hub/daemon combinations\n \
+      \    2. Targeted regression tests (state, receiver, hub regression, and hub/UI\
+      \ native cases) + full cargo test --locked --workspace --lib --bins + affected\
+      \ native nextest cone\n     3. Swift debug (-DCITO_HEADLESS_ORACLE) + release\
+      \ (excluding HeadlessOracle.swift) compile with -O -warnings-as-errors\n   \
+      \  4. cargo clippy --locked --workspace --all-targets -- -D warnings (0 warnings)\n\
+      \     5. 8/8 strict deep codesign verification on staged binaries + 0/0 HeadlessOracle\
+      \ and 0/0 test_* symbol audit on shipping bin/cito-ui-darwin-arm64\n     6.\
+      \ syn AST production module graph delta check across macOS & Linux cfgs (0 edge\
+      \ changes / 0 new cyclic SCCs)\n     7. Isolated signed-package smoke verification\
+      \ (without touching /Applications/Cito.app)\n     8. Formatting, git diff --check,\
+      \ English-only & vendor-neutral hygiene check\n\nBoundary:\nOwner senior-engineer\
+      \ in isolated worktree off ux/experience-rebuild. Zero pushes, zero main edits,\
+      \ zero git tags, zero Pages/Homebrew or /Applications/Cito.app modifications,\
+      \ and zero edits to blocked_paths (plan.yaml, crates/cito-native/Cargo.toml,\
+      \ packaging/homebrew/**, site/**). Rollback via git revert or worktree discard.\n\
+      \nAdmit:\nINV5-OPTIONAL-PARENT-METADATA (INV-5) closed without regressing F1,\
+      \ F2, F3, or F2-REPLY-CONTEXT (B1-7): legacy/peer bodies with invalid optional\
+      \ parent_seq remain readable without transport-ACK silent drops or unsafe sibling\
+      \ attribution, new-write structured parent_seq admission aligns with receiver\
+      \ admission while send_exact_reply_from_human stays strict, predecessor/current\
+      \ js_publish(parent_seq: 0) + control message matrix passes, 0.32.0 binaries\
+      \ restaged, and all verification barrier checks pass on the committed SHA with\
+      \ captured receipts.\n\nRecovery:\nResolve coupled state/receiver/hub compatibility\
+      \ issues within this single-owner step; if an irreconcilable wire/schema contradiction\
+      \ surfaces, pause and escalate with a minimal counterexample."
+    verification: 'cargo build --release --locked && cargo clippy --locked --workspace
+      --all-targets -- -D warnings && cargo test --locked --workspace --lib --bins
+      && affected native tests + real js_publish(parent_seq: 0) + control message
+      predecessor/current probe (+ Swift debug/release -O -warnings-as-errors, 8/8
+      strict deep codesign, 0/0 HeadlessOracle/test_* audit, syn 0-edge macOS+Linux
+      delta check, isolated signed-package smoke)'
+    evidence_template: 'Commit SHA, INV5-OPTIONAL-PARENT-METADATA closure summary
+      (receiver/state legacy body readability without silent transport-ACK drop, zero
+      unsafe sibling attribution preserving opaque in_reply_to, aligned new-write
+      structured parent_seq admission, strict send_exact_reply_from_human preserved),
+      real js_publish(parent_seq: 0) + control message predecessor/current probe receipt,
+      targeted + workspace unit + affected native test counts, Swift debug/release
+      -O -warnings-as-errors, clippy (0 warnings), 8/8 strict deep codesign + 0/0
+      HeadlessOracle/test_* audit, syn 0-edge check across macOS+Linux cfgs, and isolated
+      signed-package smoke receipt.'
+    refs:
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/src/core/receiver.rs
+    - crates/cito-native/src/core/hub/rpc.rs
+    - crates/cito-native/src/core/hub/streams.rs
+    - crates/cito-native/src/core/state_tests.rs
+    - crates/cito-native/src/core/receiver_tests.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/tests/hub/cases.rs
+    depends_on:
+    - v120.fix-gate-2
+    agent: senior-engineer
