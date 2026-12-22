@@ -69,6 +69,7 @@ const FLEET_NODE_FIELDS: &[&str] = &[
     "can_set_scope",
 ];
 const ACTIVITY_FIELDS: &[&str] = &[
+    "seq",
     "row_generation",
     "hub",
     "signal_id",
@@ -1077,7 +1078,7 @@ impl DaemonService {
                     peers, viewer
                 ));
                 if row["in_reply_to"].is_string() {
-                    if let Ok(parent) = self.state.activity_message(hub, &row["in_reply_to"], None) {
+                    if let Ok(parent) = self.state.activity_message(hub, &json!({"signal_id":row["in_reply_to"]})) {
                         if crate::core::primitives::same_canonical_hub_endpoint(string(&row,"hub_url"),string(&parent,"hub_url")) && principal_ids_equal(string(&row,"principal_id"), string(&parent,"principal_id")) {
                             let body = string(&parent,"message");
                             row["reply_preview"] = json!(message_preview(body).unwrap_or_else(|| body.to_owned()));

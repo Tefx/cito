@@ -24,7 +24,7 @@ enum ActivityFilter: String { case me, all, unread }
 enum HubFormAuthMode: String { case auto, none, token, oidc }
 
 struct ComposerDraft {
-    let target: String, hub: String, replySignalId: String?
+    let target: String, hub: String, replyIdentity: ActivityIdentity?
     var displayTarget: String
     let acknowledgeReply: Bool
     var authority: Hub?
@@ -53,7 +53,7 @@ struct ComposerDraft {
     }
     var intent = Intent(text: "")
     var error = ""
-    var replyIdentity: ActivityIdentity? { replySignalId.map { .init(hub: hub, signalID: $0) } }
+    var replySignalId: String? { replyIdentity?.signalID }
 }
 
 enum ComposerState {
@@ -571,24 +571,40 @@ extension KeyedDecodingContainer {
 struct ActivityIdentity: Hashable {
     let hub: String
     @OpaqueSignalID var signalID: String
+    let seq: Int64?
+
+    func action(_ op: String) -> [String: Any] {
+        var action: [String: Any] = ["op":op, "hub":hub, "signal_id":signalID]
+        action["seq"] = seq
+        return action
+    }
 
     func acknowledgement(expectedRowGeneration: String?) -> [String: Any] {
-        var action: [String: Any] = ["op":"ack_signals", "hub":hub, "signal_id":signalID]
+        var action = action("ack_signals")
         action["expected_row_generation"] = expectedRowGeneration
         return action
     }
 
-    // Hub names are ASCII without colons. Escape the opaque suffix (including
-    // literal percent signs) only at String-keyed AppKit and feedback boundaries.
+    // Neither @ nor : occurs in Hub names. Never parse the opaque suffix.
     var controlID: String {
-        return "\(hub):" + OpaqueString(wrappedValue: signalID).controlComponent
+        let publication = seq.map { "@\($0)" } ?? ""
+        return "\(hub)\(publication):" + _signalID.controlComponent
     }
 }
 
 struct ActivityItem: Decodable, Equatable {
     let hub: String
     @OpaqueSignalID var signal_id: String
-    var activityIdentity: ActivityIdentity { .init(hub: hub, signalID: signal_id) }
+    let seq: Int64?
+    var activityIdentity: ActivityIdentity { .init(hub: hub, signalID: signal_id, seq: seq) }
+
+    func historyAction(_ op: String, snapshot: String, request: String? = nil) -> [String: Any] {
+        var action = activityIdentity.action(op)
+        if outbound == true { action["outbound"] = true }
+        action["activity_snapshot"] = snapshot
+        action["request_id"] = request
+        return action
+    }
     let listener_id: String
     let from_user: String
     let from_host_name: String
@@ -1112,6 +1128,7 @@ struct DirectoryRevision: Decodable, Equatable {
 }
 
 struct FrameProjection: Decodable {
+    @OptionalProjection var seq: Int64?
     @OptionalProjection var directory_revision: DirectoryRevision?
     @OptionalProjection var composer_reconcile_only: Bool?
     let reopen_id: String?

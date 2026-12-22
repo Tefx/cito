@@ -1377,6 +1377,12 @@ fn activity_resumes_visible_reads_when_directory_confirmations_settle() {
         })
         .collect();
     assert_eq!(ids.len(), 3);
+    let keys = page["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(super::directory::received_key)
+        .collect::<Vec<_>>();
     f.send(ui, page);
     let resize = |width| {
         f.send(
@@ -1427,7 +1433,7 @@ fn activity_resumes_visible_reads_when_directory_confirmations_settle() {
     };
 
     // An exact removal stays valid across a resize, but not a change of target.
-    let row = format!("activity_row:local:{}", ids[0]);
+    let row = format!("activity_row:{}", keys[0]);
     open(&row, "Remove…");
     escape();
     assert_eq!(
@@ -1465,7 +1471,7 @@ fn activity_resumes_visible_reads_when_directory_confirmations_settle() {
     escape();
     check_read(1, "activity_list_actions");
 
-    open(&format!("activity_row:local:{}", ids[1]), "Remove…");
+    open(&format!("activity_row:{}", keys[1]), "Remove…");
     assert_eq!(
         replace(1).directory("directory_warning_label")["text"],
         "The message changed. Review it and try again."
@@ -1476,7 +1482,7 @@ fn activity_resumes_visible_reads_when_directory_confirmations_settle() {
     resize(719);
     for (invoker, command, op) in [
         (
-            format!("activity_row:local:{}", ids[2]),
+            format!("activity_row:{}", keys[2]),
             "Remove…",
             "clear_activity_history",
         ),
@@ -1676,6 +1682,7 @@ fn check_delayed_activity_deletes(
             .to_owned();
         assert_eq!(page["activity"][0]["unread"], unread);
         assert_eq!(page["activity"][0]["message_truncated"], true);
+        let original_key = super::directory::received_key(&page["activity"][0]);
         f.send(ui, page);
         let bulk = command == "Clear History";
         let (invoker, op) = if bulk {
@@ -1685,7 +1692,7 @@ fn check_delayed_activity_deletes(
             )
         } else {
             (
-                format!("activity_row:local:{original}"),
+                format!("activity_row:{original_key}"),
                 "clear_activity_history",
             )
         };
@@ -1705,8 +1712,9 @@ fn check_delayed_activity_deletes(
             .unwrap()
             .iter()
             .find(|row| row["signal_id"] != original)
-            .unwrap()["signal_id"]
-            .clone();
+            .unwrap();
+        let arrival_key = super::directory::received_key(arrival);
+        let arrival = arrival["signal_id"].clone();
         let resize = || {
             f.send(
                 ui,
@@ -1732,11 +1740,7 @@ fn check_delayed_activity_deletes(
         assert_eq!(reads(), 0, "{command}, unread={unread}");
         if bulk && outcome == Commit {
             // A different row in the same scope is also deferred until the refresh.
-            control(
-                &f,
-                ui,
-                &format!("activity_row:local:{}", arrival.as_str().unwrap()),
-            );
+            control(&f, ui, &format!("activity_row:{arrival_key}"));
             assert_eq!(inspect_mounted(&f, ui)["directory_selected_id"], arrival);
             assert_eq!(reads(), 0);
         }

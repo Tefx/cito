@@ -56,13 +56,51 @@ fn bulk_flag(action: &Value, field: &str, incompatible: &[&str]) -> Result<bool,
         .ok_or_else(|| format!("INVALID_INPUT: {field} must be a boolean"))?;
     if incompatible.iter().any(|key| action.get(*key).is_some())
         || (bulk
-            && ["signal_id", "signal_ids", "expected_row_generation"]
-                .iter()
-                .any(|key| action.get(*key).is_some()))
+            && [
+                "signal_id",
+                "signal_ids",
+                "seq",
+                "outbound",
+                "expected_row_generation",
+            ]
+            .iter()
+            .any(|key| action.get(*key).is_some()))
     {
         return Err("INVALID_INPUT: Conflicting Activity selectors".into());
     }
     Ok(bulk)
+}
+
+// Received publications have a Hub sequence. Outbound-only history has a
+// separate local key. Older callers may omit both selectors if the ID is unique.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::core) enum ActivityPublication {
+    Legacy,
+    Received(i64),
+    Outbound,
+}
+
+impl ActivityPublication {
+    fn parse(action: &Value) -> Result<Self, String> {
+        match (action.get("seq"), action.get("outbound")) {
+            (None, None) => Ok(Self::Legacy),
+            (None, Some(Value::Bool(true))) => Ok(Self::Outbound),
+            (Some(seq), None) if action["signal_id"].is_string() => seq
+                .as_i64()
+                .filter(|n| *n > 0)
+                .map(Self::Received)
+                .ok_or_else(|| "INVALID_INPUT: Invalid Activity sequence".into()),
+            _ => Err("INVALID_INPUT: Conflicting Activity selectors".into()),
+        }
+    }
+
+    fn matches(self, row: &Value) -> bool {
+        match self {
+            Self::Legacy => true,
+            Self::Received(seq) => row["seq"] == seq,
+            Self::Outbound => row["outbound"] == 1,
+        }
+    }
 }
 
 // Each variant carries only the selectors and confirmation data it consumes.
@@ -70,6 +108,7 @@ pub(in crate::core) enum ActivityMutation<'a> {
     ExactAck {
         hub: &'a str,
         ids: HashSet<(&'a str, &'a str)>,
+        publication: ActivityPublication,
         generation: Option<&'a str>,
     },
     LegacyAck {
@@ -79,6 +118,7 @@ pub(in crate::core) enum ActivityMutation<'a> {
     ExactClear {
         hub: &'a str,
         id: &'a str,
+        publication: ActivityPublication,
         snapshot: &'a str,
     },
     LegacyClear {
@@ -250,17 +290,26 @@ fn visit_activity(
     } else {
         ",message,from_user,'You',from_host_name,'','human',target_user,target_title"
     };
+    // Exact body and preview reads should use the (hub, signal_id) indexes.
+    let (received_id, sent_id) = if signal_id.is_empty() {
+        ("", "")
+    } else {
+        (
+            " AND s.hub=?2 AND s.signal_id=?4",
+            " AND hub=?2 AND signal_id=?4",
+        )
+    };
     // Hub names are ASCII. Keep the picker exact and the search facet case-insensitive.
     let sql = format!("SELECT s.hub,s.signal_id,s.listener_id,s.seq,s.acknowledged_at_ms,l.harness AS target_harness,
             {ACTIVITY_ORIGIN},s.created_at,0 AS outbound,s.rowid AS activity_row_id{search}
         FROM local_signals s JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id
         WHERE s.activity_hidden=0 AND (?1!='me' OR l.harness='human')
           AND (?1!='unread' OR (l.harness='human' AND s.acknowledged_at_ms IS NULL))
-          AND (?2='' OR s.hub=?2) AND s.rowid<=?3 AND (?4='' OR s.signal_id=?4)
+          AND (?2='' OR s.hub=?2) AND s.rowid<=?3{received_id}
           AND (?6 IS NULL OR s.hub=?6 COLLATE NOCASE)
         UNION ALL SELECT hub,signal_id,listener_id,NULL,NULL,target_harness,hub_url,principal_id,NULL,NULL,NULL,created_at,1,id{sent_search}
         FROM local_outbound_activity WHERE ?1 NOT IN ('me','unread')
-          AND (?2='' OR hub=?2) AND id<=?5 AND (?4='' OR signal_id=?4)
+          AND (?2='' OR hub=?2) AND id<=?5{sent_id}
           AND (?6 IS NULL OR hub=?6 COLLATE NOCASE)
         ORDER BY created_at DESC,signal_id ASC,hub ASC,seq ASC,activity_row_id ASC");
     let args = [
@@ -446,7 +495,9 @@ impl LocalState {
                 .then(|| protected.seal(ActivityBulk::ClearHistory))
                 .flatten()
                 .map(|seal| format!("{snapshot}:{seal}"));
-            let snapshot = format!("{snapshot}:{:x}", membership.finalize());
+            // Continuations freeze both counts. Legacy clear binds history
+            // membership only, so a separate Mark Read need not cancel it.
+            let snapshot = format!("{snapshot}:{:x}.{unread}", membership.finalize());
             if continuation.is_some_and(|(_, token)| token != snapshot) {
                 return Err("STALE_GENERATION: Activity page changed. Refresh the list.".into());
             }
@@ -620,6 +671,8 @@ impl<'a> ActivityMutation<'a> {
             || [
                 "signal_id",
                 "signal_ids",
+                "seq",
+                "outbound",
                 "bulk",
                 "ack_all",
                 "expected_row_generation",
@@ -642,7 +695,11 @@ impl<'a> ActivityMutation<'a> {
         activity_filter(action, "all")?;
         let hub = optional_string(action, "hub")?;
         let query = optional_string(action, "query")?;
-        if bulk_flag(action, "ack_all", &["bulk", "activity_snapshot"])? {
+        if bulk_flag(
+            action,
+            "ack_all",
+            &["bulk", "activity_snapshot", "outbound"],
+        )? {
             return Ok(Self::LegacyAck { hub, query });
         }
         let generation = action
@@ -657,6 +714,7 @@ impl<'a> ActivityMutation<'a> {
         Ok(Self::ExactAck {
             hub,
             ids: exact_ack_ids(action, hub)?,
+            publication: ActivityPublication::parse(action)?,
             generation,
         })
     }
@@ -683,7 +741,12 @@ impl<'a> ActivityMutation<'a> {
         if !valid_raw_id(id) || hub.is_empty() {
             return Err("INVALID_INPUT: Specify bulk: true or an exact Hub and signal ID".into());
         }
-        Ok(Self::ExactClear { hub, id, snapshot })
+        Ok(Self::ExactClear {
+            hub,
+            id,
+            publication: ActivityPublication::parse(action)?,
+            snapshot,
+        })
     }
 }
 
@@ -754,31 +817,41 @@ impl LocalState {
     pub(in crate::core) fn activity_message(
         &self,
         hub: &str,
-        signal_id: &Value,
-        snapshot: Option<&str>,
+        action: &Value,
     ) -> Result<Value, String> {
-        if !signal_id.as_str().is_some_and(valid_raw_id) {
-            return Err("INVALID_INPUT: Invalid signal ID".into());
+        let id = optional_string(action, "signal_id")?;
+        if hub.is_empty() || !valid_raw_id(id) {
+            return Err("INVALID_INPUT: Invalid Activity message ID".into());
         }
+        let publication = ActivityPublication::parse(action)?;
         self.db.read(|db| {
             let scope = self.activity_scope()?;
-            let ceiling = snapshot.map(|token| scope.validate_activity_snapshot(token))
-                .transpose()?.map_or(i64::MAX, |entry| entry.0.0);
-            let key = [json!(hub), signal_id.clone(), json!(ceiling)];
-            let mut received = db.query(
-                &format!("SELECT s.hub,s.message,{ACTIVITY_ORIGIN} FROM local_signals s LEFT JOIN local_listeners l ON s.hub=l.hub AND s.listener_id=l.listener_id WHERE s.hub=? AND s.signal_id=? AND s.rowid<=? AND s.activity_hidden=0"),
-                &key,
-            )?.into_iter().filter(|row| scope.admits(row));
-            if let Some(row) = received.next() {
-                if received.next().is_some() {
+            let ceiling = action
+                .get("activity_snapshot")
+                .map(|_| {
+                    scope.validate_activity_snapshot(optional_string(action, "activity_snapshot")?)
+                })
+                .transpose()?
+                .map_or((i64::MAX, i64::MAX), |entry| entry.0);
+            let mut message = None;
+            visit_activity(&scope, db, ("all", hub, ""), ceiling, id, |row, _| {
+                if !publication.matches(&row) {
+                    return Ok(());
+                }
+                if message.is_some() {
                     return Err("INVALID_INPUT: Ambiguous Activity message ID".into());
                 }
-                return Ok(row);
-            }
-            db.query("SELECT hub,hub_url,principal_id,message,1 AS outbound FROM local_outbound_activity WHERE hub=? AND signal_id=?", &key[..2])?
-                .pop()
-                .filter(|row| scope.admits(row))
-                .ok_or_else(|| "LISTENER_NOT_FOUND: Message no longer available".into())
+                let sql = if row["outbound"] == 1 {
+                    "SELECT hub_url,principal_id,message FROM local_outbound_activity WHERE id=?"
+                } else {
+                    "SELECT hub_url,principal_id,message FROM local_signals WHERE rowid=?"
+                };
+                message = db
+                    .query(sql, std::slice::from_ref(&row["activity_row_id"]))?
+                    .pop();
+                Ok(())
+            })?;
+            message.ok_or_else(|| "LISTENER_NOT_FOUND: Message no longer available".into())
         })
     }
     #[cfg(test)]
@@ -801,12 +874,14 @@ impl LocalState {
             let mut changes = ActivityChanges::default();
             let (operation, filter, hub, query, id, snapshot) = match &mutation {
                 ActivityMutation::ExactAck { hub, .. } => {
-                    (ActivityBulk::MarkRead, "unread", *hub, "", "", None)
+                    (ActivityBulk::MarkRead, "me", *hub, "", "", None)
                 }
                 ActivityMutation::LegacyAck { hub, query } => {
                     (ActivityBulk::MarkRead, "unread", *hub, *query, "", None)
                 }
-                ActivityMutation::ExactClear { hub, id, snapshot } => (
+                ActivityMutation::ExactClear {
+                    hub, id, snapshot, ..
+                } => (
                     ActivityBulk::ClearHistory,
                     "all",
                     *hub,
@@ -834,8 +909,16 @@ impl LocalState {
                 .unwrap_or(((i64::MAX, i64::MAX), ""));
             let mut membership = matches!(mutation, ActivityMutation::LegacyClear { .. })
                 .then(|| activity_membership(filter, hub, &query));
+            let publication = match &mutation {
+                ActivityMutation::ExactAck { publication, .. }
+                | ActivityMutation::ExactClear { publication, .. } => Some(*publication),
+                _ => None,
+            };
             let mut exact_matches = HashSet::new();
             visit_activity(&scope, c, (filter, hub, &query), ceiling, id, |row, _| {
+                if publication.is_some_and(|key| !key.matches(&row)) {
+                    return Ok(());
+                }
                 if let ActivityMutation::ExactAck {
                     ids, generation, ..
                 } = &mutation
@@ -843,16 +926,19 @@ impl LocalState {
                     if !ids.contains(&(string(&row, "hub"), string(&row, "signal_id"))) {
                         return Ok(());
                     }
-                    if generation.is_some_and(|token| token != scope.row_generation(&row)) {
+                    if generation.is_some_and(|token| {
+                        !is_human_unread(&row) || token != scope.row_generation(&row)
+                    }) {
                         return Ok(());
                     }
                 }
-                if matches!(
-                    mutation,
-                    ActivityMutation::ExactAck { .. } | ActivityMutation::ExactClear { .. }
-                ) && !exact_matches.insert((row["hub"].clone(), row["signal_id"].clone()))
+                if publication.is_some()
+                    && !exact_matches.insert((row["hub"].clone(), row["signal_id"].clone()))
                 {
                     return Err("INVALID_INPUT: Ambiguous Activity message ID".into());
+                }
+                if operation == ActivityBulk::MarkRead && !is_human_unread(&row) {
+                    return Ok(());
                 }
                 if let Some(digest) = &mut membership {
                     add_activity_member(digest, &row);
@@ -870,7 +956,18 @@ impl LocalState {
             {
                 return Err("STALE_GENERATION: Activity message no longer unread".into());
             }
-            if membership.is_some_and(|digest| format!("{:x}", digest.finalize()) != confirmed) {
+            if exact_matches.is_empty()
+                && publication.is_some_and(|key| key != ActivityPublication::Legacy)
+            {
+                return Err("STALE_GENERATION: Activity message no longer available".into());
+            }
+            if membership.is_some_and(|digest| {
+                let history = confirmed
+                    .split_once('.')
+                    .filter(|(_, count)| count.parse::<u64>().is_ok())
+                    .map_or(confirmed, |(history, _)| history);
+                format!("{:x}", digest.finalize()) != history
+            }) {
                 return Err("STALE_GENERATION: Activity selection has changed".into());
             }
             changes.apply(c, host_id, operation)

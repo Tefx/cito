@@ -8840,10 +8840,26 @@ fn unfiltered_activity_continuation_keeps_the_global_badge_live() -> Result<(), 
     continuation["activity_snapshot"] = head["activity_snapshot"].clone();
     let before = service.action(&continuation)?;
     assert_eq!(before["activity"].as_array().unwrap().len(), 2);
+    assert_eq!(before["activity_unread_count"], 82);
+    let row = &head["activity"][0];
+    service.action(&json!({"op":"ack_signals","hub":row["hub"],"signal_id":row["signal_id"],"seq":row["seq"],"expected_row_generation":row["row_generation"]}))?;
+    assert!(service
+        .action(&continuation)
+        .unwrap_err()
+        .starts_with("STALE_GENERATION:"));
+    let renewed = service.action(&query)?;
+    assert_ne!(renewed["activity_snapshot"], head["activity_snapshot"]);
+    assert_eq!(renewed["activity_total"], 82);
+    assert_eq!(renewed["activity_unread_count"], 81);
+    assert_eq!(renewed["unread_count"], 81);
+    continuation["activity_snapshot"] = renewed["activity_snapshot"].clone();
+    let before = service.action(&continuation)?;
+    assert_eq!(before["activity_unread_count"], 81);
     state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES('local','backdated','node',900,1,'alice','host','','new arrival','1999-01-01T00:00:00Z',1,'STORED_PASSIVE','local://','none#alice')", &[])?;
     let current = service.action(&query)?;
     assert_eq!(current["activity_total"], 83);
-    assert_eq!(current["unread_count"], 83);
+    assert_eq!(current["activity_unread_count"], 82);
+    assert_eq!(current["unread_count"], 82);
     let after = service.action(&continuation)?;
     assert_eq!(after["unread_count"], current["unread_count"]);
     for key in [
@@ -9965,7 +9981,7 @@ fn human_activity_tracks_remote_targets_without_duplicate_local_echoes() -> Resu
     );
     assert!(sender
         .state
-        .activity_message("local", &row["signal_id"], None)
+        .activity_message("local", &json!({"signal_id":row["signal_id"]}))
         .is_err());
     Ok(())
 }
@@ -10688,7 +10704,8 @@ fn human_reply_converges_local_copies_with_both_pruned_parent_receipts() -> Resu
                     serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
                 let mut params = request["params"].take();
                 let op = string(&request, "op");
-                if op == "send_reply_from_human" {
+                if op == "send_exact_reply_from_human" {
+                    assert!(params["parent_seq"].is_number());
                     assert_eq!(params["pruned_parent_receipt"], true);
                     // Match v0.32.0, which ignores the new request field. The
                     // real Hub produces the legacy receipt, not this adapter.
@@ -10702,7 +10719,7 @@ fn human_reply_converges_local_copies_with_both_pruned_parent_receipts() -> Resu
                 match engine.rpc(op, &params, Some(&principal)) {
                     Ok(result) => {
                         respond(&mut stream, 200, &json!({"ok":true,"result":result}));
-                        if op == "send_reply_from_human" {
+                        if op == "send_exact_reply_from_human" {
                             receipts.push(result);
                         }
                     }

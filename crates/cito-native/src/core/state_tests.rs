@@ -363,7 +363,7 @@ fn outbound_activity_scopes_membership_counts_and_clear_by_normalized_authority(
         assert_eq!(current.rows[0]["signal_id"], id);
         assert_eq!(current.total, 1);
         assert!(state
-            .activity_message("work", &json!("current"), None)
+            .activity_message("work", &json!({"signal_id":"current"}))
             .unwrap_err()
             .starts_with("LISTENER_NOT_FOUND:"));
         let mut clear = json!({"bulk":true,"filter":"all","hub":"work","query":"ready","activity_snapshot":first.snapshot});
@@ -377,7 +377,7 @@ fn outbound_activity_scopes_membership_counts_and_clear_by_normalized_authority(
     }
     bind(url, alice)?;
     assert_eq!(
-        state.activity_message("work", &json!("current"), None)?["message"],
+        state.activity_message("work", &json!({"signal_id":"current"}))?["message"],
         "Ready"
     );
     assert_ne!(page()?.snapshot, first.snapshot);
@@ -1266,7 +1266,22 @@ fn activity_row_generation_and_outbox_distinguish_reused_signal_ids() -> Result<
     let read = |row: &Value| {
         f.state.acknowledge_activity(&json!({"hub":"local","signal_id":"reused","expected_row_generation":row["row_generation"]}), "host")
     };
+    for invalid in [Value::Null, json!(0), json!(8.5), json!("7"), json!(-1)] {
+        let action = json!({"hub":"local","signal_id":"reused","seq":invalid});
+        assert!(f.state.acknowledge_activity(&action, "host").is_err());
+        assert!(f.state.activity_message("local", &action).is_err());
+    }
+    let mismatched = json!({"hub":"local","signal_id":"reused","seq":8,"expected_row_generation":page.rows[0]["row_generation"]});
+    assert!(f
+        .state
+        .acknowledge_activity(&mismatched, "host")
+        .unwrap_err()
+        .starts_with("STALE_GENERATION:"));
     read(&page.rows[0])?;
+    assert!(f
+        .state
+        .acknowledge_activity(&json!({"hub":"local","signal_id":"reused"}), "host")
+        .is_err());
     assert!(read(&page.rows[0])
         .unwrap_err()
         .starts_with("STALE_GENERATION:"));

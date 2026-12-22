@@ -569,7 +569,13 @@ impl HubAccess {
             return Err("INVALID_INPUT: Reply belongs to another Hub".into());
         }
         let reply_to = json!(reply.map(|(_, id)| id));
-        let request_hash = hash(&json!([message, reply_to]).to_string());
+        // Explicit publication selectors are part of the retry intent. Keep the
+        // legacy hash for reservations made without one.
+        let parent_seq = args["parent_seq"].as_i64();
+        let request_hash = match parent_seq {
+            Some(seq) => hash(&json!([message, reply_to, seq]).to_string()),
+            None => hash(&json!([message, reply_to]).to_string()),
+        };
         let requested_key = args["idempotency_key"].as_str();
         let key = requested_key
             .map(str::to_owned)
@@ -793,8 +799,11 @@ impl HubAccess {
                 c.execute("DELETE FROM local_sent_idempotency WHERE expires_at_ms<=?", &[json!(now)])?;
                 let canonical = string(&prepared.0, "listener_id");
                 if let (Some(context), Some(parent)) = (&mut human_context, reply_to.as_str()) {
-                    context.parent_seq = local_reply_parent(c, slot, &context.from_id, parent, canonical, (None, None))?
+                    context.parent_seq = local_reply_parent(c, slot, &context.from_id, parent, canonical, (parent_seq, None))?
                         .and_then(|row| row["seq"].as_i64());
+                    if parent_seq.is_some() && context.parent_seq.is_none() {
+                        return Err("STALE_GENERATION: Reply parent no longer available".into());
+                    }
                 }
                 let human_context = human_context.as_ref().map(serde_json::to_string).transpose().map_err(|e| e.to_string())?;
                 let origin = fallback_key.as_ref().filter(|_| fallback_error.is_some());
@@ -1064,9 +1073,14 @@ impl HubAccess {
             // transaction. Human sends without a source use the same publication path.
             let mut request = json!({"to":canonical,"message":message,"in_reply_to":reply_to,"in_reply_to_is_raw":true,"reply_signal_id":signal_id,"msg_id":dedup,"host_id":self.host_id,"host_name":context.host_name,"pruned_parent_receipt":true});
             if let Some(parent_seq) = context.parent_seq {
+                // A legacy Hub ignores unknown fields and ACKs by bare ID. A
+                // distinct operation fails before publication there; never retry
+                // an exact request through the legacy operation.
                 request["parent_seq"] = json!(parent_seq);
+                slot.rpc("send_exact_reply_from_human", &request)?
+            } else {
+                slot.rpc("send_reply_from_human", &request)?
             }
-            slot.rpc("send_reply_from_human", &request)?
         } else {
             let host_name = self.host_name.current();
             let local_sender = match from_id.as_deref() {

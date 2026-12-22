@@ -60,6 +60,15 @@ pub(super) fn directory_command(f: &Fixture, ui: usize, id: &str, title: &str) {
     );
 }
 
+pub(super) fn received_key(item: &Value) -> String {
+    format!(
+        "{}@{}:{}",
+        item["hub"].as_str().unwrap(),
+        item["seq"].as_i64().unwrap(),
+        item["signal_id"].as_str().unwrap()
+    )
+}
+
 fn list_command(f: &Fixture, ui: usize, title: &str) {
     directory_command(f, ui, "activity_list_actions", title);
 }
@@ -2133,6 +2142,7 @@ fn check_reply_route_across_membership(legacy_page: bool) {
             let fields = page.as_object_mut().unwrap();
             fields.remove("activity_offset");
             fields.remove("activity_next_offset");
+            fields["activity"][0].as_object_mut().unwrap().remove("seq");
             fields["activity"][0]
                 .as_object_mut()
                 .unwrap()
@@ -2174,7 +2184,12 @@ fn check_reply_route_across_membership(legacy_page: bool) {
     multi["activity"][0]["from_scoped_id"] = json!(qualified);
     let opened = multi["activity"][0]["row_generation"].clone();
     project(multi);
-    control(&f, ui, &format!("reader_reply:local:{parent}"));
+    let key = if legacy_page {
+        format!("local:{parent}")
+    } else {
+        received_key(&local["activity"][0])
+    };
+    control(&f, ui, &format!("reader_reply:{key}"));
     f.send(ui, json!({"op":"test_composer_input","value":"Approved"}));
     let single = membership(false);
     assert_ne!(single["activity"][0]["row_generation"], opened);
@@ -2240,7 +2255,7 @@ class Relay(http.server.BaseHTTPRequestHandler):
         headers = {k: v for k,v in self.headers.items() if k.lower() in ('content-type','x-cito-user')}
         request = urllib.request.Request('http://127.0.0.1:' + sys.argv[2] + self.path, data=data, headers=headers)
         with urllib.request.urlopen(request, timeout=3) as response: body = response.read()
-        if json.loads(data)['op'] == 'send_reply_from_human':
+        if json.loads(data)['op'] == 'send_exact_reply_from_human':
             print(json.dumps({'op':'published','receipt':json.loads(body)['result']}), flush=True)
             sys.stdin.readline()
         self.send_response(200)
@@ -2276,8 +2291,9 @@ server.serve_forever()
             .as_str()
             .unwrap()
             .to_owned();
+        let key = received_key(&page["activity"][0]);
         f.send(ui, page);
-        control(&f, ui, &format!("reader_reply:work:{parent}"));
+        control(&f, ui, &format!("reader_reply:{key}"));
         f.send(ui, json!({"op":"test_composer_input","value":"Approved"}));
         control(&f, ui, "composer_send");
         let action = latest(&f, ui, "send_signal");
@@ -3642,6 +3658,11 @@ fn real_daemon_activity_hides_opaque_human_routes_on_both_sides_of_a_send() {
         assert_eq!(item["target_display_address"], route);
         assert_eq!(item["target_scoped_id"], route);
         assert_eq!(item["message_truncated"], true, "{item}");
+        let key = if outbound {
+            key.to_owned()
+        } else {
+            received_key(item)
+        };
         f.send(ui, page);
         control(f, ui, &format!("activity_row:{key}"));
         let snapshot = inspect(f, ui);
@@ -3659,7 +3680,7 @@ fn real_daemon_activity_hides_opaque_human_routes_on_both_sides_of_a_send() {
             let text = node["text"].as_str().unwrap();
             assert!(text.contains(&expected) && !text.contains(&route), "{text}");
         }
-        message_command(f, ui, key, "Details…");
+        message_command(f, ui, &key, "Details…");
         let details = inspect(f, ui).directory("details_text");
         assert!(details["text"]
             .as_str()
@@ -6774,7 +6795,6 @@ fn activity_body_actions_bind_the_projecting_authority_even_when_the_id_is_reuse
         .to_owned();
     let copy = format!("reader_copy:work:{id}");
     let expand = format!("expand_activity:work:{id}");
-    let label = format!("act_msg:work:{id}");
     cycle.until(|s| s.menu("header").is_object());
     cycle.control("open_activity");
     cycle.control("act_filter:all");
@@ -6815,8 +6835,10 @@ fn activity_body_actions_bind_the_projecting_authority_even_when_the_id_is_reuse
             .iter()
             .any(|row| row["signal_id"] == id)
     });
+    let replacement_key =
+        received_key(&f.rows("SELECT hub,seq,signal_id FROM local_signals WHERE hub='work'")[0]);
     let refreshed = cycle.until(|s| {
-        s.directory(&label)["text"]
+        s.directory(&format!("act_msg:{replacement_key}"))["text"]
             .as_str()
             .is_some_and(|s| s.contains("Replacement message."))
     });
@@ -6838,7 +6860,10 @@ fn activity_body_actions_bind_the_projecting_authority_even_when_the_id_is_reuse
             "{error}"
         );
     }
-    let mut verify_fresh = |prefix: &str, body: &str| {
+    let mut verify_fresh = |key: &str, prefix: &str, body: &str| {
+        let label = format!("act_msg:{key}");
+        let expand = format!("expand_activity:{key}");
+        let copy = format!("reader_copy:{key}");
         cycle.until(|s| {
             s.directory(&label)["text"]
                 .as_str()
@@ -6854,9 +6879,9 @@ fn activity_body_actions_bind_the_projecting_authority_even_when_the_id_is_reuse
             "Reader copies the settled body without another fetch"
         );
     };
-    verify_fresh("Replacement message.", &replacement);
+    verify_fresh(&replacement_key, "Replacement message.", &replacement);
     bind(a);
-    verify_fresh("Original message.", &original);
+    verify_fresh(&format!("work:{id}"), "Original message.", &original);
 }
 
 #[test]
@@ -6880,11 +6905,7 @@ fn matching_activity_search_repaints_the_pending_body_before_and_after_refresh()
     assert_eq!(items.as_array().unwrap().len(), 1);
     let item = &items[0];
     assert_eq!(item["message_truncated"], true);
-    let identity = format!(
-        "{}:{}",
-        item["hub"].as_str().unwrap(),
-        item["signal_id"].as_str().unwrap()
-    );
+    let identity = received_key(item);
     let expand = format!("expand_activity:{identity}");
     let label = format!("act_msg:{identity}");
     let check = |enabled: bool| {
@@ -7104,8 +7125,12 @@ fn activity_keeps_byte_distinct_signal_ids_through_refresh_and_delayed_actions()
             .unwrap()
     });
     assert_ne!(first.0, second.0);
-    f.send(ui, page);
-    let press = |action: &str, key: &str| control(&f, ui, &format!("{action}:work:{key}"));
+    let key = |suffix: &str| {
+        let index = if suffix == first.1 { 0 } else { 1 };
+        format!("work@{}:{suffix}", rows[index]["seq"])
+    };
+    f.send(ui, page.clone());
+    let press = |action: &str, suffix: &str| control(&f, ui, &format!("{action}:{}", key(suffix)));
     let capture = |op: &str, id: &str| {
         let action = latest(&f, ui, op);
         assert_eq!(action["hub"], "work");
@@ -7147,7 +7172,7 @@ fn activity_keeps_byte_distinct_signal_ids_through_refresh_and_delayed_actions()
             json!({"hub":"work","signal_id":second.0})
         );
         assert_eq!(
-            s.directory(&format!("activity_row:work:{}", second.1))["selected"],
+            s.directory(&format!("activity_row:{}", key(second.1)))["selected"],
             true
         );
         assert_eq!(s["clipboard"], "Unchanged");
@@ -7165,9 +7190,9 @@ fn activity_keeps_byte_distinct_signal_ids_through_refresh_and_delayed_actions()
         .as_str()
         .unwrap()
         .ends_with(&second.2));
-    assert!(s["activity_copy_remaining"][format!("work:{}", second.1)].is_number());
-    assert!(s["activity_copy_remaining"][format!("work:{}", first.1)].is_null());
-    message_command(&f, ui, &format!("work:{}", first.1), "Remove…");
+    assert!(s["activity_copy_remaining"][key(second.1)].is_number());
+    assert!(s["activity_copy_remaining"][key(first.1)].is_null());
+    message_command(&f, ui, &key(first.1), "Remove…");
     press("reader_reply", first.1);
     assert_eq!(inspect(&f, ui)["composer_open"], false);
     assert_eq!(f.frames_for(ui, "clear_activity_history").count(), 0);
@@ -7186,7 +7211,7 @@ fn activity_keeps_byte_distinct_signal_ids_through_refresh_and_delayed_actions()
     f.send(ui, receipt);
     assert_eq!(inspect(&f, ui)["composer_open"], false);
     assert_eq!(f.frames_for(ui, "ack_signals").count(), 2);
-    message_command(&f, ui, &format!("work:{}", second.1), "Remove…");
+    message_command(&f, ui, &key(second.1), "Remove…");
     control(&f, ui, "confirmation_accept");
     f.action_ok(capture("clear_activity_history", second.0));
     assert_eq!(
@@ -7197,6 +7222,149 @@ fn activity_keeps_byte_distinct_signal_ids_through_refresh_and_delayed_actions()
         f.rows("SELECT signal_id FROM local_signals WHERE activity_hidden=1")[0]["signal_id"],
         second.0
     );
+}
+
+#[test]
+fn activity_routes_reused_publications_from_hub_through_appkit() {
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    register_search_peer(
+        port,
+        "1000000000000000",
+        "Review",
+        "acme/service",
+        "Release review",
+    );
+    let f = Fixture::new(
+        json!({"default_hub":"work","hubs":{"work":{"url":format!("http://127.0.0.1:{port}"),"authMode":"none"}}}),
+    );
+    f.recording_daemon();
+    let inbox = || {
+        f.rows("SELECT listener_id FROM local_listeners WHERE hub='work' AND harness='human' AND status='ACTIVE'")
+    };
+    wait(|| !inbox().is_empty());
+    let node = inbox()[0]["listener_id"].as_str().unwrap().to_owned();
+    let rpc = |request: Value| {
+        let (status, result) = http(port, "/v1/rpc", Some(&request));
+        assert_eq!((status, &result["ok"]), (200, &json!(true)), "{result}");
+        result["result"].clone()
+    };
+    let publish = |body: &str, created: &str| {
+        rpc(json!({"op":"js_publish","subject":format!("cito.signal.{node}"),"data":{
+            "signal_id":"reused","to":node,"message":body,"created_at":created,
+            "from":{"principal_id":"none#bob","user":"bob","host_name":"desktop","harness":"agent","listener_id":"bob-1000000000000000","title":"Review"}}}))["seq"].clone()
+    };
+    let local = || {
+        f.rows("SELECT seq,activity_hidden,acknowledged_at_ms,hub_ack_source FROM local_signals WHERE signal_id='reused' ORDER BY seq")
+    };
+    let body = "First publication. ".repeat(60) + "End.";
+    let old = publish(&body, "2030-01-01T00:00:00.000Z");
+    wait(|| local().len() == 1);
+    let db = host.db("hub/hub.sqlite");
+    db.execute(
+        "UPDATE hub_signals SET created_ms=0; DELETE FROM hub_meta WHERE key='last_maintenance_ms'",
+        &[],
+    )
+    .unwrap();
+    rpc(json!({"op":"stream_info","stream":"CITO_SIGNALS"}));
+    let remote = || {
+        db.query(
+            "SELECT seq,acked_at_ms FROM hub_signals WHERE signal_id='reused'",
+            &[],
+        )
+        .unwrap()
+    };
+    assert!(remote().is_empty());
+    let new = publish("Second publication.", "2030-01-02T00:00:00.000Z");
+    assert_ne!(new, old);
+    wait(|| local().len() == 2);
+    let ui = start(&f);
+    f.send(ui, f.snapshot());
+    f.send(
+        ui,
+        json!({"op":"test_open_panel","mode":"activity","width":1200}),
+    );
+    let query = latest(&f, ui, "open_directory");
+    let page = f.action_ok(query.clone());
+    let rows = &page["activity"];
+    assert_eq!(rows[0]["seq"], new);
+    assert_eq!(rows[1]["seq"], old);
+    assert_ne!(rows[0]["row_generation"], rows[1]["row_generation"]);
+    let first = format!("activity_row:{}", received_key(&rows[1]));
+    let second = format!("activity_row:{}", received_key(&rows[0]));
+    f.send(ui, page.clone());
+    directory_command(&f, ui, &first, "Copy");
+    let read = latest(&f, ui, "read_activity_message");
+    let copy = latest(&f, ui, "copy_activity_message");
+    for action in [&read, &copy] {
+        assert_eq!(action["seq"], old);
+        let mut ambiguous = action.clone();
+        ambiguous.as_object_mut().unwrap().remove("seq");
+        assert_eq!(f.action(ambiguous).0, 400);
+    }
+    let full = f.action_ok(read);
+    assert_eq!(full["seq"], old);
+    assert_eq!(full["message"], body);
+    f.action_ok(copy.clone());
+    let copied = || {
+        ui_frames(&f)
+            .into_iter()
+            .find(|v| v["op"] == "activity_message" && v["request_id"] == copy["request_id"])
+    };
+    wait(|| copied().is_some());
+    f.send(ui, f.action_ok(query.clone()));
+    f.send(ui, copied().unwrap());
+    f.send(ui, full);
+    let selected = inspect(&f, ui);
+    assert_eq!(selected.directory(&first)["selected"], true);
+    assert_eq!(selected["clipboard"], body);
+    assert!(selected.directory("reader_text")["text"]
+        .as_str()
+        .unwrap()
+        .ends_with(&body));
+    assert!(local()
+        .iter()
+        .all(|row| row["acknowledged_at_ms"].is_null()));
+    control(&f, ui, &second);
+    directory_command(&f, ui, &first, "Mark Read");
+    let ack = latest(&f, ui, "ack_signals");
+    assert_eq!(ack["seq"], old);
+    assert_eq!(ack["expected_row_generation"], rows[1]["row_generation"]);
+    f.action_ok(ack);
+    assert!(local()[0]["acknowledged_at_ms"].is_number());
+    f.send(ui, f.action_ok(query));
+    directory_command(&f, ui, &first, "Reply");
+    f.send(ui, json!({"op":"test_composer_input","value":"Approved"}));
+    control(&f, ui, &second);
+    control(&f, ui, "composer_send");
+    let reply = latest(&f, ui, "send_signal");
+    assert_eq!(reply["parent_seq"], old);
+    assert_eq!(reply["in_reply_to"], "work:reused");
+    let mut stale = reply.clone();
+    stale["request_id"] = json!("stale-reply");
+    stale["parent_seq"] = json!(i64::MAX);
+    assert_eq!(f.action(stale).0, 400);
+    let accepted = settlement::publish_and_hold_receipt(&f, &reply);
+    f.send(ui, accepted);
+    let mut conflict = reply;
+    conflict["parent_seq"] = new.clone();
+    assert!(f.action(conflict).1["error"]
+        .as_str()
+        .unwrap()
+        .starts_with("IDEMPOTENCY_KEY_CONFLICT:"));
+    assert_eq!(db.query("SELECT json_extract(CAST(data AS TEXT),'$.parent_seq') AS parent FROM hub_signals WHERE signal_id!='reused'", &[]).unwrap(), [json!({"parent":old})]);
+    directory_command(&f, ui, &first, "Remove…");
+    let remove = latest(&f, ui, "clear_activity_history");
+    assert_eq!(remove["seq"], old);
+    f.action_ok(remove);
+    let remaining = local();
+    assert_eq!(remaining[0]["activity_hidden"], 1);
+    assert!(remaining[0]["hub_ack_source"].is_null());
+    assert_eq!(
+        remaining[1],
+        json!({"seq":new,"activity_hidden":0,"acknowledged_at_ms":null,"hub_ack_source":null})
+    );
+    assert_eq!(remote(), [json!({"seq":new,"acked_at_ms":null})]);
 }
 
 #[test]
@@ -7262,14 +7430,15 @@ fn individual_remove_keeps_its_ceiling_across_arrivals_but_cancels_when_read() {
         .unwrap()
         .to_owned();
     let ceiling = page["activity_snapshot"].clone();
+    let first_key = received_key(&page["activity"][0]);
     f.send(ui, page);
-    let open = |id: &str| {
-        message_command(&f, ui, &format!("local:{id}"), "Remove…");
+    let open = |key: &str| {
+        message_command(&f, ui, key, "Remove…");
         let sheet = inspect_mounted(&f, ui).directory("confirmation_sheet");
         assert!(sheet["instance"].is_string(), "{sheet}");
         sheet["instance"].clone()
     };
-    let sheet = open(&first);
+    let sheet = open(&first_key);
     send("Second", 2);
     f.send(ui, f.snapshot());
     let refreshed = f.action_ok(latest(&f, ui, "query_directory"));
@@ -7279,16 +7448,15 @@ fn individual_remove_keeps_its_ceiling_across_arrivals_but_cancels_when_read() {
         .unwrap()
         .iter()
         .find(|item| item["signal_id"] != first)
-        .unwrap()["signal_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+        .unwrap();
+    let second_key = received_key(second);
+    let second = second["signal_id"].as_str().unwrap().to_owned();
     f.send(ui, refreshed);
     let steady = inspect_mounted(&f, ui);
     assert_eq!(steady.directory("confirmation_sheet")["instance"], sheet);
     assert_eq!(steady["directory_selected_activity"]["signal_id"], first);
     assert!(steady
-        .directory(&format!("activity_row:local:{second}"))
+        .directory(&format!("activity_row:{second_key}"))
         .is_object());
     control(&f, ui, "confirmation_accept");
     let action = latest(&f, ui, "clear_activity_history");
@@ -7306,7 +7474,7 @@ fn individual_remove_keeps_its_ceiling_across_arrivals_but_cancels_when_read() {
         f.send(ui, f.action_ok(latest(&f, ui, "query_directory")));
     };
     refresh();
-    open(&second);
+    open(&second_key);
     f.action_ok(json!({"op":"ack_signals","hub":"local","signal_id":second}));
     refresh();
     let cancelled = inspect_mounted(&f, ui);
@@ -7530,9 +7698,21 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
         }
     }
 
-    cycle.control(&format!("activity_row:work:{shared}"));
+    let key = |name| {
+        received_key(
+            &local
+                .query(
+                    "SELECT hub,seq,signal_id FROM local_signals WHERE hub=? AND signal_id=?",
+                    &[json!(name), json!(shared)],
+                )
+                .unwrap()[0],
+        )
+    };
+    let work_key = key("work");
+    let personal_key = key("personal");
+    cycle.control(&format!("activity_row:{work_key}"));
     f.send(ui, json!({"op":"test_clipboard","text":"Unchanged"}));
-    cycle.control(&format!("reader_copy:work:{shared}"));
+    cycle.control(&format!("reader_copy:{work_key}"));
     let delayed = [
         ("copy_activity_message", "activity_message"),
         ("read_activity_message", "activity_message_body"),
@@ -7564,13 +7744,13 @@ fn activity_bulk_confirms_exact_hub_sets_beyond_the_visible_page() {
     }
     let personal_selection = inspect(&f, ui);
     assert_eq!(personal_selection["clipboard"], "Unchanged");
-    let personal_expand = format!("expand_activity:personal:{shared}");
+    let personal_expand = format!("expand_activity:{personal_key}");
     assert_eq!(
         personal_selection.directory(&personal_expand)["enabled"],
         false
     );
     cycle.until(|s| s.directory(&personal_expand).is_null());
-    cycle.control(&format!("reader_copy:personal:{shared}"));
+    cycle.control(&format!("reader_copy:{personal_key}"));
     cycle.until(|s| s["clipboard"] == personal_body.trim());
     f.send(
         ui,
@@ -7907,11 +8087,10 @@ fn activity_bulk_fences_confirmations_after_a_same_name_account_switch() {
         individual,
         json!({"op":"test_open_panel","mode":"activity"}),
     );
-    f.send(
-        individual,
-        f.action_ok(latest(&f, individual, "open_directory")),
-    );
-    message_command(&f, individual, &format!("work:{id}"), "Remove…");
+    let page = f.action_ok(latest(&f, individual, "open_directory"));
+    let key = received_key(&page["activity"][0]);
+    f.send(individual, page);
+    message_command(&f, individual, &key, "Remove…");
     assert!(inspect_mounted(&f, individual)
         .directory("confirmation_sheet")
         .is_object());
@@ -9702,7 +9881,7 @@ fn check_daemon_inbox_images(cases: Vec<(String, String)>, url: &str) {
             .iter()
             .find(|row| row["message"] == source && row["unread"] == true)
             .unwrap_or_else(|| panic!("missing unread message: {source:?}"));
-        let id = format!("local:{}", item["signal_id"].as_str().unwrap());
+        let id = received_key(item);
         control(&f, ui, &format!("activity_row:{id}"));
         let snapshot = inspect(&f, ui);
         let reader = snapshot.directory("reader_text");

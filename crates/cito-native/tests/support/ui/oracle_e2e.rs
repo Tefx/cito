@@ -2073,8 +2073,8 @@ fn daemon_inbox_bulk_leaves_disabled_hub_rows_unread_and_visible() {
     assert_eq!(retained["hub"], "work");
     assert!(retained["row_generation"].is_string());
     let mark = format!(
-        "mark_read_activity:work:{}",
-        retained["signal_id"].as_str().unwrap()
+        "mark_read_activity:{}",
+        super::directory::received_key(retained)
     );
     assert_eq!(selected.directory(&mark)["enabled"], true);
     control(&f, ui, &mark);
@@ -2113,8 +2113,8 @@ fn daemon_inbox_reader_does_not_copy_across_an_authority_change_during_a_press()
     );
     relay.until(|s| s.menu("open_activity")["accessibility_label"] == "Inbox, 1 unread");
     relay.control("open_activity");
-    let rows = f.rows("SELECT signal_id FROM local_signals WHERE hub='work'");
-    let identity = format!("work:{}", rows[0]["signal_id"].as_str().unwrap());
+    let rows = f.rows("SELECT hub,seq,signal_id FROM local_signals WHERE hub='work'");
+    let identity = super::directory::received_key(&rows[0]);
     let row = format!("activity_row:{identity}");
     let copy = format!("reader_copy:{identity}");
     relay.until(|s| s.directory(&row)["hidden"] == false);
@@ -2177,7 +2177,8 @@ fn daemon_inbox_reader_reaches_the_full_message_in_both_scroller_styles() {
         "The link is wholly inside the preview"
     );
     assert_eq!(item["unread"], true);
-    let button = |action: &str| format!("{action}:local:{parent}");
+    let key = super::directory::received_key(item);
+    let button = |action: &str| format!("{action}:{key}");
     f.send(ui, page.clone());
     let pending = inspect(&f, ui);
     assert_eq!(

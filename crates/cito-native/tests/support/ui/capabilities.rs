@@ -127,11 +127,10 @@ fn inbox_bulk_uses_established_hubs_and_preserves_legacy_counts() {
     assert_eq!(page["activity_bulk"]["skipped_unread_count"], 1);
     assert!(page["activity_bulk"]["mark_read_snapshot"].is_null());
     f.send(ui, page.clone());
-    assert_eq!(
-        inspect(&f, ui).directory("mark_read_activity:work:retained")["enabled"],
-        true
-    );
-    super::directory::directory_command(&f, ui, "activity_row:work:retained", "Mark Read");
+    let key = super::directory::received_key(row);
+    let mark = format!("mark_read_activity:{key}");
+    assert_eq!(inspect(&f, ui).directory(&mark)["enabled"], true);
+    super::directory::directory_command(&f, ui, &format!("activity_row:{key}"), "Mark Read");
     let ack = settlement::latest(&f, ui, "ack_signals");
     assert_eq!(ack["hub"], "work");
     assert_eq!(ack["signal_id"], "retained");
@@ -143,9 +142,7 @@ fn inbox_bulk_uses_established_hubs_and_preserves_legacy_counts() {
     assert_eq!(settled["activity_total"], 1);
     assert_eq!(settled["unread_count"], 0);
     f.send(ui, settled);
-    assert!(inspect(&f, ui)
-        .directory("mark_read_activity:work:retained")
-        .is_null());
+    assert!(inspect(&f, ui).directory(&mark).is_null());
     assert_eq!(f.frames_for(ui, "clear_activity_history").count(), 0);
 }
 

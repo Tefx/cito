@@ -387,7 +387,8 @@ extension Companion {
     func showActivityDetails(_ item: ActivityItem) {
         let address = item.target_display_address.flatMap { $0.trimmedWhitespace.isEmpty ? nil : $0 }
         let scopedID = item.target_scoped_id.flatMap { $0.trimmedWhitespace.isEmpty ? nil : $0 }
-        let details = ["Hub: \(item.hub)", "Signal ID: \(item.signal_id)", "From: \(item.from_scoped_id ?? item.readerSender)",
+        let details = ["Hub: \(item.hub)", "Signal ID: \(item.signal_id)", item.seq.map { "Sequence: \($0)" },
+                       "From: \(item.from_scoped_id ?? item.readerSender)",
                        "To: \(address ?? scopedID ?? item.readerDestination)",
                        address != nil && scopedID != address ? scopedID.map { "Target ID: \($0)" } : nil,
                        item.from_scoped_id == nil ? nil : "Sender: \(item.readerSender)",

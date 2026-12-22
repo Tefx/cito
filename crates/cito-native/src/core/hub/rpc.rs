@@ -760,7 +760,10 @@ impl HubEngine {
                     Ok(json!({"acked":true}))
                 }
             }
-            "send_reply_from_human" => {
+            "send_exact_reply_from_human" | "send_reply_from_human" => {
+                if op == "send_exact_reply_from_human" && p.get("parent_seq").is_none() {
+                    return Err("INVALID_INPUT: Exact reply requires parent_seq".into());
+                }
                 return publish_human_reply(c, context, "human", p, None, events);
             }
             "signal_claim_dispatch" => claim(c, p, caller),

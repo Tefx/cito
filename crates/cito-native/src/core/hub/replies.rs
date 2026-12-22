@@ -319,7 +319,7 @@ pub(super) fn publish_human_reply(
     if let Some(mid) = &msg_id {
         if let Some(row) = one(c,"SELECT seq,signal_id,subject,created_ms,sender_principal_id,CAST(data AS TEXT) AS data FROM hub_signals WHERE msg_id=? AND created_ms>=?",&[json!(mid), json!(duplicate_cutoff(&stream_config(c,SIGNALS)?,now_ms()))])? {
             let stored = parse(&row,"data");
-            if !principal_matches(s(&row,"sender_principal_id"),sender) || row["subject"] != format!("cito.signal.{key}") || stored["from"]["host_id"] != host_id || stored["from"]["harness"] != "human" || stored["message"] != text || stored["in_reply_to"] != json!(in_reply_to) {
+            if !principal_matches(s(&row,"sender_principal_id"),sender) || row["subject"] != format!("cito.signal.{key}") || stored["from"]["host_id"] != host_id || stored["from"]["harness"] != "human" || stored["message"] != text || stored["in_reply_to"] != json!(in_reply_to) || stored.get("parent_seq").is_some_and(|seq| seq.as_i64() != parent_seq) {
                 return Err("IDEMPOTENCY_CONFLICT: reply payload differs".into());
             }
             let mut receipt = json!({"ok":true,"seq":row["seq"],"signal_id":row["signal_id"],"acked_at_ms":null,"error":null});
@@ -389,7 +389,10 @@ pub(super) fn publish_human_reply(
     if sig.starts_with("mcp-idem:") || sig.starts_with("rpc-idem:") {
         return Err("FORBIDDEN: Reserved Hub message ID".into());
     }
-    let payload = json!({"signal_id":sig,"to":target_id,"target_generation":registration["binding_generation"],"sender_endpoint_key":format!("{pid}|{host_id}|human|default"),"from":{"principal_id":pid,"user":owner,"host_id":host_id,"host_name":host_name,"harness":"human","listener_id":crate::core::identity::public_listener_id(owner, &human),"title":"Human","about":"Human channel"},"message":text,"in_reply_to":in_reply_to});
+    let mut payload = json!({"signal_id":sig,"to":target_id,"target_generation":registration["binding_generation"],"sender_endpoint_key":format!("{pid}|{host_id}|human|default"),"from":{"principal_id":pid,"user":owner,"host_id":host_id,"host_name":host_name,"harness":"human","listener_id":crate::core::identity::public_listener_id(owner, &human),"title":"Human","about":"Human channel"},"message":text,"in_reply_to":in_reply_to});
+    if let Some(seq) = parent_seq {
+        payload["parent_seq"] = json!(seq);
+    }
     let published = publish_payload(
         c,
         &format!("cito.signal.{target_id}"),

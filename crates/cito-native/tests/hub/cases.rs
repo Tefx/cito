@@ -407,6 +407,17 @@ fn current_reply_keys_reject_conflicting_payloads() {
         e.rpc("send_reply_from_human", &req, Some(&owner)).unwrap()["seq"],
         first["seq"]
     );
+    let exact = |args: &Value| e.rpc("send_exact_reply_from_human", args, Some(&owner));
+    assert!(exact(&req).unwrap_err().starts_with("INVALID_INPUT:"));
+    let mut req = req;
+    req["msg_id"] = json!("exact");
+    req["parent_seq"] = json!(1);
+    let first = exact(&req).unwrap();
+    assert_eq!(exact(&req).unwrap()["seq"], first["seq"]);
+    req["parent_seq"] = json!(2);
+    assert!(exact(&req)
+        .unwrap_err()
+        .starts_with("IDEMPOTENCY_CONFLICT:"));
 }
 
 #[test]

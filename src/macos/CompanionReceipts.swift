@@ -196,7 +196,7 @@ extension Companion {
                 }
                 if !failed, receipt.error == nil, let frame, frame.op == "activity_message_body",
                    let hub = frame.hub, let signal = frame.signal_id,
-                   identity == ActivityIdentity(hub: hub, signalID: signal), let text = frame.message {
+                   identity == ActivityIdentity(hub: hub, signalID: signal, seq: frame.seq), let text = frame.message {
                     activityBody = .expanded(identity: identity, fullBody: text)
                 } else {
                     activityBody = nil

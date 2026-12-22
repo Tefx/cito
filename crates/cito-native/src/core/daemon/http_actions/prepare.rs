@@ -125,7 +125,14 @@ fn human_send_args(action: &Value) -> Result<(Value, SendMode), String> {
             )
         }
     };
+    let parent_seq = fields.remove("parent_seq");
     validate_tool_input("cito_send", &args)?;
+    if let Some(seq) = parent_seq {
+        if seq.as_i64().is_none_or(|n| n <= 0) || !args["in_reply_to"].is_string() {
+            return Err("INVALID_INPUT: parent_seq requires an exact reply parent".into());
+        }
+        args["parent_seq"] = seq;
+    }
     Ok((args, mode))
 }
 
@@ -614,22 +621,12 @@ impl DaemonService {
                 })?;
             }
             "copy_activity_message" | "read_activity_message" => {
-                let snapshot = action
-                    .get("activity_snapshot")
-                    .map(|value| {
-                        value
-                            .as_str()
-                            .ok_or("INVALID_INPUT: activity_snapshot must be a string")
-                    })
-                    .transpose()?;
-                let row = self
-                    .state
-                    .activity_message(&hub, &action["signal_id"], snapshot)?;
+                let row = self.state.activity_message(&hub, action)?;
                 if op == "copy_activity_message" {
                     self.emit(json!({"op":"activity_message","request_id":action["request_id"],"message":row["message"]}));
                     return Ok(ToolCall::Ready(json!({"ok":true})));
                 }
-                let frame = json!({"op":"activity_message_body","ok":true,"source_op":op,"request_id":action["request_id"],"hub":hub,"signal_id":action["signal_id"],"message":row["message"]});
+                let frame = json!({"op":"activity_message_body","ok":true,"source_op":op,"request_id":action["request_id"],"hub":hub,"signal_id":action["signal_id"],"seq":action["seq"],"message":row["message"]});
                 self.emit(frame.clone());
                 return Ok(ToolCall::Ready(frame));
             }

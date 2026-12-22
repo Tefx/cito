@@ -7,8 +7,8 @@ extension Companion {
         guard directoryVisible, canDeleteActivity, let current = selectedActivity,
               current.activityIdentity == item.activityIdentity, let snapshot = activitySnapshot else { return }
         func submit(_ app: Companion) {
-            app.emit(["op":"clear_activity_history", "hub":current.hub, "signal_id":current.signal_id,
-                      "activity_snapshot":snapshot], from: .directory, activityMutation: .exact(current.activityIdentity))
+            app.emit(current.historyAction("clear_activity_history", snapshot: snapshot),
+                     from: .directory, activityMutation: .exact(current.activityIdentity))
             app.refreshMessageReader()
         }
         guard current.isUnreadHuman else { submit(self); return }
@@ -80,7 +80,7 @@ extension Companion {
         guard let snapshot = activitySnapshot else { return }
         let request = UUID().uuidString
         pendingMessageCopy = .init(requestId: request, identity: item.activityIdentity, changeCount: appPasteboard.changeCount)
-        emit(["op":"copy_activity_message", "request_id":request, "hub":item.hub, "signal_id":item.signal_id, "activity_snapshot":snapshot], from: .directory)
+        emit(item.historyAction("copy_activity_message", snapshot: snapshot, request: request), from: .directory)
         refreshMessageReader()
     }
     func requestActivityBody(_ item: ActivityItem) {
@@ -91,7 +91,7 @@ extension Companion {
         workspaceView?.reader.setTransferNotice(nil, for: item.activityIdentity)
         let request = UUID().uuidString
         activityBody = .pending(identity: item.activityIdentity, request: request)
-        emit(["op":"read_activity_message", "hub":item.hub, "signal_id":item.signal_id, "request_id":request, "activity_snapshot":snapshot], from: .directory)
+        emit(item.historyAction("read_activity_message", snapshot: snapshot, request: request), from: .directory)
     }
 
     var canMarkActivityRead: Bool {
@@ -147,7 +147,7 @@ extension Companion {
         guard activeDirectoryMode == .activity, activityResultsUsable, !activityClearConfirm,
               selectedActivity?.activityIdentity == item.activityIdentity, let target = item.replyTarget else { return }
         workspaceView?.reading = true
-        openComposer(target: target, hub: item.hub, replySignalId: item.signal_id, displayTarget: item.from_display_address,
+        openComposer(target: target, hub: item.hub, reply: item.activityIdentity, displayTarget: item.from_display_address,
                      acknowledgeReply: item.isUnreadHuman)
     }
 }

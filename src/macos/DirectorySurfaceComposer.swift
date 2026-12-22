@@ -85,10 +85,9 @@ extension Companion {
     }
 
     @discardableResult
-    func openComposer(target: String, hub: String = "", replySignalId: String? = nil, displayTarget: String? = nil, acknowledgeReply: Bool = false) -> Bool {
+    func openComposer(target: String, hub: String = "", reply: ActivityIdentity? = nil, displayTarget: String? = nil, acknowledgeReply: Bool = false) -> Bool {
         guard !draftEditFenceActive, !activityClearConfirm else { return false }
         let targetHub = hub.isEmpty ? (directoryHub.isEmpty ? resolvedDefaultHub(requireEnabled: true) ?? effectiveTargetHub : directoryHub) : hub
-        let reply = replySignalId.map { ActivityIdentity(hub: targetHub, signalID: $0) }
         let sameDraft = composerState.draft.map { draft in
             guard targetHub == draft.hub && reply == draft.replyIdentity else { return false }
             return reply != nil ? Self.sameReplyTarget(target, draft.target, in: targetHub) : target == draft.target
@@ -105,7 +104,7 @@ extension Companion {
             composerState.draft?.error = ""
         } else {
             composerAttempts.draftGeneration += 1
-            composerState = .open(.init(target: target, hub: targetHub, replySignalId: replySignalId,
+            composerState = .open(.init(target: target, hub: targetHub, replyIdentity: reply,
                                         displayTarget: display, acknowledgeReply: acknowledgeReply,
                                         authority: hubs.first { $0.name == targetHub && $0.enabled }))
         }
@@ -252,6 +251,7 @@ extension Companion {
                                  rowGeneration: submission.replyRowGeneration)
             }
             action["in_reply_to"] = reply.hub.isEmpty ? reply.signalID : "\(reply.hub):\(reply.signalID)"
+            action["parent_seq"] = reply.seq
         }
         guard let data = try? JSONSerialization.data(withJSONObject: action, options: [.sortedKeys]), data.count <= 1_048_576 else {
             setComposerStatus("Message is too large to send")

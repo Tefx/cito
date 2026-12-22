@@ -101,7 +101,8 @@ fn inbox_confirmation_polarity_preserves_history_until_explicit_removal() {
         let selected = ready["directory_selected_id"].as_str().unwrap();
         let selected_message = operation == "clear_activity_history";
         let id = if selected_message {
-            format!("reader_actions:local:{selected}")
+            let row = &f.rows("SELECT hub,seq,signal_id FROM local_signals")[0];
+            format!("reader_actions:{}", super::directory::received_key(row))
         } else {
             "activity_list_actions".to_owned()
         };
@@ -1398,8 +1399,9 @@ fn verify_late_lookup_settlement(transition: &str) {
         .as_str()
         .unwrap()
         .to_owned();
+    let key = super::directory::received_key(&page["activity"][0]);
     f.send(ui, page);
-    control(&f, ui, &format!("reader_reply:local:{parent}"));
+    control(&f, ui, &format!("reader_reply:{key}"));
     f.send(ui, json!({"op":"test_composer_input","value":"Approved"}));
     let time = |seconds: f64| f.send(ui, json!({"op":"test_composer_time","seconds":seconds}));
     let submit = || {
@@ -1629,7 +1631,10 @@ fn composer_reply_uses_the_latest_live_capability_even_with_unchanged_authority(
     assert!(!live["hubs"][0]["principal_id"].as_str().unwrap().is_empty());
     f.send(ui, live.clone());
     f.send(ui, json!({"op":"test_open_panel","mode":"activity"}));
-    f.send(ui, f.action_ok(latest(&f, ui, "open_directory")));
+    // A legacy Activity producer has no publication selector.
+    let mut page = f.action_ok(latest(&f, ui, "open_directory"));
+    page["activity"][0].as_object_mut().unwrap().remove("seq");
+    f.send(ui, page);
     let id = format!("local:{}", parent["signal_id"].as_str().unwrap());
     control(&f, ui, &format!("reader_reply:{id}"));
     f.send(ui, json!({"op":"test_composer_input","value":"Approved"}));
@@ -1967,14 +1972,16 @@ fn check_human_reply_round_trip(pruned: bool) {
     );
     let open = latest(&codex, ui, "open_directory");
     let page = codex.action_ok(open.clone());
-    assert!(page["activity"]
+    let row = page["activity"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|row| row["signal_id"] == parent && row["unread"] == true));
+        .find(|row| row["signal_id"] == parent && row["unread"] == true)
+        .unwrap();
+    let key = super::directory::received_key(row);
     codex.send(ui, page);
-    control(&codex, ui, &format!("activity_row:work:{parent}"));
-    control(&codex, ui, &format!("reader_reply:work:{parent}"));
+    control(&codex, ui, &format!("activity_row:{key}"));
+    control(&codex, ui, &format!("reader_reply:{key}"));
     assert_eq!(inspect(&codex, ui)["composer_reply_signal_id"], parent);
     assert_eq!(local_ack(), [json!({"ack":null})]);
     assert_eq!(hub_ack(), [json!({"ack":null})]);
