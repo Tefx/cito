@@ -96482,7 +96482,7 @@ phases:
   - id: v120.fix-gate-3
     name: 'Wave 4 Repair 3: Close Gate Finding INV5-OPTIONAL-PARENT-METADATA (Optional
       parent_seq Receiver & Stream Compatibility) + Restage 0.32.0'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/state/activity.rs\n\
       \    - crates/cito-native/src/core/receiver.rs\n    - crates/cito-native/src/core/hub/rpc.rs\n\
@@ -96594,3 +96594,24 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-22T07:18:33.173626Z'
+    done_at: '2026-12-22T07:40:11.763757+00:00'
+    evidence: "- Commit SHA: `53ce9f0b79d38ea3e9bc2fb96546c22b070c91bd` (fast-forwarded\
+      \ onto `ux/experience-rebuild`; worktree & branch removed, `RECLAIMED_KB=2550748`,\
+      \ CodeGraph synced 5 files; 13 files changed, +154/-13, 0 blocked paths touched;\
+      \ version strictly `0.32.0`).\n- **`INV5-OPTIONAL-PARENT-METADATA` (`INV-5`)\
+      \ closed**:\n  - `state.rs:609-615` preserves message body & opaque `in_reply_to`\
+      \ with 3-state `parent_seq` (`NULL` = legacy, `> 0` = exact lookup, `0` = supplied-but-unusable\
+      \ metadata failing exact lookup without sibling fallback).\n  - `hub/streams.rs:287-293`\
+      \ rejects malformed new structured publications before insertion (after duplicate-replay\
+      \ checks); strict `send_exact_reply_from_human` preserved.\n  - **5/5 signed\
+      \ mixed-version scenarios PASS (`2.531s`)** covering predecessor `20632b32`,\
+      \ previous target `26c513f8`, current binaries, predecessor store reopened under\
+      \ current Hub, and all 8 malformed `parent_seq` variants (body preserved, opaque\
+      \ ID retained, zero fabricated `S2` preview, control delivered, transport ACK\
+      \ recorded without business ACK until row click); separate `F1` matrix against\
+      \ `7386daff` PASS (`1.883s`).\n- **All 8 stages PASS on final SHA** (`/tmp/cito-v120-fix-gate-3-*.log`):\
+      \ `8/8` strict deep `codesign`, `0/0 HeadlessOracle` & `test_*`, Swift debug+release\
+      \ `-O -warnings-as-errors`, fmt+hygiene+language, Clippy `0` warnings (`136.277s`),\
+      \ **`992/992`** lib+bins (`7` ignored), **`309 + 33 = 342`** affected native\
+      \ nextest, isolated signed-package smoke (`2.387s`), `syn` AST delta (**0 added/removed\
+      \ edges, 0 new cycles, 0 cyclic core SCCs** on macOS 98 / Linux 95 modules)."
