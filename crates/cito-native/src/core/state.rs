@@ -29,6 +29,17 @@ pub(super) const INBOX_SIGNAL_BYTES: usize = 7 * 1024 * 1024 - SINGLE_ROW_RESERV
 const MAX_WAKE_CARD_BYTES: usize = 512 * 1024;
 pub(super) const WAKE_LEASE_MS: u64 = 30_000;
 const DIRECTORY_MRU_LIMIT: usize = 128;
+const LOCAL_SIGNALS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS local_signals (
+    hub TEXT NOT NULL DEFAULT 'default', signal_id TEXT NOT NULL, listener_id TEXT NOT NULL, seq INTEGER NOT NULL,
+    binding_generation INTEGER NOT NULL, from_user TEXT NOT NULL, from_host_name TEXT NOT NULL, from_harness TEXT,
+    from_listener_id TEXT, from_title TEXT NOT NULL, from_about TEXT, message TEXT NOT NULL, held_reason TEXT,
+    in_reply_to TEXT, created_at TEXT NOT NULL, expires_at_ms INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('RECEIVED','DISPATCHING','DISPATCHED','STORED_PASSIVE','EXPIRED_UNSENT')),
+    batch_id TEXT, batch_expires_at_ms INTEGER, dispatcher_token TEXT, queue_written INTEGER NOT NULL DEFAULT 0,
+    acknowledged_at_ms INTEGER, batch_card TEXT, PRIMARY KEY(hub,signal_id,seq));";
+const PENDING_ACK_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS pending_hub_acks(
+    hub TEXT NOT NULL,node_id TEXT NOT NULL,signal_id TEXT NOT NULL,seq INTEGER,channel_id TEXT NOT NULL,
+    acked_at_ms INTEGER NOT NULL,hub_url TEXT,principal_id TEXT,PRIMARY KEY(hub,node_id,signal_id,seq));";
 const ADDED_SIGNAL_COLUMNS: &[(&str, &str)] = &[
     ("remote_ingress", "INTEGER DEFAULT NULL"),
     ("card_trust", "TEXT DEFAULT NULL"),
@@ -41,6 +52,10 @@ const ADDED_SIGNAL_COLUMNS: &[(&str, &str)] = &[
     ("delivered_at_ms", "INTEGER"),
     ("hub_url", "TEXT"),
     ("principal_id", "TEXT"),
+    (
+        "hub_ack_source",
+        "TEXT CHECK(hub_ack_source IN ('live','tombstone'))",
+    ),
 ];
 const HUB_ALIAS_COLUMNS: &[(&str, &str)] = &[
     ("route_url", "TEXT NOT NULL DEFAULT ''"),
@@ -67,6 +82,48 @@ fn add_missing_columns(
                 &[],
             )?;
         }
+    }
+    Ok(())
+}
+
+fn migrate_signal_keys(c: &Connection) -> Result<(), String> {
+    let columns = c.query("PRAGMA table_info(local_signals)", &[])?;
+    if columns.iter().any(|r| r["name"] == "seq" && r["pk"] == 0) {
+        c.execute("ALTER TABLE local_signals RENAME TO old_local_signals", &[])?;
+        c.execute(LOCAL_SIGNALS_SCHEMA, &[])?;
+        add_missing_columns(c, "local_signals", ADDED_SIGNAL_COLUMNS)?;
+        let fields = "rowid,hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_harness,from_listener_id,from_title,from_about,message,held_reason,in_reply_to,created_at,expires_at_ms,state,batch_id,batch_expires_at_ms,dispatcher_token,queue_written,acknowledged_at_ms,batch_card";
+        let added = ADDED_SIGNAL_COLUMNS
+            .iter()
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>()
+            .join(",");
+        c.execute(&format!("INSERT INTO local_signals({fields},{added}) SELECT {fields},{added} FROM old_local_signals; DROP TABLE old_local_signals"), &[])?;
+    }
+    add_missing_columns(
+        c,
+        "pending_hub_acks",
+        &[("hub_url", "TEXT"), ("principal_id", "TEXT")],
+    )?;
+    if !c
+        .query("PRAGMA table_info(pending_hub_acks)", &[])?
+        .iter()
+        .any(|r| r["name"] == "seq")
+    {
+        c.execute(
+            "ALTER TABLE pending_hub_acks RENAME TO old_pending_hub_acks",
+            &[],
+        )?;
+        c.execute(PENDING_ACK_SCHEMA, &[])?;
+        // Recover the publication only from a matching local commit. A missing
+        // or differently bound copy gives no evidence of the original sequence.
+        c.execute("INSERT INTO pending_hub_acks(hub,node_id,signal_id,seq,channel_id,acked_at_ms,hub_url,principal_id)
+            SELECT a.hub,a.node_id,a.signal_id,
+                CASE WHEN count(s.seq)=1 THEN min(s.seq) END,a.channel_id,a.acked_at_ms,a.hub_url,a.principal_id
+            FROM old_pending_hub_acks a LEFT JOIN local_signals s
+            ON s.hub=a.hub AND s.listener_id=a.node_id AND s.signal_id=a.signal_id AND s.seq>0
+               AND s.hub_url=a.hub_url AND s.principal_id=a.principal_id AND s.acknowledged_at_ms=a.acked_at_ms
+            GROUP BY a.rowid; DROP TABLE old_pending_hub_acks", &[])?;
     }
     Ok(())
 }
@@ -236,8 +293,11 @@ impl LocalState {
         let schema_complete = |c: &Connection| -> Result<bool, String> {
             let listeners = c.query("PRAGMA table_info(local_listeners)", &[])?;
             let signals = c.query("PRAGMA table_info(local_signals)", &[])?;
+            let pending = c.query("PRAGMA table_info(pending_hub_acks)", &[])?;
             Ok(has_columns(&listeners, ADDED_LISTENER_COLUMNS)
                 && has_columns(&signals, ADDED_SIGNAL_COLUMNS)
+                && signals.iter().any(|r| r["name"] == "seq" && r["pk"] == 3)
+                && pending.iter().any(|r| r["name"] == "seq" && r["pk"] == 4)
                 && c.query("SELECT 1 FROM sqlite_master WHERE type='index' AND name IN ('signals_activity_page','pending_hub_acks_binding','signals_ack_page')", &[])?.len() == 3
                 && c.query("PRAGMA table_info(local_sent_idempotency)", &[])?
                     .iter()
@@ -272,6 +332,8 @@ impl LocalState {
             if version < 4 {
                 c.execute("DROP TABLE IF EXISTS local_pairwise_wakes; DROP TABLE IF EXISTS local_signals; DROP TABLE IF EXISTS local_listeners; DROP TABLE IF EXISTS local_sent_idempotency; DROP TABLE IF EXISTS pending_hub_acks; DROP TABLE IF EXISTS pending_hub_detaches; DROP TABLE IF EXISTS wake_retries; DROP TABLE IF EXISTS daemon_owner;", &[])?;
             }
+            c.execute(LOCAL_SIGNALS_SCHEMA, &[])?;
+            c.execute(PENDING_ACK_SCHEMA, &[])?;
             c.execute("CREATE TABLE IF NOT EXISTS local_listeners (
                 hub TEXT NOT NULL DEFAULT 'default', listener_id TEXT NOT NULL, public_id TEXT NOT NULL DEFAULT '', tag TEXT,
                 principal_id TEXT NOT NULL, owner_user TEXT NOT NULL, host_id TEXT NOT NULL, host_name TEXT NOT NULL,
@@ -285,17 +347,6 @@ impl LocalState {
                 lease_until_ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(hub,listener_id));
                 CREATE INDEX IF NOT EXISTS listeners_by_session ON local_listeners(harness,session_id);
                 CREATE TABLE IF NOT EXISTS session_custom_titles(harness TEXT NOT NULL,session_id TEXT NOT NULL,title TEXT NOT NULL,PRIMARY KEY(harness,session_id));
-                CREATE TABLE IF NOT EXISTS local_signals (
-                hub TEXT NOT NULL DEFAULT 'default', signal_id TEXT NOT NULL, listener_id TEXT NOT NULL, seq INTEGER NOT NULL,
-                binding_generation INTEGER NOT NULL, from_user TEXT NOT NULL, from_host_name TEXT NOT NULL, from_harness TEXT,
-                from_listener_id TEXT, from_title TEXT NOT NULL, from_about TEXT, message TEXT NOT NULL, held_reason TEXT,
-                in_reply_to TEXT, created_at TEXT NOT NULL, expires_at_ms INTEGER NOT NULL,
-                state TEXT NOT NULL CHECK(state IN ('RECEIVED','DISPATCHING','DISPATCHED','STORED_PASSIVE','EXPIRED_UNSENT')),
-                batch_id TEXT, batch_expires_at_ms INTEGER, dispatcher_token TEXT, queue_written INTEGER NOT NULL DEFAULT 0,
-                acknowledged_at_ms INTEGER, batch_card TEXT, PRIMARY KEY(hub,signal_id));
-                CREATE INDEX IF NOT EXISTS signals_listener ON local_signals(hub,listener_id,state,seq);
-                CREATE INDEX IF NOT EXISTS signals_ack_page ON local_signals(hub,listener_id,seq) WHERE acknowledged_at_ms IS NULL;
-                CREATE INDEX IF NOT EXISTS signals_batch ON local_signals(hub,batch_id);
                 CREATE TABLE IF NOT EXISTS local_sent_idempotency (
                 hub TEXT NOT NULL DEFAULT 'default', dedup_id TEXT NOT NULL, request_hash TEXT NOT NULL,
                 signal_id TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, to_listener_id TEXT NOT NULL, status TEXT NOT NULL,
@@ -307,7 +358,6 @@ impl LocalState {
                 in_reply_to TEXT, created_at TEXT NOT NULL, UNIQUE(hub,signal_id));
                 CREATE TABLE IF NOT EXISTS local_hub_aliases(hub_url TEXT NOT NULL, alias TEXT NOT NULL, route_url TEXT NOT NULL DEFAULT '', target_hub TEXT, source_config TEXT, PRIMARY KEY(hub_url, alias));
                 CREATE TABLE IF NOT EXISTS daemon_owner(singleton INTEGER PRIMARY KEY CHECK(singleton=1),pid INTEGER NOT NULL,port INTEGER NOT NULL);
-                CREATE TABLE IF NOT EXISTS pending_hub_acks(hub TEXT NOT NULL,node_id TEXT NOT NULL,signal_id TEXT NOT NULL,channel_id TEXT NOT NULL,acked_at_ms INTEGER NOT NULL,PRIMARY KEY(hub,node_id,signal_id));
                 CREATE TABLE IF NOT EXISTS pending_hub_detaches(hub TEXT NOT NULL,listener_id TEXT NOT NULL,hub_url TEXT,PRIMARY KEY(hub,listener_id));
                 CREATE TABLE IF NOT EXISTS wake_retries(hub TEXT NOT NULL,listener_id TEXT NOT NULL,retry_at_ms INTEGER NOT NULL,PRIMARY KEY(hub,listener_id));
                 CREATE TABLE IF NOT EXISTS directory_mru(scoped_id TEXT PRIMARY KEY, last_referenced_at_ms INTEGER NOT NULL);
@@ -327,9 +377,13 @@ impl LocalState {
             // current listener's origin: the profile may have been replaced.
             add_missing_columns(c, "local_listeners", ADDED_LISTENER_COLUMNS)?;
             add_missing_columns(c, "local_signals", ADDED_SIGNAL_COLUMNS)?;
-            add_missing_columns(c, "pending_hub_acks", &[("hub_url", "TEXT"), ("principal_id", "TEXT")])?;
+            migrate_signal_keys(c)?;
             c.execute("UPDATE local_signals SET batch_submitted=1 WHERE batch_id IS NOT NULL AND card_trust IS NULL AND (state='DISPATCHING' OR queue_written<>0)", &[])?;
-            c.execute("CREATE INDEX IF NOT EXISTS pending_hub_acks_binding ON pending_hub_acks(hub,hub_url,principal_id,acked_at_ms)",&[])?;
+            c.execute("CREATE INDEX IF NOT EXISTS signals_listener ON local_signals(hub,listener_id,state,seq);
+                CREATE INDEX IF NOT EXISTS signals_ack_page ON local_signals(hub,listener_id,seq) WHERE acknowledged_at_ms IS NULL;
+                CREATE INDEX IF NOT EXISTS signals_batch ON local_signals(hub,batch_id);
+                CREATE INDEX IF NOT EXISTS pending_hub_acks_binding ON pending_hub_acks(hub,hub_url,principal_id,acked_at_ms);
+                CREATE UNIQUE INDEX IF NOT EXISTS pending_hub_acks_legacy ON pending_hub_acks(hub,node_id,signal_id) WHERE seq IS NULL", &[])?;
             c.execute("CREATE TABLE IF NOT EXISTS local_instance(singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS signals_activity_page ON local_signals(activity_hidden,created_at DESC,signal_id,hub,listener_id,hub_url,principal_id,acknowledged_at_ms)", &[])?;
             c.execute("INSERT OR IGNORE INTO local_instance VALUES(1,?)", &[json!(crate::support::random_uuid_v4())])?;
@@ -530,7 +584,7 @@ impl LocalState {
         self.db.transaction(|c| {
             let current = current_listener(c, hub, string(listener, "listener_id"))?;
             check_listener(&current, listener)?;
-            let previous = c.query("SELECT hub,listener_id,signal_id,seq,hub_url,principal_id FROM local_signals WHERE hub=? AND signal_id=?", &[json!(hub), signal["signal_id"].clone()])?.pop();
+            let previous = c.query("SELECT hub,listener_id,signal_id,seq,hub_url,principal_id FROM local_signals WHERE hub=? AND signal_id=? AND seq=?", &[json!(hub), signal["signal_id"].clone(),json!(seq)])?.pop();
             let duplicate = previous.as_ref().filter(|row| signal_matches_listener(row, &current));
             if duplicate.is_some_and(|row| row["listener_id"] != current["listener_id"]) {
                 return Ok(false);
@@ -548,14 +602,14 @@ impl LocalState {
             let stale = current["harness"] != "human"
                 && signal["target_generation"] != current["binding_generation"];
             let already_acked = acked.as_i64().is_some_and(|at| at >= 0);
-            let changed = c.execute("INSERT OR IGNORE INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_harness,from_listener_id,from_title,from_about,message,held_reason,in_reply_to,created_at,expires_at_ms,state,acknowledged_at_ms,hub_url,principal_id,remote_ingress) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", &[
+            let changed = c.execute("INSERT OR IGNORE INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_harness,from_listener_id,from_title,from_about,message,held_reason,in_reply_to,created_at,expires_at_ms,state,acknowledged_at_ms,hub_url,principal_id,remote_ingress,hub_ack_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", &[
                 json!(hub), signal["signal_id"].clone(), listener["listener_id"].clone(), json!(seq), current["binding_generation"].clone(),
                 signal["from"]["user"].clone(), signal["from"]["host_name"].clone(), signal["from"]["harness"].clone(), signal["from"]["listener_id"].clone(),
                 json!(string(&signal["from"], "title")), signal["from"]["about"].clone(), signal["message"].clone(),
                 if stale { json!("stale_generation") } else { Value::Null },
                 signal["in_reply_to"].clone(), json!(created), json!(expires), json!(if stale || already_acked { "STORED_PASSIVE" } else { "RECEIVED" }),
                 if already_acked { acked.clone() } else { Value::Null },
-                current["hub_url"].clone(), current["principal_id"].clone(), json!(signal["remote_ingress"].as_bool())
+                current["hub_url"].clone(), current["principal_id"].clone(), json!(signal["remote_ingress"].as_bool()), json!(already_acked.then_some("live"))
             ])?;
             // The recipient can enroll here after the sender recorded remote history.
             // The incoming copy now owns Activity as well as delivery and ACK state.
@@ -568,14 +622,14 @@ impl LocalState {
                 c.execute("UPDATE local_listeners SET last_activity_at_ms=MAX(COALESCE(last_activity_at_ms,0),?) WHERE hub=? AND listener_id=?", &[json!(now_ms()),json!(hub),listener["listener_id"].clone()])?;
             }
             if already_acked {
-                if let Some(previous) = duplicate.filter(|row| row["seq"] == seq) {
-                    mark_signal_acknowledged(c, previous, acked)?;
+                if let Some(previous) = duplicate {
+                    apply_hub_ack(c, previous, &json!({"seq":seq,"signal_id":signal["signal_id"],"acked_at_ms":acked}))?;
                 }
             }
             // Only wakeable duplicates recover scheduling. A redelivery must not
             // shorten a losing channel's 30.5-second passive fallback.
             if current["harness"] != "human" {
-                c.execute("INSERT INTO wake_retries(hub,listener_id,retry_at_ms) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM local_signals WHERE hub=? AND signal_id=? AND state='RECEIVED' AND acknowledged_at_ms IS NULL AND held_reason IS NULL) ON CONFLICT(hub,listener_id) DO UPDATE SET retry_at_ms=MIN(retry_at_ms,excluded.retry_at_ms)", &[json!(hub), listener["listener_id"].clone(), json!(now_ms()+1500), json!(hub), signal["signal_id"].clone()])?;
+                c.execute("INSERT INTO wake_retries(hub,listener_id,retry_at_ms) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM local_signals WHERE hub=? AND signal_id=? AND seq=? AND state='RECEIVED' AND acknowledged_at_ms IS NULL AND held_reason IS NULL) ON CONFLICT(hub,listener_id) DO UPDATE SET retry_at_ms=MIN(retry_at_ms,excluded.retry_at_ms)", &[json!(hub), listener["listener_id"].clone(), json!(now_ms()+1500), json!(hub), signal["signal_id"].clone(),json!(seq)])?;
             }
             reconcile_wake_retry(c, hub, string(listener, "listener_id"))?;
             Ok(changed > 0)
@@ -687,12 +741,12 @@ impl LocalState {
                         card = candidate;
                         return Ok(true);
                     }
-                    if rows.len() == 1 { oversized.push(rows[0]["signal_id"].clone()); }
+                    if rows.len() == 1 { oversized.push((rows[0]["signal_id"].clone(), rows[0]["seq"].clone())); }
                     rows.pop();
                     Ok(rows.is_empty())
                 })?;
-                for signal_id in oversized {
-                    c.execute("UPDATE local_signals SET state='STORED_PASSIVE',held_reason='card_oversize' WHERE hub=? AND signal_id=?", &[json!(hub),signal_id])?;
+                for (signal_id, seq) in oversized {
+                    c.execute("UPDATE local_signals SET state='STORED_PASSIVE',held_reason='card_oversize' WHERE hub=? AND signal_id=? AND seq=?", &[json!(hub),signal_id,seq])?;
                 }
                 let Some(first) = rows.first() else {
                     if !listener["dispatcher_token"].is_null() {
@@ -704,7 +758,11 @@ impl LocalState {
                 // A middle-member acknowledgment can leave first/last seq intact.
                 // Include all members and the card so that re-batching cannot reuse
                 // an identity for a different immutable payload.
-                let members: Vec<_> = rows.iter().map(|r| &r["signal_id"]).collect();
+                // A singleton's seq is already in the batch ID. Preserve its
+                // predecessor fingerprint; only multi-row interior needs extra identity.
+                let members = if rows.len() == 1 { json!([first["signal_id"]]) } else {
+                    json!(rows.iter().map(|r| (&r["signal_id"], &r["seq"])).collect::<Vec<_>>())
+                };
                 let fingerprint = hash(&json!([listener["hub_url"], listener["principal_id"], members, card]).to_string());
                 let batch = json!(format!("batch_{hub}_{id}_{}_{}_{}_{}", first["seq"], rows[rows.len()-1]["seq"], listener["binding_generation"], &fingerprint[..16]));
                 let expires = earliest_expiry(&rows);
@@ -714,7 +772,7 @@ impl LocalState {
             let token = json!(crate::support::random_uuid_v4());
             c.execute("UPDATE local_listeners SET dispatcher_token=?,lease_until_ms=?,wake_child_pid=NULL,wake_child_start=NULL WHERE hub=? AND listener_id=?", &[token.clone(), json!(now+WAKE_LEASE_MS), json!(hub), json!(id)])?;
             for row in &rows {
-                c.execute("UPDATE local_signals SET state='DISPATCHING',batch_id=?,batch_card=?,card_trust=?,batch_expires_at_ms=?,dispatcher_token=? WHERE hub=? AND signal_id=?", &[batch.clone(), json!(card), card_trust.clone(), json!(expires), token.clone(), json!(hub), row["signal_id"].clone()])?;
+                c.execute("UPDATE local_signals SET state='DISPATCHING',batch_id=?,batch_card=?,card_trust=?,batch_expires_at_ms=?,dispatcher_token=? WHERE hub=? AND signal_id=? AND seq=?", &[batch.clone(), json!(card), card_trust.clone(), json!(expires), token.clone(), json!(hub), row["signal_id"].clone(), row["seq"].clone()])?;
             }
             c.query("SELECT * FROM local_signals WHERE hub=? AND listener_id=? AND batch_id=? AND dispatcher_token=? ORDER BY seq", &[json!(hub), json!(id), batch, token])
         })
@@ -880,7 +938,7 @@ impl LocalState {
                 c.execute("UPDATE local_signals SET delivered_at_ms=COALESCE(delivered_at_ms,?) WHERE hub=? AND batch_id=? AND state='DISPATCHED'", &[json!(now_ms()),json!(hub),batch["batch_id"].clone()])?;
             }
             if delivered {
-                c.execute("INSERT OR IGNORE INTO pending_hub_acks(hub,node_id,signal_id,channel_id,acked_at_ms,hub_url,principal_id) SELECT s.hub,s.listener_id,s.signal_id,?,s.acknowledged_at_ms,s.hub_url,s.principal_id FROM local_signals s WHERE s.hub=? AND s.batch_id=? AND s.acknowledged_at_ms IS NOT NULL", &[json!(format!("{}:{}", string(listener, "host_id"), string(listener, "harness"))), json!(hub), batch["batch_id"].clone()])?;
+                c.execute("INSERT OR IGNORE INTO pending_hub_acks(hub,node_id,signal_id,seq,channel_id,acked_at_ms,hub_url,principal_id) SELECT s.hub,s.listener_id,s.signal_id,s.seq,?,s.acknowledged_at_ms,s.hub_url,s.principal_id FROM local_signals s WHERE s.hub=? AND s.batch_id=? AND s.acknowledged_at_ms IS NOT NULL", &[json!(format!("{}:{}", string(listener, "host_id"), string(listener, "harness"))), json!(hub), batch["batch_id"].clone()])?;
             }
             if matches!(settlement, WakeSettlement::RebatchUnread) {
                 c.execute("UPDATE local_signals SET batch_id=NULL,batch_card=NULL,card_trust=NULL,batch_expires_at_ms=NULL WHERE batch_submitted=0 AND queue_written=0 AND hub=? AND batch_id=? AND state='RECEIVED' AND acknowledged_at_ms IS NULL", &[json!(hub), batch["batch_id"].clone()])?;
@@ -946,18 +1004,28 @@ impl LocalState {
         claim: &Value,
         result: &Value,
     ) -> Result<(), String> {
-        let Some(acked) = result["acked_ids"].as_array().filter(|ids| !ids.is_empty()) else {
+        let acked = result["acknowledgments"].as_array();
+        let missing = result["missing"].as_array();
+        if acked.is_none_or(Vec::is_empty) && missing.is_none_or(Vec::is_empty) {
             return Ok(());
-        };
+        }
         let hub = string(listener, "hub");
         let node = string(listener, "listener_id");
         self.db.transaction(|c| {
             let current = current_listener(c, hub, node)?;
             check_listener(&current, listener)?;
-            for id in claim["signal_ids"].as_array().into_iter().flatten().filter(|id| acked.contains(id)) {
-                for signal in c.query("SELECT hub,listener_id,signal_id,seq,hub_url,principal_id FROM local_signals WHERE hub=? AND listener_id=? AND signal_id=?", &[json!(hub),json!(node),id.clone()])? {
-                    if signal_matches_listener(&signal, listener) {
-                        mark_signal_acknowledged(c, &signal, &json!(now_ms()))?;
+            for (entries, expired) in [(acked, false), (missing, true)] {
+                for receipt in entries.into_iter().flatten() {
+                    if !claim["signals"].as_array().into_iter().flatten().any(|item|
+                        item["seq"] == receipt["seq"] && item["signal_id"] == receipt["signal_id"]) { continue; }
+                    let key = [json!(hub),json!(node),receipt["signal_id"].clone(),receipt["seq"].clone()];
+                    for signal in c.query("SELECT hub,listener_id,signal_id,seq,hub_url,principal_id FROM local_signals WHERE hub=? AND listener_id=? AND signal_id=? AND seq=?", &key)? {
+                        if !signal_matches_listener(&signal, listener) { continue; }
+                        if expired {
+                            c.execute("UPDATE local_signals SET state='EXPIRED_UNSENT',dispatcher_token=NULL WHERE hub=? AND listener_id=? AND signal_id=? AND seq=? AND acknowledged_at_ms IS NULL AND state='DISPATCHING'", &key)?;
+                        } else {
+                            apply_hub_ack(c, &signal, receipt)?;
+                        }
                     }
                 }
             }
@@ -1090,16 +1158,20 @@ pub(super) fn reconcile_wake_retry(c: &Connection, hub: &str, id: &str) -> Resul
 // SQLite BLOB storage keys cannot collide with opaque TEXT wire IDs. Clearing
 // the active URL and batch excludes the row from live reads and acknowledgments.
 fn partition_retired_signal(c: &Connection, old: &Value, current: &Value) -> Result<(), String> {
-    let key = [old["hub"].clone(), old["signal_id"].clone()];
+    let key = [
+        old["hub"].clone(),
+        old["signal_id"].clone(),
+        old["seq"].clone(),
+    ];
     c.execute(
         "UPDATE local_signals SET retired_signal_id=signal_id, retired_hub_url=hub_url,
          signal_id=randomblob(16), hub_url=NULL, activity_hidden=1, state='STORED_PASSIVE',
          held_reason='authority_mismatch', dispatcher_token=NULL, batch_id=NULL
-         WHERE hub=? AND signal_id=?",
+         WHERE hub=? AND signal_id=? AND seq=?",
         &key,
     )?;
     for ack in c.query(
-        "SELECT rowid,hub_url,principal_id FROM pending_hub_acks WHERE hub=? AND signal_id=?",
+        "SELECT rowid,hub_url,principal_id FROM pending_hub_acks WHERE hub=? AND signal_id=? AND (seq=? OR seq IS NULL)",
         &key,
     )? {
         if !signal_matches_listener(&ack, current) {
@@ -1113,7 +1185,7 @@ fn partition_retired_signal(c: &Connection, old: &Value, current: &Value) -> Res
 }
 
 pub(super) fn isolate_foreign_work(c: &Connection, listener: &Value) -> Result<(), String> {
-    for row in c.query("SELECT signal_id,batch_id,hub_url,principal_id FROM local_signals WHERE hub=? AND listener_id=? AND (state IN ('RECEIVED','DISPATCHING') OR state='STORED_PASSIVE' AND COALESCE(held_reason,'') IN ('','stale_generation','driver_unavailable'))", &[listener["hub"].clone(),listener["listener_id"].clone()])? {
+    for row in c.query("SELECT signal_id,seq,batch_id,hub_url,principal_id FROM local_signals WHERE hub=? AND listener_id=? AND (state IN ('RECEIVED','DISPATCHING') OR state='STORED_PASSIVE' AND COALESCE(held_reason,'') IN ('','stale_generation','driver_unavailable'))", &[listener["hub"].clone(),listener["listener_id"].clone()])? {
         if signal_matches_listener(&row, listener) {continue;}
         if !row["batch_id"].is_null() {
             let batch = [listener["hub"].clone(), row["batch_id"].clone()];
@@ -1124,7 +1196,7 @@ pub(super) fn isolate_foreign_work(c: &Connection, listener: &Value) -> Result<(
             }
             c.execute("UPDATE local_signals SET state=CASE WHEN state='DISPATCHING' AND acknowledged_at_ms IS NULL THEN 'RECEIVED' WHEN state='DISPATCHING' THEN 'STORED_PASSIVE' ELSE state END,dispatcher_token=NULL,batch_id=NULL,batch_card=NULL,card_trust=NULL,batch_expires_at_ms=NULL WHERE hub=? AND batch_id=?", &batch)?;
         }
-        c.execute("UPDATE local_signals SET state='STORED_PASSIVE',held_reason='authority_mismatch',dispatcher_token=NULL WHERE hub=? AND signal_id=?", &[listener["hub"].clone(),row["signal_id"].clone()])?;
+        c.execute("UPDATE local_signals SET state='STORED_PASSIVE',held_reason='authority_mismatch',dispatcher_token=NULL WHERE hub=? AND signal_id=? AND seq=?", &[listener["hub"].clone(),row["signal_id"].clone(),row["seq"].clone()])?;
     }
     Ok(())
 }
@@ -1201,6 +1273,35 @@ pub(super) fn mark_signal_acknowledged(
     signal: &Value,
     at: &Value,
 ) -> Result<Option<String>, String> {
+    update_signal_ack(c, signal, at, None)
+}
+
+pub(super) fn apply_hub_ack(
+    c: &Connection,
+    signal: &Value,
+    receipt: &Value,
+) -> Result<bool, String> {
+    let at = &receipt["acked_at_ms"];
+    if receipt["seq"] != signal["seq"]
+        || receipt["signal_id"] != signal["signal_id"]
+        || at.as_i64().is_none_or(|at| at < 0)
+    {
+        return Ok(false);
+    }
+    let source = if receipt["tombstoned"] == true {
+        "tombstone"
+    } else {
+        "live"
+    };
+    Ok(update_signal_ack(c, signal, at, Some(source))?.is_some())
+}
+
+fn update_signal_ack(
+    c: &Connection,
+    signal: &Value,
+    at: &Value,
+    source: Option<&str>,
+) -> Result<Option<String>, String> {
     // The receiver may have captured this signal before a spelling-only reload.
     // Read its current binding and settle it in the caller's write transaction.
     let key = [
@@ -1209,20 +1310,26 @@ pub(super) fn mark_signal_acknowledged(
         signal["listener_id"].clone(),
         signal["principal_id"].clone(),
         signal["seq"].clone(),
+        json!(source),
+        at.clone(),
     ];
-    let Some(current) = c.query("SELECT hub_url FROM local_signals WHERE hub=? AND signal_id=? AND listener_id=? AND principal_id=? AND seq=? AND acknowledged_at_ms IS NULL", &key)?.pop() else { return Ok(None) };
+    let Some(current) = c.query("SELECT hub_url FROM local_signals WHERE hub=?1 AND signal_id=?2 AND listener_id=?3 AND principal_id=?4 AND seq=?5 AND (acknowledged_at_ms IS NULL OR (?6 IS NOT NULL AND hub_ack_source IS NULL))", &key[..6])?.pop() else { return Ok(None) };
     let url = string(&current, "hub_url");
     if !same_canonical_hub_endpoint(url, string(signal, "hub_url")) {
         return Ok(None);
     }
-    c.execute("UPDATE local_signals SET acknowledged_at_ms=?3,state=CASE WHEN state='RECEIVED' THEN 'STORED_PASSIVE' ELSE state END WHERE hub=?1 AND signal_id=?2", &[key[0].clone(),key[1].clone(),at.clone()])?;
+    c.execute("UPDATE local_signals SET acknowledged_at_ms=COALESCE(acknowledged_at_ms,?7),hub_ack_source=?6,state=CASE WHEN state='RECEIVED' THEN 'STORED_PASSIVE' ELSE state END WHERE hub=?1 AND signal_id=?2 AND listener_id=?3 AND principal_id=?4 AND seq=?5", &key)?;
     Ok(Some(url.to_owned()))
 }
 
-fn acknowledge_current(c: &Connection, signal: &Value, channel: &str) -> Result<bool, String> {
+pub(super) fn acknowledge_current(
+    c: &Connection,
+    signal: &Value,
+    channel: &str,
+) -> Result<bool, String> {
     let at = json!(now_ms());
     if let Some(url) = mark_signal_acknowledged(c, signal, &at)? {
-        c.execute("INSERT OR REPLACE INTO pending_hub_acks(hub,node_id,signal_id,channel_id,acked_at_ms,hub_url,principal_id) VALUES(?,?,?,?,?,?,?)", &[signal["hub"].clone(),signal["listener_id"].clone(),signal["signal_id"].clone(),json!(channel),at,json!(url),signal["principal_id"].clone()])?;
+        c.execute("INSERT OR REPLACE INTO pending_hub_acks(hub,node_id,signal_id,seq,channel_id,acked_at_ms,hub_url,principal_id) VALUES(?,?,?,?,?,?,?,?)", &[signal["hub"].clone(),signal["listener_id"].clone(),signal["signal_id"].clone(),signal["seq"].clone(),json!(channel),at,json!(url),signal["principal_id"].clone()])?;
         return Ok(true);
     }
     Ok(false)

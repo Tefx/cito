@@ -2,10 +2,14 @@
 use super::*;
 
 const DELIVERY_MSG_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS hub_channel_delivery_msgs(plugin_id TEXT NOT NULL,principal_id TEXT NOT NULL,external_msg_id TEXT NOT NULL,signal_id TEXT NOT NULL,from_listener_id TEXT NOT NULL,seq INTEGER NOT NULL,PRIMARY KEY(plugin_id,principal_id,external_msg_id,seq,signal_id))";
+pub(super) const ACK_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
 pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS hub_meta(key TEXT PRIMARY KEY,int_val INTEGER NOT NULL DEFAULT 0,json_val TEXT);
 CREATE TABLE IF NOT EXISTS hub_kv(key TEXT PRIMARY KEY,revision INTEGER NOT NULL,created_ms INTEGER NOT NULL,value BLOB NOT NULL,principal_id TEXT,scope TEXT);
 CREATE TABLE IF NOT EXISTS hub_signals(seq INTEGER PRIMARY KEY AUTOINCREMENT,subject TEXT NOT NULL,msg_id TEXT UNIQUE,signal_id TEXT,created_ms INTEGER NOT NULL,sender_principal_id TEXT,data BLOB NOT NULL,claimed_by_channel TEXT,claim_until_ms INTEGER,acked_at_ms INTEGER,remote_ingress INTEGER DEFAULT NULL);
+CREATE TABLE IF NOT EXISTS hub_ack_tombstones(seq INTEGER PRIMARY KEY,subject TEXT NOT NULL,signal_id TEXT NOT NULL,sender_principal_id TEXT,acked_at_ms INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_hub_ack_tombstones_expiry ON hub_ack_tombstones(acked_at_ms);
 CREATE TABLE IF NOT EXISTS hub_plugin_services(plugin_id TEXT PRIMARY KEY,config_json TEXT NOT NULL DEFAULT '{}',service_state_json TEXT NOT NULL DEFAULT '{}',updated_ms INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS hub_human_channels(principal_id TEXT NOT NULL,plugin_id TEXT NOT NULL,owner_user TEXT NOT NULL DEFAULT 'local',enabled INTEGER NOT NULL DEFAULT 1,user_config_json TEXT NOT NULL DEFAULT '{}',display_label TEXT,last_delivered_seq INTEGER NOT NULL DEFAULT 0,updated_ms INTEGER NOT NULL DEFAULT 0,remote_ingress INTEGER DEFAULT NULL,PRIMARY KEY(principal_id,plugin_id));
 CREATE TABLE IF NOT EXISTS hub_channel_deliveries(plugin_id TEXT NOT NULL,principal_id TEXT NOT NULL,signal_id TEXT NOT NULL,seq INTEGER NOT NULL,status TEXT NOT NULL,external_msg_id TEXT,from_listener_id TEXT,delivered_ms INTEGER NOT NULL,reservation_id TEXT,attempts INTEGER NOT NULL DEFAULT 0,next_retry_ms INTEGER NOT NULL DEFAULT 0,last_error TEXT,outcome_ms INTEGER,PRIMARY KEY(plugin_id,principal_id,seq,signal_id));
@@ -32,6 +36,7 @@ impl HubEngine {
                 "hub_consumer_acks",
                 "hub_consumers",
                 "hub_signals",
+                "hub_ack_tombstones",
                 "hub_processed_replies",
                 "hub_audit_log",
                 "hub_pairing_codes",
@@ -61,6 +66,7 @@ impl HubEngine {
                     ALTER TABLE hub_event_deliveries RENAME TO old_deliveries;
                     DROP INDEX IF EXISTS idx_event_node; DROP INDEX IF EXISTS idx_event_principal; DROP INDEX IF EXISTS idx_event_due", &[])?;
             }
+            let backfill_acks = one(c, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='hub_ack_tombstones'", &[])?.is_none();
             c.execute(SCHEMA, &[])?;
             if migrate_events {
                 c.execute("INSERT INTO hub_event_subscriptions SELECT subscription_id,principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms FROM old_subscriptions;
@@ -141,6 +147,20 @@ impl HubEngine {
             }
             // Backfill the additive ID column without changing legacy payload bytes.
             for row in c.query("SELECT seq,CAST(data AS TEXT) AS data FROM hub_signals WHERE signal_id IS NULL",&[])?{let data=parse(&row,"data");if let Some(id)=data["signal_id"].as_str(){c.execute("UPDATE hub_signals SET signal_id=? WHERE seq=?",&[json!(id),row["seq"].clone()])?;}}
+            // All business ACK writers, including a predecessor sharing this database,
+            // commit the compact Human receipt in the same transaction as the live ACK.
+            const HUMAN: &str = "json_extract(CASE WHEN json_valid(CAST(k.value AS TEXT)) THEN CAST(k.value AS TEXT) END,'$.harness')='human'";
+            c.execute(&format!("CREATE TRIGGER IF NOT EXISTS retain_human_ack AFTER UPDATE OF acked_at_ms ON hub_signals
+                WHEN NEW.acked_at_ms IS NOT NULL AND NEW.signal_id IS NOT NULL AND OLD.acked_at_ms IS NOT NEW.acked_at_ms
+                BEGIN INSERT OR IGNORE INTO hub_ack_tombstones(seq,subject,signal_id,sender_principal_id,acked_at_ms)
+                SELECT NEW.seq,NEW.subject,NEW.signal_id,NEW.sender_principal_id,NEW.acked_at_ms
+                FROM hub_kv k WHERE k.key=substr(NEW.subject,13) AND {HUMAN}; END"), &[])?;
+            if backfill_acks {
+                c.execute(&format!("INSERT OR IGNORE INTO hub_ack_tombstones(seq,subject,signal_id,sender_principal_id,acked_at_ms)
+                    SELECT s.seq,s.subject,s.signal_id,s.sender_principal_id,s.acked_at_ms FROM hub_signals s
+                    JOIN hub_kv k ON k.key=substr(s.subject,13)
+                    WHERE s.signal_id IS NOT NULL AND s.acked_at_ms>=? AND {HUMAN}"), &[json!(now_ms()-ACK_RETENTION_MS)])?;
+            }
             Ok(())
         })?;
         Ok(db)
@@ -175,6 +195,10 @@ pub(super) fn prune(c: &Connection) -> Result<(), String> {
             &[json!(cutoff)],
         )?;
     }
+    c.execute(
+        "DELETE FROM hub_ack_tombstones WHERE acked_at_ms<?",
+        &[json!(now - ACK_RETENTION_MS)],
+    )?;
     c.execute(
         "UPDATE hub_signals SET msg_id=NULL WHERE created_ms<?",
         &[json!(duplicate_cutoff(&cfg, now))],

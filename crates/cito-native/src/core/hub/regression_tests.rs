@@ -3643,6 +3643,76 @@ fn authenticated_receipts_precede_fresh_validation_and_bind_intent() -> Result<(
 }
 
 #[test]
+fn ack_tombstones_preserve_predecessor_commits_and_expire_or_reset() -> Result<(), String> {
+    let f = Fixture::new();
+    let owner = principal("alice");
+    let node = listener_id("none#alice", "human", "default");
+    f.hub.rpc("human_device_attach", &json!({"host_id":"desk","host_name":"desk","channel_id":"desk:human","owner_token":"owner","binding_generation":1}), Some(&owner))?;
+    let db = &f.hub.inner.db;
+    db.execute(
+        "DROP TRIGGER retain_human_ack; DROP TABLE hub_ack_tombstones",
+        &[],
+    )?;
+    f.publish(&node, "legacy")?;
+    let legacy = f.hub.rpc(
+        "signal_ack",
+        &json!({"node_id":node,"signal_ids":["legacy"]}),
+        Some(&owner),
+    )?;
+    let migrated = HubEngine::open_database(&f.dir)?;
+    assert_eq!(
+        db.query("PRAGMA user_version", &[])?,
+        migrated.query("PRAGMA user_version", &[])?
+    );
+    f.publish(&node, "new")?;
+    let live = f.hub.rpc(
+        "signal_ack",
+        &json!({"node_id":node,"signal_ids":["new"],"seq":2}),
+        Some(&owner),
+    )?;
+    db.execute(
+        "UPDATE hub_signals SET created_ms=?",
+        &[json!(now_ms() - 1_800_001)],
+    )?;
+    db.transaction(prune)?;
+    let receipts = || {
+        f.hub.rpc(
+            "stream_get_message",
+            &json!({"stream":SIGNALS,"seqs":[1,2],"include_ack_tombstones":true}),
+            Some(&owner),
+        )
+    };
+    assert_eq!(
+        receipts()?["messages"],
+        json!([
+            {"seq":1,"signal_id":"legacy","acked_at_ms":legacy["acked_at_ms"],"tombstoned":true},
+            {"seq":2,"signal_id":"new","acked_at_ms":live["acked_at_ms"],"tombstoned":true},
+        ])
+    );
+    assert_eq!(
+        f.hub.rpc(
+            "stream_get_message",
+            &json!({"stream":SIGNALS,"seqs":[1,2]}),
+            Some(&owner)
+        )?["messages"],
+        json!([])
+    );
+    db.execute(
+        "UPDATE hub_ack_tombstones SET acked_at_ms=? WHERE seq=1",
+        &[json!(now_ms() - ACK_RETENTION_MS - 1)],
+    )?;
+    assert_eq!(receipts()?["messages"].as_array().unwrap().len(), 1);
+    db.transaction(prune)?;
+    assert_eq!(
+        db.query("SELECT seq FROM hub_ack_tombstones", &[])?,
+        [json!({"seq":2})]
+    );
+    HubEngine::clear_tables(db)?;
+    assert_eq!(receipts()?["messages"], json!([]));
+    Ok(())
+}
+
+#[test]
 fn ledger_reuse_and_mixed_ack_epochs_refer_to_committed_sequences_only() -> Result<(), String> {
     let f = Fixture::new();
     let owner = principal("alice");

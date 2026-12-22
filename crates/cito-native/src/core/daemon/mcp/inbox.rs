@@ -122,7 +122,7 @@ impl DaemonService {
             .as_bool()
             .unwrap_or(args["ack_ids"].is_null());
         // Sort metadata only. Load payloads by primary key until the wire page is full.
-        let bound = "SELECT s.hub,s.listener_id,s.signal_id,s.hub_url,s.principal_id,s.acknowledged_at_ms,l.hub_url AS target_hub_url,l.status AS target_status,l.principal_id AS target_principal_id FROM json_each(?1) b JOIN local_signals s ON s.hub=b.key AND s.listener_id=b.value JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id AND s.retired_signal_id IS NULL";
+        let bound = "SELECT s.hub,s.listener_id,s.signal_id,s.seq,s.hub_url,s.principal_id,s.acknowledged_at_ms,l.harness AS target_harness,l.hub_url AS target_hub_url,l.status AS target_status,l.principal_id AS target_principal_id FROM json_each(?1) b JOIN local_signals s ON s.hub=b.key AND s.listener_id=b.value JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id AND s.retired_signal_id IS NULL";
         let unread = format!("{bound} WHERE s.acknowledged_at_ms IS NULL");
         let is_current = |row: &Value| {
             self.slots.get(string(row, "hub")).is_some_and(|slot| {
@@ -134,15 +134,19 @@ impl DaemonService {
                     && crate::core::state::joined_signal_is_current(row)
             })
         };
-        let mut selected = std::collections::BTreeMap::<
-            (String, String),
-            std::collections::BTreeSet<String>,
-        >::new();
+        let mut selected =
+            std::collections::BTreeMap::<(String, String), BTreeMap<(String, i64), Value>>::new();
         let mut select = |r: &Value| {
             selected
                 .entry((string(r, "hub").into(), string(r, "listener_id").into()))
                 .or_default()
-                .insert(string(r, "signal_id").into());
+                .insert(
+                    (
+                        string(r, "signal_id").into(),
+                        r["seq"].as_i64().unwrap_or_default(),
+                    ),
+                    r.clone(),
+                );
         };
         // MCP embeds the JSON payload as a string. Count the escaped wire bytes;
         // reserve 1 MiB for the request ID and headroom for framing and metadata.
@@ -151,7 +155,7 @@ impl DaemonService {
         let mut signals = Vec::new();
         db.query_while(&format!("{unread} ORDER BY s.created_at,s.hub,s.seq,s.signal_id"), std::slice::from_ref(bindings), |key| {
             if !is_current(&key) { return Ok(true); }
-            let row = db.query("SELECT * FROM local_signals WHERE hub=? AND signal_id=?", &[key["hub"].clone(),key["signal_id"].clone()])?.pop().ok_or("STATE_ERROR: Inbox row missing")?;
+            let row = db.query("SELECT * FROM local_signals WHERE hub=? AND signal_id=? AND seq=?", &[key["hub"].clone(),key["signal_id"].clone(),key["seq"].clone()])?.pop().ok_or("STATE_ERROR: Inbox row missing")?;
             let hub = string(&row, "hub");
             let slot = self.slot(hub)?;
             let trust = crate::core::state::effective_trust(string(&slot.config, "url"), row["remote_ingress"].as_i64(), slot.route_trust());
@@ -194,7 +198,8 @@ impl DaemonService {
             } else {
                 return Ok(false);
             }
-            if ack_all && (!route_omitted || args["ack_all"] == true) { select(&key); }
+            let explicit_ack = args["ack_all"] == true;
+            if ack_all && (key["target_harness"] != "human" || explicit_ack) && (!route_omitted || explicit_ack) { select(&key); }
             signals.push(signal);
             Ok(remaining > 0 && signals.len() < limit)
         })?;
@@ -240,6 +245,9 @@ impl DaemonService {
                     &params,
                     |row| {
                         if is_current(&row) {
+                            if found && *column == "signal_id" && matched_hub.as_ref() == Some(&row["hub"]) {
+                                return Err("INVALID_INPUT: Ambiguous ack ID across publications; use a batch ID or read the inbox page".into());
+                            }
                             found = true;
                             if matched_hub.get_or_insert_with(|| row["hub"].clone()) != &row["hub"]
                             {
@@ -260,14 +268,11 @@ impl DaemonService {
                 return Err("INVALID_INPUT: Ambiguous batch_ ack ID; use signal/<hub>:<id> or batch/<hub>:<id>".into());
             }
         }
-        let at = json!(now_ms());
         let mut count = 0;
-        for ((hub, node), ids) in selected {
-            count += ids.len();
-            let keys = json!(json!(ids).to_string());
-            let args = [json!(hub), json!(node), keys, at.clone(), json!(channel)];
-            db.execute("UPDATE local_signals SET acknowledged_at_ms=?4,state=CASE WHEN state='RECEIVED' THEN 'STORED_PASSIVE' ELSE state END WHERE hub=?1 AND listener_id=?2 AND signal_id IN (SELECT value FROM json_each(?3))", &args[..4])?;
-            db.execute("INSERT OR REPLACE INTO pending_hub_acks(hub,node_id,signal_id,channel_id,acked_at_ms,hub_url,principal_id) SELECT hub,listener_id,signal_id,?5,?4,hub_url,principal_id FROM local_signals WHERE hub=?1 AND listener_id=?2 AND signal_id IN (SELECT value FROM json_each(?3))", &args)?;
+        for ((hub, node), rows) in selected {
+            for row in rows.values() {
+                count += usize::from(crate::core::state::acknowledge_current(db, row, channel)?);
+            }
             crate::core::state::reconcile_wake_retry(db, &hub, &node)?;
         }
         Ok(
@@ -339,20 +344,36 @@ impl DaemonService {
                 let mut batches = BTreeMap::<_, Vec<_>>::new();
                 for row in &rows {
                     batches
-                        .entry((string(row, "node_id"), string(row, "channel_id")))
+                        .entry((
+                            string(row, "node_id"),
+                            string(row, "channel_id"),
+                            row["seq"].is_null(),
+                        ))
                         .or_default()
                         .push(row);
                 }
                 let mut batches: Vec<_> = batches.into_iter().collect();
                 batches.sort_by_key(|(_, batch)| batch[0]["acked_at_ms"].as_u64());
                 let mut failed = false;
-                for ((node, channel), batch) in batches {
-                    let ids: Vec<_> = batch.iter().map(|row| &row["signal_id"]).collect();
-                    match slot.rpc(
-                        "signal_ack",
-                        &json!({"node_id":node,"signal_ids":ids,"channel_id":channel}),
-                    ) {
-                        Ok(_) => {}
+                for ((node, channel, legacy), batch) in batches {
+                    let mut request = json!({"node_id":node,"channel_id":channel});
+                    if legacy {
+                        request["signal_ids"] = json!(batch
+                            .iter()
+                            .map(|row| &row["signal_id"])
+                            .collect::<Vec<_>>());
+                    } else {
+                        request["signals"] = json!(batch
+                            .iter()
+                            .map(|row| json!({"signal_id":row["signal_id"],"seq":row["seq"]}))
+                            .collect::<Vec<_>>());
+                    }
+                    let receipt = match slot.rpc("signal_ack", &request) {
+                        Ok(result) if legacy || result["acknowledgments"].is_array() => result,
+                        Ok(_) => {
+                            failed = true;
+                            continue;
+                        }
                         // This targeted 403 means the deleted registration cannot
                         // accept its ACK. Unrelated auth failures remain retryable.
                         Err(e)
@@ -360,12 +381,15 @@ impl DaemonService {
                                 let (code, detail) = coded_error(&e);
                                 ErrorCode::from_wire(code) == Some(ErrorCode::Forbidden)
                                     && detail == " target registration not found"
-                            } => {}
+                            } =>
+                        {
+                            Value::Null
+                        }
                         Err(_) => {
                             failed = true;
-                            break;
+                            continue;
                         }
-                    }
+                    };
                     // Reload may have synchronized the spelling while the ACK was in flight.
                     if db.transaction(|c| {
                         if slot.closed.load(Ordering::Acquire) {
@@ -373,7 +397,12 @@ impl DaemonService {
                         }
                         let url = json!(slot.binding_url());
                         for row in batch {
-                            c.execute("DELETE FROM pending_hub_acks WHERE hub=? AND node_id=? AND signal_id=? AND hub_url=? AND principal_id=? AND acked_at_ms=? AND channel_id=?", &[row["hub"].clone(),row["node_id"].clone(),row["signal_id"].clone(),url.clone(),row["principal_id"].clone(),row["acked_at_ms"].clone(),row["channel_id"].clone()])?;
+                            if let Some(ack) = receipt["acknowledgments"].as_array().into_iter().flatten()
+                                .find(|ack| ack["seq"] == row["seq"] && ack["signal_id"] == row["signal_id"]) {
+                                let signal = json!({"hub":row["hub"],"listener_id":row["node_id"],"signal_id":row["signal_id"],"seq":row["seq"],"hub_url":url,"principal_id":row["principal_id"]});
+                                crate::core::state::apply_hub_ack(c, &signal, ack)?;
+                            }
+                            c.execute("DELETE FROM pending_hub_acks WHERE hub=? AND node_id=? AND signal_id=? AND seq IS ? AND hub_url=? AND principal_id=? AND acked_at_ms=? AND channel_id=?", &[row["hub"].clone(),row["node_id"].clone(),row["signal_id"].clone(),row["seq"].clone(),url.clone(),row["principal_id"].clone(),row["acked_at_ms"].clone(),row["channel_id"].clone()])?;
                         }
                         Ok(())
                     }).is_err() {

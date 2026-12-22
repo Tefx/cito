@@ -415,11 +415,50 @@ pub(super) fn ids(p: &Value) -> Result<Vec<String>, String> {
     }
     Ok(out)
 }
+// Exact writers can omit signal_ids entirely, so an older Hub rejects rather
+// than silently performing a bare-ID read. A legacy request by itself cannot
+// distinguish a stale ID from a fresh publication reusing that ID.
+fn exact_signals(p: &Value) -> Result<Option<Vec<Value>>, String> {
+    let rows = if let Some(rows) = p.get("signals") {
+        if p.get("seq").is_some() {
+            return Err("INVALID_INPUT: Conflicting ACK selectors".into());
+        }
+        rows.as_array()
+            .filter(|rows| (1..=1024).contains(&rows.len()))
+            .ok_or("INVALID_INPUT: signals must contain 1..1024 entries")?
+            .clone()
+    } else if let Some(seq) = p.get("seq") {
+        let ids = ids(p)?;
+        if ids.len() != 1 {
+            return Err("INVALID_INPUT: seq requires exactly one signal ID".into());
+        }
+        vec![json!({"signal_id":ids[0],"seq":seq})]
+    } else {
+        return Ok(None);
+    };
+    if !rows.iter().all(|row| {
+        valid_seq(&row["seq"])
+            && row["signal_id"]
+                .as_str()
+                .is_some_and(crate::core::identity::valid_raw_id)
+    }) {
+        return Err("INVALID_INPUT: Expected signal ID and positive seq".into());
+    }
+    Ok(Some(rows))
+}
+
 pub(super) fn claim(c: &Connection, p: &Value, caller: Option<&Value>) -> Result<Value, String> {
     let node = required(p, "node_id")?;
     let channel = required(p, "channel_id")?;
     own(c, node, caller)?;
-    let ids = ids(p)?;
+    let exact = exact_signals(p)?;
+    let targets = match &exact {
+        Some(rows) => rows.clone(),
+        None => ids(p)?
+            .into_iter()
+            .map(|id| json!({"signal_id":id}))
+            .collect(),
+    };
     let now = now_ms();
     let mut registration = kv_row(c, node)?.map(|row| parse(&row, "value"));
     let incarnation = registration.as_ref().and_then(|reg| {
@@ -461,12 +500,13 @@ pub(super) fn claim(c: &Connection, p: &Value, caller: Option<&Value>) -> Result
     };
     let mut rows = Vec::new();
     let mut acked = Vec::new();
+    let mut missing = Vec::new();
     let mut conflict = false;
     let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now);
     let subject = json!(format!("cito.signal.{node}"));
-    for id in &ids {
+    for target in &targets {
         // An expired row is logically missing even if maintenance hasn't pruned it yet.
-        let row=one(c,"SELECT seq,claimed_by_channel,claim_until_ms,acked_at_ms FROM hub_signals WHERE subject=? AND signal_id=? AND created_ms>=?",&[subject.clone(),json!(id),json!(cutoff)])?;
+        let row=one(c,"SELECT seq,signal_id,claimed_by_channel,claim_until_ms,acked_at_ms FROM hub_signals WHERE subject=?1 AND signal_id=?2 AND created_ms>=?3 AND (?4 IS NULL OR seq=?4)",&[subject.clone(),target["signal_id"].clone(),json!(cutoff),target["seq"].clone()])?;
         match row {
             Some(row) if row["acked_at_ms"].is_null() => {
                 if !row["claimed_by_channel"].is_null()
@@ -477,12 +517,14 @@ pub(super) fn claim(c: &Connection, p: &Value, caller: Option<&Value>) -> Result
                 }
                 rows.push(row)
             }
-            _ => acked.push(id),
+            Some(row) => acked.push(json!({"signal_id":row["signal_id"],"seq":row["seq"],"acked_at_ms":row["acked_at_ms"]})),
+            None => missing.push(target),
         }
     }
-    if !acked.is_empty() {
+    if !missing.is_empty() || !acked.is_empty() {
+        let acked_ids: Vec<_> = acked.iter().map(|row| &row["signal_id"]).collect();
         return Ok(
-            json!({"claimed":false,"reason":"already_acked","claimed_ids":[],"acked_ids":acked}),
+            json!({"claimed":false,"reason":if acked.is_empty() {"missing"} else {"already_acked"},"claimed_ids":[],"acked_ids":acked_ids,"acknowledgments":acked,"missing":missing}),
         );
     }
     if conflict {
@@ -500,7 +542,9 @@ pub(super) fn claim(c: &Connection, p: &Value, caller: Option<&Value>) -> Result
             &[json!(key), json!(now + lease), row["seq"].clone()],
         )?;
     }
-    Ok(json!({"claimed":true,"reason":null,"claimed_ids":ids,"acked_ids":[]}))
+    Ok(
+        json!({"claimed":true,"reason":null,"claimed_ids":targets.iter().map(|row| &row["signal_id"]).collect::<Vec<_>>(),"acked_ids":[]}),
+    )
 }
 pub(super) fn ack(
     c: &Connection,
@@ -520,10 +564,17 @@ pub(super) fn ack_with_audit(
 ) -> Result<Value, String> {
     let node = required(p, "node_id")?;
     own(c, node, caller)?;
-    let ids = ids(p)?;
+    let exact = exact_signals(p)?;
+    let (selector, targets) = match &exact {
+        Some(rows) => ("(seq,signal_id) IN (SELECT json_extract(value,'$.seq'),json_extract(value,'$.signal_id') FROM json_each(?3))", json!(rows)),
+        None => ("signal_id IN (SELECT value FROM json_each(?3))", json!(ids(p)?)),
+    };
     let now = now_ms();
-    let rows = c.query("UPDATE hub_signals SET acked_at_ms=COALESCE(acked_at_ms,?),claimed_by_channel=NULL,claim_until_ms=NULL WHERE subject=? AND signal_id IN (SELECT value FROM json_each(?)) AND created_ms>=? RETURNING seq,signal_id,acked_at_ms",
-        &[json!(now),json!(format!("cito.signal.{node}")),json!(json!(ids).to_string()),json!(signal_cutoff(&stream_config(c,SIGNALS)?,now))])?;
+    let subject = json!(format!("cito.signal.{node}"));
+    let targets = json!(targets.to_string());
+    let cutoff = json!(signal_cutoff(&stream_config(c, SIGNALS)?, now));
+    let rows = c.query(&format!("UPDATE hub_signals SET acked_at_ms=COALESCE(acked_at_ms,?1),claimed_by_channel=NULL,claim_until_ms=NULL WHERE subject=?2 AND {selector} AND created_ms>=?4 RETURNING seq,signal_id,acked_at_ms"),
+        &[json!(now),subject.clone(),targets.clone(),cutoff.clone()])?;
     let mut groups = std::collections::BTreeMap::<i64, Vec<&Value>>::new();
     for row in &rows {
         groups
@@ -546,9 +597,18 @@ pub(super) fn ack_with_audit(
             json!({"type":"nc","subject":format!("cito.ack.{node}"),"data_b64":encoded(&data)}),
         );
     }
-    Ok(
-        json!({"acked_count":rows.len(),"acked_at_ms":groups.keys().next_back(),"signal_ids":rows.iter().map(|row|&row["signal_id"]).collect::<Vec<_>>(),"node_id":node,"seqs":rows.iter().map(|row|&row["seq"]).collect::<Vec<_>>()}),
-    )
+    let mut result = json!({"acked_count":rows.len(),"acked_at_ms":groups.keys().next_back(),"signal_ids":rows.iter().map(|row|&row["signal_id"]).collect::<Vec<_>>(),"node_id":node,"seqs":rows.iter().map(|row|&row["seq"]).collect::<Vec<_>>()});
+    if exact.is_some() {
+        let mut receipts = rows;
+        for mut row in c.query(&format!("SELECT seq,signal_id,acked_at_ms FROM hub_ack_tombstones t WHERE acked_at_ms>=?1 AND subject=?2 AND {selector}
+            AND NOT EXISTS (SELECT 1 FROM hub_signals s WHERE s.seq=t.seq AND s.created_ms>=?4)"),
+            &[json!(now-ACK_RETENTION_MS), subject, targets, cutoff])? {
+            row["tombstoned"] = json!(true);
+            receipts.push(row);
+        }
+        result["acknowledgments"] = json!(receipts);
+    }
+    Ok(result)
 }
 
 pub(super) fn max_seq(c: &Connection) -> Result<i64, String> {

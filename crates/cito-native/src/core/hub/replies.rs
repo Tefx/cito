@@ -263,6 +263,13 @@ pub(super) fn publish_human_reply(
                 .ok_or("INVALID_INPUT: in_reply_to must be a non-empty string")
         })
         .transpose()?;
+    let parent_seq = match p.get("parent_seq") {
+        None => parent_seq,
+        Some(seq) if valid_seq(seq) && in_reply_to.is_some() && parent_seq.is_none() => {
+            seq.as_i64()
+        }
+        Some(_) => return Err("INVALID_INPUT: parent_seq requires an exact reply parent".into()),
+    };
     let pid = required(sender, "principal_id")?;
     let owner = required(sender, "owner_user")?;
     let destination = ReferenceClass::Listener.split_qualified(target);
@@ -318,8 +325,9 @@ pub(super) fn publish_human_reply(
             let mut receipt = json!({"ok":true,"seq":row["seq"],"signal_id":row["signal_id"],"acked_at_ms":null,"error":null});
             if let Some(parent) = in_reply_to {
                 let (human,_) = find_human(c,sender)?;
-                if let Some(source) = one(c,"SELECT acked_at_ms FROM hub_signals WHERE signal_id=? AND subject=? AND seq<? AND created_ms>=? AND acked_at_ms IS NOT NULL",&[json!(parent),json!(format!("cito.signal.{human}")),row["seq"].clone(),json!(cutoff)])? {
+                if let Some(source) = one(c,"SELECT seq,acked_at_ms FROM hub_signals WHERE signal_id=?1 AND subject=?2 AND seq<?3 AND created_ms>=?4 AND acked_at_ms IS NOT NULL AND (?5 IS NULL OR seq=?5)",&[json!(parent),json!(format!("cito.signal.{human}")),row["seq"].clone(),json!(cutoff),json!(parent_seq)])? {
                     receipt["acked_at_ms"] = source["acked_at_ms"].clone();
+                    receipt["parent_seq"] = source["seq"].clone();
                 } else {
                     receipt[if p["pruned_parent_receipt"] == true {"parent_pruned_at_ms"} else {"acked_at_ms"}] = row["created_ms"].clone();
                 }
@@ -346,10 +354,10 @@ pub(super) fn publish_human_reply(
     if human == target_id {
         return Err("SELF_SEND_FORBIDDEN: cannot reply to the same node".into());
     }
-    let source_retained = if let Some(source) = in_reply_to {
+    let retained_seq = if let Some(source) = in_reply_to {
         if let Some(row) = one(
             c,
-            "SELECT subject,CAST(data AS TEXT) AS data FROM hub_signals WHERE signal_id=?1 AND created_ms>=?2 AND (?3 IS NULL OR seq=?3)",
+            "SELECT seq,subject,CAST(data AS TEXT) AS data FROM hub_signals WHERE signal_id=?1 AND created_ms>=?2 AND (?3 IS NULL OR seq=?3)",
             &[json!(source),json!(cutoff),json!(parent_seq)],
         )? {
             let data = parse(&row, "data");
@@ -362,12 +370,12 @@ pub(super) fn publish_human_reply(
             {
                 return Err("FORBIDDEN: Reply target must be the source signal sender".into());
             }
-            true
+            row["seq"].as_i64()
         } else {
-            false
+            None
         }
     } else {
-        false
+        None
     };
     // The daemon reserves the reply ID durably before its first publication attempt.
     let sig = match p.get("reply_signal_id").filter(|v| !v.is_null()) {
@@ -392,21 +400,19 @@ pub(super) fn publish_human_reply(
         events,
     )?;
     let signal_id = &published["signal_id"];
-    let (ack_request, acked_at_ms) = if let Some(source) = in_reply_to {
-        let request = json!({"node_id":human,"signal_ids":[source],"channel_id":format!("{host_id}:{channel}")});
-        if source_retained {
-            // The retained source was already checked against this human inbox and target.
-            let acked = ack_with_audit(c, &request, None, pid, events)?;
-            let at = acked["acked_at_ms"].clone();
-            (Some(acked), at)
-        } else {
-            (None, Value::Null)
-        }
+    let (ack_request, acked_at_ms) = if let Some((source, seq)) = in_reply_to.zip(retained_seq) {
+        // The retained source was already checked against this human inbox and target.
+        let request = json!({"node_id":human,"signal_ids":[source],"seq":seq,"channel_id":format!("{host_id}:{channel}")});
+        let acked = ack_with_audit(c, &request, None, pid, events)?;
+        let at = acked["acked_at_ms"].clone();
+        (Some(acked), at)
     } else {
         (None, Value::Null)
     };
     let mut receipt = json!({"ok":true,"seq":published["seq"],"signal_id":signal_id,"acked_at_ms":acked_at_ms,"error":null});
-    if in_reply_to.is_some() && !source_retained {
+    if let Some(seq) = retained_seq {
+        receipt["parent_seq"] = json!(seq);
+    } else if in_reply_to.is_some() {
         // Both wire formats let a matching local copy converge. The legacy
         // field is a compatibility timestamp, not a Hub ACK for a missing row.
         let field = if p["pruned_parent_receipt"] == true {

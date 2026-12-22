@@ -46,6 +46,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Result<Self, String> {
+        Self::for_harness("fixture", "session")
+    }
+    fn for_harness(harness: &str, session: &str) -> Result<Self, String> {
         let dir = TestDirectory(std::env::temp_dir().join(format!(
             "cito-receiver-{}",
             crate::plugins::random_uuid_v4()
@@ -65,7 +68,7 @@ impl Fixture {
             &client,
             "host",
             &json!({"about":"Test receiver","scope":"workspace"}),
-            &json!({"harness":"fixture","session_id":"session","title":"Target","cwd":dir.as_path(),"endpoint_pid":null,"repo":null,"branch":null}),
+            &json!({"harness":harness,"session_id":session,"title":"Target","cwd":dir.as_path(),"endpoint_pid":null,"repo":null,"branch":null}),
         )?;
         let row = state
             .listener("local", string(&registration, "canonical_listener_id"))?
@@ -796,10 +799,10 @@ fn missing_and_acked_claim_members_reconcile_without_partially_claiming_unread(
     f.dispatch(&plugin)?;
     assert!(f.requests()?.is_empty());
     let rows = f.rows()?;
-    for r in &rows[..2] {
-        assert_eq!(r["state"], "STORED_PASSIVE");
-        assert!(r["acknowledged_at_ms"].is_number());
-    }
+    assert_eq!(rows[0]["state"], "EXPIRED_UNSENT");
+    assert!(rows[0]["acknowledged_at_ms"].is_null());
+    assert_eq!(rows[1]["state"], "STORED_PASSIVE");
+    assert!(rows[1]["acknowledged_at_ms"].is_number());
     assert_eq!(rows[2]["state"], "RECEIVED");
     assert!(rows[2]["batch_id"].is_null());
     assert_eq!(f.retries()?.len(), 1);
@@ -2001,6 +2004,84 @@ fn expired_local_deadline_stops_dispatch_before_the_hub_claim() -> Result<(), St
         .is_null());
     assert!(f.requests()?.is_empty());
     assert!(f.retries()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn human_ack_converges_across_devices_even_after_prune_and_id_reuse() -> Result<(), String> {
+    let f = Fixture::for_harness("human", "default")?;
+    let other_dir = f.dir.join("second-device");
+    let other = LocalState::open(&other_dir)?;
+    register_endpoint(
+        &other,
+        &f.client,
+        "second-host",
+        &json!({"about":"Second Human receiver"}),
+        &json!({"harness":"human","session_id":"default"}),
+    )?;
+    let other_row = other.listener("local", f.listener_id())?.unwrap();
+    let publish = |id| {
+        f.client.rpc("js_publish", &json!({"subject":format!("cito.signal.{}",f.listener_id()),
+            "data":{"signal_id":id,"to":f.listener_id(),"from":{"user":"alice","principal_id":"none#alice","host_name":"desk"},"message":"Review"}}))
+    };
+    let inside = publish("inside")?["seq"].clone();
+    let outside = publish("reused")?["seq"].clone();
+    let absent = publish("absent")?["seq"].clone();
+    let poll_other = || poll_listener(&other, &f.client, &other_row, None, &other_dir, |_| {});
+    poll_listener(&f.state, &f.client, &f.row, None, &f.dir, |_| {})?;
+    poll_other()?;
+    f.state.acknowledge(
+        "local",
+        f.listener_id(),
+        &[json!("inside"), json!("reused")],
+        "host:human",
+    )?;
+    assert!(f.rows()?[0]["acknowledged_at_ms"].is_number());
+    assert!(f.rows()?[0]["hub_ack_source"].is_null());
+    let ack = |id, seq: &Value| {
+        f.client.rpc("signal_ack", &json!({"node_id":f.listener_id(),"channel_id":"host:human","signals":[{"signal_id":id,"seq":seq}]}))
+    };
+    let inside_at = ack("inside", &inside)?["acked_at_ms"].clone();
+    poll_other()?;
+    let outside_at = ack("reused", &outside)?["acked_at_ms"].clone();
+    let hub_db = f.hub_db()?;
+    hub_db.transaction(|c| {
+        c.execute(
+            "UPDATE hub_signals SET created_ms=?",
+            &[json!(now_ms() - 1_800_001)],
+        )?;
+        c.execute("DELETE FROM hub_meta WHERE key='last_maintenance_ms'", &[])?;
+        Ok(())
+    })?;
+    f.client
+        .rpc("stream_info", &json!({"stream":"CITO_SIGNALS"}))?;
+    assert!(hub_db.query("SELECT 1 FROM hub_signals", &[])?.is_empty());
+    let new_seq = publish("reused")?["seq"].clone();
+    assert_ne!(outside, new_seq);
+    let delayed = ack("reused", &outside)?;
+    assert_eq!(delayed["acked_count"], 0);
+    assert_eq!(
+        delayed["acknowledgments"],
+        json!([{"seq":outside,"signal_id":"reused","acked_at_ms":outside_at,"tombstoned":true}])
+    );
+    poll_other()?;
+    assert_eq!(
+        other.db.query(
+            "SELECT seq,acknowledged_at_ms,hub_ack_source FROM local_signals ORDER BY seq",
+            &[]
+        )?,
+        [
+            json!({"seq":inside,"acknowledged_at_ms":inside_at,"hub_ack_source":"live"}),
+            json!({"seq":outside,"acknowledged_at_ms":outside_at,"hub_ack_source":"tombstone"}),
+            json!({"seq":absent,"acknowledged_at_ms":null,"hub_ack_source":null}),
+            json!({"seq":new_seq,"acknowledged_at_ms":null,"hub_ack_source":null}),
+        ]
+    );
+    assert_eq!(other.unread_count("local", f.listener_id(), false)?, 2);
+    assert!(other
+        .db
+        .query("SELECT 1 FROM pending_hub_acks", &[])?
+        .is_empty());
     Ok(())
 }
 

@@ -219,18 +219,29 @@ impl HubEngine {
                         .as_array()
                         .filter(|s| !s.is_empty() && s.len() <= 128 && s.iter().all(valid_seq))
                         .ok_or("INVALID_INPUT: seqs must contain 1..128 sequence numbers")?;
-                    let placeholders = vec!["?"; seqs.len()].join(",");
-                    let mut params = seqs.clone();
-                    params.push(cutoff);
+                    let params = [
+                        json!(json!(seqs).to_string()),
+                        cutoff,
+                        json!(p["include_ack_tombstones"] == true),
+                        json!(now_ms() - ACK_RETENTION_MS),
+                    ];
                     let mut messages = Vec::new();
                     let mut bytes = PAGE_OVERHEAD;
                     c.query_while(
-                        &format!("SELECT seq,subject,signal_id,acked_at_ms,sender_principal_id FROM hub_signals WHERE seq IN ({placeholders}) AND created_ms>=? ORDER BY seq"),
+                        "SELECT seq,subject,signal_id,acked_at_ms,sender_principal_id,0 AS tombstoned
+                         FROM hub_signals WHERE seq IN (SELECT value FROM json_each(?1)) AND created_ms>=?2
+                         UNION ALL SELECT seq,subject,signal_id,acked_at_ms,sender_principal_id,1
+                         FROM hub_ack_tombstones t WHERE ?3 AND acked_at_ms>=?4 AND seq IN (SELECT value FROM json_each(?1))
+                         AND NOT EXISTS (SELECT 1 FROM hub_signals s WHERE s.seq=t.seq AND s.created_ms>=?2)
+                         ORDER BY seq",
                         &params, |row| {
                         if !signal_readable(c, &row, caller)? {
                             return Err("FORBIDDEN: signal is private".into());
                         }
-                        let receipt = json!({"seq":row["seq"],"signal_id":row["signal_id"],"acked_at_ms":row["acked_at_ms"]});
+                        let mut receipt = json!({"seq":row["seq"],"signal_id":row["signal_id"],"acked_at_ms":row["acked_at_ms"]});
+                        if row["tombstoned"] == 1 {
+                            receipt["tombstoned"] = json!(true);
+                        }
                         bytes += receipt.to_string().len() + 1;
                         if bytes > MAX_RPC_BYTES {
                             return Err("INVALID_INPUT: Receipt batch exceeds response budget; request fewer sequences".into());

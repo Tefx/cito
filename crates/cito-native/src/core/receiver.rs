@@ -4,7 +4,7 @@ use super::{
     identity::{format_signal_reference, iso, string},
     registration::{remote_matches_listener, settle_hard_exit},
     state::{
-        check_listener, current_listener, isolate_foreign_work, mark_signal_acknowledged,
+        apply_hub_ack, check_listener, current_listener, isolate_foreign_work,
         reconcile_wake_retry, LocalState, WAKE_LEASE_MS,
     },
     transport::HubClient,
@@ -98,11 +98,13 @@ fn plugin_request_owned(
                         if let Some((state, row)) = fence {
                             client.with_current(|| state.reconcile_claim_acks(row, claim, &v))?;
                         }
-                        claim_loss = Some(if v["reason"] == "already_acked" {
-                            ClaimLoss::AlreadyAcked
-                        } else {
-                            ClaimLoss::AlreadyClaimed
-                        });
+                        claim_loss = Some(
+                            if matches!(v["reason"].as_str(), Some("already_acked" | "missing")) {
+                                ClaimLoss::AlreadyAcked
+                            } else {
+                                ClaimLoss::AlreadyClaimed
+                            },
+                        );
                         return Err(
                             "Wake lease renewal lost; delivery is at-least-once under partition"
                                 .into(),
@@ -380,16 +382,13 @@ pub fn poll_listener(
         Ok(page)
     })?;
     if !pending.is_empty() {
-        if let Ok(remote) = client.rpc("stream_get_message",&json!({"stream":"CITO_SIGNALS","seqs":pending.iter().map(|r|r["seq"].clone()).collect::<Vec<_>>()})) {
+        if let Ok(remote) = client.rpc("stream_get_message",&json!({"stream":"CITO_SIGNALS","include_ack_tombstones":row["harness"]=="human","seqs":pending.iter().map(|r|r["seq"].clone()).collect::<Vec<_>>()})) {
             client.with_current(|| local.db.transaction(|db| {
                 check_listener(&current_listener(db, hub, id)?, row)?;
                 let mut changed = false;
                 for message in remote["messages"].as_array().into_iter().flatten() {
-                    let at = &message["acked_at_ms"];
-                    if at.as_i64().is_some_and(|at| at >= 0) {
-                        if let Some(signal) = pending.iter().find(|p| p["seq"] == message["seq"] && p["signal_id"] == message["signal_id"]) {
-                            changed |= mark_signal_acknowledged(db, signal, at)?.is_some();
-                        }
+                    if let Some(signal) = pending.iter().find(|p| p["seq"] == message["seq"] && p["signal_id"] == message["signal_id"]) {
+                        changed |= apply_hub_ack(db, signal, message)?;
                     }
                 }
                 if changed { reconcile_wake_retry(db, hub, id)?; }
@@ -511,7 +510,11 @@ fn dispatch_listener(
     }
     let first = &batch[0];
     let ids: Vec<Value> = batch.iter().map(|r| r["signal_id"].clone()).collect();
-    let claim = json!({"node_id":id,"signal_ids":ids,"channel_id":channel,"lease_ms":WAKE_LEASE_MS,"owner_token":row["owner_token"],"binding_generation":row["binding_generation"]});
+    let signals: Vec<_> = batch
+        .iter()
+        .map(|item| json!({"signal_id":item["signal_id"],"seq":item["seq"]}))
+        .collect();
+    let claim = json!({"node_id":id,"signal_ids":ids,"signals":signals,"channel_id":channel,"lease_ms":WAKE_LEASE_MS,"owner_token":row["owner_token"],"binding_generation":row["binding_generation"]});
     // The frozen batch carries the shortest remaining Hub lifetime, converted
     // at admission. Recheck it before contacting the Hub; the claim also checks
     // current Hub retention policy atomically with ownership.
@@ -544,7 +547,10 @@ fn dispatch_listener(
     if claimed["claimed"] != true {
         return client.with_current(|| {
             local.reconcile_claim_acks(row, &claim, &claimed)?;
-            let re_batch = claimed["reason"] == "already_acked";
+            let re_batch = matches!(
+                claimed["reason"].as_str(),
+                Some("already_acked" | "missing")
+            );
             local.finish_wake_batch(
                 row,
                 first,
@@ -593,6 +599,7 @@ fn dispatch_listener(
                     "batch_submitted",
                     "batch_expires_at_ms",
                     "acknowledged_at_ms",
+                    "hub_ack_source",
                     "queue_written",
                     "queue_confirmed",
                 ] {

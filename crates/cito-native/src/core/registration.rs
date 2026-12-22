@@ -875,10 +875,10 @@ fn register_locked(
                     && client.matches_endpoint(string(row,"hub_url"))
                     && principal_ids_equal(string(row, "principal_id"), string(&client.identity, "principal_id"))
             }) {
-                let unread = connection.query("SELECT signal_id,hub_url,principal_id FROM local_signals WHERE hub=? AND listener_id=? AND binding_generation<=? AND state='STORED_PASSIVE' AND acknowledged_at_ms IS NULL AND expires_at_ms>? AND (batch_expires_at_ms IS NULL OR batch_expires_at_ms>?) AND COALESCE(held_reason,'') IN ('','driver_unavailable','unlistened','session_switched')", &[json!(hub),json!(id),previous["binding_generation"].clone(),json!(now_ms()),json!(now_ms())])?;
+                let unread = connection.query("SELECT signal_id,seq,hub_url,principal_id FROM local_signals WHERE hub=? AND listener_id=? AND binding_generation<=? AND state='STORED_PASSIVE' AND acknowledged_at_ms IS NULL AND expires_at_ms>? AND (batch_expires_at_ms IS NULL OR batch_expires_at_ms>?) AND COALESCE(held_reason,'') IN ('','driver_unavailable','unlistened','session_switched')", &[json!(hub),json!(id),previous["binding_generation"].clone(),json!(now_ms()),json!(now_ms())])?;
                 for signal in unread.iter().filter(|signal| super::state::signal_matches_listener(signal, previous)) {
                     // Retain batch identity and insertion checkpoints; only dispatch authority changes.
-                    connection.execute("UPDATE local_signals SET binding_generation=?,state='RECEIVED',held_reason=NULL,dispatcher_token=NULL WHERE hub=? AND signal_id=?", &[json!(generation),json!(hub),signal["signal_id"].clone()])?;
+                    connection.execute("UPDATE local_signals SET binding_generation=?,state='RECEIVED',held_reason=NULL,dispatcher_token=NULL WHERE hub=? AND signal_id=? AND seq=?", &[json!(generation),json!(hub),signal["signal_id"].clone(),signal["seq"].clone()])?;
                 }
             }
             let source = super::state::qualifying_activity(caller);

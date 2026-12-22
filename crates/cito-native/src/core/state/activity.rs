@@ -262,7 +262,7 @@ fn visit_activity(
         FROM local_outbound_activity WHERE ?1 NOT IN ('me','unread')
           AND (?2='' OR hub=?2) AND id<=?5 AND (?4='' OR signal_id=?4)
           AND (?6 IS NULL OR hub=?6 COLLATE NOCASE)
-        ORDER BY created_at DESC,signal_id ASC,hub ASC");
+        ORDER BY created_at DESC,signal_id ASC,hub ASC,seq ASC,activity_row_id ASC");
     let args = [
         json!(filter),
         json!(hub),
@@ -306,6 +306,7 @@ fn add_activity_member(digest: &mut Sha256, row: &Value) {
         json!([
             row["hub"],
             row["signal_id"],
+            row["seq"],
             row["hub_url"],
             row["principal_id"]
         ])
@@ -426,7 +427,7 @@ impl LocalState {
                                     target_public_id,target_harness,target_user,target_title,message,in_reply_to,created_at,1 AS outbound
                              FROM local_outbound_activity WHERE id=?"
                         } else {
-                            "SELECT hub,signal_id,listener_id,hub_url,principal_id,from_user,from_host_name,
+                            "SELECT hub,signal_id,listener_id,seq,hub_url,principal_id,from_user,from_host_name,
                                     from_harness,from_listener_id,from_title,from_about,message,in_reply_to,created_at,
                                     state,held_reason,acknowledged_at_ms FROM local_signals WHERE rowid=?"
                         },
@@ -593,8 +594,8 @@ impl ActivityChanges {
                 }
                 if operation == ActivityBulk::ClearHistory {
                     c.execute(
-                        "UPDATE local_signals SET activity_hidden=1 WHERE hub=? AND signal_id=? AND hub_url=? AND principal_id=?",
-                        &[json!(hub), signal["signal_id"].clone(), signal["hub_url"].clone(), signal["principal_id"].clone()],
+                        "UPDATE local_signals SET activity_hidden=1 WHERE hub=? AND signal_id=? AND seq=? AND hub_url=? AND principal_id=?",
+                        &[json!(hub), signal["signal_id"].clone(), signal["seq"].clone(), signal["hub_url"].clone(), signal["principal_id"].clone()],
                     )?;
                 }
             }
@@ -761,18 +762,20 @@ impl LocalState {
         }
         self.db.read(|db| {
             let scope = self.activity_scope()?;
-            if let Some(snapshot) = snapshot {
-                scope.validate_activity_snapshot(snapshot)?;
-            }
-            let key = [json!(hub), signal_id.clone()];
-            let received = db.query(
-                &format!("SELECT s.hub,s.message,{ACTIVITY_ORIGIN} FROM local_signals s LEFT JOIN local_listeners l ON s.hub=l.hub AND s.listener_id=l.listener_id WHERE s.hub=? AND s.signal_id=? AND s.activity_hidden=0"),
+            let ceiling = snapshot.map(|token| scope.validate_activity_snapshot(token))
+                .transpose()?.map_or(i64::MAX, |entry| entry.0.0);
+            let key = [json!(hub), signal_id.clone(), json!(ceiling)];
+            let mut received = db.query(
+                &format!("SELECT s.hub,s.message,{ACTIVITY_ORIGIN} FROM local_signals s LEFT JOIN local_listeners l ON s.hub=l.hub AND s.listener_id=l.listener_id WHERE s.hub=? AND s.signal_id=? AND s.rowid<=? AND s.activity_hidden=0"),
                 &key,
-            )?.pop().filter(|row| scope.admits(row));
-            if let Some(row) = received {
+            )?.into_iter().filter(|row| scope.admits(row));
+            if let Some(row) = received.next() {
+                if received.next().is_some() {
+                    return Err("INVALID_INPUT: Ambiguous Activity message ID".into());
+                }
                 return Ok(row);
             }
-            db.query("SELECT hub,hub_url,principal_id,message,1 AS outbound FROM local_outbound_activity WHERE hub=? AND signal_id=?", &key)?
+            db.query("SELECT hub,hub_url,principal_id,message,1 AS outbound FROM local_outbound_activity WHERE hub=? AND signal_id=?", &key[..2])?
                 .pop()
                 .filter(|row| scope.admits(row))
                 .ok_or_else(|| "LISTENER_NOT_FOUND: Message no longer available".into())
@@ -831,6 +834,7 @@ impl LocalState {
                 .unwrap_or(((i64::MAX, i64::MAX), ""));
             let mut membership = matches!(mutation, ActivityMutation::LegacyClear { .. })
                 .then(|| activity_membership(filter, hub, &query));
+            let mut exact_matches = HashSet::new();
             visit_activity(&scope, c, (filter, hub, &query), ceiling, id, |row, _| {
                 if let ActivityMutation::ExactAck {
                     ids, generation, ..
@@ -840,8 +844,15 @@ impl LocalState {
                         return Ok(());
                     }
                     if generation.is_some_and(|token| token != scope.row_generation(&row)) {
-                        return Err("STALE_GENERATION: Activity message changed".into());
+                        return Ok(());
                     }
+                }
+                if matches!(
+                    mutation,
+                    ActivityMutation::ExactAck { .. } | ActivityMutation::ExactClear { .. }
+                ) && !exact_matches.insert((row["hub"].clone(), row["signal_id"].clone()))
+                {
+                    return Err("INVALID_INPUT: Ambiguous Activity message ID".into());
                 }
                 if let Some(digest) = &mut membership {
                     add_activity_member(digest, &row);

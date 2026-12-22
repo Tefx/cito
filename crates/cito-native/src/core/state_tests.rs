@@ -219,16 +219,23 @@ fn replay_ack_only_updates_the_persisted_listener_and_origin() -> Result<(), Str
         f.seed(id, seq + 1)?;
     }
     f.state.db.execute("UPDATE local_signals SET hub_url='https://other.example.com' WHERE signal_id='other-origin'; UPDATE local_signals SET listener_id='c_2' WHERE signal_id='other-listener'", &[])?;
-    for (id, seq) in [("current", 1), ("other-listener", 3), ("other-sequence", 5)] {
-        assert!(!f.state.admit(
-            "local",
-            &f.listener()?,
-            &signal(id, "none#alice", 1),
-            seq,
-            "2026-01-01T00:00:00Z",
-            now_ms() + 60_000,
-            &json!(123)
-        )?);
+    for (id, seq, inserted) in [
+        ("current", 1, false),
+        ("other-listener", 3, false),
+        ("other-sequence", 5, true),
+    ] {
+        assert_eq!(
+            f.state.admit(
+                "local",
+                &f.listener()?,
+                &signal(id, "none#alice", 1),
+                seq,
+                "2026-01-01T00:00:00Z",
+                now_ms() + 60_000,
+                &json!(123)
+            )?,
+            inserted
+        );
     }
     assert!(f.state.admit(
         "local",
@@ -241,8 +248,9 @@ fn replay_ack_only_updates_the_persisted_listener_and_origin() -> Result<(), Str
     )?);
     let rows = f.rows()?;
     for row in rows {
-        if matches!(row["signal_id"].as_str(), Some("current" | "other-origin"))
-            && row["retired_signal_id"].is_null()
+        if (matches!(row["signal_id"].as_str(), Some("current" | "other-origin"))
+            && row["retired_signal_id"].is_null())
+            || row["seq"] == 5
         {
             assert_eq!(row["acknowledged_at_ms"], 123);
         } else {
@@ -1234,12 +1242,84 @@ fn v4_pending_ack_migration_never_guesses_original_hub_identity() -> Result<(), 
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["signal_id"], "legacy");
     assert!(rows[0]["hub_url"].is_null() && rows[0]["principal_id"].is_null());
+    assert!(rows[0]["seq"].is_null());
     assert_eq!(
         upgraded.db.query("PRAGMA user_version", &[])?[0]["user_version"],
         7
     );
     Ok(())
 }
+#[test]
+fn activity_row_generation_and_outbox_distinguish_reused_signal_ids() -> Result<(), String> {
+    let f = Fixture::with_harness("human")?;
+    for seq in [7, 8] {
+        assert!(admit(&f, &signal("reused", "none#alice", 1), seq)?);
+    }
+    let page = f.state.query_activity("unread", "local", "")?;
+    assert_eq!(page.unread, 2);
+    assert_eq!(page.rows[0]["seq"], 7);
+    assert_eq!(page.rows[1]["seq"], 8);
+    assert_ne!(
+        page.rows[0]["row_generation"],
+        page.rows[1]["row_generation"]
+    );
+    let read = |row: &Value| {
+        f.state.acknowledge_activity(&json!({"hub":"local","signal_id":"reused","expected_row_generation":row["row_generation"]}), "host")
+    };
+    read(&page.rows[0])?;
+    assert!(read(&page.rows[0])
+        .unwrap_err()
+        .starts_with("STALE_GENERATION:"));
+    assert!(f.rows()?[1]["acknowledged_at_ms"].is_null());
+    read(&page.rows[1])?;
+    assert_eq!(
+        f.state
+            .db
+            .query("SELECT seq FROM pending_hub_acks ORDER BY seq", &[])?,
+        [json!({"seq":7}), json!({"seq":8})]
+    );
+    Ok(())
+}
+
+#[test]
+fn v7_outbox_upgrade_recovers_only_the_original_local_commit() -> Result<(), String> {
+    let f = Fixture::new()?;
+    f.seed("known", 7)?;
+    f.seed("different-commit", 8)?;
+    f.state.db.execute("UPDATE local_signals SET acknowledged_at_ms=12;
+        DROP TABLE pending_hub_acks;
+        CREATE TABLE pending_hub_acks(hub TEXT NOT NULL,node_id TEXT NOT NULL,signal_id TEXT NOT NULL,channel_id TEXT NOT NULL,acked_at_ms INTEGER NOT NULL,hub_url TEXT,principal_id TEXT,PRIMARY KEY(hub,node_id,signal_id));
+        INSERT INTO pending_hub_acks VALUES ('local','c_1','known','host:agent',12,'local://','none#alice'),
+        ('local','c_1','different-commit','host:agent',11,'local://','none#alice');", &[])?;
+    let upgraded = LocalState::open(&f.dir)?;
+    let snapshot = || {
+        upgraded.db.query(
+            "SELECT signal_id,seq FROM pending_hub_acks ORDER BY signal_id",
+            &[],
+        )
+    };
+    assert_eq!(
+        snapshot()?,
+        [
+            json!({"signal_id":"different-commit","seq":null}),
+            json!({"signal_id":"known","seq":7})
+        ]
+    );
+    let reopened = LocalState::open(&f.dir)?;
+    assert_eq!(
+        snapshot()?,
+        reopened.db.query(
+            "SELECT signal_id,seq FROM pending_hub_acks ORDER BY signal_id",
+            &[]
+        )?
+    );
+    assert_eq!(
+        reopened.db.query("PRAGMA user_version", &[])?[0]["user_version"],
+        7
+    );
+    Ok(())
+}
+
 #[test]
 fn signal_origin_upgrade_leaves_legacy_rows_unbound_and_new_admissions_immutable(
 ) -> Result<(), String> {
