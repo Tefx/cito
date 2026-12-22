@@ -4149,6 +4149,16 @@ fn dispatch_claim_treats_expired_signals_as_missing_before_pruning() {
         denied,
         json!({"claimed":false,"reason":"already_acked","claimed_ids":[],"acked_ids":["expired"]})
     );
+    let exact = json!({"signal_id":"expired","seq":1});
+    assert_eq!(
+        e.rpc(
+            "signal_claim_dispatch",
+            &json!({"node_id":"target","channel_id":"a","signals":[exact,{"signal_id":"fresh","seq":2}]}),
+            None,
+        )
+        .unwrap(),
+        json!({"claimed":false,"reason":"missing","claimed_ids":[],"acked_ids":[],"acknowledgments":[],"missing":[exact]})
+    );
     assert_eq!(
         rows(),
         before,

@@ -518,11 +518,19 @@ pub(super) fn claim(c: &Connection, p: &Value, caller: Option<&Value>) -> Result
                 rows.push(row)
             }
             Some(row) => acked.push(json!({"signal_id":row["signal_id"],"seq":row["seq"],"acked_at_ms":row["acked_at_ms"]})),
+            // Legacy clients use acked_ids as the ordered set of IDs no longer
+            // dispatchable, including missing ones. It is not a receipt.
+            None if exact.is_none() => acked.push(target.clone()),
             None => missing.push(target),
         }
     }
     if !missing.is_empty() || !acked.is_empty() {
         let acked_ids: Vec<_> = acked.iter().map(|row| &row["signal_id"]).collect();
+        if exact.is_none() {
+            return Ok(
+                json!({"claimed":false,"reason":"already_acked","claimed_ids":[],"acked_ids":acked_ids}),
+            );
+        }
         return Ok(
             json!({"claimed":false,"reason":if acked.is_empty() {"missing"} else {"already_acked"},"claimed_ids":[],"acked_ids":acked_ids,"acknowledgments":acked,"missing":missing}),
         );
