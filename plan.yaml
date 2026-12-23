@@ -98262,7 +98262,7 @@ phases:
   - id: v122.verify-public-contracts
     name: 'Wave 4 (Peer): Black-Box Public Contract Verification (CLI, Local MCP &
       Hosted /mcp)'
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Mode A read-only black-box verification of all public machine and\
       \ CLI interfaces using ONLY docs/EXPERIENCE.md, docs/DESIGN.md, CLI --help,\
@@ -98300,9 +98300,11 @@ phases:
     - v122.pivot-approvals-authority
     - v122.fix-ui04c
     agent: blind-tester
+    claimed_by: blind-tester
+    claimed_at: '2026-12-23T23:00:18.791968Z'
   - id: v122.verify-runtime
     name: 'Wave 4 (Peer): Live Isolated End-to-End Runtime Smoke Verification'
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Live isolated end-to-end runtime verification in disposable temp\
       \ CITO_STATE_DIR/HOME (NEVER touching ~/.cito/, running candidate daemons, or\
@@ -98340,10 +98342,12 @@ phases:
     - v122.pivot-approvals-authority
     - v122.fix-ui04c
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-23T23:00:18.792450Z'
   - id: v122.audit-uiux
     name: 'Wave 4 (Peer): Native macOS UI/UX, Contrast, Geometry & Anti-Spoofing Visual
       Audit'
-    status: pending
+    status: claimed
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent UI/UX, token, contrast, geometry, and rendered visual audit of\
       \ the macOS AppKit companion against docs/DESIGN.md and docs/EXPERIENCE.md:\n\
@@ -98388,9 +98392,11 @@ phases:
     - v122.pivot-approvals-authority
     - v122.fix-ui04c
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-23T23:00:18.792862Z'
   - id: v122.gate
     name: 'Wave 4 (Peer): Independent FULL Milestone Gate (v121–v122)'
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent FULL Gate certification of the complete v121+v122 milestone (bf87a48b..HEAD)\
       \ on the same merged HEAD as peer terminal verifiers (v122.verify-public-contracts,\
@@ -98432,6 +98438,8 @@ phases:
     - v122.pivot-approvals-authority
     - v122.fix-ui04c
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-23T23:00:18.793273Z'
   - id: v122.seam-closure
     name: 'Wave 3A.5: Rust ↔ Swift Wire Seam Closure (ApprovalView Metadata, Remote
       Hub Policy/Grants & Remote DeviceStopSnapshot) [REQUIRES_SKILL: dse-closure]'
