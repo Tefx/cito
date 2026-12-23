@@ -96912,7 +96912,7 @@ phases:
   - id: v121.telegram-approvals
     name: 'Wave 2B: Telegram Interactive Approvals Plugin (callback_query, Primary
       Recheck & Keyboard Clear)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -96981,6 +96981,39 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-23T12:17:34.507076Z'
+    done_at: '2026-12-23T12:34:12.776902+00:00'
+    evidence: 'Integrated commit 56f0f50efd8c0354e444b84afa166957c3f5c84f on main
+      (worktree removed, RECLAIMED_KB=1947732). 4 files changed (+823/-14): plugins/telegram/{plugin.json,native.rs},
+      crates/cito-native/tests/support/{telegram-api.py,daemon/human_and_channels.rs}.
+      Zero changes to core/, blocked paths, or plugin version (0.33.0).
+
+      NDJSON alignment verified against core/hub/management.rs:1387,1393,1404,1429
+      and core/hub/worker.rs:421 (deliver_approval, on_approval_settled, approval_decision,
+      approval_decision_ack).
+
+      Verification:
+
+      - cargo test --locked -p cito-native --bin cito-plugin-telegram -> exit 0 (41
+      passed, 0 failed)
+
+      - cargo test --locked --test native -- human_and_channels -> exit 0 (24 passed,
+      0 failed)
+
+      - cargo test --locked --test native -- plugins::telegram -> exit 0 (9 passed,
+      0 failed)
+
+      - cargo clippy --workspace --all-targets -- -D warnings -> exit 0
+
+      - cargo fmt --all -- --check -> exit 0
+
+      - git diff --check -> exit 0
+
+      Gaps noted for v121.consolidate / v121.gate: upstream emits approval frames
+      only for Primary bindings so Alerts Only omission was verified at plugin boundary
+      rather than E2E; Telegram message IDs are held in memory so external settlement
+      after plugin restart cannot clear a previously sent keyboard because the Hub
+      frame omits message ID; external settlement tested via human Hub RPC rather
+      than Mac UI/CLI; no live Telegram network calls.'
   - id: v121.consolidate
     name: 'Wave 3: v121 Integration Consolidation, Bidirectional Mixed-Version Tests
       & Core DESIGN.md Sync'
