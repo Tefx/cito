@@ -97205,7 +97205,7 @@ phases:
   - id: v121.fix-gate-1
     name: 'Close All 6 v121.gate Blocking Findings (V121-01..V121-06) [REQUIRES_SKILL:
       dse-closure]'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\nClose all 6 blocking findings from v121.gate (/tmp/cito-v121-gate.full-3f06f7e2.report.json,\
       \ bound to git:3f06f7e255600803c79bf39f8b2fb2ed7ea272c2) in one unified single-owner\
@@ -97371,6 +97371,68 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-23T13:55:54.372485Z'
+    done_at: '2026-12-23T14:26:46.221404+00:00'
+    evidence: 'Integrated commit 6b335f92ed450520cd5d98fdf04308f46c17724f on main
+      (worktree removed, RECLAIMED_KB=3271544, CodeGraph synced 20 files / 952 nodes).
+      21 files changed (+769/-168), all within allowed_paths; blocked paths untouched
+      (version 0.33.0, state.sqlite user_version=7, additive hub.sqlite additions,
+      zero Telegram hardcoding in core/).
+
+      Finding closures:
+
+      - V121-01: daemon/discovery.rs:49 stages authority-bound CAS in SQLite before
+      config.json publish; daemon/enrollment.rs:73 preserves preceding pending key
+      across interrupted toggles; config_and_hubs.rs:2526 covers injected queue failures,
+      restart, replay, and concurrent newer Hub edit winning CAS.
+
+      - V121-02: daemon/hub_control.rs:360 & state.rs:452 retire captured local owner
+      transactionally with pending detach on transport loss (not policy rejection);
+      config_and_hubs.rs:2526 verifies can_stop -> rejected Stop stays active -> cut
+      control RPC commits local Stop -> cleanup drains -> sibling & replacement preserved.
+
+      - V121-03: hub/management.rs:345, registration, and projection preserve per-Hub
+      explicit-title provenance without altering session_custom_titles; daemon/event_tests.rs:476
+      verifies exact ''Agent'' in listeners/peers/Fleet across rename, renew, and
+      rejoin.
+
+      - V121-04: hub/rpc.rs:110 & hub/management.rs:664 withdraw capability and advance
+      epoch on legacy attach/heartbeat omitting capability fields; config_and_hubs.rs:2526
+      & hub/regression_tests.rs:2765 verify remote affordance withdrawal, HTTP 400
+      DEVICE_UPGRADE_REQUIRED, superseded Trust without grant, and positive re-advertisement.
+
+      - V121-05: hub/management.rs:1441,1507, hub/worker.rs, and plugins/telegram/native.rs:2242
+      implement generic delivery/settlement receipts, persisted opaque message handles,
+      and bounded retry; human_and_channels.rs:1913, hub/regression_tests.rs:2556,
+      Telegram native.rs:4322 verify send/edit 503 recovery without premature confirmation,
+      unchanged-Primary Hub/plugin restart, external Deny, expiry, idempotent edit,
+      revoked binding, and TG-04 isolation.
+
+      - V121-06: hub/channel_config.rs:354 resets approval update IDs alongside service-scoped
+      reply dedup; human_and_channels.rs:1913 & hub/regression_tests.rs:2556 verify
+      overlapping update IDs across two services settle independently while same-service
+      duplicate and revoked old card reject.
+
+      Verification (all exit 0):
+
+      - Fail-fast 6-test targeted nextest: 6 passed, 1,699 skipped
+
+      - cargo nextest run --locked --test native -E ''test(/hub|daemon|telegram|human_and_channels|config_and_hubs/)'':
+      395 passed, 378 skipped
+
+      - cargo test --locked --workspace --lib: 884 passed, 7 ignored
+
+      - cargo test --locked -p cito-native --bin cito-plugin-telegram: 41 passed
+
+      - cargo clippy --workspace --all-targets -- -D warnings: clean
+
+      - cargo fmt --all -- --check: clean
+
+      - git diff --check & git diff --cached --check: clean
+
+      Logs: /tmp/cito-v121-fix-gate-1-{target-final,native,lib,telegram,clippy,fmt}.log.
+
+      Remaining limitation documented at docs/DESIGN.md:357 (external delivery is
+      not exactly-once across a crash between external send and durable receipt).'
 - id: v122
   name: 'V122 First-Class MCP/CLI/Pi Surfaces, Native macOS AppKit UI/UX Overhaul,
     Anti-Spoofed Approvals, Docs Sync & Full-Stack Acceptance [REQUIRES_SKILL: dse-closure]'
