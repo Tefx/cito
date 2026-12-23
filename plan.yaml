@@ -98813,7 +98813,7 @@ phases:
       cargo fmt --all -- --check, git diff --check -> all exit 0.'
   - id: v122.fix-ui04b
     name: 'Wave 4R3: Monotonic Approval Decision Lattice in ApprovalProjection (UI-04b)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver (Monotonic Approval Decision Lattice: pending < expired < {approved,\
       \ denied}):\n- [UI-04b] src/macos/WorkspaceState.swift:ApprovalProjection (`settle(_:authority:)`,\
@@ -98862,3 +98862,35 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-23T21:47:57.255939Z'
+    done_at: '2026-12-23T21:59:38.056870+00:00'
+    evidence: 'Integrated commit 5bd8700c7692ccf1d8885feb65dfa0bfbdd67c49 on main
+      (fast-forward from f8a331bb; worktree removed, RECLAIMED_KB=2186960, CodeGraph
+      synced 2 files / 226 nodes). 2 files changed (+152/-25), blocked paths untouched,
+      version 0.33.0.
+
+      Closed UI-04b via monotonic approval decision lattice (pending < expired < {approved,
+      denied}) in src/macos/WorkspaceState.swift (23 lines):
+
+      - settle(_:authority:) falls back to matching expired readback row when authoritative
+      approved/denied receipt arrives after/same-frame as clock-derived expiry.
+
+      - apply(pending:recent:hubs:) preserves approved/denied receipt-backed card
+      while filtering conflicting weaker expired readback rows (sawExpiredReadback),
+      retiring cleanly on matching authoritative readback or retention roll-off.
+
+      - AppKit regression in crates/cito-native/tests/support/ui/menu.rs covers both
+      frame orders, denial after visible expiry, authoritative readback catch-up,
+      retention cleanup, single card, retired buttons, and unchanged unread counts.
+
+      Verification:
+
+      - NEXTEST_TEST_THREADS=6 cargo nextest run --locked --test native --no-fail-fast
+      -E ''test(/ui::menu/)'' -> 50 passed, 0 failed, 741 filtered, exit 0
+
+      - cargo check --locked --tests -p cito-native -> exit 0
+
+      - Shipping swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 (no CITO_HEADLESS_ORACLE)
+      -> exit 0
+
+      - cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all --
+      --check && git diff --check -> all exit 0.'
