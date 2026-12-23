@@ -98298,6 +98298,7 @@ phases:
     - v122.fix-ui04
     - v122.fix-ui04b
     - v122.pivot-approvals-authority
+    - v122.fix-ui04c
     agent: blind-tester
   - id: v122.verify-runtime
     name: 'Wave 4 (Peer): Live Isolated End-to-End Runtime Smoke Verification'
@@ -98337,6 +98338,7 @@ phases:
     - v122.fix-ui04
     - v122.fix-ui04b
     - v122.pivot-approvals-authority
+    - v122.fix-ui04c
     agent: integration-verifier
   - id: v122.audit-uiux
     name: 'Wave 4 (Peer): Native macOS UI/UX, Contrast, Geometry & Anti-Spoofing Visual
@@ -98384,6 +98386,7 @@ phases:
     - v122.fix-ui04
     - v122.fix-ui04b
     - v122.pivot-approvals-authority
+    - v122.fix-ui04c
     agent: uiux-auditor
   - id: v122.gate
     name: 'Wave 4 (Peer): Independent FULL Milestone Gate (v121–v122)'
@@ -98427,6 +98430,7 @@ phases:
     - v122.fix-ui04
     - v122.fix-ui04b
     - v122.pivot-approvals-authority
+    - v122.fix-ui04c
     agent: gate-reviewer
   - id: v122.seam-closure
     name: 'Wave 3A.5: Rust ↔ Swift Wire Seam Closure (ApprovalView Metadata, Remote
@@ -99038,3 +99042,56 @@ phases:
       - cargo check --locked --tests -p cito-native, shipping swiftc -O -warnings-as-errors
       (no CITO_HEADLESS_ORACLE), cargo clippy --workspace --all-targets -- -D warnings,
       cargo fmt --all -- --check, git diff --check -> all exit 0.'
+  - id: v122.fix-ui04c
+    name: 'Wave 4R5: S-Law Ingress Pre-Image Capture for In-Flight Approval Receipt
+      (UI-04c)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver (UI-04c — S-Law Ingress Pre-Image Capture for Omission-Before-Receipt\
+      \ on git:c10e328d):\n- [UI-04c] src/macos/WorkspaceState.swift:ApprovalProjection\
+      \ (`beginSubmit`, `clearSubmit`, `settle`, `apply`, `invalidate`), src/macos/CompanionControl.swift:56,\
+      \ and src/macos/CompanionReceipts.swift:157-196: capture the in-flight `ManagementApproval`\
+      \ pre-image at submit ingress so an omission-before-receipt sequence (same-authority\
+      \ `!auth_valid()` snapshot omitting the Hub's approval stream before the terminal\
+      \ `.approvalDecide` receipt arrives) never drops the terminal card:\n  1. `ApprovalProjection`:\
+      \ maintain `private var submitted: [ManagementApproval.ID: ManagementApproval]\
+      \ = [:]` with `beginSubmit(_ approval: ManagementApproval)` and `clearSubmit(id:\
+      \ ManagementApproval.ID)`.\n  2. `CompanionControl.swift:56`: invoke `approvalProjection.beginSubmit(approval)`\
+      \ strictly when `emitManagement(.approvalDecide, ...)` actually emits the request.\n\
+      \  3. `ApprovalProjection.settle(_:authority:)`: resolve the review target from\
+      \ `offers` first, falling back to `submitted.removeValue(forKey: id)`.\n  4.\
+      \ `ApprovalProjection.apply(...)`: prune `submitted` when `!authorities.contains(id.authority)`\
+      \ or `observed.contains(id)`; never re-insert omitted/expired offers into `offers`\
+      \ (strictly non-actionable).\n  5. `ApprovalProjection.invalidate(hub:)`: filter\
+      \ `submitted` by `hub`.\n  6. `CompanionReceipts.swift:157-196`: on a failed/non-terminal\
+      \ `.approvalDecide` receipt where `outcome_unknown != true` (or when `pending`\
+      \ is discarded), clear `submitted[id]`.\n  7. `crates/cito-native/tests/support/ui/menu.rs`:\
+      \ add regression test covering omission-before-receipt (submit Approve and Trust\
+      \ -> same-authority omitted `!auth_valid()` snapshot -> Approved/Committed/Granted\
+      \ receipt -> renders `Decision: Approved` / `Change applied · Trust granted`\
+      \ with retired buttons, single card, zero unread change, and clean authoritative\
+      \ readback catch-up).\n\nBoundary:\n- allowed_paths: src/macos/WorkspaceState.swift,\
+      \ src/macos/CompanionControl.swift, src/macos/CompanionReceipts.swift, crates/cito-native/tests/support/ui/menu.rs\n\
+      - blocked_paths: plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml,\
+      \ Cargo.lock, bin/**, plugins/*/bin/**, packaging/**, .github/**\n- Exclusions:\
+      \ Do NOT touch any DONE step, modify site/, bump versions from 0.33.0, move\
+      \ tag v0.33.0, or mutate ~/.cito/ or /Applications/Cito.app.\n\nAdmit:\n- `NEXTEST_TEST_THREADS=6\
+      \ cargo nextest run --locked --test native --no-fail-fast -E 'test(/ui::menu/)'`,\
+      \ `cargo check --locked --tests -p cito-native`, shipping `swiftc -O -warnings-as-errors\
+      \ -target arm64-apple-macos13.0` (no `CITO_HEADLESS_ORACLE`), `cargo clippy\
+      \ --workspace --all-targets -- -D warnings`, `cargo fmt --all -- --check`, and\
+      \ `git diff --check` all exit 0.\n\nRecovery:\n- Keep changes bounded to `allowed_paths`;\
+      \ report BLOCKED if any wire/daemon change outside `allowed_paths` is required."
+    verification: NEXTEST_TEST_THREADS=6 cargo nextest run --locked --test native
+      --no-fail-fast -E 'test(/ui::menu/)' && cargo check --locked --tests -p cito-native
+      && shipping swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 (no
+      CITO_HEADLESS_ORACLE) && cargo clippy --workspace --all-targets -- -D warnings
+      && cargo fmt --all -- --check && git diff --check
+    refs:
+    - src/macos/WorkspaceState.swift
+    - src/macos/CompanionControl.swift
+    - src/macos/CompanionReceipts.swift
+    - crates/cito-native/tests/support/ui/menu.rs
+    depends_on:
+    - v122.pivot-approvals-authority
+    agent: frontend-engineer
