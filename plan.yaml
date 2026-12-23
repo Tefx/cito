@@ -97165,7 +97165,7 @@ phases:
       fails closed with no Human recovery RPC yet.'
   - id: v121.gate
     name: v121 Independent FULL Gate
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent FULL Gate review of v121 (bf87a48b..HEAD) across {D, S, E} conservation\
       \ laws, trust boundaries, and downward-projection de-bloat:\n  1. Single authority:\
@@ -97202,8 +97202,6 @@ phases:
     depends_on:
     - v121.consolidate
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-23T13:38:26.232434Z'
 - id: v122
   name: 'V122 First-Class MCP/CLI/Pi Surfaces, Native macOS AppKit UI/UX Overhaul,
     Anti-Spoofed Approvals, Docs Sync & Full-Stack Acceptance [REQUIRES_SKILL: dse-closure]'
