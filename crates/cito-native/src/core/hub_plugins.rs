@@ -234,8 +234,12 @@ impl ChannelProcess {
                 }
             }
             let unexpected_exit = reader_state.fetch_max(DRAINING, Ordering::SeqCst) < CANCELLING;
-            if let Ok(mut si) = si.lock() {
-                si.take();
+            // On intentional cancellation the shutdown writer owns stdin until
+            // it has sent the final frame. The reader can wake before that write.
+            if unexpected_exit {
+                if let Ok(mut si) = si.lock() {
+                    si.take();
+                }
             }
             if let Ok(mut p) = p.lock() {
                 for (_, tx) in p.drain() {

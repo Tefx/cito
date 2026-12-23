@@ -2266,6 +2266,7 @@ fn menu_hub_shortcuts_reach_every_option_without_closing_the_menu_or_stealing_re
     pick(&f, p, &format!("more:{session}"), "rename");
     let editing = inspect(&f, p);
     assert!(!editing.menu(&format!("rename_field:{session}")).is_null());
+    assert_eq!(editing["popover_shown"], true);
     for (character, code) in [("[", 33), ("]", 30)] {
         let after = key(character, code);
         assert_eq!(after.menu("menu_hub_picker")["selected_id"], ids[0]);
@@ -2477,7 +2478,9 @@ fn fleet_device_filter_preserves_recency_while_tracking() {
     // Adding a warning above a hovered fleet action must not move the action.
     let hovered = "stop_all";
     f.send(p, json!({"op":"test_hover","id":hovered,"hovered":true}));
-    assert_eq!(inspect_mounted(&f, p).menu(hovered)["hovered"], true);
+    let tracking = inspect_mounted(&f, p);
+    assert_eq!(tracking["popover_shown"], true);
+    assert_eq!(tracking.menu(hovered)["hovered"], true);
     let mut warning = frame.clone();
     warning["hubs"][1]["status"] = json!("disconnected");
     warning["unread_count"] = json!(103);

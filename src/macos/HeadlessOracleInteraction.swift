@@ -499,6 +499,12 @@ extension Companion {
         return false
     }
 
+    func popoverShouldClose(_ popover: NSPopover) -> Bool {
+        // A headless instance does not own desktop activation. Ignore AppKit's
+        // automatic dismissal on focus loss, not key events or explicit close().
+        !headless || NSApp.isActive || NSApp.currentEvent?.type != .appKitDefined
+    }
+
     private func pressTestStatusButton() {
         guard let button = headlessStatusButton else { return }
         if testStatusAnchor == nil {
@@ -511,16 +517,26 @@ extension Companion {
             panel.orderFrontRegardless()
             testStatusAnchor = panel
         }
+        // Unlike a live status click, performClick does not activate the app.
+        // The transient popover needs that activation before it can become key.
+        if let window = button.window { activateEventProbe(window) }
         button.performClick(nil)
+        // The oracle drives native enter/exit events explicitly. Keep the desktop
+        // pointer out of this window just as it is kept out of the anchor.
+        menuPopover.rows.window?.ignoresMouseEvents = true
     }
 
-    func makeEventProbeKey(_ window: NSWindow) {
+    private func activateEventProbe(_ window: NSWindow) {
         // Exercise the real in-process key window without taking system-wide foreground focus.
         if let activation = NSEvent.otherEvent(with: .appKitDefined, location: .zero,
            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
            context: nil, subtype: NSEvent.EventSubtype.applicationActivated.rawValue, data1: 0, data2: 0) {
             NSApp.sendEvent(activation)
         }
+    }
+
+    func makeEventProbeKey(_ window: NSWindow) {
+        activateEventProbe(window)
         window.orderFrontRegardless()
         window.makeMain()
         window.makeKey()

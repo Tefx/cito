@@ -3189,7 +3189,7 @@ fn daemon_control_requires_the_profile_secret_but_health_is_public() {
 fn stale_health_does_not_authorize_signaling_a_non_daemon_process() {
     let f = Fixture::new(json!({}));
     let server = f.spawn("python3", &["-u", "-c", r#"
-import http.server, json, os, sys
+import http.server, json, os, socketserver, sys
 class Handler(http.server.BaseHTTPRequestHandler):
  def log_message(self,*args): pass
  def do_GET(self):
@@ -3199,7 +3199,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
   self.send_header('Content-Length', str(len(body)))
   self.end_headers()
   self.wfile.write(body)
-http.server.HTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()
+socketserver.TCPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()
 "#, &f.port.to_string(), f.state.to_str().unwrap()], &[]);
     wait(|| {
         try_http(f.port, "/health", None).is_ok_and(|(_, health)| health["pid"] == f.pid(server))

@@ -336,8 +336,10 @@ impl DaemonService {
             }
         }
         if attachment.is_none_or(|ch| {
-            let metadata_drift = crate::core::lease::raw_machine_name(&ch["os_host_name"])
-                .is_some()
+            // The embedded Hub always accepts both names. A baseline remote Hub
+            // can return only host_name even after a successful modern attach.
+            let metadata_drift = (slot.local.is_some()
+                || crate::core::lease::raw_machine_name(&ch["os_host_name"]).is_some())
                 && (ch["os_host_name"] != machine_name || ch["host_name"] != host_name);
             metadata_drift
                 || ch["updated_at_ms"]

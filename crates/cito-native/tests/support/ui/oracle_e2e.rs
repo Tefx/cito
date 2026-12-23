@@ -2794,6 +2794,7 @@ fn daemon_late_sign_in_rejection_cannot_settle_the_pending_retry() {
     f.send(ui, reject(&second));
     let settled = inspect_mounted(&f, ui);
     assert_eq!(settled["pending_controls"], json!([]));
+    assert_eq!(settled["popover_shown"], true);
     assert_eq!(settled.menu("login:work")["enabled"], true);
     assert!(!settled.menu("menu_recovery_error:work").is_null());
 }

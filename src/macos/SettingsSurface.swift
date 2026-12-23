@@ -353,9 +353,7 @@ extension Companion {
         ensureEditMainMenu()
         let size = Self.settingsDefaultSize
         let window = makeKeyWindow(title: "Settings", width: size.width, height: size.height, headerHeight: Self.settingsHeaderHeight, appearance: testAppearance)
-        window.styleMask.insert(.resizable)
         window.contentMinSize = NSSize(width: 480, height: 360)
-        window.standardWindowButton(.zoomButton)?.isEnabled = true
         window.delegate = self
         window.onKey = { [weak self] key in self?.handleSettingsKey(key) }
         window.handlesNativeShortcuts = headless

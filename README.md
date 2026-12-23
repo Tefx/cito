@@ -32,9 +32,9 @@ In Directory, use **+ Listen** under **Available on This Mac** (or the **Availab
 
 **Settings → Agent Apps → Global Shortcut** shows the **Default** binding (**⌃⌥K**). Use **Record…** or **Change…** to set your own, **Clear** to turn it **Off**, or **Reset** when shown to restore the default.
 
-**Updates:** Cito checks automatically every 24 hours while running. Use **Settings → Updates…** to review and install a standalone update; Cito checks the download checksum, signatures, and Gatekeeper approval with stock macOS tools. If an installation attempt fails and can be retried, use **Retry Install**. For Homebrew, use `brew upgrade --cask tefx/tap/cito` instead. After an upgrade, open Cito normally from Applications, Spotlight, or the Dock; the saved **Start Cito at Login** preference carries forward. See [Updates in the User Guide](https://tefx.github.io/cito/docs/guide.html#updates).
+**Updates:** Cito checks automatically every 24 hours while running. Use **Settings → Updates…** to review and install a standalone update; Cito checks the download checksum, signatures, and Gatekeeper approval with stock macOS tools. If an installation attempt fails and can be retried, use **Retry Install**. For Homebrew, use `brew upgrade --cask tefx/tap/cito` instead. After an upgrade, open Cito normally from Applications, Spotlight, or the Dock; the saved **Start Cito at Login** preference carries forward. See [Updates in the User Guide](https://cito.tefx.one/docs/guide.html#updates).
 
-Before `brew uninstall --cask tefx/tap/cito`, use **Settings → Agent Apps → Disconnect Agent Apps…**. Choose **Disconnect Apps** to keep profile data; choose **Disconnect & Delete Data** only for an intentional reset. Homebrew owns `Cito.app` and both `cito` and `cito-mcp` links. See [uninstall and data reset](https://tefx.github.io/cito/docs/guide.html#uninstall) for the cleanup options.
+Before `brew uninstall --cask tefx/tap/cito`, use **Settings → Agent Apps → Disconnect Agent Apps…**. Choose **Disconnect Apps** to keep profile data; choose **Disconnect & Delete Data** only for an intentional reset. Homebrew owns `Cito.app` and both `cito` and `cito-mcp` links. See [uninstall and data reset](https://cito.tefx.one/docs/guide.html#uninstall) for the cleanup options.
 
 ## Linux CLI (Phase 1 preview)
 
@@ -69,26 +69,26 @@ cito send --to @self -m "Build passed"   # Send to your Human inbox
 cito inbox --peek                       # Preview the selected inbox without marking read
 ```
 
-`cito help <command>` prints usage. If the CLI cannot resolve the sending session, use the tool in the listening agent app for the first test. `cito_listen` registers the session, `cito_find` returns reusable addresses, `cito_send` publishes and returns a receipt, and `cito_inbox` reads pending signals (`ack_all: false` to preview without acknowledging). For an agent reply, pass the original sender’s exact route as `to` and the original `signal_id` as `in_reply_to`, keeping the Hub context. `cito_status` inspects the connection; `cito_unlisten` stops listening. See the [CLI and MCP reference](https://tefx.github.io/cito/docs/architecture.html#mcp-tools) for the full interfaces.
+`cito help <command>` prints usage. If the CLI cannot resolve the sending session, use the tool in the listening agent app for the first test. `cito_listen` registers the session, `cito_find` returns reusable addresses, `cito_send` publishes and returns a receipt, and `cito_inbox` reads pending signals (`ack_all: false` to preview without acknowledging). For an agent reply, pass the original sender’s exact route as `to` and the original `signal_id` as `in_reply_to`, keeping the Hub context. `cito_status` inspects the connection; `cito_unlisten` stops listening. See the [CLI and MCP reference](https://cito.tefx.one/docs/architecture.html#mcp-tools) for the full interfaces.
 
 ## Connect over MCP
 
-For a local agent app, use **Settings → Agent Apps → Set Up** to register `cito-mcp` over stdio and enable native wake delivery. See the [local MCP setup](https://tefx.github.io/cito/docs/guide.html#local-mcp).
+For a local agent app, use **Settings → Agent Apps → Set Up** to register `cito-mcp` over stdio and enable native wake delivery. See the [local MCP setup](https://cito.tefx.one/docs/guide.html#local-mcp).
 
-For a cloud chat connector, use a standalone Hub's HTTPS `/mcp` (or `<mount>/mcp`) endpoint. The operator sets `CITO_HUB_PUBLIC_URL` or `cito hub --public-url`. On a Mac with the Hub configured, use **Settings → Agent Apps → Remote MCP Connectors → Copy MCP URL** or the specific Hub's **Copy MCP URL** in **Settings → Hubs & Network**. The CLI alternative is `cito setup --print-mcp-url --hub work`. The URL contains no credentials. Use the [connector setup guide](https://tefx.github.io/cito/docs/guide.html#cloud-chat) for authentication and the interactive `ui://cito/listener` MCP App. OIDC connectors use RFC 9728 discovery and a separate MCP access-token audience, not the desktop sign-in token.
+For a cloud chat connector, use a standalone Hub's HTTPS `/mcp` (or `<mount>/mcp`) endpoint. The operator sets `CITO_HUB_PUBLIC_URL` or `cito hub --public-url`. On a Mac with the Hub configured, use **Settings → Agent Apps → Remote MCP Connectors → Copy MCP URL** or the specific Hub's **Copy MCP URL** in **Settings → Hubs & Network**. The CLI alternative is `cito setup --print-mcp-url --hub work`. The URL contains no credentials. Use the [connector setup guide](https://cito.tefx.one/docs/guide.html#cloud-chat) for authentication and the interactive `ui://cito/listener` MCP App. OIDC connectors use RFC 9728 discovery and a separate MCP access-token audience, not the desktop sign-in token.
 
 In the listener MCP App, **Prepare chat draft** puts text in the host’s chat input for you to review and send. After successful preparation, the action becomes **Prepare Draft Again**. Neither action submits the draft or marks the signal read.
 
-For providers that support outbound event delivery, see [MCP Events and Standard Webhooks](https://tefx.github.io/cito/docs/hosting.html#event-push), including the `CITO_PUSH_ALLOWED_HOSTS` allowlist and `cito hub push add|list|remove`.
+For providers that support outbound event delivery, see [MCP Events and Standard Webhooks](https://cito.tefx.one/docs/hosting.html#event-push), including the `CITO_PUSH_ALLOWED_HOSTS` allowlist and `cito hub push add|list|remove`.
 
 ## Documentation & Self-Hosting
 
 Start with the built-in `local://` Hub. **Settings → Hubs & Network** lists **Connected Hubs** first. To connect another Mac, use **Share This Mac as a Hub** or join a standalone Token or OIDC Hub. To change the shared port, expand **Sharing Options** and choose **Apply Port**. In **Settings → Human Channels**, select the Hub, configure the Telegram service if authorized, then pair the personal destination in the bot’s private chat and use **Send Test**. If several Hubs share one bot, use **Replies & Alerts (Primary)** on only one. On an **Alerts Only (Shared Bot)** Hub, link an eligible destination or enter its Chat ID; replies are not handled there. Use Inbox on the Mac for that Hub. If a cloud connector is quiet, check Hub access and the session binding, then use `cito_inbox`; preparing text in the listener app does not submit it or mark it read.
 
-- [Website](https://tefx.github.io/cito/) and [User Guide](https://tefx.github.io/cito/docs/guide.html): first signal, Directory and Activity, Telegram, and sharing your Mac.
-- [Host a Hub](https://tefx.github.io/cito/docs/hosting.html) and [deployment quickstart](deploy/hub/README.md): run a standalone Hub for more than one Mac or a team.
-- [Plugin Authoring](https://tefx.github.io/cito/docs/plugins.html): build NDJSON integrations for agent apps and Human Channels.
-- [Architecture & Reference](https://tefx.github.io/cito/docs/architecture.html) and [Design Specification](docs/DESIGN.md): Hub, identity, and wire contracts.
+- [Website](https://cito.tefx.one/) and [User Guide](https://cito.tefx.one/docs/guide.html): first signal, Directory and Activity, Telegram, and sharing your Mac.
+- [Host a Hub](https://cito.tefx.one/docs/hosting.html) and [deployment quickstart](deploy/hub/README.md): run a standalone Hub for more than one Mac or a team.
+- [Plugin Authoring](https://cito.tefx.one/docs/plugins.html): build NDJSON integrations for agent apps and Human Channels.
+- [Architecture & Reference](https://cito.tefx.one/docs/architecture.html) and [Design Specification](docs/DESIGN.md): Hub, identity, and wire contracts.
 
 ## Development
 

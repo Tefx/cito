@@ -2241,7 +2241,7 @@ fn real_reply_commit_and_authority_switch_settle_in_either_pipe_order() {
             "work":{"url":format!("http://127.0.0.1:{proxy}"),"authMode":"none"}}}));
         // Gate only the real Hub's already committed publication response.
         let relay = f.spawn("python3", &["-c", r#"
-import http.server, json, sys, urllib.request
+import http.server, json, socketserver, sys, urllib.request
 class Relay(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         request = urllib.request.Request('http://127.0.0.1:' + sys.argv[2] + self.path, headers={'X-Cito-User':'alice'})
@@ -2262,7 +2262,7 @@ class Relay(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-server = http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Relay)
+server = socketserver.ThreadingTCPServer(('127.0.0.1', int(sys.argv[1])), Relay)
 print(json.dumps({'op':'ready'}), flush=True)
 server.serve_forever()
 "#, &proxy.to_string(), &hub.to_string()], &[]);

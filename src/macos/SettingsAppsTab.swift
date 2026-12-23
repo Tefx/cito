@@ -91,7 +91,7 @@ extension Companion {
 
     var remoteMCPGuideDestination: URL? {
         guard !headless else { return nil }
-        return URL(string: "https://tefx.github.io/cito/docs/guide.html#cloud-chat")
+        return URL(string: "https://cito.tefx.one/docs/guide.html#cloud-chat")
     }
 
     private var connectorHubs: [ConnectorHub] {

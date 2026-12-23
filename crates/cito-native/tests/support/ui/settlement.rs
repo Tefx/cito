@@ -1705,7 +1705,7 @@ fn legacy_composer_error_after_hub_commit_cannot_authorize_resend() {
     script(
         &proxy,
         r#"#!/usr/bin/env python3
-import http.server, json, sys, urllib.request
+import http.server, json, socketserver, sys, urllib.request
 
 class Proxy(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
@@ -1722,7 +1722,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(result)
 
-with http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Proxy) as server:
+with socketserver.ThreadingTCPServer(('127.0.0.1', int(sys.argv[1])), Proxy) as server:
     print('{"op":"ready"}', flush=True)
     server.serve_forever()
 "#,

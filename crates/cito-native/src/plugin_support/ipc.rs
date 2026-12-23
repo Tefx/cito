@@ -67,31 +67,29 @@ pub fn remove_owned_bridge(path: &Path, inode: (u64, u64)) {
     }
 }
 
-pub fn bind_bridge(path: &Path) -> Result<UnixListener> {
-    let original = {
-        let _lock = socket_directory_lock(path).map_err(|e| e.to_string())?;
-        match UnixListener::bind(path) {
-            Ok(listener) => return Ok(listener),
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                socket_identity(path).ok_or_else(|| e.to_string())?
-            }
-            Err(e) => return Err(e.to_string()),
-        }
-    };
+// Call under the directory lock. Inodes and even ctime can be reused between
+// probes. Only an immediate refusal (never a busy listener) proves staleness.
+fn socket_refuses_connect(path: &Path) -> bool {
     let mut refused = false;
-    let deadline = Instant::now() + Duration::from_millis(250);
-    let _ = connect_bridge(path, deadline, |kind| {
+    let _ = connect_bridge(path, Instant::now(), |kind| {
         refused = kind == std::io::ErrorKind::ConnectionRefused
     });
-    if !refused {
-        return Err("An existing endpoint already owns the socket".into());
-    }
+    refused
+}
+
+pub fn bind_bridge(path: &Path) -> Result<UnixListener> {
     let _lock = socket_directory_lock(path).map_err(|e| e.to_string())?;
-    if socket_identity(path) != Some(original) {
-        return Err("An existing endpoint already owns the socket".into());
+    match UnixListener::bind(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            let original = socket_identity(path).ok_or_else(|| e.to_string())?;
+            if !socket_refuses_connect(path) || socket_identity(path) != Some(original) {
+                return Err("An existing endpoint already owns the socket".into());
+            }
+            fs::remove_file(path).map_err(|e| e.to_string())?;
+            UnixListener::bind(path).map_err(|e| e.to_string())
+        }
+        result => result.map_err(|e| e.to_string()),
     }
-    fs::remove_file(path).map_err(|e| e.to_string())?;
-    UnixListener::bind(path).map_err(|e| e.to_string())
 }
 
 /// Share bridge-clear settlement while each plugin supplies its process identity policy.
@@ -120,7 +118,7 @@ pub fn update_badge(
             // Neither a lost reply nor a replacement at the same name proves a stale socket.
             if refused && original.is_some() {
                 if let Ok(_lock) = socket_directory_lock(path) {
-                    if original == socket_identity(path) {
+                    if socket_refuses_connect(path) && original == socket_identity(path) {
                         let _ = fs::remove_file(path);
                     }
                 }

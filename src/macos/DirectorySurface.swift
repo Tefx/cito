@@ -492,7 +492,6 @@ extension Companion {
         root.addSubview(root.selectionActions)
         root.onWindowUpdate = { [weak self] in self?.updateDirectoryShortcuts() }
         window.contentView = root
-        window.styleMask.insert(.resizable)
         window.contentMinSize = NSSize(width: 480, height: 420)
         root.onResize = { [weak self] in self?.resizeWorkspace() }
         if let style = testScrollerStyleOverride, scroll.scrollerStyle != style {

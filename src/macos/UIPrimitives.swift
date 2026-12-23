@@ -800,14 +800,14 @@ func panelShortcutKey(_ event: NSEvent, includingNative: Bool) -> String? {
 
 func makeKeyWindow(title: String, width: CGFloat, height: CGFloat, headerHeight: CGFloat, appearance: NSAppearance?) -> KeyWindow {
     let window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
-                           styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
+                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
     window.headerHeight = headerHeight
     window.title = title
     window.titleVisibility = .hidden
     window.titlebarAppearsTransparent = true
     for type in KeyWindow.chromeButtons {
         window.standardWindowButton(type)?.isHidden = false
-        window.standardWindowButton(type)?.isEnabled = type != .zoomButton
+        window.standardWindowButton(type)?.isEnabled = true
     }
     window.appearance = appearance
     window.level = .normal

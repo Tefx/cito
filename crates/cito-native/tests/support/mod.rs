@@ -864,7 +864,7 @@ fn fixture_teardown_escalates_for_a_detached_daemon_that_ignores_term() {
     use std::os::unix::process::ExitStatusExt;
     let fixture = Fixture::new(json!({}));
     let command = r#"
-import http.server, json, os, signal, sys
+import http.server, json, os, signal, socketserver, sys
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 signal.alarm(12)
 class Health(http.server.BaseHTTPRequestHandler):
@@ -875,7 +875,7 @@ class Health(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-http.server.HTTPServer(('127.0.0.1', int(sys.argv[1])), Health).serve_forever()
+socketserver.TCPServer(('127.0.0.1', int(sys.argv[1])), Health).serve_forever()
 "#;
     // This daemon is intentionally not registered with Fixture::children.
     let mut child = fixture

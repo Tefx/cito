@@ -120,7 +120,7 @@ const attributes = (markup, html = false) => Object.fromEntries(
     const value = double ?? single ?? unquoted ?? '';
     return html ? [name.toLowerCase(), decodeHtml(value)] : [name, value];
   }));
-const publishedSite = new URL('https://tefx.github.io/cito/');
+const publishedSite = new URL('https://cito.tefx.one/');
 const sitePath = target => decodeURIComponent(target.pathname.slice(publishedSite.pathname.length)).replace(/(^|\/)$/, '$1index.html');
 const isPublished = target => target.origin === publishedSite.origin && target.pathname.startsWith(publishedSite.pathname);
 const siteRoot = realpathSync(site) + sep;

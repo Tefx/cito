@@ -181,6 +181,16 @@ fn push_list_does_not_ignore_uncheckpointed_schema_changes(
     .is_err());
     assert!(push_cli(&alias, &["list"]).is_err());
     fs::remove_file(backup.join("hub.sqlite-wal"))?;
+    for suffix in ["shm", "journal"] {
+        let sidecar = backup.join(format!("hub.sqlite-{suffix}"));
+        assert!(Connection::inspect(&alias.join("hub.sqlite"), |c| {
+            let rows = c.query("SELECT subscription_id FROM hub_event_subscriptions", &[])?;
+            fs::write(&sidecar, []).unwrap();
+            Ok(rows)
+        })
+        .is_err());
+        fs::remove_file(sidecar)?;
+    }
     let replacement = backup.join("replacement.sqlite");
     fs::copy(&path, &replacement)?;
     assert!(Connection::inspect(&path, |c| {

@@ -11,7 +11,6 @@ use crate::support::sqlite::*;
 extern "C" {
     fn sqlite3_close_v2(db: *mut libc::c_void) -> i32;
     fn sqlite3_errmsg(db: *mut libc::c_void) -> *const libc::c_char;
-    fn sqlite3_extended_errcode(db: *mut libc::c_void) -> i32;
     fn sqlite3_bind_null(stmt: *mut libc::c_void, index: i32) -> i32;
     fn sqlite3_bind_int64(stmt: *mut libc::c_void, index: i32, value: i64) -> i32;
     fn sqlite3_bind_double(stmt: *mut libc::c_void, index: i32, value: f64) -> i32;
@@ -99,47 +98,45 @@ impl Connection {
             ))
         };
         let initial = identity()?;
-        let reader = Self::open_readonly(&resolved)?;
-        // SQLite defers opening the WAL index until the first schema read.
-        if let Err(error) = reader.execute("PRAGMA schema_version", &[]) {
-            // SAFETY: reader owns the handle that just reported this error.
-            let cant_open = unsafe { sqlite3_extended_errcode(reader.raw) == 14 }; // SQLITE_CANTOPEN
-            if !cant_open {
-                return Err(error);
+        // Even a mode=ro schema probe can create a WAL before SQLite opens the
+        // shared index. Only bypass locking for a standalone WAL-format backup.
+        let standalone = || -> Result<bool, String> {
+            for suffix in ["-shm", "-wal", "-journal"] {
+                let mut name = resolved.as_os_str().to_owned();
+                name.push(suffix);
+                match symlink_metadata(name) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e.to_string()),
+                    Ok(m) if suffix == "-wal" && m.is_file() && m.len() == 0 => (),
+                    Ok(_) => return Ok(false),
+                }
             }
-            drop(reader);
-            // Only a standalone WAL-format backup may bypass SQLite's WAL index.
-            let mut format = [0; 2];
+            Ok(true)
+        };
+        let mut format = [0; 2];
+        if standalone()? && initial.2 >= 20 {
             File::open(&resolved)
                 .and_then(|f| f.read_exact_at(&mut format, 18))
                 .map_err(|e| e.to_string())?;
-            if format != [2, 2] {
-                return Err(error);
-            }
-            let check = || {
-                for suffix in ["-wal", "-shm"] {
-                    let mut name = resolved.as_os_str().to_owned();
-                    name.push(suffix);
-                    match symlink_metadata(name) {
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                        Ok(m) if suffix == "-wal" && m.is_file() && m.len() == 0 => (),
-                        _ => return Err(error.clone()),
-                    }
-                }
-                if identity()? != initial {
-                    return Err("SQLite backup changed during inspection".into());
-                }
-                Ok(())
-            };
-            check()?;
-            let snapshot = Self::readonly_uri(&resolved, "mode=ro&immutable=1")?;
-            snapshot.execute("PRAGMA schema_version", &[])?;
-            check()?;
-            let result = action(&snapshot)?;
-            check()?;
-            return Ok(result);
         }
-        action(&reader)
+        if format != [2, 2] {
+            let reader = Self::open_readonly(&resolved)?;
+            reader.execute("PRAGMA schema_version", &[])?;
+            return action(&reader);
+        }
+        let check = || {
+            if !standalone()? || identity()? != initial {
+                return Err("SQLite backup changed during inspection".to_string());
+            }
+            Ok(())
+        };
+        check()?;
+        let snapshot = Self::readonly_uri(&resolved, "mode=ro&immutable=1")?;
+        snapshot.execute("PRAGMA schema_version", &[])?;
+        check()?;
+        let result = action(&snapshot)?;
+        check()?;
+        Ok(result)
     }
     fn error(&self) -> String {
         // SAFETY: errmsg is a SQLite-owned NUL-terminated string valid until next operation.
