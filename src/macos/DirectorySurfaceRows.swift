@@ -859,14 +859,19 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         }
         let hub = session.owner.hub
         let state = hubManagement[hub.name].flatMap { $0.authority == session.target.authority ? $0 : nil }
-        let explicit = state?.grants.map { grants in
+        // The Hub aggregate does not identify the selected session. Do not
+        // keep showing a grant from an inventory known to be out of date.
+        let matchingGrants = state?.grants.flatMap { grants in
+            hub.active_grant_count.map { $0 != grants.count } == true ? nil : grants
+        }
+        let explicit = matchingGrants.map { grants in
             grants.contains { grant in
                 grant.listener_id.utf8.elementsEqual(peer.listener_id.utf8) &&
                     (grant.kind == .hosted || (grant.host_id != nil &&
                         OptionalOpaqueString(wrappedValue: grant.host_id) == .init(wrappedValue: peer.host_id)))
             }
         } ?? peer.trusted_manager
-        let policy = state?.policy ?? hub.management_policy
+        let policy = hub.management_policy ?? state?.policy
         let grant = explicit.map { $0 ? "Granted" : "Not granted" } ?? "Unknown"
         let effective: String
         switch policy {
@@ -877,7 +882,8 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                 (explicit == false ? "Ask — approval required" : "Ask — depends on the explicit grant")
         case nil: effective = "Unknown"
         }
-        inspector.trust.stringValue = "Trusted Manager\nExplicit grant: \(grant)\nEffective Hub policy: \(effective)"
+        let total = hub.activeManagers ?? state?.grants.map { String($0.count) } ?? "Unknown"
+        inspector.trust.stringValue = "Trusted Manager\nExplicit grant: \(grant)\nEffective Hub policy: \(effective)\nActive grants on this Hub: \(total)"
         inspector.checkTrust.isHidden = peer.can_manage_trust != true || hub.can_manage_trust != true || session.target.authority == nil
         inspector.checkTrust.isEnabled = live && session.target.authority.map {
             !isManagementPending(.sessionGrants, authority: $0)

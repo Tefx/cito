@@ -1765,9 +1765,12 @@ extension Companion: NSPopoverDelegate {
             ?? hub.attachments?.first(where: { $0.is_local == true })?.host_id
         let thisMac = MenuDevice(hostID: localHost, title: "This Mac", local: true, online: hub.readiness == .connected,
             sessions: local, autoListen: hub.auto_listen, status: nil, canSetAuto: hub.enabled && hub.auto_listen != nil)
-        let remote = Dictionary(grouping: (sessions + routes).filter { !$0.is_local && !$0.host_id.isEmpty }, by: \.host_id)
-        return [thisMac] + remote.compactMap { id, rows -> MenuDevice? in
+        let remote = Dictionary(grouping: (routes + sessions).filter { !$0.is_local && !$0.host_id.isEmpty }) {
+            OpaqueString(wrappedValue: $0.host_id)
+        }
+        return [thisMac] + remote.compactMap { key, rows -> MenuDevice? in
             guard let first = rows.first else { return nil }
+            let id = key.wrappedValue
             let status = rows.compactMap(\.device_control).first { $0.host_id.utf8.elementsEqual(id.utf8) }
             let name = cleanHostDisplay(first.host_name)
             return MenuDevice(hostID: id, title: name.isEmpty ? "Remote Device" : name, local: false,
@@ -1779,11 +1782,15 @@ extension Companion: NSPopoverDelegate {
     }
 
     private func menuStopSnapshot(on hub: Hub, device: MenuDevice) -> DeviceStopSnapshot? {
-        // Remote device/attachment incarnation and enrollment evidence is not
-        // in this wire projection yet. Never infer it from host IDs or counts.
-        guard device.local, isCurrentMenuHub(hub), hub.enabled, let authority = hub.action_authority,
-              let host = device.hostID, !host.isEmpty,
-              let incarnation = hub.this_mac_human?.binding, let auto = hub.auto_listen else { return nil }
+        guard isCurrentMenuHub(hub), hub.enabled, let authority = hub.action_authority,
+              let host = device.hostID, !host.isEmpty else { return nil }
+        if !device.local {
+            guard device.canSetAuto, device.online, hub.readiness == .connected, authority.hub == hub.name,
+                  !isManagementPending(.control, authority: authority, subject: .device(.init(wrappedValue: host))),
+                  let status = device.status else { return nil }
+            return DeviceStopSnapshot.remote(authority: authority, status: status)
+        }
+        guard let incarnation = hub.this_mac_human?.binding, let auto = hub.auto_listen else { return nil }
         let local = listeners.filter { $0.hub == hub.name && $0.harness != "human" }
         var affected = Set<DeviceStopSnapshot.Attachment>()
         for row in local {
@@ -1837,7 +1844,7 @@ extension Companion: NSPopoverDelegate {
         func currentDevice(_ owner: Companion) -> (Hub, MenuDevice)? {
             guard owner.isCurrentMenuHub(hub), let live = owner.hubs.first(where: { $0.name == hub.name }),
                   let current = owner.menuDevices(on: live, sessions: owner.menuFleet(for: live.name, harnesses: owner.harnessMap))
-                    .first(where: { $0.local == device.local && $0.hostID == device.hostID }) else { return nil }
+                    .first(where: { $0.local == device.local && $0.id.utf8.elementsEqual(device.id.utf8) }) else { return nil }
             return (live, current)
         }
         let autoTitle = device.autoListen.map { $0 ? "Auto: On" : "Auto: Off" } ?? "Auto: —"
@@ -1896,7 +1903,12 @@ extension Companion: NSPopoverDelegate {
             confirmStopAll(on: parent, deviceName: name, snapshot: snapshot, current: current,
                 showStaleNotice: { [weak self] in self?.showStaleMenuManagementNotice() }) { [weak self] accepted in
                 guard let self, accepted.authority == hub.action_authority else { return }
-                emitMenuAction(["op":"unlisten_all"], on: hub)
+                switch accepted.deviceIncarnation {
+                case .local: emitMenuAction(["op":"unlisten_all"], on: hub)
+                case .remote:
+                    guard let action = accepted.remoteAction else { return }
+                    emitMenuAction(action, on: hub)
+                }
             }
         }
         [disclosure, title, count, status, auto, options].forEach(row.addSubview)

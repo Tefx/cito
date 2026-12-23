@@ -526,13 +526,31 @@ fn remote_approval_hints_project_without_changing_activity_or_unread() -> Result
     assert_ne!(slot.event_revision(), revision);
     let pending = wait_for(s, "pending_approvals")?;
     assert_eq!(pending["recent_approvals"], json!([]));
-    assert_eq!(pending["pending_approvals"][0]["hub"], "work");
+    let approval = &pending["pending_approvals"][0];
+    assert_eq!(approval["hub"], "work");
+    assert_eq!(approval["requester_listener_id"], caller["listener_id"]);
+    assert_eq!(approval["requester_host_id"], caller["host_id"]);
+    assert_eq!(approval["requester_title"], caller["title"]);
+    assert!(approval["reason"].is_null());
     assert!(!pending["pending_approvals"]
         .to_string()
         .contains(string(&caller, "owner_token")));
-    let decided = s.action(&json!({"op":"approval_decide","hub":"work","approval_id":receipt["approval_id"],"decision":"approve"}))?;
+    let decided = s.action(&json!({"op":"approval_decide","hub":"work","approval_id":receipt["approval_id"],"decision":"trust"}))?;
     assert_eq!(decided["settlement"]["execution_status"], "committed");
     let recent = wait_for(s, "recent_approvals")?;
+    for (frame, count) in [(&pending, 0), (&recent, 1)] {
+        for hubs in [&frame["hubs"], &frame["settings"]["hubs"]] {
+            let work = hubs
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|hub| hub["name"] == "work")
+                .unwrap();
+            assert_eq!(work["management_policy"], "ask");
+            assert_eq!(work["active_grant_count"], count);
+            assert_eq!(work["trusted_manager"], count > 0);
+        }
+    }
     assert_eq!(recent["pending_approvals"], json!([]));
     assert_eq!(
         recent["recent_approvals"][0]["settlement"]["decision_status"],
@@ -1868,6 +1886,8 @@ fn hub_projection_reuses_the_captured_authorization_and_human_observation() -> R
         now_ms() + 60_000,
         &Value::Null
     )?);
+    f.service.reconcile_management_locked(slot)?;
+    f.service.refresh_management_projection(slot)?;
     let samples = f.service.hub_samples(false);
     let replacement = crate::core::hub::PreparedHubServer::prepare(
         server.address,
@@ -1915,6 +1935,9 @@ fn hub_projection_reuses_the_captured_authorization_and_human_observation() -> R
             assert_eq!(work["status"], status);
             assert_eq!(work["capabilities"]["status"], status);
             assert_eq!(work["capabilities"]["auth_valid"], auth_valid);
+            for field in ["trusted_manager", "management_policy", "active_grant_count"] {
+                assert_eq!(work.get(field).is_some(), auth_valid, "{field}");
+            }
             assert_eq!(work["human_state_status"], human_state);
             assert_eq!(work["human_about"], "Human");
             assert_eq!(work["can_login"], false);
@@ -1935,9 +1958,11 @@ fn embedded_hub_rows_project_observed_management_summary() -> Result<(), String>
             let local = rows.iter().find(|row| row["name"] == "local").unwrap();
             assert_eq!(local["management_policy"], policy);
             assert_eq!(local["trusted_manager"], false);
+            assert_eq!(local["active_grant_count"], 0);
             let remote = rows.iter().find(|row| row["name"] == "work").unwrap();
             assert!(remote.get("management_policy").is_none());
             assert!(remote.get("trusted_manager").is_none());
+            assert!(remote.get("active_grant_count").is_none());
         }
     }
     Ok(())

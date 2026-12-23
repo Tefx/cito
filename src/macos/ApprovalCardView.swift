@@ -3,10 +3,8 @@ import AppKit
 /// A control card, not a message reader. This view never owns message actions.
 final class ApprovalCardView: SurfaceView {
     struct Display {
-        var requesterTitle: String? = nil
         var targetName: String? = nil
         var hostName: String? = nil
-        var reason: String? = nil
     }
 
     let approval: ManagementApproval
@@ -67,9 +65,11 @@ final class ApprovalCardView: SurfaceView {
 
         addParagraph("Management Approval", weight: .semibold)
         addParagraph("Hub: \(data(approval.hub, fallback: "Unknown Hub"))")
-        if let requester = display.requesterTitle {
-            addParagraph("Requester: \(data(requester, fallback: "Unknown requester"))")
-        }
+        let requester = data(approval.requester_title)
+        if !requester.isEmpty { addParagraph("Requester: \(requester)") }
+        let identity = [approval.requester_listener_id, approval.requester_host_id]
+            .map { data($0) }.filter { !$0.isEmpty }.joined(separator: " · ")
+        if !identity.isEmpty { addParagraph("Requester ID: \(identity)") }
         let listener: String?
         let host: String?
         switch approval.target {
@@ -84,10 +84,7 @@ final class ApprovalCardView: SurfaceView {
             addParagraph("New title: \(data(title, fallback: "Unavailable"))")
         }
         addParagraph(data(approval.consequence, fallback: "Consequence unavailable"))
-        if case .device(_, .stopAll) = approval.command, let device {
-            addParagraph("This also turns off Auto-Listen on \(device).", weight: .medium)
-        }
-        let reason = data(display.reason)
+        let reason = data(approval.reason)
         if !reason.isEmpty {
             let padding = CitoMetrics.relatedGap
             let noteWidth = max(1, innerWidth - 2 * padding)

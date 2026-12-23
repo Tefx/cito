@@ -12064,13 +12064,13 @@ fn offline_device_policy_replays_only_at_its_observed_revision() -> Result<(), S
         host_id: service.host_id.clone(),
         action: DeviceAction::SetAutoListen { enabled: true },
     });
-    let receipt = slot.submit_control(&command, "remote-on", Some(base))?;
+    let receipt = slot.submit_control(&command, "remote-on", Some(base), None)?;
     assert_eq!(
-        slot.submit_control(&command, "remote-on", Some(base))?,
+        slot.submit_control(&command, "remote-on", Some(base), None)?,
         receipt
     );
     let stale = slot
-        .submit_control(&command, "stale-offline-key", Some(base))
+        .submit_control(&command, "stale-offline-key", Some(base), None)
         .unwrap_err();
     assert!(
         matches!(
@@ -12178,14 +12178,14 @@ fn managed_stop_replays_before_auto_listen_and_only_explicit_listen_clears_it() 
         host_id: host_id.clone(),
         action: DeviceAction::StopAll,
     });
-    let receipt = slot.submit_control(&stop, "bulk-stop", None)?;
+    let receipt = slot.submit_control(&stop, "bulk-stop", None, None)?;
     let stopped = receipt.control_revision.unwrap();
     let on = ControlCommand::Device(DeviceCommand {
         host_id: host_id.clone(),
         action: DeviceAction::SetAutoListen { enabled: true },
     });
     let on = slot
-        .submit_control(&on, "then-on", None)?
+        .submit_control(&on, "then-on", None, None)?
         .control_revision
         .unwrap();
     let reconcile = |s: &DaemonService| {
@@ -12244,6 +12244,90 @@ fn managed_stop_replays_before_auto_listen_and_only_explicit_listen_clears_it() 
         .is_null());
     // The same committed stop cannot retire a later explicit enrollment.
     reconcile(&service)?;
+    assert_eq!(
+        service.state.listener("local", id)?.unwrap()["status"],
+        "ACTIVE"
+    );
+    Ok(())
+}
+
+#[test]
+fn reviewed_remote_stop_fences_reenrollment_and_disables_only_its_device() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let slot = service.slot("local")?.clone();
+    slot.human_request("human_device_attach", &json!({"channel_id":"desk:human","host_id":"desk","host_name":"Desk","owner_token":"human-owner","binding_generation":1,"remote_management_v1":true,"auto_listen":true}))?;
+    let enrolled = service.listen(
+        "local",
+        &json!({"about":"Work"}),
+        &json!({"harness":"fixture","session_id":"worker","title":"Work"}),
+    )?;
+    let id = string(&enrolled, "canonical_listener_id");
+    let enroll = |owner: &str| -> Result<(), String> {
+        let (mut row, rev) = slot.kv_get(id)?.unwrap();
+        row["channels"]["desk:fixture"] = json!({"host_id":"desk","state":"ACTIVE","listen_mode":"manual","owner_token":owner,"binding_generation":1});
+        slot.kv_save(id, &row, Some(rev))?;
+        slot.directory()?;
+        Ok(())
+    };
+    let preview = |service: &DaemonService| -> Result<Value, String> {
+        service.refresh_management_projection(&slot)?;
+        let frame = service.snapshot()?;
+        let device = frame["fleet"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["host_id"] == "desk" && row["harness"] == "human")
+            .unwrap();
+        assert_eq!(device["device_can_manage"], true);
+        let status = &device["device_control"];
+        assert_eq!(status["affected_enrollments"][0]["listener_id"], id);
+        assert!(!status.to_string().contains("owner"));
+        Ok(
+            json!({"op":"control","hub":"local","expected_authority":frame["hubs"][0]["action_authority"],
+            "command":{"kind":"device","host_id":"desk","action":"stop_all"}, "expected_revision":status["desired_revision"],
+            "expected_stop":{"auto_listen":status["reported_auto_listen"],"desired_revision":status["desired_revision"],
+            "stop_all_revision":status["stop_all_revision"],"device_incarnation":status["device_incarnation"],
+            "affected_enrollments":status["affected_enrollments"]}}),
+        )
+    };
+    service.reconcile_management_locked(&slot)?;
+    enroll("")?;
+    assert!(
+        slot.rpc("device_control_get", &json!({"host_id":"desk"}))?["affected_enrollments"]
+            .is_null()
+    );
+    enroll("first")?;
+    let stale = preview(&service)?;
+    enroll("second")?;
+    assert!(service
+        .action(&stale)
+        .unwrap_err()
+        .starts_with("CONTROL_REVISION_CONFLICT:"));
+    let mut current = preview(&service)?;
+    current["idempotency_key"] = json!("reviewed-stop");
+    assert_ne!(
+        current["expected_stop"]["affected_enrollments"],
+        stale["expected_stop"]["affected_enrollments"]
+    );
+    let result = service.action(&current)?;
+    assert_eq!(result["committed"], true);
+    assert_eq!(
+        service.action(&current)?["settlement"],
+        result["settlement"]
+    );
+    current.as_object_mut().unwrap().remove("expected_stop");
+    assert!(service
+        .action(&current)
+        .unwrap_err()
+        .starts_with("IDEMPOTENCY_CONFLICT:"));
+    let status = slot.rpc("device_control_get", &json!({"host_id":"desk"}))?;
+    assert_eq!(status["desired_auto_listen"], false);
+    assert_eq!(
+        status["desired_revision"],
+        result["settlement"]["control_revision"]
+    );
+    assert_eq!(status["stop_all_revision"], status["desired_revision"]);
+    assert_eq!(status["affected_enrollments"], json!([]));
     assert_eq!(
         service.state.listener("local", id)?.unwrap()["status"],
         "ACTIVE"

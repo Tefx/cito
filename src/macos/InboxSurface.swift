@@ -94,14 +94,12 @@ final class InboxApprovalsView: WorkspaceScrollView {
         for approval in approvals where next[approval.id] == nil {
             let deciding = inFlight(approval)
             let card: ApprovalCardView
-            if let existing = cards[approval.id], existing.frame.width == width,
-               existing.approval.command == approval.command, existing.approval.target == approval.target,
-               existing.approval.consequence == approval.consequence {
+            if let existing = cards[approval.id], existing.frame.width == width, existing.approval.sameReview(as: approval) {
                 card = existing
                 card.focusReturnView = focusReturn
                 card.update(settlement: approval.settlement, decisionInFlight: deciding)
             } else {
-                card = ApprovalCardView(approval: approval, display: .init(), width: width,
+                card = ApprovalCardView(approval: approval, width: width,
                     decisionInFlight: deciding, focusReturnView: focusReturn, decide: decide)
             }
             if card.superview == nil { content.addSubview(card) }

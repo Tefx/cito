@@ -163,6 +163,37 @@ struct DeviceStopSnapshot: Equatable {
     let deviceIncarnation: Incarnation
     let affected: Set<Attachment>
     let autoListen: AutoListen
+
+    static func remote(authority: ChannelAuthority, status: DeviceControlStatus) -> Self? {
+        guard let device = status.device_incarnation, !device.isEmpty,
+              let enrollments = status.affected_enrollments,
+              let enabled = status.desired_auto_listen ?? status.reported_auto_listen,
+              enabled || !enrollments.isEmpty, status.desired_revision >= 0, status.stop_all_revision >= 0 else { return nil }
+        var affected = Set<Attachment>()
+        var ids = Set<OpaqueString>()
+        for entry in enrollments {
+            guard !entry.listener_id.isEmpty, !entry.stamp.isEmpty,
+                  ids.insert(.init(wrappedValue: entry.listener_id)).inserted else { return nil }
+            affected.insert(.init(listenerID: entry.listener_id, incarnation: .remote(.init(wrappedValue: entry.stamp))))
+        }
+        return .init(authority: authority, hostID: status.host_id, deviceIncarnation: .remote(.init(wrappedValue: device)),
+                     affected: affected, autoListen: .init(enabled: enabled, desiredRevision: status.desired_revision,
+                                                         stopAllRevision: status.stop_all_revision))
+    }
+
+    var remoteAction: [String: Any]? {
+        guard case .remote(let device) = deviceIncarnation, let enabled = autoListen.enabled,
+              let desired = autoListen.desiredRevision, let stopped = autoListen.stopAllRevision else { return nil }
+        var enrollments: [[String: String]] = []
+        for entry in affected.sorted(by: { $0.listenerID.utf8.lexicographicallyPrecedes($1.listenerID.utf8) }) {
+            guard case .remote(let stamp) = entry.incarnation else { return nil }
+            enrollments.append(["listener_id":entry.listenerID, "stamp":stamp.wrappedValue])
+        }
+        let review: [String: Any] = ["device_incarnation":device.wrappedValue, "affected_enrollments":enrollments,
+                                    "auto_listen":enabled, "desired_revision":desired, "stop_all_revision":stopped]
+        return ["op":"control", "command":["kind":"device", "host_id":hostID, "action":"stop_all"],
+                "expected_revision":max(desired, stopped), "expected_stop":review]
+    }
 }
 
 private enum ConfirmationButton: String {

@@ -1566,7 +1566,8 @@ fn hub_management_edits_and_revokes_only_the_reviewed_grants_over_real_receipts(
         rpc(
             "kv_create",
             json!({"key":listener,"data":{"listener_id":listener,"public_id":public,"principal_id":principal,"owner_user":"local",
-            "harness":"agent","session_id":session,"scope":"workspace","state":"ACTIVE","channels":{
+            "harness":"agent","session_id":session,"scope":"workspace","state":"ACTIVE","title":session,
+            "about":format!("Review {session}"),"host_id":"desk","host_name":"Desk","channels":{
                 "desk:agent":{"state":"ACTIVE","host_id":"desk","host_name":"Desk","owner_token":"fixture-owner","binding_generation":1}
             }}}),
         );
@@ -1607,7 +1608,10 @@ fn hub_management_edits_and_revokes_only_the_reviewed_grants_over_real_receipts(
         p,
         json!({"op":"test_resize_panel","surface":"settings","width":480,"height":360}),
     );
-    let drawer = cycle.until(|s| s.settings(count)["text"] == "Active Trusted Managers: 2");
+    let drawer = cycle.until(|s| {
+        s.settings(count)["text"] == "Active Trusted Managers: 2"
+            && s.settings(revoke)["enabled"] == true
+    });
     assert_eq!(drawer.settings(policy)["text"], "Agent Management: Ask");
     assert_eq!(drawer.settings(edit)["text"], "Edit Policy…");
     assert!(drawer.settings(track).is_null());
@@ -1685,7 +1689,10 @@ fn hub_management_edits_and_revokes_only_the_reviewed_grants_over_real_receipts(
         stable
     );
     cycle.control("confirmation_accept");
-    let stale = cycle.until(|s| s.settings(count)["text"] == "Active Trusted Managers: 3");
+    let stale = cycle.until(|s| {
+        s.settings(count)["text"] == "Active Trusted Managers: 3"
+            && s.settings("settings_error_label")["text"].is_string()
+    });
     assert!(stale.settings("settings_error_label")["text"]
         .as_str()
         .unwrap()
@@ -1710,6 +1717,53 @@ fn hub_management_edits_and_revokes_only_the_reviewed_grants_over_real_receipts(
         expected.into_iter().map(|id| json!(id)).collect::<Vec<_>>()
     );
     assert_eq!(rpc("session_grants", json!({}))["grants"], json!([]));
+
+    cycle.control("hub_options:work");
+    grant("Fourth manager");
+    grant("Fifth manager");
+    let db = host.db("hub/hub.sqlite");
+    db.execute("CREATE TRIGGER hold_last BEFORE DELETE ON hub_session_grants WHEN (SELECT COUNT(*) FROM hub_session_grants)=1 BEGIN SELECT RAISE(ABORT,'Last revocation unavailable'); END",&[]).unwrap();
+    cycle.control("hub_options:work");
+    cycle.until(|s| {
+        s.settings(revoke)["enabled"] == true
+            && s.settings(count)["text"] == "Active Trusted Managers: 2"
+    });
+    cycle.control(revoke);
+    cycle.control("confirmation_accept");
+    cycle.until(|s| {
+        s.settings("settings_error_label")["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("Revoked 1. 1 remaining at last confirmation."))
+    });
+    assert_eq!(
+        rpc("session_grants", json!({}))["grants"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(writes().len(), 5);
+    cycle.control("open_directory");
+    f.send(
+        p,
+        json!({"op":"test_directory_query","query":"hub:work Worker"}),
+    );
+    let worker = cito_native::core::identity::public_listener_id("local", &target);
+    cycle.until(|s| {
+        s["directory_selected_id"]
+            .as_str()
+            .is_some_and(|id| id.ends_with(&worker))
+    });
+    cycle.control("directory_inspect");
+    let inspected = cycle.until(|s| {
+        s.directory("directory_trusted_manager")["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("Active grants on this Hub: 1"))
+    });
+    assert!(inspected.directory("directory_trusted_manager")["text"]
+        .as_str()
+        .unwrap()
+        .contains("Effective Hub policy: Ask"));
 }
 
 #[test]

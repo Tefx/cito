@@ -303,6 +303,11 @@ struct Hub: Decodable, Equatable {
     @OptionalProjection var supports_remote_management: Bool?
     @OptionalProjection var management_policy: ManagementPolicy?
     @OptionalProjection var trusted_manager: Bool?
+    @OptionalProjection var active_grant_count: UInt64?
+
+    var activeManagers: String? {
+        active_grant_count.map(String.init) ?? trusted_manager.map { $0 ? "Present" : "None" }
+    }
     var can_login: Bool? = nil
     var issuer: String? = nil
     var client_id: String? = nil
@@ -345,7 +350,7 @@ struct Hub: Decodable, Equatable {
              available_count, needs_reload_count, fleet_active_count, fleet_offline_count,
              human_scope, human_state_status, attachments, is_builtin,
              supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id, established, sub, can_configure_hub, authority_epoch, action_authority, this_mac_human, trust, endpoint, capabilities, mcp_enabled, mcp_url, saved_url, profile_generation
-        case can_manage_trust, supports_remote_management, management_policy, trusted_manager
+        case can_manage_trust, supports_remote_management, management_policy, trusted_manager, active_grant_count
         case wireEnabled = "enabled", wireDefault = "is_default", wireURL = "url"
     }
 }
@@ -1071,7 +1076,13 @@ enum ResolvedTarget: Decodable, Equatable {
 }
 
 struct DeviceControlStatus: Codable, Equatable {
-    let host_id: String
+    struct Enrollment: Codable, Equatable {
+        @OpaqueString var listener_id: String
+        @OpaqueString var stamp: String
+    }
+    @OpaqueString var host_id: String
+    @OptionalOpaqueString var device_incarnation: String?
+    let affected_enrollments: [Enrollment]?
     let desired_auto_listen: Bool?, reported_auto_listen: Bool?
     let desired_revision: Int64, stop_all_revision: Int64, applied_revision: Int64, attempted_revision: Int64
     let enrollment_cutoff: Int64?, last_error: String?
@@ -1109,9 +1120,22 @@ struct ManagementApproval: Decodable, Equatable {
 
     let hub: String, hub_authority: ChannelAuthority
     let command: ControlCommand, target: ResolvedTarget
-    let consequence: String, settlement: SettlementStatus
+    let consequence: String
+    private(set) var settlement: SettlementStatus
+    let reason: String?, requester_title: String?
+    @OptionalOpaqueString var requester_listener_id: String?
+    @OptionalOpaqueString var requester_host_id: String?
 
     var id: ID { .init(authority: hub_authority, approvalID: settlement.approval_id) }
+
+    func sameReview(as other: Self) -> Bool {
+        // Only settlement status changes in place; all displayed metadata
+        // (including the original expiry) belongs to the mounted card.
+        guard id == other.id, settlement.expires_at_ms == other.settlement.expires_at_ms else { return false }
+        var updated = self
+        updated.settlement = other.settlement
+        return updated == other
+    }
 }
 
 enum ManagementSubject: Hashable {

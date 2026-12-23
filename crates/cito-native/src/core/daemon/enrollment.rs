@@ -14,6 +14,17 @@ struct ApprovalView {
     command: ControlCommand,
     target: ResolvedTarget,
     consequence: String,
+    reason: Option<String>,
+    requester_title: Option<String>,
+    requester_listener_id: Option<String>,
+    requester_host_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(crate = "ureq::serde")]
+struct Enrollment {
+    listener_id: String,
+    stamp: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -24,6 +35,10 @@ pub(super) struct DeviceStatus {
     desired_revision: i64,
     stop_all_revision: i64,
     enrollment_cutoff: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device_incarnation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    affected_enrollments: Option<Vec<Enrollment>>,
     reported_auto_listen: Option<bool>,
     applied_revision: i64,
     attempted_revision: i64,
@@ -55,6 +70,15 @@ impl DeviceStatus {
             return Err(invalid.into());
         }
         Ok(status)
+    }
+
+    pub(super) fn supports_stop_review(&self) -> bool {
+        self.can_submit_policy()
+            && self
+                .device_incarnation
+                .as_ref()
+                .is_some_and(|id| !id.is_empty())
+            && self.affected_enrollments.is_some()
     }
 
     fn can_submit_policy(&self) -> bool {
@@ -104,7 +128,7 @@ impl HubAccess {
             host_id: self.host_id.clone(),
             action: DeviceAction::SetAutoListen { enabled },
         });
-        match slot.submit_control(&command, id, Some(expected)) {
+        match slot.submit_control(&command, id, Some(expected), None) {
             Ok(SettlementStatus {
                 execution_status: ExecutionStatus::Committed,
                 control_revision: Some(revision),
@@ -301,6 +325,7 @@ impl HubAccess {
         }
         let mut devices = std::collections::BTreeMap::new();
         let mut approvals = Vec::new();
+        let mut summary = None;
         let directory = slot.cached_directory();
         let hosts: std::collections::BTreeSet<_> = directory
             .iter()
@@ -329,6 +354,18 @@ impl HubAccess {
             remaining = remaining
                 .checked_sub(response.to_string().len())
                 .ok_or("HUB_UNAVAILABLE: Approval snapshot budget exceeded")?;
+            if cursor.is_none() && slot.local.is_none() {
+                if let (Some(policy @ ("off" | "ask" | "allow")), Some(count)) = (
+                    response["management_policy"].as_str(),
+                    response["active_grant_count"].as_u64(),
+                ) {
+                    if response["trusted_manager"] == (count > 0) {
+                        summary = Some(
+                            json!({"management_policy":policy,"trusted_manager":count > 0,"active_grant_count":count}),
+                        );
+                    }
+                }
+            }
             let rows = response["approvals"]
                 .as_array()
                 .ok_or("HUB_UNAVAILABLE: Invalid approvals response")?;
@@ -355,7 +392,11 @@ impl HubAccess {
         if let Some(local) = cache.devices.get(&self.host_id) {
             devices.insert(self.host_id.clone(), local.clone());
         }
-        if cache.devices != devices || cache.approvals.as_ref() != approvals.as_slice() {
+        if cache.summary != summary
+            || cache.devices != devices
+            || cache.approvals.as_ref() != approvals.as_slice()
+        {
+            cache.summary = summary;
             cache.devices = devices;
             cache.approvals = approvals.into();
             cache.projection_revision = cache.projection_revision.wrapping_add(1);

@@ -37,7 +37,7 @@ extension Companion {
         } else {
             unavailable = "Human authority is required."
         }
-        return .init(authority: unavailable == nil ? authority : nil, policy: state?.policy ?? hub.management_policy,
+        return .init(authority: unavailable == nil ? authority : nil, policy: hub.management_policy ?? state?.policy,
                      grants: state?.grants, unavailable: unavailable,
                      policyPending: authority.map { isManagementPending(.managementPolicy, authority: $0) } == true,
                      grantsPending: authority.map { isManagementPending(.sessionGrants, authority: $0) } == true)
@@ -73,10 +73,17 @@ extension Companion {
         }
     }
 
-    private func showStaleGrantSnapshot(_ hub: String) {
-        guard settingsVisible, activeSettingsTab == .hubs, settingsRoot?.hubMenu == hub else { return }
-        showStandaloneBanner("The Hub connection or Trusted Manager list changed. Review the current grants before revoking.",
-                             surface: .settings, op: ManagementOperation.sessionGrants.rawValue, hub: hub)
+    private func showStaleGrantSnapshot(_ hub: String, revoked: Int = 0, remaining: Int? = nil,
+                                        owner: DiagnosticOwner? = nil, error: String? = nil) {
+        let reason = error ?? "The Hub connection or Trusted Manager list changed. Review the current grants before revoking."
+        let progress = remaining.map { "Revoked \(revoked). \($0) remaining at last confirmation. " } ?? ""
+        if let owner {
+            // Replace this RPC's diagnostic, which takes precedence over standalone banners.
+            updateActionBanner(progress + reason, owner: owner)
+        } else {
+            guard settingsVisible, activeSettingsTab == .hubs, settingsRoot?.hubMenu == hub else { return }
+            showStandaloneBanner(progress + reason, surface: .settings, op: ManagementOperation.sessionGrants.rawValue, hub: hub)
+        }
         rebuildSettingsPanel(tabs: [.hubs])
     }
 
@@ -84,9 +91,10 @@ extension Companion {
                                             revoke grantID: String?) {
         guard let hub = authority.hub, currentSettingsManagement(authority) != nil,
               let request = requestSessionGrants(authority: authority, revokeGrantID: grantID) else {
-            if let hub = authority.hub { showStaleGrantSnapshot(hub) }
+            if let hub = authority.hub { showStaleGrantSnapshot(hub, revoked: remaining.startIndex, remaining: remaining.count) }
             return
         }
+        let owner = pendingControls[request]?.bannerOwner
         let center = NotificationCenter.default
         var observer: NSObjectProtocol?
         observer = center.addObserver(forName: Self.managementDidChange, object: self, queue: nil) { [weak self] _ in
@@ -95,20 +103,26 @@ extension Companion {
             observer = nil
             guard let state = hubManagement[hub], state.authority == authority,
                   let receipt = state.latestReceipt, receipt.requestID == request else {
-                showStaleGrantSnapshot(hub)
+                showStaleGrantSnapshot(hub, revoked: remaining.startIndex, remaining: remaining.count)
                 return
             }
-            // Failure and timeout already have a correlated diagnostic. Never
-            // continue after an uncertain mutation or act on an unreviewed grant.
-            guard receipt.ok, receipt.error == nil, !receipt.outcomeUnknown, let grants = state.grants else { return }
-            guard !remaining.isEmpty else { return }
+            // The slice starts at the first unconfirmed grant, including the
+            // in-flight ID. A lost reply must not advance the confirmed prefix.
+            guard receipt.ok, receipt.error == nil, !receipt.outcomeUnknown, let grants = state.grants else {
+                showStaleGrantSnapshot(hub, revoked: remaining.startIndex, remaining: remaining.count, owner: owner,
+                    error: receipt.error ?? "Revocation could not be confirmed. Refresh before retrying.")
+                return
+            }
             let actual = grants.sorted { $0.grant_id < $1.grant_id }
-            guard actual.elementsEqual(remaining), let next = remaining.first else {
-                showStaleGrantSnapshot(hub)
+            let cleared = grantID != nil && !actual.contains { $0.grant_id == grantID }
+            let pending = cleared ? remaining.dropFirst() : remaining
+            guard (grantID == nil || cleared), actual.elementsEqual(pending) else {
+                showStaleGrantSnapshot(hub, revoked: pending.startIndex, remaining: actual.count, owner: owner)
                 return
             }
-            // The wire revokes one ID at a time and returns the remaining inventory.
-            continueHubGrantRevocation(authority, remaining: remaining.dropFirst(), revoke: next.grant_id)
+            if let next = pending.first {
+                continueHubGrantRevocation(authority, remaining: pending, revoke: next.grant_id)
+            }
         }
     }
 

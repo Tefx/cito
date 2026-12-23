@@ -49,10 +49,23 @@ fn inbox_management_approval_is_not_a_message_or_a_bulk_target() {
         "target_harness":"human","target_title":"Inbox","message":"Approve and Trust","unread":true,
         "created_at":"2030-01-01T00:00:00Z"}]}),
     );
-    // The pre-Inspector oracle classifies the shared card's “Session:” label as jargon.
-    // [DEFER_TO_CONSOLIDATE] v122.macos-oracle
-    let inspect_inbox = || inspect_unchecked(&f, ui, None);
+    let inspect_inbox = || inspect(&f, ui);
     let mounted = inspect_inbox();
+    assert!(mounted.directory("approval_untrusted_note").is_null());
+    snapshot["pending_approvals"][0]["reason"] = json!("Review this change");
+    send_ui_fixture(&f, ui, snapshot.clone());
+    let updated = inspect_inbox();
+    assert_eq!(
+        updated.directory("approval_untrusted_note")["children"][1]["text"],
+        "Review this change"
+    );
+    snapshot["pending_approvals"][0]["requester_title"] = json!("Review\nteam");
+    send_ui_fixture(&f, ui, snapshot.clone());
+    assert!(
+        nodes(&inspect_inbox().directory("approval_card")["children"])
+            .iter()
+            .any(|label| label["text"] == "Requester: Review team")
+    );
     assert_eq!(mounted.directory("approval_approve")["enabled"], true);
     assert_eq!(mounted.directory("message_reader")["hidden"], false);
     assert!(!nodes(&mounted.directory("message_reader")["children"])

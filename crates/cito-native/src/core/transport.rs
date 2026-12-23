@@ -204,6 +204,7 @@ pub(super) struct ManagementObservation {
     pub(super) supported: bool,
     pub(super) devices: std::collections::BTreeMap<String, Value>,
     pub(super) approvals: Arc<[Value]>,
+    pub(super) summary: Option<Value>,
     pub(super) projection_revision: u64,
 }
 
@@ -1238,8 +1239,12 @@ impl HubClient {
         command: &super::ControlCommand,
         key: &str,
         expected_revision: Option<i64>,
+        expected_stop: Option<&Value>,
     ) -> Result<super::SettlementStatus, String> {
         let mut params = json!({"command":command,"idempotency_key":key});
+        if let Some(review) = expected_stop {
+            params["expected_stop"] = review.clone();
+        }
         if let Some(expected) = expected_revision {
             params["expected_revision"] = json!(expected);
         }

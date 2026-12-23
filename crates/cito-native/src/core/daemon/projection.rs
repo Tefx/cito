@@ -540,11 +540,16 @@ impl DaemonService {
             hub["principal_id"] = slot.identity["principal_id"].clone();
             hub["sub"] = slot.identity["sub"].clone();
             if sample.capabilities.auth_valid() {
-                let account = if let Some(engine) = &slot.local {
-                    if let Ok(summary) = engine.management_summary(&slot.identity) {
-                        hub["management_policy"] = summary["management_policy"].clone();
-                        hub["trusted_manager"] = summary["trusted_manager"].clone();
+                let summary = match &slot.local {
+                    Some(engine) => engine.management_summary(&slot.identity).ok(),
+                    None => managed.summary.clone(),
+                };
+                if let Some(summary) = summary {
+                    for key in ["management_policy", "trusted_manager", "active_grant_count"] {
+                        hub[key] = summary[key].clone();
                     }
+                }
+                let account = if let Some(engine) = &slot.local {
                     engine
                         .rpc("account_info", &json!({}), Some(&slot.identity))
                         .ok()
@@ -2029,7 +2034,21 @@ impl super::HubAccess {
                     && device.is_some_and(|status| status["supports_policy_cas"] == true)))
         );
         if let Some(status) = device.filter(|_| own && sample.capabilities.auth_valid()) {
-            row["device_control"] = status.clone();
+            // The Human device row owns the complete stop preview. Do not
+            // replicate the enrollment set once per session on that device.
+            row["device_control"] = if agent {
+                Value::Object(
+                    status
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter(|(key, _)| *key != "affected_enrollments")
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect(),
+                )
+            } else {
+                status.clone()
+            };
         }
     }
 

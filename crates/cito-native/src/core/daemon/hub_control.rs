@@ -346,17 +346,20 @@ impl HubAccess {
                 ErrorCode::DeviceUpgradeRequired.wire()
             )
         };
+        let review = action.get("expected_stop");
         if let ControlCommand::Device(device) = command {
             // Probe the selected Hub, not a possibly stale Fleet observation.
             match super::enrollment::DeviceStatus::read(slot, &device.host_id) {
-                Ok(status) if status.supports_policy_cas => {}
+                Ok(status)
+                    if status.supports_policy_cas
+                        && (review.is_none() || status.supports_stop_review()) => {}
                 Err(error) if !HubClient::management_unsupported(&error, "device_control_get") => {
                     return Err(error);
                 }
                 _ => return Err(upgrade_hub()),
             }
         }
-        let settlement = match slot.submit_control(command, key, expected) {
+        let settlement = match slot.submit_control(command, key, expected, review) {
             Err(error)
                 if action["op"] == "unlisten_session"
                     && action["expected_binding"].is_object()

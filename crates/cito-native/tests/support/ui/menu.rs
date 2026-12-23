@@ -1447,12 +1447,19 @@ fn menu_stop_and_detach_keep_hub_device_and_session_scopes_distinct() {
     assert!(filtered.menu(&format!("session:{id}")).is_null());
     let detach = filtered.menu("detach_inbox_device");
     assert!(local_stop_available(&filtered));
-    assert_eq!(
-        filtered
-            .menu(&format!("fleet_device_options:{device}"))
-            .option("stop_all")["enabled"],
-        false
-    );
+    // This second daemon advertises a complete, reviewable remote binding.
+    // Cancelling its preview must leave both devices untouched.
+    let remote_options = format!("fleet_device_options:{device}");
+    ui.until(|s| s.menu(&remote_options).option("stop_all")["enabled"] == true);
+    ui.pick(&remote_options, "stop_all");
+    let review = ui.inspect().directory("confirmation_sheet");
+    assert!(review["informative_text"]
+        .as_str()
+        .unwrap()
+        .contains("stops 1 session on that device"));
+    ui.control("confirmation_cancel");
+    assert_eq!(agents().len(), 2);
+    assert!(auto_listen("work"));
     assert_eq!(detach["symbol"], "rectangle.portrait.and.arrow.right");
     assert!(detach["tooltip"]
         .as_str()
@@ -4021,6 +4028,96 @@ fn fleet_message_uses_projected_reachability_for_local_and_remote_routes() {
 }
 
 #[test]
+fn remote_stop_uses_the_reviewed_hub_device_and_exact_enrollments() {
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    let f = Fixture::new(
+        json!({"default_hub":"work","hubs":{"work":{"url":format!("http://127.0.0.1:{port}"),"user":"local"}}}),
+    );
+    let rpc = |body: Value| {
+        let (status, response) = http(port, "/v1/rpc", Some(&body));
+        assert_eq!(status, 200, "{response}");
+        response["result"].clone()
+    };
+    rpc(
+        json!({"op":"human_device_attach","channel_id":"desk:human","host_id":"desk","host_name":"Desk","binding_generation":1,"owner_token":"human-owner","remote_management_v1":true,"auto_listen":true}),
+    );
+    let id = cito_native::core::identity::listener_id("none#local", "agent", "worker");
+    let enroll = |owner: &str| {
+        rpc(
+            json!({"op":"kv_put","key":id,"data":{"listener_id":id,"public_id":"worker","principal_id":"none#local","owner_user":"local","harness":"agent","session_id":"worker","title":"Work","scope":"self","state":"ACTIVE","binding_generation":1,"channels":{"desk:agent":{"host_id":"desk","host_name":"Desk","owner_token":owner,"state":"ACTIVE","listen_mode":"manual","binding_generation":1}}}}),
+        )
+    };
+    enroll("first");
+    let mut relay = RelayLoop::new(&f);
+    let ui = relay.ui;
+    let options = "fleet_device_options:desk";
+    let ready = |s: &Value| s.menu(options).option("stop_all")["enabled"] == true;
+    relay.until(ready);
+    let open = || {
+        pick(&f, ui, options, "stop_all");
+        let sheet = inspect(&f, ui).directory("confirmation_sheet");
+        assert_eq!(sheet["message_text"], "Stop All Sessions on Desk?");
+        assert!(sheet["informative_text"]
+            .as_str()
+            .unwrap()
+            .contains("turns off Auto-Listen on Desk and stops 1 session"));
+    };
+    open();
+    enroll("replacement");
+    relay.until(|s| s.directory("confirmation_sheet").is_null() && ready(s));
+    assert_eq!(f.frames_for(ui, "control").count(), 0);
+    let status = || rpc(json!({"op":"device_control_get","host_id":"desk"}));
+    let before = status();
+    open();
+    relay.control("confirmation_accept");
+    let action = latest(&f, ui, "control");
+    assert_eq!(action["hub"], "work");
+    assert_eq!(
+        action["command"],
+        json!({"kind":"device","host_id":"desk","action":"stop_all"})
+    );
+    for field in [
+        "device_incarnation",
+        "affected_enrollments",
+        "desired_revision",
+        "stop_all_revision",
+    ] {
+        assert_eq!(action["expected_stop"][field], before[field]);
+    }
+    relay.until(|s| s.menu("fleet_device_auto:desk")["text"] == "Auto: Off" && !ready(s));
+    let after = status();
+    assert_eq!(after["desired_auto_listen"], false);
+    assert_eq!(after["affected_enrollments"], json!([]));
+    assert_eq!(f.frames_for(ui, "unlisten_all").count(), 0);
+    // Replay the real projection with each piece of new evidence independently absent.
+    let projected = relay
+        .frames
+        .iter()
+        .find(|frame| {
+            frame["fleet"].as_array().is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    row["host_id"] == "desk"
+                        && row["device_control"]["affected_enrollments"][0]["listener_id"] == id
+                })
+            })
+        })
+        .unwrap();
+    for key in ["device_incarnation", "affected_enrollments"] {
+        let mut legacy = projected.clone();
+        for row in legacy["fleet"].as_array_mut().unwrap() {
+            if let Some(status) = row["device_control"].as_object_mut() {
+                status.remove(key);
+            }
+        }
+        f.send(ui, legacy);
+        let view = inspect(&f, ui);
+        assert_eq!(view.menu("fleet_device_auto:desk")["text"], "Auto: On");
+        assert_eq!(view.menu(options).option("stop_all")["enabled"], false);
+    }
+}
+
+#[test]
 fn approval_strip_reviews_and_denies_the_exact_request_from_another_hub() {
     let remote = Fixture::new(json!({}));
     let (_, port) = remote.hub();
@@ -4043,7 +4140,7 @@ fn approval_strip_reviews_and_denies_the_exact_request_from_another_hub() {
             json!({"key":id,"data":{
                 "listener_id":id,"public_id":session,"principal_id":principal,"owner_user":"local",
                 "harness":"agent","session_id":session,"scope":"self","state":"ACTIVE","binding_generation":1,
-                "updated_at_ms":cito_native::plugins::now_ms(),"channels":{
+                "title":"Review\nteam\u{202e}","updated_at_ms":cito_native::plugins::now_ms(),"channels":{
                     "desk:agent":{"host_id":"desk","host_name":"Desk","owner_token":"fixture-owner","state":"ACTIVE","listen_mode":"auto"}
                 }
             }}),
@@ -4054,8 +4151,9 @@ fn approval_strip_reviews_and_denies_the_exact_request_from_another_hub() {
     let worker = register("worker");
     rpc("management_policy", json!({"policy":"ask"}));
     let result = rpc(
-        "node_control",
+        "agent_control",
         json!({
+            "reason":"Check\nthis\u{202e} request",
             "caller":{"kind":"native","listener_id":manager,"host_id":"desk","owner_token":"fixture-owner"},
             "idempotency_key":"review-request","command":{"kind":"node","listener_id":worker,"action":"rename","title":"New title"}
         }),
@@ -4075,19 +4173,30 @@ fn approval_strip_reviews_and_denies_the_exact_request_from_another_hub() {
     }
     assert_eq!(mounted.menu("activity_unread_badge")["hidden"], true);
     control(&f, ui.ui, "menu_approval_review");
-    // [DEFER_TO_CONSOLIDATE] The oracle treats ApprovalCardView's authored
-    // "Session:" field label as legacy jargon. Keep the geometry checks.
-    let review = inspect_unchecked(&f, ui.ui, None);
+    let review = inspect(&f, ui.ui);
+    for surface in ["confirmation_sheet", "inbox_approvals"] {
+        let root = review.directory(surface);
+        let fields = nodes(&root["children"]);
+        assert!(
+            fields.iter().any(|n| n["text"] == "Requester: Review team"),
+            "{surface}"
+        );
+        assert!(fields
+            .iter()
+            .any(|n| n["text"] == format!("Requester ID: {manager} · desk")));
+        let note = fields
+            .iter()
+            .find(|n| n["id"] == "approval_untrusted_note")
+            .unwrap();
+        assert_eq!(
+            note["children"][0]["text"],
+            "Untrusted note from the requester"
+        );
+        assert_eq!(note["children"][1]["text"], "Check this request");
+    }
     assert_eq!(review["clipped_views"], json!([]));
     assert_eq!(review["overlapping_siblings"], json!([]));
-    assert!(review["jargon_leaks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|leak| {
-            leak.as_str()
-                .is_some_and(|text| text.starts_with("Session: "))
-        }));
+    assert_eq!(review["jargon_leaks"], json!([]));
     assert_eq!(
         review.directory("confirmation_sheet")["message_text"],
         "Review Management Request"

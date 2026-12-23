@@ -2748,11 +2748,24 @@ fn approval_channel_trace_fences_decisions_and_stops_only_the_selected_device() 
         rpc("management_policy", json!({"policy":"off"}))?["policy"],
         "off"
     );
+    // An obsolete owner can still be present between maintenance passes.
+    f.hub.inner.db.execute("INSERT INTO hub_session_grants(principal_id,incarnation,granted_ms) SELECT principal_id,json_set(incarnation,'$.owner_token_hash','retired'),granted_ms FROM hub_session_grants",&[])?;
+    let inventory = rpc("approvals", json!({}))?;
+    assert_eq!(inventory["active_grant_count"], 1);
+    assert_eq!(inventory["management_policy"], "off");
+    assert_eq!(inventory["trusted_manager"], true);
     let grants = rpc("session_grants", json!({}))?;
     assert_eq!(grants["grants"].as_array().unwrap().len(), 1);
     assert_eq!(
         f.hub.management_summary(&owner)?,
-        json!({"management_policy":"off","trusted_manager":true})
+        json!({"management_policy":"off","trusted_manager":true,"active_grant_count":1})
+    );
+    assert_eq!(
+        f.hub
+            .inner
+            .db
+            .query("SELECT COUNT(*) AS stored FROM hub_session_grants", &[])?[0]["stored"],
+        2
     );
     rpc(
         "session_grants",
@@ -2760,7 +2773,7 @@ fn approval_channel_trace_fences_decisions_and_stops_only_the_selected_device() 
     )?;
     assert_eq!(
         f.hub.management_summary(&owner)?,
-        json!({"management_policy":"off","trusted_manager":false})
+        json!({"management_policy":"off","trusted_manager":false,"active_grant_count":0})
     );
     assert!(rpc("node_control", submit("off", "pin", json!("laptop")))
         .unwrap_err()
@@ -2857,8 +2870,13 @@ fn device_control_advertises_before_any_agent_and_does_not_undo_stop_all() -> Re
         "command":{"kind":"device","host_id":host,"action":"stop_all"}}),
     )?;
     assert_eq!(restore_pending["decision_status"], "pending");
+    let original = status()?;
+    assert_eq!(original["affected_enrollments"][0]["listener_id"], id);
+    assert!(original["affected_enrollments"][0]["stamp"].is_string());
+    assert!(!original.to_string().contains("agent-token"));
     hb["remote_management_v1"] = json!(false);
     rpc("human_device_heartbeat", hb.clone())?;
+    assert!(status()?["device_incarnation"].is_null());
     let result = rpc(
         "approval_decide",
         json!({"approval_id":pending["approval_id"],"decision":"trust"}),
@@ -2883,6 +2901,18 @@ fn device_control_advertises_before_any_agent_and_does_not_undo_stop_all() -> Re
         )
     };
     let observed = status()?;
+    assert_ne!(
+        observed["device_incarnation"],
+        original["device_incarnation"]
+    );
+    assert_eq!(
+        observed["affected_enrollments"],
+        original["affected_enrollments"]
+    );
+    assert!(rpc("host_control",json!({"idempotency_key":"before-withdrawal","expected_stop":{
+        "device_incarnation":original["device_incarnation"],"affected_enrollments":original["affected_enrollments"],
+        "desired_revision":original["desired_revision"],"stop_all_revision":original["stop_all_revision"],"auto_listen":true},
+        "command":{"kind":"device","host_id":host,"action":"stop_all"}})).unwrap_err().starts_with("CONTROL_REVISION_CONFLICT:"));
     assert!(stop("stale-policy", &off["control_revision"])
         .unwrap_err()
         .starts_with("CONTROL_REVISION_CONFLICT:"));
@@ -2928,6 +2958,11 @@ fn device_control_advertises_before_any_agent_and_does_not_undo_stop_all() -> Re
     unsupported["supports_remote_management"] = json!(false);
     unsupported["supports_policy_cas"] = json!(false);
     unsupported["reported_auto_listen"] = Value::Null;
+    unsupported["device_incarnation"] = Value::Null;
+    unsupported
+        .as_object_mut()
+        .unwrap()
+        .remove("affected_enrollments");
     assert_eq!(status()?, unsupported);
     hb["applied_revision"] = on["control_revision"].clone();
     hb["attempted_revision"] = on["control_revision"].clone();

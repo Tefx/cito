@@ -45,6 +45,8 @@ extension Companion {
                 row.can_manage_trust = readiness.can_manage_trust
                 row.supports_remote_management = readiness.supports_remote_management
                 row.management_policy = readiness.management_policy
+                row.trusted_manager = readiness.trusted_manager
+                row.active_grant_count = readiness.active_grant_count
                 return row
             }
         }
@@ -61,6 +63,8 @@ extension Companion {
             row.can_manage_trust = hub.can_manage_trust
             row.supports_remote_management = hub.supports_remote_management
             row.management_policy = hub.management_policy
+            row.trusted_manager = hub.trusted_manager
+            row.active_grant_count = hub.active_grant_count
             return row
         }
     }
@@ -259,7 +263,7 @@ extension Companion {
             confirmHubGrantRevocation(authority, grants: grants, from: revoke)
         }
         let policyText = management.policy?.settingsTitle ?? (management.policyPending || management.grantsPending ? "Loading…" : "Unavailable")
-        let grantCount = management.grants.map { String($0.count) } ?? (management.grantsPending ? "Loading…" : "Unavailable")
+        let grantCount = hub.activeManagers ?? management.grants.map { String($0.count) } ?? (management.grantsPending ? "Loading…" : "Unavailable")
         let policy = textLabel("Agent Management: \(policyText)", .zero, size: CitoMetrics.supportingText, weight: .semibold)
         let grants = textLabel("Active Trusted Managers: \(grantCount)", .zero, size: CitoMetrics.supportingText)
         policy.identifier = NSUserInterfaceItemIdentifier("hub_management_policy:\(name)")

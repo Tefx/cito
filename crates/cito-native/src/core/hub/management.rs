@@ -679,9 +679,66 @@ pub(super) fn withdraw_capability(
         &[json!(canonical(required(record,"principal_id")?)),host.clone()])?;
     Ok(())
 }
+fn device_stamp(inc: String, row: &Value) -> String {
+    // Re-advertising after rollback must not revive an old review.
+    if n(row, "capability_epoch") == 0 {
+        inc
+    } else {
+        hash(&json!([inc, row["capability_epoch"]]).to_string())
+    }
+}
+
+fn affected_enrollments(
+    c: &Connection,
+    pid: &str,
+    host: &str,
+    now: i64,
+    preview: bool,
+) -> Result<Option<Vec<Affected>>, String> {
+    const LIMIT: usize = 512;
+    let mut affected = Vec::new();
+    let mut complete = true;
+    let sql = "SELECT key,CAST(value AS TEXT) AS value FROM hub_kv WHERE principal_id IN (?,?) ORDER BY key";
+    c.query_while(
+        sql,
+        &[json!(pid), json!(alternate_oidc_principal(pid))],
+        |row| {
+            let reg = parse(&row, "value");
+            if agent(&reg) && same(pid, &reg) {
+                if let Some(stamp) = attachment_stamp(&reg, host, now) {
+                    // A legacy route without an owner must not acquire a reviewable
+                    // incarnation from the channel name or a shared node generation.
+                    if affected.len() == LIMIT
+                        || (preview
+                            && routes(&reg, host)
+                                .any(|(_, r)| live(r, now) && s(r, "owner_token").is_empty()))
+                    {
+                        complete = false;
+                        return Ok(false);
+                    }
+                    affected.push(Affected {
+                        listener_id: s(&row, "key").into(),
+                        stamp,
+                    });
+                }
+            }
+            Ok(true)
+        },
+    )?;
+    Ok(complete.then_some(affected))
+}
+
 fn device_status(c: &Connection, pid: &str, host: &str) -> Result<Value, String> {
-    let device = device_incarnation(c, &principal_wire(pid), host, now_ms())?;
-    project_device_status(c, pid, host, device.as_ref().map(|(inc, _)| inc.as_str()))
+    let now = now_ms();
+    let device = device_incarnation(c, &principal_wire(pid), host, now)?;
+    let mut status =
+        project_device_status(c, pid, host, device.as_ref().map(|(inc, _)| inc.as_str()))?;
+    if status["supports_remote_management"] == true {
+        if let Some(affected) = affected_enrollments(c, pid, host, now, true)? {
+            status["affected_enrollments"] = wire(&affected)?;
+        }
+    }
+    Ok(status)
 }
 fn project_device_status(
     c: &Connection,
@@ -698,7 +755,8 @@ fn project_device_status(
         "reported_auto_listen":live.then(||row["reported_auto_listen"].as_i64().map(|n|n != 0)).flatten(),
         "applied_revision":if live {n(&row,"applied_revision")} else {0},"attempted_revision":if live {n(&row,"attempted_revision")} else {0},
         "last_error":if live {row["last_error"].clone()} else {Value::Null},"supports_remote_management":supported,
-        "supports_policy_cas":incarnation.is_none() || supported}),
+        "supports_policy_cas":incarnation.is_none() || supported,
+        "device_incarnation":supported.then(||device_stamp(s(&row,"device_incarnation").into(), &row))}),
     )
 }
 fn report_device(
@@ -761,7 +819,8 @@ fn report_device(
     if changed {
         c.execute("INSERT INTO hub_device_control(principal_id,host_id,device_incarnation,reported_auto_listen,applied_revision,attempted_revision,last_error,supports_remote_management) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(principal_id,host_id) DO UPDATE SET device_incarnation=excluded.device_incarnation,reported_auto_listen=excluded.reported_auto_listen,applied_revision=excluded.applied_revision,attempted_revision=excluded.attempted_revision,last_error=excluded.last_error,capability_epoch=capability_epoch+(supports_remote_management=1 AND excluded.supports_remote_management=0),supports_remote_management=excluded.supports_remote_management",&[json!(pid),json!(host),json!(inc),json!(auto),json!(revisions[0]),json!(revisions[1]),last_error,json!(remote)])?;
     }
-    Ok((device_status(c, pid, &host)?, changed))
+    // Heartbeats need policy progress, not a scan of every enrollment.
+    Ok((project_device_status(c, pid, &host, Some(&inc))?, changed))
 }
 
 fn resolve_target(
@@ -869,7 +928,7 @@ fn resolve_target(
                 ));
             }
             let revision = n(&row, "desired_revision").max(n(&row, "stop_all_revision"));
-            let (cutoff, mut affected) = match previous {
+            let (cutoff, affected) = match previous {
                 Some(FrozenTarget {
                     target:
                         ResolvedTarget::Device {
@@ -884,33 +943,21 @@ fn resolve_target(
                             .unwrap_or(Value::Null),
                         "int_val",
                     ),
-                    Vec::new(),
+                    if *action == DeviceAction::StopAll {
+                        affected_enrollments(c, pid, host_id, now, false)?
+                            .ok_or("RESOURCE_LIMIT: Too many device attachments for one control")?
+                    } else {
+                        Vec::new()
+                    },
                 ),
             };
-            if previous.is_none() && *action == DeviceAction::StopAll {
-                c.query_while("SELECT key,CAST(value AS TEXT) AS value FROM hub_kv WHERE principal_id IN (?,?) ORDER BY key",&[json!(pid),json!(alternate_oidc_principal(pid))],|row| {
-                    let reg = parse(&row,"value");
-                    if agent(&reg) && same(pid,&reg) {
-                        if let Some(stamp) = attachment_stamp(&reg,host_id,now) {
-                            if affected.len() >= 512 { return Err("RESOURCE_LIMIT: Too many device attachments for one control".into()); }
-                            affected.push(Affected { listener_id:s(&row,"key").into(),stamp });
-                        }
-                    }
-                    Ok(true)
-                })?;
-            }
             (
                 ResolvedTarget::Device {
                     host_id: host_id.clone(),
                     revision,
                     enrollment_cutoff: cutoff,
                 },
-                // Re-advertising after rollback must not revive an old grant request.
-                if n(&row, "capability_epoch") == 0 {
-                    inc
-                } else {
-                    hash(&json!([inc, row["capability_epoch"]]).to_string())
-                },
+                device_stamp(inc, &row),
                 affected,
             )
         }
@@ -1071,8 +1118,23 @@ fn approval_view(row: &Value, now: i64) -> Result<Value, String> {
     let command: ControlCommand = stored(row, "command")?;
     let frozen: FrozenTarget = stored(row, "target")?;
     let mut view = json!({"settlement":settlement(row,now)?,"command":command,"target":frozen.target,"consequence":describe_consequence(&command,&frozen.target)});
-    if let Some(reason) = stored::<Value>(row, "receipt")?.get("reason") {
-        view["reason"] = reason.clone();
+    let receipt: Value = stored(row, "receipt")?;
+    for field in ["reason", "requester_title"] {
+        if let Some(value) = receipt.get(field) {
+            view[field] = value.clone();
+        }
+    }
+    match stored::<Actor>(row, "incarnation")? {
+        Actor::Native {
+            listener_id,
+            host_id,
+            ..
+        } => {
+            view["requester_listener_id"] = json!(listener_id);
+            view["requester_host_id"] = json!(host_id);
+        }
+        Actor::Hosted { listener_id, .. } => view["requester_listener_id"] = json!(listener_id),
+        Actor::Human => {}
     }
     Ok(view)
 }
@@ -1106,6 +1168,9 @@ fn submit(
         return Err("INVALID_INPUT: Command kind does not match control operation".into());
     }
     let intent = encode(&command)?;
+    let review_stamp = p
+        .get("expected_stop")
+        .map(|review| hash(&review.to_string()));
     let reason = match p.get("reason").filter(|_| agent_tool) {
         None | Some(Value::Null) => Value::Null,
         Some(Value::String(reason)) if reason.chars().count() <= 300 => json!(reason),
@@ -1120,6 +1185,7 @@ fn submit(
                 receipt["requested_command"] == intent && receipt["reason"] == reason
             } else {
                 receipt["requested_command"].is_null() && old["command"] == intent
+                    && receipt["stop_review_stamp"].as_str() == review_stamp.as_deref()
             };
             return if matches { Ok(receipt) } else { Err("IDEMPOTENCY_CONFLICT: Key already used for another control".into()) };
         }
@@ -1186,6 +1252,44 @@ fn submit(
         }
     }
     let frozen = resolve_target(c, pid, &command, now, None)?;
+    // A reviewed desktop stop also disables Auto-Listen. Legacy bulk stops
+    // only fence attachments. Compare the review inside the write transaction.
+    let reviewed_host = if let Some(review) = p.get("expected_stop") {
+        human(p, principal)?;
+        let ControlCommand::Device(DeviceCommand {
+            host_id,
+            action: DeviceAction::StopAll,
+        }) = &command
+        else {
+            return Err("INVALID_INPUT: Stop review requires a bulk stop".into());
+        };
+        let row = device_row(c, pid, host_id)?;
+        let auto = row["desired_auto_listen"]
+            .as_i64()
+            .or_else(|| row["reported_auto_listen"].as_i64())
+            .ok_or(STALE)?
+            != 0;
+        if review["device_incarnation"] != frozen.stamp
+            || review["affected_enrollments"] != wire(&frozen.affected)?
+            || review["desired_revision"] != n(&row, "desired_revision")
+            || review["stop_all_revision"] != n(&row, "stop_all_revision")
+            || review["auto_listen"] != auto
+        {
+            return Err(STALE.into());
+        }
+        Some(host_id)
+    } else {
+        None
+    };
+    // Capture the verified requester before execution can rename or retire it.
+    let requester_title = match &who {
+        Actor::Native { listener_id, .. } | Actor::Hosted { listener_id, .. } => {
+            owned_node(c, pid, listener_id)?.1["title"]
+                .as_str()
+                .map(str::to_owned)
+        }
+        Actor::Human => None,
+    };
     let pending = if who == Actor::Human || self_control(&who, &frozen.target) {
         false
     } else {
@@ -1203,7 +1307,11 @@ fn submit(
     let revision = if pending {
         None
     } else {
-        Some(apply(c, pid, &command, &frozen, now)?)
+        let revision = apply(c, pid, &command, &frozen, now)?;
+        if let Some(host) = reviewed_host {
+            c.execute("UPDATE hub_device_control SET desired_auto_listen=0,desired_revision=? WHERE principal_id=? AND host_id=?", &[json!(revision),json!(pid),json!(host)])?;
+        }
+        Some(revision)
     };
     let status = SettlementStatus {
         approval_id: random_id("ap_")?,
@@ -1222,6 +1330,12 @@ fn submit(
         expires_at_ms: now + APPROVAL_MS,
     };
     let mut receipt = wire(&status)?;
+    if let Some(stamp) = review_stamp {
+        receipt["stop_review_stamp"] = json!(stamp);
+    }
+    if let Some(title) = requester_title {
+        receipt["requester_title"] = json!(title);
+    }
     if !reason.is_null() {
         receipt["reason"] = reason;
     }
@@ -1634,26 +1748,35 @@ pub(super) fn hosted_proof(
     ))
 }
 
+fn management_summary(
+    c: &Connection,
+    pid: &str,
+    fallback: Policy,
+    now: i64,
+) -> Result<Value, String> {
+    let mut count = 0_u64;
+    c.query_while(
+        "SELECT incarnation FROM hub_session_grants WHERE principal_id=?",
+        &[json!(pid)],
+        |row| {
+            count += u64::from(actor_live(c, pid, &stored(&row, "incarnation")?, now)?);
+            Ok(true)
+        },
+    )?;
+    Ok(
+        json!({"management_policy":policy(c,pid,fallback)?, "trusted_manager":count > 0, "active_grant_count":count}),
+    )
+}
+
 impl HubEngine {
-    /// Read the embedded Hub's effective policy and whether it has a live grant.
+    /// Read the embedded Hub's effective policy and live grants.
     /// Projection must not prune grants or go through a mutating RPC transaction.
     pub(in crate::core) fn management_summary(&self, principal: &Value) -> Result<Value, String> {
         human(&Value::Null, principal)?;
         let pid = canonical(required(principal, "principal_id")?);
-        self.inner.db.read(|c| {
-            let now = now_ms();
-            let effective = policy(c, &pid, self.inner.management_default)?;
-            let mut trusted = false;
-            c.query_while(
-                "SELECT incarnation FROM hub_session_grants WHERE principal_id=?",
-                &[json!(pid)],
-                |row| {
-                    trusted = actor_live(c, &pid, &stored(&row, "incarnation")?, now)?;
-                    Ok(!trusted)
-                },
-            )?;
-            Ok(json!({"management_policy":effective,"trusted_manager":trusted}))
-        })
+        self.inner
+            .db
+            .read(|c| management_summary(c, &pid, self.inner.management_default, now_ms()))
     }
 
     pub(super) fn management_rpc(
@@ -1702,13 +1825,13 @@ impl HubEngine {
             }
             "session_grants" => {
                 human(p, principal)?;
-                prune_grants(c, Some(&pid), None, now)?;
                 let revoke = p
                     .get("revoke_grant_id")
                     .map(|_| bounded(p, "revoke_grant_id"))
                     .transpose()?;
                 let mut entries = Vec::new();
                 for row in c.query("SELECT incarnation,granted_ms FROM hub_session_grants WHERE principal_id=? ORDER BY granted_ms DESC",&[json!(pid)])? {
+                    if !actor_live(c, &pid, &stored(&row,"incarnation")?, now)? { continue; }
                     let id = hash(s(&row,"incarnation"));
                     if revoke.as_deref() == Some(&id) {
                         c.execute("DELETE FROM hub_session_grants WHERE principal_id=? AND incarnation=?",&[json!(pid),row["incarnation"].clone()])?;
@@ -1744,9 +1867,15 @@ impl HubEngine {
                     .take(50)
                     .map(|row| approval_view(row, now))
                     .collect::<Result<Vec<_>, _>>()?;
-                Ok(
-                    json!({"approvals":entries,"next_cursor":(rows.len()>50).then(||&rows[49]["approval_id"])}),
-                )
+                let mut inventory = if after.is_empty() {
+                    management_summary(c, &pid, fallback, now)?
+                } else {
+                    json!({})
+                };
+                inventory["approvals"] = json!(entries);
+                inventory["next_cursor"] =
+                    json!((rows.len() > 50).then(|| &rows[49]["approval_id"]));
+                Ok(inventory)
             }
             "approval_decide" => {
                 human(p, principal)?;
