@@ -98813,7 +98813,7 @@ phases:
       cargo fmt --all -- --check, git diff --check -> all exit 0.'
   - id: v122.fix-ui04b
     name: 'Wave 4R3: Monotonic Approval Decision Lattice in ApprovalProjection (UI-04b)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver (Monotonic Approval Decision Lattice: pending < expired < {approved,\
       \ denied}):\n- [UI-04b] src/macos/WorkspaceState.swift:ApprovalProjection (`settle(_:authority:)`,\
@@ -98860,3 +98860,5 @@ phases:
     depends_on:
     - v122.fix-ui04
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-23T21:47:57.255939Z'
