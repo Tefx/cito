@@ -185,6 +185,10 @@ extension Companion {
                 }
             }
         }
+        if operation == .approvalDecide, frame.outcome_unknown != true,
+           settlement?.isTerminalDecision != true, let id = pending.submitted.approval_id {
+            approvalProjection.clearSubmit(id: .init(authority: authority, approvalID: id))
+        }
         let message = validPayload ? nil : frame.error ?? "No usable confirmation was received. Refresh before retrying."
         // An accepted decision can still be denied or superseded. Only the
         // settlement's execution status describes whether it executed.

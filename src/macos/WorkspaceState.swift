@@ -118,7 +118,7 @@ struct DirectoryQueryAttempt {
     }
 }
 
-private extension SettlementStatus {
+extension SettlementStatus {
     var isTerminalDecision: Bool {
         switch decision_status {
         case .approved, .denied, .expired: return true
@@ -143,6 +143,11 @@ struct ApprovalProjection: Equatable {
         case readBack(expiresAt: Date)
     }
     private var settled: [ManagementApproval.ID: ReceiptSettlement] = [:]
+    // Receipt targets only; omissions must never restore actionable offers.
+    private var submitted: [ManagementApproval.ID: ManagementApproval] = [:]
+
+    mutating func beginSubmit(_ approval: ManagementApproval) { submitted[approval.id] = approval }
+    mutating func clearSubmit(id: ManagementApproval.ID) { submitted.removeValue(forKey: id) }
 
     var recent: [ManagementApproval] {
         let awaiting = settled.values.compactMap { entry -> ManagementApproval? in
@@ -158,8 +163,10 @@ struct ApprovalProjection: Equatable {
     mutating func settle(_ status: SettlementStatus, authority: ChannelAuthority) {
         guard status.isTerminalDecision else { return }
         let id = ManagementApproval.ID(authority: authority, approvalID: status.approval_id)
-        guard let index = offers.firstIndex(where: { $0.id == id }) else { return }
-        settled[id] = .awaitingReadback(offers.remove(at: index).withSettlement(status))
+        let submission = submitted.removeValue(forKey: id)
+        let offer = offers.firstIndex(where: { $0.id == id }).map { offers.remove(at: $0) }
+        guard let target = offer ?? submission else { return }
+        settled[id] = .awaitingReadback(target.withSettlement(status))
     }
 
     mutating func apply(pending: [ManagementApproval]?, recent: [ManagementApproval]?,
@@ -172,6 +179,7 @@ struct ApprovalProjection: Equatable {
         // Legacy frames can confirm individual IDs, but cannot attest to missing rows.
         let incoming = (recent ?? []).filter { included($0) && $0.settlement.isTerminalDecision }
         let observed = Set(incoming.map(\.id))
+        submitted = submitted.filter { authorities.contains($0.key.authority) && !observed.contains($0.key) }
         readback = incoming + readback.filter {
             authorities.contains($0.hub_authority) && !observed.contains($0.id) &&
                 (recent == nil || observedAuthorities?.contains($0.hub_authority) != true)
@@ -195,6 +203,7 @@ struct ApprovalProjection: Equatable {
 
     mutating func invalidate(hub: String) {
         settled = settled.filter { $0.key.authority.hub != hub }
+        submitted = submitted.filter { $0.key.authority.hub != hub }
         offers.removeAll { $0.hub == hub }
         readback.removeAll { $0.hub == hub }
     }

@@ -4397,13 +4397,33 @@ fn approval_strip_reviews_and_denies_the_exact_request_from_another_hub() {
     assert!(pruned.menu("pending_approval_strip").is_null());
 }
 
+#[derive(Clone, Copy, Debug)]
+enum ApprovalReceiptOrder {
+    ReceiptOnly,
+    SameFrame,
+    DeadlineThenSameFrame,
+    OmissionThenReceipt,
+}
+
 #[test]
 fn approval_deadlines_and_omitted_streams_do_not_settle_or_prune_decisions() {
-    for (decision, elapsed_first, same_frame) in [
-        ("trust", false, false),
-        ("trust", false, true),
-        ("deny", true, true),
-    ] {
+    use ApprovalReceiptOrder::*;
+    approval_receipt_orders(&[ReceiptOnly, SameFrame, DeadlineThenSameFrame]);
+}
+
+#[test]
+fn approval_receipt_materializes_after_same_authority_stream_omission() {
+    approval_receipt_orders(&[ApprovalReceiptOrder::OmissionThenReceipt]);
+}
+
+fn approval_receipt_orders(cases: &[ApprovalReceiptOrder]) {
+    use ApprovalReceiptOrder::*;
+    for &order in cases {
+        let decision = if matches!(order, DeadlineThenSameFrame) {
+            "deny"
+        } else {
+            "trust"
+        };
         let (_remote, f, rpc) = approval_hubs();
         let mut ui = RelayLoop::new(&f);
         let baseline = ui.until(|s| s.menu("menu_hub_picker")["selected_id"] == "local");
@@ -4439,11 +4459,13 @@ fn approval_deadlines_and_omitted_streams_do_not_settle_or_prune_decisions() {
             catch_up["recent_approvals"][0]["settlement"] == receipt["settlement"]
         });
 
-        // Advance the local deadline without changing any Hub decision.
-        let past_deadline = json!(cito_native::plugins::now_ms().saturating_sub(1_000));
-        row["settlement"]["expires_at_ms"] = past_deadline.clone();
-        receipt["settlement"]["expires_at_ms"] = past_deadline.clone();
-        catch_up["recent_approvals"][0]["settlement"]["expires_at_ms"] = past_deadline;
+        if !matches!(order, OmissionThenReceipt) {
+            // Advance the local deadline without changing any Hub decision.
+            let past_deadline = json!(cito_native::plugins::now_ms().saturating_sub(1_000));
+            row["settlement"]["expires_at_ms"] = past_deadline.clone();
+            receipt["settlement"]["expires_at_ms"] = past_deadline.clone();
+            catch_up["recent_approvals"][0]["settlement"]["expires_at_ms"] = past_deadline;
+        }
         for field in [
             "hubs",
             "listeners",
@@ -4451,7 +4473,7 @@ fn approval_deadlines_and_omitted_streams_do_not_settle_or_prune_decisions() {
             "pending_approvals",
             "recent_approvals",
         ] {
-            if same_frame {
+            if matches!(order, SameFrame | DeadlineThenSameFrame) {
                 receipt[field] = stale[field].clone();
             } else {
                 receipt.as_object_mut().unwrap().remove(field);
@@ -4464,7 +4486,7 @@ fn approval_deadlines_and_omitted_streams_do_not_settle_or_prune_decisions() {
                 .into_iter()
                 .filter(|node| node["id"] == "approval_card")
                 .collect();
-            assert_eq!(cards.len(), 1, "{decision}, same frame: {same_frame}");
+            assert_eq!(cards.len(), 1, "{order:?}");
             assert!(nodes(&view.directory("inbox_approvals")["children"])
                 .iter()
                 .any(|n| n["text"] == "Management Approvals · 0 pending"));
@@ -4472,7 +4494,7 @@ fn approval_deadlines_and_omitted_streams_do_not_settle_or_prune_decisions() {
             for (id, text) in [("approval_countdown", title), ("approval_status", status)] {
                 assert!(
                     fields.iter().any(|n| n["id"] == id && n["text"] == text),
-                    "{decision}, same frame: {same_frame}: expected {text}, got {fields:?}"
+                    "{order:?}: expected {text}, got {fields:?}"
                 );
             }
             assert!(fields.iter().all(|n| !matches!(
@@ -4487,7 +4509,7 @@ fn approval_deadlines_and_omitted_streams_do_not_settle_or_prune_decisions() {
         } else {
             ("Decision: Denied", "Not executed")
         };
-        if elapsed_first {
+        if matches!(order, DeadlineThenSameFrame) {
             // Cross the deadline with the views mounted and no further frames.
             let mut ticking = stale.clone();
             ticking["pending_approvals"][0]["settlement"]["expires_at_ms"] =
@@ -4517,14 +4539,8 @@ fn approval_deadlines_and_omitted_streams_do_not_settle_or_prune_decisions() {
                 assert_eq!(waiting.directory(id)["enabled"], false, "{id}");
             }
         }
-        f.send(p, receipt);
-        assert_card(title, status);
-        if !same_frame {
-            f.send(p, stale);
-            assert_card(title, status);
-        }
-        // Only the local Hub contributes. The work authority is unchanged, but
-        // its stream is omitted both before and after terminal readback.
+        // Model the producer's auth-invalid sample: the authority is unchanged,
+        // but only the local Hub contributes approval rows.
         let mut omitted = catch_up.clone();
         omitted["recent_approvals"] = json!([]);
         let authorities = omitted["approvals_observed_authorities"]
@@ -4533,6 +4549,38 @@ fn approval_deadlines_and_omitted_streams_do_not_settle_or_prune_decisions() {
         authorities.retain(|authority| authority["hub"] != "work");
         assert_eq!(authorities.len(), 1);
         assert_eq!(authorities[0]["hub"], "local");
+        if matches!(order, OmissionThenReceipt) {
+            assert_eq!(receipt["committed"], true);
+            assert_eq!(
+                receipt["settlement"]["approval_id"],
+                submitted["approval_id"]
+            );
+            assert_eq!(receipt["settlement"]["decision_status"], "approved");
+            assert_eq!(receipt["settlement"]["execution_status"], "committed");
+            assert_eq!(receipt["settlement"]["grant_status"], "granted");
+            let work = omitted["hubs"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|hub| hub["name"] == "work")
+                .unwrap();
+            assert_eq!(work["action_authority"], submitted["expected_authority"]);
+            work["status"] = json!("auth_required");
+            work["capabilities"]["status"] = json!("auth_required");
+            work["capabilities"]["auth_valid"] = json!(false);
+            assert_eq!(omitted["pending_approvals"], json!([]));
+            f.send(p, omitted.clone());
+            let view = inspect_mounted(&f, p);
+            assert!(view.directory("approval_card").is_null());
+            assert!(view.menu("pending_approval_strip").is_null());
+            assert_eq!(view["unread_count"], baseline["unread_count"]);
+        }
+        f.send(p, receipt);
+        assert_card(title, status);
+        if matches!(order, ReceiptOnly | OmissionThenReceipt) {
+            f.send(p, stale);
+            assert_card(title, status);
+        }
         let mut legacy = omitted.clone();
         legacy
             .as_object_mut()

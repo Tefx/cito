@@ -53,9 +53,11 @@ extension Companion {
     func decideApproval(_ approval: ManagementApproval, decision: ApprovalDecision,
                         from surface: ActionSurface) -> String? {
         guard pendingApprovals.contains(approval), approval.settlement.expiresAt > Date() else { return nil }
-        return emitManagement(.approvalDecide,
+        guard let request = emitManagement(.approvalDecide,
             fields: ["approval_id": approval.settlement.approval_id, "decision": decision.rawValue],
-            authority: approval.hub_authority, from: surface)
+            authority: approval.hub_authority, from: surface) else { return nil }
+        approvalProjection.beginSubmit(approval)
+        return request
     }
 
     @discardableResult
