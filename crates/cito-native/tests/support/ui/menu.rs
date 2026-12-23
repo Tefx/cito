@@ -2203,7 +2203,7 @@ fn status_button_toggles_transient_popover_and_native_key_loop() {
         f.send(p, json!({"op":"test_key_event","surface":"menu","character":character,"key_code":key_code,"modifiers":modifiers}));
         inspect(&f, p)
     };
-    click();
+    f.send(p, json!({"op":"test_status_click","deactivate":true}));
     let shown = inspect(&f, p);
     assert_eq!(shown["popover_shown"], true);
     assert_eq!(shown["popover_behavior"], 1);
@@ -2567,6 +2567,12 @@ fn available_menu_counts_full_daemon_inventory_before_preview() {
         fs::write(f.state.join("plugins/fixture/options.json"), json!({"session_id":"session-1","status":"alive","outcome":"delivered","sessions":sessions}).to_string()).unwrap();
         f.action_ok(json!({"op":"refresh_available"}));
         check(&mut ui, total);
+        if total == 8 {
+            ui.send_command(json!({"op":"test_tile_scroll_views","style":"legacy"}));
+            let scroll = ui.inspect().menu("available_scroll");
+            assert_eq!(scroll["scroller_style"], 0);
+            assert_eq!(scroll["document_width"], scroll["content_width"]);
+        }
         if total >= 50 {
             let page = f.action_ok(json!({"op":"query_directory","hub":"local","query":"","scope":"all","harness":"all"}));
             assert_eq!(page["local_candidate_total"], total);
@@ -2666,6 +2672,14 @@ fn appkit_available_scroll_restores_each_hubs_own_viewport() {
     };
     scroll_to(100);
     inspect_scroll("fixture", "second", 100);
+    for (style, raw) in [("overlay", 1), ("legacy", 0)] {
+        f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+        let snapshot = inspect_mounted(&f, p);
+        let scroll = snapshot.menu("available_scroll");
+        assert_eq!(scroll["scroller_style"], raw);
+        assert_eq!(scroll["document_width"], scroll["content_width"]);
+        assert_eq!(scroll["content_y"], 100);
+    }
     pick(&f, p, "menu_hub_picker", "work");
     inspect_scroll("second", "fixture", 0);
     scroll_to(18);
@@ -3533,6 +3547,20 @@ fn listening_viewport_fits_native_actions_with_overlay_and_legacy_scrollers() {
         .as_array()
         .unwrap()
         .contains(&json!(format!("session:{id}"))));
+    for style in ["overlay", "legacy"] {
+        f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+        let current = inspect_mounted(&f, p);
+        let scroll = current.menu("active_scroll");
+        assert_eq!(
+            current["rename_field_identity"],
+            edited["rename_field_identity"]
+        );
+        assert_eq!(scroll["document_width"], scroll["content_width"]);
+        assert_eq!(
+            current.menu(&format!("session:{id}"))["width"],
+            scroll["content_width"]
+        );
+    }
 }
 
 #[test]

@@ -167,6 +167,9 @@ extension Companion {
         }
         if op == "test_menu_open" || op == "test_status_click" {
             if op == "test_status_click" || !menuPopover.isShown { pressTestStatusButton() }
+            if object["deactivate"] as? Bool == true, let window = testStatusAnchor {
+                sendActivationEvent(.applicationDeactivated, to: window)
+            }
             return true
         }
         if op == "test_menu_close" { closeStatusPopover(); return true }
@@ -500,9 +503,10 @@ extension Companion {
     }
 
     func popoverShouldClose(_ popover: NSPopover) -> Bool {
-        // A headless instance does not own desktop activation. Ignore AppKit's
-        // automatic dismissal on focus loss, not key events or explicit close().
-        !headless || NSApp.isActive || NSApp.currentEvent?.type != .appKitDefined
+        // AppKit defers transient dismissal after resign-key; currentEvent may
+        // already be nil or unrelated. The oracle does not own desktop focus.
+        // Explicit close() bypasses this delegate, including our Escape action.
+        !headless || (NSApp.isActive && popover.contentViewController?.view.window?.isKeyWindow == true)
     }
 
     private func pressTestStatusButton() {
@@ -519,24 +523,24 @@ extension Companion {
         }
         // Unlike a live status click, performClick does not activate the app.
         // The transient popover needs that activation before it can become key.
-        if let window = button.window { activateEventProbe(window) }
+        if let window = button.window { sendActivationEvent(.applicationActivated, to: window) }
         button.performClick(nil)
         // The oracle drives native enter/exit events explicitly. Keep the desktop
         // pointer out of this window just as it is kept out of the anchor.
         menuPopover.rows.window?.ignoresMouseEvents = true
     }
 
-    private func activateEventProbe(_ window: NSWindow) {
+    private func sendActivationEvent(_ subtype: NSEvent.EventSubtype, to window: NSWindow) {
         // Exercise the real in-process key window without taking system-wide foreground focus.
         if let activation = NSEvent.otherEvent(with: .appKitDefined, location: .zero,
            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-           context: nil, subtype: NSEvent.EventSubtype.applicationActivated.rawValue, data1: 0, data2: 0) {
+           context: nil, subtype: subtype.rawValue, data1: 0, data2: 0) {
             NSApp.sendEvent(activation)
         }
     }
 
     func makeEventProbeKey(_ window: NSWindow) {
-        activateEventProbe(window)
+        sendActivationEvent(.applicationActivated, to: window)
         window.orderFrontRegardless()
         window.makeMain()
         window.makeKey()

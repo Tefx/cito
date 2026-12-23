@@ -759,7 +759,17 @@ fn cli_transcript_fallback_rejects_another_harness_transport() {
     let mut transport = Command::new("/bin/cat")
         .arg0("codex")
         .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .spawn()
+        .unwrap();
+    // Linux can still expose an empty cmdline when spawn returns. Wait for cat itself.
+    transport.stdin.as_mut().unwrap().write_all(b"!").unwrap();
+    let mut echo = [0];
+    transport
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut echo)
         .unwrap();
     let command = process_command(transport.id());
     req["http_client_pid"] = json!(transport.id());
@@ -770,6 +780,7 @@ fn cli_transcript_fallback_rejects_another_harness_transport() {
     let neutral = handle(&req);
     fs::remove_dir_all(root).unwrap();
 
+    assert_eq!(&echo, b"!");
     assert_eq!(agent_harness(&command.unwrap()), Some("codex"));
     let foreign = foreign.unwrap();
     assert_eq!(foreign["error_code"], "BINDING_REQUIRED", "{foreign}");

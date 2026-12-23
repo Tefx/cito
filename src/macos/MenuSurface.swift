@@ -866,30 +866,22 @@ extension Companion: NSPopoverDelegate {
             previousRoot = row
         }
         renderedScrollHub = targetHub
-        func makeMenuScroll(height: CGFloat) -> NSScrollView {
-            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: height))
-            scroll.drawsBackground = false
-            scroll.hasVerticalScroller = true
-            if let style = scrollerStyle ?? testScrollerStyleOverride { scroll.scrollerStyle = style }
-            // Rows are measured against the viewport before the document is mounted.
-            scroll.tile()
-            return scroll
-        }
         func host(_ view: NSView, id: String) {
             view.identifier = NSUserInterfaceItemIdentifier(id)
             insert(view)
-            guard let scroll = view as? NSScrollView else { return }
-            if let style = scrollerStyle ?? testScrollerStyleOverride, scroll.scrollerStyle != style {
-                scroll.scrollerStyle = style
-                scroll.tile()
-            }
+        }
+        func makeMenuScroll(height: CGFloat, retaining mounted: NSScrollView? = nil) -> NSScrollView {
+            let scroll = mounted ?? NSScrollView()
+            scroll.frame.size = NSSize(width: CitoMetrics.menuWidth, height: height)
+            scroll.drawsBackground = false
+            scroll.hasVerticalScroller = true
+            // Mount and tile before measuring rows, including a retained rename editor.
+            insert(scroll)
+            let style = scrollerStyle ?? testScrollerStyleOverride ?? NSScroller.preferredScrollerStyle
+            if scroll.scrollerStyle != style { scroll.scrollerStyle = style }
+            scroll.tile()
             scroll.layoutSubtreeIfNeeded()
-            let key = "\(id):\(targetHub)"
-            if let offset = menuScrollOffsets[key], let doc = scroll.documentView {
-                let anchoredY = menuScrollAnchors[key].flatMap { anchor in doc.subviews.first { $0.identifier?.rawValue == anchor.rowId }.map { $0.frame.minY + anchor.deltaY } } ?? offset.y
-                scroll.contentView.scroll(to:NSPoint(x:max(0,min(offset.x,doc.frame.width-scroll.contentSize.width)),y:max(0,min(anchoredY,doc.frame.height-scroll.contentSize.height))))
-                scroll.reflectScrolledClipView(scroll.contentView)
-            }
+            return scroll
         }
         func hostRows(_ rows: [(id: String, view: NSView)], in scroll: NSScrollView?, id: String) {
             guard let scroll else {
@@ -904,10 +896,13 @@ extension Companion: NSPopoverDelegate {
                 for row in doc.subviews where row !== editingRow { row.removeFromSuperview() }
                 doc.frame = frame
             } else { doc = FlippedView(frame: frame) }
+            // AppKit can retile the clip view again when the popover enters its window.
+            doc.autoresizingMask = [.width]
             var y: CGFloat = 0
             var previous: NSView?
             for (id, row) in rows {
                 row.identifier = NSUserInterfaceItemIdentifier(id)
+                row.autoresizingMask.insert(.width)
                 row.frame.origin.y = y
                 if row.superview !== doc {
                     if let previous { doc.addSubview(row, positioned: .above, relativeTo: previous) }
@@ -917,8 +912,15 @@ extension Companion: NSPopoverDelegate {
                 previous = row
                 y += row.frame.height
             }
+            scroll.identifier = NSUserInterfaceItemIdentifier(id)
             if scroll.documentView !== doc { scroll.documentView = doc }
-            host(scroll, id: id)
+            scroll.layoutSubtreeIfNeeded()
+            let key = "\(id):\(targetHub)"
+            if let offset = menuScrollOffsets[key] {
+                let anchoredY = menuScrollAnchors[key].flatMap { anchor in doc.subviews.first { $0.identifier?.rawValue == anchor.rowId }.map { $0.frame.minY + anchor.deltaY } } ?? offset.y
+                scroll.contentView.scroll(to:NSPoint(x:max(0,min(offset.x,doc.frame.width-scroll.contentSize.width)),y:max(0,min(anchoredY,doc.frame.height-scroll.contentSize.height))))
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }
         }
         let header = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 40))
         let brand = textLabel("Cito", .zero, size: CitoMetrics.primaryText, weight: .semibold)
@@ -1233,9 +1235,8 @@ extension Companion: NSPopoverDelegate {
         }
         // End the resting viewport on a mounted session boundary.
         // Switch between inline and scrolled containment only after editing ends.
-        let activeScroll = retainedRoot == nil && heights.reduce(0, +) > viewportHeight
-            ? makeMenuScroll(height: viewportHeight) : retainedScroll
-        activeScroll?.frame.size.height = viewportHeight
+        let needsScroll = retainedRoot == nil ? heights.reduce(0, +) > viewportHeight : retainedScroll != nil
+        let activeScroll = needsScroll ? makeMenuScroll(height: viewportHeight, retaining: retainedScroll) : nil
         let activeWidth = activeScroll?.contentSize.width ?? CitoMetrics.menuWidth
         // Reserve the system's legacy scrollbar before sizing rows. On SDKs
         // where legacy chrome takes 17pt instead of 15pt, give back the extra
@@ -1277,6 +1278,7 @@ extension Companion: NSPopoverDelegate {
             let path = textLabel(detail, NSRect(x: titleX, y: CitoMetrics.inlineGap, width: textWidth, height: 0),
                 size: CitoMetrics.supportingText, color: CitoPalette.Status.neutral.textColor)
             let titleY = path.frame.maxY + CitoMetrics.inlineGap
+            path.autoresizingMask.insert(.width)
             path.identifier = NSUserInterfaceItemIdentifier("session_detail:\(id)")
             path.showMenuOverflow(fullDetail)
             row.addSubview(path)
@@ -1290,6 +1292,7 @@ extension Companion: NSPopoverDelegate {
                     field.focusRingType = .none
                     field.bezelStyle = .roundedBezel
                     field.cell?.usesSingleLineMode = true
+                    field.autoresizingMask.insert(.width)
                     field.identifier = NSUserInterfaceItemIdentifier("rename_field:\(id)")
                     field.setAccessibilityLabel("Conversation title")
                     field.delegate = self
@@ -1543,6 +1546,7 @@ extension Companion: NSPopoverDelegate {
                 let groupTitle = "\(visual.name) · \(items.count) \(noun)"
                 let groupRow = NSView(frame: NSRect(x: 0, y: 0, width: candidateWidth, height: groupHeight))
                 let groupControl = MenuControl(groupTitle, frame: NSRect(x: CitoMetrics.menuInset, y: 2, width: candidateWidth - 2 * CitoMetrics.menuInset, height: 24), radius: 6)
+                groupControl.autoresizingMask.insert(.width)
                 groupControl.identifier = NSUserInterfaceItemIdentifier("toggle_group:\(harness)")
                 groupControl.setAccessibilityLabel(visual.tier == "experimental" ? "\(groupTitle) (Experimental)" : groupTitle)
                 groupControl.style = .subtleHeader
@@ -1559,6 +1563,7 @@ extension Companion: NSPopoverDelegate {
                 groupControl.addSubview(badge)
                 groupControl.label.font = .systemFont(ofSize: CitoMetrics.supportingBodyText, weight: .semibold)
                 groupControl.label.alignment = .left
+                groupControl.label.autoresizingMask.insert(.width)
                 groupControl.label.lineBreakMode = .byTruncatingMiddle
                 let labelHeight = groupControl.label.measuredIntrinsicHeight
                 groupControl.label.frame = NSRect(x: 34, y: floor((groupControl.bounds.height - labelHeight) / 2),
@@ -1592,6 +1597,8 @@ extension Companion: NSPopoverDelegate {
                                                  size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
                         let info = textLabel(candidateTitle, NSRect(x: 46, y: location.frame.maxY + CitoMetrics.inlineGap, width: textWidth, height: 0),
                                              size: CitoMetrics.rowText, weight: .medium)
+                        location.autoresizingMask.insert(.width)
+                        info.autoresizingMask.insert(.width)
                         location.lineBreakMode = .byTruncatingMiddle
                         location.identifier = NSUserInterfaceItemIdentifier("candidate_cwd:\(c.controlID)")
                         row.addSubview(location)
@@ -1601,6 +1608,7 @@ extension Companion: NSPopoverDelegate {
                         if let hintText {
                             let hint = textLabel(hintText, NSRect(x: 46, y: CitoMetrics.inlineGap, width: textWidth, height: hintHeight),
                                                  size: CitoMetrics.supportingText, color: CitoPalette.warningText)
+                            hint.autoresizingMask.insert(.width)
                             hint.maximumNumberOfLines = 0; hint.lineBreakMode = .byWordWrapping; hint.cell?.wraps = true
                             info.showMenuOverflow()
                             location.showMenuOverflow(c.cwd + branchSuffix)
@@ -1608,6 +1616,7 @@ extension Companion: NSPopoverDelegate {
                             row.addSubview(hint)
                             guard let command = c.reloadCommand(in: map) else { continue }
                             let reload = MenuControl(command, frame: NSRect(x: actionRight - reloadWidth, y: floor((rowHeight-22)/2), width: reloadWidth, height: 22), leadingSymbol: "doc.on.doc", paddingX: actionPadding)
+                            reload.autoresizingMask.insert(.minXMargin)
                             reload.reservedTitles = [(command, "doc.on.doc"), ("✓ Copied", nil)]
                             reload.label.font = reloadFont; reload.layoutContents()
                             let reloadID = "reload:\(c.controlID)"
