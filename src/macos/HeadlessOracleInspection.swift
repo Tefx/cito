@@ -86,6 +86,9 @@ extension Companion {
             let id = name(label)
             if label.maximumNumberOfLines == 1, label.lineBreakMode == .byTruncatingTail,
                id.hasPrefix("settings_channel_detail:") || id == "host_hub_error" || id == "inbox_control_summary" { return hasTooltip }
+            if id.hasPrefix("fleet_device_name:") {
+                return label.lineBreakMode == .byTruncatingMiddle && label.toolTip == label.stringValue
+            }
             if id == "inbox_control_title" || isDataRow(label) || id == "hub_oidc_discovery_summary" { return hasTooltip }
             let title = label.stringValue
             return label.identifier?.rawValue == "settings_hub_name:\(title)" &&
@@ -177,6 +180,16 @@ extension Companion {
             var contrast: CGFloat?
             var placeholderContrast: CGFloat?
             var focusContrast: CGFloat?
+            var controlBorderContrast: CGFloat?
+            if visible, enabled, let control = view as? MenuControl, control.superview is ApprovalCardView {
+                controlBorderContrast = control.layer.flatMap { layer in
+                    guard layer.borderWidth > 0, let color = layer.borderColor.flatMap(NSColor.init(cgColor:)) else { return nil }
+                    return contrastRatio(color, over: base, opacity: opacity, in: control.effectiveAppearance)
+                }
+                if (controlBorderContrast ?? 0) < 3 {
+                    lowContrastLabels.append("\(name(control)): approval control outline \(controlBorderContrast ?? 0)")
+                }
+            }
             if visible, enabled, let control = view as? MenuControl, let ring = control.exteriorFocusRing,
                let color = ring.borderColor.flatMap(NSColor.init(cgColor:)), ring.frame.insetBy(dx: ring.borderWidth, dy: ring.borderWidth).contains(control.bounds) {
                 focusContrast = contrastRatio(color, over: base, opacity: opacity, in: view.effectiveAppearance)
@@ -246,6 +259,20 @@ extension Companion {
                     settingsHubRows.first(where: { $0.name == hub && $0.enabled })
                 } ?? (id == "menu_account_status" ? hubs.first(where: { $0.name == effectiveTargetHub }) : nil)
                 var text = withoutHubSpan(text, in: view)
+                let owner = (view.superview as? MenuControl) ?? view
+                switch (name(owner), text) {
+                case ("directory_pin", "Pin Session"), ("directory_pin", "Unpin Session"),
+                     ("directory_stop", "Stop Session"), ("directory_check_trust", "Check Trusted Manager Status"):
+                    return false
+                default: break
+                }
+                if id == "directory_trusted_manager", let details = stripPrefix("Trusted Manager\n", from: text) {
+                    text = details
+                }
+                if view is NSTextField, view.superview is ApprovalCardView, text.hasPrefix("Session: ") {
+                    // This field identifies the requested target, not a control or error code.
+                    return false
+                }
                 if id == "host_name_env_override" {
                     // An actionable setting name, not an error code.
                     text = text.replacingOccurrences(of: "CITO_HOST_NAME", with: "Host Name")
@@ -745,8 +772,14 @@ extension Companion {
                 "height": view.frame.height, "x": view.frame.origin.x, "y": view.frame.origin.y,
                 "radius": view.layer?.cornerRadius ?? 0, "hidden": !visible,
                 "children": childViews.map { project($0, visible: visible, background: surface, opacity: opacity, enabled: enabled) }]
+            if view is ApprovalCardView {
+                result["in_viewport"] = !view.visibleRect.isEmpty
+                result["window_visible"] = view.window?.isVisible == true
+                result["window_unoccluded"] = view.window?.occlusionState.contains(.visible) == true
+            }
             if let effect=view as? NSVisualEffectView { result["material"]=effect.material.rawValue }
             if let focusContrast { result["focus_contrast"] = focusContrast }
+            result["control_border_contrast"] = controlBorderContrast
             result["contrast"] = contrast
             result["placeholder_contrast"] = placeholderContrast
             if let hubName = stripPrefix("settings_hub_status_dot:", from: name(view)), let dot = view as? SurfaceView,
@@ -785,10 +818,15 @@ extension Companion {
                 result["selected_id"] = bar.selected?.identifier?.rawValue
             }
             if view is InventoryPicker || view is MenuControl || view is DirectoryPeerCellView, let menu = view.menu {
-                result["options"] = menu.items.map { item -> [String: Any] in
-                    ["id": item.identifier?.rawValue ?? item.title, "title": item.title, "tooltip": item.toolTip ?? "",
-                     "accessibility_help": item.accessibilityHelp() ?? "", "enabled": item.isEnabled, "state": item.state.rawValue]
+                func options(_ menu: NSMenu) -> [[String: Any]] {
+                    menu.items.map { item in
+                        var option: [String: Any] = ["id": item.identifier?.rawValue ?? item.title, "title": item.title, "tooltip": item.toolTip ?? "",
+                            "accessibility_help": item.accessibilityHelp() ?? "", "enabled": item.isEnabled, "state": item.state.rawValue]
+                        option["options"] = item.submenu.map(options)
+                        return option
+                    }
                 }
+                result["options"] = options(menu)
             }
             if let picker = view as? InventoryPicker {
                 result["kind"] = "popup"
@@ -986,7 +1024,15 @@ extension Companion {
         checkHitTests(menuRoot, root: menuRoot, surface: "menu")
         if let root = settingsInteractionWindow?.contentView { checkHitTests(root,root:root,surface:"settings") }
         if let root = directoryInteractionWindow?.contentView { checkHitTests(root,root:root,surface:"directory") }
-        let items = menuRoot.subviews.map { project($0) }
+        let menuScroll = menuRoot.enclosingScrollView
+        let menuTree = menuScroll.map { project($0) }
+        let items = (menuTree?["children"] as? [[String: Any]]) ?? menuRoot.subviews.map { project($0) }
+        let scrollState = menuTree?.filter { $0.key != "children" }
+        func verticalScrollOwners(_ view: NSView) -> Int {
+            guard !view.isHidden else { return 0 }
+            let ownsScroll = (view as? NSScrollView)?.hasVerticalScroller == true
+            return (ownsScroll ? 1 : 0) + view.subviews.reduce(0) { $0 + verticalScrollOwners($1) }
+        }
         var directoryItems = directoryPanel?.contentView.map { [project($0)] } ?? []
         if let alert = testWorkspaceSheet?.alert, let rootView = alert.window.contentView {
             var root = project(rootView)
@@ -1065,6 +1111,8 @@ extension Companion {
         let snapshot: [String: Any] = ["items": items, "tight_padding": tightPadding, "non_anchored_action_bars": nonAnchoredActionBars, "truncated_labels": truncatedLabels, "overlapping_siblings": overlappingSiblings, "clipped_views": clippedViews, "icon_alpha": probes, "count": uniqueSessionCount(for: effectiveTargetHub),
             "home_basename": (NSHomeDirectory() as NSString).lastPathComponent,
             "rename_field_identity": renameField.map { String(describing:ObjectIdentifier($0)) } ?? "",
+            "menu_scroll": scrollState as Any? ?? NSNull(),
+            "menu_vertical_scroll_owners": menuScroll.map(verticalScrollOwners) ?? 0,
             "popover_shown": menuPopover.isShown,
             "popover_behavior": menuPopover.behavior.rawValue,
             "menu_responder": (menuRoot.window?.firstResponder as? NSView)?.identifier?.rawValue ?? "",

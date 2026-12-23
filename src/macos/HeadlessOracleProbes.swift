@@ -87,15 +87,25 @@ extension Companion {
         }
         if op == "test_tile_scroll_views" {
             let style: NSScroller.Style = object["style"] as? String == "overlay" ? .overlay : .legacy
-            // Save the override before any dirty or not-yet-open surface mounts.
-            testScrollerStyleOverride = style
-            let readerScroll: NSScrollView? = workspaceView.flatMap { findView(in: $0.reader, id: "reader_body_scroll") }
-            for scroll in [directoryScrollView, readerScroll].compactMap({ $0 }) {
+            func retile(_ scroll: NSScrollView) {
                 scroll.scrollerStyle = style
                 scroll.tile()
                 scroll.layoutSubtreeIfNeeded()
             }
-            workspaceView?.reader.layoutReader()
+            if object["surface"] as? String == "menu" {
+                if let scroll = menuPopover.rows.enclosingScrollView { retile(scroll) }
+                return true
+            }
+            // Save the override before any dirty or not-yet-open surface mounts.
+            testScrollerStyleOverride = style
+            let readerScroll: NSScrollView? = workspaceView.flatMap { findView(in: $0.reader, id: "reader_body_scroll") }
+            for scroll in [directoryScrollView, readerScroll].compactMap({ $0 }) { retile(scroll) }
+            if object["surface"] as? String == "directory", let root = workspaceView {
+                for scroll in [root.inspector, root.composerScroll, root.approvals] { retile(scroll) }
+                layoutWorkspaceChrome(reconcileEmptyState: false)
+            } else {
+                workspaceView?.reader.layoutReader()
+            }
             rebuildSettingsPanel(preservingEditor: true, scrollerStyle: style)
             renderingForInspection = true
             defer { renderingForInspection = false }

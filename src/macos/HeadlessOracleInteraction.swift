@@ -44,7 +44,7 @@ extension Companion {
                 }
                 for child in view.subviews { scroll(child) }
             }
-            for root in [menuPopover.rows, directoryPanel?.contentView].compactMap({ $0 }) { scroll(root) }
+            for root in [menuPopover.contentViewController?.view, directoryPanel?.contentView].compactMap({ $0 }) { scroll(root) }
             return true
         }
         if op == "test_resize_settings_scroll", let width = object["width"] as? CGFloat,
@@ -371,6 +371,38 @@ extension Companion {
                 if let root = window.contentView, root.hitTest(picker.convert(point, to: root.superview)) === picker {
                     picker.scrollWheel(with: event)
                 }
+            }
+            return true
+        }
+        if op == "test_menu_command", let id = object["id"] as? String, let path = object["path"] as? [String],
+           let control: NSControl = findView(in: menuPopover.rows, id: id), control.isEnabled,
+           !control.isHiddenOrHasHiddenAncestor, menuPopover.isShown {
+            var menu = control.menu
+            for (index, title) in path.enumerated() {
+                guard let item = menu?.item(withTitle: title), item.isEnabled else { return true }
+                if index == path.count - 1, let action = item.action {
+                    NSApp.sendAction(action, to: item.target, from: item)
+                }
+                menu = item.submenu
+            }
+            return true
+        }
+        if op == "test_directory_pointer_menu", let id = object["id"] as? String, let table = directoryTableView,
+           let row = (0..<table.numberOfRows).first(where: { row in
+               guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) else { return false }
+               return (cell as? DirectoryPeerCellView)?.inspectionId == id || findView(in: cell, id: id, as: NSView.self) != nil
+           }) {
+            table.scrollRowToVisible(row)
+            table.layoutSubtreeIfNeeded()
+            let rect = table.visibleRect.intersection(table.rect(ofRow: row))
+            guard !rect.isEmpty, let event = mouseEvent(.rightMouseDown, in: table, at: NSPoint(x: rect.midX, y: rect.midY)) else { return true }
+            // Ask the actual table for the contextual menu without starting AppKit's tracking loop.
+            let menu = table.menu(for: event)
+            let snapshot: [String: Any] = ["titles": menu?.items.map(\.title) as Any? ?? NSNull(),
+                                           "clicked_row": row, "selected_row": table.selectedRow]
+            diagnostic("directory-pointer-menu " + String(decoding: try! JSONSerialization.data(withJSONObject: snapshot), as: UTF8.self))
+            if let title = object["title"] as? String, let item = menu?.item(withTitle: title), item.isEnabled, let action = item.action {
+                NSApp.sendAction(action, to: item.target, from: item)
             }
             return true
         }

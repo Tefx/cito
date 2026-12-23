@@ -3205,6 +3205,398 @@ fn add_hub_errors_wrap_below_fields_and_above_actions() {
 }
 
 #[test]
+fn menu_rail_keeps_fixed_controls_and_drives_nested_visibility() {
+    for (style, raw_style, from, to, title) in [
+        ("overlay", 1, "self", "workspace", "Everyone"),
+        ("legacy", 0, "workspace", "self", "Only Me"),
+    ] {
+        let (f, p) = ui_fixture();
+        let mut frame = state();
+        frame["listeners"][0]["scope"] = json!(from);
+        let name = "A long device hostname ".repeat(12).trim().to_owned();
+        let mut remote = peer("long-host");
+        remote["host_id"] = json!("long-host");
+        remote["host_name"] = json!(name);
+        remote["is_self_principal"] = json!(true);
+        frame["remote_fleet_fixture"] = json!([remote]);
+        send_ui_fixture(&f, p, frame.clone());
+        f.send(p, json!({"op":"test_menu_open"}));
+        f.send(
+            p,
+            json!({"op":"test_tile_scroll_views","surface":"menu","style":style}),
+        );
+        let width = |view: &Value, key: &str| view[key].as_f64().unwrap();
+        for appearance in ["light", "dark"] {
+            let screen = inspect_as(&f, p, Some(appearance));
+            assert_eq!(screen["menu_scroll"]["width"], 340);
+            assert_eq!(screen["menu_scroll"]["scroller_style"], raw_style);
+            let label = screen.menu("fleet_device_name:long-host");
+            assert_eq!(label["tooltip"], name);
+            assert!(width(&label, "label_measured_width") > width(&label, "label_width"));
+            let mut right = width(&label, "x") + width(&label, "width");
+            for control in ["count", "status", "auto", "options"] {
+                let view = screen.menu(&format!("fleet_device_{control}:long-host"));
+                assert!(width(&view, "x") > right, "{style} {appearance} {control}");
+                if control != "options" {
+                    assert!(width(&view, "label_measured_width") <= width(&view, "label_width"));
+                }
+                right = width(&view, "x") + width(&view, "width");
+            }
+            assert_eq!(right, 328.0);
+        }
+        let mut reached = false;
+        for _ in 0..20 {
+            f.send(p, json!({"op":"test_tab","surface":"menu"}));
+            if inspect_mounted(&f, p)["menu_responder"] == "fleet_device_picker" {
+                reached = true;
+                break;
+            }
+        }
+        assert!(
+            reached,
+            "Device picker not in the native key loop ({style})"
+        );
+        let visibility = inspect(&f, p).menu(SESSION_MORE).option("Visibility");
+        for (id, label) in [("self", "Only Me"), ("workspace", "Everyone")] {
+            let choice = visibility.option(id);
+            assert_eq!(choice["title"], label);
+            assert_eq!(choice["state"], i32::from(id == from));
+        }
+        f.send(
+            p,
+            json!({"op":"test_menu_command","id":SESSION_MORE,"path":["Visibility",title]}),
+        );
+        let change = latest(&f, p, "set_scope");
+        assert_eq!(change["scope"], to);
+        assert_eq!(change["listener_id"], frame["listeners"][0]["listener_id"]);
+    }
+}
+
+fn approval_workspace_fixture() -> (Fixture, usize) {
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    let authority = json!({"hub":"personal","instance":"slot-1","endpoint":"local://",
+        "epoch":1,"principal_id":"alice","auth_mode":"none"});
+    frame["hubs"][0]["action_authority"] = authority.clone();
+    frame["hubs"][0]["can_manage_trust"] = json!(true);
+    frame["hubs"][0]["established"] = json!(true);
+    let expires = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 55_000;
+    frame["pending_approvals"] = json!([{"hub":"personal","hub_authority":authority,
+        "command":{"kind":"node","action":"rename","listener_id":"review","title":"Review"},
+        "target":{"kind":"node","listener_id":"review","revision":1},"consequence":"Rename the selected agent.",
+        "settlement":{"approval_id":"review-approval","decision_status":"pending","execution_status":"not_executed",
+            "grant_status":"unchanged","expires_at_ms":expires}}]);
+    send_ui_fixture(&f, p, frame);
+    (f, p)
+}
+
+fn open_approval_inbox(f: &Fixture, p: usize) {
+    control(f, p, "open_activity");
+    send_fixture(
+        f,
+        p,
+        json!({"op":"directory","peers":[],"activity":[{
+        "hub":"personal","signal_id":"message","listener_id":"inbox","from_user":"bob","from_host_name":"Desktop",
+        "target_harness":"human","target_title":"Inbox","message":"Review the draft.",
+        "created_at":"2030-01-01T00:00:00Z","unread":true}]}),
+    );
+}
+
+#[test]
+fn workspace_keyboard_breakpoints_and_approval_geometry_matrix() {
+    let (f, p) = approval_workspace_fixture();
+    control(&f, p, "open_directory");
+    let mut row = peer("review");
+    row["copy_address"] = json!("personal:bob/review#abcd");
+    let resize = |width| {
+        f.send(
+            p,
+            json!({"op":"test_resize_panel","width":width,"height":560}),
+        )
+    };
+    let key = |character, key_code, modifiers: &[&str]| {
+        f.send(
+            p,
+            json!({"op":"test_key_event",
+        "surface":"directory","character":character,"key_code":key_code,"modifiers":modifiers}),
+        )
+    };
+    let focus = |id| f.send(p, json!({"op":"test_focus_field","id":id}));
+    let appearances = ["light", "dark"];
+    for (style, raw_style) in [("overlay", 1), ("legacy", 0)] {
+        f.send(
+            p,
+            json!({"op":"test_tile_scroll_views","surface":"directory","style":style}),
+        );
+        control(&f, p, "dir_mode:directory");
+        send_fixture(&f, p, json!({"op":"directory","peers":[row]}));
+        for width in [480, 600, 720, 760] {
+            resize(width);
+            control(&f, p, "dir_peer:personal:review");
+            let list = inspect(&f, p);
+            assert_eq!(list.directory("directory_panel")["width"], width);
+            assert_eq!(list.directory("directory_inspector")["hidden"], width < 600);
+            focus("directory_table");
+            f.send(p, json!({"op":"test_clipboard","text":"Before Copy"}));
+            key("\r", 36, &[]);
+            assert_eq!(inspect(&f, p)["clipboard"], row["copy_address"]);
+            key("i", 34, &["command"]);
+            for appearance in appearances {
+                let detail = inspect_as(&f, p, Some(appearance));
+                assert_eq!(detail.directory("directory_scroll")["hidden"], width < 600);
+                assert_eq!(detail.directory("directory_inspector")["hidden"], false);
+                assert_eq!(
+                    detail.directory("directory_inspector")["scroller_style"],
+                    raw_style
+                );
+            }
+            if width < 600 {
+                control(&f, p, "directory_inspector_back");
+                control(&f, p, "directory_inspect");
+                assert_eq!(inspect(&f, p).directory("directory_scroll")["hidden"], true);
+                control(&f, p, "directory_inspector_back");
+            }
+            focus("directory_table");
+            key("\r", 36, &["shift"]);
+            let composed = inspect(&f, p);
+            assert!(composed["field_editors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|editor| editor["id"] == "composer_input"));
+            assert_eq!(f.frames_for(p, "send_signal").count(), 0);
+            f.send(p, json!({"op":"test_end_editing"}));
+        }
+        open_approval_inbox(&f, p);
+        for width in [480, 600, 720, 760] {
+            resize(width);
+            control(&f, p, "activity_row:personal:message");
+            focus("approval_approve");
+            for appearance in appearances {
+                let detail = inspect_as(&f, p, Some(appearance));
+                let card = detail.directory("approval_card");
+                let approval_pane = detail.directory("inbox_approvals");
+                let reader = detail.directory("message_reader");
+                assert_eq!(detail.directory("directory_scroll")["hidden"], width < 720);
+                assert_eq!(reader["hidden"], false, "{width} {style} {appearance}");
+                assert_eq!(approval_pane["scroller_style"], raw_style);
+                assert!(nodes(&approval_pane["children"]).contains(&card));
+                assert!(!nodes(&reader["children"])
+                    .iter()
+                    .any(|view| view["id"] == "approval_card"));
+                assert!(nodes(&card["children"])
+                    .iter()
+                    .any(|view| view["text"] == "Session: review"));
+                let clock = detail.directory("approval_countdown");
+                assert!(clock["text"].as_str().unwrap().starts_with("Expiring soon"));
+                assert!(
+                    clock["contrast"].as_f64().unwrap() >= 4.5,
+                    "{width} {style} {appearance}"
+                );
+                let button = detail.directory("approval_approve");
+                assert_eq!(button["focused"], true);
+                for metric in ["focus_contrast", "control_border_contrast"] {
+                    assert!(
+                        button[metric].as_f64().is_some_and(|ratio| ratio >= 3.0),
+                        "{metric}: {width} {style} {appearance} {button}"
+                    );
+                }
+            }
+        }
+    }
+    assert_hidden_approval_clock(&f, p);
+}
+
+fn assert_hidden_approval_clock(f: &Fixture, p: usize) {
+    f.send(
+        p,
+        json!({"op":"test_workspace_window_visibility","visible":false}),
+    );
+    let hidden = inspect_mounted(f, p);
+    let initial = hidden.directory("approval_countdown");
+    assert_eq!(hidden.directory("approval_card")["window_visible"], false);
+    assert!(initial["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("Expiring soon"));
+    // Allow two clock intervals to pass without rebuilding or preparing offscreen.
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    let after = inspect_mounted(f, p).directory("approval_countdown");
+    for key in ["instance", "text"] {
+        assert_eq!(initial[key], after[key], "{key}");
+    }
+}
+
+#[test]
+#[ignore = "Requires an unlocked Mac desktop for AppKit window occlusion"]
+fn visible_approval_clock_ticks_in_place_and_stops_when_the_window_hides() {
+    let _desktop = desktop_serial();
+    let _process = desktop_process_lock();
+    let (f, p) = approval_workspace_fixture();
+    open_approval_inbox(&f, p);
+    // Exercise the live one-second timer, not a direct countdown refresh. Keep
+    // the card in the visible scroll slice and retain its focused action.
+    f.send(
+        p,
+        json!({"op":"test_scroll","id":"inbox_approvals","offset":1000}),
+    );
+    f.send(
+        p,
+        json!({"op":"test_workspace_window_visibility","visible":true}),
+    );
+    f.send(p, json!({"op":"test_focus_field","id":"approval_approve"}));
+    let shown = inspect_mounted(&f, p);
+    assert_eq!(shown.directory("approval_card")["window_visible"], true);
+    assert_eq!(shown.directory("approval_card")["in_viewport"], true);
+    let initial_label = shown.directory("approval_countdown");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    let ticked = loop {
+        let sample = inspect_mounted(&f, p);
+        if sample.directory("approval_countdown")["text"] != initial_label["text"] {
+            break sample;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Native countdown stalled: {}",
+            sample.directory("approval_card")
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    assert_eq!(ticked.directory("approval_card")["window_unoccluded"], true);
+    for id in [
+        "approval_card",
+        "approval_countdown",
+        "approval_status",
+        "approval_approve",
+    ] {
+        for key in ["instance", "x", "y", "width", "height"] {
+            assert_eq!(
+                shown.directory(id)[key],
+                ticked.directory(id)[key],
+                "{id}.{key}"
+            );
+        }
+    }
+    assert_eq!(ticked.directory("approval_approve")["focused"], true);
+    assert_hidden_approval_clock(&f, p);
+}
+
+#[test]
+fn settings_hub_management_drawer_and_form_stay_in_the_keyboard_matrix() {
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    let f = Fixture::new(json!({"default_hub":"work","hubs":{
+        "local":{"url":"local://"},"work":{"url":format!("http://127.0.0.1:{port}"),"user":"local"}
+    }}));
+    let rpc = |op, mut input: Value| {
+        input["op"] = json!(op);
+        let (status, body) = http(port, "/v1/rpc", Some(&input));
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["ok"], true, "{body}");
+        body["result"].clone()
+    };
+    rpc("management_policy", json!({"policy":"ask"}));
+    let principal = cito_native::core::identity::principal("local");
+    let principal = principal["principal_id"].as_str().unwrap();
+    let register = |session| {
+        let listener = cito_native::core::identity::listener_id(principal, "agent", session);
+        let public = cito_native::core::identity::public_listener_id("local", &listener);
+        rpc(
+            "kv_create",
+            json!({"key":listener,"data":{"listener_id":listener,"public_id":public,"principal_id":principal,
+            "owner_user":"local","harness":"agent","session_id":session,"scope":"workspace","state":"ACTIVE",
+            "channels":{"desk:agent":{"state":"ACTIVE","host_id":"desk","host_name":"Desk","owner_token":"fixture-owner","binding_generation":1}}}}),
+        );
+        listener
+    };
+    let target = register("target");
+    let requester = register("manager");
+    let approval = rpc(
+        "node_control",
+        json!({"idempotency_key":"review",
+        "caller":{"kind":"native","listener_id":requester,"host_id":"desk","owner_token":"fixture-owner"},
+        "command":{"kind":"node","action":"rename","listener_id":target,"title":"Review"}}),
+    );
+    let grant = rpc(
+        "approval_decide",
+        json!({"approval_id":approval["approval_id"],"decision":"trust"}),
+    );
+    assert_eq!(grant["grant_status"], "granted");
+    let mut relay = RelayLoop::new(&f);
+    let p = relay.ui;
+    f.send(p, json!({"op":"test_open_panel","surface":"settings"}));
+    relay.control("settings_tab:hubs");
+    relay.until(|s| s.settings("hub_options:work").is_object());
+    let count = "hub_grant_count:work";
+    let edit = "edit_hub_policy:work";
+    let revoke = "revoke_hub_grants:work";
+    let track = "settings_hub_management_track";
+    let selected = "settings_hub_management:ask";
+    for (style, raw_style) in [("legacy", 0), ("overlay", 1)] {
+        f.send(p, json!({"op":"test_tile_scroll_views","style":style}));
+        for width in [480, 600, 720, 760] {
+            f.send(
+                p,
+                json!({"op":"test_resize_panel","surface":"settings","width":width,"height":420}),
+            );
+            relay.control("hub_options:work");
+            relay.until(|s| s.settings(count)["text"] == "Active Trusted Managers: 1");
+            f.send(p, json!({"op":"test_focus_field","id":edit}));
+            for appearance in ["light", "dark"] {
+                let drawer = inspect_as(&f, p, Some(appearance));
+                assert_eq!(
+                    drawer.settings("settings_hubs_tab")["scroller_style"],
+                    raw_style
+                );
+                assert_eq!(
+                    drawer.settings("hub_management_policy:work")["text"],
+                    "Agent Management: Ask"
+                );
+                assert_eq!(drawer.settings(count)["text"], "Active Trusted Managers: 1");
+                assert_eq!(drawer.settings(revoke)["text"], "Revoke All…");
+                assert_eq!(drawer.settings(revoke)["can_become_key_view"], true);
+                let editing = drawer.settings(edit);
+                assert_eq!(editing["text"], "Edit Policy…");
+                assert_eq!(editing["focused"], true);
+                assert!(editing["focus_contrast"]
+                    .as_f64()
+                    .is_some_and(|ratio| ratio >= 3.0));
+            }
+            f.send(
+                p,
+                json!({"op":"test_settings_key","key":"space","via":"responder"}),
+            );
+            for appearance in ["light", "dark"] {
+                let form = inspect_as(&f, p, Some(appearance));
+                let section = form.settings("hub_management_section");
+                assert!(form.settings("add_hub_form")["children"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&section));
+                assert!(
+                    section["y"].as_f64().unwrap() + section["height"].as_f64().unwrap()
+                        <= form.settings("settings_hub_trust_track")["y"]
+                            .as_f64()
+                            .unwrap()
+                );
+                assert_eq!(form.settings(track)["selected_id"], selected);
+                let ask = form.settings(selected);
+                assert_eq!(ask["focused"], true);
+                assert!(ask["focus_contrast"]
+                    .as_f64()
+                    .is_some_and(|ratio| ratio >= 3.0));
+            }
+            relay.control("cancel_add_hub");
+            relay.control("hub_options:work");
+        }
+    }
+}
+
+#[test]
 fn text_and_exterior_keyboard_focus_keep_contrast_in_both_appearances() {
     let (f, p) = ui_fixture();
     let mut frame = state_with_settings(settings());

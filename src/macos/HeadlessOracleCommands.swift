@@ -99,7 +99,12 @@ extension Companion {
             return true
         }
         if op == "test_tab" {
-            let window = object["surface"] as? String == "directory" ? directoryInteractionWindow : settingsInteractionWindow
+            let window: NSWindow?
+            switch object["surface"] as? String {
+            case "menu": window = menuPopover.isShown ? menuPopover.rows.window : nil
+            case "directory": window = directoryInteractionWindow
+            default: window = settingsInteractionWindow
+            }
             let backward = object["backward"] as? Bool == true
             if let sheet = confirmationSheet, window === sheet.alert.window,
                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: backward ? [.shift] : [], timestamp: 0,
@@ -122,6 +127,13 @@ extension Companion {
             } else {
                 openQuickSelect()
             }
+            return true
+        }
+        if op == "test_workspace_window_visibility", let window = directoryPanel, let visible = object["visible"] as? Bool {
+            if visible {
+                window.center()
+                makeEventProbeKey(window)
+            } else { window.orderOut(nil) }
             return true
         }
         if op == "test_resize_panel", let width = object["width"] as? CGFloat, let height = object["height"] as? CGFloat {

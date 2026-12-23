@@ -919,6 +919,64 @@ fn mounted_peer_menu_tracks_hub_policy_without_replacing_the_row() {
 }
 
 #[test]
+fn directory_pointer_context_menu_uses_the_hit_row_without_falling_back() {
+    let (f, p) = ui_fixture();
+    send_ui_fixture(&f, p, state());
+    control(&f, p, "open_directory");
+    let selected = peer("selected");
+    let hit = peer("hit");
+    send_fixture(&f, p, json!({"op":"directory","peers":[selected,hit]}));
+    control(&f, p, "dir_peer:personal:selected");
+    let pointer = |id: &str| {
+        let start = f.with_output(p, true, str::len);
+        f.send(
+            p,
+            json!({"op":"test_directory_pointer_menu","id":id,"title":"Copy Address"}),
+        );
+        let snapshot = inspect(&f, p);
+        let menu = f.with_output(p, true, |output| {
+            output[start..]
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("cito-ui: directory-pointer-menu ")
+                        .map(|payload| serde_json::from_str::<Value>(payload).unwrap())
+                })
+                .unwrap_or_else(|| panic!("No pointer result for {id}"))
+        });
+        (menu, snapshot)
+    };
+    let (other, copied) = pointer("dir_peer:personal:hit");
+    assert_ne!(other["clicked_row"], other["selected_row"]);
+    assert!(other["titles"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("Copy Address")));
+    assert_eq!(copied["clipboard"], hit["display_address"]);
+    assert_eq!(copied["directory_selected_id"], selected["scoped_id"]);
+
+    let (group, after_group) = pointer("dir_section:network");
+    assert_eq!(group["selected_row"], other["selected_row"]);
+    assert_ne!(group["clicked_row"], group["selected_row"]);
+    assert!(
+        group["titles"].is_null(),
+        "Do not show an empty or inherited group menu"
+    );
+    assert_eq!(after_group["clipboard"], hit["display_address"]);
+
+    send_fixture(
+        &f,
+        p,
+        json!({"op":"directory","peers":[],"local_candidates":[{
+        "hub":"personal","harness":"fixture","harness_label":"Fixture","session_id":"local-review",
+        "title":"Local review","cwd":"/workspace","ready_to_listen":true,"needs_reload":false}]}),
+    );
+    let (empty_group, after_empty_group) = pointer("dir_section:network");
+    assert_ne!(empty_group["clicked_row"], empty_group["selected_row"]);
+    assert!(empty_group["titles"].is_null());
+    assert_eq!(after_empty_group["clipboard"], hit["display_address"]);
+}
+
+#[test]
 fn settled_empty_workspace_refits_the_mounted_recovery_control_on_resize() {
     let f = Fixture::new(json!({}));
     f.recording_daemon();

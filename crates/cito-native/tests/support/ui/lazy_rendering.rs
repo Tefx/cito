@@ -160,6 +160,45 @@ fn menu_visibility_defers_views_but_status_updates_and_visibility_ipc_are_immedi
 }
 
 #[test]
+fn menu_reopens_at_the_mounted_outer_scroll_offset() {
+    let (f, p) = ui_fixture();
+    let mut frame = state();
+    frame["remote_fleet_fixture"] = json!((0..60)
+        .map(|index| {
+            let id = format!("device-{index:02}");
+            let mut row = peer(&id);
+            row["host_id"] = json!(id);
+            row["host_name"] = json!(format!("Device {index:02}"));
+            row["is_self_principal"] = json!(true);
+            row
+        })
+        .collect::<Vec<_>>());
+    send_ui_fixture(&f, p, frame);
+    f.send(p, json!({"op":"test_menu_open"}));
+    let opened = inspect(&f, p);
+    assert_eq!(opened["menu_vertical_scroll_owners"], 1);
+    assert_eq!(opened["menu_scroll"]["scroll_required"], true);
+    assert_eq!(opened["menu_scroll"]["content_y"], 0);
+    f.send(
+        p,
+        json!({"op":"test_scroll","id":"menu_scroll","offset":160}),
+    );
+    let scrolled = inspect_mounted(&f, p);
+    assert_snapshot_clean(&scrolled);
+    assert_eq!(scrolled["menu_scroll"]["content_y"], 160);
+    f.send(p, json!({"op":"test_menu_close"}));
+    assert_eq!(inspect_mounted(&f, p)["popover_shown"], false);
+    f.send(p, json!({"op":"test_menu_open"}));
+    let reopened = inspect_mounted(&f, p);
+    assert_snapshot_clean(&reopened);
+    assert_eq!(reopened["menu_vertical_scroll_owners"], 1);
+    assert_eq!(
+        reopened["menu_scroll"]["content_y"],
+        scrolled["menu_scroll"]["content_y"]
+    );
+}
+
+#[test]
 fn closed_settings_reselects_disabled_hub_without_reopening_discovery() {
     let (f, p) = ui_fixture();
     let frame = state_with_settings(settings());
