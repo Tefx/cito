@@ -1,5 +1,6 @@
 //! Session attribution, enrollment, title changes and retirement.
 use super::*;
+use crate::core::transport::HubClient;
 
 pub(in crate::core::daemon) fn default_session_title(
     caller: &Value,
@@ -334,6 +335,15 @@ impl HubAccess {
         // Do not rewrite binding metadata after releasing registration authority.
         let slot = self.slot(hub)?;
         let _ = slot.directory();
+        Ok(self.listen_receipt(slot, result))
+    }
+
+    pub(in crate::core::daemon) fn listen_receipt(
+        &self,
+        slot: &HubClient,
+        mut result: Value,
+    ) -> Value {
+        let hub = &slot.name;
         result["trust"] = json!(crate::core::state::effective_trust(
             string(&slot.config, "url"),
             Some(0),
@@ -348,7 +358,7 @@ impl HubAccess {
             &slot.identity,
         ));
         result["listener_id"] = json!(self.scoped(hub, string(&result, "listener_id")));
-        Ok(result)
+        result
     }
 
     pub(in crate::core::daemon) fn session_hubs(

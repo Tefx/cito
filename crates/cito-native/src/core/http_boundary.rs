@@ -169,6 +169,7 @@ error_codes! {
     Conflict => "CONFLICT", 400;
     ControlRevisionConflict => "CONTROL_REVISION_CONFLICT", 409;
     DestinationInUse => "DESTINATION_IN_USE", 400;
+    DeviceUpgradeRequired => "DEVICE_UPGRADE_REQUIRED", 400;
     Forbidden => "FORBIDDEN", 403;
     ForbiddenTargetScope => "FORBIDDEN_TARGET_SCOPE", 403;
     HubDisabled => "HUB_DISABLED", 400;

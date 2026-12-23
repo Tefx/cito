@@ -1,5 +1,6 @@
 //! Transactional Hub control. Only committed mutations produce invalidation hints.
 use super::*;
+use crate::core::http_boundary::{legacy_hub_error, ErrorCode};
 use crate::core::lease::attachment_availability;
 use crate::core::management::*;
 use ureq::serde::{self, Deserialize, Serialize};
@@ -381,10 +382,15 @@ pub(super) fn stop_revision(
 ) -> Result<Option<i64>, String> {
     Ok(attachment_control(c, reg, host)?["stop_revision"].as_i64())
 }
-fn clear_stop(c: &Connection, reg: &Value, host: &str, expected: i64) -> Result<(), String> {
+fn restore_manual(
+    c: &Connection,
+    reg: &Value,
+    host: &str,
+    expected: Option<i64>,
+) -> Result<(), String> {
     let mut args = attachment_key(reg, host).to_vec();
     args.extend([json!(expected), json!(next_revision(c)?)]);
-    if c.execute("UPDATE hub_attachment_control SET stop_revision=NULL,listen_mode='manual',revision=?6 WHERE principal_id=?1 AND harness=?2 AND session_id=?3 AND host_id=?4 AND stop_revision=?5",&args)? != 1 {
+    if c.execute("UPDATE hub_attachment_control SET stop_revision=NULL,listen_mode='manual',revision=?6 WHERE principal_id=?1 AND harness=?2 AND session_id=?3 AND host_id=?4 AND stop_revision IS ?5",&args)? != 1 {
         return Err(STALE.into());
     }
     Ok(())
@@ -430,23 +436,32 @@ pub(super) fn guard_native_write(
                 .collect::<serde_json::Map<_, _>>()
         };
         let prior_siblings = siblings(previous);
+        // Retained siblings keep their routes, but only active leases pin the
+        // shared generation (the same rule as native registration).
+        let now = now_ms() as u64;
         if siblings(reg) != prior_siblings
-            || prior_siblings.values().any(|r| live(r, now_ms()))
+            || prior_siblings
+                .values()
+                .any(|r| attachment_availability(r, now) == "ACTIVE")
                 && reg["binding_generation"] != previous["binding_generation"]
         {
             return Err("INVALID_INPUT: Explicit Listen cannot change sibling attachments".into());
         }
-        let stopped = stop_revision(c, reg, &host)?;
+        let control = attachment_control(c, reg, &host)?;
+        let stopped = control["stop_revision"].as_i64();
         if fence.expected_stop_revision != stopped {
             return Err(STALE.into());
         }
-        if let Some(revision) = stopped {
-            if routes(previous, &host).any(|(_, old)| old["owner_token"] == route["owner_token"]) {
-                return Err(
-                    "INVALID_INPUT: Explicit Listen requires a new attachment incarnation".into(),
-                );
-            }
-            clear_stop(c, reg, &host, revision)?;
+        if stopped.is_some()
+            && routes(previous, &host).any(|(_, old)| old["owner_token"] == route["owner_token"])
+        {
+            return Err(
+                "INVALID_INPUT: Explicit Listen requires a new attachment incarnation".into(),
+            );
+        }
+        // A manual Listen supersedes an earlier Unpin even without a stop fence.
+        if stopped.is_some() || control["listen_mode"] == "auto" {
+            restore_manual(c, reg, &host, stopped)?;
         }
         Some(host)
     } else {
@@ -584,7 +599,7 @@ pub(super) fn update_cloud_binding(
         if !explicit || !verified {
             return Err(STOPPED.into());
         }
-        clear_stop(c, reg, "hub", revision)?;
+        restore_manual(c, reg, "hub", Some(revision))?;
     }
     if replaced {
         revoke_attachment_grants(c, &pid, id, "hub")?;
@@ -809,10 +824,13 @@ fn resolve_target(
             check_id(host_id)?;
             let row = device_row(c, pid, host_id)?;
             let (inc, _) = device_incarnation(c, &principal_wire(pid), host_id, now)?
-                .filter(|(inc, _)| {
-                    row["device_incarnation"] == *inc && row["supports_remote_management"] == 1
-                })
-                .ok_or("FORBIDDEN: Device has not advertised remote management")?;
+                .ok_or("FORBIDDEN: Active device incarnation required")?;
+            if row["device_incarnation"] != inc || row["supports_remote_management"] != 1 {
+                return Err(format!(
+                    "{}: Device has not advertised remote management",
+                    ErrorCode::DeviceUpgradeRequired.wire()
+                ));
+            }
             let revision = n(&row, "desired_revision").max(n(&row, "stop_all_revision"));
             let (cutoff, mut affected) = match previous {
                 Some(FrozenTarget {
@@ -1150,9 +1168,13 @@ fn decide(
             let unchanged = match resolve_target(c, pid, &command, now, Some(&frozen)) {
                 Ok(current) => current == frozen,
                 Err(e)
-                    if e.starts_with("LISTENER_NOT_FOUND:")
-                        || e.starts_with("FORBIDDEN:")
-                        || e.starts_with("INVALID_INPUT:") =>
+                    if matches!(
+                        legacy_hub_error(&e).0,
+                        ErrorCode::ListenerNotFound
+                            | ErrorCode::Forbidden
+                            | ErrorCode::InvalidInput
+                            | ErrorCode::DeviceUpgradeRequired
+                    ) =>
                 {
                     false
                 }

@@ -2568,7 +2568,7 @@ class Relay(http.server.BaseHTTPRequestHandler):
   op = (request or {}).get('op')
   if mode == 'offline':
    return self.reply(503, {'ok':False, 'error':'HUB_UNAVAILABLE: Simulated outage'})
-  if mode == 'legacy' and op in ('device_control_get', 'host_control', 'attachment_control_get'):
+  if (mode == 'legacy' and op in ('device_control_get', 'host_control', 'attachment_control_get')) or (mode == 'no-control' and op == 'host_control'):
    status, value = 400, {'ok':False, 'error':{'code':'INVALID_INPUT', 'message':f'INVALID_INPUT: Unknown hub RPC op: {op}'}}
   else:
    if mode == 'race' and op == 'host_control' and 'expected_revision' in request:
@@ -2612,7 +2612,7 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Relay) as 
         f.frames_for(relay, "device_control_get")
             .any(|frame| frame["mode"] == "legacy")
     });
-    let host_projection = || {
+    let projection = |host: &str| {
         f.snapshot()["fleet"]
             .as_array()
             .unwrap()
@@ -2621,20 +2621,50 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Relay) as 
             .cloned()
             .unwrap_or_default()
     };
+    let host_projection = || projection(host);
     let legacy = snapshot();
     assert_eq!(legacy["connected"], true);
     assert_eq!(legacy["can_manage_trust"], false);
     wait(|| host_projection()["device_can_manage"] == true);
     assert!(host_projection().get("device_control").is_none());
-    let (status, rejected) = f.action(json!({"op":"control","hub":"work",
-        "command":{"kind":"device","host_id":host,"action":"set_auto_listen","enabled":true}}));
-    // The current daemon does not translate this legacy device-control error
-    // to a dedicated upgrade diagnostic. Still require no unsafe fallback.
-    assert_eq!(status, 400, "{rejected}");
-    assert!(rejected["error"]
-        .as_str()
-        .unwrap()
-        .contains("Unknown hub RPC op: host_control"));
+    let remote_policy = |host: &str| {
+        let (status, rejected) = f.action(json!({"op":"control","hub":"work",
+            "command":{"kind":"device","host_id":host,"action":"set_auto_listen","enabled":true}}));
+        assert_eq!(status, 400, "{rejected}");
+        assert!(
+            rejected["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("DEVICE_UPGRADE_REQUIRED:"),
+            "{rejected}"
+        );
+    };
+    remote_policy(host);
+    mode("no-control");
+    remote_policy(host);
+    assert!(f
+        .frames_for(relay, "host_control")
+        .any(|frame| frame["mode"] == "no-control" && frame["status"] == 400));
+    mode("current");
+    let attached = rpc(
+        upstream,
+        "human_device_attach",
+        json!({"host_id":"legacy","channel_id":"legacy:human",
+        "host_name":"legacy.local","owner_token":"legacy-owner","binding_generation":1}),
+    );
+    remote_policy("legacy");
+    assert!(f
+        .frames_for(relay, "host_control")
+        .any(|frame| frame["response"]["error"]["code"] == "DEVICE_UPGRADE_REQUIRED"));
+    assert_eq!(device()["desired_revision"], 0);
+    rpc(
+        upstream,
+        "human_device_heartbeat",
+        json!({"node_id":attached["record"]["listener_id"],
+        "channel_id":"legacy:human","owner_token":"legacy-owner","binding_generation":1,
+        "remote_management_v1":true,"auto_listen":false}),
+    );
+    wait(|| projection("legacy")["device_can_manage"] == true);
 
     let local_policy =
         |enabled| f.action_ok(json!({"op":"set_auto_listen","hub":"work","enabled":enabled}));
@@ -2642,6 +2672,8 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Relay) as 
         f.rows("SELECT pending_key,desired_revision,applied_revision FROM local_device_control WHERE endpoint LIKE 'http://%'").pop().unwrap_or_default()
     };
     let config_on = || read_json(&f.config)["hubs"]["work"]["autoListen"] == true;
+    assert!(!config_on());
+    assert!(checkpoint()["pending_key"].is_null());
     mode("offline");
     wait(|| snapshot()["connected"] == false);
     assert_eq!(local_policy(true)["committed"], true);
@@ -2657,6 +2689,12 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Relay) as 
                 .any(|frame| frame["mode"] == variant && frame["status"] == 200)
         });
         wait(|| host_projection()["device_control"]["supports_policy_cas"] == false);
+        assert_eq!(host_projection()["device_can_manage"], true);
+        wait(|| projection("legacy")["device_control"]["supports_policy_cas"] == false);
+        let remote = projection("legacy");
+        assert_eq!(remote["supports_remote_management"], true);
+        assert_eq!(remote["device_can_manage"], false);
+        remote_policy("legacy");
         assert_eq!(checkpoint()["pending_key"], pending);
         assert_eq!(device()["desired_revision"], 0);
         assert!(!f

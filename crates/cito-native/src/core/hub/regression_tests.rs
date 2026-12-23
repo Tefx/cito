@@ -2715,6 +2715,11 @@ fn approval_channel_trace_fences_decisions_and_stops_only_the_selected_device() 
         .unwrap_err()
         .starts_with("CONTROL_REVISION_CONFLICT:"));
     listen["expected_stop_revision"] = json!(stopped_revision);
+    let mut wrong_generation = listen.clone();
+    wrong_generation["data"]["binding_generation"] = json!(3);
+    assert!(rpc("attachment_listen_explicit", wrong_generation)
+        .unwrap_err()
+        .contains("cannot change sibling attachments"));
     rpc("attachment_listen_explicit", listen)?;
     assert!(rpc("kv_put", json!({"key":id,"data":original}))
         .unwrap_err()
@@ -2768,8 +2773,14 @@ fn device_control_advertises_before_any_agent_and_does_not_undo_stop_all() -> Re
     };
     assert_eq!(
         host_op("off", "set_auto_listen", json!({"enabled":false})).unwrap_err(),
-        "FORBIDDEN: Device has not advertised remote management"
+        "DEVICE_UPGRADE_REQUIRED: Device has not advertised remote management"
     );
+    assert_eq!(status()?["desired_revision"], 0);
+    assert_eq!(
+        host_op("stop", "stop_all", json!({})).unwrap_err(),
+        "DEVICE_UPGRADE_REQUIRED: Device has not advertised remote management"
+    );
+    assert_eq!(status()?["stop_all_revision"], 0);
     let mut hb = legacy_heartbeat.clone();
     hb["remote_management_v1"] = json!(true);
     hb["auto_listen"] = json!(true);
@@ -2809,6 +2820,25 @@ fn device_control_advertises_before_any_agent_and_does_not_undo_stop_all() -> Re
             .unwrap()
             > saved["revision"].as_i64().unwrap()
     );
+    rpc("management_policy", json!({"policy":"ask"}))?;
+    let pending = rpc(
+        "host_control",
+        json!({"idempotency_key":"before-downgrade",
+        "caller":{"kind":"native","listener_id":id,"host_id":host,"owner_token":"agent-token"},
+        "command":{"kind":"device","host_id":host,"action":"stop_all"}}),
+    )?;
+    assert_eq!(pending["decision_status"], "pending");
+    hb["remote_management_v1"] = json!(false);
+    rpc("human_device_heartbeat", hb.clone())?;
+    let result = rpc(
+        "approval_decide",
+        json!({"approval_id":pending["approval_id"],"decision":"trust"}),
+    )?;
+    assert_eq!(result["execution_status"], "superseded");
+    assert_eq!(result["grant_status"], "unchanged");
+    assert_eq!(status()?["stop_all_revision"], 0);
+    hb["remote_management_v1"] = json!(true);
+    rpc("human_device_heartbeat", hb.clone())?;
     let stopped = host_op("stop-all", "stop_all", json!({}))?;
     assert_eq!(stopped["execution_status"], "committed");
     assert_eq!(

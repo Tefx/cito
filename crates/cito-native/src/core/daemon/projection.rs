@@ -2014,8 +2014,12 @@ impl super::HubAccess {
         row["can_stop"] = json!(agent && (local_controls || remote_attachment));
         row["can_manage_trust"] = json!(supports_hub && connected);
         row["supports_remote_management"] = json!(supports_device);
-        row["device_can_manage"] =
-            json!(own && (row["host_id"] == self.host_id || (supports_device && connected)));
+        row["device_can_manage"] = json!(
+            own && (row["host_id"] == self.host_id
+                || (connected
+                    && supports_device
+                    && device.is_some_and(|status| status["supports_policy_cas"] == true)))
+        );
         if let Some(status) = device.filter(|_| own && sample.capabilities.auth_valid()) {
             row["device_control"] = status.clone();
         }

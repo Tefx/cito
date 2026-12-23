@@ -819,7 +819,11 @@ fn register_locked(
         }
         value["custom_title"] = json!(custom_title.is_some());
         value["listen_mode"] = json!(listen_mode);
-        reconcile_registration_state(&mut value, hub_now);
+        // Explicit Listen must present the KV siblings unchanged. The Hub prunes
+        // expired routes on its own clock after checking the registration CAS.
+        if fence.is_none() {
+            reconcile_registration_state(&mut value, hub_now);
+        }
         if revoked()
             || discovered_at > 0
                 && state
@@ -1371,6 +1375,29 @@ mod tests {
             retained_at
         );
         assert_eq!(remote["title"], "Updated");
+        client.rpc(
+            "node_control",
+            &json!({"idempotency_key":"unpin-second",
+            "command":{"kind":"node","listener_id":id,"device":"second","action":"unpin"}}),
+        )?;
+        let mut remote = read_remote()?;
+        assert_eq!(remote["channels"]["second:fixture"]["listen_mode"], "auto");
+        remote["channels"]["first:fixture"]["updated_at_ms"] =
+            json!(client.server_now() - 1_900_000);
+        save_history(&remote)?;
+        assert_eq!(enroll(&second, "second")?["binding_generation"], 2);
+        let remote = read_remote()?;
+        assert!(remote["channels"].get("first:fixture").is_none());
+        assert_eq!(
+            remote["channels"]["second:fixture"]["listen_mode"],
+            "manual"
+        );
+        assert_eq!(
+            client
+                .attachment_control("second", "fixture", "review")?
+                .unwrap()["listen_mode"],
+            "manual"
+        );
         engine.shutdown();
         Ok(())
     }

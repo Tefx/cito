@@ -525,6 +525,7 @@ fn bare_error_copy(raw: &str) -> Option<&'static str> {
             "The state changed. Refresh and try again."
         }
         DestinationInUse => "This destination is already in use.",
+        DeviceUpgradeRequired => "Update the Hub or device to use remote management.",
         HubDisabled => "This Hub is disabled.",
         HubUnavailable | Unavailable => "The service is unavailable. Try again later.",
         IdempotencyConflict => {

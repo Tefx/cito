@@ -86,12 +86,14 @@ impl HubAccess {
             }
         }
         if action["op"] == "set_human_device" {
-            return crate::core::registration::register_human_device(
+            let result = crate::core::registration::register_human_device(
                 &self.state,
                 slot,
                 &self.host_id,
                 &self.host_name,
-            );
+            )?;
+            drop(_guard);
+            return Ok(self.listen_receipt(slot, result));
         }
         let operation = string(action, "op");
         if matches!(
@@ -338,7 +340,29 @@ impl HubAccess {
                     .ok_or("INVALID_INPUT: Invalid expected_revision")
             })
             .transpose()?;
+        let upgrade_hub = || {
+            format!(
+                "{}: Upgrade the Hub to manage devices",
+                ErrorCode::DeviceUpgradeRequired.wire()
+            )
+        };
+        if let ControlCommand::Device(device) = command {
+            // Probe the selected Hub, not a possibly stale Fleet observation.
+            match super::enrollment::DeviceStatus::read(slot, &device.host_id) {
+                Ok(status) if status.supports_policy_cas => {}
+                Err(error) if !HubClient::management_unsupported(&error, "device_control_get") => {
+                    return Err(error);
+                }
+                _ => return Err(upgrade_hub()),
+            }
+        }
         let settlement = match slot.submit_control(command, key, expected) {
+            Err(error)
+                if matches!(command, ControlCommand::Device(_))
+                    && HubClient::management_unsupported(&error, "host_control") =>
+            {
+                return Err(upgrade_hub());
+            }
             Err(error)
                 if action["op"] == "rename_session"
                     && HubClient::management_unsupported(&error, "node_control") =>

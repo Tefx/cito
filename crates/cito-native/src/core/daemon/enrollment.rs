@@ -17,7 +17,7 @@ struct ApprovalView {
 
 #[derive(Deserialize, Serialize)]
 #[serde(crate = "ureq::serde")]
-struct DeviceStatus {
+pub(super) struct DeviceStatus {
     host_id: String,
     desired_auto_listen: Option<bool>,
     desired_revision: i64,
@@ -29,10 +29,17 @@ struct DeviceStatus {
     last_error: Option<String>,
     supports_remote_management: bool,
     #[serde(default)]
-    supports_policy_cas: bool,
+    pub(super) supports_policy_cas: bool,
 }
 
 impl DeviceStatus {
+    pub(super) fn read(slot: &HubClient, host: &str) -> Result<Self, String> {
+        Self::decode(
+            slot.rpc("device_control_get", &json!({"host_id":host}))?,
+            host,
+        )
+    }
+
     fn decode(value: Value, host: &str) -> Result<Self, String> {
         let invalid = "HUB_UNAVAILABLE: Invalid device control response";
         let status: Self = serde_json::from_value(value).map_err(|_| invalid)?;
@@ -76,11 +83,7 @@ impl HubAccess {
 
     pub(super) fn reconcile_management_locked(&self, slot: &HubClient) -> Result<(), String> {
         let revision = slot.event_revision();
-        let query = json!({"host_id":self.host_id});
-        let read = || {
-            slot.rpc("device_control_get", &query)
-                .and_then(|value| DeviceStatus::decode(value, &self.host_id))
-        };
+        let read = || DeviceStatus::read(slot, &self.host_id);
         let mut device = match read() {
             Ok(device) => device,
             Err(e) if HubClient::management_unsupported(&e, "device_control_get") => {
@@ -249,10 +252,7 @@ impl HubAccess {
             .filter_map(|a| a["host_id"].as_str().map(str::to_owned))
             .collect();
         for host in hosts {
-            let device = DeviceStatus::decode(
-                slot.rpc("device_control_get", &json!({"host_id":host}))?,
-                &host,
-            )?;
+            let device = DeviceStatus::read(slot, &host)?;
             devices.insert(host, json!(device));
         }
         let mut cursor: Option<String> = None;
