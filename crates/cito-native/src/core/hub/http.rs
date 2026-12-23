@@ -500,8 +500,11 @@ fn handle_http(
             http_json(&mut stream, 200, &auth.health());
             return Ok(());
         }
-        let principal = auth.authenticate_cancellable(&headers, &cancelled)?;
         if path == "/v1/events" && method == "GET" {
+            let principal = auth.authenticate_cancellable(&headers, &cancelled)?;
+            if principal["management_mcp"] == true {
+                return Err("FORBIDDEN: MCP audience is not authorized for Hub events".into());
+            }
             let mut workers = sse_workers.lock().map_err(|_| "SSE worker lock poisoned")?;
             reap_finished(&mut workers);
             if workers.len() >= MAX_SSE_WORKERS || !running.load(Ordering::Acquire) {
@@ -529,6 +532,20 @@ fn handle_http(
             );
             return Ok(());
         }
+        let principal = match auth.authenticate_cancellable(&headers, &cancelled) {
+            Ok(principal) => principal,
+            Err(err)
+                if path == "/v1/rpc"
+                    && method == "POST"
+                    && auth.mode == "oidc"
+                    && auth.mcp_url().is_some()
+                    && crate::core::http_boundary::legacy_hub_error(&err).0
+                        == ErrorCode::AuthorizationViolation =>
+            {
+                auth.authenticate_management_mcp(&headers, &cancelled)?
+            }
+            Err(err) => return Err(err),
+        };
         if path != "/v1/rpc" || method != "POST" {
             return Err("NOT_FOUND: Not found".into());
         }
@@ -545,6 +562,21 @@ fn handle_http(
         let params = body.get("params").unwrap_or(&body);
         if !params.is_object() {
             return Err("INVALID_INPUT: RPC params must be an object".into());
+        }
+        // Bind the hosted shared-bearer caller to the same stable principal as /mcp.
+        let principal = if auth.mode != "oidc"
+            && management::is_management_rpc(op)
+            && params["caller"]["kind"] == "hosted"
+        {
+            auth.authenticate_management_mcp(&headers, &cancelled)?
+        } else {
+            principal
+        };
+        if principal["token_expires_at"]
+            .as_f64()
+            .is_some_and(|exp| sse_wait(Some(exp), now_ms()).is_zero())
+        {
+            return Err("AUTHORIZATION_VIOLATION: Token expired".into());
         }
         let result = engine.rpc_with_caller(
             op,

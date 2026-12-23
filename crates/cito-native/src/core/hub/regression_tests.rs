@@ -2482,7 +2482,7 @@ impl Fixture {
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let manifest = json!({
                 "id":id,"kind":"human-channel","scope":"hub","displayName":id,
-                "command":["python3",script],"supportsOutboundOnly":true,"pairing":{"supported":true},
+                "command":["python3",script],"supportsOutboundOnly":true,"interactiveApprovals":true,"pairing":{"supported":true},
                 "fields":[
                     {"key":"credential","scope":"hub","type":"secret","required":true},
                     {"key":"address","scope":"user","type":"string","required":true}
@@ -2550,6 +2550,292 @@ impl Fixture {
         assert_eq!(rows.len(), 1);
         Ok(rows.remove(0)["acked_at_ms"].take())
     }
+}
+
+#[test]
+fn approval_channel_trace_fences_decisions_and_stops_only_the_selected_device() -> Result<(), String>
+{
+    let f = Fixture::new();
+    let owner = principal("alice");
+    f.load_channels(&["sample"])?;
+    f.bind("sample", &owner, "primary")?;
+    f.hub.set_channels_active(true);
+    // Use actual pairing redemption so the decision boundary has independently
+    // authenticated external chat and sender coordinates.
+    let pair = f.hub.rpc(
+        "human_channel_pair_start",
+        &json!({"plugin_id":"sample"}),
+        Some(&owner),
+    )?;
+    let code = pair["code"]
+        .as_str()
+        .or_else(|| pair["pairing_code"].as_str())
+        .ok_or_else(|| format!("Missing code: {pair}"))?;
+    assert_eq!(f.hub.redeem("sample", &json!({"code":code,"is_private_chat":true,"external_chat_id":"room","external_user_id":"alice","user_config_patch":{"address":"room"}}))?["ok"], true);
+    let rpc = |op: &str, p: Value| f.hub.rpc(op, &p, Some(&owner));
+    assert_eq!(
+        rpc("management_policy", json!({"policy":"ask"}))?["policy"],
+        "ask"
+    );
+    let node = |session: &str, routes: Value| {
+        let id = listener_id(s(&owner, "principal_id"), "agent", session);
+        json!({"listener_id":id,"principal_id":owner["principal_id"],"harness":"agent","session_id":session,
+            "scope":"workspace","state":"ACTIVE","binding_generation":2,"channels":routes})
+    };
+    let route = |host: &str, token: &str| json!({"host_id":host,"owner_token":token,"state":"ACTIVE","listen_mode":"auto","updated_at_ms":now_ms()});
+    let caller = node(
+        "manager",
+        json!({"desk:agent":route("desk","manager-owner")}),
+    );
+    let target = node(
+        "work",
+        json!({"desk:agent":route("desk","target-owner"),"laptop:agent":route("laptop","sibling-owner")}),
+    );
+    let id = s(&target, "listener_id");
+    let original = target.clone();
+    for reg in [&caller, &target] {
+        rpc("kv_create", json!({"key":reg["listener_id"],"data":reg}))?;
+    }
+    let proof = json!({"kind":"native","listener_id":caller["listener_id"],"host_id":"desk","owner_token":"manager-owner"});
+    let submit = |key: &str, action: &str, host: Value| json!({"caller":proof,"idempotency_key":key,"command":{"kind":"node","listener_id":id,"device":host,"action":action}});
+    assert!(
+        rpc("node_control", submit("ambiguous", "stop", Value::Null))
+            .unwrap_err()
+            .contains("Specify device")
+    );
+    let receipt = rpc("node_control", submit("stop", "stop", json!("desk")))?;
+    let approval_id = s(&receipt, "approval_id");
+    assert_eq!(receipt["decision_status"], "pending");
+    assert_eq!(
+        rpc("node_control", submit("stop", "stop", json!("desk")))?,
+        receipt
+    );
+    assert!(rpc("node_control", submit("stop", "pin", json!("desk")))
+        .unwrap_err()
+        .starts_with("IDEMPOTENCY_CONFLICT:"));
+    let pending = rpc("node_control", submit("stale", "pin", json!("laptop")))?;
+    let stale_id = s(&pending, "approval_id");
+    let plugin = f.hub.plugin("sample")?;
+    let process = f.hub.ensure_process(&plugin)?;
+    let sub = f.hub.subscribe(Some(owner.clone()))?;
+    f.hub.replay_approvals(&plugin, &process)?;
+    let decision = |id, update, user: &str| {
+        f.hub.ensure_process(&plugin)?.request(json!({"op":"test","approval_test":{"approval_id":id,"update_id":update,"decision":"trust","external_user_id":user}}))
+    };
+    let status = |id| rpc("approvals", json!({"approval_id":id,"caller":proof}));
+    decision(approval_id, "invalid-sender", "bob")?;
+    assert_eq!(
+        status(approval_id)?["settlement"]["decision_status"],
+        "pending"
+    );
+    decision(approval_id, "accepted", "alice")?;
+    f.hub.replay_approvals(&plugin, &process)?;
+    process.request(json!({"op":"test"}))?;
+    let frames = std::fs::read_to_string(f.dir.join("fixture-plugins/sample/frames.jsonl"))
+        .map_err(|e| e.to_string())?
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert!(frames.iter().any(|f| f["op"] == "on_approval_settled"
+        && f["approval_id"] == approval_id
+        && f["settlement"]["execution_status"] == "committed"));
+    let old_card = &frames
+        .iter()
+        .find(|f| f["op"] == "deliver_approval" && f["approval_id"] == stale_id)
+        .unwrap()["card_id"];
+    let settled = status(approval_id)?;
+    assert_eq!(settled["settlement"]["execution_status"], "committed");
+    assert_eq!(settled["settlement"]["grant_status"], "granted");
+    assert_eq!(*sub.try_recv().unwrap(), json!({"type":"kv"}));
+    let stopped_revision = settled["settlement"]["control_revision"].as_i64().unwrap();
+    assert_eq!(
+        rpc(
+            "attachment_control_get",
+            json!({"host_id":"desk","harness":"agent","session_id":"work"})
+        )?["stop_revision"],
+        stopped_revision
+    );
+    assert_eq!(
+        rpc("node_control", submit("stop", "stop", json!("desk")))?,
+        receipt
+    );
+    decision(approval_id, "accepted", "alice")?;
+    let saved = f.hub.inner.db.read(|c| kv_row(c, id))?.unwrap();
+    let reg = parse(&saved, "value");
+    assert_eq!(reg["binding_generation"], 2);
+    assert_eq!(reg["channels"]["desk:agent"]["state"], "UNLISTENED");
+    assert_eq!(reg["channels"]["laptop:agent"]["state"], "ACTIVE");
+    assert!(rpc(
+        "kv_update",
+        json!({"key":id,"revision":saved["revision"],"data":original})
+    )
+    .unwrap_err()
+    .contains("stopped"));
+    assert!(rpc("kv_put", json!({"key":id,"data":original}))
+        .unwrap_err()
+        .contains("stopped"));
+    assert!(rpc(
+        "kv_create",
+        json!({"key":"legacy-reenrollment","data":original})
+    )
+    .unwrap_err()
+    .contains("stopped"));
+    f.hub.rpc(
+        "human_channels_configure",
+        &json!({"plugin_id":"sample","inbound_mode":"outbound_only"}),
+        None,
+    )?;
+    decision(stale_id, "not-primary", "alice")?;
+    assert_eq!(
+        status(stale_id)?["settlement"]["decision_status"],
+        "pending"
+    );
+    f.hub.rpc(
+        "human_channels_configure",
+        &json!({"plugin_id":"sample","inbound_mode":"primary"}),
+        None,
+    )?;
+    f.hub.ensure_process(&plugin)?.request(json!({"op":"test","approval_test":{"approval_id":stale_id,"update_id":"old-card","decision":"trust","card_id":old_card}}))?;
+    assert_eq!(
+        status(stale_id)?["settlement"]["decision_status"],
+        "pending"
+    );
+    let guards = || {
+        f.hub.inner.db.query("SELECT (SELECT COUNT(*) FROM hub_signals) AS signals,(SELECT COUNT(*) FROM hub_management_approvals) AS approvals,(SELECT COUNT(*) FROM hub_approval_updates) AS updates",&[])
+    };
+    assert_eq!(
+        guards()?,
+        vec![json!({"signals":0,"approvals":2,"updates":1})]
+    );
+    let mut explicit = reg;
+    explicit["channels"]["desk:agent"] = route("desk", "new-owner");
+    explicit["channels"]["desk:agent"]["listen_mode"] = json!("manual");
+    let mut listen = json!({"key":id,"revision":saved["revision"],"data":explicit,"host_id":"desk","expected_stop_revision":stopped_revision-1});
+    assert!(rpc("attachment_listen_explicit", listen.clone())
+        .unwrap_err()
+        .starts_with("CONTROL_REVISION_CONFLICT:"));
+    listen["expected_stop_revision"] = json!(stopped_revision);
+    rpc("attachment_listen_explicit", listen)?;
+    assert!(rpc("kv_put", json!({"key":id,"data":original}))
+        .unwrap_err()
+        .contains("incarnation was stopped"));
+    assert!(rpc(
+        "attachment_control_get",
+        json!({"host_id":"desk","harness":"agent","session_id":"work"})
+    )?["stop_revision"]
+        .is_null());
+    assert_eq!(
+        rpc("management_policy", json!({"policy":"off"}))?["policy"],
+        "off"
+    );
+    assert_eq!(
+        rpc("session_grants", json!({}))?["grants"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(rpc("node_control", submit("off", "pin", json!("laptop")))
+        .unwrap_err()
+        .contains("management is off"));
+    Ok(())
+}
+
+#[test]
+fn device_control_advertises_before_any_agent_and_does_not_undo_stop_all() -> Result<(), String> {
+    let f = Fixture::new();
+    let owner = principal("alice");
+    let rpc = |op: &str, p: Value| f.hub.rpc(op, &p, Some(&owner));
+    let host = "desk";
+    let attach = json!({"host_id":host,"channel_id":"desk:human","host_name":"desk.local","owner_token":"device-token","binding_generation":1,"remote_management_v1":true,"auto_listen":true});
+    let report = rpc("human_device_attach", attach.clone())?;
+    assert_eq!(report["device_control"]["supports_remote_management"], true);
+    assert_eq!(report["device_control"]["reported_auto_listen"], true);
+    let host_op = |key: &str, action: &str, fields: Value| {
+        let mut command = json!({"kind":"device","host_id":host,"action":action});
+        merge(&mut command, &fields);
+        rpc(
+            "host_control",
+            json!({"idempotency_key":key,"command":command}),
+        )
+    };
+    let off = host_op("off", "set_auto_listen", json!({"enabled":false}))?;
+    let id = listener_id(s(&owner, "principal_id"), "agent", "work");
+    let reg = json!({"listener_id":id,"principal_id":owner["principal_id"],"harness":"agent","session_id":"work","binding_generation":1,"state":"ACTIVE","channels":{"desk:agent":{"host_id":host,"listen_mode":"auto","state":"ACTIVE","owner_token":"agent-token"}}});
+    assert!(rpc("kv_create", json!({"key":id,"data":reg}))
+        .unwrap_err()
+        .contains("Automatic listening is disabled"));
+    host_op("on", "set_auto_listen", json!({"enabled":true}))?;
+    rpc("kv_create", json!({"key":id,"data":reg}))?;
+    let stopped = host_op("stop-all", "stop_all", json!({}))?;
+    assert_eq!(stopped["execution_status"], "committed");
+    assert_eq!(
+        rpc("device_control_get", json!({"host_id":host}))?["stop_all_revision"],
+        stopped["control_revision"]
+    );
+    let on = host_op("on-again", "set_auto_listen", json!({"enabled":true}))?;
+    let status = rpc("device_control_get", json!({"host_id":host}))?;
+    assert_eq!(status["desired_revision"], on["control_revision"]);
+    assert_eq!(status["stop_all_revision"], stopped["control_revision"]);
+    assert!(rpc("kv_put", json!({"key":id,"data":reg}))
+        .unwrap_err()
+        .contains("was stopped"));
+    let mut hb = attach;
+    hb.as_object_mut().unwrap().remove("host_id");
+    hb["applied_revision"] = on["control_revision"].clone();
+    hb["attempted_revision"] = on["control_revision"].clone();
+    assert_eq!(
+        rpc("human_device_heartbeat", hb.clone())?["device_control"]["applied_revision"],
+        on["control_revision"]
+    );
+    hb["attempted_revision"] = off["control_revision"].clone();
+    assert!(rpc("human_device_heartbeat", hb)
+        .unwrap_err()
+        .starts_with("CONTROL_REVISION_CONFLICT:"));
+    Ok(())
+}
+
+#[test]
+fn hosted_control_requires_secret_incarnation_and_explicit_stop_supersession() -> Result<(), String>
+{
+    let f = Fixture::new();
+    let auth = HubAuth::new("none", None, None, None)?;
+    let owner = principal("local");
+    let dispatch = |name, meta: Value| {
+        mcp::dispatch(&f.hub,&auth,&owner,json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":{"session":"work","about":"Handle requests"},"_meta":meta}}).to_string().as_bytes()).unwrap()["result"].clone()
+    };
+    let enrolled = dispatch("cito_listen", json!({}));
+    let id = s(&enrolled["structuredContent"], "listener_id");
+    let proof = &enrolled["_meta"]["cito/cloudBindingProof"];
+    assert!(proof.as_str().is_some_and(|p| p.starts_with("cb_")));
+    let record = f.hub.inner.db.read(|c| kv_row(c, id))?.unwrap();
+    assert!(!s(&record, "value").contains(proof.as_str().unwrap()));
+    let control = |key, provided: &Value| {
+        f.hub.rpc("node_control",&json!({"idempotency_key":key,"command":{"kind":"node","listener_id":id,"action":"stop"},"caller":{"kind":"hosted","listener_id":id,"cloud_binding_proof":provided}}),Some(&owner))
+    };
+    assert!(control("unverified", &json!(id))
+        .unwrap_err()
+        .contains("Verified caller"));
+    let stopped = control("verified", proof)?;
+    assert_eq!(stopped["execution_status"], "committed");
+    let unlisten = mcp::dispatch(&f.hub,&auth,&owner,&serde_json::to_vec(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cito_unlisten","arguments":{"session":"work"}}})).unwrap()).unwrap();
+    assert_eq!(unlisten["result"]["structuredContent"]["ok"], true);
+    assert_eq!(dispatch("cito_listen", json!({}))["isError"], true);
+    assert_eq!(
+        dispatch(
+            "cito_listen",
+            json!({"cito/renewLease":true,"cito/cloudBindingProof":proof})
+        )["isError"],
+        true
+    );
+    let replaced = dispatch("cito_listen", json!({"cito/cloudBindingProof":proof}));
+    assert_eq!(replaced["structuredContent"]["ok"], true);
+    assert_ne!(replaced["_meta"]["cito/cloudBindingProof"], *proof);
+    assert!(control("stale", proof)
+        .unwrap_err()
+        .contains("Verified caller"));
+    assert_eq!(control("verified", proof)?, stopped);
+    Ok(())
 }
 
 #[test]

@@ -1,0 +1,1431 @@
+//! Transactional Hub control. Only committed mutations produce invalidation hints.
+use super::*;
+use crate::core::lease::attachment_availability;
+use crate::core::management::*;
+use ureq::serde::{self, Deserialize, Serialize};
+
+const APPROVAL_MS: i64 = 10 * 60_000;
+const RETENTION_MS: i64 = 7 * 24 * 60 * 60_000;
+const NO_BINDING: &str = "FORBIDDEN: Verified caller incarnation required";
+const STOPPED: &str = "FORBIDDEN: Attachment was stopped; use explicit Listen";
+const STALE: &str = "CONTROL_REVISION_CONFLICT: Control target changed";
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[serde(crate = "ureq::serde")]
+pub(super) enum Policy {
+    Off,
+    Ask,
+    Allow,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(crate = "ureq::serde")]
+enum Proof {
+    Native {
+        listener_id: String,
+        host_id: String,
+        owner_token: String,
+    },
+    Hosted {
+        listener_id: String,
+        cloud_binding_proof: String,
+    },
+}
+
+// Incarnation credentials never enter the directory, approval delivery, or SSE.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(crate = "ureq::serde")]
+enum Actor {
+    Human,
+    Native {
+        listener_id: String,
+        host_id: String,
+        owner_token_hash: String,
+    },
+    Hosted {
+        listener_id: String,
+        proof_hash: String,
+    },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(crate = "ureq::serde")]
+struct FrozenTarget {
+    target: ResolvedTarget,
+    stamp: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    affected: Vec<Affected>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(crate = "ureq::serde")]
+struct Affected {
+    listener_id: String,
+    stamp: String,
+}
+
+fn encode(v: &impl Serialize) -> Result<String, String> {
+    serde_json::to_string(v).map_err(|_| "STATE_ERROR: Cannot encode management state".into())
+}
+fn decode<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, String> {
+    serde_json::from_value(v.clone()).map_err(|e| format!("INVALID_INPUT: {e}"))
+}
+fn stored<T: serde::de::DeserializeOwned>(r: &Value, col: &str) -> Result<T, String> {
+    serde_json::from_str(s(r, col))
+        .map_err(|_| "STATE_ERROR: Invalid stored management state".into())
+}
+fn bounded(p: &Value, key: &str) -> Result<String, String> {
+    let value = required(p, key)?;
+    check_id(value)?;
+    Ok(value.to_owned())
+}
+fn check_id(value: &str) -> Result<(), String> {
+    if value.trim().is_empty()
+        || value.len() > 1024
+        || value
+            .chars()
+            .any(crate::core::identity::is_single_line_control)
+    {
+        return Err("INVALID_INPUT: Invalid management identifier".into());
+    }
+    Ok(())
+}
+fn canonical(pid: &str) -> String {
+    crate::core::identity::normalize_legacy_principal(pid).unwrap_or_else(|| pid.to_owned())
+}
+fn same(pid: &str, reg: &Value) -> bool {
+    principal_ids_equal(pid, s(reg, "principal_id"))
+}
+fn agent(reg: &Value) -> bool {
+    !s(reg, "harness").is_empty() && reg["harness"] != "human" && !s(reg, "session_id").is_empty()
+}
+fn scope_value(scope: Scope) -> &'static str {
+    match scope {
+        Scope::SelfOnly => "self",
+        Scope::Workspace => "workspace",
+    }
+}
+fn policy(c: &Connection, pid: &str, fallback: Policy) -> Result<Policy, String> {
+    one(
+        c,
+        "SELECT policy FROM hub_management_policy WHERE principal_id=?",
+        &[json!(pid)],
+    )?
+    .map(|row| decode(&row["policy"]))
+    .transpose()
+    .map(|p| p.unwrap_or(fallback))
+}
+
+fn owned_node(c: &Connection, pid: &str, id: &str) -> Result<(String, Value), String> {
+    let row = kv_row(c, id)?.ok_or("LISTENER_NOT_FOUND: Control target not found")?;
+    let reg = parse(&row, "value");
+    if !agent(&reg) || !same(pid, &row) || !same(pid, &reg) {
+        return Err("FORBIDDEN: Control target belongs to another principal".into());
+    }
+    Ok((s(&row, "key").to_owned(), reg))
+}
+
+// One host attachment may contain the hosted pull route plus several push routes.
+// For a legacy pre-attachment record the registration itself owns the lease.
+fn routes<'a>(reg: &'a Value, host: &'a str) -> impl Iterator<Item = (&'a str, &'a Value)> {
+    reg["channels"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.iter())
+        .filter(move |(_, route)| route["host_id"] == host)
+        .map(|(id, route)| (id.as_str(), route))
+        .chain((reg.get("channels").is_none() && reg["host_id"] == host).then_some(("", reg)))
+}
+fn live(route: &Value, now: i64) -> bool {
+    matches!(
+        attachment_availability(route, now as u64),
+        "ACTIVE" | "DISCONNECTED_RETAINED"
+    )
+}
+fn hosts(reg: &Value, now: i64) -> std::collections::BTreeSet<&str> {
+    reg["channels"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+        .chain((reg.get("channels").is_none()).then_some(reg))
+        .filter(|route| live(route, now))
+        .map(|route| s(route, "host_id"))
+        .filter(|host| !host.is_empty())
+        .collect()
+}
+fn attachment_stamp(reg: &Value, host: &str, now: i64) -> Option<String> {
+    let mut bind: Vec<_> = routes(reg, host)
+        .filter(|(_, r)| live(r, now))
+        .map(|(id, r)| json!([id, hash(s(r, "owner_token")), r["binding_generation"]]))
+        .collect();
+    bind.sort_by_key(Value::to_string);
+    (!bind.is_empty()).then(|| hash(&json!([reg["binding_generation"], bind]).to_string()))
+}
+
+fn candidate(proof: &Value) -> Result<Actor, String> {
+    match decode(proof)? {
+        Proof::Native {
+            listener_id,
+            host_id,
+            owner_token,
+        } => {
+            for value in [&listener_id, &host_id, &owner_token] {
+                check_id(value)?;
+            }
+            if host_id == "hub" {
+                return Err(NO_BINDING.into());
+            }
+            Ok(Actor::Native {
+                listener_id,
+                host_id,
+                owner_token_hash: hash(&owner_token),
+            })
+        }
+        Proof::Hosted {
+            listener_id,
+            cloud_binding_proof,
+        } => {
+            check_id(&listener_id)?;
+            check_id(&cloud_binding_proof)?;
+            Ok(Actor::Hosted {
+                listener_id,
+                proof_hash: hash(&cloud_binding_proof),
+            })
+        }
+    }
+}
+fn constant_eq(a: &str, b: &str) -> bool {
+    crate::core::mcp_protocol::constant_time_eq(a.as_bytes(), b.as_bytes())
+}
+fn actor_live(c: &Connection, pid: &str, actor: &Actor, now: i64) -> Result<bool, String> {
+    let id = match actor {
+        Actor::Human => return Ok(false),
+        Actor::Hosted { listener_id, .. } | Actor::Native { listener_id, .. } => listener_id,
+    };
+    let Some(row) = kv_row(c, id)? else {
+        return Ok(false);
+    };
+    let reg = parse(&row, "value");
+    if !agent(&reg) || !same(pid, &row) || !same(pid, &reg) {
+        return Ok(false);
+    }
+    match actor {
+        Actor::Native {
+            host_id,
+            owner_token_hash,
+            ..
+        } => Ok(reg["harness"] != "mcp"
+            && routes(&reg, host_id).any(|(_, r)| {
+                live(r, now)
+                    && !s(r, "owner_token").is_empty()
+                    && constant_eq(&hash(s(r, "owner_token")), owner_token_hash)
+            })),
+        Actor::Hosted { proof_hash, .. } => Ok(reg["harness"] == "mcp"
+            && routes(&reg, "hub").any(|(_, r)| live(r, now))
+            && cloud_binding(c, pid, id)?.is_some_and(|b| {
+                b["generation"] == reg["binding_generation"]
+                    && constant_eq(s(&b, "proof_hash"), proof_hash)
+            })),
+        Actor::Human => unreachable!(),
+    }
+}
+fn actor(p: &Value, principal: &Value) -> Result<Actor, String> {
+    match p.get("caller") {
+        Some(proof) => {
+            let actor = candidate(proof)?;
+            if principal["management_mcp"] == true && !matches!(actor, Actor::Hosted { .. }) {
+                return Err(NO_BINDING.into());
+            }
+            Ok(actor)
+        }
+        None if principal["management_mcp"] != true => Ok(Actor::Human),
+        None => Err(NO_BINDING.into()),
+    }
+}
+fn human(p: &Value, principal: &Value) -> Result<(), String> {
+    if p.get("caller").is_some() || principal["management_mcp"] == true {
+        Err("FORBIDDEN: Human management authority required".into())
+    } else {
+        Ok(())
+    }
+}
+fn self_control(actor: &Actor, target: &ResolvedTarget) -> bool {
+    match (actor, target) {
+        (
+            Actor::Native {
+                listener_id,
+                host_id,
+                ..
+            },
+            ResolvedTarget::Attachment {
+                listener_id: id,
+                host_id: host,
+                ..
+            },
+        ) => listener_id == id && host_id == host,
+        (
+            Actor::Hosted { listener_id, .. },
+            ResolvedTarget::Attachment {
+                listener_id: id,
+                host_id,
+                ..
+            },
+        ) => listener_id == id && host_id == "hub",
+        (
+            Actor::Native { listener_id, .. } | Actor::Hosted { listener_id, .. },
+            ResolvedTarget::Node {
+                listener_id: id, ..
+            },
+        ) => listener_id == id,
+        _ => false,
+    }
+}
+fn revoke_attachment_grants(
+    c: &Connection,
+    pid: &str,
+    id: &str,
+    host_id: &str,
+) -> Result<(), String> {
+    c.execute("DELETE FROM hub_session_grants WHERE principal_id=? AND json_extract(incarnation,'$.listener_id')=? AND (json_extract(incarnation,'$.host_id')=? OR (?='hub' AND json_extract(incarnation,'$.kind')='hosted'))", &[json!(pid),json!(id),json!(host_id),json!(host_id)])?;
+    Ok(())
+}
+fn prune_grants(
+    c: &Connection,
+    pid: Option<&str>,
+    id: Option<&str>,
+    now: i64,
+) -> Result<(), String> {
+    for row in c.query("SELECT principal_id,incarnation FROM hub_session_grants WHERE (?1 IS NULL OR principal_id=?1) AND (?2 IS NULL OR json_extract(incarnation,'$.listener_id')=?2)", &[json!(pid),json!(id)])? {
+        let principal = s(&row,"principal_id");
+        if !actor_live(c, principal, &stored(&row,"incarnation")?, now)? {
+            c.execute("DELETE FROM hub_session_grants WHERE principal_id=? AND incarnation=?", &[row["principal_id"].clone(),row["incarnation"].clone()])?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn prune_control(c: &Connection, now: i64) -> Result<(), String> {
+    c.execute("UPDATE hub_management_approvals SET decision_status='expired' WHERE decision_status='pending' AND expires_at_ms<=?", &[json!(now)])?;
+    c.execute(
+        "DELETE FROM hub_management_approvals WHERE retain_until_ms<=?",
+        &[json!(now)],
+    )?;
+    c.execute(
+        "DELETE FROM hub_approval_updates WHERE retain_until_ms<=?",
+        &[json!(now)],
+    )?;
+    prune_grants(c, None, None, now)
+}
+
+fn attachment_key(reg: &Value, host: &str) -> [Value; 4] {
+    [
+        json!(canonical(s(reg, "principal_id"))),
+        reg["harness"].clone(),
+        reg["session_id"].clone(),
+        json!(host),
+    ]
+}
+fn attachment_control(c: &Connection, reg: &Value, host: &str) -> Result<Value, String> {
+    Ok(one(c,"SELECT stop_revision,listen_mode,revision FROM hub_attachment_control WHERE principal_id=? AND harness=? AND session_id=? AND host_id=?",&attachment_key(reg,host))?.unwrap_or(Value::Null))
+}
+fn node_control(c: &Connection, pid: &str, id: &str) -> Result<Value, String> {
+    Ok(one(
+        c,
+        "SELECT title,scope,revision FROM hub_node_control WHERE principal_id=? AND listener_id=?",
+        &[json!(pid), json!(id)],
+    )?
+    .unwrap_or(Value::Null))
+}
+
+/// Apply the Hub-owned fields after parsing or changing client-managed metadata.
+pub(super) fn project_managed(c: &Connection, id: &str, reg: &mut Value) -> Result<(), String> {
+    if !agent(reg) {
+        return Ok(());
+    }
+    let node = node_control(c, &canonical(s(reg, "principal_id")), id)?;
+    if node["title"].is_string() {
+        reg["title"] = node["title"].clone();
+    }
+    if node["scope"].is_string() {
+        reg["scope"] = node["scope"].clone();
+        reg["scope_explicit"] = json!(true);
+    }
+    let mode = |host| -> Result<Value, String> {
+        Ok(attachment_control(c, reg, host)?["listen_mode"].clone())
+    };
+    let summary = mode(s(reg, "host_id"))?;
+    let updates = reg["channels"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.iter())
+        .map(|(id, r)| Ok((id.clone(), mode(s(r, "host_id"))?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    for (id, value) in updates {
+        if value.is_string() {
+            reg["channels"][id]["listen_mode"] = value;
+        }
+    }
+    if summary.is_string() {
+        reg["listen_mode"] = summary;
+    }
+    Ok(())
+}
+
+pub(super) fn stop_revision(
+    c: &Connection,
+    reg: &Value,
+    host: &str,
+) -> Result<Option<i64>, String> {
+    Ok(attachment_control(c, reg, host)?["stop_revision"].as_i64())
+}
+fn clear_stop(c: &Connection, reg: &Value, host: &str, expected: i64) -> Result<(), String> {
+    let mut args = attachment_key(reg, host).to_vec();
+    args.extend([json!(expected), json!(next_revision(c)?)]);
+    if c.execute("UPDATE hub_attachment_control SET stop_revision=NULL,listen_mode='manual',revision=?6 WHERE principal_id=?1 AND harness=?2 AND session_id=?3 AND host_id=?4 AND stop_revision=?5",&args)? != 1 {
+        return Err(STALE.into());
+    }
+    Ok(())
+}
+
+// Native explicit Listen commits the fence supersession and registration together.
+// The trusted desktop/daemon supplies the one selected host and the observed fence.
+pub(super) fn guard_native_write(
+    c: &Connection,
+    caller: Option<&Value>,
+    p: &Value,
+    reg: &Value,
+    previous: &Value,
+    explicit: bool,
+) -> Result<(), String> {
+    let admitted_host = if explicit {
+        let principal = caller.ok_or("FORBIDDEN: Explicit Listen requires a principal")?;
+        human(p, principal)?;
+        if !agent(reg) || !same(s(principal, "principal_id"), reg) {
+            return Err("FORBIDDEN: Invalid explicit Listen principal".into());
+        }
+        let fence: ExplicitListenFence = decode(p)?;
+        if p.get("expected_stop_revision").is_none() {
+            return Err("INVALID_INPUT: expected_stop_revision is required".into());
+        }
+        let host = fence.host_id;
+        check_id(&host)?;
+        let Some((_, route)) = routes(reg, &host).find(|(_, r)| r["state"] == "ACTIVE") else {
+            return Err("INVALID_INPUT: Explicit Listen requires an active attachment".into());
+        };
+        if host == "hub" || route["listen_mode"] != "manual" || s(route, "owner_token").is_empty() {
+            return Err(
+                "INVALID_INPUT: Explicit Listen requires a manual native attachment".into(),
+            );
+        }
+        let siblings = |r: &Value| {
+            r["channels"]
+                .as_object()
+                .into_iter()
+                .flat_map(|m| m.iter())
+                .filter(|(_, a)| a["host_id"] != host)
+                .map(|(id, a)| (id.clone(), a.clone()))
+                .collect::<serde_json::Map<_, _>>()
+        };
+        let prior_siblings = siblings(previous);
+        if siblings(reg) != prior_siblings
+            || prior_siblings.values().any(|r| live(r, now_ms()))
+                && reg["binding_generation"] != previous["binding_generation"]
+        {
+            return Err("INVALID_INPUT: Explicit Listen cannot change sibling attachments".into());
+        }
+        let stopped = stop_revision(c, reg, &host)?;
+        if fence.expected_stop_revision != stopped {
+            return Err(STALE.into());
+        }
+        if let Some(revision) = stopped {
+            if routes(previous, &host).any(|(_, old)| old["owner_token"] == route["owner_token"]) {
+                return Err(
+                    "INVALID_INPUT: Explicit Listen requires a new attachment incarnation".into(),
+                );
+            }
+            clear_stop(c, reg, &host, revision)?;
+        }
+        Some(host)
+    } else {
+        None
+    };
+    if !agent(reg) {
+        return Ok(());
+    }
+    let now = now_ms();
+    for host in active_hosts(reg) {
+        if stop_revision(c, reg, host)?.is_some() {
+            return Err(STOPPED.into());
+        }
+        for (_, route) in routes(reg, host).filter(|(_, r)| r["state"] == "ACTIVE") {
+            let token = s(route, "owner_token");
+            if !token.is_empty() {
+                let mut args = attachment_key(reg, host).to_vec();
+                args.push(json!(hash(token)));
+                if one(c,"SELECT 1 FROM hub_retired_attachment_owners WHERE principal_id=? AND harness=? AND session_id=? AND host_id=? AND owner_token_hash=?",&args)?.is_some() {
+                    return Err("FORBIDDEN: Attachment incarnation was stopped".into());
+                }
+            }
+        }
+        if admitted_host.as_deref() == Some(host) {
+            continue;
+        }
+        let device = device_row(c, &canonical(s(reg, "principal_id")), host)?;
+        if device["desired_auto_listen"] == 0
+            && routes(reg, host).any(|(id, r)| {
+                r["state"] == "ACTIVE"
+                    && !routes(previous, host).any(|(old_id, old)| {
+                        old_id == id
+                            && (old == r
+                                || live(old, now)
+                                    && !s(old, "owner_token").is_empty()
+                                    && old["owner_token"] == r["owner_token"]
+                                    && reg["binding_generation"] == previous["binding_generation"])
+                    })
+            })
+        {
+            return Err("FORBIDDEN: Automatic listening is disabled on this device".into());
+        }
+    }
+    Ok(())
+}
+pub(super) fn guard_hosted_write(c: &Connection, reg: &Value) -> Result<(), String> {
+    if reg["harness"] == "mcp"
+        && active_hosts(reg).contains("hub")
+        && stop_revision(c, reg, "hub")?.is_some()
+    {
+        return Err(STOPPED.into());
+    }
+    Ok(())
+}
+pub(super) fn recheck_grants(
+    c: &Connection,
+    id: &str,
+    previous: &Value,
+    now: i64,
+) -> Result<(), String> {
+    if agent(previous) {
+        prune_grants(
+            c,
+            Some(&canonical(s(previous, "principal_id"))),
+            Some(id),
+            now,
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn legacy_scope(
+    c: &Connection,
+    principal: &Value,
+    key: &str,
+    scope: &str,
+    events: &mut Vec<Value>,
+) -> Result<i64, String> {
+    let pid = canonical(required(principal, "principal_id")?);
+    let command = ControlCommand::Node(NodeCommand {
+        listener_id: key.into(),
+        device: None,
+        action: NodeAction::SetScope {
+            scope: decode(&json!(scope))?,
+        },
+    });
+    let now = now_ms();
+    let frozen = resolve_target(c, &pid, &command, now, None)?;
+    let visible = kv_row(c, key)?.is_some_and(|row| row["scope"] == "workspace");
+    apply(c, &pid, &command, &frozen, now)?;
+    let row = kv_row(c, key)?.ok_or("STATE_ERROR: Control target disappeared")?;
+    let mut event = kv_wire(&row)?;
+    event["type"] = json!("kv");
+    event["scope"] = row["scope"].clone();
+    event["principal_id"] = row["principal_id"].clone();
+    let revision = n(&event, "revision");
+    events.push(event);
+    if visible && scope == "self" {
+        hint(events);
+    }
+    Ok(revision)
+}
+
+fn active_hosts(reg: &Value) -> std::collections::BTreeSet<&str> {
+    reg["channels"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+        .chain((reg.get("channels").is_none()).then_some(reg))
+        .filter(|r| r["state"] == "ACTIVE")
+        .map(|r| s(r, "host_id"))
+        .filter(|h| !h.is_empty())
+        .collect()
+}
+
+fn cloud_binding(c: &Connection, pid: &str, id: &str) -> Result<Option<Value>, String> {
+    one(c,"SELECT proof_hash,generation FROM hub_cloud_bindings WHERE principal_id=? AND listener_id=?",&[json!(pid),json!(id)])
+}
+pub(super) fn update_cloud_binding(
+    c: &Connection,
+    id: &str,
+    reg: &Value,
+    presented: &Value,
+    explicit: bool,
+    replaced: bool,
+) -> Result<Option<String>, String> {
+    let pid = canonical(s(reg, "principal_id"));
+    let previous = cloud_binding(c, &pid, id)?;
+    let verified = previous.as_ref().is_some_and(|b| {
+        presented
+            .as_str()
+            .is_some_and(|raw| raw.len() <= 1024 && constant_eq(s(b, "proof_hash"), &hash(raw)))
+    });
+    if let Some(revision) = stop_revision(c, reg, "hub")? {
+        if !explicit || !verified {
+            return Err(STOPPED.into());
+        }
+        clear_stop(c, reg, "hub", revision)?;
+    }
+    if replaced {
+        revoke_attachment_grants(c, &pid, id, "hub")?;
+    }
+    if explicit && (replaced || previous.is_none()) {
+        let proof = random_id("cb_")?;
+        c.execute("INSERT INTO hub_cloud_bindings(principal_id,listener_id,proof_hash,generation) VALUES(?,?,?,?) ON CONFLICT(principal_id,listener_id) DO UPDATE SET proof_hash=excluded.proof_hash,generation=excluded.generation",&[json!(pid),json!(id),json!(hash(&proof)),reg["binding_generation"].clone()])?;
+        Ok(Some(proof))
+    } else if explicit && verified {
+        Ok(presented.as_str().map(str::to_owned))
+    } else {
+        if replaced {
+            c.execute(
+                "DELETE FROM hub_cloud_bindings WHERE principal_id=? AND listener_id=?",
+                &[json!(pid), json!(id)],
+            )?;
+        }
+        Ok(None)
+    }
+}
+
+fn device_row(c: &Connection, pid: &str, host: &str) -> Result<Value, String> {
+    Ok(one(
+        c,
+        "SELECT * FROM hub_device_control WHERE principal_id=? AND host_id=?",
+        &[json!(pid), json!(host)],
+    )?
+    .unwrap_or(Value::Null))
+}
+fn device_incarnation(
+    c: &Connection,
+    principal: &Value,
+    host: &str,
+    now: i64,
+) -> Result<Option<(String, Value)>, String> {
+    if host == "hub" {
+        return Ok(None);
+    }
+    let (_, human) = find_human(c, principal)?;
+    let Some(reg) = human else { return Ok(None) };
+    let route = &reg["channels"][format!("{host}:human")];
+    let token = s(route, "owner_token");
+    if route["host_id"] != host
+        || token.is_empty()
+        || attachment_availability(route, now as u64) != "ACTIVE"
+    {
+        return Ok(None);
+    }
+    Ok(Some((
+        hash(&json!([route["binding_generation"], hash(token)]).to_string()),
+        route.clone(),
+    )))
+}
+fn principal_wire(pid: &str) -> Value {
+    json!({"principal_id":pid})
+}
+fn device_status(c: &Connection, pid: &str, host: &str) -> Result<Value, String> {
+    let row = device_row(c, pid, host)?;
+    let live = device_incarnation(c, &principal_wire(pid), host, now_ms())?
+        .is_some_and(|(inc, _)| row["device_incarnation"] == inc);
+    Ok(
+        json!({"host_id":host,"desired_auto_listen":row["desired_auto_listen"].as_i64().map(|n| n != 0),
+        "desired_revision":n(&row,"desired_revision"),"stop_all_revision":n(&row,"stop_all_revision"),"enrollment_cutoff":row["enrollment_cutoff"],
+        "reported_auto_listen":live.then(||row["reported_auto_listen"].as_i64().map(|n|n != 0)).flatten(),
+        "applied_revision":if live {n(&row,"applied_revision")} else {0},"attempted_revision":if live {n(&row,"attempted_revision")} else {0},
+        "last_error":if live {row["last_error"].clone()} else {Value::Null},"supports_remote_management":live && row["supports_remote_management"] == 1}),
+    )
+}
+fn report_device(
+    c: &Connection,
+    pid: &str,
+    principal: &Value,
+    p: &Value,
+    now: i64,
+) -> Result<(Value, bool), String> {
+    human(p, principal)?;
+    let host = bounded(p, "host_id")?;
+    let token = bounded(p, "owner_token")?;
+    let (inc, route) = device_incarnation(c, principal, &host, now)?
+        .ok_or("FORBIDDEN: Active device incarnation required")?;
+    if route["binding_generation"] != p["binding_generation"]
+        || !constant_eq(&hash(s(&route, "owner_token")), &hash(&token))
+    {
+        return Err("FORBIDDEN: Device incarnation was replaced".into());
+    }
+    let remote = p["remote_management_v1"]
+        .as_bool()
+        .ok_or("INVALID_INPUT: remote_management_v1 must be boolean")?;
+    let auto = p["auto_listen"]
+        .as_bool()
+        .ok_or("INVALID_INPUT: auto_listen must be boolean")?;
+    let old = device_row(c, pid, &host)?;
+    let same_inc = old["device_incarnation"] == inc;
+    let mut revisions = [0; 2];
+    for (key, out) in ["applied_revision", "attempted_revision"]
+        .into_iter()
+        .zip(&mut revisions)
+    {
+        let prev = if same_inc { n(&old, key) } else { 0 };
+        *out = match p.get(key) {
+            None => prev,
+            Some(v) => v
+                .as_i64()
+                .filter(|r| {
+                    *r >= prev
+                        && *r <= n(&old, "desired_revision").max(n(&old, "stop_all_revision"))
+                })
+                .ok_or(STALE)?,
+        };
+    }
+    if revisions[0] > revisions[1] {
+        return Err("INVALID_INPUT: Applied revision exceeds attempted revision".into());
+    }
+    let last_error = match p.get("last_error") {
+        None if same_inc => old["last_error"].clone(),
+        None | Some(Value::Null) => Value::Null,
+        Some(Value::String(v)) if v.len() <= 1024 => json!(v),
+        _ => return Err("INVALID_INPUT: Invalid device error".into()),
+    };
+    let changed = !same_inc
+        || old["reported_auto_listen"] != i64::from(auto)
+        || old["supports_remote_management"] != i64::from(remote)
+        || old["last_error"] != last_error
+        || n(&old, "applied_revision") != revisions[0]
+        || n(&old, "attempted_revision") != revisions[1];
+    if changed {
+        c.execute("INSERT INTO hub_device_control(principal_id,host_id,device_incarnation,reported_auto_listen,applied_revision,attempted_revision,last_error,supports_remote_management) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(principal_id,host_id) DO UPDATE SET device_incarnation=excluded.device_incarnation,reported_auto_listen=excluded.reported_auto_listen,applied_revision=excluded.applied_revision,attempted_revision=excluded.attempted_revision,last_error=excluded.last_error,supports_remote_management=excluded.supports_remote_management",&[json!(pid),json!(host),json!(inc),json!(auto),json!(revisions[0]),json!(revisions[1]),last_error,json!(remote)])?;
+    }
+    Ok((device_status(c, pid, &host)?, changed))
+}
+
+fn resolve_target(
+    c: &Connection,
+    pid: &str,
+    command: &ControlCommand,
+    now: i64,
+    previous: Option<&FrozenTarget>,
+) -> Result<FrozenTarget, String> {
+    let (target, stamp, affected) = match command {
+        ControlCommand::Node(NodeCommand {
+            listener_id,
+            device,
+            action,
+        }) => {
+            check_id(listener_id)?;
+            let (id, reg) = owned_node(c, pid, listener_id)?;
+            let revision = n(&node_control(c, pid, &id)?, "revision");
+            match action {
+                NodeAction::SetScope { .. } | NodeAction::Rename { .. } => {
+                    if device.is_some() {
+                        return Err("INVALID_INPUT: Node control does not accept device".into());
+                    }
+                    if let NodeAction::Rename { title } = action {
+                        if title.trim().is_empty()
+                            || title.chars().count() > 128
+                            || title
+                                .chars()
+                                .any(crate::core::identity::is_single_line_control)
+                        {
+                            return Err("INVALID_INPUT: Invalid Hub title".into());
+                        }
+                    }
+                    let stamp = hash(
+                        &json!([
+                            reg["binding_generation"],
+                            reg["harness"],
+                            reg["session_id"],
+                            reg["scope"],
+                            reg["title"]
+                        ])
+                        .to_string(),
+                    );
+                    (
+                        ResolvedTarget::Node {
+                            listener_id: id,
+                            revision,
+                        },
+                        stamp,
+                        Vec::new(),
+                    )
+                }
+                _ => {
+                    let eligible = hosts(&reg, now);
+                    let selected = match previous.map(|snapshot| &snapshot.target) {
+                        Some(ResolvedTarget::Attachment { host_id, .. }) => Some(host_id),
+                        _ => device.as_ref(),
+                    };
+                    let host = match selected {
+                        Some(host) if eligible.contains(host.as_str()) => host.clone(),
+                        Some(_) => {
+                            return Err("LISTENER_NOT_FOUND: Device attachment not found".into())
+                        }
+                        None if eligible.len() == 1 => eligible.first().unwrap().to_string(),
+                        None if eligible.is_empty() => {
+                            return Err(
+                                "LISTENER_NOT_FOUND: No active or retained attachment".into()
+                            )
+                        }
+                        None => return Err("INVALID_INPUT: Specify device for this session".into()),
+                    };
+                    let stamp = hash(
+                        &json!([
+                            attachment_stamp(&reg, &host, now),
+                            attachment_control(c, &reg, &host)?
+                        ])
+                        .to_string(),
+                    );
+                    (
+                        ResolvedTarget::Attachment {
+                            listener_id: id,
+                            host_id: host,
+                            revision,
+                        },
+                        stamp,
+                        Vec::new(),
+                    )
+                }
+            }
+        }
+        ControlCommand::Device(DeviceCommand { host_id, action }) => {
+            check_id(host_id)?;
+            let row = device_row(c, pid, host_id)?;
+            let (inc, _) = device_incarnation(c, &principal_wire(pid), host_id, now)?
+                .filter(|(inc, _)| {
+                    row["device_incarnation"] == *inc && row["supports_remote_management"] == 1
+                })
+                .ok_or("FORBIDDEN: Device has not advertised remote management")?;
+            let revision = n(&row, "desired_revision").max(n(&row, "stop_all_revision"));
+            let (cutoff, mut affected) = match previous {
+                Some(FrozenTarget {
+                    target:
+                        ResolvedTarget::Device {
+                            enrollment_cutoff, ..
+                        },
+                    affected,
+                    ..
+                }) => (*enrollment_cutoff, affected.clone()),
+                _ => (
+                    n(
+                        &one(c, "SELECT int_val FROM hub_meta WHERE key='kv_seq'", &[])?
+                            .unwrap_or(Value::Null),
+                        "int_val",
+                    ),
+                    Vec::new(),
+                ),
+            };
+            if previous.is_none() && *action == DeviceAction::StopAll {
+                c.query_while("SELECT key,CAST(value AS TEXT) AS value FROM hub_kv WHERE principal_id IN (?,?) ORDER BY key",&[json!(pid),json!(alternate_oidc_principal(pid))],|row| {
+                    let reg = parse(&row,"value");
+                    if agent(&reg) && same(pid,&reg) {
+                        if let Some(stamp) = attachment_stamp(&reg,host_id,now) {
+                            if affected.len() >= 512 { return Err("RESOURCE_LIMIT: Too many device attachments for one control".into()); }
+                            affected.push(Affected { listener_id:s(&row,"key").into(),stamp });
+                        }
+                    }
+                    Ok(true)
+                })?;
+            }
+            (
+                ResolvedTarget::Device {
+                    host_id: host_id.clone(),
+                    revision,
+                    enrollment_cutoff: cutoff,
+                },
+                inc,
+                affected,
+            )
+        }
+    };
+    Ok(FrozenTarget {
+        target,
+        stamp,
+        affected,
+    })
+}
+
+fn stop_attachment(
+    c: &Connection,
+    pid: &str,
+    id: &str,
+    reg: &mut Value,
+    host: &str,
+    revision: i64,
+    now: i64,
+) -> Result<(), String> {
+    let mut args = attachment_key(reg, host).to_vec();
+    args.push(json!(revision));
+    c.execute("INSERT INTO hub_attachment_control(principal_id,harness,session_id,host_id,stop_revision,revision) VALUES(?1,?2,?3,?4,?5,?5) ON CONFLICT(principal_id,harness,session_id,host_id) DO UPDATE SET stop_revision=excluded.stop_revision,revision=excluded.revision",&args)?;
+    for (_, route) in routes(reg, host) {
+        let token = s(route, "owner_token");
+        if !token.is_empty() {
+            args[4] = json!(hash(token));
+            c.execute("INSERT OR IGNORE INTO hub_retired_attachment_owners(principal_id,harness,session_id,host_id,owner_token_hash) VALUES(?,?,?,?,?)",&args)?;
+        }
+    }
+    if let Some(channels) = reg["channels"].as_object_mut() {
+        for route in channels.values_mut().filter(|r| r["host_id"] == host) {
+            route["state"] = json!("UNLISTENED");
+        }
+    } else {
+        reg["state"] = json!("UNLISTENED");
+    }
+    if host == "hub" {
+        c.execute(
+            "DELETE FROM hub_event_subscriptions WHERE node_id=?",
+            &[json!(id)],
+        )?;
+    }
+    revoke_attachment_grants(c, pid, id, host)?;
+    save_registration(c, id, reg, now)?;
+    Ok(())
+}
+fn apply(
+    c: &Connection,
+    pid: &str,
+    command: &ControlCommand,
+    frozen: &FrozenTarget,
+    now: i64,
+) -> Result<i64, String> {
+    let revision = next_revision(c)?;
+    match (command, &frozen.target) {
+        (
+            ControlCommand::Node(NodeCommand { action, .. }),
+            ResolvedTarget::Node { listener_id, .. },
+        ) => {
+            let (_, mut reg) = owned_node(c, pid, listener_id)?;
+            let (title, scope) = match action {
+                NodeAction::Rename { title } => (Some(title), None),
+                NodeAction::SetScope { scope } => (None, Some(scope_value(*scope))),
+                _ => return Err(STALE.into()),
+            };
+            c.execute("INSERT INTO hub_node_control(principal_id,listener_id,title,scope,revision) VALUES(?,?,?,?,?) ON CONFLICT(principal_id,listener_id) DO UPDATE SET title=COALESCE(excluded.title,title),scope=COALESCE(excluded.scope,scope),revision=excluded.revision",&[json!(pid),json!(listener_id),json!(title),json!(scope),json!(revision)])?;
+            save_registration(c, listener_id, &mut reg, now)?;
+        }
+        (
+            ControlCommand::Node(NodeCommand { action, .. }),
+            ResolvedTarget::Attachment {
+                listener_id,
+                host_id,
+                ..
+            },
+        ) => {
+            let (_, mut reg) = owned_node(c, pid, listener_id)?;
+            match action {
+                NodeAction::Stop => {
+                    stop_attachment(c, pid, listener_id, &mut reg, host_id, revision, now)?
+                }
+                NodeAction::Pin | NodeAction::Unpin => {
+                    let mut args = attachment_key(&reg, host_id).to_vec();
+                    args.push(json!(if *action == NodeAction::Pin {
+                        "manual"
+                    } else {
+                        "auto"
+                    }));
+                    args.push(json!(revision));
+                    c.execute("INSERT INTO hub_attachment_control(principal_id,harness,session_id,host_id,listen_mode,revision) VALUES(?,?,?,?,?,?) ON CONFLICT(principal_id,harness,session_id,host_id) DO UPDATE SET listen_mode=excluded.listen_mode,revision=excluded.revision",&args)?;
+                    save_registration(c, listener_id, &mut reg, now)?;
+                }
+                _ => return Err(STALE.into()),
+            }
+        }
+        (
+            ControlCommand::Device(DeviceCommand { action, .. }),
+            ResolvedTarget::Device {
+                host_id,
+                enrollment_cutoff,
+                ..
+            },
+        ) => match action {
+            DeviceAction::SetAutoListen { enabled } => {
+                c.execute("UPDATE hub_device_control SET desired_auto_listen=?,desired_revision=? WHERE principal_id=? AND host_id=?",&[json!(enabled),json!(revision),json!(pid),json!(host_id)])?;
+            }
+            DeviceAction::StopAll => {
+                for affected in &frozen.affected {
+                    let id = &affected.listener_id;
+                    let Some(row) = kv_row(c, id)? else {
+                        continue;
+                    };
+                    let mut reg = parse(&row, "value");
+                    if same(pid, &row)
+                        && same(pid, &reg)
+                        && agent(&reg)
+                        && attachment_stamp(&reg, host_id, now).as_deref() == Some(&affected.stamp)
+                    {
+                        stop_attachment(c, pid, id, &mut reg, host_id, revision, now)?;
+                    }
+                }
+                c.execute("UPDATE hub_device_control SET stop_all_revision=?,enrollment_cutoff=? WHERE principal_id=? AND host_id=?",&[json!(revision),json!(enrollment_cutoff),json!(pid),json!(host_id)])?;
+            }
+        },
+        _ => return Err(STALE.into()),
+    }
+    Ok(revision)
+}
+
+fn wire(v: &impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(v).map_err(|_| "STATE_ERROR: Cannot encode management response".into())
+}
+fn settlement(row: &Value, now: i64) -> Result<SettlementStatus, String> {
+    let mut decision_status = decode(&row["decision_status"])?;
+    let expires_at_ms = n(row, "expires_at_ms");
+    if decision_status == DecisionStatus::Pending && expires_at_ms <= now {
+        decision_status = DecisionStatus::Expired;
+    }
+    Ok(SettlementStatus {
+        approval_id: s(row, "approval_id").into(),
+        decision_status,
+        execution_status: decode(&row["execution_status"])?,
+        grant_status: decode(&row["grant_status"])?,
+        control_revision: row["control_revision"].as_i64(),
+        expires_at_ms,
+    })
+}
+fn approval(c: &Connection, id: &str, now: i64) -> Result<Value, String> {
+    one(
+        c,
+        "SELECT * FROM hub_management_approvals WHERE approval_id=? AND retain_until_ms>?",
+        &[json!(id), json!(now)],
+    )?
+    .ok_or_else(|| "NOT_FOUND: Approval not found".into())
+}
+fn approval_view(row: &Value, now: i64) -> Result<Value, String> {
+    let command: ControlCommand = stored(row, "command")?;
+    let frozen: FrozenTarget = stored(row, "target")?;
+    Ok(
+        json!({"settlement":settlement(row,now)?,"command":command,"target":frozen.target,"consequence":describe_consequence(&command,&frozen.target)}),
+    )
+}
+fn hint(events: &mut Vec<Value>) {
+    events.push(json!({"type":"kv"}));
+}
+
+fn submit(
+    c: &Connection,
+    p: &Value,
+    principal: &Value,
+    pid: &str,
+    op: &str,
+    fallback: Policy,
+    events: &mut Vec<Value>,
+) -> Result<Value, String> {
+    let now = now_ms();
+    let who = actor(p, principal)?;
+    let incarnation = encode(&who)?;
+    let command: ControlCommand = decode(&p["command"])?;
+    if !matches!(
+        (op, &command),
+        ("node_control", ControlCommand::Node(_)) | ("host_control", ControlCommand::Device(_))
+    ) {
+        return Err("INVALID_INPUT: Command kind does not match control operation".into());
+    }
+    let command_text = encode(&command)?;
+    let key = bounded(p, "idempotency_key")?;
+    let args = [json!(pid), json!(incarnation), json!(key)];
+    if let Some(old) = one(c,"SELECT command,receipt,retain_until_ms FROM hub_management_approvals WHERE principal_id=? AND incarnation=? AND idempotency_key=?",&args)? {
+        if n(&old,"retain_until_ms") > now {
+            return if old["command"] == command_text { stored(&old,"receipt") } else { Err("IDEMPOTENCY_CONFLICT: Key already used for another control".into()) };
+        }
+        c.execute("DELETE FROM hub_management_approvals WHERE principal_id=? AND incarnation=? AND idempotency_key=?",&args)?;
+    }
+    if who != Actor::Human && !actor_live(c, pid, &who, now)? {
+        return Err(NO_BINDING.into());
+    }
+    if matches!(
+        &command,
+        ControlCommand::Node(NodeCommand {
+            action: NodeAction::SetScope { .. },
+            ..
+        })
+    ) && fallback != Policy::Ask
+    {
+        return Err("INVALID_INPUT: Scope management requires OIDC".into());
+    }
+    let frozen = resolve_target(c, pid, &command, now, None)?;
+    let pending = if who == Actor::Human || self_control(&who, &frozen.target) {
+        false
+    } else {
+        match policy(c, pid, fallback)? {
+            Policy::Off => return Err("FORBIDDEN: Cross-session management is off".into()),
+            Policy::Allow => false,
+            Policy::Ask => one(
+                c,
+                "SELECT 1 FROM hub_session_grants WHERE principal_id=? AND incarnation=?",
+                &args[..2],
+            )?
+            .is_none(),
+        }
+    };
+    let revision = if pending {
+        None
+    } else {
+        Some(apply(c, pid, &command, &frozen, now)?)
+    };
+    let status = SettlementStatus {
+        approval_id: random_id("ap_")?,
+        decision_status: if pending {
+            DecisionStatus::Pending
+        } else {
+            DecisionStatus::NotRequired
+        },
+        execution_status: if pending {
+            ExecutionStatus::NotExecuted
+        } else {
+            ExecutionStatus::Committed
+        },
+        grant_status: GrantStatus::Unchanged,
+        control_revision: revision,
+        expires_at_ms: now + APPROVAL_MS,
+    };
+    let receipt = wire(&status)?;
+    c.execute("INSERT INTO hub_management_approvals(approval_id,principal_id,incarnation,idempotency_key,command,target,receipt,expires_at_ms,retain_until_ms,decision_status,execution_status,grant_status,control_revision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",&[json!(status.approval_id),json!(pid),json!(incarnation),json!(key),json!(command_text),json!(encode(&frozen)?),json!(encode(&receipt)?),json!(status.expires_at_ms),json!(now+RETENTION_MS),receipt["decision_status"].clone(),receipt["execution_status"].clone(),receipt["grant_status"].clone(),json!(revision)])?;
+    hint(events);
+    Ok(receipt)
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[serde(crate = "ureq::serde")]
+enum Decision {
+    Deny,
+    Approve,
+    Trust,
+}
+fn decide(
+    c: &Connection,
+    row: &Value,
+    choice: Decision,
+    fallback: Policy,
+    now: i64,
+    events: &mut Vec<Value>,
+) -> Result<Value, String> {
+    let mut status = settlement(row, now)?;
+    if status.decision_status != DecisionStatus::Pending {
+        return Err("INVALID_INPUT: Approval is no longer pending".into());
+    }
+    let pid = s(row, "principal_id");
+    let who: Actor = stored(row, "incarnation")?;
+    if choice == Decision::Deny {
+        status.decision_status = DecisionStatus::Denied;
+    } else {
+        status.decision_status = DecisionStatus::Approved;
+        let command = stored(row, "command")?;
+        let frozen: FrozenTarget = stored(row, "target")?;
+        status.execution_status = ExecutionStatus::Superseded;
+        if policy(c, pid, fallback)? != Policy::Off && actor_live(c, pid, &who, now)? {
+            let unchanged = match resolve_target(c, pid, &command, now, Some(&frozen)) {
+                Ok(current) => current == frozen,
+                Err(e)
+                    if e.starts_with("LISTENER_NOT_FOUND:")
+                        || e.starts_with("FORBIDDEN:")
+                        || e.starts_with("INVALID_INPUT:") =>
+                {
+                    false
+                }
+                Err(e) => return Err(e),
+            };
+            if unchanged {
+                status.control_revision = Some(apply(c, pid, &command, &frozen, now)?);
+                status.execution_status = ExecutionStatus::Committed;
+                if choice == Decision::Trust && actor_live(c, pid, &who, now)? {
+                    c.execute("INSERT OR IGNORE INTO hub_session_grants(principal_id,incarnation,granted_ms) VALUES(?,?,?)",&[json!(pid),row["incarnation"].clone(),json!(now)])?;
+                    status.grant_status = GrantStatus::Granted;
+                }
+            }
+        }
+    }
+    let response = wire(&status)?;
+    c.execute("UPDATE hub_management_approvals SET decision_status=?,execution_status=?,grant_status=?,control_revision=? WHERE approval_id=?",&[response["decision_status"].clone(),response["execution_status"].clone(),response["grant_status"].clone(),response["control_revision"].clone(),json!(status.approval_id)])?;
+    hint(events);
+    Ok(response)
+}
+
+pub(super) fn mcp_rpc(op: &str) -> bool {
+    matches!(op, "node_control" | "host_control" | "approvals")
+}
+pub(super) fn is_management_rpc(op: &str) -> bool {
+    mcp_rpc(op)
+        || matches!(
+            op,
+            "management_policy"
+                | "session_grants"
+                | "approval_decide"
+                | "device_control_get"
+                | "device_control_report"
+                | "attachment_control_get"
+        )
+}
+impl HubEngine {
+    pub(super) fn management_rpc(
+        &self,
+        c: &Connection,
+        op: &str,
+        p: &Value,
+        caller: Option<&Value>,
+        events: &mut Vec<Value>,
+    ) -> Result<Value, String> {
+        let principal = caller.ok_or("FORBIDDEN: Authenticated principal required")?;
+        // Hosted token MCP deliberately has one stable principal. Shared-bearer humans
+        // can manage that principal without rewriting their legacy native registrations.
+        let pid = match p.get("principal_id") {
+            None => canonical(required(principal, "principal_id")?),
+            Some(v)
+                if v == "token#hub"
+                    && principal["auth_mode"] == "token"
+                    && !matches!(
+                        op,
+                        "host_control" | "device_control_get" | "device_control_report"
+                    )
+                    && principal["management_mcp"] != true =>
+            {
+                "token#hub".into()
+            }
+            _ => return Err("FORBIDDEN: Management principal mismatch".into()),
+        };
+        let fallback = self.inner.management_default;
+        let now = now_ms();
+        match op {
+            "node_control" | "host_control" => submit(c, p, principal, &pid, op, fallback, events),
+            "management_policy" => {
+                human(p, principal)?;
+                if let Some(requested) = p.get("policy") {
+                    let requested: Policy = decode(requested)?;
+                    c.execute("INSERT INTO hub_management_policy(principal_id,policy) VALUES(?,?) ON CONFLICT(principal_id) DO UPDATE SET policy=excluded.policy",&[json!(pid),wire(&requested)?])?;
+                    hint(events);
+                }
+                Ok(
+                    json!({"policy":policy(c,&pid,fallback)?,"trust_domain":if fallback == Policy::Ask {"oidc_audience"} else {"cooperative"}}),
+                )
+            }
+            "session_grants" => {
+                human(p, principal)?;
+                prune_grants(c, Some(&pid), None, now)?;
+                let revoke = p
+                    .get("revoke_grant_id")
+                    .map(|_| bounded(p, "revoke_grant_id"))
+                    .transpose()?;
+                let mut entries = Vec::new();
+                for row in c.query("SELECT incarnation,granted_ms FROM hub_session_grants WHERE principal_id=? ORDER BY granted_ms DESC",&[json!(pid)])? {
+                    let id = hash(s(&row,"incarnation"));
+                    if revoke.as_deref() == Some(&id) {
+                        c.execute("DELETE FROM hub_session_grants WHERE principal_id=? AND incarnation=?",&[json!(pid),row["incarnation"].clone()])?;
+                        hint(events);
+                    } else {
+                        let incarnation = parse(&row,"incarnation");
+                        entries.push(json!({"grant_id":id,"listener_id":incarnation["listener_id"],"host_id":incarnation["host_id"],"kind":incarnation["kind"],"granted_ms":row["granted_ms"]}));
+                    }
+                }
+                Ok(json!({"grants":entries,"policy":policy(c,&pid,fallback)?}))
+            }
+            "approvals" => {
+                if p.get("approval_id").is_some() {
+                    let row = approval(c, &bounded(p, "approval_id")?, now)?;
+                    let who = actor(p, principal)?;
+                    if row["principal_id"] != pid
+                        || who != Actor::Human
+                            && !constant_eq(s(&row, "incarnation"), &encode(&who)?)
+                    {
+                        return Err("NOT_FOUND: Approval not found".into());
+                    }
+                    return approval_view(&row, now);
+                }
+                human(p, principal)?;
+                let after = p
+                    .get("after_approval_id")
+                    .map(|_| bounded(p, "after_approval_id"))
+                    .transpose()?
+                    .unwrap_or_default();
+                let rows = c.query("SELECT * FROM hub_management_approvals WHERE principal_id=? AND approval_id>? AND retain_until_ms>? ORDER BY approval_id LIMIT 51",&[json!(pid),json!(after),json!(now)])?;
+                let entries = rows
+                    .iter()
+                    .take(50)
+                    .map(|row| approval_view(row, now))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(
+                    json!({"approvals":entries,"next_cursor":(rows.len()>50).then(||&rows[49]["approval_id"])}),
+                )
+            }
+            "approval_decide" => {
+                human(p, principal)?;
+                let row = approval(c, &bounded(p, "approval_id")?, now)?;
+                if row["principal_id"] != pid {
+                    return Err("NOT_FOUND: Approval not found".into());
+                }
+                decide(c, &row, decode(&p["decision"])?, fallback, now, events)
+            }
+            "attachment_control_get" => {
+                human(p, principal)?;
+                let host = bounded(p, "host_id")?;
+                let harness = bounded(p, "harness")?;
+                let session = bounded(p, "session_id")?;
+                Ok(attachment_control(
+                    c,
+                    &json!({"principal_id":pid,"harness":harness,"session_id":session}),
+                    &host,
+                )?)
+            }
+            "device_control_get" => {
+                human(p, principal)?;
+                device_status(c, &pid, &bounded(p, "host_id")?)
+            }
+            "device_control_report" => {
+                let (report, changed) = report_device(c, &pid, principal, p, now)?;
+                if changed {
+                    hint(events);
+                }
+                Ok(report)
+            }
+            _ => unreachable!("Management RPC admission and dispatch differ"),
+        }
+    }
+}
+
+struct Primary {
+    stamp: String,
+    chat: Value,
+    user: Value,
+    config: Value,
+}
+
+fn primary(c: &Connection, plugin: &ChannelPlugin, pid: &str) -> Result<Option<Primary>, String> {
+    let (service_cfg, state) = service(c, &plugin.id)?;
+    if !plugin.channel.interactive_approvals
+        || inbound_mode(&state) != "primary"
+        || !ready(plugin, &service_cfg, "hub")
+    {
+        return Ok(None);
+    }
+    let Some(binding) = channel_binding(c, &plugin.id, pid)?.filter(|r| r["enabled"] == 1) else {
+        return Ok(None);
+    };
+    let config = parse(&binding, "user_config_json");
+    if s(&config, "_external_chat_id").is_empty()
+        || s(&config, "_external_user_id").is_empty()
+        || !ready(plugin, &config, "user")
+    {
+        return Ok(None);
+    }
+    let epoch = one(
+        c,
+        "SELECT config_generation FROM hub_plugin_services WHERE plugin_id=?",
+        &[json!(plugin.id)],
+    )?
+    .ok_or("STATE_ERROR: Missing approval service")?;
+    let stamp = hash(
+        &json!([
+            epoch["config_generation"],
+            binding["principal_id"],
+            binding["binding_generation"],
+            config["_external_chat_id"],
+            config["_external_user_id"]
+        ])
+        .to_string(),
+    );
+    Ok(Some(Primary {
+        stamp,
+        chat: config["_external_chat_id"].clone(),
+        user: config["_external_user_id"].clone(),
+        config,
+    }))
+}
+
+impl HubEngine {
+    pub(super) fn replay_approvals(
+        &self,
+        plugin: &ChannelPlugin,
+        process: &ChannelProcess,
+    ) -> Result<(), String> {
+        if !plugin.channel.interactive_approvals {
+            return Ok(());
+        }
+        let candidates = self.inner.db.read(|c| {
+            let mut ids = Vec::new();
+            let mut destinations = HashMap::new();
+            c.query_while("SELECT a.approval_id,a.principal_id,d.binding_stamp,d.sent,(a.decision_status='pending' AND a.expires_at_ms>?2) AS pending FROM hub_management_approvals a LEFT JOIN hub_approval_cards d ON d.approval_id=a.approval_id AND d.plugin_id=?1 WHERE a.retain_until_ms>?2 AND ((a.decision_status='pending' AND a.expires_at_ms>?2) OR (d.sent=1 AND d.notified=0)) ORDER BY a.expires_at_ms",&[json!(plugin.id),json!(now_ms())], |r| {
+                let pid = s(&r,"principal_id");
+                let current = match destinations.entry(pid.to_owned()) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => entry.insert(primary(c,plugin,pid)?.map(|dest|dest.stamp)),
+                };
+                if current.as_ref().is_some_and(|stamp| r["pending"] == 0 || r["sent"] != 1 || r["binding_stamp"] != *stamp) {
+                    ids.push(s(&r,"approval_id").to_owned());
+                }
+                Ok(ids.len()<32)
+            })?;
+            Ok(ids)
+        })?;
+        for id in &candidates {
+            let Some((frame, flag)) = self.inner.db.transaction(|c| {
+                let now = now_ms();
+                let row = approval(c,id,now)?;
+                let Some(destination) = primary(c,plugin,s(&row,"principal_id"))? else { return Ok(None); };
+                let card = one(c,"SELECT * FROM hub_approval_cards WHERE approval_id=? AND plugin_id=?",&[json!(id),json!(plugin.id)])?.unwrap_or(Value::Null);
+                let status = settlement(&row,now)?;
+                if status.decision_status != DecisionStatus::Pending {
+                    if card["sent"] != 1 || card["notified"] == 1 { return Ok(None) }
+                    if card["binding_stamp"] != destination.stamp {
+                        c.execute("UPDATE hub_approval_cards SET notified=1 WHERE approval_id=? AND plugin_id=?",&[json!(id),json!(plugin.id)])?;
+                        return Ok(None);
+                    }
+                    return Ok(Some((json!({"op":"on_approval_settled","approval_id":id,"card_id":card["card_id"],"settlement":status,"external_chat_id":destination.chat,"external_user_id":destination.user}),"notified")));
+                }
+                if card["sent"] == 1 && card["binding_stamp"] == destination.stamp { return Ok(None); }
+                let card_id = if card["binding_stamp"] == destination.stamp {s(&card,"card_id").to_owned()} else {random_id("card_")?};
+                c.execute("INSERT INTO hub_approval_cards(approval_id,plugin_id,card_id,binding_stamp) VALUES(?,?,?,?) ON CONFLICT(approval_id,plugin_id) DO UPDATE SET card_id=excluded.card_id,binding_stamp=excluded.binding_stamp,sent=0,notified=0",&[json!(id),json!(plugin.id),json!(card_id),json!(destination.stamp)])?;
+                let view = approval_view(&row,now)?;
+                Ok(Some((json!({"op":"deliver_approval","approval_id":id,"card_id":card_id,"external_chat_id":destination.chat,"external_user_id":destination.user,"consequence":view["consequence"],"expires_at_ms":status.expires_at_ms,"user_config":destination.config}),"sent")))
+            })? else { continue };
+            process.send(&frame)?;
+            self.inner.db.transaction(|c| {
+                c.execute(&format!("UPDATE hub_approval_cards SET {flag}=1 WHERE approval_id=? AND plugin_id=? AND card_id=?"),&[json!(id),json!(plugin.id),frame["card_id"].clone()])?;
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn approval_decision_frame(&self, id: &str, frame: &Value) -> Result<Value, String> {
+        let plugin = self.plugin(id)?;
+        let update = bounded(frame, "update_id")?;
+        let approval_id = bounded(frame, "approval_id")?;
+        let card_id = bounded(frame, "card_id")?;
+        let choice = decode(&frame["decision"])?;
+        let chat = bounded(frame, "external_chat_id")?;
+        let user = bounded(frame, "external_user_id")?;
+        let mut events = Vec::new();
+        let receipt = self.inner.db.transaction(|c| {
+            if !self.inner.channels_active.load(Ordering::Acquire) { return Err("FORBIDDEN: Human channels are disabled".into()); }
+            let now = now_ms();
+            let row = approval(c,&approval_id,now)?;
+            let destination = primary(c,&plugin,s(&row,"principal_id"))?.ok_or("FORBIDDEN: Enabled Primary binding required")?;
+            let issued = one(c,"SELECT card_id,binding_stamp FROM hub_approval_cards WHERE approval_id=? AND plugin_id=?",&[json!(approval_id),json!(id)])?.ok_or("FORBIDDEN: Approval card was not issued")?;
+            if issued["card_id"] != card_id || issued["binding_stamp"] != destination.stamp || destination.chat != chat || destination.user != user {
+                return Err("FORBIDDEN: Approval card or sender no longer matches its Primary binding".into());
+            }
+            let inserted = c.execute("INSERT OR IGNORE INTO hub_approval_updates(plugin_id,update_id,retain_until_ms) VALUES(?,?,?)",&[json!(id),json!(update),json!(now+RETENTION_MS)])?;
+            if inserted == 0 { return Err("INVALID_INPUT: Duplicate approval decision".into()); }
+            decide(c,&row,choice,self.inner.management_default,now,&mut events)
+        })?;
+        for e in events {
+            self.emit(e);
+        }
+        Ok(json!({"op":"approval_decision_ack","ok":true,"update_id":update,"settlement":receipt}))
+    }
+}

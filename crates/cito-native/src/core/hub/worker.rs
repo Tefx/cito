@@ -328,10 +328,10 @@ impl HubEngine {
                     .get_or_insert_with(|| "Plugin subprocess exited; waiting to restart".into());
                 continue;
             }
-            if let Err(error) = self
-                .ensure_process(&plugin)
-                .and_then(|process| self.replay(&plugin, &process))
-            {
+            if let Err(error) = self.ensure_process(&plugin).and_then(|process| {
+                self.replay_approvals(&plugin, &process)?;
+                self.replay(&plugin, &process)
+            }) {
                 if !self.inner.channels_active.load(Ordering::SeqCst) {
                     break;
                 }
@@ -412,6 +412,7 @@ impl HubEngine {
         "delivered"=>self.delivery_result(id,frame),
         "pair_redeem"=>self.redeem_pair(id,frame,true),
         "inbound_reply"=>self.inbound_reply(id,frame),
+        "approval_decision"=>self.approval_decision_frame(id,frame),
         "chat_started"=>self.chat_started(id,frame),
         _=>Ok(Value::Null),
     };
@@ -423,6 +424,9 @@ impl HubEngine {
                 eprintln!("cito hub plugin {id}: {err}");
                 let mut ack = match s(frame, "op") {
                     "pair_redeem" => json!({"op":"pair_ack","code":frame["code"],"ok":false}),
+                    "approval_decision" => {
+                        json!({"op":"approval_decision_ack","update_id":frame["update_id"],"ok":false})
+                    }
                     "inbound_reply" | "chat_started" => {
                         json!({"op":"reply_ack","update_id":frame["update_id"],"ok":false})
                     }

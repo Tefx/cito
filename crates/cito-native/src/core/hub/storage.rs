@@ -23,12 +23,32 @@ CREATE INDEX IF NOT EXISTS idx_event_principal ON hub_event_subscriptions(princi
 CREATE TABLE IF NOT EXISTS hub_event_deliveries(subscription_id TEXT NOT NULL REFERENCES hub_event_subscriptions(subscription_id) ON DELETE CASCADE,signal_id TEXT NOT NULL,event_id TEXT NOT NULL UNIQUE,status TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,next_retry_ms INTEGER NOT NULL DEFAULT 0,last_status INTEGER,last_error TEXT,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL,PRIMARY KEY(subscription_id,signal_id));
 CREATE INDEX IF NOT EXISTS idx_event_due ON hub_event_deliveries(next_retry_ms) WHERE status IN ('pending','in_flight');
 CREATE TABLE IF NOT EXISTS hub_consumer_acks(name TEXT NOT NULL,seq INTEGER NOT NULL,PRIMARY KEY(name,seq));
+CREATE TABLE IF NOT EXISTS hub_management_policy(principal_id TEXT PRIMARY KEY,policy TEXT NOT NULL CHECK(policy IN ('off','ask','allow')));
+CREATE TABLE IF NOT EXISTS hub_device_control(principal_id TEXT NOT NULL,host_id TEXT NOT NULL,device_incarnation TEXT,desired_auto_listen INTEGER,desired_revision INTEGER NOT NULL DEFAULT 0,stop_all_revision INTEGER NOT NULL DEFAULT 0,enrollment_cutoff INTEGER,reported_auto_listen INTEGER,applied_revision INTEGER NOT NULL DEFAULT 0,attempted_revision INTEGER NOT NULL DEFAULT 0,last_error TEXT,supports_remote_management INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(principal_id,host_id));
+CREATE TABLE IF NOT EXISTS hub_node_control(principal_id TEXT NOT NULL,listener_id TEXT NOT NULL,title TEXT,scope TEXT,revision INTEGER NOT NULL,PRIMARY KEY(principal_id,listener_id));
+CREATE TABLE IF NOT EXISTS hub_attachment_control(principal_id TEXT NOT NULL,harness TEXT NOT NULL,session_id TEXT NOT NULL,host_id TEXT NOT NULL,stop_revision INTEGER,listen_mode TEXT,revision INTEGER NOT NULL,PRIMARY KEY(principal_id,harness,session_id,host_id));
+CREATE TABLE IF NOT EXISTS hub_retired_attachment_owners(principal_id TEXT NOT NULL,harness TEXT NOT NULL,session_id TEXT NOT NULL,host_id TEXT NOT NULL,owner_token_hash TEXT NOT NULL,PRIMARY KEY(principal_id,harness,session_id,host_id,owner_token_hash));
+CREATE TABLE IF NOT EXISTS hub_cloud_bindings(principal_id TEXT NOT NULL,listener_id TEXT NOT NULL,proof_hash TEXT NOT NULL,generation INTEGER NOT NULL,PRIMARY KEY(principal_id,listener_id));
+CREATE TABLE IF NOT EXISTS hub_session_grants(principal_id TEXT NOT NULL,incarnation TEXT NOT NULL,granted_ms INTEGER NOT NULL,PRIMARY KEY(principal_id,incarnation));
+CREATE TABLE IF NOT EXISTS hub_management_approvals(approval_id TEXT PRIMARY KEY,principal_id TEXT NOT NULL,incarnation TEXT NOT NULL,idempotency_key TEXT NOT NULL,command TEXT NOT NULL,target TEXT NOT NULL,receipt TEXT NOT NULL,expires_at_ms INTEGER NOT NULL,retain_until_ms INTEGER NOT NULL,decision_status TEXT NOT NULL,execution_status TEXT NOT NULL,grant_status TEXT NOT NULL,control_revision INTEGER,UNIQUE(principal_id,incarnation,idempotency_key));
+CREATE TABLE IF NOT EXISTS hub_approval_cards(approval_id TEXT NOT NULL REFERENCES hub_management_approvals(approval_id) ON DELETE CASCADE,plugin_id TEXT NOT NULL,card_id TEXT NOT NULL,binding_stamp TEXT NOT NULL,sent INTEGER NOT NULL DEFAULT 0,notified INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(approval_id,plugin_id));
+CREATE TABLE IF NOT EXISTS hub_approval_updates(plugin_id TEXT NOT NULL,update_id TEXT NOT NULL,retain_until_ms INTEGER NOT NULL,PRIMARY KEY(plugin_id,update_id));
 ";
 
 impl HubEngine {
     pub(super) fn clear_tables(db: &Database) -> Result<(), String> {
         db.transaction(|db| {
             for table in [
+                "hub_approval_updates",
+                "hub_approval_cards",
+                "hub_management_approvals",
+                "hub_session_grants",
+                "hub_cloud_bindings",
+                "hub_retired_attachment_owners",
+                "hub_attachment_control",
+                "hub_node_control",
+                "hub_device_control",
+                "hub_management_policy",
                 "hub_event_deliveries",
                 "hub_event_subscriptions",
                 "hub_channel_delivery_msgs",
@@ -188,6 +208,7 @@ pub(super) fn maintain(c: &Connection) -> Result<(), String> {
 pub(super) fn prune(c: &Connection) -> Result<(), String> {
     let cfg = stream_config(c, SIGNALS)?;
     let now = now_ms();
+    super::management::prune_control(c, now)?;
     let cutoff = signal_cutoff(&cfg, now);
     if cutoff != i64::MIN {
         c.execute(

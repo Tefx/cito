@@ -381,7 +381,24 @@ impl OidcVerifier {
         deadline
             .check()
             .map_err(|_| "AUTH_UNAVAILABLE: OIDC verification interrupted")?;
-        result.map(|(identity, _)| identity)
+        result.map(|(mut identity, claims)| {
+            let is_mcp = |aud: &Value| {
+                aud.as_str().is_some_and(|aud| {
+                    self.mcp_audiences
+                        .iter()
+                        .any(|configured| configured == aud)
+                })
+            };
+            if mcp
+                || is_mcp(&claims["aud"])
+                || claims["aud"]
+                    .as_array()
+                    .is_some_and(|auds| auds.iter().any(is_mcp))
+            {
+                identity["management_mcp"] = json!(true);
+            }
+            identity
+        })
     }
 
     pub(super) fn verify_with_deadline(
@@ -771,11 +788,7 @@ impl HubAuth {
                     "INVALID_INPUT: MCP audience must differ from CITO_OIDC_CLIENT_ID".into(),
                 );
             }
-            verifier.mcp_audiences = if resource.is_some() {
-                extra
-            } else {
-                Vec::new()
-            };
+            verifier.mcp_audiences = extra;
         }
         self.mcp_url = resource;
         Ok(())
@@ -952,6 +965,11 @@ impl HubAuth {
             return Ok(super::identity::principal("local"));
         }
         if let Some(verifier) = &self.verifier {
+            if self.mcp_url.is_none() {
+                return Err(
+                    "AUTH_UNAVAILABLE: MCP requires CITO_HUB_PUBLIC_URL in oidc mode".into(),
+                );
+            }
             return verifier.verify_request(
                 Self::bearer(headers).unwrap_or_default(),
                 true,
@@ -962,6 +980,16 @@ impl HubAuth {
             Self::bearer(headers).ok_or("AUTHORIZATION_VIOLATION: bearer token required")?,
         )?;
         Ok(json!({"principal_id":"token#hub", "owner_user":"local", "auth_mode":"token"}))
+    }
+
+    pub(super) fn authenticate_management_mcp(
+        &self,
+        headers: &HashMap<String, String>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value, String> {
+        let mut principal = self.authenticate_mcp_cancellable(headers, cancelled)?;
+        principal["management_mcp"] = json!(true);
+        Ok(principal)
     }
 
     fn verify_static_token(&self, bearer: &str) -> Result<(), String> {

@@ -60,6 +60,8 @@ pub(super) fn save_registration(
     reg: &mut Value,
     now: i64,
 ) -> Result<Value, String> {
+    management::guard_hosted_write(c, reg)?;
+    management::project_managed(c, id, reg)?;
     crate::core::lease::reconcile_registration_state(reg, now.max(0) as u64);
     write_kv(
         c,

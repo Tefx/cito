@@ -416,6 +416,93 @@ fn mcp_verifies_access_audiences_without_accepting_desktop_identities() {
 }
 
 #[test]
+fn oidc_management_policy_grants_and_decisions_require_human_audience() {
+    use crate::core::hub::{HubEngine, TestDirectory, TestEngine};
+    let (issuer, _, key) = verifier(Algorithm::RS256);
+    let now = crate::plugins::now_ms() / 1000;
+    let mut claims =
+        json!({"iss":issuer.issuer,"aud":"client","sub":"alice","iat":now,"exp":now+60});
+    let sign = |claims: &Value| {
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some("test-key".into());
+        encode(&header, claims, &key).unwrap()
+    };
+    let desktop = sign(&claims);
+    claims["aud"] = json!("api");
+    let mcp = sign(&claims);
+    claims["aud"] = json!(["api", "client"]);
+    claims["azp"] = json!("client");
+    let mixed = sign(&claims);
+    let mut auth = HubAuth::new(
+        "oidc",
+        None,
+        Some(issuer.issuer.clone()),
+        Some("client".into()),
+    )
+    .unwrap();
+    auth.set_mcp_config(Some("https://hub.example"), Some("api"))
+        .unwrap();
+    let dir = TestDirectory(std::env::temp_dir().join(format!(
+        "cito-management-{}",
+        crate::plugins::random_uuid_v4()
+    )));
+    let engine = TestEngine(HubEngine::open_with_auth_mode(&dir, "oidc").unwrap());
+    let server = engine.start_server("127.0.0.1", 0, auth).unwrap();
+    let client = |token: &str| {
+        crate::core::transport::HubClient::new(
+            "work".into(),
+            json!({"url":format!("http://{}",server.address),"authMode":"oidc","token":token}),
+            "alice",
+            None,
+        )
+    };
+    assert_eq!(
+        client(&desktop)
+            .rpc("management_policy", &json!({}))
+            .unwrap()["policy"],
+        "ask"
+    );
+    for token in [&mcp, &mixed] {
+        let caller = client(token);
+        for (op, p) in [
+            (
+                "management_policy",
+                json!({"policy":"allow","management_mcp":false}),
+            ),
+            ("session_grants", json!({"revoke_grant_id":"other"})),
+            (
+                "approval_decide",
+                json!({"approval_id":"ap_unknown","decision":"trust"}),
+            ),
+        ] {
+            assert_eq!(
+                caller.rpc(op, &p).unwrap_err(),
+                "FORBIDDEN: Human management authority required"
+            );
+        }
+        assert!(caller
+            .rpc(
+                "human_channels_configure",
+                &json!({"plugin_id":"sample","inbound_mode":"primary"})
+            )
+            .is_err());
+    }
+    assert_eq!(
+        client(&desktop)
+            .rpc("management_policy", &json!({}))
+            .unwrap()["policy"],
+        "ask"
+    );
+    assert_eq!(
+        client(&desktop)
+            .rpc("management_policy", &json!({"policy":"off"}))
+            .unwrap()["policy"],
+        "off"
+    );
+    server.shutdown();
+}
+
+#[test]
 fn mcp_static_and_local_credentials_cannot_select_another_user() {
     for mode in ["none", "token"] {
         let auth = HubAuth::new(mode, Some("secret".into()), None, None).unwrap();

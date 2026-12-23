@@ -4,6 +4,10 @@ use super::*;
 pub(super) const MAX_CONSUMERS: usize = 16_384;
 const MAX_PRINCIPAL_CONSUMERS: usize = 1024;
 
+fn caller_is_mcp(principal: Option<&Value>) -> bool {
+    principal.is_some_and(|p| p["management_mcp"] == true)
+}
+
 impl HubEngine {
     pub fn rpc(
         &self,
@@ -30,6 +34,9 @@ impl HubEngine {
         let principal = context.principal;
         if self.inner.closed.load(Ordering::SeqCst) {
             return Err("UNAVAILABLE: Hub is closing".into());
+        }
+        if caller_is_mcp(principal) && !management::is_management_rpc(op) {
+            return Err("FORBIDDEN: MCP audience is not authorized for legacy Hub RPCs".into());
         }
         if op.starts_with("human_channel") {
             return self.human_rpc(op, params, context);
@@ -91,11 +98,28 @@ impl HubEngine {
             return Err("INVALID_INPUT: Unsupported consumer stream".into());
         }
         let result = match op {
+            op if management::is_management_rpc(op) => {
+                self.management_rpc(c, op, p, caller, events)
+            }
             "human_device_attach"
             | "human_device_heartbeat"
             | "human_device_detach"
             | "human_inbox_update" => {
-                human_operation(c, op, p, context, self.inner.default_human_scope, events)
+                let mut receipt =
+                    human_operation(c, op, p, context, self.inner.default_human_scope, events)?;
+                if matches!(op, "human_device_attach" | "human_device_heartbeat")
+                    && (p.get("remote_management_v1").is_some() || p.get("auto_listen").is_some())
+                {
+                    let mut report = p.clone();
+                    if op == "human_device_heartbeat" {
+                        let channel = required(p, "channel_id")?;
+                        report["host_id"] =
+                            receipt["record"]["channels"][channel]["host_id"].clone();
+                    }
+                    receipt["device_control"] =
+                        self.management_rpc(c, "device_control_report", &report, caller, events)?;
+                }
+                Ok(receipt)
             }
             "mcp_set_scope" => {
                 let caller = caller.ok_or("FORBIDDEN: Authenticated principal required")?;
@@ -106,7 +130,7 @@ impl HubEngine {
                 }
                 let row =
                     kv_row(c, key)?.ok_or("LISTENER_NOT_FOUND: Session is no longer listening")?;
-                let mut reg = parse(&row, "value");
+                let reg = parse(&row, "value");
                 if reg["harness"] != "mcp" {
                     return Err("FORBIDDEN: Expected a Hub MCP listener".into());
                 }
@@ -124,18 +148,7 @@ impl HubEngine {
                         crate::core::http_boundary::ErrorCode::KvRevisionConflict.wire()
                     ));
                 }
-                let visibility_drop = reg["scope"] == "workspace" && scope == "self";
-                reg["scope"] = json!(scope);
-                reg["scope_explicit"] = json!(true);
-                let event = write_kv(
-                    c,
-                    key,
-                    now_ms(),
-                    reg.to_string().as_bytes(),
-                    &reg["principal_id"],
-                    &reg["scope"],
-                )?;
-                let revision = event["revision"].clone();
+                let revision = management::legacy_scope(c, caller, key, scope, events)?;
                 audit(
                     c,
                     principal_id(Some(caller)),
@@ -143,10 +156,6 @@ impl HubEngine {
                     key,
                     &json!({"revision":revision,"scope":scope}),
                 )?;
-                events.push(event);
-                if visibility_drop {
-                    events.push(json!({"type":"kv"}));
-                }
                 Ok(json!({"ok":true,"revision":revision,"scope":scope}))
             }
             "stream_info" => stream_info(c, required(p, "stream")?),
@@ -376,7 +385,8 @@ impl HubEngine {
                     )
                 }
             }
-            "kv_create" | "kv_update" | "kv_put" | "kv_delete" => {
+            "kv_create" | "kv_update" | "kv_put" | "kv_delete" | "attachment_listen_explicit" => {
+                let explicit = op == "attachment_listen_explicit";
                 let key = required(p, "key")?;
                 if crate::core::lease::is_hub_mcp_channel(key) {
                     return Err("FORBIDDEN: Reserved Hub channel".into());
@@ -401,6 +411,9 @@ impl HubEngine {
                         && existing
                             .as_ref()
                             .is_none_or(|r| n(r, "revision") != n(p, "revision"))
+                    || explicit
+                        && (p["revision"].as_i64()
+                            != Some(existing.as_ref().map_or(0, |r| n(r, "revision"))))
                 {
                     return Err("10071: wrong last sequence".into());
                 }
@@ -462,6 +475,8 @@ impl HubEngine {
                 let now = now_ms();
                 if op != "kv_delete" {
                     validate_client_registration(key, &data, &previous, caller)?;
+                    management::guard_native_write(c, caller, p, &data, &previous, explicit)?;
+                    management::project_managed(c, key, &mut data)?;
                     if let Some(fields) = data.as_object_mut() {
                         fields.remove("server_now_ms");
                     }
@@ -521,6 +536,7 @@ impl HubEngine {
                         .or_else(|| caller.and_then(|p| p["principal_id"].as_str()))
                         .map(str::to_owned)
                 };
+                management::recheck_grants(c, key, &previous, now)?;
                 let event = if op == "kv_delete" {
                     let revision = next_revision(c)?;
                     c.execute("DELETE FROM hub_kv WHERE key=?", &[json!(key)])?;
@@ -539,6 +555,7 @@ impl HubEngine {
                     key,
                     &json!({"revision":event["revision"]}),
                 )?;
+                management::recheck_grants(c, key, &previous, now)?;
                 let revision = event["revision"].clone();
                 events.push(event);
                 if previous["scope"] == "workspace" && data["scope"] == "self" {

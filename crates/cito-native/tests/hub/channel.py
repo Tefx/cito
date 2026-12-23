@@ -8,6 +8,7 @@ import sys
 
 settlement = sys.argv[1] if len(sys.argv) > 1 else 'omitted'
 failed = set()
+approval_cards = {}
 for line in sys.stdin:
     request = json.loads(line)
     with open("frames.jsonl", "a", encoding="utf-8") as stream:
@@ -16,6 +17,9 @@ for line in sys.stdin:
     if op == "shutdown":
         break
     if op == "configure":
+        continue
+    if op == "deliver_approval":
+        approval_cards[request["approval_id"]] = request
         continue
     if op == "delivery_settled":
         if settlement != 'true':
@@ -34,6 +38,19 @@ for line in sys.stdin:
                  "instruction": "Send " + request["code"] + " to fixture-account",
                  "bot_username": "fixture-account"}
     elif op == "test":
+        decision = request.get("approval_test")
+        if decision is not None:
+            approval_id = decision["approval_id"]
+            if approval_id not in approval_cards:
+                with open("frames.jsonl", encoding="utf-8") as stream:
+                    for line in stream:
+                        frame = json.loads(line)
+                        if frame["op"] == "deliver_approval":
+                            approval_cards[frame["approval_id"]] = frame
+            card = approval_cards[approval_id]
+            print(json.dumps({"op": "approval_decision", "card_id": card["card_id"],
+                              "external_chat_id": card["external_chat_id"],
+                              "external_user_id": card["external_user_id"], **decision}), flush=True)
         address = request.get("user_config", {}).get("address", "")
         if address.startswith("redeem:"):
             print(json.dumps({"op": "pair_redeem", "code": address.removeprefix("redeem:"),

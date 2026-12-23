@@ -590,6 +590,7 @@ impl HubEngine {
                     "pairing_supported":pairing_supported,
                     "pairing_action_label":plugin.channel.pairing["actionLabel"].as_str().unwrap_or("Pair Account…"),
                     "warning":warning,"delivery_unverified":delivery_unverified,"pairing_manual_disclosure":plugin.channel.pairing["manualDisclosure"]==true,"pairing_open_url_label":plugin.channel.pairing["openUrlLabel"],"pairing_pending":!pair.is_null(),"pairing_code":pair["code"],"pairing_instruction":pair["instruction"],"pairing_command":pair["pairing_command"],"pairing_url":pair["pairing_url"],"bot_username":pair["bot_username"],"fields":fs});
+                channel["interactive_approvals"] = json!(plugin.channel.interactive_approvals);
                 for (key, label) in [
                     ("service_save_label", &plugin.channel.service_actions.save),
                     ("service_change_label", &plugin.channel.service_actions.change),

@@ -18,6 +18,7 @@ mod delivery;
 mod directory;
 mod event_push;
 mod http;
+mod management;
 mod mcp;
 mod mcp_app;
 mod mcp_node;
@@ -343,6 +344,7 @@ struct Inner {
     #[cfg(test)]
     before_worker_wait: Mutex<Option<WorkerWaitHook>>,
     default_human_scope: &'static str,
+    management_default: management::Policy,
 }
 #[derive(Clone, Copy)]
 struct Caller<'a> {
@@ -436,6 +438,11 @@ impl HubEngine {
                 #[cfg(test)]
                 before_worker_wait: Mutex::new(None),
                 default_human_scope: default_registration_scope(auth_mode),
+                management_default: if auth_mode == "oidc" {
+                    management::Policy::Ask
+                } else {
+                    management::Policy::Allow
+                },
             }),
         };
         engine.seed_environment()?;

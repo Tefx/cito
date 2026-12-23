@@ -264,11 +264,11 @@ fn tool_call(
             }
             return tool_result(poll_inbox(c, hub, &reg, watched, now)?);
         }
-        let reg = match selected {
+        let (reg, binding_proof) = match selected {
             Some(session) => {
                 update_node(c, principal, &session, params, &auth.mode, now, &mut events)?
             }
-            None => Value::Null,
+            None => (Value::Null, None),
         };
         let payload = match name {
             "cito_listen" | "cito_unlisten" => {
@@ -280,7 +280,11 @@ fn tool_call(
             "cito_inbox" => inbox(c, principal, &names, args, &reg, now, &mut events)?,
             _ => return Err("INVALID_INPUT: Unknown tool".into()),
         };
-        tool_result(payload)
+        let mut result = tool_result(payload)?;
+        if let Some(proof) = binding_proof {
+            result["_meta"]["cito/cloudBindingProof"] = json!(proof);
+        }
+        Ok(result)
     };
     let result = if poll || matches!(name, "cito_status" | "cito_find") {
         engine.inner.db.read(run)
@@ -317,14 +321,19 @@ fn update_node(
     mode: &str,
     now: i64,
     events: &mut Vec<Value>,
-) -> Result<Value, String> {
+) -> Result<(Value, Option<String>), String> {
     let (id, mut reg) = read_node(c, required(principal, "principal_id")?, session)?;
     let args = &params["arguments"];
     let former_scope = reg["scope"].clone();
     let live = available(authoritative_lease(&mut reg, now as u64));
     let detach = params["name"] == "cito_unlisten";
+    if detach && management::stop_revision(c, &reg, "hub")?.is_some() {
+        // Already stopped. Leave the fence and the explicit-restart proof intact.
+        return Ok((reg, None));
+    }
     // The App renews only the lease. An intervening description edit must win even after its last poll.
-    if params["name"] == "cito_listen" && params["_meta"]["cito/renewLease"] != true {
+    let explicit = params["name"] == "cito_listen" && params["_meta"]["cito/renewLease"] != true;
+    if explicit {
         if reg.is_null() {
             let display = identity::sanitize_single_line_text(s(&params["clientInfo"], "name"));
             let title: String = display.trim().chars().take(128).collect();
@@ -370,11 +379,19 @@ fn update_node(
             "updated_at_ms": now, "binding_generation": reg["binding_generation"]
         });
     }
+    let binding_proof = management::update_cloud_binding(
+        c,
+        &id,
+        &reg,
+        &params["_meta"]["cito/cloudBindingProof"],
+        explicit,
+        !live || detach,
+    )?;
     events.push(save_registration(c, &id, &mut reg, now)?);
     if former_scope == "workspace" && reg["scope"] == "self" {
         events.push(json!({"type":"kv"}));
     }
-    Ok(reg)
+    Ok((reg, binding_proof))
 }
 
 // Use the authoritative row key and scope, not client-supplied routing metadata.

@@ -12,6 +12,8 @@ pub mod hub_plugins;
 pub mod identity;
 pub mod lease;
 pub mod login;
+pub mod management;
+pub use management::{describe_consequence, ControlCommand, ResolvedTarget, SettlementStatus};
 pub mod mcp_protocol;
 pub mod plugins;
 mod primitives;
