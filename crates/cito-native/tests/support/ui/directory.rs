@@ -1095,7 +1095,7 @@ fn directory_escape_clears_the_focused_search_before_the_draft() {
     let editing = inspect(&f, p);
     assert_eq!(
         editing.directory("directory_shortcuts")["tooltip"],
-        "↵ Copy   ⇧↵ Message   ⎋ Close Draft"
+        "↵ Send   ⎋ Close Draft"
     );
     let destination = editing.directory("composer_destination");
     let target = editing.directory("composer_target");
@@ -1710,7 +1710,7 @@ fn local_candidate_quick_select_and_correlated_listen_promote_without_sending() 
         assert_eq!(composed.directory("composer_send")["text"], "Send");
         assert_eq!(
             composed.directory("directory_shortcuts")["tooltip"],
-            "↵ Copy   ⇧↵ Message   ⎋ Close Draft"
+            "↵ Send   ⎋ Close Draft"
         );
         assert_eq!(composed.directory("composer_input")["text"], "");
     }
@@ -2807,12 +2807,22 @@ fn directory_docked_composer_follows_selection_until_the_first_edit() {
         .as_str()
         .unwrap()
         .contains("original recipient"));
+    f.send(ui, json!({"op":"test_focus_field","id":"directory_table"}));
     f.send(ui, json!({"op":"test_directory_key","key":"return"}));
     let copied = inspect(&f, ui);
     assert_eq!(copied["clipboard"], first["display_address"]);
     assert_eq!(f.frames_for(ui, "send_signal").count(), 0);
-    control(&f, ui, "composer_send");
-    assert_eq!(latest(&f, ui, "send_signal")["to"], second["scoped_id"]);
+    f.send(ui, json!({"op":"test_directory_key","key":"shift-return"}));
+    f.send(ui, json!({"op":"test_clipboard","text":"Keep clipboard"}));
+    f.send(
+        ui,
+        json!({"op":"test_key_event","character":"\r","key_code":36,"surface":"directory"}),
+    );
+    let sent = latest(&f, ui, "send_signal");
+    assert_eq!(sent["to"], second["scoped_id"]);
+    assert_eq!(sent["message"], "Pinned draft");
+    assert_eq!(inspect(&f, ui)["clipboard"], "Keep clipboard");
+    assert_eq!(f.frames_for(ui, "send_signal").count(), 1);
 }
 
 #[test]
@@ -6073,6 +6083,10 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
     assert_eq!(s.directory("composer_error")["text"], "");
     f.send(p, json!({"op":"test_composer_input","value":""}));
     control(&f, p, "composer_cancel");
+    let empty = inspect(&f, p);
+    assert_eq!(empty["field_editors"][0]["id"], "composer_input");
+    assert_eq!(empty.directory("directory_shortcuts")["text"], "⎋ Close");
+    f.send(p, json!({"op":"test_directory_key","key":"command-f"}));
     assert_eq!(
         inspect(&f, p).directory("directory_shortcuts")["text"],
         "↵ Copy   ⇧↵ Message   ⎋ Close"
@@ -8372,7 +8386,7 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
     );
 
     // 3. Composer binds @alice to a stable scoped_id on edit and validates blanks.
-    // Return in Directory remains an address copy, not a send.
+    // Search Return copies; editor Return submits the same bound draft.
     send_fixture(
         &f,
         p,
@@ -8433,12 +8447,13 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
         json!({"op":"test_composer_input","value":"Ready to send\nSecond line"}),
     );
     f.send(p, json!({"op":"test_focus_field","id":"composer_input"}));
+    f.send(p, json!({"op":"test_clipboard","text":"Keep clipboard"}));
     f.send(
         p,
         json!({"op":"test_directory_key","key":"return","via":"field"}),
     );
-    inspect(&f, p);
-    assert_eq!(f.frames_for(p, "send_signal").count(), 0);
+    assert_eq!(inspect(&f, p)["clipboard"], "Keep clipboard");
+    assert_eq!(f.frames_for(p, "send_signal").count(), 1);
     control(&f, p, "composer_send");
     let sent = latest(&f, p, "send_signal");
     assert_eq!(sent["to"], "personal:alice-two");

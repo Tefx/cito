@@ -3298,6 +3298,52 @@ fn menu_rail_keeps_fixed_controls_and_drives_nested_visibility() {
         let change = latest(&f, p, "set_scope");
         assert_eq!(change["scope"], to);
         assert_eq!(change["listener_id"], frame["listeners"][0]["listener_id"]);
+
+        // Force vertical overflow, then retile the mounted document in both directions.
+        let sessions: Vec<_> = (0..64)
+            .map(|i| {
+                let mut row = listener();
+                row["session_id"] = json!(format!("session-{i}"));
+                row["listener_id"] = json!(format!("c_session-{i}"));
+                row["scoped_id"] = json!(format!("personal:session-{i}"));
+                row["title"] = json!("Review the proposed session management changes");
+                row["scope"] = json!("workspace");
+                row
+            })
+            .collect();
+        frame["listeners"] = json!(sessions);
+        frame["discovery"] = json!([{"harness":"fixture","status":"error","error":"Cannot scan the session directory. Check the app data location and permissions, then refresh discovery to try again. ".repeat(4)}]);
+        send_ui_fixture(&f, p, frame);
+        for (style, raw_style) in [
+            (style, raw_style),
+            (
+                if raw_style == 1 { "legacy" } else { "overlay" },
+                1 - raw_style,
+            ),
+        ] {
+            f.send(
+                p,
+                json!({"op":"test_tile_scroll_views","surface":"menu","style":style}),
+            );
+            for appearance in ["light", "dark"] {
+                let screen = inspect_as(&f, p, Some(appearance));
+                let scroll = &screen["menu_scroll"];
+                assert_eq!(scroll["width"], 340);
+                assert_eq!(scroll["scroller_style"], raw_style);
+                assert_eq!(scroll["scroll_required"], true);
+                let content = width(scroll, "content_width");
+                assert_eq!(content < 340.0, style == "legacy");
+                assert_eq!(width(scroll, "document_width"), content);
+                for device in ["this_mac", "long-host"] {
+                    let options = screen.menu(&format!("fleet_device_options:{device}"));
+                    assert_eq!(
+                        width(&options, "x") + width(&options, "width"),
+                        content - 12.0,
+                        "{device} {style} {appearance}"
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -3369,10 +3415,12 @@ fn workspace_keyboard_breakpoints_and_approval_geometry_matrix() {
             let list = inspect(&f, p);
             assert_eq!(list.directory("directory_panel")["width"], width);
             assert_eq!(list.directory("directory_inspector")["hidden"], width < 600);
-            focus("directory_table");
-            f.send(p, json!({"op":"test_clipboard","text":"Before Copy"}));
-            key("\r", 36, &[]);
-            assert_eq!(inspect(&f, p)["clipboard"], row["copy_address"]);
+            for field in ["directory_search", "directory_table"] {
+                focus(field);
+                f.send(p, json!({"op":"test_clipboard","text":"Before Copy"}));
+                key("\r", 36, &[]);
+                assert_eq!(inspect(&f, p)["clipboard"], row["copy_address"]);
+            }
             key("i", 34, &["command"]);
             for appearance in appearances {
                 let detail = inspect_as(&f, p, Some(appearance));
@@ -3397,10 +3445,36 @@ fn workspace_keyboard_breakpoints_and_approval_geometry_matrix() {
                 .unwrap()
                 .iter()
                 .any(|editor| editor["id"] == "composer_input"));
+            assert_eq!(composed.directory("composer_send")["enabled"], false);
+            f.send(p, json!({"op":"test_clipboard","text":"Keep clipboard"}));
+            key("\r", 36, &[]);
+            assert_eq!(inspect_mounted(&f, p)["clipboard"], "Keep clipboard");
             assert_eq!(f.frames_for(p, "send_signal").count(), 0);
             f.send(p, json!({"op":"test_end_editing"}));
         }
         open_approval_inbox(&f, p);
+        for appearance in appearances {
+            f.send(p, json!({"op":"test_appearance","appearance":appearance}));
+            for action in ["approval_approve", "approval_deny", "approval_trust"] {
+                resize(760);
+                focus(action);
+                assert_eq!(inspect_mounted(&f, p).directory(action)["focused"], true);
+                resize(480);
+                let resized = inspect_mounted(&f, p);
+                assert_eq!(resized.directory("directory_panel")["width"], 480);
+                assert_eq!(
+                    resized.directory(action)["focused"],
+                    true,
+                    "{action} {style} {appearance}"
+                );
+            }
+            focus("directory_search");
+            resize(760);
+            assert_eq!(
+                inspect_mounted(&f, p)["field_editors"][0]["id"],
+                "directory_search"
+            );
+        }
         for width in [480, 600, 720, 760] {
             resize(width);
             control(&f, p, "activity_row:personal:message");
@@ -8778,7 +8852,18 @@ fn correlation_editor_keys_and_modal_escape() {
         p,
         json!({"op":"test_directory_key","key":"return","via":"field"}),
     );
+    assert_eq!(
+        inspect(&f, p)["clipboard"],
+        peer("remote")["display_address"]
+    );
+    assert_eq!(f.frames_for(p, "send_signal").count(), 0);
+    f.send(p, json!({"op":"test_focus_field","id":"directory_search"}));
+    f.send(
+        p,
+        json!({"op":"test_directory_key","key":"return","via":"field"}),
+    );
     assert_eq!(inspect(&f, p)["clipboard"], peer("one")["display_address"]);
+    f.send(p, json!({"op":"test_focus_field","id":"composer_input"}));
     f.send(p, json!({"op":"test_composer_input","value":" "}));
     control(&f, p, "composer_send");
     assert_eq!(

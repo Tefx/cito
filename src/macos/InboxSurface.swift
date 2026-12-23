@@ -82,6 +82,11 @@ final class InboxApprovalsView: WorkspaceScrollView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
+    func removeCards() {
+        cards.values.forEach { $0.removeFromSuperview() }
+        cards.removeAll()
+    }
+
     func layoutCards(_ approvals: [ManagementApproval], pendingCount: Int, focusReturn: NSView?,
                      inFlight: (ManagementApproval) -> Bool,
                      decide: @escaping (ManagementApproval, ApprovalDecision) -> Bool) -> CGFloat {
@@ -107,14 +112,20 @@ final class InboxApprovalsView: WorkspaceScrollView {
             next[approval.id] = card
             y = card.frame.maxY + CitoMetrics.relatedGap
         }
+        content.frame.size = NSSize(width: viewportWidth, height: y)
         for (id, card) in cards where next[id] !== card {
-            if let focus = window?.firstResponder as? NSView, focus.isDescendant(of: card) {
-                window?.focusIfAvailable(focusReturn)
+            if let window, let focus = window.focusedView as? MenuControl, focus.isDescendant(of: card) {
+                if let replacement = next[id], replacement.approval.sameReview(as: card.approval),
+                   let action = replacement.subviews.first(where: { $0.identifier == focus.identifier }),
+                   window.focusIfAvailable(action) {
+                    action.scrollToVisible(action.bounds)
+                } else {
+                    window.focusIfAvailable(focusReturn)
+                }
             }
             card.removeFromSuperview()
         }
         cards = next
-        content.frame.size = NSSize(width: viewportWidth, height: y)
         return y
     }
 }
@@ -132,7 +143,10 @@ extension Companion {
             directoryPanel?.focusIfAvailable(directorySearchField)
         }
         surface.isHidden = !show
-        guard show else { return top }
+        guard show else {
+            if pending.isEmpty && recent.isEmpty { surface.removeCards() }
+            return top
+        }
         let cap = min(150, max(0, (top - bottom) * 0.42))
         surface.frame = NSRect(x: 0, y: top - cap, width: root.bounds.width, height: cap)
         let focus: NSView? = showingCompactReader ? root.reader.back : directorySearchField

@@ -38,6 +38,9 @@ final class StatusPopover: NSPopover, NSMenuDelegate {
 
     let rows = FlippedView()
     fileprivate let scroll = NSScrollView()
+    // Rows can be retiled without a rebuild. Reserve enough height for wrapped
+    // text in either scroller style; actual widths follow the clip view.
+    fileprivate static let legacyGutter = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
 
     override init() {
         super.init()
@@ -45,6 +48,7 @@ final class StatusPopover: NSPopover, NSMenuDelegate {
         animates = false
         scroll.drawsBackground = false
         scroll.scrollerStyle = .overlay
+        rows.autoresizingMask = [.width]
         scroll.documentView = rows
         scroll.identifier = NSUserInterfaceItemIdentifier("menu_scroll")
         let controller = NSViewController()
@@ -65,10 +69,17 @@ final class StatusPopover: NSPopover, NSMenuDelegate {
             y += row.frame.height
         }
         let size = NSSize(width: CitoMetrics.menuWidth, height: min(y + 4, maxHeight))
-        rows.frame.size = NSSize(width: size.width, height: y + 4)
-        scroll.hasVerticalScroller = rows.frame.height > size.height
+        scroll.hasVerticalScroller = y + 4 > size.height
         contentSize = size
         scroll.frame.size = size
+        scroll.tile()
+        // Legacy scrollers occupy part of the popover. Follow the clip view
+        // through both overflow changes and live scroller-style changes.
+        rows.frame.size = NSSize(width: scroll.contentSize.width, height: y + 4)
+        for row in rows.subviews {
+            row.frame.size.width = rows.bounds.width
+            row.autoresizingMask = [.width]
+        }
         scroll.reflectScrolledClipView(scroll.contentView)
         rows.window?.recalculateKeyViewLoop()
     }
@@ -299,22 +310,21 @@ extension Companion: NSPopoverDelegate {
         let label = NSTextField(wrappingLabelWithString: message)
         label.font = .systemFont(ofSize: CitoMetrics.supportingText)
         label.textColor = notice.advisory ? CitoPalette.Status.warning.textColor : CitoPalette.Status.danger.textColor
-        let inset = CitoMetrics.menuInset
-        let dismissWidth: CGFloat = 26, dismissHeight: CGFloat = 22
-        let dismissX = CitoMetrics.menuWidth - inset - dismissWidth
-        let labelWidth = dismissX - CitoMetrics.gap - inset
-        let labelHeight = label.measuredHeight(forWidth: labelWidth)
-        let rowHeight = max(labelHeight, dismissHeight) + CitoMetrics.relatedGap
-        let row = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: rowHeight))
+        let dismiss = MenuControl("", frame: NSRect(x: 0, y: 0, width: 26, height: 22), symbol: "xmark")
+        let labelWidth = CitoMetrics.menuRailWidth - CitoMetrics.gap - dismiss.frame.width
+        let labelHeight = label.measuredHeight(forWidth: labelWidth - StatusPopover.legacyGutter)
+        let rowHeight = max(labelHeight, dismiss.frame.height) + CitoMetrics.relatedGap
+        let row = WidthRelayoutView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: rowHeight))
         row.appearance = testAppearance
-        label.frame = NSRect(x: inset, y: (rowHeight - labelHeight) / 2, width: labelWidth, height: labelHeight)
         row.addSubview(label)
-        let dismiss = MenuControl("", frame: NSRect(x: dismissX, y: (rowHeight - dismissHeight) / 2, width: dismissWidth, height: dismissHeight), symbol: "xmark")
         dismiss.identifier = NSUserInterfaceItemIdentifier("dismiss_menu_error")
         dismiss.style = .subtleHeader
         dismiss.toolTip = "Dismiss notice"; dismiss.setAccessibilityLabel("Dismiss notice")
         dismiss.pressed = { [weak self] in self?.menuBannerError = nil; self?.rebuild(preservingEditor: true, allowMovingTrackedActions: true) }
         row.addSubview(dismiss)
+        row.layoutForWidth = { row in
+            layoutBar(in: row, y: 0, height: rowHeight, flexible: label, trailing: [dismiss])
+        }
         return row
     }
 
@@ -541,7 +551,7 @@ extension Companion: NSPopoverDelegate {
 
     private func makeMenuEntrances() -> NSView {
         let height = CitoMetrics.majorSectionGap + CitoMetrics.relatedGap
-        let row = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: height))
+        let row = WidthRelayoutView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: height))
         let entries: [(String, String, String, () -> Void)] = [
             ("open_activity", "Inbox", "tray", { [weak self] in self?.openMenuInbox() }),
             ("open_directory", "Quick Search", "magnifyingglass", { [weak self] in
@@ -565,14 +575,8 @@ extension Companion: NSPopoverDelegate {
             MenuControl.intrinsicWidth(title, font: font, leadingSymbol: symbol)
                 + (id == "open_activity" ? unreadBadge.frame.width + CitoMetrics.gap : 0)
         }
-        let slack = (CitoMetrics.menuRailWidth - 2 * CitoMetrics.gap - minimums.reduce(0, +)) / CGFloat(entries.count)
-        var x = CitoMetrics.menuInset
-        for (index, entry) in entries.enumerated() {
-            let (id, title, symbol, action) = entry
-            let width = minimums[index] + slack
-            let button = MenuControl(title, frame: NSRect(x: x, y: CitoMetrics.inlineGap, width: width, height: CitoMetrics.majorSectionGap),
-                                     leadingSymbol: symbol, inlineBadge: id == "open_activity" ? unreadBadge : nil)
-            x += width + CitoMetrics.gap
+        let buttons = entries.map { id, title, symbol, action in
+            let button = MenuControl(title, frame: .zero, leadingSymbol: symbol, inlineBadge: id == "open_activity" ? unreadBadge : nil)
             button.identifier = NSUserInterfaceItemIdentifier(id)
             button.label.font = font
             button.label.alignment = .left
@@ -581,8 +585,20 @@ extension Companion: NSPopoverDelegate {
             button.pressed = action
             row.addSubview(button)
             if id == "open_settings" { button.setHelp("Settings (⌘, in Cito)") }
+            return button
         }
-        row.addSubview(separator(NSRect(x: CitoMetrics.menuInset, y: 0, width: CitoMetrics.menuRailWidth, height: 1)))
+        let divider = separator(.zero)
+        row.addSubview(divider)
+        row.layoutForWidth = { row in
+            let width = row.bounds.width - 2 * CitoMetrics.menuInset
+            divider.frame = NSRect(x: CitoMetrics.menuInset, y: 0, width: width, height: 1)
+            let slack = (width - 2 * CitoMetrics.gap - minimums.reduce(0, +)) / CGFloat(buttons.count)
+            var x = CitoMetrics.menuInset
+            for (button, minimum) in zip(buttons, minimums) {
+                button.frame = NSRect(x: x, y: CitoMetrics.inlineGap, width: minimum + slack, height: CitoMetrics.majorSectionGap)
+                x = button.frame.maxX + CitoMetrics.gap
+            }
+        }
         return row
     }
 
@@ -824,7 +840,7 @@ extension Companion: NSPopoverDelegate {
         let root = menuPopover.rows
         let focusedID = (root.window?.firstResponder as? NSControl)?.identifier?.rawValue
         let editingField = preservingEditor && renameField?.currentEditor() != nil ? renameField : nil
-        let editingRow = editingField?.superview
+        let editingRow = editingField?.superview as? WidthRelayoutView
         let retainedRoot = editingField.flatMap { field in root.subviews.first { field.isDescendant(of: $0) } }
         menuState.rebuildDeferred = retainedRoot != nil
         menuState.dirty = false
@@ -895,6 +911,7 @@ extension Companion: NSPopoverDelegate {
                 let disclosure = MenuControl("\(hub.name) · \(hub.readiness.label)",
                     frame: NSRect(x: CitoMetrics.menuInset, y: 2, width: CitoMetrics.menuRailWidth, height: 24),
                     leadingSymbol: expanded ? "chevron.down" : "chevron.right", color: CitoPalette.Status.warning.textColor)
+                disclosure.autoresizingMask = [.width]
                 disclosure.identifier = NSUserInterfaceItemIdentifier("other_hub_attention:\(hub.name)")
                 disclosure.label.alignment = .left
                 disclosure.style = .subtleHeader
@@ -968,11 +985,11 @@ extension Companion: NSPopoverDelegate {
             if account { detail.identifier = NSUserInterfaceItemIdentifier("menu_account_status") }
             drawer.addSubview(detail)
             layoutBar(in: drawer, y: 5, height: 22, spacing: 4, flexible: detail, trailing: controls)
-            if hub.error != nil || detail.requiredSingleLineWidth > detail.bounds.width {
+            if hub.error != nil || detail.requiredSingleLineWidth > detail.bounds.width - StatusPopover.legacyGutter {
                 if attention { detail.identifier = NSUserInterfaceItemIdentifier("hub_error:\(hub.name)") }
                 detail.maximumNumberOfLines = 0; detail.lineBreakMode = .byWordWrapping
                 let width = CitoMetrics.menuRailWidth
-                let height = measureWrappedHeight(statusText, width: width, font: detail.font ?? .systemFont(ofSize: 11))
+                let height = measureWrappedHeight(statusText, width: width - StatusPopover.legacyGutter, font: detail.font ?? .systemFont(ofSize: 11))
                 detail.frame = NSRect(x: 12, y: 32, width: width, height: height)
                 drawer.frame.size.height = height + 40
             }
@@ -1011,6 +1028,7 @@ extension Companion: NSPopoverDelegate {
                 }
                 selectMenuHub($0)
             }
+            picker.autoresizingMask = [.width]
             picker.menu?.delegate = menuPopover
             picker.isEnabled = hubs.count > 1
             menuState.navigationTargets[ObjectIdentifier(picker)] = { [weak picker, displayedHubs = hubs] owner in
@@ -1092,6 +1110,7 @@ extension Companion: NSPopoverDelegate {
                                                             width: CitoMetrics.menuRailWidth, height: 0),
                                        size: CitoMetrics.sectionFont.pointSize, weight: .semibold, color: CitoPalette.secondaryText)
         agentHeader.frame.size.height = listeningLabel.frame.maxY + CitoMetrics.sectionGap
+        listeningLabel.autoresizingMask = [.width]
         agentHeader.addSubview(listeningLabel)
         host(agentHeader,id:"listening_sessions_header")
         let allHostsTitle = "All Devices"
@@ -1145,6 +1164,7 @@ extension Companion: NSPopoverDelegate {
                     return current.count >= 2 && (id.isEmpty || current.contains { $0.id == id })
                 }
             }
+            picker.autoresizingMask = [.width]
             filter.addSubview(picker)
             host(filter, id: "fleet_host_filter")
         }
@@ -1154,7 +1174,7 @@ extension Companion: NSPopoverDelegate {
             let id = rowID(listener)
             let pinned = deviceAuto == true && listener.listen_mode == "manual"
             let workspace = listener.scope == SessionVisibility.everyone.rawValue
-            let row = id == renamingSessionKey ? editingRow ?? NSView() : NSView()
+            let row = (id == renamingSessionKey ? editingRow : nil) ?? WidthRelayoutView()
             row.frame.size = NSSize(width: CitoMetrics.menuWidth, height: rowHeight + (id == renamingSessionKey ? 8 : 0))
             for view in row.subviews where view !== editingField { view.removeFromSuperview() }
             host(row, id: "session:\(id)")
@@ -1225,22 +1245,29 @@ extension Companion: NSPopoverDelegate {
                     (pinned ? [("pinned", "pin.fill", "Pinned", CitoPalette.secondaryText)] : []) +
                     (workspace ? [("workspace", "person.2.fill", "Visible to everyone", CitoPalette.infoText)] : [])
                 let titleFont = CitoMetrics.sectionFont
-                let titleWidth = min(textWidth - CGFloat(indicators.count) * 14, measureTextWidth(title, font: titleFont) + CitoMetrics.inlineGap)
-                let label = textLabel(title, NSRect(x: titleX, y: titleY, width: titleWidth, height: 0),
+                let titleWidth = measureTextWidth(title, font: titleFont) + CitoMetrics.inlineGap
+                let label = textLabel(title, NSRect(x: titleX, y: titleY, width: textWidth, height: 0),
                     size: CitoMetrics.rowText, weight: .semibold)
                 label.identifier = NSUserInterfaceItemIdentifier("session_title:\(id)")
                 // The static text already exposes the authored title as its AXValue.
                 label.setAccessibilityLabel(map[listener.harness]?.display_name ?? "Agent")
-                label.showMenuOverflow()
                 row.addSubview(label)
-                for (index, indicator) in indicators.enumerated() {
-                    let icon = NSImageView(frame: NSRect(x: label.frame.maxX + 4 + CGFloat(index) * 14,
-                        y: floor(label.frame.midY - 5), width: 10, height: 10))
+                let icons = indicators.map { indicator in
+                    let icon = NSImageView(frame: NSRect(x: 0, y: floor(label.frame.midY - 5), width: 10, height: 10))
                     icon.identifier = NSUserInterfaceItemIdentifier("session_\(indicator.kind):\(id)")
                     icon.image = NSImage(systemSymbolName: indicator.symbol, accessibilityDescription: indicator.label)
                     icon.contentTintColor = indicator.tint
                     icon.toolTip = indicator.label
                     row.addSubview(icon)
+                    return icon
+                }
+                row.layoutForWidth = { _ in
+                    label.frame.size.width = min(path.frame.width - CGFloat(icons.count) * 14, titleWidth)
+                    label.showMenuOverflow()
+                    path.showMenuOverflow(fullDetail)
+                    for (index, icon) in icons.enumerated() {
+                        icon.frame.origin.x = label.frame.maxX + 4 + CGFloat(index) * 14
+                    }
                 }
             }
         }
@@ -1275,8 +1302,10 @@ extension Companion: NSPopoverDelegate {
             else if !hubConnected { guidance = "Restore Hub access to start listening." }
             else if visibleAvailable.contains(where: { $0.needs_reload == true }) { guidance = "Reload a session below to enable Listen." }
             else { guidance = "Open a session in its app to enable Listen." }
-            row.addSubview(textLabel(guidance, NSRect(x: 16, y: 6, width: CitoMetrics.menuWidth - 32, height: 16),
-                                     color: CitoPalette.Status.neutral.textColor))
+            let label = textLabel(guidance, NSRect(x: 16, y: 6, width: CitoMetrics.menuWidth - 32, height: 16),
+                                  color: CitoPalette.Status.neutral.textColor)
+            label.autoresizingMask = [.width]
+            row.addSubview(label)
             host(row, id: "empty_listen_guidance")
         } else if sortedFleet.isEmpty {
                 let row = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 92))
@@ -1295,10 +1324,13 @@ extension Companion: NSPopoverDelegate {
                 emptyHint.font = .systemFont(ofSize: CitoMetrics.supportingBodyText)
                 emptyHint.textColor = CitoPalette.secondaryText
                 emptyHint.frame = NSRect(x: 44, y: 30 + CitoMetrics.relatedGap, width: textWidth,
-                                        height: emptyHint.measuredHeight(forWidth: textWidth))
+                                        height: emptyHint.measuredHeight(forWidth: textWidth - StatusPopover.legacyGutter))
                 title.frame.origin.y = emptyHint.frame.maxY + CitoMetrics.inlineGap
                 card.frame.size.height = title.frame.maxY + CitoMetrics.groupGap
                 row.frame.size.height = card.frame.maxY + CitoMetrics.inlineGap
+                card.autoresizingMask = [.width]
+                title.autoresizingMask = [.width]
+                emptyHint.autoresizingMask = [.width]
                 card.addSubview(title)
                 card.addSubview(emptyHint)
                 let apps = MenuControl("Set Up Agent Apps…", frame:NSRect(x:0,y:8,width:0,height:22), paddingX: 7)
@@ -1320,8 +1352,10 @@ extension Companion: NSPopoverDelegate {
         if showAvailable {
             let availHeader = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth,
                                                   height: CitoMetrics.majorSectionGap + CitoMetrics.sectionGap))
-            availHeader.addSubview(separator(NSRect(x: CitoMetrics.menuInset, y: CitoMetrics.majorSectionGap + CitoMetrics.relatedGap,
-                                                   width: CitoMetrics.menuRailWidth, height: 1)))
+            let divider = separator(NSRect(x: CitoMetrics.menuInset, y: CitoMetrics.majorSectionGap + CitoMetrics.relatedGap,
+                                           width: CitoMetrics.menuRailWidth, height: 1))
+            divider.autoresizingMask = [.width]
+            availHeader.addSubview(divider)
             let toggleAvailable = MenuControl("AVAILABLE ON THIS MAC · \(availableTotal)",
                 frame: NSRect(x: 0, y: 0, width: 0, height: 22),
                 leadingSymbol: availableExpanded ? "chevron.down" : "chevron.right", color: CitoPalette.secondaryText, radius: 6)
@@ -1347,8 +1381,9 @@ extension Companion: NSPopoverDelegate {
                 let visual = resolveHarnessVisual(item.harness,harnesses:map)
                 let text = item.status == "scanning" ? "\(visual.name) · Scanning sessions…" : "\(visual.name) · " + (item.error ?? "Session discovery failed. Try refreshing.")
                 let label = textLabel(text,NSRect(x:46,y:4,width:CitoMetrics.menuWidth - 58,height:26),size:CitoMetrics.supportingText,color:item.status == "error" ? CitoPalette.dangerText : CitoPalette.secondaryText)
+                label.autoresizingMask = [.width]
                 label.maximumNumberOfLines = 0; label.lineBreakMode = .byWordWrapping; label.cell?.wraps = true
-                label.frame.size.height = max(26, measureWrappedHeight(text, width: label.bounds.width, font: label.font!))
+                label.frame.size.height = max(26, label.measuredHeight(forWidth: label.bounds.width - StatusPopover.legacyGutter))
                 let row = NSView(frame:NSRect(x:0,y:0,width:CitoMetrics.menuWidth,height:label.frame.height + 8))
                 row.addSubview(label); host(row,id:"discovery:\(item.harness)")
             }
@@ -1410,7 +1445,7 @@ extension Companion: NSPopoverDelegate {
                 return "Reload \(harnessName) to enable 1-click listen"
             }
             func reloadHintHeight(_ hint: String?, textWidth: CGFloat) -> CGFloat {
-                hint.map { max(14, measureWrappedHeight($0, width: textWidth, font: reloadFont)) } ?? 0
+                hint.map { max(14, measureWrappedHeight($0, width: textWidth - StatusPopover.legacyGutter, font: reloadFont)) } ?? 0
             }
             let candidateWidth = CitoMetrics.menuWidth
             let actionRight = candidateWidth - CitoMetrics.menuInset
@@ -1630,11 +1665,8 @@ extension Companion: NSPopoverDelegate {
     }
 
     private var menuApprovals: [MenuApproval] {
-        pendingApprovals.compactMap { approval in
+        pendingApprovals.map { approval in
             let id = approval.settlement.approval_id
-            if let state = hubManagement[approval.hub], state.authority == approval.hub_authority,
-               let settled = state.latestReceipt?.settlement, settled.approval_id.utf8.elementsEqual(id.utf8),
-               settled.decision_status != .pending { return nil }
             return .init(approval: approval, pending: isManagementPending(.approvalDecide, authority: approval.hub_authority,
                          subject: .approval(.init(wrappedValue: id))))
         }
@@ -1661,10 +1693,12 @@ extension Companion: NSPopoverDelegate {
         let card = roundedView(NSRect(x: CitoMetrics.menuInset, y: 3, width: CitoMetrics.menuRailWidth, height: 57),
                                radius: 8, color: CitoPalette.warningSurface)
         let row = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 63))
+        card.autoresizingMask = [.width]
         row.addSubview(card)
         let title = rows.count == 1 ? "1 Pending Approval" : "\(rows.count) Pending Approvals"
         let headline = textLabel(title, NSRect(x: 8, y: 33, width: card.bounds.width - 16, height: 0),
                                  size: CitoMetrics.rowText, weight: .semibold)
+        headline.autoresizingMask = [.width]
         card.addSubview(headline)
         let review = MenuControl("Review", frame: NSRect(x: 0, y: 0, width: 0, height: 23))
         let deny = MenuControl("Deny", frame: review.frame)
@@ -1810,7 +1844,7 @@ extension Companion: NSPopoverDelegate {
 
     private func makeFleetDeviceHeader(_ device: MenuDevice, on hub: Hub, name: String, expanded: Bool,
                                        canToggle: Bool) -> NSView {
-        let row = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 30))
+        let row = WidthRelayoutView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: 30))
         let variant = device.local ? "this_mac" : device.id
         let title = textLabel(device.local ? "THIS MAC" : name, NSRect(x: 0, y: 0, width: 0, height: 16),
                               weight: .semibold)
@@ -1913,9 +1947,11 @@ extension Companion: NSPopoverDelegate {
         }
         [disclosure, title, count, status, auto, options].forEach(row.addSubview)
         // Reserve fixed controls and status before allocating hostname space.
-        layoutBar(in: row, y: 4, height: 22, leading: [disclosure], flexible: title,
-                  trailing: [count, status, auto, options])
-        title.showMenuOverflow()
+        row.layoutForWidth = { row in
+            layoutBar(in: row, y: 4, height: 22, leading: [disclosure], flexible: title,
+                      trailing: [count, status, auto, options])
+            title.showMenuOverflow()
+        }
         return row
     }
 
@@ -1930,6 +1966,7 @@ extension Companion: NSPopoverDelegate {
         }
         let label = textLabel(title, NSRect(x: inset, y: 0, width: CitoMetrics.menuRailWidth, height: 0),
                               size: CitoMetrics.rowText, weight: .semibold)
+        label.autoresizingMask = [.width]
         label.identifier = NSUserInterfaceItemIdentifier("menu_device_status")
         let controlFrame = NSRect(x: 0, y: 0, width: 0, height: CitoMetrics.majorSectionGap)
         let channels = MenuControl("Human Channels…", frame: controlFrame, paddingX: gap)
@@ -1957,11 +1994,13 @@ extension Companion: NSPopoverDelegate {
             controls.insert(button, at: 0)
         }
         let height = gap * 2 + controlFrame.height + label.frame.height + CitoMetrics.relatedGap
-        let row = NSView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: height))
+        let row = WidthRelayoutView(frame: NSRect(x: 0, y: 0, width: CitoMetrics.menuWidth, height: height))
         label.frame.origin.y = height - gap - label.frame.height
         row.addSubview(label)
         controls.forEach(row.addSubview)
-        layoutBar(in: row, y: gap, height: controlFrame.height, leading: Array(controls.dropLast()), trailing: [channels])
+        row.layoutForWidth = { row in
+            layoutBar(in: row, y: gap, height: controlFrame.height, leading: Array(controls.dropLast()), trailing: [channels])
+        }
         return row
     }
 

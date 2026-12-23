@@ -1973,14 +1973,13 @@ fn timed_out_send_settles_from_the_daemons_reference_without_replacing_a_new_edi
     f.send(ui, f.snapshot());
     f.send(ui, json!({"op":"test_open_panel","surface":"directory"}));
     let page = f.action_ok(latest(&f, ui, "open_directory"));
-    let target = page["peers"]
+    let peer = page["peers"]
         .as_array()
         .unwrap()
         .iter()
         .find(|p| p["harness"] == "fixture")
-        .unwrap()["scoped_id"]
-        .as_str()
         .unwrap();
+    let target = peer["scoped_id"].as_str().unwrap();
     let message = format!("msg_dir:{target}");
     f.send(ui, page.clone());
     control(&f, ui, &format!("dir_peer:{target}"));
@@ -2016,10 +2015,11 @@ fn timed_out_send_settles_from_the_daemons_reference_without_replacing_a_new_edi
         ui,
         json!({"op":"test_composer_input","value":"Submitted text"}),
     );
-    f.send(ui, json!({"op":"test_focus_field","id":"composer_input"}));
+    f.send(ui, json!({"op":"test_focus_field","id":"directory_table"}));
     f.send(ui, json!({"op":"test_composer_time","seconds":100}));
     press_return();
     let copied = inspect(&f, ui);
+    assert_eq!(copied["clipboard"], peer["copy_address"]);
     assert_eq!(copied.directory("composer_input")["text"], "Submitted text");
     assert_eq!(f.frames_for(ui, "send_signal").count(), 0);
     f.send(ui, json!({"op":"test_focus_field","id":"composer_send"}));

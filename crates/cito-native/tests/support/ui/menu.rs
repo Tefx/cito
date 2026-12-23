@@ -4138,10 +4138,10 @@ fn approval_strip_reviews_and_denies_the_exact_request_from_another_hub() {
         rpc(
             "kv_create",
             json!({"key":id,"data":{
-                "listener_id":id,"public_id":session,"principal_id":principal,"owner_user":"local",
-                "harness":"agent","session_id":session,"scope":"self","state":"ACTIVE","binding_generation":1,
-                "title":"Review\nteam\u{202e}","updated_at_ms":cito_native::plugins::now_ms(),"channels":{
-                    "desk:agent":{"host_id":"desk","host_name":"Desk","owner_token":"fixture-owner","state":"ACTIVE","listen_mode":"auto"}
+                "listener_id":id,"public_id":cito_native::core::identity::public_listener_id("local", &id),"principal_id":principal,"owner_user":"local",
+                "harness":"agent","session_id":session,"scope":"workspace","state":"ACTIVE",
+                "title":if session == "manager" { "Review\nteam\u{202e}" } else { session },"channels":{
+                    "desk:agent":{"host_id":"desk","host_name":"Desk","owner_token":"fixture-owner","state":"ACTIVE","listen_mode":"auto","binding_generation":1,"updated_at_ms":cito_native::plugins::now_ms()}
                 }
             }}),
         );
@@ -4226,6 +4226,84 @@ fn approval_strip_reviews_and_denies_the_exact_request_from_another_hub() {
         "denied"
     );
     assert_eq!(snapshot["unread_count"], baseline["unread_count"]);
+
+    // Deliver the daemon's correlated decisions before their Hub readback.
+    // An unrelated settlement on this same authority must not re-arm the first.
+    for session in ["first", "second"] {
+        let pending = rpc(
+            "node_control",
+            json!({
+                "caller":{"kind":"native","listener_id":manager,"host_id":"desk","owner_token":"fixture-owner"},
+                "idempotency_key":session,"command":{"kind":"node","listener_id":register(session),"action":"rename","title":"New title"}
+            }),
+        );
+        assert_eq!(pending["decision_status"], "pending");
+    }
+    ui.until(|s| s.menu("menu_approval_picker")["enabled"] == true);
+    let stale = ui
+        .frames
+        .iter()
+        .rev()
+        .find(|frame| {
+            frame["pending_approvals"]
+                .as_array()
+                .is_some_and(|rows| rows.len() == 2)
+        })
+        .unwrap()
+        .clone();
+    f.send(ui.ui, json!({"op":"test_menu_open"}));
+    let p = ui.ui;
+    let settle = |action: &Value, decision: &str, execution: &str| {
+        f.action_ok(action.clone());
+        let mut receipt = super::settlement::recorded_frame(&f, "state", &action["request_id"]);
+        assert_eq!(receipt["settlement"]["decision_status"], decision);
+        assert_eq!(receipt["settlement"]["execution_status"], execution);
+        // Omit the optional projection, then replay the last real pending snapshot.
+        for field in ["hubs", "listeners", "pending_approvals", "recent_approvals"] {
+            receipt.as_object_mut().unwrap().remove(field);
+        }
+        f.send(p, receipt);
+    };
+    ui.control("approval_approve");
+    let approved = latest(&f, ui.ui, "approval_decide");
+    assert_eq!(approved["decision"], "approve");
+    settle(&approved, "approved", "committed");
+    let remaining = inspect_mounted(&f, ui.ui);
+    assert_eq!(remaining.menu("menu_approval_picker")["enabled"], false);
+    assert_eq!(
+        nodes(&remaining.directory("inbox_approvals")["children"])
+            .iter()
+            .filter(|node| node["id"] == "approval_deny" && node["enabled"] == true)
+            .count(),
+        1
+    );
+    let mut first_only = stale.clone();
+    first_only["pending_approvals"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| row["settlement"]["approval_id"] == approved["approval_id"]);
+    assert_eq!(first_only["pending_approvals"].as_array().unwrap().len(), 1);
+    f.send(p, first_only);
+    ui.control("approval_deny");
+    ui.control("menu_approval_deny");
+    assert_eq!(f.frames_for(p, "approval_decide").count(), 2);
+    f.send(p, stale.clone());
+    ui.control("menu_approval_deny");
+    let denied = latest(&f, ui.ui, "approval_decide");
+    assert_ne!(approved["approval_id"], denied["approval_id"]);
+    assert_eq!(denied["decision"], "deny");
+    settle(&denied, "denied", "not_executed");
+    f.send(ui.ui, stale);
+    f.send(
+        ui.ui,
+        json!({"op":"test_resize_panel","width":480,"height":560}),
+    );
+    let retired = inspect_mounted(&f, ui.ui);
+    assert!(retired.menu("pending_approval_strip").is_null());
+    assert!(retired.directory("approval_deny").is_null());
+    ui.control("approval_deny");
+    ui.control("menu_approval_deny");
+    assert_eq!(f.frames_for(ui.ui, "approval_decide").count(), 3);
 }
 
 #[test]

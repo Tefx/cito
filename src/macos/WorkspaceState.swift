@@ -118,26 +118,45 @@ struct DirectoryQueryAttempt {
     }
 }
 
+private extension SettlementStatus {
+    var isTerminalDecision: Bool {
+        switch decision_status {
+        case .approved, .denied, .expired: return true
+        case .pending, .notRequired: return false
+        }
+    }
+}
+
 // Approvals are a separate control stream, not Activity rows or bulk selections.
 struct ApprovalProjection: Equatable {
     private(set) var pending: [ManagementApproval] = []
     private(set) var recent: [ManagementApproval] = []
+    // Keep only IDs still advertised as pending by the Hub. A later receipt
+    // on the same authority must not undo an earlier terminal decision.
+    private var settled = Set<ManagementApproval.ID>()
+
+    mutating func settle(_ status: SettlementStatus, authority: ChannelAuthority) {
+        guard status.isTerminalDecision else { return }
+        let id = ManagementApproval.ID(authority: authority, approvalID: status.approval_id)
+        guard pending.contains(where: { $0.id == id }) else { return }
+        settled.insert(id)
+        pending.removeAll { $0.id == id }
+    }
 
     mutating func apply(pending: [ManagementApproval]?, recent: [ManagementApproval]?, hubs: [Hub]) {
         let authorities = Set(hubs.lazy.filter(\.enabled).compactMap(\.action_authority))
         func current(_ rows: [ManagementApproval]) -> [ManagementApproval] {
             rows.filter { $0.hub == $0.hub_authority.hub && authorities.contains($0.hub_authority) }
         }
-        self.pending = current(pending ?? self.pending).filter { $0.settlement.decision_status == .pending }
-        self.recent = current(recent ?? self.recent).filter {
-            switch $0.settlement.decision_status {
-            case .approved, .denied, .expired: return true
-            case .pending, .notRequired: return false
-            }
-        }
+        self.recent = current(recent ?? self.recent).filter { $0.settlement.isTerminalDecision }
+        let offered = current(pending ?? self.pending).filter { $0.settlement.decision_status == .pending }
+        if pending != nil { settled.formIntersection(offered.map(\.id)) }
+        let retired = settled.union(self.recent.map(\.id))
+        self.pending = offered.filter { !retired.contains($0.id) }
     }
 
     mutating func invalidate(hub: String) {
+        settled = settled.filter { $0.authority.hub != hub }
         pending.removeAll { $0.hub == hub }
         recent.removeAll { $0.hub == hub }
     }

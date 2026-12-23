@@ -469,11 +469,7 @@ extension Companion {
             self.updateDirectoryShortcuts()
             self.updateDirectoryWarnings()
         }
-        inputField.onSubmit = { [weak self] in
-            guard let self else { return }
-            if activeDirectoryMode == .directory { handleDirectorySearchReturn(shift: false) }
-            else { submitComposer() }
-        }
+        inputField.onSubmit = { [weak self] in self?.handleDirectoryKey("return") }
         inputField.onCancel = { [weak self] in self?.handleDirectoryKey("escape") }
         composer.addSubview(inputField)
         composerInputField = inputField
@@ -617,19 +613,17 @@ extension Companion {
         let escape = "⎋ \(workspaceEscape.rawValue)"
 
         let enter: String?
-        if activeDirectoryMode == .activity {
-            if hasDraft {
-                enter = composerSendButton?.isEnabled == true &&
-                    (directoryFocusIs(composerInputField) || focusedDirectoryButton === composerSendButton) ?
-                    (checkingComposerSendStatus ? "↵ Check Send Status" : "↵ Send") : nil
-            } else if focusedDirectoryButton != nil || (directoryPanel?.firstResponder is NSTextView && !directoryFocusIs(directorySearchField)) {
-                enter = nil
-            } else {
-                enter = matchesActivityProjection && selectedActivity != nil ? "↵ Read" : nil
-            }
+        var fallback = escape
+        if directoryFocusIs(composerInputField) || (composerSendButton != nil && focusedDirectoryButton === composerSendButton) {
+            enter = composerSendButton?.isEnabled == true ? (checkingComposerSendStatus ? "↵ Check Send Status" : "↵ Send") : nil
+        } else if focusedDirectoryButton != nil || (directoryPanel?.firstResponder is NSTextView && !directoryFocusIs(directorySearchField)) {
+            enter = nil
+        } else if activeDirectoryMode == .activity {
+            enter = !hasDraft && matchesActivityProjection && selectedActivity != nil ? "↵ Read" : nil
         } else {
             switch directoryResultsUsable ? selectedDirectoryResult : nil {
             case .peer(let peer):
+                if !peer.directoryCopyAddress.isEmpty { fallback = "↵ Copy" }
                 let copy = previousFrontmostApp == nil ? "↵ Copy" : "↵ Copy & Return"
                 let message = canMessageDirectoryPeer(peer) ? "⇧↵ Message" : nil
                 enter = [peer.directoryCopyAddress.isEmpty ? nil : copy, message].compactMap { $0 }.joined(separator: "   ")
@@ -644,7 +638,7 @@ extension Companion {
         layoutDirectoryFooter()
         let compact = enter ?? escape
         let font = label.font ?? .systemFont(ofSize: 11)
-        let choices = [text, compact, activeDirectoryMode == .directory && selectedDirectoryPeer != nil ? "↵ Copy" : escape]
+        let choices = [text, compact, fallback]
         let budget = min(272, label.frame.width)
         let visible = choices.first { ($0 as NSString).size(withAttributes: [.font: font]).width + 4 <= budget } ?? ""
         if label.stringValue != visible { label.stringValue = visible }
@@ -830,10 +824,6 @@ extension Companion {
         if (key == "up" || key == "down"), let editor = composerInputField?.currentEditor(),
            directoryPanel?.firstResponder === editor { return }
         let searchFocused = directoryFocusIs(directorySearchField)
-        if (key == "return" || key == "shift-return"), searchFocused {
-            handleDirectorySearchReturn(shift: key == "shift-return")
-            return
-        }
         switch key {
         case "up", "down":
             if let picker = directoryPanel?.firstResponder as? InventoryPicker {
@@ -850,21 +840,15 @@ extension Companion {
                 table.layoutSubtreeIfNeeded()
                 break
             }
-        case "return":
-            if activeDirectoryMode == .directory, selectedDirectoryPeer != nil {
-                handleDirectorySearchReturn(shift: false)
-                return
+        case "return", "shift-return":
+            if directoryFocusIs(composerInputField) {
+                // Modified Return belongs to the native multiline editor.
+                if key == "return", composerSendButton?.isEnabled == true { submitComposer() }
+            } else if let focused = focusedDirectoryButton {
+                if key == "return", focused.isEnabled { focused.performClick(nil) }
+            } else if searchFocused || directoryPanel?.firstResponder === directoryTableView || directoryPanel?.firstResponder === directoryPanel {
+                handleDirectorySearchReturn(shift: key == "shift-return")
             }
-            if let focused = focusedDirectoryButton {
-                if focused.isEnabled { focused.performClick(nil) }
-                return
-            }
-            if composerState.draft != nil, directoryFocusIs(composerInputField) {
-                submitComposer()
-                return
-            }
-            handleDirectorySearchReturn(shift: false)
-        case "shift-return": handleDirectorySearchReturn(shift: true)
         case "command-i": openDirectoryInspector()
         case "command-comma": openSettingsPanel()
         case "command-f", "command-k": focusDirectorySearch()

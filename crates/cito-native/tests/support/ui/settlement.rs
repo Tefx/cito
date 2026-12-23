@@ -1615,7 +1615,7 @@ with open('ui-frames', 'a') as frames:
     input
 }
 
-fn recorded_frame(f: &Fixture, op: &str, request: &Value) -> Value {
+pub(super) fn recorded_frame(f: &Fixture, op: &str, request: &Value) -> Value {
     let find = || {
         ui_frames(f)
             .into_iter()
@@ -2306,13 +2306,11 @@ fn verify_composer_reconciliation(cases: [ComposerReconciliationCase; 4]) {
                     json!({"op":"test_focus_field","id":"composer_input","caret_only":true}),
                 );
                 enter();
+                assert_eq!(inspect(&f, ui).directory("composer_send")["enabled"], false);
+                assert_eq!(f.frames_for(ui, "send_signal").count(), 2);
+                enter();
                 inspect(&f, ui);
-                assert_eq!(f.frames_for(ui, "send_signal").count(), 1);
-                f.send(ui, json!({"op":"test_focus_field","id":"composer_send"}));
-                f.send(
-                    ui,
-                    json!({"op":"test_directory_key","key":"space","via":"responder"}),
-                );
+                assert_eq!(f.frames_for(ui, "send_signal").count(), 2);
                 latest(&f, ui, "send_signal")
             } else {
                 submit()

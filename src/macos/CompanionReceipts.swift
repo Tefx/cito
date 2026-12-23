@@ -166,7 +166,8 @@ extension Companion {
             switch operation {
             case .control, .approvalDecide:
                 if let status = frame.settlement,
-                   operation == .control || status.approval_id == pending.submitted.approval_id {
+                   operation == .control || pending.submitted.approval_id?.utf8.elementsEqual(status.approval_id.utf8) == true {
+                    approvalProjection.settle(status, authority: authority)
                     settlement = status
                     validPayload = true
                 }
