@@ -98901,7 +98901,7 @@ phases:
   - id: v122.pivot-approvals-authority
     name: 'Wave 4R4: PIVOT_PI_DOWN — Hub-Authoritative Approvals & Observed-Authority
       Projection Boundary [REQUIRES_SKILL: dse-closure]'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -99004,3 +99004,37 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-23T22:09:53.638165Z'
+    done_at: '2026-12-23T22:38:30.825685+00:00'
+    evidence: 'Integrated commit 0c0b0d20c7c498772fbcb0805cd50c58e52df6e8 on main
+      (fast-forward from ac381f8f; worktree removed, RECLAIMED_KB=2821320, CodeGraph
+      synced 8 files / 1,361 nodes). 8 files changed (+169/-92), blocked paths untouched,
+      version 0.33.0.
+
+      Executed PIVOT_PI_DOWN (Personal:sig_9d1a5ac3b3c84856b14d40c0788369e1):
+
+      - Deleted daemon-forged local expiry rewrite and redundant UI revision calculation
+      in crates/cito-native/src/core/daemon/projection.rs:1703-1731,2290-2305.
+
+      - Emitted explicit approvals_observed_authorities to distinguish authoritative
+      empty snapshots from omitted !auth_valid() Hub streams.
+
+      - Deleted sawExpiredReadback and all client expired-decision overrides in src/macos/WorkspaceState.swift;
+      retained settled cards across omitted streams and legacy empty frames; kept
+      actionable attention counts separated from Hub-pending offers.
+
+      - Verified in-flight Deny crossing mounted deadline timer keeps disabled controls
+      and ''Waiting for decision confirmation…''.
+
+      Verification:
+
+      - Targeted daemon tests: 3/3 passed, exit 0
+
+      - Targeted approval & composer tests: 5/5 passed, exit 0
+
+      - NEXTEST_TEST_THREADS=6 cargo nextest run --locked --test native --no-fail-fast
+      -E ''test(/ui::menu|ui::oracle_e2e|ui::settlement|ui::capabilities/)'' -> 189
+      passed, 0 failed, 602 skipped, 196.633s, exit 0
+
+      - cargo check --locked --tests -p cito-native, shipping swiftc -O -warnings-as-errors
+      (no CITO_HEADLESS_ORACLE), cargo clippy --workspace --all-targets -- -D warnings,
+      cargo fmt --all -- --check, git diff --check -> all exit 0.'
