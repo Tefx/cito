@@ -99127,7 +99127,7 @@ phases:
   - id: v122.final-site-prose-and-native-log
     name: 'Wave 4R6: Site Architecture Prose Alignment & Fresh Raw Native Suite Log
       (E-DOCS-AND-SITE, G-REGRESSION-FREE)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver (Closing E-DOCS-AND-SITE + G-REGRESSION-FREE):\n- [E-DOCS-AND-SITE]\
       \ site/docs/architecture.html (authorized under Option A Personal:sig_764eb438db9e4a69997dffc6c8745726;\
@@ -99165,3 +99165,5 @@ phases:
     depends_on:
     - v122.fix-ui04c
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-23T23:15:32.845829Z'
