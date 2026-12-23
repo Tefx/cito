@@ -98221,6 +98221,7 @@ phases:
     - v122.mcp-and-pi
     - v122.cli-parity
     - v122.macos-oracle
+    - v122.seam-closure
     agent: software-engineer
   - id: v122.verify-public-contracts
     name: 'Wave 4 (Peer): Black-Box Public Contract Verification (CLI, Local MCP &
@@ -98372,3 +98373,114 @@ phases:
     depends_on:
     - v122.consolidate
     agent: gate-reviewer
+  - id: v122.seam-closure
+    name: 'Wave 3A.5: Rust ↔ Swift Wire Seam Closure (ApprovalView Metadata, Remote
+      Hub Policy/Grants & Remote DeviceStopSnapshot) [REQUIRES_SKILL: dse-closure]'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [SEAM-1] hub/management.rs:approval_view, daemon/enrollment.rs:ApprovalView,
+      src/macos/{Models,ApprovalCardView,InboxSurface,MenuSurface}.swift: project
+      optional `reason` and requester metadata (`requester_title`/identity) end-to-end
+      on live daemon approval rows; decode in Swift and render single-line-sanitized
+      requester title and isolated untrusted `reason` note box in both Menu review
+      sheets and Inbox approval cards.
+
+      - [SEAM-2] hub/management.rs:management_summary, transport.rs:ManagementObservation,
+      daemon/{enrollment,projection}.rs, src/macos/{Models,SettingsHubsTab*,DirectorySurfaceRows}.swift:
+      project `management_policy`, `trusted_manager`, and live `active_grant_count`
+      for BOTH embedded and remote Hubs; decode and surface in SettingsHubsTab and
+      Directory Inspector; report honest partial-completion receipts in `SettingsHubsTab`
+      `Revoke All` when sequential per-grant revocations partially succeed.
+
+      - [SEAM-3] hub/management.rs:device_status, daemon/{enrollment,projection,hub_control}.rs,
+      src/macos/{Models,MenuSurface,UIPrimitives}.swift: project real revisioned remote
+      device/attachment incarnation stamps and affected enrollment set on the wire
+      (never fabricating from host IDs/counts); build valid remote `DeviceStopSnapshot`
+      binding exact Hub authority, device incarnation, affected enrollments, and policy
+      effect ("turns off Auto-Listen on <Device>"), cancelling on stale drift.
+
+
+      Implementation Notes (Non-Binding):
+
+      - `hub/management.rs:approval_view` already attaches `reason` from receipt,
+      while `daemon/enrollment.rs:ApprovalView` strips unknown fields during typed
+      serde round-trip and lacks requester metadata; keep `ApprovalCardView` cache
+      invalidation in `InboxSurface.swift` sensitive to updated metadata.
+
+      - `daemon/projection.rs:545` currently populates `management_policy`/`trusted_manager`
+      only when `slot.local` is `Some`; cache remote summary cleanly in `ManagementObservation`
+      without blocking projection reads on network RPCs or pruning grants on read.
+
+      - For `SettingsHubsTab` `Revoke All`, track revoked vs remaining grant count
+      across sequential per-grant RPCs so a mid-sequence failure/conflict surfaces
+      an accurate partial-completion receipt instead of implying zero or total revocation.
+
+      - For remote `DeviceStopSnapshot`, `UIPrimitives.swift` already defines `DeviceStopSnapshot.Incarnation.remote(OpaqueString)`
+      and `AutoListen` revisions; fail closed (`nil`) if a legacy Hub omits incarnation/enrollment
+      evidence rather than synthesizing from host IDs or counts.
+
+      - Add targeted Rust unit/regression tests (`event_tests.rs`, `regression_tests.rs`,
+      `daemon/tests.rs`) and `ui::` nextest cases covering all 3 seams; touch `HeadlessOracle*.swift`
+      only if oracle assertions inspect the new wire fields.
+
+
+      Boundary:
+
+      - allowed_paths: crates/cito-native/src/core/hub/management.rs, crates/cito-native/src/core/transport.rs,
+      crates/cito-native/src/core/daemon/projection.rs, crates/cito-native/src/core/daemon/enrollment.rs,
+      crates/cito-native/src/core/daemon/hub_control.rs, crates/cito-native/src/core/daemon/event_tests.rs,
+      crates/cito-native/src/core/daemon/tests.rs, crates/cito-native/src/core/hub/regression_tests.rs,
+      crates/cito-native/tests/support/ui/**, src/macos/Models.swift, src/macos/ApprovalCardView.swift,
+      src/macos/InboxSurface.swift, src/macos/MenuSurface.swift, src/macos/SettingsHubsTab*.swift,
+      src/macos/DirectorySurfaceRows.swift, src/macos/UIPrimitives.swift, src/macos/HeadlessOracle*.swift
+
+      - blocked_paths: plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml,
+      Cargo.lock, bin/**, plugins/*/bin/**, packaging/**, .github/**
+
+      - Exclusions: Do NOT fabricate remote incarnation snapshots from host IDs or
+      counts; do NOT modify site/, bump versions from 0.33.0, or mutate ~/.cito/ or
+      /Applications/Cito.app.
+
+
+      Admit:
+
+      - Targeted Rust unit/regression tests for all 3 seams + affected `ui::` nextest
+      suites + Swift debug & shipping `-O -warnings-as-errors` builds + `cargo clippy
+      --workspace --all-targets -- -D warnings`.
+
+
+      Recovery:
+
+      - Preserve backward compatibility with older Hubs that omit the new optional
+      wire fields (degrading remote Stop All / policy summary cleanly without crashing
+      or fabricating data); report BLOCKED if any wire field collides with existing
+      v121/v122 public schemas.'
+    verification: 'Targeted Rust unit/regression tests for all 3 seams (event_tests,
+      hub::regression_tests, daemon::tests) + affected ui:: nextest suites (menu,
+      directory, settings_hubs, capabilities, oracle_e2e) + Swift debug & shipping
+      -O -warnings-as-errors + cargo clippy --workspace --all-targets -- -D warnings'
+    refs:
+    - crates/cito-native/src/core/hub/management.rs
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/enrollment.rs
+    - crates/cito-native/src/core/daemon/hub_control.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - src/macos/Models.swift
+    - src/macos/ApprovalCardView.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/SettingsHubsTabState.swift
+    - src/macos/SettingsHubsTabRows.swift
+    - src/macos/DirectorySurfaceRows.swift
+    - src/macos/UIPrimitives.swift
+    depends_on:
+    - v122.macos-oracle
+    agent: senior-engineer
