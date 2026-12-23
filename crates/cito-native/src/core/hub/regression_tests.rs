@@ -2747,10 +2747,17 @@ fn device_control_advertises_before_any_agent_and_does_not_undo_stop_all() -> Re
     let owner = principal("alice");
     let rpc = |op: &str, p: Value| f.hub.rpc(op, &p, Some(&owner));
     let host = "desk";
-    let attach = json!({"host_id":host,"channel_id":"desk:human","host_name":"desk.local","owner_token":"device-token","binding_generation":1,"remote_management_v1":true,"auto_listen":true});
-    let report = rpc("human_device_attach", attach.clone())?;
-    assert_eq!(report["device_control"]["supports_remote_management"], true);
-    assert_eq!(report["device_control"]["reported_auto_listen"], true);
+    let attach = json!({"host_id":host,"channel_id":"desk:human","host_name":"desk.local","owner_token":"device-token","binding_generation":1});
+    let attached = rpc("human_device_attach", attach.clone())?;
+    let legacy_heartbeat = json!({"node_id":attached["record"]["listener_id"],"channel_id":"desk:human","owner_token":"device-token","binding_generation":1});
+    let status = || rpc("device_control_get", json!({"host_id":host}));
+    let heartbeated = rpc("human_device_heartbeat", legacy_heartbeat.clone())?;
+    assert_eq!(
+        heartbeated["record"]["listener_id"],
+        attached["record"]["listener_id"]
+    );
+    assert_eq!(status()?["supports_remote_management"], false);
+    assert!(status()?["reported_auto_listen"].is_null());
     let host_op = |key: &str, action: &str, fields: Value| {
         let mut command = json!({"kind":"device","host_id":host,"action":action});
         merge(&mut command, &fields);
@@ -2759,14 +2766,49 @@ fn device_control_advertises_before_any_agent_and_does_not_undo_stop_all() -> Re
             json!({"idempotency_key":key,"command":command}),
         )
     };
+    assert_eq!(
+        host_op("off", "set_auto_listen", json!({"enabled":false})).unwrap_err(),
+        "FORBIDDEN: Device has not advertised remote management"
+    );
+    let mut hb = legacy_heartbeat.clone();
+    hb["remote_management_v1"] = json!(true);
+    hb["auto_listen"] = json!(true);
+    let report = rpc("human_device_heartbeat", hb.clone())?;
+    assert_eq!(report["device_control"]["supports_remote_management"], true);
+    assert_eq!(report["device_control"]["reported_auto_listen"], true);
+    assert_eq!(report["device_control"]["supports_policy_cas"], true);
+    assert!(rpc("kv_snapshot", json!({}))?["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["key"] == attached["record"]["listener_id"]));
     let off = host_op("off", "set_auto_listen", json!({"enabled":false}))?;
     let id = listener_id(s(&owner, "principal_id"), "agent", "work");
-    let reg = json!({"listener_id":id,"principal_id":owner["principal_id"],"harness":"agent","session_id":"work","binding_generation":1,"state":"ACTIVE","channels":{"desk:agent":{"host_id":host,"listen_mode":"auto","state":"ACTIVE","owner_token":"agent-token"}}});
-    assert!(rpc("kv_create", json!({"key":id,"data":reg}))
+    let mut reg = json!({"listener_id":id,"principal_id":owner["principal_id"],"harness":"agent","session_id":"work","binding_generation":1,"state":"ACTIVE","channels":{"desk:agent":{"host_id":host,"listen_mode":"auto","state":"ACTIVE","owner_token":"agent-token"}}});
+    // Released native enroll, renew and detach all use the same base64 KV wire
+    // envelope. Detach is allowed as a retirement, not as a stop supersession.
+    let legacy_save = |value: &Value, rev: Option<i64>| {
+        rpc(
+            if rev.is_some() {
+                "kv_update"
+            } else {
+                "kv_create"
+            },
+            json!({"key":id,"data_b64":encoded(value),"revision":rev.unwrap_or(0)}),
+        )
+    };
+    assert!(legacy_save(&reg, None)
         .unwrap_err()
         .contains("Automatic listening is disabled"));
     host_op("on", "set_auto_listen", json!({"enabled":true}))?;
-    rpc("kv_create", json!({"key":id,"data":reg}))?;
+    let saved = legacy_save(&reg, None)?;
+    reg["channels"]["desk:agent"]["updated_at_ms"] = json!(now_ms());
+    assert!(
+        legacy_save(&reg, saved["revision"].as_i64())?["revision"]
+            .as_i64()
+            .unwrap()
+            > saved["revision"].as_i64().unwrap()
+    );
     let stopped = host_op("stop-all", "stop_all", json!({}))?;
     assert_eq!(stopped["execution_status"], "committed");
     assert_eq!(
@@ -2774,14 +2816,31 @@ fn device_control_advertises_before_any_agent_and_does_not_undo_stop_all() -> Re
         stopped["control_revision"]
     );
     let on = host_op("on-again", "set_auto_listen", json!({"enabled":true}))?;
-    let status = rpc("device_control_get", json!({"host_id":host}))?;
-    assert_eq!(status["desired_revision"], on["control_revision"]);
-    assert_eq!(status["stop_all_revision"], stopped["control_revision"]);
+    let after = status()?;
+    assert_eq!(after["desired_revision"], on["control_revision"]);
+    assert_eq!(after["stop_all_revision"], stopped["control_revision"]);
     assert!(rpc("kv_put", json!({"key":id,"data":reg}))
         .unwrap_err()
         .contains("was stopped"));
-    let mut hb = attach;
-    hb.as_object_mut().unwrap().remove("host_id");
+    let fence = || {
+        rpc(
+            "attachment_control_get",
+            json!({"host_id":host,"harness":"agent","session_id":"work"}),
+        )
+    };
+    let stopped_kv = rpc("kv_get", json!({"key":id}))?;
+    assert!(legacy_save(&reg, stopped_kv["revision"].as_i64())
+        .unwrap_err()
+        .contains("was stopped"));
+    let mut detached = reg.clone();
+    detached["channels"]["desk:agent"]["state"] = json!("UNLISTENED");
+    legacy_save(&detached, stopped_kv["revision"].as_i64())?;
+    assert_eq!(fence()?["stop_revision"], stopped["control_revision"]);
+    rpc("kv_delete", json!({"key":id}))?;
+    assert!(legacy_save(&reg, None).unwrap_err().contains("was stopped"));
+    assert_eq!(fence()?["stop_revision"], stopped["control_revision"]);
+    rpc("human_device_heartbeat", legacy_heartbeat)?;
+    assert_eq!(status()?, after);
     hb["applied_revision"] = on["control_revision"].clone();
     hb["attempted_revision"] = on["control_revision"].clone();
     assert_eq!(

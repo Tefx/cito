@@ -2523,6 +2523,273 @@ fn r1_background_hub_recovery_clears_transient_errors_but_preserves_validation_e
 }
 
 #[test]
+fn rolling_hub_replays_offline_this_mac_policy_only_with_cas() {
+    let server = Fixture::new(json!({}));
+    let (_, upstream) = server.hub();
+    let relay_port = port();
+    let f = Fixture::new(json!({"default_hub":"work","hubs":{
+        "work":{"url":format!("http://127.0.0.1:{relay_port}"),"user":"local","autoListen":false}
+    }}));
+    let mode_path = f.home.join("hub-wire-mode");
+    let mode = |name: &str| {
+        let next = mode_path.with_extension("next");
+        fs::write(&next, name).unwrap();
+        fs::rename(next, &mode_path).unwrap();
+    };
+    mode("legacy");
+    // Forward to the real Hub except at the rolling-version and outage seams.
+    // The legacy unknown-op envelope is from the v0.33.0 Hub dispatcher.
+    let relay = f.spawn("python3", &["-u", "-c", r#"
+import contextlib, http.client, http.server, json, pathlib, sys
+mode_file = pathlib.Path(sys.argv[3])
+class Relay(http.server.BaseHTTPRequestHandler):
+ def do_GET(self):
+  if self.path == '/v1/events':
+   return self.reply(503, {'ok':False, 'error':'HUB_UNAVAILABLE: No event stream in fixture'})
+  self.forward(None)
+ def do_POST(self):
+  request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+  self.forward(dict(request.get('params', request), op=request['op']))
+ def upstream(self, request):
+  with contextlib.closing(http.client.HTTPConnection('127.0.0.1', int(sys.argv[2]), timeout=5)) as hub:
+   hub.request(self.command, self.path, json.dumps(request) if request is not None else None,
+               {'Content-Type':'application/json', 'X-Cito-User':self.headers.get('X-Cito-User', 'alice')})
+   response = hub.getresponse()
+   return response.status, json.load(response)
+ def reply(self, status, value):
+  body = json.dumps(value).encode()
+  self.send_response(status)
+  self.send_header('Content-Type', 'application/json')
+  self.send_header('Content-Length', str(len(body)))
+  self.end_headers()
+  self.wfile.write(body)
+ def forward(self, request):
+  mode = mode_file.read_text()
+  op = (request or {}).get('op')
+  if mode == 'offline':
+   return self.reply(503, {'ok':False, 'error':'HUB_UNAVAILABLE: Simulated outage'})
+  if mode == 'legacy' and op in ('device_control_get', 'host_control', 'attachment_control_get'):
+   status, value = 400, {'ok':False, 'error':{'code':'INVALID_INPUT', 'message':f'INVALID_INPUT: Unknown hub RPC op: {op}'}}
+  else:
+   if mode == 'race' and op == 'host_control' and 'expected_revision' in request:
+    concurrent = dict(request, idempotency_key='concurrent-human-edit',
+                      command=dict(request['command'], enabled=True))
+    assert self.upstream(concurrent)[1]['result']['execution_status'] == 'committed'
+   status, value = self.upstream(request)
+   if mode in ('no-cas', 'absent-cas') and op in ('device_control_get', 'device_control_report') and status == 200:
+    if mode == 'no-cas':
+     value['result']['supports_policy_cas'] = False
+    else:
+     del value['result']['supports_policy_cas']
+  if op in ('device_control_get', 'device_control_report', 'host_control'):
+   print(json.dumps({'op':op, 'mode':mode, 'request':request if op == 'host_control' else None,
+                     'status':status, 'response':value}), flush=True)
+  self.reply(status, value)
+with http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Relay) as relay:
+ print('{"op":"ready"}', flush=True)
+ relay.serve_forever()
+"#, &relay_port.to_string(), &upstream.to_string(), mode_path.to_str().unwrap()], &[]);
+    wait(|| f.frames_for(relay, "ready").next().is_some());
+    f.daemon(&[]);
+    f.action_ok(json!({"op":"set_human_device","hub":"work","attach":true}));
+    let host = fs::read_to_string(f.state.join("host-id")).unwrap();
+    let host = host.trim();
+    let device = || rpc(upstream, "device_control_get", json!({"host_id":host}));
+    assert!(f
+        .rows("SELECT 1 FROM local_listeners WHERE harness!='human'")
+        .is_empty());
+    assert_eq!(device()["supports_remote_management"], true);
+    let snapshot = || {
+        f.snapshot()["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "work")
+            .unwrap()
+            .clone()
+    };
+    wait(|| {
+        f.frames_for(relay, "device_control_get")
+            .any(|frame| frame["mode"] == "legacy")
+    });
+    let host_projection = || {
+        f.snapshot()["fleet"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["hub"] == "work" && row["harness"] == "human" && row["host_id"] == host)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let legacy = snapshot();
+    assert_eq!(legacy["connected"], true);
+    assert_eq!(legacy["can_manage_trust"], false);
+    wait(|| host_projection()["device_can_manage"] == true);
+    assert!(host_projection().get("device_control").is_none());
+    let (status, rejected) = f.action(json!({"op":"control","hub":"work",
+        "command":{"kind":"device","host_id":host,"action":"set_auto_listen","enabled":true}}));
+    // The current daemon does not translate this legacy device-control error
+    // to a dedicated upgrade diagnostic. Still require no unsafe fallback.
+    assert_eq!(status, 400, "{rejected}");
+    assert!(rejected["error"]
+        .as_str()
+        .unwrap()
+        .contains("Unknown hub RPC op: host_control"));
+
+    let local_policy =
+        |enabled| f.action_ok(json!({"op":"set_auto_listen","hub":"work","enabled":enabled}));
+    let checkpoint = || {
+        f.rows("SELECT pending_key,desired_revision,applied_revision FROM local_device_control WHERE endpoint LIKE 'http://%'").pop().unwrap_or_default()
+    };
+    let config_on = || read_json(&f.config)["hubs"]["work"]["autoListen"] == true;
+    mode("offline");
+    wait(|| snapshot()["connected"] == false);
+    assert_eq!(local_policy(true)["committed"], true);
+    let pending = checkpoint()["pending_key"].clone();
+    assert!(pending.is_string());
+    assert!(config_on());
+    assert_eq!(device()["desired_revision"], 0);
+    for variant in ["no-cas", "absent-cas"] {
+        mode(variant);
+        wait(|| {
+            snapshot();
+            f.frames_for(relay, "device_control_report")
+                .any(|frame| frame["mode"] == variant && frame["status"] == 200)
+        });
+        wait(|| host_projection()["device_control"]["supports_policy_cas"] == false);
+        assert_eq!(checkpoint()["pending_key"], pending);
+        assert_eq!(device()["desired_revision"], 0);
+        assert!(!f
+            .frames_for(relay, "host_control")
+            .any(|frame| frame["mode"] == variant));
+    }
+    mode("current");
+    wait(|| {
+        snapshot();
+        device()["applied_revision"].as_i64().unwrap() > 0
+    });
+    let applied = device();
+    let revision = applied["desired_revision"].clone();
+    assert_eq!(applied["applied_revision"], revision);
+    assert_eq!(applied["desired_auto_listen"], true);
+    assert!(checkpoint()["pending_key"].is_null());
+    assert!(f
+        .frames_for(relay, "host_control")
+        .any(|frame| frame["mode"] == "current"
+            && frame["request"]["idempotency_key"] == pending
+            && frame["request"]["expected_revision"] == 0));
+    wait(|| host_projection()["device_control"]["supports_policy_cas"] == true);
+
+    mode("offline");
+    wait(|| snapshot()["connected"] == false);
+    assert_eq!(local_policy(false)["committed"], true);
+    let stale = checkpoint()["pending_key"].clone();
+    assert!(stale.is_string() && stale != pending);
+    assert!(!config_on());
+    mode("race");
+    wait(|| {
+        snapshot();
+        f.frames_for(relay, "host_control").any(|frame| {
+            frame["mode"] == "race"
+                && frame["request"]["idempotency_key"] == stale
+                && frame["status"] == 409
+                && frame["response"]["error"]["code"] == "CONTROL_REVISION_CONFLICT"
+        })
+    });
+    let desired = device()["desired_revision"].clone();
+    assert!(desired.as_i64().unwrap() > revision.as_i64().unwrap());
+    wait(|| device()["applied_revision"] == desired && checkpoint()["pending_key"].is_null());
+    assert_eq!(device()["desired_auto_listen"], true);
+    assert_eq!(checkpoint()["applied_revision"], desired);
+    assert!(config_on());
+    assert_eq!(f.rows("PRAGMA user_version"), [json!({"user_version":7})]);
+}
+
+#[test]
+fn offline_stop_all_is_replayed_before_daemon_auto_enrollment() {
+    let f = Fixture::new(json!({}));
+    let (_, port) = f.hub();
+    fs::write(
+        &f.config,
+        json!({"default_hub":"work","hubs":{
+            "work":{"url":format!("http://127.0.0.1:{port}"),"user":"local","autoListen":true}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let meta = f.provider("accepted");
+    let daemon = f.daemon(&[]);
+    f.action_ok(json!({"op":"set_human_device","attach":true}));
+    let host = fs::read_to_string(f.state.join("host-id")).unwrap();
+    let host = host.trim();
+    let prior = f.tool("cito_listen", json!({"about":"Already listening"}), meta);
+    let id = &prior["canonical_listener_id"];
+    f.stop(daemon);
+    let receipt = rpc(
+        port,
+        "host_control",
+        json!({"idempotency_key":"stop-while-away",
+        "command":{"kind":"device","host_id":host,"action":"stop_all"}}),
+    );
+    assert_eq!(receipt["execution_status"], "committed");
+    let stopped = &receipt["control_revision"];
+    let device = || rpc(port, "device_control_get", json!({"host_id":host}));
+    assert_eq!(device()["stop_all_revision"], *stopped);
+    let options = f.state.join("plugins/fixture/options.json");
+    let mut config = read_json(&options);
+    config["sessions"] = json!([
+        {"harness":"fixture","session_id":"session-1","title":"Stopped","cwd":"/tmp","endpoint_pid":std::process::id()},
+        {"harness":"fixture","session_id":"fresh","title":"New","cwd":"/tmp","endpoint_pid":std::process::id()}
+    ]);
+    fs::write(options, config.to_string()).unwrap();
+    let db = f.db("state.sqlite");
+    // Hold the real local replay at the durable retirement seam. Once the
+    // attempted revision is visible, discovery must still not enroll fresh work.
+    db.execute("CREATE TRIGGER hold_stop BEFORE UPDATE OF status ON local_listeners WHEN NEW.harness='fixture' AND NEW.status='UNLISTENED' BEGIN SELECT RAISE(ABORT,'fixture holds stop replay'); END", &[]).unwrap();
+    f.daemon(&[]);
+    wait(|| {
+        f.snapshot();
+        let state = device();
+        state["attempted_revision"] == *stopped && state["last_error"].is_string()
+    });
+    wait(|| {
+        f.snapshot()["available"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["session_id"] == "fresh")
+    });
+    assert_ne!(device()["applied_revision"], *stopped);
+    assert!(f
+        .rows("SELECT 1 FROM local_listeners WHERE session_id='fresh'")
+        .is_empty());
+    db.execute("DROP TRIGGER hold_stop", &[]).unwrap();
+    wait(|| {
+        f.snapshot();
+        device()["applied_revision"] == *stopped
+    });
+    wait(|| {
+        !f.rows("SELECT 1 FROM local_listeners WHERE session_id='fresh' AND status='ACTIVE' AND listen_mode='auto'").is_empty()
+    });
+    assert_eq!(
+        db.query(
+            "SELECT status,user_stopped FROM local_listeners WHERE listener_id=?",
+            std::slice::from_ref(id)
+        )
+        .unwrap(),
+        [json!({"status":"UNLISTENED","user_stopped":1})]
+    );
+    assert_eq!(
+        rpc(
+            port,
+            "attachment_control_get",
+            json!({"host_id":host,"harness":"fixture","session_id":"session-1"})
+        )["stop_revision"],
+        *stopped
+    );
+}
+
+#[test]
 fn removing_or_disabling_default_hubs_persists_a_restartable_fallback() {
     let f = Fixture::new(json!({}));
     for (key, op, remaining, expected) in [

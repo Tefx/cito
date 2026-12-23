@@ -376,19 +376,6 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
     action: &Value,
     ui: Option<u64>,
 ) -> Result<Value, String> {
-    // Older CLI clients still send this spelling. Normalize it once at IPC
-    // ingress; there is no separate registration operation or dispatcher.
-    let legacy;
-    let action = if ui.is_none() && action["op"] == "cli_human_device" {
-        legacy = {
-            let mut value = action.clone();
-            value["op"] = json!("set_human_device");
-            value
-        };
-        &legacy
-    } else {
-        action
-    };
     let op = string(action, "op");
     if matches!(
         op,

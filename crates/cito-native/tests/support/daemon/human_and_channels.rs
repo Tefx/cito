@@ -289,7 +289,7 @@ fn disabled_hub_retirement_reaches_durable_agent_and_human_bindings() {
     for route in [
         "mcp",
         "cli-agent",
-        "cli_human_device",
+        "set_human_device",
         "this-mac-offline",
         "cli-human",
         "unlisten_session",
@@ -315,7 +315,7 @@ fn disabled_hub_retirement_reaches_durable_agent_and_human_bindings() {
             )
         } else {
             let (status, result) =
-                f.action(json!({"op":"cli_human_device","hub":"work","attach":true}));
+                f.action(json!({"op":"set_human_device","hub":"work","attach":true}));
             assert_eq!(status, 200, "{result}");
             result
         };
@@ -387,7 +387,7 @@ fn disabled_hub_retirement_reaches_durable_agent_and_human_bindings() {
                 );
             }
             _ => {
-                let action = if route == "cli_human_device" {
+                let action = if route == "set_human_device" {
                     json!({"op":route,"hub":"work","attach":false})
                 } else if route == "unlisten_session-hub" {
                     json!({"op":"unlisten_session","hub":"work","harness":"human","session_id":"default"})
@@ -739,8 +739,8 @@ fn lifecycle_remote_only_channel_schema_and_selected_settings_hub() {
         json!({"hubs":{"local":{"url":"local://"},"shared":{"url":format!("http://127.0.0.1:{port}"),"autoListen":false}},"default_hub":"local"}),
     );
     f.daemon(&[]);
-    f.action_ok(json!({"op":"cli_human_device","hub":"shared","attach":true}));
-    f.action_ok(json!({"op":"cli_human_device","hub":"shared","attach":false}));
+    f.action_ok(json!({"op":"set_human_device","hub":"shared","attach":true}));
+    f.action_ok(json!({"op":"set_human_device","hub":"shared","attach":false}));
     assert!(!f.state.join("plugins/remote-channel").exists());
     let (status,result)=f.action(json!({"op":"channel_save","hub":"shared","channel_id":"remote-channel","enabled":true,"values":{"credential":"initial:saved","address":"room"}}));
     assert_eq!(status, 200, "{result}");
@@ -1953,6 +1953,42 @@ fn telegram_approval_cards_follow_hub_settlement_without_creating_reply_routes()
     };
     wait(|| !bindings().is_empty());
     let principal = bindings()[0]["principal_id"].as_str().unwrap().to_owned();
+    let hub = format!("http://127.0.0.1:{port}");
+    fs::write(
+        &f.config,
+        json!({"default_hub":"work","hubs":{"work":{"url":hub,"user":"local","autoListen":false}}})
+            .to_string(),
+    )
+    .unwrap();
+    f.daemon(&[]);
+    f.action_ok(json!({"op":"set_human_device","hub":"work","attach":true}));
+    let host = fs::read_to_string(f.state.join("host-id")).unwrap();
+    let host = host.trim();
+    let device = || call("device_control_get", json!({"host_id":host}));
+    wait(|| device()["supports_remote_management"] == true);
+    assert_eq!(device()["applied_revision"], 0);
+    assert_eq!(f.rows("PRAGMA user_version"), [json!({"user_version":7})]);
+    let activity = || {
+        f.action_ok(json!({"op":"query_directory","mode":"activity","hub":"work","filter":"all"}))
+    };
+    let baseline = activity();
+    assert_eq!(baseline["activity_bulk"]["version"], 1);
+    assert_eq!(baseline["unread_count"], 0);
+    let assert_not_activity = || {
+        let current = activity();
+        for key in [
+            "unread_count",
+            "activity",
+            "activity_total",
+            "activity_bulk",
+        ] {
+            assert_eq!(
+                current[key], baseline[key],
+                "{key}: approval leaked into Activity"
+            );
+        }
+        assert!(f.rows("SELECT signal_id FROM local_signals").is_empty());
+    };
     let register = |session: &str| {
         let id = cito_native::core::identity::listener_id(&principal, "agent", session);
         call(
@@ -1988,11 +2024,11 @@ fn telegram_approval_cards_follow_hub_settlement_without_creating_reply_routes()
             .collect()
     };
     let calls = || logs("api-approval-calls.jsonl");
-    let card = |title: &str| {
-        let id = submit(title);
+    let await_card = |title: &str, prior_id: &Value| {
         let sent = || {
             calls().into_iter().find(|c| {
                 c["method"] == "sendMessage"
+                    && c["result"]["message_id"] != *prior_id
                     && c["body"]["text"]
                         .as_str()
                         .is_some_and(|s| s.starts_with("Approval requested\n") && s.contains(title))
@@ -2015,8 +2051,9 @@ fn telegram_approval_cards_follow_hub_settlement_without_creating_reply_routes()
             .unwrap()
             .iter()
             .all(|b| b["callback_data"].as_str().unwrap().len() <= 64));
-        (id, sent)
+        sent
     };
+    let card = |title: &str| (submit(title), await_card(title, &Value::Null));
     let callback = |n, query: &str, sent: &Value, choice: usize| {
         json!({"update_id":n,"callback_query":{
          "id":query,"from":{"id":9},"message":{"message_id":sent["result"]["message_id"],
@@ -2064,13 +2101,64 @@ fn telegram_approval_cards_follow_hub_settlement_without_creating_reply_routes()
         assert!(answers[0]["body"]["text"].as_str().unwrap().contains(text));
     };
 
-    let (approved, approved_card) = card("Approved change");
+    let receipt = call(
+        "host_control",
+        json!({"caller":caller,"idempotency_key":"enable-auto-listen",
+        "command":{"kind":"device","host_id":host,"action":"set_auto_listen","enabled":true}}),
+    );
+    assert_eq!(receipt["decision_status"], "pending", "{receipt}");
+    let approved = receipt["approval_id"].clone();
+    let consequence = "Turn automatic listening on";
+    let revoked_card = await_card(consequence, &Value::Null);
+    let projected = |key: &str| {
+        f.snapshot()[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|entry| entry["hub"] == "work" && entry["settlement"]["approval_id"] == approved)
+            .cloned()
+    };
+    wait(|| projected("pending_approvals").is_some());
+    assert!(projected("recent_approvals").is_none());
+    assert_eq!(device()["applied_revision"], 0);
+    assert_not_activity();
+    call(
+        "human_channels_configure",
+        json!({"plugin_id":"telegram","enabled":false}),
+    );
+    queue(json!([callback(2, "revoked-query", &revoked_card, 0)]));
+    cursor(3);
+    answered("revoked-query", 200, "Could not record");
+    assert_eq!(settlement(&approved)["decision_status"], "pending");
+    assert_eq!(device()["applied_revision"], 0);
+    call(
+        "human_channels_configure",
+        json!({"plugin_id":"telegram","enabled":true}),
+    );
+    let approved_card = await_card(consequence, &revoked_card["result"]["message_id"]);
     let click = callback(4, "stale-query", &approved_card, 0);
     queue(json!([click, {"update_id":3,"callback_query":{"id":"broken","data":false}}, click]));
     cursor(5);
     assert_eq!(settlement(&approved)["execution_status"], "committed");
     answered("stale-query", 400, "Approved and applied");
     cleared(&approved_card, "Approval: Approved and applied", 200);
+    let committed = settlement(&approved);
+    let revision = committed["control_revision"].as_i64().unwrap();
+    assert!(revision > 0);
+    wait(|| device()["applied_revision"] == revision);
+    let applied = device();
+    assert_eq!(applied["desired_revision"], revision);
+    assert_eq!(applied["reported_auto_listen"], true);
+    assert_eq!(read_json(&f.config)["hubs"]["work"]["autoListen"], true);
+    assert_eq!(f.rows("SELECT applied_revision,desired_revision FROM local_device_control WHERE desired_revision>0"), [json!({"applied_revision":revision,"desired_revision":revision})]);
+    wait(|| projected("recent_approvals").is_some());
+    assert_eq!(
+        projected("recent_approvals").unwrap()["settlement"],
+        committed
+    );
+    assert!(projected("pending_approvals").is_none());
+    assert_not_activity();
+    assert_eq!(f.rows("PRAGMA user_version"), [json!({"user_version":7})]);
 
     let (denied, denied_card) = card("Denied change");
     queue(json!([callback(5, "deny-query", &denied_card, 2), click]));
@@ -2115,18 +2203,34 @@ fn telegram_approval_cards_follow_hub_settlement_without_creating_reply_routes()
     cleared(&external_card, "Approval: Denied", 200);
     cleared(&expired_card, "Approval: Expired", 400);
 
-    let (revoked, revoked_card) = card("Revoked binding case");
+    // Alerts Only never receives a Hub approval frame. The direct-plugin
+    // contract (buttonless fallback if given a frame) is tested in its bin suite.
     call(
         "human_channels_configure",
-        json!({"plugin_id":"telegram","enabled":false}),
+        json!({"plugin_id":"telegram","enabled":true,"inbound_mode":"outbound_only"}),
     );
-    queue(json!([callback(6, "revoked-query", &revoked_card, 0)]));
-    cursor(7);
-    answered("revoked-query", 200, "Could not record");
-    assert_eq!(settlement(&revoked)["decision_status"], "pending");
+    let alert_only = submit("Alerts Only case");
+    call("human_channel_poll", json!({"plugin_id":"telegram"}));
+    assert_eq!(
+        call(
+            "approval_decide",
+            json!({"approval_id":alert_only,"decision":"deny"})
+        )["decision_status"],
+        "denied"
+    );
+    assert!(db
+        .query(
+            "SELECT 1 FROM hub_approval_cards WHERE approval_id=?",
+            &[alert_only]
+        )
+        .unwrap()
+        .is_empty());
+    assert!(!calls().iter().any(|c| c["body"]["text"]
+        .as_str()
+        .is_some_and(|text| text.contains("Alerts Only case"))));
     call(
         "human_channels_configure",
-        json!({"plugin_id":"telegram","enabled":true}),
+        json!({"plugin_id":"telegram","inbound_mode":"primary"}),
     );
 
     // Publish a regular delivery after re-enable, then put a newer approval card
@@ -3311,7 +3415,7 @@ fn remote_human_scope_updates_admit_cross_principal_activity() {
 }
 
 #[test]
-fn cli_human_devices_inbox_policy_and_mcp_authority_are_distinct() {
+fn human_device_cli_inbox_policy_and_mcp_authority_are_distinct() {
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered");
     let daemon = f.daemon(&[]);
