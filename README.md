@@ -4,14 +4,12 @@
 
 <a name="quick-start-apple-silicon-macos-ventura-13"></a>
 
-The walkthrough below, `site/` and its screenshots preview the rebuilt candidate. The public **v0.32.0** DMG and Homebrew cask still ship the previous interface; follow the [published User Guide](https://tefx.github.io/cito/docs/guide.html) for that version.
-
 Requires **Apple Silicon and macOS Ventura 13 or later**. Install with Homebrew or download the [signed Cito.app DMG](https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg), open the disk image, drag `Cito.app` to `Applications`, and launch it (if launched directly from the disk image or Downloads, Cito offers to move itself to `/Applications` on first launch).
 
 ```sh
 brew install --cask tefx/tap/cito
 cito --version
-# -> cito v0.32.0
+# -> cito v0.33.0
 ```
 
 For a DMG install, launch the app before using `~/.cito/bin/cito`. If migrating from the old formula, run `brew uninstall --formula tefx/tap/cito` before installing the cask.

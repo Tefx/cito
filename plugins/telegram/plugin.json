@@ -53,7 +53,7 @@
     "actionLabel": "Pair Account…",
     "helpText": "Open the bot's private chat or paste the one-time command there. You can cancel pairing; unused codes expire after 10 minutes."
   },
-  "version": "0.32.0",
+  "version": "0.33.0",
   "setupGuide": [
     "Create a bot with @BotFather using /newbot, or use your existing bot token.",
     "For each bot, configure only one Primary Hub for replies and pairing. Select Alerts Only before saving the same token on any other Hub.",
