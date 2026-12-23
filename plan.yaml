@@ -96662,7 +96662,7 @@ phases:
   - id: v121.hub-control-core
     name: 'Wave 1: HubEngine Control Authority, hub.sqlite Additive Tables, OIDC/Token
       Trust & Generic Approval Plugin Seam'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -96768,6 +96768,44 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-23T11:40:32.288451Z'
+    done_at: '2026-12-23T12:17:23.197420+00:00'
+    evidence: 'Integrated commit 4a1787a384f767f6eabadb3ed63493e78a3ebea3 (rebased
+      cleanly from bd5e04546ceabe634ffd8432d79c7ade8d43972a onto 3c39a912; worktree
+      removed, RECLAIMED_KB=3454072, CodeGraph synced). 16 files changed (+2155/-37);
+      authorized expansion added core/hub/mcp.rs for server-side hashed cloud_binding_proof
+      minting/rotation (core/hub/mcp_node.rs unchanged). Blocked paths verified untouched
+      (version remains 0.33.0, state.sqlite v7 unchanged).
+
+      Verification:
+
+      - cargo test --locked -p cito-native --lib core::hub -> exit 0 (198 passed,
+      3 ignored; includes Hub plugin suite & live Python NDJSON approval tracer +
+      negative wrong-sender/duplicate/stale-card/Alerts-Only/OIDC-policy/stop-fence/sibling-isolation/proof-rotation/0-agent-capability
+      assertions)
+
+      - cargo test --locked -p cito-native --lib core::auth -> exit 0 (26 passed)
+
+      - cargo test --locked --test native -- auth_cases hub_plugin_cases -> exit 0
+      (matched 0 tests; cases ran under lib filters above)
+
+      - cargo clippy --workspace --all-targets -- -D warnings -> exit 0
+
+      - cargo fmt --all -- --check -> exit 0
+
+      - git diff --check -> exit 0
+
+      Downstream exports: crate::core::{ControlCommand, ResolvedTarget, SettlementStatus,
+      describe_consequence}; crate::core::management::{NodeCommand, NodeAction, DeviceCommand,
+      DeviceAction, Scope, ExplicitListenFence, DecisionStatus, ExecutionStatus, GrantStatus}.
+      RPCs: node_control, host_control, management_policy, session_grants, approvals,
+      approval_decide, attachment_control_get, attachment_listen_explicit, device_control_get,
+      device_control_report, mcp_set_scope. Plugin NDJSON: interactiveApprovals:true,
+      deliver_approval, on_approval_settled, approval_decision, approval_decision_ack.
+
+      Gaps noted for v121.daemon-reconcile-projection / v121.gate: native explicit-Listen
+      producer wiring moves to v121.daemon-reconcile-projection (legacy native writes
+      cannot clear a stop fence); stopped hosted listener with missing/lost cloud_binding_proof
+      fails closed with no Human-authorized recovery path in this commit.'
   - id: v121.daemon-reconcile-projection
     name: 'Wave 2A: Daemon Control Reconciliation, Single Capability Projection &
       Bucket 2 Rust Deletions'
