@@ -1343,7 +1343,10 @@ class ArtifactTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "cito.rb"
             for version, checksum in (("1.2.3", "a" * 64), ("2.0.1", "b" * 64)):
-                path.write_text(release.render_cask(template, version, checksum))
+                rendered = release.render_cask(template, version, checksum)
+                self.assertRegex(rendered, r'(?m)^ +quit: +\[\n(?: +"[^"\n]+",\n){2} +\],$')
+                path.write_text(rendered)
+                self.assertEqual(release.run(["/usr/bin/ruby", "-c", path]).stdout.strip(), "Syntax OK")
                 for appdir in ("/Applications", "/tmp/custom-applications"):
                     data = cask_data(path, appdir)
                     self.assertEqual(data["version"], version)
@@ -1431,6 +1434,66 @@ class ArtifactTests(unittest.TestCase):
             release.run([sys.executable, "-c", 'import sys; print("sensitive-fixture", file=sys.stderr); sys.exit(7)'])
         self.assertIn("7", str(error.exception))
         self.assertNotIn("sensitive-fixture", str(error.exception))
+
+    def test_brew_style_failure_reports_bounded_safe_diagnostics_and_restores_tap(self):
+        secret = "fixture-token-not-for-logs"
+        tap = "acme/test"
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"GH_TOKEN": secret}):
+            root = Path(directory)
+            destination = root / "tap/Casks/cito.rb"
+            legacy = root / "tap/Formula/cito.rb"
+            for path in (destination, legacy):
+                path.parent.mkdir(parents=True)
+                path.write_text("original\n")
+            cask = root / "cito.rb"
+            template = (release.ROOT / "packaging/homebrew/cito.rb").read_text()
+            cask.write_text(release.render_cask(template, release.version(), "a" * 64))
+
+            def native(command, *, env, **kwargs):
+                self.assertNotIn("GH_TOKEN", env)
+                if command[1:] == ["style", "--cask", f"{tap}/cito"]:
+                    self.assertEqual(destination.read_bytes(), cask.read_bytes())
+                    self.assertFalse(legacy.exists())
+                    stderr = (f"{destination}:20:24: C: [Correctable] Cask/ArrayAlphabetization: {secret}\n"
+                              f"    source excerpt with {env['HOME']} and {secret}\n")
+                    stdout = "1 file inspected, 1 offense detected, 1 offense autocorrectable\n" + stderr
+                    stdout += "\n".join(f"{destination}:{line}:1: C: Cask/ArrayAlphabetization: {secret}"
+                                        for line in range(30, 130))
+                    return subprocess.CompletedProcess(command, 1, stdout, stderr)
+                output = {"--prefix": root / "prefix", "--repo": root / "tap"}.get(command[1], "")
+                return subprocess.CompletedProcess(command, 0, str(output), "")
+
+            with patch.object(release.subprocess, "run", side_effect=native) as commands:
+                with self.assertRaises(release.ReleaseError) as error:
+                    release.smoke_cask(cask, tap, release.version())
+            message = str(error.exception)
+            self.assertIn("brew style --cask failed with exit code 1.", message)
+            self.assertIn("Casks/cito.rb:20:24: C: [Correctable] Cask/ArrayAlphabetization", message)
+            self.assertEqual(message.count("1 file inspected, 1 offense detected"), 1)
+            self.assertEqual(message.count("Cask/ArrayAlphabetization"), 7)
+            for private in (secret, str(root), "source excerpt", "Casks/cito.rb:129:1"):
+                self.assertNotIn(private, message)
+            brew_commands = [call.args[0] for call in commands.call_args_list]
+            self.assertNotIn("install", [command[1] for command in brew_commands])
+            self.assertEqual(brew_commands[-1], ["brew", "uninstall", "--cask", f"{tap}/cito"])
+            self.assertEqual(destination.read_text(), "original\n")
+            self.assertEqual(legacy.read_text(), "original\n")
+
+    def test_brew_setup_failure_and_credential_commands_keep_private_details_out(self):
+        secret = "fixture-token-not-for-logs"
+        failed = subprocess.CompletedProcess([], 2, secret, f"Error: Permission denied: /Users/alice/{secret}")
+        with patch.object(release.subprocess, "run", return_value=failed):
+            with self.assertRaises(release.ReleaseError) as error:
+                release.smoke_cask(Path("unused.rb"), "acme/test", release.version())
+            self.assertEqual(str(error.exception), "brew --prefix failed with exit code 2. Permission denied")
+            for tool in ("gh", "codesign", "notarytool", "ssh-add"):
+                with self.subTest(tool=tool), self.assertRaises(release.ReleaseError) as error:
+                    release.run([tool, secret], env={"GH_TOKEN": secret})
+                self.assertEqual(str(error.exception), f"{tool} failed with exit code 2.")
+        with patch.object(release.subprocess, "run", side_effect=FileNotFoundError(secret)):
+            with self.assertRaises(release.ReleaseError) as error:
+                release.smoke_cask(Path("unused.rb"), "acme/test", release.version())
+            self.assertEqual(str(error.exception), "brew --prefix could not be started.")
 
     def test_bundle_requires_its_ui_helper_instead_of_a_plugin(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -228,7 +228,8 @@ def verify_bundle(app, expected, *, require_nested=False):
     quit_fields = re.findall(r'^\s*(?:uninstall\s+)?quit:[ \t]*("[^"\r\n]+"|\[[^]]*\])', template, re.M)
     if len(quit_fields) != 1:
         raise ReleaseError("Cask must declare one quit field for the app bundle identifiers.")
-    quit_targets = json.loads(quit_fields[0])
+    # Ruby permits a trailing comma in the multi-line array; JSON does not.
+    quit_targets = json.loads(re.sub(r",\s*\]$", "]", quit_fields[0]))
     if isinstance(quit_targets, str):
         quit_targets = [quit_targets]
     # The Cask lists the outer app first, followed by the optional nested helper.
@@ -899,21 +900,54 @@ def publish(tag, directory):
     print(f"Release {tag} is published; existing assets were not overwritten.")
 
 
+def brew_failure_details(result):
+    # Keep only structured RuboCop results and known Homebrew error phrases.
+    # Paths, source excerpts, URLs and free-form error text may contain secrets.
+    patterns = (
+        r"(?:[^\r\n]*/)?(Casks/cito\.rb:[0-9]{1,6}:[0-9]{1,6}: [A-Z]: (?:\[Correctable\] )?Cask/[A-Za-z]{1,64}):",
+        r"([0-9]{1,6} files? inspected, (?:no|[0-9]{1,6}) offenses? detected)(?:,|$)",
+        r"(?:Error: |fatal: )?(Failed to download|Download failed|Permission denied|Could not resolve host|No Cask with this name exists)\b",
+    )
+    details = []
+    for stream in (result.stderr, result.stdout):
+        for line in stream[:8192].splitlines():
+            for pattern in patterns:
+                if match := re.match(pattern, line):
+                    detail = match[1]
+                    if detail not in details:
+                        details.append(detail)
+                        if len(details) == 8:
+                            return "; ".join(details)
+                    break
+    return "; ".join(details) or "No safe Homebrew output to display."
+
+
 def smoke_cask(cask, tap, expected):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
         home = root / "home"
         home.mkdir()
         env = {**isolated_env(home), "HOMEBREW_NO_AUTO_UPDATE": "1", "HOMEBREW_NO_INSTALL_CLEANUP": "1", "HOMEBREW_NO_ANALYTICS": "1"}
-        prefix = Path(run(["brew", "--prefix"], env=env).stdout.strip())
+        def brew(command, *args, check=True):
+            # command names (unlike arguments) are fixed at these call sites.
+            label = f"brew {command}"
+            try:
+                result = run(["brew", *command.split(), *args], env=env, check=False)
+            except OSError:
+                raise ReleaseError(f"{label} could not be started.") from None
+            if check and result.returncode:
+                raise ReleaseError(f"{label} failed with exit code {result.returncode}. {brew_failure_details(result)}")
+            return result
+
+        prefix = Path(brew("--prefix").stdout.strip())
         links = [prefix / "bin" / name for name in ("cito", "cito-mcp")]
         if any(os.path.lexists(path) for path in links):
             raise ReleaseError("Install test requires a clean runner with no existing Cito command links.")
-        installed = run(["brew", "list", "--cask", "--versions", "cito"], env=env, check=False)
+        installed = brew("list --cask --versions", "cito", check=False)
         if installed.returncode == 0 and installed.stdout.strip():
             raise ReleaseError("Install test requires a runner without an existing Cito cask.")
-        run(["brew", "tap", tap], env=env)
-        tap_root = Path(run(["brew", "--repo", tap], env=env).stdout.strip())
+        brew("tap", tap)
+        tap_root = Path(brew("--repo", tap).stdout.strip())
         destination = tap_root / "Casks/cito.rb"
         original = destination.read_bytes() if destination.exists() else None
         legacy = tap_root / "Formula/cito.rb"
@@ -926,8 +960,8 @@ def smoke_cask(cask, tap, expected):
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(cask.read_bytes())
             legacy.unlink(missing_ok=True)
-            run(["brew", "style", "--cask", f"{tap}/cito"], env=env)
-            run(["brew", "install", f"{tap}/cito", f"--appdir={app.parent}"], env=env)
+            brew("style --cask", f"{tap}/cito")
+            brew("install", f"{tap}/cito", f"--appdir={app.parent}")
             if not app.is_dir():
                 raise ReleaseError("Cask did not install the App into its configured appdir.")
             for link in links:
@@ -935,14 +969,14 @@ def smoke_cask(cask, tap, expected):
                     raise ReleaseError("Cask command link does not point into the installed App.")
                 if run([link, "--version"], env=env).stdout.strip() != f"cito v{expected}":
                     raise ReleaseError("Installed command reported the wrong version.")
-            run(["brew", "uninstall", f"{tap}/cito"], env=env)
+            brew("uninstall", f"{tap}/cito")
             if os.path.lexists(app) or any(os.path.lexists(link) for link in links):
                 raise ReleaseError("Ordinary cask uninstall left the App or command links behind.")
             if marker.read_text() != "preserve\n":
                 raise ReleaseError("Ordinary cask uninstall changed user data.")
         finally:
             cleanup_steps(
-                lambda: run(["brew", "uninstall", "--cask", f"{tap}/cito"], env=env, check=False),
+                lambda: brew("uninstall --cask", f"{tap}/cito", check=False),
                 *(lambda link=link: link.unlink() if link.is_symlink() and link.resolve() == (app / "Contents/MacOS/Cito").resolve() else None for link in links),
                 lambda: destination.unlink(missing_ok=True) if original is None else destination.write_bytes(original),
                 lambda: legacy.write_bytes(legacy_contents) if legacy_contents is not None else None,
