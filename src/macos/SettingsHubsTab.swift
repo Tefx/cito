@@ -15,6 +15,7 @@ final class SettingsHubsView: NSView, NSTextFieldDelegate {
     weak var companion: Companion?
     // Nil when the Hub form occupies the rows' space.
     var renderedRows: [Hub]?
+    var renderedManagement: Companion.HubManagementPresentation?
 
     override func accessibilityChildren() -> [Any]? {
         NSAccessibility.unignoredChildren(from: subviews)
@@ -266,6 +267,17 @@ extension Companion {
                 }
             }
 
+            if hubForm.isEditing, !parsingClipboard {
+                let guardTrack: SegmentBar? = findView(in: form, id: "settings_hub_trust_track")
+                // Insert a separate policy section below Prompt Guard (below the
+                // username on the built-in Hub, which has no route trust field).
+                let y = guardTrack?.frame.minY ?? 44
+                for control in form.subviews where control.frame.minY >= y { control.frame.origin.y += SettingsHubForm.managementSpace }
+                // The Prompt Guard label is centered in its track and moves with it.
+                form.frame.origin.y -= SettingsHubForm.managementSpace
+                form.frame.size.height += SettingsHubForm.managementSpace
+                mountHubManagement(in: form, y: y, allowance: allowance)
+            }
             if let caption {
                 for control in form.subviews { control.frame.origin.y += captionHeight }
                 add(caption)

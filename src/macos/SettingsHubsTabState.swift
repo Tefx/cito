@@ -1,6 +1,117 @@
 import AppKit
 
+extension ManagementPolicy {
+    var settingsTitle: String {
+        switch self {
+        case .off: return "Off"
+        case .ask: return "Ask"
+        case .allow: return "Allow"
+        }
+    }
+}
+
 extension Companion {
+    struct HubManagementPresentation: Equatable {
+        let authority: ChannelAuthority?
+        let policy: ManagementPolicy?
+        let grants: [SessionGrant]?
+        let unavailable: String?
+        let policyPending: Bool
+        let grantsPending: Bool
+    }
+
+    func hubManagementPresentation(_ hub: Hub) -> HubManagementPresentation {
+        let live = managementHub(hub.name)
+        let authority = hub.action_authority
+        let state = hubManagement[hub.name].flatMap { $0.authority == authority ? $0 : nil }
+        let unavailable: String?
+        if hubSignInPending(hub.name) || hub.readiness != .connected {
+            unavailable = "Connect as a human to manage agents."
+        } else if live?.action_authority != authority || authority?.instance == nil {
+            unavailable = "Wait for the Hub connection to refresh."
+        } else if live?.can_manage_trust == true && hub.can_manage_trust == true {
+            // The Hub admission bit is independent of this Mac's device-control capability.
+            unavailable = nil
+        } else if hub.is_builtin != true && hub.supports_remote_management != true {
+            unavailable = "Upgrade Hub to manage agents."
+        } else {
+            unavailable = "Human authority is required."
+        }
+        return .init(authority: unavailable == nil ? authority : nil, policy: state?.policy ?? hub.management_policy,
+                     grants: state?.grants, unavailable: unavailable,
+                     policyPending: authority.map { isManagementPending(.managementPolicy, authority: $0) } == true,
+                     grantsPending: authority.map { isManagementPending(.sessionGrants, authority: $0) } == true)
+    }
+
+    func currentSettingsManagement(_ authority: ChannelAuthority) -> HubManagementPresentation? {
+        guard let hub = resolvedSettingsHubs.first(where: { $0.name == authority.hub }), hub.action_authority == authority else { return nil }
+        let management = hubManagementPresentation(hub)
+        return management.authority == authority ? management : nil
+    }
+
+    func confirmHubGrantRevocation(_ authority: ChannelAuthority, grants: [SessionGrant], from invoker: MenuControl) {
+        guard let hub = authority.hub, let window = settingsPanel else { return }
+        let snapshot = grants.sorted { $0.grant_id < $1.grant_id }
+        guard !snapshot.isEmpty else { return }
+        let isCurrent = { [weak self, weak window] in
+            guard let self, let window, settingsPanel === window, settingsVisible, activeSettingsTab == .hubs,
+                  settingsRoot?.hubMenu == hub, let current = currentSettingsManagement(authority),
+                  !current.grantsPending, !current.policyPending else { return false }
+            return current.grants?.sorted { $0.grant_id < $1.grant_id } == snapshot
+        }
+        let stale: () -> Void = { [weak self] in self?.showStaleGrantSnapshot(hub) }
+        let alert = makeConfirmationAlert(title: "Revoke Trusted Managers for \(hub)?",
+            detail: "Revoke the \(snapshot.count) active trusted manager grants shown for this Hub account. This does not change Agent Management policy.",
+            confirm: "Revoke All", destructive: true)
+        presentConfirmationSheet(alert, over: window, from: invoker,
+            binding: .init(isCurrent: isCurrent, showStaleNotice: stale)) { [weak self] confirmed in
+            guard confirmed, let self else { return }
+            // Check the Hub's inventory again. Another human can change it
+            // without sending a grant receipt to this Settings window.
+            continueHubGrantRevocation(authority, remaining: snapshot[...], revoke: nil)
+            rebuildSettingsPanel(tabs: [.hubs])
+        }
+    }
+
+    private func showStaleGrantSnapshot(_ hub: String) {
+        guard settingsVisible, activeSettingsTab == .hubs, settingsRoot?.hubMenu == hub else { return }
+        showStandaloneBanner("The Hub connection or Trusted Manager list changed. Review the current grants before revoking.",
+                             surface: .settings, op: ManagementOperation.sessionGrants.rawValue, hub: hub)
+        rebuildSettingsPanel(tabs: [.hubs])
+    }
+
+    private func continueHubGrantRevocation(_ authority: ChannelAuthority, remaining: ArraySlice<SessionGrant>,
+                                            revoke grantID: String?) {
+        guard let hub = authority.hub, currentSettingsManagement(authority) != nil,
+              let request = requestSessionGrants(authority: authority, revokeGrantID: grantID) else {
+            if let hub = authority.hub { showStaleGrantSnapshot(hub) }
+            return
+        }
+        let center = NotificationCenter.default
+        var observer: NSObjectProtocol?
+        observer = center.addObserver(forName: Self.managementDidChange, object: self, queue: nil) { [weak self] _ in
+            guard let self, !awaitsReceipt(request) else { return }
+            if let observer { center.removeObserver(observer) }
+            observer = nil
+            guard let state = hubManagement[hub], state.authority == authority,
+                  let receipt = state.latestReceipt, receipt.requestID == request else {
+                showStaleGrantSnapshot(hub)
+                return
+            }
+            // Failure and timeout already have a correlated diagnostic. Never
+            // continue after an uncertain mutation or act on an unreviewed grant.
+            guard receipt.ok, receipt.error == nil, !receipt.outcomeUnknown, let grants = state.grants else { return }
+            guard !remaining.isEmpty else { return }
+            let actual = grants.sorted { $0.grant_id < $1.grant_id }
+            guard actual.elementsEqual(remaining), let next = remaining.first else {
+                showStaleGrantSnapshot(hub)
+                return
+            }
+            // The wire revokes one ID at a time and returns the remaining inventory.
+            continueHubGrantRevocation(authority, remaining: remaining.dropFirst(), revoke: next.grant_id)
+        }
+    }
+
     struct HubFormState: Equatable {
         struct ResolvedDraft: Equatable {
             let url: String
@@ -56,7 +167,7 @@ extension Companion {
         }
         struct Draft: Equatable {
             fileprivate enum Context: Equatable {
-                case add, join(Join), edit(HubFormProfile)
+                case add, join(Join), edit(HubFormProfile, ChannelAuthority?)
             }
 
             fileprivate var context: Context = .add
@@ -112,7 +223,17 @@ extension Companion {
         var isEditing: Bool { initialHub != nil }
         var originalName: String { initialHub?.name ?? "" }
         private(set) var overriddenURL: String?
-        var initialHub: HubFormProfile? { if case .edit(let hub) = draft.context { return hub }; return nil }
+        var initialHub: HubFormProfile? { if case .edit(let hub, _) = draft.context { return hub }; return nil }
+        var managementAuthority: ChannelAuthority? {
+            if case .edit(_, let authority) = draft.context { return authority }
+            return nil
+        }
+        var hasConnectionEdits: Bool {
+            guard let initial = initialHub else { return false }
+            return draft.name != initial.name || !url.utf8.elementsEqual(initial.url.utf8) || draft.authMode != initial.auth ||
+                !token.isEmpty || draft.user != initial.user || draft.issuer != initial.issuer ||
+                draft.clientId != initial.clientId || draft.redirectPort != initial.redirectPort
+        }
         var error: HubInlineError? {
             get { review.error }
             set { review.error = newValue }
@@ -257,10 +378,8 @@ extension Companion {
             case .add:
                 return draft.pendingSave != nil || !draft.name.isEmpty || !url.isEmpty || draft.authMode != .auto ||
                     draft.trustSelection != .inheritOrDefault || !token.isEmpty || !draft.user.isEmpty || hasOIDCDraft
-            case .edit(let initial):
-                return draft.pendingSave != nil || draft.name != initial.name || !url.utf8.elementsEqual(initial.url.utf8) || draft.authMode != initial.auth ||
-                    draft.trustSelection != .inheritOrDefault || !token.isEmpty || draft.user != initial.user ||
-                    draft.issuer != initial.issuer || draft.clientId != initial.clientId || draft.redirectPort != initial.redirectPort
+            case .edit:
+                return draft.pendingSave != nil || hasConnectionEdits || draft.trustSelection != .inheritOrDefault
             }
         }
 
@@ -292,7 +411,7 @@ extension Companion {
         init(editing hub: Hub) {
             let initial = hub.formProfile
             if !hub.url.utf8.elementsEqual(initial.url.utf8) { overriddenURL = hub.url }
-            var draft = Draft(context: .edit(initial))
+            var draft = Draft(context: .edit(initial, hub.action_authority))
             draft.name = initial.name
             draft.url = initial.url
             draft.authMode = initial.auth
@@ -310,7 +429,7 @@ extension Companion {
         }
 
         mutating func setEditProfile(_ profile: HubFormProfile) {
-            draft.context = .edit(profile)
+            draft.context = .edit(profile, managementAuthority)
         }
     }
 }

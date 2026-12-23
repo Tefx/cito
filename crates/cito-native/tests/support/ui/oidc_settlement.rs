@@ -59,6 +59,94 @@ fn selecting_a_hub_that_needs_oidc_keeps_its_drawer_open_and_disables_listen() {
 }
 
 #[test]
+fn oidc_hub_management_retires_the_sheet_and_policy_editor_on_account_change() {
+    let (f, p) = ui_fixture();
+    let mut cfg = settings();
+    let authority = |principal, epoch, instance| {
+        json!({"hub":"work","endpoint":"https://hub.example.com","principal_id":principal,
+        "auth_mode":"oidc","epoch":epoch,"instance":instance})
+    };
+    let alice = authority("alice", 1, "first-slot");
+    let bob = authority("bob", 2, "second-slot");
+    let mut project = |stamp: &Value, can_manage, support| {
+        let hub = &mut cfg["hubs"][1];
+        hub["url"] = stamp["endpoint"].clone();
+        hub["auth_mode"] = json!("oidc");
+        hub["authority_epoch"] = stamp["epoch"].clone();
+        hub["principal_id"] = stamp["principal_id"].clone();
+        hub["user"] = stamp["principal_id"].clone();
+        hub["action_authority"] = stamp.clone();
+        hub["can_manage_trust"] = json!(can_manage);
+        hub["supports_remote_management"] = json!(support);
+        let mut frame = state_with_settings(cfg.clone());
+        frame["hubs"] = cfg["hubs"].clone();
+        send_ui_fixture(&f, p, frame);
+    };
+    let grant_reply = |stamp: &Value, request: &Value, grants: Value| {
+        f.send(p, json!({"op":"state","source_op":"session_grants","request_id":request["request_id"],
+            "ok":true,"committed":false,"target":{"hub":"work"},"receipt_authority":stamp,"policy":"ask","grants":grants}));
+    };
+    let (edit, revoke, off) = (
+        "edit_hub_policy:work",
+        "revoke_hub_grants:work",
+        "settings_hub_management:off",
+    );
+    project(&alice, true, true);
+    control(&f, p, "open_settings");
+    control(&f, p, "settings_tab:hubs");
+    control(&f, p, "hub_options:work");
+    let list = latest(&f, p, "session_grants");
+    assert_eq!(list["expected_authority"], alice);
+    grant_reply(
+        &alice,
+        &list,
+        json!([{"grant_id":"grant-1","listener_id":"worker","kind":"native","granted_ms":10}]),
+    );
+    control(&f, p, revoke);
+    assert!(inspect(&f, p).settings("confirmation_sheet").is_object());
+    project(&bob, false, true);
+    let stale = inspect(&f, p);
+    assert!(stale.settings("confirmation_sheet").is_null());
+    assert_eq!(stale.settings(edit)["enabled"], false);
+    assert_eq!(stale.settings(revoke)["enabled"], false);
+    assert_eq!(
+        stale.settings("hub_management_unavailable:work")["text"],
+        "Human authority is required."
+    );
+    control(&f, p, "confirmation_accept");
+    assert_eq!(f.frames_for(p, "session_grants").count(), 1);
+    project(&bob, false, false);
+    assert_eq!(
+        inspect(&f, p).settings("hub_management_unavailable:work")["text"],
+        "Upgrade Hub to manage agents."
+    );
+    project(&bob, true, false); // A Hub can support management before this Mac enrolls for device control.
+    let list = latest(&f, p, "session_grants");
+    assert_eq!(list["expected_authority"], bob);
+    grant_reply(&bob, &list, json!([]));
+    let fresh = inspect(&f, p);
+    assert_eq!(
+        fresh.settings("hub_grant_count:work")["text"],
+        "Active Trusted Managers: 0"
+    );
+    assert_eq!(fresh.settings("login_hub:work")["text"], "Switch Account");
+    control(&f, p, edit);
+    assert_eq!(inspect(&f, p).settings(off)["enabled"], true);
+    control(&f, p, off);
+    let write = latest(&f, p, "management_policy");
+    assert_eq!(write["expected_authority"], bob);
+    let carol = authority("carol", 3, "third-slot");
+    project(&carol, true, true);
+    f.send(p, json!({"op":"state","source_op":"management_policy","request_id":write["request_id"],"ok":true,
+        "committed":true,"target":{"hub":"work"},"receipt_authority":bob,"policy":"off","trust_domain":"oidc_audience"}));
+    let retired = inspect(&f, p);
+    assert_eq!(retired.settings(off)["enabled"], false);
+    assert!(retired.settings("settings_hub_management_track")["selected_id"].is_null());
+    control(&f, p, off);
+    assert_eq!(f.frames_for(p, "management_policy").count(), 1);
+}
+
+#[test]
 fn payload_free_save_errors_have_only_the_form_as_their_owner() {
     let (f, p) = ui_fixture();
     let mut cfg = settings();
@@ -771,9 +859,12 @@ fn v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases() {
     control(&f, p, "hub_options:personal");
     control(&f, p, "edit_hub:personal");
     let collapsed = inspect(&f, p);
+    let management_height = collapsed.settings("hub_management_section")["height"]
+        .as_u64()
+        .unwrap();
     assert_eq!(
         collapsed.settings("add_hub_form")["height"],
-        COLLAPSED_OIDC_FORM_HEIGHT
+        COLLAPSED_OIDC_FORM_HEIGHT + management_height
     );
     let summary = collapsed.settings("hub_oidc_discovery_summary");
     assert_eq!(summary["text"], "OIDC: id.example.com · Auto-discovered");
@@ -786,7 +877,7 @@ fn v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases() {
     let s = inspect(&f, p);
     assert_eq!(
         s.settings("add_hub_form")["height"],
-        EXPANDED_OIDC_FORM_HEIGHT
+        EXPANDED_OIDC_FORM_HEIGHT + management_height
     );
     assert_eq!(s.settings("settings_hub_redirect_port")["text"], "4317");
     let client = s.settings("settings_hub_client_id");
@@ -810,7 +901,7 @@ fn v49_oidc_two_rows_discovery_edit_clear_and_invite_aliases() {
     control(&f, p, "manual_hub_oidc");
     assert_eq!(
         inspect(&f, p).settings("add_hub_form")["height"],
-        COLLAPSED_OIDC_FORM_HEIGHT
+        COLLAPSED_OIDC_FORM_HEIGHT + management_height
     );
     control(&f, p, "submit_add_hub");
     let saved = latest(&f, p, "setup_save_hub");

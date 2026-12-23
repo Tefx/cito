@@ -1543,6 +1543,176 @@ fn hub_row_mutations_disable_duplicate_submission_and_settle_correlated_receipts
 }
 
 #[test]
+fn hub_management_edits_and_revokes_only_the_reviewed_grants_over_real_receipts() {
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    let f = Fixture::new(json!({"default_hub":"work", "hubs":{
+        "local":{"url":"local://"}, "work":{"url":format!("http://127.0.0.1:{port}"),"user":"local"}
+    }}));
+    let rpc = |op, mut input: Value| {
+        input["op"] = json!(op);
+        let (status, body) = http(port, "/v1/rpc", Some(&input));
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["ok"], true, "{body}");
+        body["result"].clone()
+    };
+    rpc("management_policy", json!({"policy":"ask"}));
+    let mut cycle = RelayLoop::new(&f);
+    let principal = cito_native::core::identity::principal("local");
+    let principal = principal["principal_id"].as_str().unwrap();
+    let register = |session: &str| {
+        let listener = cito_native::core::identity::listener_id(principal, "agent", session);
+        let public = cito_native::core::identity::public_listener_id("local", &listener);
+        rpc(
+            "kv_create",
+            json!({"key":listener,"data":{"listener_id":listener,"public_id":public,"principal_id":principal,"owner_user":"local",
+            "harness":"agent","session_id":session,"scope":"workspace","state":"ACTIVE","channels":{
+                "desk:agent":{"state":"ACTIVE","host_id":"desk","host_name":"Desk","owner_token":"fixture-owner","binding_generation":1}
+            }}}),
+        );
+        listener
+    };
+    let target = register("Worker");
+    let grant = |session: &str| {
+        let listener = register(session);
+        let approval = rpc(
+            "node_control",
+            json!({"idempotency_key":session,
+            "caller":{"kind":"native","listener_id":listener,"host_id":"desk","owner_token":"fixture-owner"},
+            "command":{"kind":"node","action":"rename","listener_id":target,"title":session}}),
+        );
+        assert_eq!(approval["decision_status"], "pending", "{approval}");
+        let decision = rpc(
+            "approval_decide",
+            json!({"approval_id":approval["approval_id"],"decision":"trust"}),
+        );
+        assert_eq!(decision["grant_status"], "granted", "{decision}");
+    };
+    grant("First manager");
+    grant("Second manager");
+    let (p, count, policy, edit, revoke, track) = (
+        cycle.ui,
+        "hub_grant_count:work",
+        "hub_management_policy:work",
+        "edit_hub_policy:work",
+        "revoke_hub_grants:work",
+        "settings_hub_management_track",
+    );
+    cycle.until(|s| s.menu("header").is_object());
+    f.send(p, json!({"op":"test_open_panel","surface":"settings"}));
+    cycle.control("settings_tab:hubs");
+    cycle.until(|s| s.settings("hub_options:work").is_object());
+    cycle.control("hub_options:work");
+    f.send(
+        p,
+        json!({"op":"test_resize_panel","surface":"settings","width":480,"height":360}),
+    );
+    let drawer = cycle.until(|s| s.settings(count)["text"] == "Active Trusted Managers: 2");
+    assert_eq!(drawer.settings(policy)["text"], "Agent Management: Ask");
+    assert_eq!(drawer.settings(edit)["text"], "Edit Policy…");
+    assert!(drawer.settings(track).is_null());
+    cycle.control(edit);
+    let form = inspect(&f, p);
+    let children = &form.settings("add_hub_form")["children"];
+    let section = form.settings("hub_management_section");
+    assert!(children.as_array().unwrap().contains(&section));
+    assert!(
+        section["y"].as_f64().unwrap() + section["height"].as_f64().unwrap()
+            <= form.settings("settings_hub_trust_track")["y"]
+                .as_f64()
+                .unwrap()
+    );
+    assert_eq!(
+        form.settings(track)["selected_id"],
+        "settings_hub_management:ask"
+    );
+    assert!(form.settings(edit).is_null());
+    cycle.control("settings_hub_trust:trusted");
+    assert_eq!(
+        inspect(&f, p).settings(track)["selected_id"],
+        "settings_hub_management:ask"
+    );
+    assert_eq!(f.frames_for(p, "management_policy").count(), 0);
+    for (choice, committed) in [("off", "ask"), ("allow", "off"), ("ask", "allow")] {
+        cycle.control(&format!("settings_hub_management:{choice}"));
+        let pending = inspect(&f, p);
+        assert_eq!(
+            pending.settings(track)["selected_id"],
+            format!("settings_hub_management:{committed}")
+        );
+        assert_eq!(
+            pending.settings("settings_hub_management:allow")["enabled"],
+            false
+        );
+        cycle.until(|s| {
+            s.settings(track)["selected_id"] == format!("settings_hub_management:{choice}")
+        });
+        assert_eq!(rpc("management_policy", json!({}))["policy"], choice);
+    }
+    assert_eq!(f.frames_for(p, "setup_save_hub").count(), 0);
+    assert_eq!(
+        inspect(&f, p).settings("settings_hub_trust_track")["selected_id"],
+        "settings_hub_trust:trusted"
+    );
+    cycle.control("cancel_add_hub");
+    assert_eq!(
+        inspect(&f, p).settings(policy)["text"],
+        "Agent Management: Ask"
+    );
+    cycle.control(revoke);
+    let sheet = inspect(&f, p).settings("confirmation_sheet");
+    assert_eq!(sheet["default_id"], "confirmation_cancel");
+    assert_eq!(sheet["message_text"], "Revoke Trusted Managers for work?");
+    assert!(sheet["informative_text"]
+        .as_str()
+        .unwrap()
+        .contains("2 active"));
+    f.send(p, json!({"op":"test_settings_key","key":"return"}));
+    assert!(inspect(&f, p).settings("confirmation_sheet").is_null());
+    let writes = || {
+        f.frames_for(p, "session_grants")
+            .filter_map(|a| a.get("revoke_grant_id").cloned())
+            .collect::<Vec<_>>()
+    };
+    assert!(writes().is_empty());
+
+    cycle.control(revoke);
+    let stable = inspect(&f, p).settings("confirmation_sheet")["instance"].clone();
+    grant("Third manager");
+    cycle.pump();
+    assert_eq!(
+        inspect(&f, p).settings("confirmation_sheet")["instance"],
+        stable
+    );
+    cycle.control("confirmation_accept");
+    let stale = cycle.until(|s| s.settings(count)["text"] == "Active Trusted Managers: 3");
+    assert!(stale.settings("settings_error_label")["text"]
+        .as_str()
+        .unwrap()
+        .contains("list changed"));
+    assert!(writes().is_empty());
+    let grants = rpc("session_grants", json!({}))["grants"]
+        .as_array()
+        .unwrap()
+        .clone();
+    cycle.control(revoke);
+    cycle.control("confirmation_accept");
+    let settled = cycle.until(|s| s.settings(count)["text"] == "Active Trusted Managers: 0");
+    assert_eq!(settled.settings(revoke)["enabled"], false);
+    assert_eq!(settled.settings(policy)["text"], "Agent Management: Ask");
+    let mut expected = grants
+        .into_iter()
+        .map(|grant| grant["grant_id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    expected.sort();
+    assert_eq!(
+        writes(),
+        expected.into_iter().map(|id| json!(id)).collect::<Vec<_>>()
+    );
+    assert_eq!(rpc("session_grants", json!({}))["grants"], json!([]));
+}
+
+#[test]
 fn remove_hub_confirms_local_effects_but_cannot_remove_the_last_enabled_hub() {
     let (f, p) = ui_fixture();
     let mut cfg = settings();
@@ -4072,14 +4242,23 @@ fn lifecycle_onboarding_hub_edit_share_controls_disconnect_and_empty_actions() {
     control(&f, p, "hub_options:work");
     control(&f, p, "edit_hub:work");
     let collapsed = inspect(&f, p);
-    assert_eq!(collapsed.settings("add_hub_form")["height"], 284);
+    let management_height = collapsed.settings("hub_management_section")["height"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        collapsed.settings("add_hub_form")["height"],
+        284 + management_height
+    );
     assert_eq!(
         collapsed.settings("hub_oidc_discovery_summary")["text"],
         "OIDC: id.example.com · Auto-discovered"
     );
     control(&f, p, "manual_hub_oidc");
     let s = inspect(&f, p);
-    assert_eq!(s.settings("add_hub_form")["height"], 330);
+    assert_eq!(
+        s.settings("add_hub_form")["height"],
+        330 + management_height
+    );
     assert_eq!(
         s.settings("settings_hub_issuer")["text"],
         "https://id.example.com"

@@ -42,6 +42,9 @@ extension Companion {
                 row.has_saved_token = hub.has_saved_token
                 row.auto_listen = hub.auto_listen
                 row.action_authority = hub.action_authority
+                row.can_manage_trust = readiness.can_manage_trust
+                row.supports_remote_management = readiness.supports_remote_management
+                row.management_policy = readiness.management_policy
                 return row
             }
         }
@@ -55,6 +58,9 @@ extension Companion {
             row.has_saved_token = hub.has_saved_token
             row.auto_listen = hub.auto_listen
             row.action_authority = hub.action_authority
+            row.can_manage_trust = hub.can_manage_trust
+            row.supports_remote_management = hub.supports_remote_management
+            row.management_policy = hub.management_policy
             return row
         }
     }
@@ -184,7 +190,8 @@ extension Companion {
               let headerAction = document.subviews.first(where: { $0.identifier?.rawValue == "paste_hub_invite" }) else { return false }
         let hubs = resolvedSettingsHubs
         // Sign-in receipts change the mounted control even when the Hub DTO is unchanged.
-        guard hubs != rendered || hubs.contains(where: { hub in
+        let management = hubs.first { $0.name == settingsRoot?.hubMenu }.map(hubManagementPresentation)
+        guard hubs != rendered || management != document.renderedManagement || hubs.contains(where: { hub in
             guard let control: MenuControl = findView(in: document, id: "login_hub:\(hub.name)") else { return false }
             return control.isEnabled == hubSignInPending(hub.name)
         }) else { return false }
@@ -224,10 +231,63 @@ extension Companion {
         }
     }
 
+    private func mountHubManagementDrawer(in row: NSView, hub: Hub, management: HubManagementPresentation, allowance: CGFloat) -> CGFloat {
+        let name = hub.name
+        let section = NSView(frame: NSRect(x: 0, y: CitoMetrics.relatedGap, width: row.bounds.width, height: 58))
+        section.identifier = NSUserInterfaceItemIdentifier("hub_management:\(name)")
+        section.autoresizingMask = [.width]
+        row.addSubview(section)
+        let edit = MenuControl("Edit Policy…", frame: NSRect(x: 0, y: 0, width: 0, height: 22), paddingX: 7)
+        edit.identifier = NSUserInterfaceItemIdentifier("edit_hub_policy:\(name)")
+        edit.isEnabled = management.authority != nil && !draftEditFenceActive
+        edit.pressed = { [weak self] in
+            guard let self, let authority = management.authority, currentSettingsManagement(authority) != nil else { return }
+            openHubSettings(hub: name, edit: true)
+            guard hubForm.managementAuthority == authority, let root = settingsRoot else { return }
+            let track: SegmentBar? = findView(in: root, id: "settings_hub_management_track")
+            if let track {
+                track.scrollToVisible(track.bounds)
+                if let selected = track.selected, selected.isEnabled { settingsPanel?.makeFirstResponder(selected) }
+            }
+        }
+        let revoke = MenuControl("Revoke All…", frame: NSRect(x: 0, y: 0, width: 0, height: 22), paddingX: 7)
+        revoke.identifier = NSUserInterfaceItemIdentifier("revoke_hub_grants:\(name)")
+        revoke.style = .destructiveHover
+        revoke.isEnabled = management.authority != nil && !management.grantsPending && !management.policyPending && management.grants?.isEmpty == false
+        revoke.pressed = { [weak self, weak revoke] in
+            guard let self, let revoke, let authority = management.authority, let grants = management.grants else { return }
+            confirmHubGrantRevocation(authority, grants: grants, from: revoke)
+        }
+        let policyText = management.policy?.settingsTitle ?? (management.policyPending || management.grantsPending ? "Loading…" : "Unavailable")
+        let grantCount = management.grants.map { String($0.count) } ?? (management.grantsPending ? "Loading…" : "Unavailable")
+        let policy = textLabel("Agent Management: \(policyText)", .zero, size: CitoMetrics.supportingText, weight: .semibold)
+        let grants = textLabel("Active Trusted Managers: \(grantCount)", .zero, size: CitoMetrics.supportingText)
+        policy.identifier = NSUserInterfaceItemIdentifier("hub_management_policy:\(name)")
+        grants.identifier = NSUserInterfaceItemIdentifier("hub_grant_count:\(name)")
+        for view in [policy, grants, edit, revoke] as [NSView] { section.addSubview(view) }
+        layoutBar(in: section, insetRight: 14 + allowance, y: 31, height: 22, flexible: policy, trailing: [edit])
+        layoutBar(in: section, insetRight: 14 + allowance, y: 5, height: 22, flexible: grants, trailing: [revoke])
+        if let reason = management.unavailable {
+            let help = textLabel(reason, NSRect(x: 14, y: 0, width: row.bounds.width - 28 - allowance, height: 0),
+                                 size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
+            help.identifier = NSUserInterfaceItemIdentifier("hub_management_unavailable:\(name)")
+            help.maximumNumberOfLines = 0
+            help.lineBreakMode = .byWordWrapping
+            help.frame.size.height = help.measuredHeight(forWidth: help.bounds.width)
+            let space = help.frame.height + CitoMetrics.inlineGap
+            for view in section.subviews { view.frame.origin.y += space }
+            section.frame.size.height += space
+            section.addSubview(help)
+            for control in [edit, revoke] { control.toolTip = reason; control.setAccessibilityHelp(reason) }
+        }
+        return section.frame.maxY
+    }
+
     func mountHubRows(_ hubs: [Hub], in document: SettingsHubsView, below headerAction: NSView, allowance: CGFloat,
                               before sharingCard: NSView? = nil) {
         let inset = CitoMetrics.settingsInset
         let cardWidth = document.bounds.width - 2 * inset
+        document.renderedManagement = nil
         let enabledCount = hubs.filter(\.enabled).count
         var rowTop = headerAction.frame.minY - CitoMetrics.relatedGap
         for (index, hub) in hubs.enumerated() {
@@ -269,6 +329,10 @@ extension Companion {
             let overflow = action(menuOpen ? "Close Options" : "⋯", "hub_options") { [weak self] in
                 guard let self, settingsPanel?.makeFirstResponder(nil) == true else { return }
                 settingsRoot?.hubMenu = menuOpen ? nil : name
+                if !menuOpen, let authority = hubManagementPresentation(hub).authority,
+                   let current = currentSettingsManagement(authority), !current.policyPending, !current.grantsPending {
+                    requestSessionGrants(authority: authority)
+                }
                 repaintHubOptions(focus: "hub_options:\(name)")
             }
             overflow.setAccessibilityLabel(menuOpen ? "Close options for \(name)" : "More options for \(name)")
@@ -309,6 +373,15 @@ extension Companion {
             let lowerHeight = max(subtitleHeight, 22)
             var detailHeight: CGFloat = 0
             if menuOpen {
+                var management = hubManagementPresentation(hub)
+                if settingsVisible, activeSettingsTab == .hubs, let authority = management.authority,
+                   management.grants == nil, !management.grantsPending, !management.policyPending,
+                   hubManagement[name]?.latestReceipt?.operation != .sessionGrants {
+                    requestSessionGrants(authority: authority)
+                    management = hubManagementPresentation(hub)
+                }
+                document.renderedManagement = management
+                detailHeight = mountHubManagementDrawer(in: row, hub: hub, management: management, allowance: allowance)
                 var maintenance: [MenuControl] = []
                 let edit = makeHubRecoveryControl(hub: name, recovery: .editHub, id: "edit_hub:\(name)",
                     frame: actionFrame, paddingX: 7, from: .settings)

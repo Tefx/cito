@@ -9,6 +9,7 @@ final class SettingsHubForm: SurfaceView, NSTextFieldDelegate {
     private var nameSpace: CGFloat = 0
     private var errorLabel: NSTextField?
     private var mcpRow: (view: NSView, url: String)?
+    static let managementSpace: CGFloat = 66
     private static let footerY = 40.0
     private static let mcpSpace = CitoMetrics.majorSectionGap + CitoMetrics.relatedGap
 
@@ -132,6 +133,77 @@ final class SettingsHubForm: SurfaceView, NSTextFieldDelegate {
 }
 
 extension Companion {
+    func mountHubManagement(in form: SettingsHubForm, y: CGFloat, allowance: CGFloat) {
+        let section = NSView(frame: NSRect(x: 0, y: y, width: form.bounds.width, height: SettingsHubForm.managementSpace))
+        section.identifier = NSUserInterfaceItemIdentifier("hub_management_section")
+        section.autoresizingMask = [.width]
+        let title = textLabel("Agent Management", .zero, size: CitoMetrics.supportingText, weight: .semibold)
+        title.frame.size.width = title.requiredSingleLineWidth
+        title.frame.origin = .init(x: 14, y: 45 - title.frame.height / 2)
+        section.addSubview(title)
+        let help = textLabel("", NSRect(x: 14, y: 3, width: section.bounds.width - 28 - allowance, height: 29),
+                             size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
+        help.identifier = NSUserInterfaceItemIdentifier("hub_management_help")
+        help.maximumNumberOfLines = 0
+        help.lineBreakMode = .byWordWrapping
+        help.autoresizingMask = [.width]
+        section.addSubview(help)
+        let authority = hubForm.managementAuthority
+        let options = ManagementPolicy.allCases.map { policy in
+            let pill = MenuControl(policy.settingsTitle, frame: NSRect(x: 0, y: 0, width: MenuControl.intrinsicWidth(policy.settingsTitle), height: 22))
+            pill.identifier = NSUserInterfaceItemIdentifier("settings_hub_management:\(policy.rawValue)")
+            pill.pressed = { [weak self, weak form] in
+                guard let self, let form, form.window === settingsPanel, settingsVisible, activeSettingsTab == .hubs,
+                      hubForm.managementAuthority == authority else { return }
+                syncAddHubFieldsFromControls()
+                let (current, reason) = hubFormManagement()
+                if reason == nil, let authority, policy != current {
+                    requestManagementPolicy(authority: authority, policy: policy)
+                }
+                // The selector only reflects committed policy, even while a write is pending.
+                refreshMountedHubManagement(form)
+            }
+            return pill
+        }
+        let trackX = title.frame.maxX + CitoMetrics.relatedGap
+        SegmentBar.mount(in: section, frame: NSRect(x: trackX, y: 32, width: section.bounds.width - trackX - 14 - allowance, height: 26),
+                         id: "settings_hub_management_track", segments: options, selected: nil)
+        form.addSubview(section)
+        if settingsVisible, activeSettingsTab == .hubs, let authority, let hub = authority.hub,
+           let management = currentSettingsManagement(authority), management.policy == nil,
+           !management.grantsPending, !management.policyPending, hubManagement[hub]?.latestReceipt?.operation != .managementPolicy {
+            requestManagementPolicy(authority: authority)
+        }
+    }
+
+    private func hubFormManagement() -> (ManagementPolicy?, String?) {
+        guard let hub = resolvedSettingsHubs.first(where: { $0.name == hubForm.originalName }) else {
+            return (nil, "Reopen the Hub to review its current connection.")
+        }
+        let management = hubManagementPresentation(hub)
+        guard hubForm.managementAuthority == hub.action_authority else {
+            return (nil, "The Hub connection changed. Reopen this form.")
+        }
+        let unavailable = management.unavailable ?? (hubForm.hasConnectionEdits ? "Save or discard connection changes first." : nil)
+        let pending = management.policyPending || management.grantsPending
+        return (management.policy, unavailable ?? (draftEditFenceActive || hubForm.draft.pendingSave != nil ? "Finish the current action first."
+            : pending ? "Waiting for the Hub…" : management.policy == nil ? "Policy unavailable. Reopen Hub options to refresh." : nil))
+    }
+
+    private func refreshMountedHubManagement(_ form: SettingsHubForm) {
+        guard let track: SegmentBar = findView(in: form, id: "settings_hub_management_track"),
+              let help: NSTextField = findView(in: form, id: "hub_management_help") else { return }
+        let (policy, reason) = hubFormManagement()
+        let text = reason ?? "Controls how agents manage this Hub. Changes apply immediately."
+        help.stringValue = text
+        help.toolTip = text
+        for case let pill as MenuControl in track.subviews {
+            pill.isEnabled = reason == nil
+            pill.toolTip = text
+            pill.setAccessibilityHelp(text)
+        }
+        track.select(policy.flatMap { findView(in: track, id: "settings_hub_management:\($0.rawValue)") as MenuControl? })
+    }
 
     var hubSettlementFocus: [String]? {
         let form: SettingsHubForm? = settingsPanel?.contentView.flatMap { findView(in: $0, id: "add_hub_form") }
@@ -160,6 +232,7 @@ extension Companion {
 
     func refreshMountedHubFormNotices(_ form: SettingsHubForm) {
         let oldHeight = form.frame.height
+        refreshMountedHubManagement(form)
         updateHubFormMCPRow(form)
         form.setDefaultName(hubForm.draft.proposedName.map { "Default: \($0)" })
         if let help: NSTextField = findView(in: form, id: "hub_token_instructions") {
