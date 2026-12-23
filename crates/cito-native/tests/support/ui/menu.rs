@@ -4258,17 +4258,45 @@ fn approval_strip_reviews_and_denies_the_exact_request_from_another_hub() {
         let mut receipt = super::settlement::recorded_frame(&f, "state", &action["request_id"]);
         assert_eq!(receipt["settlement"]["decision_status"], decision);
         assert_eq!(receipt["settlement"]["execution_status"], execution);
-        // Omit the optional projection, then replay the last real pending snapshot.
+        if action["decision"] == "trust" {
+            assert_eq!(receipt["settlement"]["grant_status"], "granted");
+        }
+        // Omit the optional projection to observe the receipt independently.
         for field in ["hubs", "listeners", "pending_approvals", "recent_approvals"] {
             receipt.as_object_mut().unwrap().remove(field);
         }
         f.send(p, receipt);
     };
-    ui.control("approval_approve");
+    let assert_approved_card = |view: &Value| {
+        let cards: Vec<_> = nodes(&view.directory("inbox_approvals")["children"])
+            .into_iter()
+            .filter(|node| node["id"] == "approval_card")
+            .filter(|node| {
+                nodes(&node["children"])
+                    .iter()
+                    .any(|n| n["text"] == "Decision: Approved")
+            })
+            .collect();
+        assert_eq!(cards.len(), 1, "expected exactly one approved card");
+        let fields = nodes(&cards[0]["children"]);
+        assert!(fields
+            .iter()
+            .any(|n| n["text"] == "Change applied · Trust granted"));
+        assert!(fields.iter().any(|n| n["text"] == "Requester: Review team"));
+        assert!(fields.iter().all(|n| !matches!(
+            n["id"].as_str(),
+            Some("approval_approve" | "approval_deny" | "approval_trust")
+        ) || n["enabled"] == false));
+        assert_eq!(view["unread_count"], baseline["unread_count"]);
+    };
+    ui.control("menu_approval_review");
+    ui.control("approval_trust");
     let approved = latest(&f, ui.ui, "approval_decide");
-    assert_eq!(approved["decision"], "approve");
+    assert_eq!(approved["decision"], "trust");
     settle(&approved, "approved", "committed");
-    let remaining = inspect_mounted(&f, ui.ui);
+    f.send(p, json!({"op":"test_menu_open"}));
+    let remaining = inspect_mounted(&f, p);
+    assert_approved_card(&remaining);
     assert_eq!(remaining.menu("menu_approval_picker")["enabled"], false);
     assert_eq!(
         nodes(&remaining.directory("inbox_approvals")["children"])
@@ -4283,7 +4311,34 @@ fn approval_strip_reviews_and_denies_the_exact_request_from_another_hub() {
         .unwrap()
         .retain(|row| row["settlement"]["approval_id"] == approved["approval_id"]);
     assert_eq!(first_only["pending_approvals"].as_array().unwrap().len(), 1);
+    let mut no_pending = first_only.clone();
+    no_pending["pending_approvals"] = json!([]);
+    f.send(p, no_pending);
+    assert_approved_card(&inspect_mounted(&f, p));
     f.send(p, first_only);
+    let replayed = inspect_mounted(&f, p);
+    assert_approved_card(&replayed);
+    assert!(replayed.menu("pending_approval_strip").is_null());
+    if let Some(dir) = std::env::var_os("CITO_TEST_SNAPSHOT_DIR") {
+        for (width, height) in [(736, 440), (480, 560)] {
+            f.send(
+                p,
+                json!({"op":"test_resize_panel","width":width,"height":height}),
+            );
+            f.send(
+                p,
+                json!({"op":"test_scroll","id":"inbox_approvals","offset":1000}),
+            );
+            capture_png(
+                &f,
+                p,
+                "directory",
+                &std::path::Path::new(&dir).join(format!("approval-{width}.png")),
+                Some("light"),
+                Some((2 * width, 2 * height)),
+            );
+        }
+    }
     ui.control("approval_deny");
     ui.control("menu_approval_deny");
     assert_eq!(f.frames_for(p, "approval_decide").count(), 2);
@@ -4293,17 +4348,40 @@ fn approval_strip_reviews_and_denies_the_exact_request_from_another_hub() {
     assert_ne!(approved["approval_id"], denied["approval_id"]);
     assert_eq!(denied["decision"], "deny");
     settle(&denied, "denied", "not_executed");
-    f.send(ui.ui, stale);
-    f.send(
-        ui.ui,
-        json!({"op":"test_resize_panel","width":480,"height":560}),
-    );
-    let retired = inspect_mounted(&f, ui.ui);
+    f.send(p, stale.clone());
+    let retired = inspect_mounted(&f, p);
+    assert_approved_card(&retired);
     assert!(retired.menu("pending_approval_strip").is_null());
-    assert!(retired.directory("approval_deny").is_null());
+    assert!(nodes(&retired.directory("inbox_approvals")["children"])
+        .iter()
+        .any(|n| n["id"] == "approval_status" && n["text"] == "Not executed"));
     ui.control("approval_deny");
     ui.control("menu_approval_deny");
-    assert_eq!(f.frames_for(ui.ui, "approval_decide").count(), 3);
+    assert_eq!(f.frames_for(p, "approval_decide").count(), 3);
+
+    let mut readback = f.snapshot();
+    let rows = readback["recent_approvals"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    f.send(p, readback.clone());
+    let caught_up = inspect_mounted(&f, p);
+    assert_approved_card(&caught_up);
+    assert_eq!(
+        nodes(&caught_up.directory("inbox_approvals")["children"])
+            .iter()
+            .filter(|n| n["id"] == "approval_card")
+            .count(),
+        3
+    );
+    assert!(caught_up.menu("pending_approval_strip").is_null());
+
+    // Once readback owns the rows, removing them must not resurrect receipt
+    // cards or turn old pending rows back into actionable requests.
+    readback["recent_approvals"] = json!([]);
+    readback["pending_approvals"] = stale["pending_approvals"].clone();
+    f.send(p, readback);
+    let pruned = inspect_mounted(&f, p);
+    assert!(pruned.directory("approval_card").is_null());
+    assert!(pruned.menu("pending_approval_strip").is_null());
 }
 
 #[test]

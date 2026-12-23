@@ -130,16 +130,35 @@ private extension SettlementStatus {
 // Approvals are a separate control stream, not Activity rows or bulk selections.
 struct ApprovalProjection: Equatable {
     private(set) var pending: [ManagementApproval] = []
-    private(set) var recent: [ManagementApproval] = []
-    // Keep only IDs still advertised as pending by the Hub. A later receipt
-    // on the same authority must not undo an earlier terminal decision.
-    private var settled = Set<ManagementApproval.ID>()
+    private var readback: [ManagementApproval] = []
+    private enum ReceiptSettlement: Equatable {
+        case awaitingReadback(ManagementApproval)
+        // Drop the card payload after readback, but fence stale offers until
+        // they can no longer authorize a decision (even if recent rolls off).
+        case readBack(expiresAt: Date)
+    }
+    private var settled: [ManagementApproval.ID: ReceiptSettlement] = [:]
+
+    var recent: [ManagementApproval] {
+        let awaiting = settled.values.compactMap { entry -> ManagementApproval? in
+            if case .awaitingReadback(let approval) = entry { return approval }
+            return nil
+        }
+        return readback + awaiting.sorted {
+            ($0.settlement.expires_at_ms, $0.hub, $0.settlement.approval_id) >
+                ($1.settlement.expires_at_ms, $1.hub, $1.settlement.approval_id)
+        }
+    }
 
     mutating func settle(_ status: SettlementStatus, authority: ChannelAuthority) {
         guard status.isTerminalDecision else { return }
         let id = ManagementApproval.ID(authority: authority, approvalID: status.approval_id)
-        guard pending.contains(where: { $0.id == id }) else { return }
-        settled.insert(id)
+        guard let review = pending.first(where: { $0.id == id }) else { return }
+        settled[id] = .awaitingReadback(.init(hub: review.hub, hub_authority: review.hub_authority,
+            command: review.command, target: review.target, consequence: review.consequence, settlement: status,
+            reason: review.reason, requester_title: review.requester_title,
+            requester_listener_id: .init(wrappedValue: review.requester_listener_id),
+            requester_host_id: .init(wrappedValue: review.requester_host_id)))
         pending.removeAll { $0.id == id }
     }
 
@@ -148,17 +167,27 @@ struct ApprovalProjection: Equatable {
         func current(_ rows: [ManagementApproval]) -> [ManagementApproval] {
             rows.filter { $0.hub == $0.hub_authority.hub && authorities.contains($0.hub_authority) }
         }
-        self.recent = current(recent ?? self.recent).filter { $0.settlement.isTerminalDecision }
+        readback = current(recent ?? readback).filter { $0.settlement.isTerminalDecision }
+        let observed = Set(readback.map(\.id))
+        let now = Date()
+        for (id, entry) in settled {
+            guard authorities.contains(id.authority) else { settled.removeValue(forKey: id); continue }
+            switch entry {
+            case .awaitingReadback(let approval) where observed.contains(id):
+                settled[id] = approval.settlement.expiresAt > now ? .readBack(expiresAt: approval.settlement.expiresAt) : nil
+            case .readBack(let expiresAt) where expiresAt <= now:
+                settled.removeValue(forKey: id)
+            default: break
+            }
+        }
         let offered = current(pending ?? self.pending).filter { $0.settlement.decision_status == .pending }
-        if pending != nil { settled.formIntersection(offered.map(\.id)) }
-        let retired = settled.union(self.recent.map(\.id))
-        self.pending = offered.filter { !retired.contains($0.id) }
+        self.pending = offered.filter { settled[$0.id] == nil && !observed.contains($0.id) }
     }
 
     mutating func invalidate(hub: String) {
-        settled = settled.filter { $0.authority.hub != hub }
+        settled = settled.filter { $0.key.authority.hub != hub }
         pending.removeAll { $0.hub == hub }
-        recent.removeAll { $0.hub == hub }
+        readback.removeAll { $0.hub == hub }
     }
 }
 
