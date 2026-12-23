@@ -98333,7 +98333,7 @@ phases:
   - id: v122.audit-uiux
     name: 'Wave 4 (Peer): Native macOS UI/UX, Contrast, Geometry & Anti-Spoofing Visual
       Audit'
-    status: claimed
+    status: pending
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent UI/UX, token, contrast, geometry, and rendered visual audit of\
       \ the macOS AppKit companion against docs/DESIGN.md and docs/EXPERIENCE.md:\n\
@@ -98373,8 +98373,6 @@ phases:
     depends_on:
     - v122.consolidate
     agent: uiux-auditor
-    claimed_by: uiux-auditor
-    claimed_at: '2026-12-23T19:50:36.483988Z'
   - id: v122.gate
     name: 'Wave 4 (Peer): Independent FULL Milestone Gate (v121–v122)'
     status: claimed
