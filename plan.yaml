@@ -98901,7 +98901,7 @@ phases:
   - id: v122.pivot-approvals-authority
     name: 'Wave 4R4: PIVOT_PI_DOWN — Hub-Authoritative Approvals & Observed-Authority
       Projection Boundary [REQUIRES_SKILL: dse-closure]'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -99002,3 +99002,5 @@ phases:
     depends_on:
     - v122.fix-ui04b
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-23T22:09:53.638165Z'
