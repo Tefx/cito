@@ -98709,7 +98709,7 @@ phases:
       --check && git diff --check -> all exit 0.'
   - id: v122.fix-ui04
     name: 'Wave 4R2: Receipt-Only Terminal Approval State Retention (UI-04)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -98779,3 +98779,5 @@ phases:
     depends_on:
     - v122.fix-wave4
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-23T21:07:24.162336Z'
