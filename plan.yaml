@@ -96644,7 +96644,7 @@ phases:
   name: 'V121 Cross-Machine Control Plane, HubEngine Authority, Daemon Reconciliation,
     Capability Projection & Generic Approval Seam (incl. Telegram) [REQUIRES_SKILL:
     dse-closure]'
-  status: pending
+  status: in_progress
   gate: 'Independent FULL Gate (v121.gate) passes on merged v121 HEAD: hub.sqlite
     additive control tables (hub_management_policy, hub_device_control, hub_session_grants,
     hub_management_approvals) are single authority while local state.sqlite stays
@@ -96662,7 +96662,7 @@ phases:
   - id: v121.hub-control-core
     name: 'Wave 1: HubEngine Control Authority, hub.sqlite Additive Tables, OIDC/Token
       Trust & Generic Approval Plugin Seam'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -96766,6 +96766,8 @@ phases:
     - crates/cito-native/src/core/plugins.rs
     - crates/cito-native/src/core/hub_plugins.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-23T11:40:32.288451Z'
   - id: v121.daemon-reconcile-projection
     name: 'Wave 2A: Daemon Control Reconciliation, Single Capability Projection &
       Bucket 2 Rust Deletions'
