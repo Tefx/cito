@@ -98296,6 +98296,7 @@ phases:
     - v122.consolidate
     - v122.fix-wave4
     - v122.fix-ui04
+    - v122.fix-ui04b
     agent: blind-tester
   - id: v122.verify-runtime
     name: 'Wave 4 (Peer): Live Isolated End-to-End Runtime Smoke Verification'
@@ -98333,6 +98334,7 @@ phases:
     - v122.consolidate
     - v122.fix-wave4
     - v122.fix-ui04
+    - v122.fix-ui04b
     agent: integration-verifier
   - id: v122.audit-uiux
     name: 'Wave 4 (Peer): Native macOS UI/UX, Contrast, Geometry & Anti-Spoofing Visual
@@ -98378,6 +98380,7 @@ phases:
     - v122.consolidate
     - v122.fix-wave4
     - v122.fix-ui04
+    - v122.fix-ui04b
     agent: uiux-auditor
   - id: v122.gate
     name: 'Wave 4 (Peer): Independent FULL Milestone Gate (v121–v122)'
@@ -98419,6 +98422,7 @@ phases:
     - v122.consolidate
     - v122.fix-wave4
     - v122.fix-ui04
+    - v122.fix-ui04b
     agent: gate-reviewer
   - id: v122.seam-closure
     name: 'Wave 3A.5: Rust ↔ Swift Wire Seam Closure (ApprovalView Metadata, Remote
@@ -98807,3 +98811,52 @@ phases:
       - cargo check --locked --tests -p cito-native, shipping swiftc -O -warnings-as-errors
       (no CITO_HEADLESS_ORACLE), cargo clippy --workspace --all-targets -- -D warnings,
       cargo fmt --all -- --check, git diff --check -> all exit 0.'
+  - id: v122.fix-ui04b
+    name: 'Wave 4R3: Monotonic Approval Decision Lattice in ApprovalProjection (UI-04b)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver (Monotonic Approval Decision Lattice: pending < expired < {approved,\
+      \ denied}):\n- [UI-04b] src/macos/WorkspaceState.swift:ApprovalProjection (`settle(_:authority:)`,\
+      \ `apply(pending:recent:hubs:)`): enforce the monotonic approval decision lattice\
+      \ `pending < expired < {approved, denied}` so a daemon-synthesized `expired`\
+      \ rewrite (`expires_at_ms <= now` in `recent_approvals`) can never discard or\
+      \ downgrade an authoritative `approved` or `denied` decision receipt:\n  1.\
+      \ `settle(_:authority:)`: when matching the reviewed approval by authority+ID,\
+      \ look up in `pending` first and fall back to `readback` when `existing.settlement.decision_status\
+      \ == .expired && status.decision_status != .expired`, ensuring a same-frame\
+      \ `expired` rewrite never drops an authoritative `approved`/`denied` receipt.\n\
+      \  2. `apply(pending:recent:hubs:)`: when an `.awaitingReadback(approval)` entry\
+      \ holds `.approved` or `.denied` and a matching `readback` row carries `.expired`,\
+      \ retain `.awaitingReadback(approval)` and filter that weaker `.expired` row\
+      \ out of `readback` so exactly one card renders (`Decision: Approved` / `Change\
+      \ applied · Trust granted`, or `Denied` equivalent) with decision controls permanently\
+      \ retired until a matching `.approved`/`.denied` readback catches up or the\
+      \ authority/retention expires.\n- Add targeted regression tests in `crates/cito-native/tests/support/ui/menu.rs`\
+      \ covering (a) same-frame `expired` + `approved`/`committed`/`granted` receipt,\
+      \ (b) authoritative receipt first followed by a separate stale `expired` frame,\
+      \ and (c) subsequent matching authoritative `approved` readback catch-up with\
+      \ zero duplicate cards, retired buttons, and unpolluted `unread_count`.\n\n\
+      Implementation Notes (Non-Binding):\n- Daemon projection (`crates/cito-native/src/core/daemon/projection.rs:1720-1730`)\
+      \ rewrites cached pending rows with `expires_at_ms <= now` into `recent_approvals`\
+      \ as `decision_status: \"expired\"`. Keep the fix strictly client-side in `ApprovalProjection`.\n\
+      \nBoundary:\n- allowed_paths: src/macos/WorkspaceState.swift, crates/cito-native/tests/support/ui/menu.rs\n\
+      - blocked_paths: plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml,\
+      \ Cargo.lock, bin/**, plugins/*/bin/**, packaging/**, .github/**\n- Exclusions:\
+      \ Do NOT touch any DONE step, modify site/, bump versions from 0.33.0, move\
+      \ tag v0.33.0, or mutate ~/.cito/ or /Applications/Cito.app.\n\nAdmit:\n- Targeted\
+      \ `ui::menu` tests (`--no-fail-fast`), `cargo check --locked --tests -p cito-native`,\
+      \ shipping `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0` (no\
+      \ `CITO_HEADLESS_ORACLE`), `cargo clippy --workspace --all-targets -- -D warnings`,\
+      \ `cargo fmt --all -- --check`, and `git diff --check` all exit 0.\n\nRecovery:\n\
+      - Keep changes bounded to `allowed_paths`; report BLOCKED if any wire/daemon\
+      \ change outside `allowed_paths` is required."
+    verification: Targeted ui::menu tests (--no-fail-fast) + cargo check --locked
+      --tests -p cito-native + shipping swiftc -O -warnings-as-errors -target arm64-apple-macos13.0
+      (no CITO_HEADLESS_ORACLE) + cargo clippy --workspace --all-targets -- -D warnings
+      + cargo fmt --all -- --check + git diff --check
+    refs:
+    - src/macos/WorkspaceState.swift
+    - crates/cito-native/tests/support/ui/menu.rs
+    depends_on:
+    - v122.fix-ui04
+    agent: frontend-engineer
