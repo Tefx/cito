@@ -97970,7 +97970,7 @@ phases:
   - id: v122.macos-settings-hubs
     name: 'Wave 2C: SettingsHubsTab Agent Management Policy, Drawer Status & Revoke
       All Trusted Managers'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [C4-SETTINGS] src/macos/SettingsHubsTab.swift, SettingsHubsTabForm.swift,\
       \ SettingsHubsTabRows.swift, SettingsHubsTabSharing.swift, SettingsHubsTabState.swift:\n\
@@ -98013,6 +98013,25 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-23T15:30:00.045982Z'
+    done_at: '2026-12-23T16:02:14.432128+00:00'
+    evidence: 'Integrated commit bf91e6a3cdb471059bfdf89b03e1b3f1254670b4 on main
+      (rebased cleanly from 506a0f339f9ffad6d259146510ff335588ba9470 onto bc9de246;
+      worktree removed, RECLAIMED_KB=1992916). 6 files changed (+561/-14), all within
+      allowed_paths; blocked paths untouched, version 0.33.0.
+
+      Verification (all exit 0):
+
+      - ui::settings_hubs|ui::oidc_settlement nextest -> 85/85 passed
+
+      - Production Swift typecheck -> clean
+
+      - cargo clippy --workspace --all-targets -- -D warnings -> clean
+
+      - rustfmt & git diff --check -> clean
+
+      Gaps noted: Hub API revokes one grant at a time so Revoke All batch can partially
+      complete if inventory changes or request fails mid-batch; broader geometry/contrast/keyboard
+      matrix deferred to v122.macos-oracle.'
   - id: v122.macos-oracle
     name: 'Wave 3A: HeadlessOracle Geometry, Dark-Mode Contrast & Keyboard Closure
       (340/480/600/720/760)'
