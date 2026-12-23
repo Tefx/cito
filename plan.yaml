@@ -98176,7 +98176,7 @@ phases:
   - id: v122.consolidate
     name: 'Wave 3B: Docs Amendment Ledger (EXPERIENCE.md & DESIGN.md) & Full-Workspace
       Consolidation Barrier'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [E-DOCS] docs/EXPERIENCE.md & docs/DESIGN.md: apply the complete\
       \ Docs Amendment Ledger so specs and E2E contracts match shipped code 100%:\n\
@@ -98223,6 +98223,8 @@ phases:
     - v122.macos-oracle
     - v122.seam-closure
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-23T19:01:00.094021Z'
   - id: v122.verify-public-contracts
     name: 'Wave 4 (Peer): Black-Box Public Contract Verification (CLI, Local MCP &
       Hosted /mcp)'
