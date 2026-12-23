@@ -98300,6 +98300,7 @@ phases:
     - v122.pivot-approvals-authority
     - v122.fix-ui04c
     - v122.final-site-prose-and-native-log
+    - v122.fix-copy-flake
     agent: blind-tester
   - id: v122.verify-runtime
     name: 'Wave 4 (Peer): Live Isolated End-to-End Runtime Smoke Verification'
@@ -98341,6 +98342,7 @@ phases:
     - v122.pivot-approvals-authority
     - v122.fix-ui04c
     - v122.final-site-prose-and-native-log
+    - v122.fix-copy-flake
     agent: integration-verifier
   - id: v122.audit-uiux
     name: 'Wave 4 (Peer): Native macOS UI/UX, Contrast, Geometry & Anti-Spoofing Visual
@@ -98390,6 +98392,7 @@ phases:
     - v122.pivot-approvals-authority
     - v122.fix-ui04c
     - v122.final-site-prose-and-native-log
+    - v122.fix-copy-flake
     agent: uiux-auditor
   - id: v122.gate
     name: 'Wave 4 (Peer): Independent FULL Milestone Gate (v121–v122)'
@@ -98435,6 +98438,7 @@ phases:
     - v122.pivot-approvals-authority
     - v122.fix-ui04c
     - v122.final-site-prose-and-native-log
+    - v122.fix-copy-flake
     agent: gate-reviewer
   - id: v122.seam-closure
     name: 'Wave 3A.5: Rust ↔ Swift Wire Seam Closure (ApprovalView Metadata, Remote
@@ -99197,3 +99201,60 @@ phases:
       1.392s, exit 0
 
       - git diff --check -> exit 0.'
+  - id: v122.fix-copy-flake
+    name: 'Wave 4R7: Stabilize Directory Copy-Feedback Test Window & Fresh 786/786
+      Native Suite Log'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [TEST-STABILITY] crates/cito-native/tests/support/ui/render_stability.rs (`v45_directory_timestamp_dedup_hover_copy_and_error_clear`,
+      lines 790–870): reuse the existing headless-only `test_expire_copy_feedback`
+      helper (already used at lines 2177–2184 in sibling `v45_activity_copy_survives_cell_replacement_and_confirmation_stays_mounted`)
+      with `after_seconds: 8` on both copy-feedback windows (`copy_dir:personal:stable`)
+      so multi-round-trip `send_fixture` + `inspect` checks never race the production
+      `1.2s` wall-clock copy expiry under parallel nextest load — zero production
+      code changes and zero weakened assertions.
+
+      - [NATIVE-LOG] Run the clean unfiltered native suite `NEXTEST_TEST_THREADS=6
+      cargo nextest run --locked --test native --no-fail-fast > /tmp/cito-v122-final-native-786.log
+      2>&1` and verify `786/786 passed, 0 failed, 6 skipped, exit 0`.
+
+
+      Boundary:
+
+      - allowed_paths: crates/cito-native/tests/support/ui/render_stability.rs
+
+      - blocked_paths: plan.yaml, site/**, src/**, crates/cito-native/src/**, Cargo.toml,
+      crates/cito-native/Cargo.toml, Cargo.lock, bin/**, plugins/*/bin/**, packaging/**,
+      .github/**
+
+      - Exclusions: Zero production code changes, zero weakened assertions, zero version/tag/site/host-state
+      mutations.
+
+
+      Admit:
+
+      - `NEXTEST_TEST_THREADS=6 cargo nextest run --locked --test native --no-fail-fast
+      > /tmp/cito-v122-final-native-786.log 2>&1` (exit 0, 786/786 passed, 0 failed,
+      6 skipped), `cargo fmt --all -- --check` (exit 0), and `git diff --check` (exit
+      0).
+
+
+      Recovery:
+
+      - Keep repository edits strictly inside `crates/cito-native/tests/support/ui/render_stability.rs`;
+      preserve `/tmp/cito-v122-final-native-786.log` and report BLOCKED if any native
+      test fails or requires edits outside `allowed_paths`.'
+    verification: NEXTEST_TEST_THREADS=6 cargo nextest run --locked --test native
+      --no-fail-fast > /tmp/cito-v122-final-native-786.log 2>&1 && cargo fmt --all
+      -- --check && git diff --check
+    refs:
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    depends_on:
+    - v122.final-site-prose-and-native-log
+    agent: software-engineer
