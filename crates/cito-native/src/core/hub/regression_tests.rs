@@ -2748,12 +2748,19 @@ fn approval_channel_trace_fences_decisions_and_stops_only_the_selected_device() 
         rpc("management_policy", json!({"policy":"off"}))?["policy"],
         "off"
     );
+    let grants = rpc("session_grants", json!({}))?;
+    assert_eq!(grants["grants"].as_array().unwrap().len(), 1);
     assert_eq!(
-        rpc("session_grants", json!({}))?["grants"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
+        f.hub.management_summary(&owner)?,
+        json!({"management_policy":"off","trusted_manager":true})
+    );
+    rpc(
+        "session_grants",
+        json!({"revoke_grant_id":grants["grants"][0]["grant_id"]}),
+    )?;
+    assert_eq!(
+        f.hub.management_summary(&owner)?,
+        json!({"management_policy":"off","trusted_manager":false})
     );
     assert!(rpc("node_control", submit("off", "pin", json!("laptop")))
         .unwrap_err()
@@ -2868,8 +2875,26 @@ fn device_control_advertises_before_any_agent_and_does_not_undo_stop_all() -> Re
     assert_eq!(restored["execution_status"], "superseded");
     assert_eq!(restored["grant_status"], "unchanged");
     assert_eq!(status()?["stop_all_revision"], 0);
-    let stopped = host_op("stop-all", "stop_all", json!({}))?;
+    let stop = |key: &str, expected: &Value| {
+        rpc(
+            "host_control",
+            json!({"idempotency_key":key,"expected_revision":expected,
+            "command":{"kind":"device","host_id":host,"action":"stop_all"}}),
+        )
+    };
+    let observed = status()?;
+    assert!(stop("stale-policy", &off["control_revision"])
+        .unwrap_err()
+        .starts_with("CONTROL_REVISION_CONFLICT:"));
+    assert_eq!(status()?, observed);
+    let desired = &observed["desired_revision"];
+    let stopped = stop("stop-all", desired)?;
     assert_eq!(stopped["execution_status"], "committed");
+    assert_eq!(stop("stop-all", desired)?, stopped);
+    assert!(stop("stale-stop", desired)
+        .unwrap_err()
+        .starts_with("CONTROL_REVISION_CONFLICT:"));
+    assert_eq!(status()?["stop_all_revision"], stopped["control_revision"]);
     assert_eq!(
         rpc("device_control_get", json!({"host_id":host}))?["stop_all_revision"],
         stopped["control_revision"]

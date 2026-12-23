@@ -1020,7 +1020,7 @@ fn cli_terminal_routes_and_redirected_protocol_output() {
             .collect();
         assert_eq!(frames.len(), 2, "{stdout}");
         let list = frames.iter().find(|frame| frame["id"] == 1).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 9);
         let result = &frames.iter().find(|frame| frame["id"] == 2).unwrap()["result"];
         assert!(result.get("structuredContent").is_none());
         let body: Value =
@@ -3541,9 +3541,18 @@ fn daemon_sets_scope_on_own_cloud_mcp_listener() {
         .get("instructions")
         .is_none());
     let hosted_tools = inventory["tools"].as_array().unwrap();
-    assert_eq!(hosted_tools.len(), 7);
-    assert_eq!(hosted_tools[6]["_meta"]["ui"]["visibility"], json!(["app"]));
-    assert!(hosted_tools[5]["description"]
+    assert_eq!(hosted_tools.len(), 10);
+    let named_tool = |name: &str| {
+        hosted_tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap()
+    };
+    assert_eq!(
+        named_tool("cito_poll")["_meta"]["ui"]["visibility"],
+        json!(["app"])
+    );
+    assert!(named_tool("cito_inbox")["description"]
         .as_str()
         .unwrap()
         .contains("ask the local user"));

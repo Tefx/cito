@@ -541,6 +541,10 @@ impl DaemonService {
             hub["sub"] = slot.identity["sub"].clone();
             if sample.capabilities.auth_valid() {
                 let account = if let Some(engine) = &slot.local {
+                    if let Ok(summary) = engine.management_summary(&slot.identity) {
+                        hub["management_policy"] = summary["management_policy"].clone();
+                        hub["trusted_manager"] = summary["trusted_manager"].clone();
+                    }
                     engine
                         .rpc("account_info", &json!({}), Some(&slot.identity))
                         .ok()

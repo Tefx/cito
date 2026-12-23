@@ -1152,18 +1152,20 @@ fn submit(
         return Err("INVALID_INPUT: Scope management requires OIDC".into());
     }
     if let Some(expected) = p.get("expected_revision").filter(|value| !value.is_null()) {
-        let ControlCommand::Device(DeviceCommand {
-            host_id,
-            action: DeviceAction::SetAutoListen { .. },
-        }) = &command
-        else {
-            return Err("INVALID_INPUT: expected_revision requires set_auto_listen".into());
+        let ControlCommand::Device(DeviceCommand { host_id, action }) = &command else {
+            return Err("INVALID_INPUT: expected_revision requires a device command".into());
         };
         let expected = expected
             .as_i64()
             .filter(|r| *r >= 0)
             .ok_or("INVALID_INPUT: Invalid expected_revision")?;
-        if n(&device_row(c, pid, host_id)?, "desired_revision") != expected {
+        let row = device_row(c, pid, host_id)?;
+        let desired = n(&row, "desired_revision");
+        let current = match action {
+            DeviceAction::SetAutoListen { .. } => desired,
+            DeviceAction::StopAll => desired.max(n(&row, "stop_all_revision")),
+        };
+        if current != expected {
             return Err(STALE.into());
         }
     }
@@ -1633,6 +1635,27 @@ pub(super) fn hosted_proof(
 }
 
 impl HubEngine {
+    /// Read the embedded Hub's effective policy and whether it has a live grant.
+    /// Projection must not prune grants or go through a mutating RPC transaction.
+    pub(in crate::core) fn management_summary(&self, principal: &Value) -> Result<Value, String> {
+        human(&Value::Null, principal)?;
+        let pid = canonical(required(principal, "principal_id")?);
+        self.inner.db.read(|c| {
+            let now = now_ms();
+            let effective = policy(c, &pid, self.inner.management_default)?;
+            let mut trusted = false;
+            c.query_while(
+                "SELECT incarnation FROM hub_session_grants WHERE principal_id=?",
+                &[json!(pid)],
+                |row| {
+                    trusted = actor_live(c, &pid, &stored(&row, "incarnation")?, now)?;
+                    Ok(!trusted)
+                },
+            )?;
+            Ok(json!({"management_policy":effective,"trusted_manager":trusted}))
+        })
+    }
+
     pub(super) fn management_rpc(
         &self,
         c: &Connection,

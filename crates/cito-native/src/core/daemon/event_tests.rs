@@ -1924,6 +1924,26 @@ fn hub_projection_reuses_the_captured_authorization_and_human_observation() -> R
 }
 
 #[test]
+fn embedded_hub_rows_project_observed_management_summary() -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    for policy in ["ask", "off"] {
+        f.service
+            .action(&json!({"op":"management_policy","hub":"local","policy":policy}))?;
+        let snapshot = f.service.snapshot()?;
+        for rows in [&snapshot["hubs"], &snapshot["settings"]["hubs"]] {
+            let rows = rows.as_array().unwrap();
+            let local = rows.iter().find(|row| row["name"] == "local").unwrap();
+            assert_eq!(local["management_policy"], policy);
+            assert_eq!(local["trusted_manager"], false);
+            let remote = rows.iter().find(|row| row["name"] == "work").unwrap();
+            assert!(remote.get("management_policy").is_none());
+            assert!(remote.get("trusted_manager").is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn disabled_hub_preserves_active_settings_hub() -> Result<(), String> {
     let mut f = Fixture::new()?;
     let retired = f.service.slot("work")?.clone();
