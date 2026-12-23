@@ -6772,6 +6772,7 @@ fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
     assert!(snapshot["activity"]
         .as_array()
         .is_some_and(|rows| !rows.is_empty()));
+    let is_fixture = |row: &Value| row["harness"] == "fixture" && row["session_id"] == "session-1";
     let status = |flags: &[&str]| {
         let mut args = vec!["status", "--json"];
         args.extend_from_slice(flags);
@@ -6794,8 +6795,6 @@ fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
             remote.iter().any(|row| row["listener_id"] == remote_id),
             hub == "work"
         );
-        let is_fixture =
-            |row: &Value| row["harness"] == "fixture" && row["session_id"] == "session-1";
         assert!(unscoped["listeners"]
             .as_array()
             .unwrap()
@@ -6836,41 +6835,49 @@ fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
         !ok && err.contains("Unknown or disabled Hub: missing"),
         "{err}"
     );
-    let (ok, _, err) = f.command(
+    let work_title = "Work review";
+    let (ok, out, err) = f.command(
         NATIVE,
         &[
             "rename",
-            "Not applied",
+            work_title,
             "--hub",
             "work",
             "--harness",
             "fixture",
             "--session",
             "session-1",
+            "--json",
         ],
         "",
     );
-    assert!(
-        !ok && err.contains("applies to all Hubs and does not accept --hub"),
-        "{err}"
-    );
-    // Still available on local: the cached candidate must agree immediately,
-    // without waiting for discovery or an eventual-consistency retry.
+    assert!(ok, "{out} {err}");
+    let receipt: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(receipt["hub"], "work", "{receipt}");
+    assert_eq!(receipt["committed"], true, "{receipt}");
+
+    // The cached local candidate still matches personal immediately, without
+    // a discovery retry. Only work gets the Hub-specific title.
     let snapshot = f.snapshot();
-    let candidate = snapshot["available"]
+    let local = status(&["--hub", "local"]);
+    let candidate = local["available"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["harness"] == "fixture" && row["session_id"] == "session-1")
+        .find(|row| is_fixture(row))
         .unwrap();
     assert_eq!(candidate["title"], "alice");
     assert_eq!(candidate["custom_title"], true);
-    assert!(snapshot["listeners"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|row| row["harness"] == "fixture")
-        .all(|row| row["title"] == candidate["title"] && row["custom_title"] == true));
+    for (hub, title) in [("personal", "alice"), ("work", work_title)] {
+        let row = snapshot["listeners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| is_fixture(row) && row["hub"] == hub)
+            .unwrap();
+        assert_eq!(row["title"], title, "{row}");
+        assert_eq!(row["custom_title"], candidate["custom_title"], "{row}");
+    }
     f.tool(
         "cito_listen",
         json!({"hub":"local","about":"Multi hub","scope":"workspace"}),
@@ -6966,7 +6973,7 @@ fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
                 && row["title"] == "alice"
                 && row["custom_title"] == true));
         assert_eq!(f.rows("SELECT title FROM session_custom_titles WHERE harness='fixture' AND session_id='session-1'")[0]["title"], "alice");
-        // Re-enrollment must retain the shared custom title too.
+        // Re-enrollment preserves each Hub's title, not just the local fallback.
         f.tool(
             "cito_listen",
             json!({"hub":hub,"about":"Multi hub"}),
@@ -6974,7 +6981,7 @@ fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
         );
         assert_eq!(
             f.tool("cito_status", json!({"hub":hub}), meta.clone())["title"],
-            "alice"
+            if hub == "work" { work_title } else { "alice" }
         );
     }
     f.action_ok(

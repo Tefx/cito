@@ -210,6 +210,27 @@
         <p>Reads the oldest unread signals for the calling agent. <strong>Daemon stdio:</strong> With no <code>hub</code>, reads across authorized enabled Hubs and reports skipped Hubs in <code>warnings</code>. <strong>Hub /mcp:</strong> Reads and acknowledges only on the receiving Hub for the MCP session. <code>limit</code> defaults to <code>50</code> (range <code>1..1000</code>); the response byte budget can shorten the page. By default, the returned page is acknowledged unless <code>ack_ids</code> is supplied. Set <code>ack_all: false</code> without IDs to peek. Acknowledgment is the union of the returned page (when <code>ack_all: true</code>) and matching explicit IDs in <code>ack_ids</code>; IDs can match outside the page. The daemon supports signal and wake-batch IDs and reports <code>acknowledged_count</code>. Hosted pull has no wake batches and reports <code>acked_count</code>.</p>
       </article>
 
+      <article class="reference-card">
+        <h4 id="cito_devices"><code>cito_devices</code><a class="heading-anchor" href="#cito_devices" aria-label="Link to cito_devices">#</a></h4>
+        <code class="reference-signature">{ hub?, approval_id? }</code>
+        <p>Read Agent Management policy, Trusted Manager status, and the devices, sessions, and capabilities under your account. Returns up to 50 pending and 50 recent approvals per binding and Hub. Supply <code>approval_id</code> (1–128 characters) to look up a receipt, including after settlement.</p>
+        <p><strong>Daemon stdio:</strong> Lists across enabled Hubs unless you specify <code>hub</code>. When looking up a receipt across multiple configured Hubs, use the Hub from the original receipt. <strong>Hub /mcp:</strong> Reads only the receiving Hub. Use the original cloud binding proof from <code>cito_listen</code> in request metadata to look up a receipt.</p>
+      </article>
+      <article class="reference-card">
+        <h4 id="cito_manage_node"><code>cito_manage_node</code><a class="heading-anchor" href="#cito_manage_node" aria-label="Link to cito_manage_node">#</a></h4>
+        <code class="reference-signature">{ target, hub?, device?, action, title?, scope?, reason?, idempotency_key? }</code>
+        <p>Use an exact listener ID or display address (up to 160 characters), for example <code>work:alice/pi#8a4f</code>. <code>rename</code> requires <code>title</code> (1–128 characters); <code>set_scope</code> requires <code>scope</code> (<code>self</code> or <code>workspace</code>) and an OIDC Hub. Those actions affect the entire Node on the selected Hub. <code>pin</code>, <code>unpin</code>, and <code>stop</code> affect one attachment; select a device if there are several. Do not supply <code>title</code> or <code>scope</code> for other actions.</p>
+        <p><strong>Daemon stdio:</strong> Use <code>local</code> for this device or pass an exact device ID or unambiguous name (up to 256 characters). <strong>Hub /mcp:</strong> Acts only on the receiving Hub and requires the cloud binding proof from <code>cito_listen</code> in request metadata. Use an actual device ID or name, not <code>local</code>.</p>
+        <p>Optional <code>reason</code> is limited to 300 characters; <code>idempotency_key</code> is an opaque key of 1–128 UTF-8 bytes. An approval receipt confirms submission, not execution. Pass the returned Hub and <code>approval_id</code> to <code>cito_devices</code> for the current decision. This tool cannot change policy or grants.</p>
+      </article>
+      <article class="reference-card">
+        <h4 id="cito_manage_device"><code>cito_manage_device</code><a class="heading-anchor" href="#cito_manage_device" aria-label="Link to cito_manage_device">#</a></h4>
+        <code class="reference-signature">{ hub, device, action, enabled?, reason?, idempotency_key? }</code>
+        <p><code>set_auto_listen</code> requires a Boolean <code>enabled</code>. <code>stop_all</code> stops all agent attachments on the selected device and does not accept <code>enabled</code>. Neither action stops Human delivery.</p>
+        <p><strong>Daemon stdio:</strong> Use <code>local</code> for this device or pass an exact device ID or unambiguous name (up to 256 characters). <strong>Hub /mcp:</strong> Acts only on the receiving Hub and requires the cloud binding proof from <code>cito_listen</code> in request metadata. Use an actual device ID or name, not <code>local</code>.</p>
+        <p>Optional <code>reason</code> is limited to 300 characters; <code>idempotency_key</code> is an opaque key of 1–128 UTF-8 bytes. An approval receipt confirms submission, not execution. Pass the returned Hub and <code>approval_id</code> to <code>cito_devices</code> for the current decision. This tool cannot change policy or grants.</p>
+      </article>
+
       <h4>Return an answer to the selected session</h4>
       <p>For a daemon MCP reply, pass the original sender route as <code>to</code>, the original <code>signal_id</code> as <code>in_reply_to</code>, and the known Hub as <code>hub</code>. This is an illustrative <code>cito_send</code> argument object, not a shell command. Replace the route and parent with values from the received signal.</p>
       <div class="code-block">
@@ -226,7 +247,7 @@
       <p><code>cito --help</code>, <code>cito -h</code>, and <code>cito help</code> print usage and exit with status <code>0</code> before loading configuration or starting a daemon. For a known subcommand, use <code>cito help &lt;command&gt;</code> or <code>cito &lt;command&gt; --help</code>. Bare <code>cito</code> does the same when standard input is an interactive TTY; with non-terminal input it runs the MCP stdio bridge.</p>
       <p>Agent plugins expose short selectors such as <code>--pi</code>, <code>--codex</code>, <code>--antigravity</code>, and <code>--claude</code>. See the <a class="text-link" href="./guide.html#agent-apps">supported CLI and desktop surfaces</a>. Where session selectors are supported, <code>--&lt;harness&gt;=&lt;sid&gt;</code> is shorthand for <code>--harness &lt;id&gt; --session &lt;sid&gt;</code>; <code>--session</code> requires <code>--harness</code>. In <code>find</code>, use the bare plugin flag or <code>--harness</code> to filter by harness; a session selector is invalid.</p>
       <p><code>cito rename "Review" --pi=&lt;sid&gt;</code> can rename a known local session from a different terminal. With an explicit harness and session ID, rename first looks for a matching local Agent in the listener records and discovered sessions. It renames a known target directly, without asking the provider to resolve the caller. If no known target matches, or if either selector is missing, rename relies on caller resolution. <code>listen</code>, <code>unlisten</code>, <code>send</code>, and inbox read/ack do not use this direct target lookup: an explicit ID must still pass the plugin’s caller checks. Endpoint-bound harnesses check the endpoint binding; non-PID-bound harnesses can resolve a provider session without a per-session PID, subject to that provider’s checks. <code>cito inbox --harness human</code> for read/ack and <code>cito send --harness human</code> are rejected with <code>FORBIDDEN</code>.</p>
-      <p><code>cito listen/unlisten --harness human</code> controls only this device's attachment. <code>cito inbox pause/resume</code> controls the shared Human inbox across all attached channels; Resume preserves its description unless <code>--about</code> is supplied. On OIDC Hubs, <code>--only-me</code> and <code>--self</code> select <code>self</code> visibility; <code>--everyone</code>, <code>--workspace</code>, and <code>--team</code> select <code>workspace</code>. Use <code>--keep-unread</code> to leave messages unread after external delivery or <code>--ack-on-delivery</code> to restore automatic mark-read. These are policy updates, not read filters, and cannot be combined with message reads or acknowledgments. Human inbox and device administration remain CLI/GUI-only.</p>
+      <p><code>cito listen/unlisten --harness human</code> controls only this device's attachment. <code>cito inbox pause/resume</code> controls the shared Human inbox across all attached channels; Resume preserves its description unless <code>--about</code> is supplied. On OIDC Hubs, <code>--only-me</code> and <code>--self</code> select <code>self</code> visibility; <code>--everyone</code>, <code>--workspace</code>, and <code>--team</code> select <code>workspace</code>. Use <code>--keep-unread</code> to leave messages unread after external delivery or <code>--ack-on-delivery</code> to restore automatic mark-read. These are policy updates, not read filters, and cannot be combined with message reads or acknowledgments. Human inbox administration and changes to Agent Management policy or grants remain CLI/GUI-only.</p>
       <p>For agent inbox reads, <code>--peek</code>, <code>--unread</code>, and <code>--no-ack</code> are read-only. Combining any of them with <code>--ack</code> or <code>--ack-all</code> returns <code>INVALID_INPUT</code>.</p>
       <article class="reference-card">
         <h4 id="cmd-status"><code>cito status</code><a class="heading-anchor" href="#cmd-status" aria-label="Link to cito status">#</a></h4>
@@ -247,10 +268,11 @@
       </article>
       <article class="reference-card">
         <h4 id="cmd-rename"><code>cito rename</code><a class="heading-anchor" href="#cmd-rename" aria-label="Link to cito rename">#</a></h4>
-        <p>Set the display title of the calling session or a known local target.</p>
+        <p>Set the display title on one Hub with <code>--hub</code> or an exact target. Without either, rename updates the local session title and reports the outcome for each Hub where the session is listening.</p>
         <div class="code-block">
         <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
-        <pre tabindex="0"><code>cito rename &lt;title&gt; [--harness &lt;id&gt; [--session &lt;sid&gt;]] [--json]</code></pre>
+        <pre tabindex="0"><code>cito rename &lt;title&gt; [&lt;target&gt;] [--hub &lt;hub&gt;] [--json]
+cito rename &lt;title&gt; [--harness &lt;id&gt; [--session &lt;id&gt;]] [--json]</code></pre>
         </div>
       </article>
       <article class="reference-card">
@@ -264,10 +286,11 @@
       </article>
       <article class="reference-card">
         <h4 id="cmd-unlisten"><code>cito unlisten</code><a class="heading-anchor" href="#cmd-unlisten" aria-label="Link to cito unlisten">#</a></h4>
-        <p>Stop one session or detach this device from the Human inbox. <code>--all</code> stops only local agents and disables local Auto-Listen on the selected Hub or across all configured Hubs if no Hub is specified.</p>
+        <p>Stop one session or detach this device from the Human inbox. <code>--all</code> without an explicit device stops local agents and disables local Auto-Listen on the selected Hub, or across all configured Hubs if no Hub is specified. <code>--all --device</code> requires <code>--yes</code> and leaves that device's Auto-Listen unchanged.</p>
         <div class="code-block">
         <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
-        <pre tabindex="0"><code>cito unlisten [--hub &lt;hub&gt;] [--all | --harness &lt;id&gt; [--session &lt;sid&gt;]] [--json]</code></pre>
+        <pre tabindex="0"><code>cito unlisten [&lt;target&gt; | --all] [--device &lt;device&gt;] [--hub &lt;hub&gt;] [--yes] [--json]
+cito unlisten [--harness &lt;id&gt; [--session &lt;id&gt;]] [--hub &lt;hub&gt;] [--json]</code></pre>
         </div>
       </article>
       <article class="reference-card">
@@ -300,6 +323,62 @@
 cito inbox [pause|resume] [--hub &lt;hub&gt;] [--about &lt;description&gt;] [--json]
            [--scope self|workspace | --only-me | --self | --everyone | --workspace | --team]
            [--ack-on-delivery | --keep-unread]</code></pre>
+        </div>
+      </article>
+      <article class="reference-card">
+        <h4 id="cmd-devices"><code>cito devices</code><a class="heading-anchor" href="#cmd-devices" aria-label="Link to cito devices">#</a></h4>
+        <p>List devices associated with your accounts across enabled Hubs, or on the selected Hub.</p>
+        <div class="code-block">
+          <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+          <pre tabindex="0"><code>cito devices [--hub &lt;hub&gt;] [--json]</code></pre>
+        </div>
+      </article>
+      <article class="reference-card">
+        <h4 id="cmd-scope"><code>cito scope</code><a class="heading-anchor" href="#cmd-scope" aria-label="Link to cito scope">#</a></h4>
+        <p>Set the session's visibility to Only Me or Everyone on an OIDC Hub.</p>
+        <div class="code-block">
+          <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+          <pre tabindex="0"><code>cito scope &lt;self|workspace|only-me|everyone&gt; [&lt;target&gt;] [--hub &lt;hub&gt;] [--json]</code></pre>
+        </div>
+      </article>
+      <article class="reference-card">
+        <h4 id="cmd-pin"><code>cito pin</code><a class="heading-anchor" href="#cmd-pin" aria-label="Link to cito pin">#</a></h4>
+        <p>Switch an attachment to manual listening so it is not retired when Auto-Listen is turned off.</p>
+        <div class="code-block">
+          <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+          <pre tabindex="0"><code>cito pin [&lt;target&gt;] [--device &lt;device&gt;] [--hub &lt;hub&gt;] [--json]</code></pre>
+        </div>
+      </article>
+      <article class="reference-card">
+        <h4 id="cmd-unpin"><code>cito unpin</code><a class="heading-anchor" href="#cmd-unpin" aria-label="Link to cito unpin">#</a></h4>
+        <p>Switch an attachment to automatic listening without stopping it.</p>
+        <div class="code-block">
+          <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+          <pre tabindex="0"><code>cito unpin [&lt;target&gt;] [--device &lt;device&gt;] [--hub &lt;hub&gt;] [--json]</code></pre>
+        </div>
+      </article>
+      <article class="reference-card">
+        <h4 id="cmd-auto-listen"><code>cito auto-listen</code><a class="heading-anchor" href="#cmd-auto-listen" aria-label="Link to cito auto-listen">#</a></h4>
+        <p>Inspect or change a device's Auto-Listen policy on one Hub. Use <code>status</code> to check the device's reported state after a policy change.</p>
+        <div class="code-block">
+          <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+          <pre tabindex="0"><code>cito auto-listen [on|off|status] [--device &lt;device&gt;] [--hub &lt;hub&gt;] [--json]</code></pre>
+        </div>
+      </article>
+      <article class="reference-card">
+        <h4 id="cmd-grant"><code>cito grant</code><a class="heading-anchor" href="#cmd-grant" aria-label="Link to cito grant">#</a></h4>
+        <p>List the selected Hub's management policy and session grants. <code>allow</code> permits cross-session management without prompting. <code>revoke</code> without an ID restores approval prompts for untrusted sessions; with an ID it removes that grant. <code>revoke-all</code> removes individual session grants.</p>
+        <div class="code-block">
+          <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+          <pre tabindex="0"><code>cito grant [list|allow|revoke [&lt;grant-id&gt;]|revoke-all] [--hub &lt;hub&gt;] [--json]</code></pre>
+        </div>
+      </article>
+      <article class="reference-card">
+        <h4 id="cmd-approvals"><code>cito approvals</code><a class="heading-anchor" href="#cmd-approvals" aria-label="Link to cito approvals">#</a></h4>
+        <p>List pending and recent management requests on one Hub, or approve or deny a request by ID. <code>approve --trust</code> also grants Trusted Manager status to the requesting session.</p>
+        <div class="code-block">
+          <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+          <pre tabindex="0"><code>cito approvals [list|approve &lt;id&gt; [--trust]|deny &lt;id&gt;] [--hub &lt;hub&gt;] [--json]</code></pre>
         </div>
       </article>
       <article class="reference-card">
