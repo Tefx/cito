@@ -97200,7 +97200,7 @@ phases:
     - plugins/telegram/native.rs
     - docs/DESIGN.md
     depends_on:
-    - v121.fix-gate-1
+    - v121.fix-gate-2
     agent: gate-reviewer
   - id: v121.fix-gate-1
     name: 'Close All 6 v121.gate Blocking Findings (V121-01..V121-06) [REQUIRES_SKILL:
@@ -97433,6 +97433,80 @@ phases:
 
       Remaining limitation documented at docs/DESIGN.md:357 (external delivery is
       not exactly-once across a crash between external send and durable receipt).'
+  - id: v121.fix-gate-2
+    name: 'Close Remaining V121-01 Lost-CAS-Reply Predecessor Recovery Finding [REQUIRES_SKILL:
+      dse-closure]'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\nClose the sole remaining blocking finding V121-01\
+      \ (UNCLOSED_ORIGINAL | A1-LOCAL) from /tmp/cito-v121-gate.delta-6a84f883.report.json\
+      \ (bound to git:6a84f883d736c9fd68fd351f06f8440932f85619) in one surgical repair\
+      \ pass while preserving all proven V121-02..V121-06 invariants without regression\
+      \ (keeping local state.sqlite strictly at PRAGMA user_version=7 and product\
+      \ version 0.33.0 unchanged):\n\n1. [V121-01 | A1-LOCAL] Lost reply to preceding\
+      \ local CAS silently discards a later committed local toggle\n   - Refs: crates/cito-native/src/core/daemon/enrollment.rs,\
+      \ crates/cito-native/src/core/daemon/discovery.rs, crates/cito-native/src/core/state.rs,\
+      \ crates/cito-native/src/core/state_tests.rs, crates/cito-native/src/core/daemon/tests.rs,\
+      \ crates/cito-native/tests/support/daemon/config_and_hubs.rs.\n   - Counterexample:\
+      \ Real Hub/daemon + relay: offline On committed at expected_revision=0 (HTTP\
+      \ 200), relay drops reply; local desired checkpoint remains 0; daemon restarts,\
+      \ newer offline Off reports committed and retains On key as previous_key; on\
+      \ reconnect, reconciler submits only Off at stale expected_revision=0, receives\
+      \ HTTP 409 CONTROL_REVISION_CONFLICT, clears both pending keys, and reverts\
+      \ both local config and Hub desired back to On — even though no independent\
+      \ remote edit occurred (observed requests: [(0, true, 200), (0, false, 409)]).\n\
+      \   - Closure condition: Hold the first successful CAS response and cut transport\
+      \ -> restart -> commit a second opposite local toggle -> reconnect: with only\
+      \ the first request reflected at the Hub, the second local intent must settle\
+      \ at the Hub and remain in local config.\n   - Negative control: Insert a distinct\
+      \ Human Hub edit after the first CAS and assert that the newer Hub edit still\
+      \ wins (receiving CONTROL_REVISION_CONFLICT and projecting the Hub state locally).\n\
+      \   - Preserved invariants: Preserve same-key replay after a lost response with\
+      \ no second toggle, failed-publication pre-image, no-CAS legacy fallback, and\
+      \ all closed V121-02..V121-06 invariants (no regressions).\n\nBoundary:\n- allowed_paths:\
+      \ crates/cito-native/src/core/daemon/enrollment.rs, crates/cito-native/src/core/daemon/discovery.rs,\
+      \ crates/cito-native/src/core/state.rs, crates/cito-native/src/core/state_tests.rs,\
+      \ crates/cito-native/src/core/daemon/tests.rs, crates/cito-native/tests/support/daemon/config_and_hubs.rs\n\
+      - blocked_paths: plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml,\
+      \ Cargo.lock, bin/**, plugins/*/bin/**, packaging/**, .github/**\n- Exclusions:\
+      \ Keep state.sqlite strictly at PRAGMA user_version=7; do NOT regress V121-02..V121-06;\
+      \ do NOT modify Hub tables/endpoints, plugins, src/macos/**, site/, tag v0.33.0,\
+      \ or bump versions from 0.33.0; do NOT touch ~/.cito/, running daemons, or /Applications/Cito.app.\
+      \ English-only, vendor-neutral examples.\n\nRecovery:\n- Keep the fix strictly\
+      \ surgical within allowed_paths; if an external contract contradiction blocks\
+      \ closure without touching files outside allowed_paths, pause and escalate with\
+      \ a minimal counterexample without weakening assertions or touching blocked_paths."
+    verification: cargo nextest run --locked --test native -E 'test(/config_and_hubs/)'
+      && cargo test --locked -p cito-native --lib core::daemon && cargo test --locked
+      -p cito-native --lib core::state && cargo clippy --workspace --all-targets --
+      -D warnings && cargo fmt --all -- --check && git diff --check
+    evidence_template: '- Commit SHA & git diff --stat (only allowed_paths touched;
+      0 blocked_paths touched; version strictly 0.33.0; state.sqlite PRAGMA user_version=7
+      unchanged)
+
+      - V121-01 (A1-LOCAL) closure: <real Hub/daemon + relay test receipt proving:
+      hold first CAS HTTP 200 & cut transport -> restart -> commit second opposite
+      toggle -> reconnect settles second toggle at Hub and local config>
+
+      - Negative control: <distinct Human Hub edit inserted after first CAS still
+      wins on reconnect>
+
+      - Preserved invariants: <same-key replay with no second toggle, failed-publication
+      pre-image, no-CAS legacy fallback, and V121-02..V121-06 unregressed>
+
+      - Verification commands & exits: targeted config_and_hubs + core::daemon + core::state
+      tests, cargo clippy --workspace --all-targets -- -D warnings, cargo fmt --all
+      -- --check, git diff --check; gaps (if any).'
+    refs:
+    - crates/cito-native/src/core/daemon/enrollment.rs
+    - crates/cito-native/src/core/daemon/discovery.rs
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state_tests.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    depends_on:
+    - v121.fix-gate-1
+    agent: senior-engineer
 - id: v122
   name: 'V122 First-Class MCP/CLI/Pi Surfaces, Native macOS AppKit UI/UX Overhaul,
     Anti-Spoofed Approvals, Docs Sync & Full-Stack Acceptance [REQUIRES_SKILL: dse-closure]'
