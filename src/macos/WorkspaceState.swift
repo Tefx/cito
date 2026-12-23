@@ -129,10 +129,15 @@ private extension SettlementStatus {
 
 // Approvals are a separate control stream, not Activity rows or bulk selections.
 struct ApprovalProjection: Equatable {
-    private(set) var pending: [ManagementApproval] = []
+    // A local deadline retires attention, not the Hub's offer or its receipt target.
+    private(set) var offers: [ManagementApproval] = []
+    var pending: [ManagementApproval] {
+        let now = Date()
+        return offers.filter { $0.settlement.expiresAt > now }
+    }
     private var readback: [ManagementApproval] = []
     private enum ReceiptSettlement: Equatable {
-        case awaitingReadback(ManagementApproval, sawExpiredReadback: Bool = false)
+        case awaitingReadback(ManagementApproval)
         // Drop the card payload after readback, but fence stale offers until
         // they can no longer authorize a decision (even if recent rolls off).
         case readBack(expiresAt: Date)
@@ -141,7 +146,7 @@ struct ApprovalProjection: Equatable {
 
     var recent: [ManagementApproval] {
         let awaiting = settled.values.compactMap { entry -> ManagementApproval? in
-            if case .awaitingReadback(let approval, _) = entry { return approval }
+            if case .awaitingReadback(let approval) = entry { return approval }
             return nil
         }
         return readback + awaiting.sorted {
@@ -153,51 +158,44 @@ struct ApprovalProjection: Equatable {
     mutating func settle(_ status: SettlementStatus, authority: ChannelAuthority) {
         guard status.isTerminalDecision else { return }
         let id = ManagementApproval.ID(authority: authority, approvalID: status.approval_id)
-        guard let review = pending.first(where: { $0.id == id }) ?? readback.first(where: {
-            $0.id == id && $0.settlement.decision_status == .expired && status.decision_status != .expired
-        }) else { return }
-        readback.removeAll { $0.id == id && $0.settlement.decision_status == .expired }
-        settled[id] = .awaitingReadback(.init(hub: review.hub, hub_authority: review.hub_authority,
-            command: review.command, target: review.target, consequence: review.consequence, settlement: status,
-            reason: review.reason, requester_title: review.requester_title,
-            requester_listener_id: .init(wrappedValue: review.requester_listener_id),
-            requester_host_id: .init(wrappedValue: review.requester_host_id)),
-            sawExpiredReadback: review.settlement.decision_status == .expired)
-        pending.removeAll { $0.id == id }
+        guard let index = offers.firstIndex(where: { $0.id == id }) else { return }
+        settled[id] = .awaitingReadback(offers.remove(at: index).withSettlement(status))
     }
 
-    mutating func apply(pending: [ManagementApproval]?, recent: [ManagementApproval]?, hubs: [Hub]) {
+    mutating func apply(pending: [ManagementApproval]?, recent: [ManagementApproval]?,
+                        observedAuthorities: Set<ChannelAuthority>?, hubs: [Hub]) {
         let authorities = Set(hubs.lazy.filter(\.enabled).compactMap(\.action_authority))
-        func current(_ rows: [ManagementApproval]) -> [ManagementApproval] {
-            rows.filter { $0.hub == $0.hub_authority.hub && authorities.contains($0.hub_authority) }
+        func included(_ row: ManagementApproval) -> Bool {
+            row.hub == row.hub_authority.hub && authorities.contains(row.hub_authority) &&
+                (observedAuthorities?.contains(row.hub_authority) ?? true)
         }
-        readback = current(recent ?? readback).filter { $0.settlement.isTerminalDecision }
-        let observed = Set(readback.map(\.id))
+        // Legacy frames can confirm individual IDs, but cannot attest to missing rows.
+        let incoming = (recent ?? []).filter { included($0) && $0.settlement.isTerminalDecision }
+        let observed = Set(incoming.map(\.id))
+        readback = incoming + readback.filter {
+            authorities.contains($0.hub_authority) && !observed.contains($0.id) &&
+                (recent == nil || observedAuthorities?.contains($0.hub_authority) != true)
+        }
         let now = Date()
         for (id, entry) in settled {
             guard authorities.contains(id.authority) else { settled.removeValue(forKey: id); continue }
             switch entry {
-            case .awaitingReadback(let approval, let sawExpiredReadback):
-                // A cached pending row can expire locally after the Hub already decided it.
-                if approval.settlement.decision_status != .expired,
-                   readback.contains(where: { $0.id == id && $0.settlement.decision_status == .expired }) {
-                    readback.removeAll { $0.id == id && $0.settlement.decision_status == .expired }
-                    settled[id] = .awaitingReadback(approval, sawExpiredReadback: true)
-                } else if observed.contains(id) || (sawExpiredReadback && recent != nil) {
-                    settled[id] = approval.settlement.expiresAt > now ? .readBack(expiresAt: approval.settlement.expiresAt) : nil
-                }
+            case .awaitingReadback(let approval) where observed.contains(id):
+                settled[id] = approval.settlement.expiresAt > now ? .readBack(expiresAt: approval.settlement.expiresAt) : nil
             case .readBack(let expiresAt) where expiresAt <= now:
                 settled.removeValue(forKey: id)
             default: break
             }
         }
-        let offered = current(pending ?? self.pending).filter { $0.settlement.decision_status == .pending }
-        self.pending = offered.filter { settled[$0.id] == nil && !observed.contains($0.id) }
+        let terminal = Set(readback.map(\.id))
+        offers = (pending ?? offers).filter {
+            included($0) && $0.settlement.decision_status == .pending && settled[$0.id] == nil && !terminal.contains($0.id)
+        }
     }
 
     mutating func invalidate(hub: String) {
         settled = settled.filter { $0.key.authority.hub != hub }
-        pending.removeAll { $0.hub == hub }
+        offers.removeAll { $0.hub == hub }
         readback.removeAll { $0.hub == hub }
     }
 }

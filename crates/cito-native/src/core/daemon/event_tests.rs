@@ -535,6 +535,22 @@ fn remote_approval_hints_project_without_changing_activity_or_unread() -> Result
     assert!(!pending["pending_approvals"]
         .to_string()
         .contains(string(&caller, "owner_token")));
+    // Age only a copy of the captured Hub observation, not the live Hub decision.
+    let mut elapsed = slot.clone();
+    let mut cached = slot.management.lock().unwrap().clone();
+    let deadline = slot.server_now().checked_sub(1).unwrap();
+    Arc::make_mut(&mut cached.approvals)[0]["settlement"]["expires_at_ms"] = json!(deadline);
+    elapsed.management = Arc::new(Mutex::new(cached));
+    let mut samples = s.hub_samples(false);
+    samples.insert(
+        "work",
+        projection::HubSample::capture(&elapsed, slot.cached_directory()),
+    );
+    let elapsed_frame = s.snapshot_from(&samples, false)?;
+    let mut expected = approval.clone();
+    expected["settlement"]["expires_at_ms"] = json!(deadline);
+    assert_eq!(elapsed_frame["pending_approvals"], json!([expected]));
+    assert_eq!(elapsed_frame["recent_approvals"], json!([]));
     let decided = s.action(&json!({"op":"approval_decide","hub":"work","approval_id":receipt["approval_id"],"decision":"trust"}))?;
     assert_eq!(decided["settlement"]["execution_status"], "committed");
     let recent = wait_for(s, "recent_approvals")?;
@@ -1907,6 +1923,14 @@ fn hub_projection_reuses_the_captured_authorization_and_human_observation() -> R
         ),
         (f.service.snapshot()?, "auth_required", false, "stale"),
     ] {
+        let observed = snapshot["approvals_observed_authorities"]
+            .as_array()
+            .unwrap();
+        assert!(observed.contains(&f.service.hub_authority(f.service.slot("local")?)));
+        assert_eq!(
+            observed.contains(&f.service.hub_authority(slot)),
+            auth_valid
+        );
         let agent = snapshot["listeners"]
             .as_array()
             .unwrap()

@@ -1703,6 +1703,7 @@ impl DaemonService {
         order: &[String],
         samples: &HashMap<&str, HubSample>,
     ) {
+        let mut observed = Vec::new();
         let mut pending = Vec::new();
         let mut recent = Vec::new();
         for hub in order {
@@ -1712,28 +1713,22 @@ impl DaemonService {
             else {
                 continue;
             };
-            let slot = &self.slots[hub];
-            let now = slot.server_now();
+            let authority = self.hub_authority(&self.slots[hub]);
             for mut row in sample.management.approvals.iter().cloned() {
                 row["hub"] = json!(hub);
-                row["hub_authority"] = self.hub_authority(slot);
+                row["hub_authority"] = authority.clone();
                 match row["settlement"]["decision_status"].as_str() {
-                    Some("pending")
-                        if row["settlement"]["expires_at_ms"]
-                            .as_u64()
-                            .is_some_and(|at| at <= now) =>
-                    {
-                        row["settlement"]["decision_status"] = json!("expired");
-                        recent.push(row);
-                    }
                     Some("pending") => pending.push(row),
                     Some("approved" | "denied" | "expired") => recent.push(row),
                     _ => {}
                 }
             }
+            // An empty snapshot covers this authority; an omitted stream does not.
+            observed.push(authority);
         }
-        frame["pending_approvals"] = json!(pending);
-        frame["recent_approvals"] = json!(recent);
+        frame["approvals_observed_authorities"] = Value::Array(observed);
+        frame["pending_approvals"] = Value::Array(pending);
+        frame["recent_approvals"] = Value::Array(recent);
     }
 }
 
@@ -2295,24 +2290,12 @@ impl DaemonService {
             .slots
             .iter()
             .map(|(name, slot)| {
-                let now = slot.server_now();
                 let managed = slot.management.lock().unwrap_or_else(|e| e.into_inner());
-                let expired = managed
-                    .approvals
-                    .iter()
-                    .filter(|row| {
-                        row["settlement"]["decision_status"] == "pending"
-                            && row["settlement"]["expires_at_ms"]
-                                .as_u64()
-                                .is_some_and(|at| at <= now)
-                    })
-                    .count();
                 json!([
                     name,
                     slot.event_revision(),
                     slot.directory_revision(),
                     managed.projection_revision,
-                    expired,
                     slot.capabilities(),
                     self.mcp_health(name)
                         .map(|health| (health.enabled, &health.url))

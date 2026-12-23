@@ -134,9 +134,9 @@ extension Companion {
     var workspaceView: WorkspaceView? { directoryPanel?.contentView as? WorkspaceView }
 
     func layoutInboxApprovals(in root: WorkspaceView, top: CGFloat, bottom: CGFloat) -> CGFloat {
-        let pending = pendingApprovals.filter { directoryHub.isEmpty || $0.hub == directoryHub }
+        let offers = approvalProjection.offers.filter { directoryHub.isEmpty || $0.hub == directoryHub }
         let recent = recentApprovals.filter { directoryHub.isEmpty || $0.hub == directoryHub }
-        let show = activeDirectoryMode == .activity && (!pending.isEmpty || !recent.isEmpty)
+        let show = activeDirectoryMode == .activity && (!offers.isEmpty || !recent.isEmpty)
         let surface = root.approvals
         if !show, !surface.isHidden, let focus = directoryPanel?.firstResponder as? NSView,
            focus.isDescendant(of: surface) {
@@ -144,13 +144,14 @@ extension Companion {
         }
         surface.isHidden = !show
         guard show else {
-            if pending.isEmpty && recent.isEmpty { surface.removeCards() }
+            if offers.isEmpty && recent.isEmpty { surface.removeCards() }
             return top
         }
         let cap = min(150, max(0, (top - bottom) * 0.42))
         surface.frame = NSRect(x: 0, y: top - cap, width: root.bounds.width, height: cap)
         let focus: NSView? = showingCompactReader ? root.reader.back : directorySearchField
-        let height = surface.layoutCards(pending + recent, pendingCount: pending.count, focusReturn: focus,
+        let count = directoryHub.isEmpty ? pendingApprovalCount : pendingApprovals.filter { $0.hub == directoryHub }.count
+        let height = surface.layoutCards(offers + recent, pendingCount: count, focusReturn: focus,
             inFlight: { approval in
                 isManagementPending(.approvalDecide, authority: approval.hub_authority,
                     subject: .approval(.init(wrappedValue: approval.settlement.approval_id)))

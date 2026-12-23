@@ -1128,13 +1128,17 @@ struct ManagementApproval: Decodable, Equatable {
 
     var id: ID { .init(authority: hub_authority, approvalID: settlement.approval_id) }
 
+    func withSettlement(_ status: SettlementStatus) -> Self {
+        var updated = self
+        updated.settlement = status
+        return updated
+    }
+
     func sameReview(as other: Self) -> Bool {
         // Only settlement status changes in place; all displayed metadata
         // (including the original expiry) belongs to the mounted card.
         guard id == other.id, settlement.expires_at_ms == other.settlement.expires_at_ms else { return false }
-        var updated = self
-        updated.settlement = other.settlement
-        return updated == other
+        return withSettlement(other.settlement) == other
     }
 }
 
@@ -1384,6 +1388,7 @@ struct FrameProjection: Decodable {
     let fleet: [FleetEntry]?
     let directory_online_count: Int?
     let unread_count: Int?
+    @OptionalProjection var approvals_observed_authorities: Set<ChannelAuthority>?
     @OptionalProjection var pending_approvals: [ManagementApproval]?
     @OptionalProjection var recent_approvals: [ManagementApproval]?
     let activity: [ActivityItem]?

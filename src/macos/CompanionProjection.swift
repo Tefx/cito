@@ -1,6 +1,17 @@
 import AppKit
 
 extension Companion {
+    // Refresh both attention counts at the next deadline, even without a new Hub frame.
+    @objc private func refreshApprovalAttention() {
+        let refresh = #selector(refreshApprovalAttention)
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: refresh, object: nil)
+        let now = Date()
+        if let next = approvalProjection.offers.lazy.map(\.settlement.expiresAt).filter({ $0 > now }).min() {
+            perform(refresh, with: nil, afterDelay: next.timeIntervalSince(now), inModes: [.common, .eventTracking])
+        }
+        NotificationCenter.default.post(name: Self.managementDidChange, object: self)
+    }
+
     func receive(_ data: Data, receivedAt: DispatchTime = .now()) {
         #if CITO_HEADLESS_ORACLE
         if handleHeadlessTestCommand(data) { return }
@@ -185,7 +196,7 @@ extension Companion {
             }
             defer { channelsAuthorityInvalidated = false }
             if managementReceipt || previousApprovals != approvalProjection || previousManagement != hubManagement {
-                NotificationCenter.default.post(name: Self.managementDidChange, object: self)
+                refreshApprovalAttention()
             }
             if let previousSettings {
                 let current = settingsPresentation()
@@ -434,7 +445,8 @@ extension Companion {
             }
             hubs = h
             if frame.authority_changed != true {
-                approvalProjection.apply(pending: frame.pending_approvals, recent: frame.recent_approvals, hubs: h)
+                approvalProjection.apply(pending: frame.pending_approvals, recent: frame.recent_approvals,
+                                         observedAuthorities: frame.approvals_observed_authorities, hubs: h)
             }
             let supportsReconciliation = frame.composer_reconcile_only == true
             let capabilityChanged = supportsComposerReconciliation != supportsReconciliation

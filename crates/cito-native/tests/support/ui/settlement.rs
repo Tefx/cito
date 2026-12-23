@@ -2230,7 +2230,10 @@ fn verify_composer_reconciliation(cases: [ComposerReconciliationCase; 4]) {
         };
         let submit = || {
             control(&f, ui, "composer_send");
-            latest(&f, ui, "send_signal")
+            // Use the dispatch barrier itself to observe the pending control. A
+            // second full traversal can outlive the real receipt timer under load.
+            let send = inspect(&f, ui).directory("composer_send");
+            (f.frames_for(ui, "send_signal").next_back().unwrap(), send)
         };
         let state = f.db("state.sqlite");
         let hub = f.db("hub.sqlite");
@@ -2251,7 +2254,7 @@ fn verify_composer_reconciliation(cases: [ComposerReconciliationCase; 4]) {
         if case == LateUnsent {
             f.send(ui, json!({"op":"test_composer_time","seconds":0.0}));
         }
-        let first = submit();
+        let (first, _) = submit();
         let authority = &live["hubs"][0];
         assert!(authority["authority_epoch"].is_u64());
         assert!(!authority["principal_id"].as_str().unwrap().is_empty());
@@ -2313,7 +2316,7 @@ fn verify_composer_reconciliation(cases: [ComposerReconciliationCase; 4]) {
                 assert_eq!(f.frames_for(ui, "send_signal").count(), 2);
                 latest(&f, ui, "send_signal")
             } else {
-                submit()
+                submit().0
             };
             assert_eq!(retry["to"], first["to"]);
             assert_eq!(retry["message"], first["message"]);
@@ -2385,18 +2388,17 @@ fn verify_composer_reconciliation(cases: [ComposerReconciliationCase; 4]) {
                 if case == Expired {
                     writeln!(pipe, "{}", json!({"op":"reopen_ui","request_id":"barrier"})).unwrap();
                 }
-                let retry = submit();
+                let (retry, sending) = submit();
                 requests += 1;
                 assert_ne!(retry["request_id"], first["request_id"]);
                 assert_eq!(retry["idempotency_key"], first["idempotency_key"]);
                 assert_eq!(retry["expected_authority"], first["expected_authority"]);
                 assert_eq!(retry["reconcile_only"], true);
-                let assert_pending = || {
-                    let send = inspect(&f, ui).directory("composer_send");
+                let assert_pending = |send: Value| {
                     assert_eq!(send["text"], "Sending…", "{case:?}: {retry}");
                     assert_eq!(send["enabled"], false, "{case:?}: {retry}");
                 };
-                assert_pending();
+                assert_pending(sending);
                 let pending_ids = || {
                     f.frames_for(ui, "send_signal")
                         .map(|action| action["request_id"].clone())
@@ -2408,7 +2410,7 @@ fn verify_composer_reconciliation(cases: [ComposerReconciliationCase; 4]) {
                 );
                 control(&f, ui, "composer_send");
                 enter();
-                assert_pending();
+                assert_pending(inspect(&f, ui).directory("composer_send"));
                 assert_eq!(
                     pending_ids().len(),
                     requests,
@@ -2464,7 +2466,7 @@ fn verify_composer_reconciliation(cases: [ComposerReconciliationCase; 4]) {
                     assert_eq!(lookup["outcome_unknown"], true, "{case:?}: {lookup}");
                     assert!(lookup["signal_id"].is_null());
                     f.send(ui, lookup);
-                    let again = submit();
+                    let (again, _) = submit();
                     requests += 1;
                     assert_ne!(again["request_id"], retry["request_id"]);
                     assert_eq!(again["idempotency_key"], first["idempotency_key"]);

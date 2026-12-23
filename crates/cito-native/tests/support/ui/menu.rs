@@ -4269,7 +4269,13 @@ fn approval_strip_reviews_and_denies_the_exact_request_from_another_hub() {
             assert_eq!(receipt["settlement"]["grant_status"], "granted");
         }
         // Omit the optional projection to observe the receipt independently.
-        for field in ["hubs", "listeners", "pending_approvals", "recent_approvals"] {
+        for field in [
+            "hubs",
+            "listeners",
+            "approvals_observed_authorities",
+            "pending_approvals",
+            "recent_approvals",
+        ] {
             receipt.as_object_mut().unwrap().remove(field);
         }
         f.send(p, receipt);
@@ -4392,8 +4398,8 @@ fn approval_strip_reviews_and_denies_the_exact_request_from_another_hub() {
 }
 
 #[test]
-fn approval_receipts_win_over_stale_expiry_in_both_frame_orders() {
-    for (decision, expired_first, same_frame) in [
+fn approval_deadlines_and_omitted_streams_do_not_settle_or_prune_decisions() {
+    for (decision, elapsed_first, same_frame) in [
         ("trust", false, false),
         ("trust", false, true),
         ("deny", true, true),
@@ -4414,8 +4420,9 @@ fn approval_receipts_win_over_stale_expiry_in_both_frame_orders() {
         ui.until(|s| s.menu("menu_approval_review")["enabled"] == true);
         let p = ui.ui;
         let mut stale = f.snapshot();
-        let mut row = stale["pending_approvals"][0].clone();
+        let row = &mut stale["pending_approvals"][0];
         assert_eq!(row["settlement"]["approval_id"], result["approval_id"]);
+        assert_eq!(row["settlement"]["decision_status"], "pending");
         ui.control("menu_approval_review");
         ui.control(if decision == "trust" {
             "approval_trust"
@@ -4432,16 +4439,18 @@ fn approval_receipts_win_over_stale_expiry_in_both_frame_orders() {
             catch_up["recent_approvals"][0]["settlement"] == receipt["settlement"]
         });
 
-        // Replay the daemon's cached-pending expiry shape without sleeping through
-        // the decision window. The Hub already accepted the decision above.
+        // Advance the local deadline without changing any Hub decision.
         let past_deadline = json!(cito_native::plugins::now_ms().saturating_sub(1_000));
         row["settlement"]["expires_at_ms"] = past_deadline.clone();
-        row["settlement"]["decision_status"] = json!("expired");
         receipt["settlement"]["expires_at_ms"] = past_deadline.clone();
         catch_up["recent_approvals"][0]["settlement"]["expires_at_ms"] = past_deadline;
-        stale["pending_approvals"] = json!([]);
-        stale["recent_approvals"] = json!([row]);
-        for field in ["hubs", "listeners", "pending_approvals", "recent_approvals"] {
+        for field in [
+            "hubs",
+            "listeners",
+            "approvals_observed_authorities",
+            "pending_approvals",
+            "recent_approvals",
+        ] {
             if same_frame {
                 receipt[field] = stale[field].clone();
             } else {
@@ -4456,6 +4465,9 @@ fn approval_receipts_win_over_stale_expiry_in_both_frame_orders() {
                 .filter(|node| node["id"] == "approval_card")
                 .collect();
             assert_eq!(cards.len(), 1, "{decision}, same frame: {same_frame}");
+            assert!(nodes(&view.directory("inbox_approvals")["children"])
+                .iter()
+                .any(|n| n["text"] == "Management Approvals · 0 pending"));
             let fields = nodes(&cards[0]["children"]);
             for (id, text) in [("approval_countdown", title), ("approval_status", status)] {
                 assert!(
@@ -4475,9 +4487,35 @@ fn approval_receipts_win_over_stale_expiry_in_both_frame_orders() {
         } else {
             ("Decision: Denied", "Not executed")
         };
-        if expired_first {
+        if elapsed_first {
+            // Cross the deadline with the views mounted and no further frames.
+            let mut ticking = stale.clone();
+            ticking["pending_approvals"][0]["settlement"]["expires_at_ms"] =
+                json!(cito_native::plugins::now_ms() + 1_000);
+            f.send(p, ticking);
+            let active = inspect_mounted(&f, p);
+            assert!(!active.menu("pending_approval_strip").is_null());
+            assert!(nodes(&active.directory("inbox_approvals")["children"])
+                .iter()
+                .any(|n| n["text"] == "Management Approvals · 1 pending"));
+            wait(|| {
+                inspect_mounted(&f, p)
+                    .menu("pending_approval_strip")
+                    .is_null()
+            });
+            assert_card(
+                "Time to decide has ended",
+                "Waiting for decision confirmation…",
+            );
             f.send(p, stale.clone());
-            assert_card("Decision: Expired", "Not executed");
+            assert_card(
+                "Time to decide has ended",
+                "Waiting for decision confirmation…",
+            );
+            let waiting = inspect_mounted(&f, p);
+            for id in ["approval_approve", "approval_deny", "approval_trust"] {
+                assert_eq!(waiting.directory(id)["enabled"], false, "{id}");
+            }
         }
         f.send(p, receipt);
         assert_card(title, status);
@@ -4485,12 +4523,26 @@ fn approval_receipts_win_over_stale_expiry_in_both_frame_orders() {
             f.send(p, stale);
             assert_card(title, status);
         }
-        if decision == "trust" {
-            f.send(p, catch_up.clone());
+        // Only the local Hub contributes. The work authority is unchanged, but
+        // its stream is omitted both before and after terminal readback.
+        let mut omitted = catch_up.clone();
+        omitted["recent_approvals"] = json!([]);
+        let authorities = omitted["approvals_observed_authorities"]
+            .as_array_mut()
+            .unwrap();
+        authorities.retain(|authority| authority["hub"] != "work");
+        assert_eq!(authorities.len(), 1);
+        assert_eq!(authorities[0]["hub"], "local");
+        let mut legacy = omitted.clone();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("approvals_observed_authorities");
+        for frame in [&omitted, &legacy, &catch_up, &omitted, &legacy] {
+            f.send(p, frame.clone());
             assert_card(title, status);
         }
-        // Check pruning both after Hub catch-up and while the receipt still
-        // outranks the last observed expired row.
+        // Only a covered empty readback can prune the confirmed card.
         catch_up["recent_approvals"] = json!([]);
         f.send(p, catch_up);
         let pruned = inspect_mounted(&f, p);
