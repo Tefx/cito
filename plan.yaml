@@ -99045,7 +99045,7 @@ phases:
   - id: v122.fix-ui04c
     name: 'Wave 4R5: S-Law Ingress Pre-Image Capture for In-Flight Approval Receipt
       (UI-04c)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver (UI-04c — S-Law Ingress Pre-Image Capture for Omission-Before-Receipt\
       \ on git:c10e328d):\n- [UI-04c] src/macos/WorkspaceState.swift:ApprovalProjection\
@@ -99097,3 +99097,26 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-23T22:49:18.288137Z'
+    done_at: '2026-12-23T23:00:08.376371+00:00'
+    evidence: 'Integrated commit 21b973bb128c9770738d971a6e94f459be285a9c on main
+      (fast-forward from 14461106; worktree removed, RECLAIMED_KB=2175284, CodeGraph
+      synced 4 files / 287 nodes). 4 files changed (+90/-27), blocked paths untouched,
+      version 0.33.0.
+
+      Closed UI-04c (omission-before-receipt): added S-law ingress pre-image capture
+      (submitted[id] in WorkspaceState.swift, beginSubmit in CompanionControl.swift:56
+      only on emitted approvalDecide, clearSubmit in CompanionReceipts.swift on non-unknown
+      failed receipts, pruned on authority retirement / readback catch-up). Regression
+      in menu.rs verifies Approve and Trust across same-authority omitted snapshot
+      immediately renders single Inbox card ''Decision: Approved'' / ''Change applied
+      · Trust granted'', buttons retired, unread count unchanged, clean replacement
+      on authoritative readback.
+
+      Verification:
+
+      - NEXTEST_TEST_THREADS=6 cargo nextest run --locked --test native --no-fail-fast
+      -E ''test(/ui::menu/)'' -> 51 passed, 0 failed, 741 skipped, exit 0
+
+      - cargo check --locked --tests -p cito-native, shipping swiftc -O -warnings-as-errors
+      (no CITO_HEADLESS_ORACLE), cargo clippy --workspace --all-targets -- -D warnings,
+      cargo fmt --all -- --check, git diff --check -> all exit 0.'
