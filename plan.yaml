@@ -98077,7 +98077,7 @@ phases:
   - id: v122.macos-oracle
     name: 'Wave 3A: HeadlessOracle Geometry, Dark-Mode Contrast & Keyboard Closure
       (340/480/600/720/760)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [C-ORACLE] src/macos/HeadlessOracle.swift, HeadlessOracleCommands.swift,\
       \ HeadlessOracleInspection.swift, HeadlessOracleInteraction.swift, HeadlessOracleProbes.swift,\
@@ -98126,6 +98126,53 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-23T16:50:11.615781Z'
+    done_at: '2026-12-23T18:23:20.703434+00:00'
+    evidence: 'Integrated commit b9160b49760a0bcb0f924afe97ecd395009306d3 on main
+      (fast-forward from e3569f42; worktree removed, RECLAIMED_KB=3012328, CodeGraph
+      synced 18 files / 1,689 nodes). 18 files changed (+1072/-245), blocked paths
+      untouched, version 0.33.0.
+
+      Production fixes (4):
+
+      - src/macos/SettingsHubsTabRows.swift:268-269 (removed double width allowance
+      clipping policy/grant-count labels when shrinking an open drawer to 480 pt;
+      added 760->480 shrink-while-open Light/Dark x Overlay/Legacy matrix)
+
+      - src/macos/MenuSurface.swift:697 (scoped candidate equality and mounted Listen
+      validation to selected Hub slice)
+
+      - src/macos/SessionActionBuilder.swift:24 + Models.swift:301 (intersected session
+      visibility with hub.supportsSessionVisibility)
+
+      - src/macos/DirectorySurfaceRows.swift:809 (restored accessible restart-fence
+      help on inline Inspector rename)
+
+      Oracle & test fixes: closed all 28 failing ui:: tests (20 oracle_e2e/render_stability/lazy_rendering
+      + 8 directory/settlement/capabilities), plus 2 stale settings_channels assertions
+      and async stdout/stderr/focus/expiry races without weakening safety/draft/fence/contrast/geometry
+      assertions.
+
+      Verification:
+
+      - NEXTEST_TEST_THREADS=6 cargo nextest run --locked --test native -E ''test(/ui::/)''
+      -> 443 passed, 0 failed, 346 skipped, exit 0, 394.426s (/tmp/cito-v122-oracle-fix-all-ui.log)
+
+      - 28/28 original failures recovered
+
+      - cargo check --locked --tests -p cito-native -> exit 0
+
+      - Shipping Swift (-O -warnings-as-errors -target arm64-apple-macos13.0, without
+      CITO_HEADLESS_ORACLE) -> exit 0
+
+      - cargo clippy --workspace --all-targets -- -D warnings -> exit 0
+
+      - cargo fmt --all -- --check -> exit 0
+
+      - git diff --check -> exit 0
+
+      Width matrix 340/480/600/720/760 Light+Dark x Overlay/Legacy passed. Gaps: ignored
+      live unlocked-desktop 1s approval-clock test (Mac locked/occluded) and ignored
+      site screenshot generator remain unrun.'
   - id: v122.consolidate
     name: 'Wave 3B: Docs Amendment Ledger (EXPERIENCE.md & DESIGN.md) & Full-Workspace
       Consolidation Barrier'
