@@ -4117,36 +4117,43 @@ fn remote_stop_uses_the_reviewed_hub_device_and_exact_enrollments() {
     }
 }
 
-#[test]
-fn approval_strip_reviews_and_denies_the_exact_request_from_another_hub() {
+fn approval_hubs() -> (Fixture, Fixture, impl Fn(&str, Value) -> Value) {
     let remote = Fixture::new(json!({}));
     let (_, port) = remote.hub();
     let f = Fixture::new(json!({"default_hub":"local","hubs":{
         "local":{"url":"local://"},"work":{"url":format!("http://127.0.0.1:{port}"),"user":"local"}
     }}));
-    let mut ui = RelayLoop::new(&f);
-    let baseline = ui.until(|s| s.menu("menu_hub_picker")["selected_id"] == "local");
-    let rpc = |op: &str, mut args: Value| {
+    let rpc = move |op: &str, mut args: Value| {
         args["op"] = json!(op);
         let (status, receipt) = http(port, "/v1/rpc", Some(&args));
         assert_eq!((status, &receipt["ok"]), (200, &json!(true)), "{receipt}");
         receipt["result"].clone()
     };
+    (remote, f, rpc)
+}
+
+fn register_approval_session(rpc: &impl Fn(&str, Value) -> Value, session: &str) -> String {
     let principal = "none#local";
-    let register = |session: &str| {
-        let id = cito_native::core::identity::listener_id(principal, "agent", session);
-        rpc(
-            "kv_create",
-            json!({"key":id,"data":{
-                "listener_id":id,"public_id":cito_native::core::identity::public_listener_id("local", &id),"principal_id":principal,"owner_user":"local",
-                "harness":"agent","session_id":session,"scope":"workspace","state":"ACTIVE",
-                "title":if session == "manager" { "Review\nteam\u{202e}" } else { session },"channels":{
-                    "desk:agent":{"host_id":"desk","host_name":"Desk","owner_token":"fixture-owner","state":"ACTIVE","listen_mode":"auto","binding_generation":1,"updated_at_ms":cito_native::plugins::now_ms()}
-                }
-            }}),
-        );
-        id
-    };
+    let id = cito_native::core::identity::listener_id(principal, "agent", session);
+    rpc(
+        "kv_create",
+        json!({"key":id,"data":{
+            "listener_id":id,"public_id":cito_native::core::identity::public_listener_id("local", &id),"principal_id":principal,"owner_user":"local",
+            "harness":"agent","session_id":session,"scope":"workspace","state":"ACTIVE",
+            "title":if session == "manager" { "Review\nteam\u{202e}" } else { session },"channels":{
+                "desk:agent":{"host_id":"desk","host_name":"Desk","owner_token":"fixture-owner","state":"ACTIVE","listen_mode":"auto","binding_generation":1,"updated_at_ms":cito_native::plugins::now_ms()}
+            }
+        }}),
+    );
+    id
+}
+
+#[test]
+fn approval_strip_reviews_and_denies_the_exact_request_from_another_hub() {
+    let (_remote, f, rpc) = approval_hubs();
+    let mut ui = RelayLoop::new(&f);
+    let baseline = ui.until(|s| s.menu("menu_hub_picker")["selected_id"] == "local");
+    let register = |session| register_approval_session(&rpc, session);
     let manager = register("manager");
     let worker = register("worker");
     rpc("management_policy", json!({"policy":"ask"}));
@@ -4382,6 +4389,115 @@ fn approval_strip_reviews_and_denies_the_exact_request_from_another_hub() {
     let pruned = inspect_mounted(&f, p);
     assert!(pruned.directory("approval_card").is_null());
     assert!(pruned.menu("pending_approval_strip").is_null());
+}
+
+#[test]
+fn approval_receipts_win_over_stale_expiry_in_both_frame_orders() {
+    for (decision, expired_first, same_frame) in [
+        ("trust", false, false),
+        ("trust", false, true),
+        ("deny", true, true),
+    ] {
+        let (_remote, f, rpc) = approval_hubs();
+        let mut ui = RelayLoop::new(&f);
+        let baseline = ui.until(|s| s.menu("menu_hub_picker")["selected_id"] == "local");
+        let manager = register_approval_session(&rpc, "manager");
+        let worker = register_approval_session(&rpc, "worker");
+        rpc("management_policy", json!({"policy":"ask"}));
+        let result = rpc(
+            "node_control",
+            json!({"idempotency_key":"deadline-crossing",
+                "caller":{"kind":"native","listener_id":manager,"host_id":"desk","owner_token":"fixture-owner"},
+                "command":{"kind":"node","listener_id":worker,"action":"rename","title":"New title"}}),
+        );
+        assert_eq!(result["decision_status"], "pending");
+        ui.until(|s| s.menu("menu_approval_review")["enabled"] == true);
+        let p = ui.ui;
+        let mut stale = f.snapshot();
+        let mut row = stale["pending_approvals"][0].clone();
+        assert_eq!(row["settlement"]["approval_id"], result["approval_id"]);
+        ui.control("menu_approval_review");
+        ui.control(if decision == "trust" {
+            "approval_trust"
+        } else {
+            "approval_deny"
+        });
+        let submitted = latest(&f, p, "approval_decide");
+        assert_eq!(submitted["decision"], decision);
+        f.action_ok(submitted.clone());
+        let mut receipt = settlement::recorded_frame(&f, "state", &submitted["request_id"]);
+        let mut catch_up = Value::Null;
+        wait(|| {
+            catch_up = f.snapshot();
+            catch_up["recent_approvals"][0]["settlement"] == receipt["settlement"]
+        });
+
+        // Replay the daemon's cached-pending expiry shape without sleeping through
+        // the decision window. The Hub already accepted the decision above.
+        let past_deadline = json!(cito_native::plugins::now_ms().saturating_sub(1_000));
+        row["settlement"]["expires_at_ms"] = past_deadline.clone();
+        row["settlement"]["decision_status"] = json!("expired");
+        receipt["settlement"]["expires_at_ms"] = past_deadline.clone();
+        catch_up["recent_approvals"][0]["settlement"]["expires_at_ms"] = past_deadline;
+        stale["pending_approvals"] = json!([]);
+        stale["recent_approvals"] = json!([row]);
+        for field in ["hubs", "listeners", "pending_approvals", "recent_approvals"] {
+            if same_frame {
+                receipt[field] = stale[field].clone();
+            } else {
+                receipt.as_object_mut().unwrap().remove(field);
+            }
+        }
+        f.send(p, json!({"op":"test_menu_open"}));
+        let assert_card = |title: &str, status: &str| {
+            let view = inspect_mounted(&f, p);
+            let cards: Vec<_> = nodes(&view.directory("inbox_approvals")["children"])
+                .into_iter()
+                .filter(|node| node["id"] == "approval_card")
+                .collect();
+            assert_eq!(cards.len(), 1, "{decision}, same frame: {same_frame}");
+            let fields = nodes(&cards[0]["children"]);
+            for (id, text) in [("approval_countdown", title), ("approval_status", status)] {
+                assert!(
+                    fields.iter().any(|n| n["id"] == id && n["text"] == text),
+                    "{decision}, same frame: {same_frame}: expected {text}, got {fields:?}"
+                );
+            }
+            assert!(fields.iter().all(|n| !matches!(
+                n["id"].as_str(),
+                Some("approval_approve" | "approval_deny" | "approval_trust")
+            ) || n["enabled"] == false));
+            assert!(view.menu("pending_approval_strip").is_null());
+            assert_eq!(view["unread_count"], baseline["unread_count"]);
+        };
+        let (title, status) = if decision == "trust" {
+            ("Decision: Approved", "Change applied · Trust granted")
+        } else {
+            ("Decision: Denied", "Not executed")
+        };
+        if expired_first {
+            f.send(p, stale.clone());
+            assert_card("Decision: Expired", "Not executed");
+        }
+        f.send(p, receipt);
+        assert_card(title, status);
+        if !same_frame {
+            f.send(p, stale);
+            assert_card(title, status);
+        }
+        if decision == "trust" {
+            f.send(p, catch_up.clone());
+            assert_card(title, status);
+        }
+        // Check pruning both after Hub catch-up and while the receipt still
+        // outranks the last observed expired row.
+        catch_up["recent_approvals"] = json!([]);
+        f.send(p, catch_up);
+        let pruned = inspect_mounted(&f, p);
+        assert!(pruned.directory("approval_card").is_null());
+        assert!(pruned.menu("pending_approval_strip").is_null());
+        assert_eq!(pruned["unread_count"], baseline["unread_count"]);
+    }
 }
 
 #[test]

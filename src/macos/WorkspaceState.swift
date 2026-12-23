@@ -132,7 +132,7 @@ struct ApprovalProjection: Equatable {
     private(set) var pending: [ManagementApproval] = []
     private var readback: [ManagementApproval] = []
     private enum ReceiptSettlement: Equatable {
-        case awaitingReadback(ManagementApproval)
+        case awaitingReadback(ManagementApproval, sawExpiredReadback: Bool = false)
         // Drop the card payload after readback, but fence stale offers until
         // they can no longer authorize a decision (even if recent rolls off).
         case readBack(expiresAt: Date)
@@ -141,7 +141,7 @@ struct ApprovalProjection: Equatable {
 
     var recent: [ManagementApproval] {
         let awaiting = settled.values.compactMap { entry -> ManagementApproval? in
-            if case .awaitingReadback(let approval) = entry { return approval }
+            if case .awaitingReadback(let approval, _) = entry { return approval }
             return nil
         }
         return readback + awaiting.sorted {
@@ -153,12 +153,16 @@ struct ApprovalProjection: Equatable {
     mutating func settle(_ status: SettlementStatus, authority: ChannelAuthority) {
         guard status.isTerminalDecision else { return }
         let id = ManagementApproval.ID(authority: authority, approvalID: status.approval_id)
-        guard let review = pending.first(where: { $0.id == id }) else { return }
+        guard let review = pending.first(where: { $0.id == id }) ?? readback.first(where: {
+            $0.id == id && $0.settlement.decision_status == .expired && status.decision_status != .expired
+        }) else { return }
+        readback.removeAll { $0.id == id && $0.settlement.decision_status == .expired }
         settled[id] = .awaitingReadback(.init(hub: review.hub, hub_authority: review.hub_authority,
             command: review.command, target: review.target, consequence: review.consequence, settlement: status,
             reason: review.reason, requester_title: review.requester_title,
             requester_listener_id: .init(wrappedValue: review.requester_listener_id),
-            requester_host_id: .init(wrappedValue: review.requester_host_id)))
+            requester_host_id: .init(wrappedValue: review.requester_host_id)),
+            sawExpiredReadback: review.settlement.decision_status == .expired)
         pending.removeAll { $0.id == id }
     }
 
@@ -173,8 +177,15 @@ struct ApprovalProjection: Equatable {
         for (id, entry) in settled {
             guard authorities.contains(id.authority) else { settled.removeValue(forKey: id); continue }
             switch entry {
-            case .awaitingReadback(let approval) where observed.contains(id):
-                settled[id] = approval.settlement.expiresAt > now ? .readBack(expiresAt: approval.settlement.expiresAt) : nil
+            case .awaitingReadback(let approval, let sawExpiredReadback):
+                // A cached pending row can expire locally after the Hub already decided it.
+                if approval.settlement.decision_status != .expired,
+                   readback.contains(where: { $0.id == id && $0.settlement.decision_status == .expired }) {
+                    readback.removeAll { $0.id == id && $0.settlement.decision_status == .expired }
+                    settled[id] = .awaitingReadback(approval, sawExpiredReadback: true)
+                } else if observed.contains(id) || (sawExpiredReadback && recent != nil) {
+                    settled[id] = approval.settlement.expiresAt > now ? .readBack(expiresAt: approval.settlement.expiresAt) : nil
+                }
             case .readBack(let expiresAt) where expiresAt <= now:
                 settled.removeValue(forKey: id)
             default: break
