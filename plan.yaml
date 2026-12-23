@@ -96809,7 +96809,7 @@ phases:
   - id: v121.daemon-reconcile-projection
     name: 'Wave 2A: Daemon Control Reconciliation, Single Capability Projection &
       Bucket 2 Rust Deletions'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -96907,10 +96907,12 @@ phases:
     depends_on:
     - v121.hub-control-core
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-23T12:17:34.506617Z'
   - id: v121.telegram-approvals
     name: 'Wave 2B: Telegram Interactive Approvals Plugin (callback_query, Primary
       Recheck & Keyboard Clear)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -96977,6 +96979,8 @@ phases:
     depends_on:
     - v121.hub-control-core
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-23T12:17:34.507076Z'
   - id: v121.consolidate
     name: 'Wave 3: v121 Integration Consolidation, Bidirectional Mixed-Version Tests
       & Core DESIGN.md Sync'
