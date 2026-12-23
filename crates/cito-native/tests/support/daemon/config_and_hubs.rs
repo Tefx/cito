@@ -2522,21 +2522,19 @@ fn r1_background_hub_recovery_clears_transient_errors_but_preserves_validation_e
     );
 }
 
-#[test]
-fn rolling_hub_replays_offline_this_mac_policy_only_with_cas() {
-    let server = Fixture::new(json!({}));
-    let (_, upstream) = server.hub();
+fn policy_relay(upstream: u16, initial: &str) -> (Fixture, u16, usize, impl Fn(&str)) {
     let relay_port = port();
     let f = Fixture::new(json!({"default_hub":"work","hubs":{
         "work":{"url":format!("http://127.0.0.1:{relay_port}"),"user":"local","autoListen":false}
     }}));
     let mode_path = f.home.join("hub-wire-mode");
-    let mode = |name: &str| {
+    let path = mode_path.clone();
+    let mode = move |name: &str| {
         let next = mode_path.with_extension("next");
         fs::write(&next, name).unwrap();
         fs::rename(next, &mode_path).unwrap();
     };
-    mode("legacy");
+    mode(initial);
     // Forward to the real Hub except at the rolling-version and outage seams.
     // The legacy unknown-op envelope is from the v0.33.0 Hub dispatcher.
     let relay = f.spawn("python3", &["-u", "-c", r#"
@@ -2588,15 +2586,129 @@ class Relay(http.server.BaseHTTPRequestHandler):
      value['result']['supports_policy_cas'] = False
     else:
      del value['result']['supports_policy_cas']
+  cut = mode == 'cut-policy' and op == 'host_control' and status == 200
+  if cut:
+   next_mode = mode_file.with_suffix('.next')
+   next_mode.write_text('offline')
+   next_mode.replace(mode_file)
   if op in ('device_control_get', 'device_control_report', 'host_control'):
    print(json.dumps({'op':op, 'mode':mode, 'request':request if op == 'host_control' else None,
                      'status':status, 'response':value}), flush=True)
+  if cut:
+   self.close_connection = True
+   return
   self.reply(status, value)
 with http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Relay) as relay:
  print('{"op":"ready"}', flush=True)
  relay.serve_forever()
-"#, &relay_port.to_string(), &upstream.to_string(), mode_path.to_str().unwrap()], &[]);
+"#, &relay_port.to_string(), &upstream.to_string(), path.to_str().unwrap()], &[]);
     wait(|| f.frames_for(relay, "ready").next().is_some());
+    (f, relay_port, relay, mode)
+}
+
+#[test]
+fn lost_policy_reply_replays_only_the_devices_own_revision_after_restart() {
+    for (toggle_off, human_edit) in [(true, false), (true, true), (false, false)] {
+        let server = Fixture::new(json!({}));
+        let (_, upstream) = server.hub();
+        let (f, _, relay, mode) = policy_relay(upstream, "current");
+        let daemon = f.daemon(&[]);
+        f.action_ok(json!({"op":"set_human_device","hub":"work","attach":true}));
+        let host = fs::read_to_string(f.state.join("host-id")).unwrap();
+        let host = host.trim();
+        let device = || rpc(upstream, "device_control_get", json!({"host_id":host}));
+        let checkpoint = || {
+            f.rows("SELECT pending_key,previous_key,desired_revision FROM local_device_control WHERE endpoint LIKE 'http://%'").pop().unwrap()
+        };
+        let toggle = |enabled| {
+            let result =
+                f.action_ok(json!({"op":"set_auto_listen","hub":"work","enabled":enabled}));
+            assert_eq!(result["committed"], true);
+            assert_eq!(read_json(&f.config)["hubs"]["work"]["autoListen"], enabled);
+            checkpoint()["pending_key"].clone()
+        };
+        mode("offline");
+        let on = toggle(true);
+        mode("cut-policy");
+        wait(|| {
+            f.snapshot();
+            f.frames_for(relay, "host_control")
+                .any(|frame| frame["mode"] == "cut-policy" && frame["status"] == 200)
+        });
+        f.stop(daemon);
+        let first = f.frames_for(relay, "host_control").next().unwrap();
+        assert_eq!(first["request"]["idempotency_key"], on);
+        assert_eq!(first["request"]["command"]["enabled"], true);
+        assert_eq!(first["request"]["expected_revision"], 0);
+        let receipt = &first["response"]["result"];
+        assert_eq!(receipt["execution_status"], "committed");
+        assert_eq!(device()["desired_revision"], receipt["control_revision"]);
+        assert_eq!(checkpoint()["desired_revision"], 0);
+        assert_eq!(checkpoint()["pending_key"], on);
+        f.daemon(&[]);
+        let pending = if toggle_off {
+            let off = toggle(false);
+            assert_eq!(checkpoint()["previous_key"], on);
+            off
+        } else {
+            on.clone()
+        };
+        // Use the same value as the lost commit: only the receipt can distinguish it.
+        let winner = if human_edit {
+            rpc(upstream, "host_control", json!({"idempotency_key":"independent-human",
+                "command":{"kind":"device","host_id":host,"action":"set_auto_listen","enabled":true}}))["control_revision"].clone()
+        } else {
+            receipt["control_revision"].clone()
+        };
+        if human_edit {
+            assert!(winner.as_i64() > receipt["control_revision"].as_i64());
+        }
+        mode("current");
+        wait(|| {
+            f.snapshot();
+            let status = device();
+            checkpoint()["pending_key"].is_null()
+                && status["applied_revision"] == status["desired_revision"]
+        });
+        let settled = device();
+        let enabled = !toggle_off || human_edit;
+        assert_eq!(settled["desired_auto_listen"], enabled);
+        assert_eq!(read_json(&f.config)["hubs"]["work"]["autoListen"], enabled);
+        assert_eq!(
+            checkpoint()["desired_revision"],
+            settled["desired_revision"]
+        );
+        assert!(checkpoint()["previous_key"].is_null());
+        assert!(f
+            .frames_for(relay, "host_control")
+            .any(|frame| frame["mode"] == "current"
+                && frame["request"]["idempotency_key"] == on
+                && frame["response"]["result"] == *receipt));
+        if human_edit {
+            assert!(f.frames_for(relay, "host_control").any(|frame| {
+                frame["request"]["idempotency_key"] == pending
+                    && frame["response"]["error"]["code"] == "CONTROL_REVISION_CONFLICT"
+            }));
+        }
+        if enabled {
+            assert_eq!(settled["desired_revision"], winner);
+        } else {
+            assert!(f
+                .frames_for(relay, "host_control")
+                .any(|frame| frame["request"]["idempotency_key"] == pending
+                    && frame["request"]["expected_revision"] == winner
+                    && frame["status"] == 200
+                    && frame["response"]["result"]["control_revision"]
+                        == settled["desired_revision"]));
+        }
+    }
+}
+
+#[test]
+fn rolling_hub_replays_offline_this_mac_policy_only_with_cas() {
+    let server = Fixture::new(json!({}));
+    let (_, upstream) = server.hub();
+    let (f, relay_port, relay, mode) = policy_relay(upstream, "legacy");
     let meta = f.provider("accepted");
     let daemon = f.daemon(&[]);
     f.action_ok(json!({"op":"set_human_device","hub":"work","attach":true}));

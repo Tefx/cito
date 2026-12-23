@@ -67,7 +67,7 @@ impl DaemonService {
             || {
                 // Stage the authority-bound CAS before publishing either local action.
                 if let Some(slot) = self.slots.get(hub) {
-                    self.queue_device_policy(slot, enabled, expected["autoListen"] == true)?;
+                    self.queue_device_policy(slot, enabled)?;
                 }
                 Ok(())
             },

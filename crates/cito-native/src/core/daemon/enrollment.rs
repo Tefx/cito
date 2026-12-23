@@ -2,7 +2,8 @@
 use super::*;
 
 use crate::core::config::hub_enabled;
-use crate::core::management::{DeviceAction, DeviceCommand};
+use crate::core::http_boundary::ErrorCode;
+use crate::core::management::{DeviceAction, DeviceCommand, ExecutionStatus};
 use crate::core::{ControlCommand, ResolvedTarget, SettlementStatus};
 use ureq::serde::{Deserialize, Serialize};
 
@@ -56,6 +57,10 @@ impl DeviceStatus {
         Ok(status)
     }
 
+    fn can_submit_policy(&self) -> bool {
+        self.supports_remote_management && self.supports_policy_cas
+    }
+
     fn revision(&self) -> i64 {
         self.desired_revision.max(self.stop_all_revision)
     }
@@ -74,16 +79,46 @@ impl HubAccess {
         &self,
         slot: &HubClient,
         enabled: bool,
-        before: bool,
     ) -> Result<(), String> {
-        // The atomic config rename selects one of the two possible values. Keep
-        // the prior published key if a second offline toggle dies before rename.
+        // Only one CAS can commit at a given baseline. Keep one key per value
+        // across any number of offline toggles; the config rename selects it.
         let mut args = self.device_key(slot).to_vec();
-        args.extend([json!(random_uuid_v4()), json!(enabled), json!(before)]);
+        args.extend([json!(random_uuid_v4()), json!(enabled)]);
         self.state.db.execute("INSERT INTO local_device_control(endpoint,principal_id,host_id,pending_key,pending_auto_listen) VALUES(?,?,?,?,?) ON CONFLICT(endpoint,principal_id,host_id) DO UPDATE SET
-            previous_key=CASE WHEN ?6!=excluded.pending_auto_listen THEN CASE WHEN pending_auto_listen=?6 THEN pending_key ELSE previous_key END END,
-            pending_key=excluded.pending_key,pending_auto_listen=excluded.pending_auto_listen", &args)?;
+            previous_key=CASE WHEN pending_auto_listen=excluded.pending_auto_listen THEN previous_key ELSE pending_key END,
+            pending_key=COALESCE(CASE WHEN pending_auto_listen=excluded.pending_auto_listen THEN pending_key ELSE previous_key END,excluded.pending_key),
+            pending_auto_listen=excluded.pending_auto_listen", &args)?;
         Ok(())
+    }
+
+    // Only a CAS conflict is a settled non-commit. Transport errors leave the
+    // key pending because the Hub may already have committed the command.
+    fn submit_device_policy(
+        &self,
+        slot: &HubClient,
+        enabled: bool,
+        id: &str,
+        expected: i64,
+    ) -> Result<Option<i64>, String> {
+        let command = ControlCommand::Device(DeviceCommand {
+            host_id: self.host_id.clone(),
+            action: DeviceAction::SetAutoListen { enabled },
+        });
+        match slot.submit_control(&command, id, Some(expected)) {
+            Ok(SettlementStatus {
+                execution_status: ExecutionStatus::Committed,
+                control_revision: Some(revision),
+                ..
+            }) if revision > expected => Ok(Some(revision)),
+            Ok(_) => Err("HUB_UNAVAILABLE: Invalid device policy receipt".into()),
+            Err(error)
+                if action::action_error_code(&error)
+                    == Some(ErrorCode::ControlRevisionConflict) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub(super) fn reconcile_management_locked(&self, slot: &HubClient) -> Result<(), String> {
@@ -110,38 +145,55 @@ impl HubAccess {
         let mut auto = slot.config["autoListen"] == true;
         let mut attempted = device.revision();
         let mut applied = device.applied_revision;
-        let mut clear_pending = false;
         let result = (|| -> Result<(), String> {
             auto = self.device_profile_auto_listen(slot, &self.raw_config()?)?;
-            let pending = if checkpoint["pending_auto_listen"].as_i64() == Some(i64::from(auto)) {
-                checkpoint["pending_key"].as_str()
-            } else {
-                checkpoint["previous_key"].as_str()
-            };
-            clear_pending = checkpoint["pending_key"].is_string()
-                && (pending.is_none() || device.desired_revision != baseline);
-            if let Some(request_id) =
-                pending.filter(|_| device.supports_remote_management && device.supports_policy_cas)
+            let staged = checkpoint["pending_key"].as_str();
+            let previous = checkpoint["previous_key"].as_str();
+            let (pending, opposite) =
+                if checkpoint["pending_auto_listen"].as_i64() == Some(i64::from(auto)) {
+                    (staged, previous)
+                } else {
+                    (previous, staged)
+                };
+            let clear_pending = if let Some(request_id) =
+                pending.filter(|_| device.can_submit_policy())
             {
-                let command = ControlCommand::Device(DeviceCommand {
-                    host_id: self.host_id.clone(),
-                    action: DeviceAction::SetAutoListen { enabled: auto },
-                });
-                // Even if a prior reply was lost, retry the original key. The Hub
-                // settles that receipt before comparing the expected revision.
-                match slot.submit_control(&command, request_id, Some(baseline)) {
-                    Ok(_) => {}
-                    Err(error)
-                        if action::action_error_code(&error)
-                            == Some(
-                                crate::core::http_boundary::ErrorCode::ControlRevisionConflict,
-                            ) => {}
-                    Err(error) => return Err(error),
-                }
+                let committed = self.submit_device_policy(slot, auto, request_id, baseline)?;
                 device = read()?;
+                // A stale CAS can only replay a receipt, never install an old
+                // toggle. A matching value alone is not proof of authorship.
+                if let Some(prior) = opposite.filter(|_| {
+                    committed.is_none()
+                        && device.can_submit_policy()
+                        && device.desired_revision > baseline
+                        && device.desired_auto_listen == Some(!auto)
+                }) {
+                    if self.submit_device_policy(slot, !auto, prior, baseline)?
+                        == Some(device.desired_revision)
+                    {
+                        // Consume the predecessor before dispatch: if this reply is
+                        // lost too, only the successor can have committed here.
+                        let mut args = key.to_vec();
+                        args.extend([
+                            json!(device.desired_revision),
+                            json!(request_id),
+                            json!(auto),
+                        ]);
+                        slot.with_current(|| {
+                            self.state.db.execute(
+                            "UPDATE local_device_control SET desired_revision=?4,pending_key=?5,
+                             pending_auto_listen=?6,previous_key=NULL
+                             WHERE endpoint=?1 AND principal_id=?2 AND host_id=?3", &args)
+                        })?;
+                        self.submit_device_policy(slot, auto, request_id, device.desired_revision)?;
+                        device = read()?;
+                    }
+                }
                 attempted = device.revision();
-                clear_pending = true;
-            }
+                true
+            } else {
+                staged.is_some() && (pending.is_none() || device.desired_revision != baseline)
+            };
             let desired = device.desired_revision;
             // A stop applies only where the Hub installed an exact attachment
             // fence. The latest bulk cutoff is not a list of affected bindings.

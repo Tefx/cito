@@ -12093,6 +12093,57 @@ fn offline_device_policy_replays_only_at_its_observed_revision() -> Result<(), S
 }
 
 #[test]
+fn policy_recovery_keeps_published_keys_across_lost_checkpoints() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    service.action(&json!({"op":"set_human_device","attach":true}))?;
+    let slot = service.slot("local")?.clone();
+    let lock = service.state.registration_lock("local")?;
+    let reconcile = |s: &DaemonService| {
+        let _guard = lock.lock().unwrap();
+        s.reconcile_management_locked(&slot)
+    };
+    let args = json!({"host_id":service.host_id});
+    let status = || slot.rpc("device_control_get", &args);
+    reconcile(&service)?;
+    let db = service.state.db.clone();
+    db.execute("CREATE TRIGGER lose_checkpoint BEFORE UPDATE OF applied_revision ON local_device_control BEGIN SELECT RAISE(ABORT,'lost checkpoint'); END", &[])?;
+    service.action(&json!({"op":"set_auto_listen","hub":"local","enabled":true}))?;
+    assert!(reconcile(&service).unwrap_err().contains("lost checkpoint"));
+    let on = status()?;
+    assert_eq!(on["desired_auto_listen"], true);
+
+    // More offline edits than key slots, then an interruption between staging
+    // and config rename. Only the published bulk Off may supersede the lost On.
+    for enabled in [false, true] {
+        service.action(&json!({"op":"set_auto_listen","hub":"local","enabled":enabled}))?;
+    }
+    service.action(&json!({"op":"unlisten_all","hub":"local"}))?;
+    {
+        let _guard = lock.lock().unwrap();
+        service.queue_device_policy(&slot, true)?;
+    }
+    assert_eq!(service.raw_config()?["hubs"]["local"]["autoListen"], false);
+    assert!(reconcile(&service).unwrap_err().contains("lost checkpoint"));
+    let off = status()?;
+    assert_eq!(off["desired_auto_listen"], false);
+    assert_eq!(
+        db.query("SELECT desired_revision FROM local_device_control", &[])?[0]["desired_revision"],
+        on["desired_revision"]
+    );
+    assert_eq!(off["applied_revision"], 0);
+
+    db.execute("DROP TRIGGER lose_checkpoint", &[])?;
+    service.action(&json!({"op":"set_auto_listen","hub":"local","enabled":true}))?;
+    reconcile(&service)?;
+    let latest = status()?;
+    assert_eq!(latest["desired_auto_listen"], true);
+    assert_eq!(latest["desired_revision"], latest["applied_revision"]);
+    assert!(latest["desired_revision"].as_i64() > off["desired_revision"].as_i64());
+    assert_eq!(service.raw_config()?["hubs"]["local"]["autoListen"], true);
+    Ok(())
+}
+
+#[test]
 fn managed_stop_replays_before_auto_listen_and_only_explicit_listen_clears_it() -> Result<(), String>
 {
     use crate::core::management::{DeviceAction, DeviceCommand, NodeAction, NodeCommand};
