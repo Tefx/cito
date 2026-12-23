@@ -97831,7 +97831,7 @@ phases:
   - id: v122.macos-menu
     name: 'Wave 2A: Menu Bar Popover Overhaul (340 pt Device Fleet, Approval Strip
       & Bucket 2 Deletions)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [C2-MENU] src/macos/MenuSurface.swift (340 pt popover):\n  - Keep\
       \ Hub Options reachable even on a sole healthy built-in Hub (F05, distinguishing\
@@ -97875,10 +97875,12 @@ phases:
     depends_on:
     - v122.macos-foundation
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-23T15:30:00.045093Z'
   - id: v122.macos-directory-inbox
     name: 'Wave 2B: Directory Master-Detail Inspector, Inbox Anti-Spoofed Approvals
       & Bucket 2 Deletions'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [C3-DIR] src/macos/DirectorySurface.swift, DirectorySurfaceRows.swift,\
       \ DirectorySurfaceComposer.swift, DirectorySurfaceActivity.swift, DirectorySurfaceQuery.swift,\
@@ -97936,10 +97938,12 @@ phases:
     depends_on:
     - v122.macos-foundation
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-23T15:30:00.045565Z'
   - id: v122.macos-settings-hubs
     name: 'Wave 2C: SettingsHubsTab Agent Management Policy, Drawer Status & Revoke
       All Trusted Managers'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [C4-SETTINGS] src/macos/SettingsHubsTab.swift, SettingsHubsTabForm.swift,\
       \ SettingsHubsTabRows.swift, SettingsHubsTabSharing.swift, SettingsHubsTabState.swift:\n\
@@ -97980,6 +97984,8 @@ phases:
     depends_on:
     - v122.macos-foundation
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-23T15:30:00.045982Z'
   - id: v122.macos-oracle
     name: 'Wave 3A: HeadlessOracle Geometry, Dark-Mode Contrast & Keyboard Closure
       (340/480/600/720/760)'
