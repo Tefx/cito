@@ -98295,6 +98295,7 @@ phases:
     depends_on:
     - v122.consolidate
     - v122.fix-wave4
+    - v122.fix-ui04
     agent: blind-tester
   - id: v122.verify-runtime
     name: 'Wave 4 (Peer): Live Isolated End-to-End Runtime Smoke Verification'
@@ -98331,6 +98332,7 @@ phases:
     depends_on:
     - v122.consolidate
     - v122.fix-wave4
+    - v122.fix-ui04
     agent: integration-verifier
   - id: v122.audit-uiux
     name: 'Wave 4 (Peer): Native macOS UI/UX, Contrast, Geometry & Anti-Spoofing Visual
@@ -98375,6 +98377,7 @@ phases:
     depends_on:
     - v122.consolidate
     - v122.fix-wave4
+    - v122.fix-ui04
     agent: uiux-auditor
   - id: v122.gate
     name: 'Wave 4 (Peer): Independent FULL Milestone Gate (v121–v122)'
@@ -98415,6 +98418,7 @@ phases:
     depends_on:
     - v122.consolidate
     - v122.fix-wave4
+    - v122.fix-ui04
     agent: gate-reviewer
   - id: v122.seam-closure
     name: 'Wave 3A.5: Rust ↔ Swift Wire Seam Closure (ApprovalView Metadata, Remote
@@ -98703,3 +98707,75 @@ phases:
 
       - cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all --
       --check && git diff --check -> all exit 0.'
+  - id: v122.fix-ui04
+    name: 'Wave 4R2: Receipt-Only Terminal Approval State Retention (UI-04)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver (UI-04 from uiux-auditor DELTA on git:85c5c309):
+
+      - [UI-04] src/macos/WorkspaceState.swift:ApprovalProjection (`settle`, `apply`,
+      `invalidate`) & src/macos/InboxSurface.swift:layoutInboxApprovals: when an authority+ID-matched
+      terminal approval receipt arrives (`approved`/`committed`/`granted`, `denied`/`not_executed`,
+      or `expired`) WITHOUT a subsequent `recent_approvals` readback yet, `ApprovalProjection`
+      MUST retain that reviewed approval''s terminal settlement state (instead of
+      only removing the pending row) so `InboxSurface` immediately renders it through
+      `ApprovalCardView`''s terminal state (`Decision: Approved`, `Change applied
+      · Trust granted`, etc.) with decision controls permanently retired even if no
+      readback follows or stale pending rows replay.
+
+      - Prune the receipt-retained terminal approval cleanly when authoritative `recent_approvals`
+      catches up (matching authority+ID) or when the hub/authority retires or is invalidated;
+      preserve zero pollution of `unread_count` and keep Menu approval strip symmetry
+      intact.
+
+      - Add targeted regression tests in `crates/cito-native/tests/support/ui/oracle_e2e.rs`
+      and/or `crates/cito-native/tests/support/ui/menu.rs` covering (1) receipt-only
+      terminal render with no readback, (2) stale pending row replay staying fenced
+      with decision controls retired, and (3) authoritative `recent_approvals` catch-up
+      / authority retirement pruning without polluting `unread_count`.
+
+
+      Boundary:
+
+      - allowed_paths: src/macos/WorkspaceState.swift, src/macos/CompanionReceipts.swift,
+      src/macos/InboxSurface.swift, src/macos/ApprovalCardView.swift, crates/cito-native/tests/support/ui/oracle_e2e.rs,
+      crates/cito-native/tests/support/ui/menu.rs
+
+      - blocked_paths: plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml,
+      Cargo.lock, bin/**, plugins/*/bin/**, packaging/**, .github/**
+
+      - Exclusions: Do NOT touch any DONE step, modify site/, bump versions from 0.33.0,
+      move tag v0.33.0, or mutate ~/.cito/ or /Applications/Cito.app.
+
+
+      Admit:
+
+      - Targeted `ui::oracle_e2e` + `ui::menu` regression tests for UI-04 pass, shipping
+      Swift `-O -warnings-as-errors` (without `CITO_HEADLESS_ORACLE`) builds cleanly,
+      and `cargo check --locked --tests -p cito-native`, `cargo clippy --workspace
+      --all-targets -- -D warnings`, `cargo fmt --all -- --check`, and `git diff --check`
+      all exit 0.
+
+
+      Recovery:
+
+      - Keep changes strictly bounded to `UI-04` within `allowed_paths`; report BLOCKED
+      if any wire/daemon change outside `allowed_paths` is required.'
+    verification: Targeted ui::oracle_e2e + ui::menu tests for UI-04 + shipping Swift
+      -O -warnings-as-errors (no CITO_HEADLESS_ORACLE) + cargo check --locked --tests
+      -p cito-native + cargo clippy --workspace --all-targets -- -D warnings + cargo
+      fmt --all -- --check + git diff --check
+    refs:
+    - src/macos/WorkspaceState.swift
+    - src/macos/CompanionReceipts.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/ApprovalCardView.swift
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/ui/menu.rs
+    depends_on:
+    - v122.fix-wave4
+    agent: frontend-engineer
