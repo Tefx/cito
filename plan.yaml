@@ -98709,7 +98709,7 @@ phases:
       --check && git diff --check -> all exit 0.'
   - id: v122.fix-ui04
     name: 'Wave 4R2: Receipt-Only Terminal Approval State Retention (UI-04)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -98781,3 +98781,29 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-23T21:07:24.162336Z'
+    done_at: '2026-12-23T21:32:09.199108+00:00'
+    evidence: 'Integrated commit c55c8c4a67150cd89d25bc43703a3b8b4c254774 on main
+      (fast-forward from fcb0d045; worktree removed, RECLAIMED_KB=2373716, CodeGraph
+      synced 2 files / 223 nodes). 2 files changed (+131/-24), blocked paths untouched,
+      version 0.33.0.
+
+      Closed UI-04: ApprovalProjection retains authority+ID-keyed terminal settlement
+      state on receipt-only updates so Inbox immediately renders ''Decision: Approved''
+      and ''Change applied · Trust granted'' (and Denied outcomes) with Inbox/Menu
+      decision controls permanently retired even if no readback follows or stale pending
+      rows replay; recent_approvals catch-up replaces without duplication; unread_count
+      and Activity actions unchanged.
+
+      Verification:
+
+      - Targeted regression reproduced missing card on base (0/1, exit 100), then
+      passed with fix (1/1, exit 0); AppKit captures inspected at 736 pt and 480 pt.
+
+      - NEXTEST_TEST_THREADS=6 cargo nextest run --locked --test native --no-fail-fast
+      -E ''test(/ui::oracle_e2e|ui::menu|ui::settlement/)'' -> 173 passed, 0 failed,
+      617 skipped, exit 0 (earlier fail-fast runs stopped at unrelated OIDC timeout
+      and composer queue-expiry assertion).
+
+      - cargo check --locked --tests -p cito-native, shipping swiftc -O -warnings-as-errors
+      (no CITO_HEADLESS_ORACLE), cargo clippy --workspace --all-targets -- -D warnings,
+      cargo fmt --all -- --check, git diff --check -> all exit 0.'
