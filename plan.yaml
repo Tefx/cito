@@ -97742,7 +97742,7 @@ phases:
   - id: v122.macos-foundation
     name: 'Wave 1C: macOS Swift Shared Foundation (Models, Palette Contrast, SessionActionBuilder,
       ApprovalCardView & Projection Seam)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [C1-MODELS] src/macos/Models.swift, WorkspaceState.swift, CompanionProjection.swift,\
       \ CompanionControl.swift, CompanionReceipts.swift, Companion.swift: decode Rust-projected\
@@ -97799,6 +97799,35 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-23T15:06:56.830096Z'
+    done_at: '2026-12-23T15:29:52.997478+00:00'
+    evidence: 'Integrated commit 8c6e7f0ef553d10c74f3c056a812b4f309e9729f on main
+      (rebased cleanly from 28dd663e5e2c4b85ccc3d12e0c09b8e4ed9255b5 onto e7753eb6;
+      worktree removed, RECLAIMED_KB=2995560). 10 files changed (+946/-11), all within
+      allowed_paths; directoryRenameSheet kept intact for Wave 2; blocked paths untouched,
+      version 0.33.0.
+
+      Verification (all exit 0):
+
+      - CARGO_BUILD_JOBS=3 cargo check --locked --tests -p cito-native (optimized
+      headless Swift -O -warnings-as-errors)
+
+      - Production Swift -typecheck -O -warnings-as-errors
+
+      - remote_approval_hints_project_without_changing_activity_or_unread -> 1 passed
+
+      - swift_decodes_daemon_fleet_after_host_name_and_directory_reference_commits
+      -> 1 passed
+
+      - git diff --check & git diff --cached --check -> clean
+
+      Dark-mode contrast measured on warning surface: 7.16:1 urgent countdown text
+      (+ ''Expiring soon'' <60s), 5.36:1 control outline, 5.96:1 focus ring.
+
+      Wire gaps noted for Producer closure before Wave 2/oracle sign-off: projection.rs
+      omits remote incarnation stamps / Stop All affected enrollment set; hub/management.rs
+      rejects expected_revision except SetAutoListen; projection.rs omits inline management_policy
+      / trusted_manager count; approval_view omits requester/reason fields. Swift
+      decodes optional fields without fabricating provenance.'
   - id: v122.macos-menu
     name: 'Wave 2A: Menu Bar Popover Overhaul (340 pt Device Fleet, Approval Strip
       & Bucket 2 Deletions)'
