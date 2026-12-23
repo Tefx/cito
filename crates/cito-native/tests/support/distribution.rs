@@ -1,8 +1,9 @@
 use super::support::*;
 use serde_json::{json, Value};
 use std::fs;
+use std::path::Path;
 #[cfg(target_os = "macos")]
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
 pub(crate) fn bundled_manifests(plugins: &Path) -> Vec<(PathBuf, Value)> {
