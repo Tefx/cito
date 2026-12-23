@@ -5,6 +5,10 @@ final class DirectoryCopyField: EntryField {
     override var canBecomeKeyView: Bool { acceptsFirstResponder }
 }
 
+private final class DirectoryShortcutsLabel: NSTextField {
+    override func accessibilityValue() -> String? { toolTip ?? stringValue }
+}
+
 private final class DirectorySearchField: NSSearchField {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
@@ -31,19 +35,38 @@ private final class DirectorySearchField: NSSearchField {
 
 private final class DirectoryTableView: NSTableView {
     var openClickedMessage: ((Int) -> Void)?
-    var showSelectionMenu: (() -> Bool)?
+    var inspectClickedSession: ((Int) -> Void)?
+    var menuForRow: ((SessionActionBuilder.Invocation, Int, Int) -> NSMenu?)?
+    var reportKeyboardMenu: ((NSMenu) -> Bool)?
+
+    override var menu: NSMenu? {
+        get { menuForRow?(.keyboard, -1, selectedRow) }
+        set { super.menu = newValue }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        menuForRow?(.pointer, row(at: convert(event.locationInWindow, from: nil)), selectedRow)
+    }
 
     override func mouseDown(with event: NSEvent) {
         let clicked = row(at: convert(event.locationInWindow, from: nil))
         super.mouseDown(with: event)
-        if event.clickCount == 1, clicked >= 0, clicked == selectedRow { openClickedMessage?(clicked) }
+        guard clicked >= 0, clicked == selectedRow else { return }
+        if event.clickCount == 1 { openClickedMessage?(clicked) }
+        if event.clickCount == 2 { inspectClickedSession?(clicked) }
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
         if window?.firstResponder === self, modifiers == [.shift],
-           event.charactersIgnoringModifiers?.unicodeScalars.first?.value == UInt32(NSF10FunctionKey),
-           showSelectionMenu?() == true { return true }
+           event.charactersIgnoringModifiers?.unicodeScalars.first?.value == UInt32(NSF10FunctionKey), let menu {
+            if reportKeyboardMenu?(menu) != true {
+                scrollRowToVisible(selectedRow)
+                let row = rect(ofRow: selectedRow)
+                menu.popUp(positioning: nil, at: NSPoint(x: row.minX, y: row.maxY), in: self)
+            }
+            return true
+        }
         return super.performKeyEquivalent(with: event)
     }
 }
@@ -58,7 +81,7 @@ extension Companion {
         if let track = searchBar.subviews.first(where: { $0 is SegmentBar }), let field = directorySearchField {
             layoutBar(in: searchBar, insetLeft: 78, insetRight: 14, y: 9, height: 28, leading: [track], flexible: field)
         }
-        let reading = showingCompactReader
+        let reading = showingCompactReader || showingCompactInspector
         let hub = facets.subviews.first { $0.identifier?.rawValue == "directory_hub_picker" } as? InventoryPicker
         let trailing: [NSView] = [hub as NSView?, directoryFacetControls["activity_list_actions"]].compactMap { $0 }
         let height: CGFloat = reading ? 0 : Self.facetRowHeight
@@ -76,8 +99,12 @@ extension Companion {
     }
 
     private func resizeWorkspace() {
-        if let root = workspaceView, root.compact, !root.reader.isHidden, root.reader.ownsFocus {
-            root.reading = true
+        if let root = workspaceView {
+            if root.compact, !root.reader.isHidden, root.reader.ownsFocus { root.reading = true }
+            let focus = directoryPanel?.firstResponder as? NSView
+            let field = (focus as? NSTextView)?.delegate as? NSTextField
+            if root.compactDirectory, (field ?? focus)?.isDescendant(of: root.inspector) == true { root.inspecting = true }
+            if !root.compactDirectory, focus === root.inspector.back { directoryPanel?.focusIfAvailable(directoryTableView) }
         }
         layoutWorkspaceChrome(reconcileEmptyState: false)
     }
@@ -85,44 +112,45 @@ extension Companion {
     private func layoutWorkspaceContent(in scroll: NSScrollView, top: CGFloat) {
         guard let root = workspaceView else { return }
         let activity = activeDirectoryMode == .activity
-        let reading = showingCompactReader
-        let split = activity && !root.compact && !activityFilteredItems.isEmpty && matchesActivityProjection
+        let reading = showingCompactReader, inspecting = showingCompactInspector
+        let inboxSplit = activity && !root.compact && !activityFilteredItems.isEmpty && matchesActivityProjection
+        let directorySplit = !activity && !root.compactDirectory && selectedDirectoryPeer != nil
+        let split = inboxSplit || directorySplit
         let width = root.bounds.width
         let listWidth = split ? root.listWidth : width
-        let readerX = split ? listWidth + 1 : 0
-        let composerX = split && composerRepliesToSelection ? readerX : 0
+        let detailX = split ? listWidth + 1 : 0
+        let composerX = inboxSplit && composerRepliesToSelection ? detailX : 0
         let footer: CGFloat = 28
-        let hasComposer = composerState.draft != nil
-        if let composer = directoryComposerBar {
-            let frame = NSRect(x: composerX, y: footer, width: width - composerX, height: composer.frame.height)
-            if composer.frame != frame { composer.frame = frame; layoutComposer() }
-        }
-        let composerTop = hasComposer ? directoryComposerBar?.frame.maxY ?? footer : footer
-        let actionBar = root.selectionActions
-        let actionsVisible = !hasComposer && !activity && actionBar.subviews.count > 1 // title plus at least one action
-        actionBar.isHidden = !actionsVisible
-        let fallback = actionBar.subviews.first { $0 is DirectoryCopyField }
-        let selection = root.selectionTitle
-        actionBar.frame = NSRect(x: 0, y: composerTop, width: width, height: actionsVisible ? (fallback == nil ? 36 : 64) : 0)
-        if actionsVisible {
-            let controls = actionBar.subviews.filter { $0 is MenuControl }
-            selection.frame.size.height = selection.measuredIntrinsicHeight
-            layoutBar(in: actionBar, insetLeft: CitoMetrics.sectionGap, insetRight: CitoMetrics.sectionGap, y: 6, height: 24,
-                      spacing: CitoMetrics.relatedGap, flexible: selection, trailing: controls)
-            layoutBar(in: actionBar, insetLeft: 16, insetRight: 16, y: 34, height: 24, flexible: fallback)
-        }
-        let listBottom = composerX > 0 ? footer : actionBar.frame.maxY
-        scroll.isHidden = reading || workspaceListIsEmpty
+        layoutComposerDock(x: composerX, y: footer, width: width - composerX, cap: min(150, max(0, top - footer) * 0.44))
+        let composerTop = root.composerScroll.isHidden ? footer : root.composerScroll.frame.maxY
+        let contentTop = layoutInboxApprovals(in: root, top: top, bottom: composerTop)
+        let listBottom = composerX > 0 ? footer : composerTop
+        scroll.isHidden = reading || inspecting || workspaceListIsEmpty
         root.emptyState.isHidden = !showsWorkspaceEmptyState
-        if !root.emptyState.isHidden { layoutDirectoryEmptyState(root.emptyState, in: root.bounds, bottom: listBottom, top: top) }
-        scroll.frame = NSRect(x: 0, y: listBottom, width: listWidth, height: max(0, top - listBottom))
+        if !root.emptyState.isHidden { layoutDirectoryEmptyState(root.emptyState, in: root.bounds, bottom: listBottom, top: contentTop) }
+        scroll.frame = NSRect(x: 0, y: listBottom, width: listWidth, height: max(0, contentTop - listBottom))
+        let detailFrame = NSRect(x: detailX, y: composerTop, width: width - detailX, height: max(0, contentTop - composerTop))
+        if !inspecting && !directorySplit, !root.inspector.isHidden {
+            let focus = directoryPanel?.firstResponder as? NSView
+            let field = (focus as? NSTextView)?.delegate as? NSTextField
+            if (field ?? focus)?.isDescendant(of: root.inspector) == true {
+                directoryPanel?.focusIfAvailable(scroll.isHidden ? directorySearchField : directoryTableView)
+            }
+        }
+        root.inspector.isHidden = !(inspecting || directorySplit)
+        root.inspector.back.isHidden = !inspecting
+        updateDirectoryInspector()
+        if !root.inspector.isHidden {
+            root.inspector.frame = detailFrame
+            root.inspector.layoutContent()
+        }
         let readerWasHidden = root.reader.isHidden
-        root.reader.isHidden = !(reading || split)
+        root.reader.isHidden = !(reading || inboxSplit)
         root.reader.back.isHidden = !reading
-        root.reader.frame = NSRect(x: readerX, y: composerTop, width: width - readerX, height: max(0, top - composerTop))
+        root.reader.frame = detailFrame
         root.reader.layoutReader()
         root.readerDivider.isHidden = !split
-        root.readerDivider.frame = NSRect(x: listWidth, y: listBottom, width: 1, height: max(0, top - listBottom))
+        root.readerDivider.frame = NSRect(x: listWidth, y: listBottom, width: 1, height: max(0, contentTop - listBottom))
         if root.reader.isHidden { root.attemptedActivityBody = nil }
         else if readerWasHidden { loadVisibleActivityBody() }
     }
@@ -145,8 +173,13 @@ extension Companion {
             return owner.scope == .directory(activeDirectoryMode, hub: directoryHub, visit: directoryVisitGeneration) ? notice : nil
         }
         let top = directoryFacetBar?.frame.minY ?? 362
-        let bottom = max(28, directoryComposerBar?.isHidden == false ? directoryComposerBar?.frame.maxY ?? 28 : 28)
+        let composer = workspaceView?.composerScroll
+        let bottom = composer?.isHidden == false ? composer?.frame.maxY ?? 28 : 28
         var height: CGFloat = 0
+        if let field = workspaceView?.addressFallback, !field.isHidden {
+            field.frame = NSRect(x: 16, y: 4, width: max(0, warning.bounds.width - 32), height: 24)
+            height += 32
+        }
         for (field, text, tooltip, color, controls) in [
             (actionLabel, coverage == nil ? nil : action?.message, action?.message,
              action?.advisory == true ? CitoPalette.Status.warning : .danger, [] as [NSView]),
@@ -178,7 +211,6 @@ extension Companion {
         if reconcileEmptyState {
             updateDirectoryEmptyState()
         }
-        refreshDirectoryRenameSheet()
     }
 
     // Keep the workspace usable even for diagnostics with many lines. The
@@ -339,7 +371,20 @@ extension Companion {
         table.delegate = self
         table.dataSource = self
         table.openClickedMessage = { [weak self] row in self?.openActivitySelection(row, editing: false) }
-        table.showSelectionMenu = { [weak self] in self?.showDirectorySelectionMenu() ?? false }
+        table.inspectClickedSession = { [weak self] _ in self?.openDirectoryInspector() }
+        table.menuForRow = { [weak self] invocation, clicked, selected in
+            self?.directoryMenu(invocation, clickedRow: clicked, selectedRow: selected)
+        }
+        #if CITO_HEADLESS_ORACLE
+        if headless {
+            table.reportKeyboardMenu = { [weak self] menu in
+                guard let self else { return false }
+                let id = selectedActivity?.activityIdentity.controlID ?? selectedDirectoryPeer?.directoryControlID ?? ""
+                diagnostic("directory-selection-menu \(id) \(menu.items.map(\.title).joined(separator: ", "))")
+                return true
+            }
+        }
+        #endif
         scroll.documentView = table
         directoryTableView = table
         directoryScrollView = scroll
@@ -371,12 +416,21 @@ extension Companion {
             self.queryDirectory()
         }
         warning.addSubview(retry)
+        let fallback = root.addressFallback
+        fallback.identifier = .init("directory_copy_fallback")
+        fallback.isEditable = false
+        fallback.isSelectable = true
+        fallback.cell?.usesSingleLineMode = true
+        fallback.cell?.isScrollable = true
+        fallback.isHidden = true
+        fallback.delegate = self
+        fallback.setAccessibilityLabel("Could not copy automatically. Select and copy this address manually.")
+        warning.addSubview(fallback)
         root.addSubview(warning)
 
         // Bottom composer bar
         let composer = SurfaceView(frame: NSRect(x: 0, y: 28, width: width, height: 44), radius: 0,
             color: .windowBackgroundColor.withAppearanceAlpha(0.92))
-        composer.identifier = NSUserInterfaceItemIdentifier("directory_composer")
         composer.isHidden = true
         let divider = roundedView(NSRect(x: 0, y: 43, width: width, height: 1), radius: 0, color: .separatorColor)
         divider.autoresizingMask = [.width, .minYMargin]
@@ -415,7 +469,11 @@ extension Companion {
             self.updateDirectoryShortcuts()
             self.updateDirectoryWarnings()
         }
-        inputField.onSubmit = { [weak self] in self?.submitComposer() }
+        inputField.onSubmit = { [weak self] in
+            guard let self else { return }
+            if activeDirectoryMode == .directory { handleDirectorySearchReturn(shift: false) }
+            else { submitComposer() }
+        }
         inputField.onCancel = { [weak self] in self?.handleDirectoryKey("escape") }
         composer.addSubview(inputField)
         composerInputField = inputField
@@ -427,10 +485,14 @@ extension Companion {
         sendBtn.pressed = { [weak self] in self?.submitComposer() }
         composer.addSubview(sendBtn); composerSendButton=sendBtn
 
-        let cancelComposerBtn = MenuControl("Cancel", frame: NSRect(x: 492, y: 10, width: MenuControl.intrinsicWidth("Cancel"), height: 24), radius: 6)
+        let cancelComposerBtn = root.cancelComposer
         cancelComposerBtn.identifier = NSUserInterfaceItemIdentifier("composer_cancel")
         cancelComposerBtn.pressed = { [weak self] in self?.requestComposerDiscard() }
         destination.addSubview(cancelComposerBtn)
+        let compose = root.focusComposer
+        compose.toolTip = "Focus message composer (Shift-Return)"
+        compose.pressed = { [weak self] in self?.focusDirectoryComposer() }
+        destination.addSubview(compose)
 
         let composerError = textLabel("", .zero, size: CitoMetrics.supportingText, color: CitoPalette.dangerText)
         composerError.identifier = NSUserInterfaceItemIdentifier("composer_error")
@@ -439,7 +501,9 @@ extension Companion {
         composer.addSubview(composerError)
         composerErrorLabel = composerError
         directoryComposerBar = composer
-        root.addSubview(composer)
+        root.composerScroll.documentView = composer
+        root.composerScroll.isHidden = true
+        root.addSubview(root.composerScroll)
 
         // Footer Shortcut Bar
         let footerBar = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 28))
@@ -448,7 +512,12 @@ extension Companion {
         let footerDivider = roundedView(NSRect(x: 0, y: 27, width: width, height: 1), radius: 0, color: .separatorColor)
         footerDivider.autoresizingMask = [.width]
         footerBar.addSubview(footerDivider)
-        let shortcuts = textLabel("", NSRect(x: 16, y: 6, width: 0, height: 16), size: 11, color: CitoPalette.secondaryText)
+        let shortcuts = DirectoryShortcutsLabel(labelWithString: "")
+        shortcuts.frame = NSRect(x: 16, y: 6, width: 0, height: 16)
+        shortcuts.font = .systemFont(ofSize: 11)
+        shortcuts.textColor = CitoPalette.secondaryText
+        shortcuts.lineBreakMode = .byTruncatingTail
+        shortcuts.maximumNumberOfLines = 1
         shortcuts.identifier = NSUserInterfaceItemIdentifier("directory_shortcuts")
         directoryShortcutsLabel = shortcuts
         footerBar.addSubview(shortcuts)
@@ -478,18 +547,23 @@ extension Companion {
 
         root.readerDivider.isHidden = true
         root.reader.isHidden = true
-        root.selectionActions.isHidden = true
         root.addSubview(root.emptyState)
         root.addSubview(root.readerDivider)
         root.addSubview(root.reader)
         root.reader.back.pressed = { [weak self] in self?.backToActivityList() }
         root.reader.onEscape = { [weak self] in self?.handleDirectoryKey("escape") }
-        root.selectionActions.identifier = NSUserInterfaceItemIdentifier("directory_selection_actions")
-        root.selectionTitle.identifier = NSUserInterfaceItemIdentifier("dir_row:selection")
-        root.selectionTitle.lineBreakMode = .byTruncatingTail
-        root.selectionTitle.maximumNumberOfLines = 1
-        root.selectionActions.addSubview(root.selectionTitle)
-        root.addSubview(root.selectionActions)
+        root.addSubview(root.approvals)
+        root.addSubview(root.inspector)
+        root.inspector.title.delegate = self
+        root.inspector.back.pressed = { [weak self] in self?.backToDirectoryList() }
+        root.inspect.identifier = .init("directory_inspect")
+        root.inspect.toolTip = "Open Directory Inspector (⌘I)"
+        root.inspect.setAccessibilityHelp("Open Directory Inspector. Shortcut: Command-I.")
+        root.inspect.pressed = { [weak self] in self?.openDirectoryInspector() }
+        footerBar.addSubview(root.inspect)
+        root.onInspectShortcut = { [weak self] in self?.openDirectoryInspector() ?? false }
+        root.managementObservation = NotificationCenter.default.addObserver(forName: Self.managementDidChange,
+            object: self, queue: nil) { [weak self] _ in self?.updateDirectoryWarnings() }
         root.onWindowUpdate = { [weak self] in self?.updateDirectoryShortcuts() }
         window.contentView = root
         window.contentMinSize = NSSize(width: 480, height: 420)
@@ -524,15 +598,16 @@ extension Companion {
 
     private enum WorkspaceEscape: String {
         case dismissAddress = "Dismiss Address", clearSearch = "Clear Search", closeDraft = "Close Draft"
-        case cancelReply = "Cancel Reply", back = "Back to Inbox", close = "Close"
+        case cancelReply = "Cancel Reply", back = "Back to Inbox", backToDirectory = "Back to Directory", close = "Close"
     }
 
     private var workspaceEscape: WorkspaceEscape {
-        let fallback = workspaceView?.selectionActions.subviews.first { $0 is DirectoryCopyField } as? NSTextField
+        let fallback = workspaceView?.addressFallback
         if directoryFocusIs(fallback) { return .dismissAddress }
         if directoryFocusIs(directorySearchField), hasDirectorySearch { return .clearSearch }
         if composerState.draft != nil { return composerReplySignalId == nil ? .closeDraft : .cancelReply }
         if showingCompactReader { return .back }
+        if showingCompactInspector { return .backToDirectory }
         return hasDirectorySearch ? .clearSearch : .close
     }
 
@@ -542,19 +617,21 @@ extension Companion {
         let escape = "⎋ \(workspaceEscape.rawValue)"
 
         let enter: String?
-        if hasDraft {
-            enter = composerSendButton?.isEnabled == true &&
-                (directoryFocusIs(composerInputField) || focusedDirectoryButton === composerSendButton) ?
-                (checkingComposerSendStatus ? "↵ Check Send Status" : "↵ Send") : nil
-        } else if focusedDirectoryButton != nil || (directoryPanel?.firstResponder is NSTextView && !directoryFocusIs(directorySearchField)) {
-            enter = nil // Return belongs to the focused control or text view, not the selection.
-        } else if activeDirectoryMode == .activity {
-            enter = matchesActivityProjection && selectedActivity != nil ? "↵ Read" : nil
+        if activeDirectoryMode == .activity {
+            if hasDraft {
+                enter = composerSendButton?.isEnabled == true &&
+                    (directoryFocusIs(composerInputField) || focusedDirectoryButton === composerSendButton) ?
+                    (checkingComposerSendStatus ? "↵ Check Send Status" : "↵ Send") : nil
+            } else if focusedDirectoryButton != nil || (directoryPanel?.firstResponder is NSTextView && !directoryFocusIs(directorySearchField)) {
+                enter = nil
+            } else {
+                enter = matchesActivityProjection && selectedActivity != nil ? "↵ Read" : nil
+            }
         } else {
             switch directoryResultsUsable ? selectedDirectoryResult : nil {
             case .peer(let peer):
                 let copy = previousFrontmostApp == nil ? "↵ Copy" : "↵ Copy & Return"
-                let message = messageAction(for: peer) == nil ? nil : "⇧↵ Message"
+                let message = canMessageDirectoryPeer(peer) ? "⇧↵ Message" : nil
                 enter = [peer.directoryCopyAddress.isEmpty ? nil : copy, message].compactMap { $0 }.joined(separator: "   ")
             case .candidate(let candidate) where canListenToDirectoryCandidate(candidate):
                 enter = "↵ Listen   ⇧↵ Listen & Message"
@@ -562,14 +639,17 @@ extension Companion {
                 enter = nil
             }
         }
-        let gap = !hasDraft && activeDirectoryMode == .directory ? "   " : "    "
+        let gap = activeDirectoryMode == .directory ? "   " : "    "
         let text = [enter, escape].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: gap)
-        if label.stringValue != text {
-            label.stringValue = text
-            label.toolTip = text
-            label.setAccessibilityValue(text)
-        }
         layoutDirectoryFooter()
+        let compact = enter ?? escape
+        let font = label.font ?? .systemFont(ofSize: 11)
+        let choices = [text, compact, activeDirectoryMode == .directory && selectedDirectoryPeer != nil ? "↵ Copy" : escape]
+        let budget = min(272, label.frame.width)
+        let visible = choices.first { ($0 as NSString).size(withAttributes: [.font: font]).width + 4 <= budget } ?? ""
+        if label.stringValue != visible { label.stringValue = visible }
+        label.frame.size.width = min(budget, ceil(label.requiredSingleLineWidth) + 4)
+        if label.toolTip != text { label.toolTip = text }
     }
 
     private func layoutDirectoryFooter() {
@@ -590,10 +670,12 @@ extension Companion {
             button.isEnabled = visible && canNavigateActivityPages
             return visible ? button : nil
         }
+        let inspect = workspaceView?.inspect
+        inspect?.isHidden = activeDirectoryMode != .directory || selectedDirectoryPeer == nil || showingCompactInspector
+        inspect?.isEnabled = selectedDirectoryPeer != nil
         summary.frame.size.width = ceil(summary.requiredSingleLineWidth) + 4
         layoutBar(in: footer, insetLeft: 16, insetRight: 16, y: 6, height: 16,
-                  flexible: shortcuts, trailing: [summary] + pageControls + [historyHelp])
-        shortcuts.frame.size.width = min(shortcuts.frame.width, 272, ceil(shortcuts.requiredSingleLineWidth) + 4)
+                  flexible: shortcuts, trailing: [summary] + pageControls + [historyHelp] + [inspect].compactMap { $0 })
         if losingFocus, window?.focusIfAvailable(directoryFacetControls["activity_list_actions"]) != true {
             window?.focusIfAvailable(directorySearchField)
         }
@@ -690,6 +772,7 @@ extension Companion {
             }
         }
         if focusSearch {
+            workspaceView?.inspecting = false
             exitActivityReader()
             (directorySearchField as? DirectorySearchField)?.focusForSearch()
             layoutWorkspaceChrome()
@@ -717,14 +800,14 @@ extension Companion {
             if let row = selectedDirectoryTableRow { openActivitySelection(row, editing: shift) }
             return
         }
-        guard directoryResultsUsable, composerState.draft == nil else { return }
+        guard directoryResultsUsable else { return }
         switch selectedDirectoryResult {
-        case .peer(let peer) where shift:
-            messageAction(for: peer)?()
+        case .peer where shift:
+            focusDirectoryComposer()
         case .peer(let peer):
-            directoryTableView?.scrollRowToVisible(directorySelectedIndex)
-            let control = workspaceView?.selectionActions.subviews.first { $0.identifier?.rawValue == "copy_dir:\(peer.directoryControlID)" } as? MenuControl
-            guard copyPeer(peer, control: control) else { return }
+            if directoryScrollView?.isHidden == false { directoryTableView?.scrollRowToVisible(directorySelectedIndex) }
+            let control = workspaceView?.inspector.copy
+            guard copyPeer(peer, control: control?.isHiddenOrHasHiddenAncestor == false ? control : nil) else { return }
             if let previous = previousFrontmostApp {
                 closeDirectoryPanel()
                 if !previous.isTerminated {
@@ -734,7 +817,7 @@ extension Companion {
                     #endif
                 }
             }
-        case .candidate(let candidate):
+        case .candidate(let candidate) where composerState.draft == nil:
             listenToCandidate(candidate, compose: shift)
         default: break
         }
@@ -768,6 +851,10 @@ extension Companion {
                 break
             }
         case "return":
+            if activeDirectoryMode == .directory, selectedDirectoryPeer != nil {
+                handleDirectorySearchReturn(shift: false)
+                return
+            }
             if let focused = focusedDirectoryButton {
                 if focused.isEnabled { focused.performClick(nil) }
                 return
@@ -778,6 +865,7 @@ extension Companion {
             }
             handleDirectorySearchReturn(shift: false)
         case "shift-return": handleDirectorySearchReturn(shift: true)
+        case "command-i": openDirectoryInspector()
         case "command-comma": openSettingsPanel()
         case "command-f", "command-k": focusDirectorySearch()
         case "command-1": switchDirectoryMode(.directory)
@@ -803,6 +891,7 @@ extension Companion {
                 else { updateDirectoryShortcuts() }
             case .closeDraft, .cancelReply: requestComposerDiscard()
             case .back: backToActivityList()
+            case .backToDirectory: backToDirectoryList()
             case .close: closeDirectoryPanel()
             }
         default:

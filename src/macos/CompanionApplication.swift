@@ -231,6 +231,10 @@ extension Companion {
                    [",", "k", "[", "]", "1", "2", "q"].contains(character) { return nil }
                 return event
             }
+            if event.keyCode == 48, directoryVisible, (event.window ?? NSApp.keyWindow) === directoryPanel {
+                // Run after AppKit advances the key-view loop, even if there is no display pass.
+                DispatchQueue.main.async { [weak self] in self?.workspaceView?.revealFocusedControl() }
+            }
             return self.routePanelKeyEvent(event)
         }
         if headless { MenuControl.headlessReduceMotion = true }
@@ -280,8 +284,16 @@ extension Companion {
             }
             return false
         }
-        // Let AppKit handle the rename sheet's keys, not the Directory behind it.
-        if control === directoryRenameSheet?.input { return false }
+        if control === workspaceView?.inspector.title || control === workspaceView?.addressFallback {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                if let event = NSApp.currentEvent, event.type == .keyDown {
+                    if let key = directoryReturnKey(event) { handleDirectoryKey(key) }
+                } else { handleDirectoryKey("return") }
+                return true
+            }
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) { handleDirectoryKey("escape"); return true }
+            return false
+        }
         if control.window === settingsPanel {
             guard settingsPanel?.firstResponder === textView, textView.delegate === control else { return false }
             if commandSelector == #selector(NSResponder.insertNewline(_:)) { handleSettingsKey("return"); return true }

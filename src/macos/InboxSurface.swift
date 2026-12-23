@@ -3,16 +3,37 @@ import AppKit
 final class WorkspaceView: NSView {
     let reader = MessageReaderView(frame: .zero)
     let emptyState = WorkspaceEmptyState()
-    let selectionActions = NSView()
-    let selectionTitle = textLabel("", .zero, size: CitoMetrics.sectionFont.pointSize, weight: .semibold)
+    let inspector = DirectoryInspector()
+    let inspect = MenuControl("Inspect…", frame: NSRect(x: 0, y: 0, width: 0, height: 22))
+    let addressFallback = DirectoryCopyField(string: "")
+    let approvals = InboxApprovalsView()
+    let composerScroll = WorkspaceScrollView(id: "directory_composer")
+    let cancelComposer = MenuControl("Cancel", frame: NSRect(x: 0, y: 0, width: 0, height: 24), radius: 6)
+    let focusComposer = MenuControl("Message", frame: NSRect(x: 0, y: 0, width: 0, height: 24), leadingSymbol: "bubble.left")
     let readerDivider = roundedView(.zero, radius: 0, color: .separatorColor)
     var onResize: (() -> Void)?
     var onWindowUpdate: (() -> Void)?
     var reading = false
+    var inspecting = false
+    var onInspectShortcut: (() -> Bool)?
+    var managementObservation: NSObjectProtocol?
+    private weak var revealedFocus: NSView?
+
+    deinit {
+        if let managementObservation { NotificationCenter.default.removeObserver(managementObservation) }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        if flags == [.command], event.charactersIgnoringModifiers?.lowercased() == "i",
+           onInspectShortcut?() == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
     var activityContinuationRequest: String?
     // One automatic attempt per selection presentation; failures leave a manual retry.
     var attemptedActivityBody: ActivityIdentity?
     var compact: Bool { bounds.width < 720 }
+    var compactDirectory: Bool { bounds.width < 600 }
     var listWidth: CGFloat { min(480, max(308, (bounds.width * 0.43).rounded())) }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -24,7 +45,19 @@ final class WorkspaceView: NSView {
         super.viewWillMove(toWindow: newWindow)
     }
 
-    @objc private func windowDidUpdate() { onWindowUpdate?() }
+    @objc private func windowDidUpdate() {
+        onWindowUpdate?()
+        revealFocusedControl()
+    }
+
+    func revealFocusedControl() {
+        let focus = window?.firstResponder as? NSView
+        let ownField = (focus as? NSTextView)?.delegate as? NSTextField
+        let view = ownField ?? focus
+        guard view !== revealedFocus else { return }
+        revealedFocus = view
+        if let view, view.enclosingScrollView is WorkspaceScrollView { view.scrollToVisible(view.bounds) }
+    }
 
     override func resizeSubviews(withOldSize oldSize: NSSize) {
         super.resizeSubviews(withOldSize: oldSize)
@@ -32,8 +65,92 @@ final class WorkspaceView: NSView {
     }
 }
 
+// The cards are a sibling of the history list and reader, never an Activity row.
+final class InboxApprovalsView: WorkspaceScrollView {
+    private let content = WorkspaceDocument()
+    private let heading = NSTextField(labelWithString: "Management Approvals")
+    private var cards: [ManagementApproval.ID: ApprovalCardView] = [:]
+
+    init() {
+        super.init(id: "inbox_approvals")
+        documentView = content
+        isHidden = true
+        setAccessibilityLabel("Management Approvals")
+        heading.font = .systemFont(ofSize: 13, weight: .semibold)
+        content.addSubview(heading)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    func layoutCards(_ approvals: [ManagementApproval], pendingCount: Int, focusReturn: NSView?,
+                     inFlight: (ManagementApproval) -> Bool,
+                     decide: @escaping (ManagementApproval, ApprovalDecision) -> Bool) -> CGFloat {
+        let inset = CitoMetrics.sectionGap
+        let width = max(1, viewportWidth - 2 * inset)
+        var next: [ManagementApproval.ID: ApprovalCardView] = [:]
+        heading.stringValue = "Management Approvals · \(pendingCount) pending"
+        heading.frame = NSRect(x: inset, y: 4, width: width, height: 20)
+        var y = heading.frame.maxY + CitoMetrics.relatedGap
+        for approval in approvals where next[approval.id] == nil {
+            let deciding = inFlight(approval)
+            let card: ApprovalCardView
+            if let existing = cards[approval.id], existing.frame.width == width,
+               existing.approval.command == approval.command, existing.approval.target == approval.target,
+               existing.approval.consequence == approval.consequence {
+                card = existing
+                card.focusReturnView = focusReturn
+                card.update(settlement: approval.settlement, decisionInFlight: deciding)
+            } else {
+                card = ApprovalCardView(approval: approval, display: .init(), width: width,
+                    decisionInFlight: deciding, focusReturnView: focusReturn, decide: decide)
+            }
+            if card.superview == nil { content.addSubview(card) }
+            card.frame.origin = NSPoint(x: inset, y: y)
+            next[approval.id] = card
+            y = card.frame.maxY + CitoMetrics.relatedGap
+        }
+        for (id, card) in cards where next[id] !== card {
+            if let focus = window?.firstResponder as? NSView, focus.isDescendant(of: card) {
+                window?.focusIfAvailable(focusReturn)
+            }
+            card.removeFromSuperview()
+        }
+        cards = next
+        content.frame.size = NSSize(width: viewportWidth, height: y)
+        return y
+    }
+}
+
 extension Companion {
     var workspaceView: WorkspaceView? { directoryPanel?.contentView as? WorkspaceView }
+
+    func layoutInboxApprovals(in root: WorkspaceView, top: CGFloat, bottom: CGFloat) -> CGFloat {
+        let pending = pendingApprovals.filter { directoryHub.isEmpty || $0.hub == directoryHub }
+        let recent = recentApprovals.filter { directoryHub.isEmpty || $0.hub == directoryHub }
+        let show = activeDirectoryMode == .activity && (!pending.isEmpty || !recent.isEmpty)
+        let surface = root.approvals
+        if !show, !surface.isHidden, let focus = directoryPanel?.firstResponder as? NSView,
+           focus.isDescendant(of: surface) {
+            directoryPanel?.focusIfAvailable(directorySearchField)
+        }
+        surface.isHidden = !show
+        guard show else { return top }
+        let cap = min(150, max(0, (top - bottom) * 0.42))
+        surface.frame = NSRect(x: 0, y: top - cap, width: root.bounds.width, height: cap)
+        let focus: NSView? = showingCompactReader ? root.reader.back : directorySearchField
+        let height = surface.layoutCards(pending + recent, pendingCount: pending.count, focusReturn: focus,
+            inFlight: { approval in
+                isManagementPending(.approvalDecide, authority: approval.hub_authority,
+                    subject: .approval(.init(wrappedValue: approval.settlement.approval_id)))
+            }, decide: { [weak self] approval, decision in
+                guard let self, directoryVisible, activeDirectoryMode == .activity, !activityClearConfirm,
+                      directoryHub.isEmpty || directoryHub == approval.hub else { return false }
+                return decideApproval(approval, decision: decision, from: .directory) != nil
+            })
+        surface.frame.size.height = min(cap, height)
+        surface.frame.origin.y = top - surface.frame.height
+        return surface.frame.minY
+    }
 
     struct PendingActivityMutation {
         enum Phase { case submitted, awaitingRefresh(minQuerySeq: UInt64) }

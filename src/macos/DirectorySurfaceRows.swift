@@ -27,93 +27,124 @@ extension DirectoryRow {
     }
 }
 
-struct DirectoryRenameSheet {
-    let alert: NSAlert
-    let input: EntryField
-    let authority: Hub
-    let peer: RemotePeer
-    var validationError: String?
+// Flipped, native scrolling keeps the first control at the top and lets AppKit
+// reveal descendants, including when Full Keyboard Access or VoiceOver is used.
+final class WorkspaceDocument: NSView {
+    override var isFlipped: Bool { true }
+}
+
+class WorkspaceScrollView: NSScrollView {
+    init(id: String) {
+        super.init(frame: .zero)
+        identifier = .init(id)
+        drawsBackground = false
+        automaticallyAdjustsContentInsets = false
+        hasVerticalScroller = true
+        autohidesScrollers = false
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    // AppKit can defer tiling until after the current window resize callback.
+    var viewportWidth: CGFloat {
+        NSScrollView.contentSize(forFrameSize: frame.size, horizontalScrollerClass: nil,
+            verticalScrollerClass: NSScroller.self, borderType: borderType,
+            controlSize: verticalScroller?.controlSize ?? .regular, scrollerStyle: scrollerStyle).width
+    }
+}
+
+struct DirectorySessionOwner: Equatable {
+    let id: SessionActionBuilder.Target.ID
+    let hub: Hub
+    let binding: LocalBinding?
+    let harness: String
+    let session: OpaqueString?
+    let visit: Int
+    let revision: Int
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.binding == rhs.binding && lhs.harness == rhs.harness && lhs.session == rhs.session &&
+            lhs.visit == rhs.visit && lhs.revision == rhs.revision && lhs.hub.sharesChannelAuthority(with: rhs.hub) &&
+            lhs.hub.action_authority == rhs.hub.action_authority
+    }
+}
+
+final class DirectoryInspector: WorkspaceScrollView {
+    let content = WorkspaceDocument()
+    let back = MenuControl("Back", frame: .zero, leadingSymbol: "chevron.left")
+    let heading = NSTextField(wrappingLabelWithString: "Directory Inspector")
+    let title = EntryField(string: "")
+    let copy = MenuControl("Copy Address", frame: .zero, leadingSymbol: "doc.on.doc")
+    let save = MenuControl("Save Title", frame: .zero)
+    let visibilityLabel = NSTextField(labelWithString: SessionVisibility.label)
+    let visibility: SegmentBar
+    let pin = MenuControl("Pin Session", frame: .zero)
+    let trust = NSTextField(wrappingLabelWithString: "")
+    let checkTrust = MenuControl("Check Trusted Manager Status", frame: .zero)
+    let stop = MenuControl("Stop Session", frame: .zero)
+    var owner: DirectorySessionOwner?
+    var baseline = ""
+    var titleText: String { title.currentEditor()?.string ?? title.stringValue }
+    var titleChanged: Bool { !titleText.utf8.elementsEqual(baseline.utf8) }
+
+    init() {
+        let options = SessionVisibility.allCases.map { choice in
+            let option = MenuControl(choice.title, frame: NSRect(x: 0, y: 0,
+                width: MenuControl.intrinsicWidth(choice.title), height: 26))
+            option.identifier = .init("directory_visibility:\(choice.rawValue)")
+            return option
+        }
+        // Mount the track between its caption and the attachment controls, in keyboard order.
+        visibility = SegmentBar.mount(in: content, frame: NSRect(x: 0, y: 0, width: 240, height: 26),
+                                      id: "directory_visibility", segments: options, selected: nil)
+        super.init(id: "directory_inspector")
+        documentView = content
+        isHidden = true
+        setAccessibilityLabel("Directory Inspector")
+        heading.font = .systemFont(ofSize: 15, weight: .semibold)
+        title.identifier = .init("directory_rename_title")
+        title.setAccessibilityLabel("Title")
+        title.cell?.usesSingleLineMode = true
+        title.cell?.isScrollable = true
+        trust.identifier = .init("directory_trusted_manager")
+        visibility.setAccessibilityLabel(SessionVisibility.label)
+        for (button, id) in [(back, "directory_inspector_back"), (save, "directory_rename_commit"),
+                             (pin, "directory_pin"), (checkTrust, "directory_check_trust"), (stop, "directory_stop")] {
+            button.identifier = .init(id)
+        }
+        stop.style = .destructive
+        visibility.removeFromSuperview()
+        for view in [back, heading, title, save, copy, visibilityLabel, visibility, pin, trust, checkTrust, stop] as [NSView] {
+            content.addSubview(view)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    func layoutContent() {
+        let width = viewportWidth
+        let inset = CitoMetrics.sectionGap
+        let available = max(1, width - 2 * inset)
+        var y = inset
+        for view in content.subviews where !view.isHidden {
+            let size: NSSize
+            if let button = view as? MenuControl {
+                button.maximumWidth = available
+                size = NSSize(width: button.reservedWidth, height: 26)
+            } else if view === visibility { size = visibility.frame.size }
+            else if view === title { size = NSSize(width: available, height: 26) }
+            else if let label = view as? NSTextField {
+                size = NSSize(width: available, height: label.measuredHeight(forWidth: available))
+            } else { continue }
+            view.frame = NSRect(origin: NSPoint(x: inset, y: y), size: size)
+            (view as? MenuControl)?.layoutContents()
+            y += size.height + CitoMetrics.relatedGap
+        }
+        content.frame.size = NSSize(width: width, height: max(contentSize.height, y + inset))
+    }
 }
 
 extension Companion: NSTableViewDataSource, NSTableViewDelegate {
-    func updateDirectorySelectionActions() {
-        guard let root = workspaceView else { return }
-        let bar = root.selectionActions
-        guard case .peer(let peer) = selectedDirectoryResult else {
-            bar.subviews.filter { $0 !== root.selectionTitle }.forEach { $0.removeFromSuperview() }
-            return
-        }
-        let id = peer.directoryControlID
-        let address = peer.directoryCopyAddress
-        let shownAddress = showDirectoryRowHub ? address : peer.display_address
-        let copyID = "copy_dir:\(id)"
-        let existing = bar.subviews.compactMap { $0 as? MenuControl }
-        let copy = existing.first { $0.identifier?.rawValue == copyID && $0.toolTip == address }
-        let menu = sessionMenu(for: peer)
-        let messageID = "msg_dir:\(id)", moreID = "more_dir:\(id)"
-        let canMessage = messageAction(for: peer) != nil
-        let expectedIDs = [canMessage ? messageID : nil, copyID, menu == nil ? nil : moreID].compactMap { $0 }
-        for button in existing where !expectedIDs.contains(button.identifier?.rawValue ?? "") ||
-            (button.identifier?.rawValue == copyID && button !== copy) {
-            button.removeFromSuperview()
-        }
-        if copy == nil { removeAddressFallback() }
-        func mount(_ name: String, id: String, symbol: String? = nil) -> MenuControl {
-            let button = MenuControl(name, frame: NSRect(x: 0, y: 0, width: 0, height: 24), leadingSymbol: symbol)
-            button.identifier = NSUserInterfaceItemIdentifier(id)
-            let following = expectedIDs.drop { $0 != id }.dropFirst()
-            if let next = bar.subviews.first(where: { following.contains($0.identifier?.rawValue ?? "") }) {
-                bar.addSubview(button, positioned: .below, relativeTo: next)
-            } else { bar.addSubview(button) }
-            return button
-        }
-        if canMessage, !existing.contains(where: { $0.identifier?.rawValue == messageID }) {
-            let message = mount("Message", id: messageID, symbol: "bubble.left")
-            message.style = .prominent
-            message.pressed = { [weak self] in
-                guard let self, self.directoryResultsUsable, case .peer(let current) = self.selectedDirectoryResult,
-                      current.directoryControlID == id else { return }
-                self.messageAction(for: current)?()
-            }
-        }
-        if copy == nil {
-            let font = NSFont.monospacedSystemFont(ofSize: CitoMetrics.supportingText, weight: .medium)
-            let display = compactAddressLabel(shownAddress, maxWidth: 220, font: font, paddingX: 11)
-            let button = mount(display, id: copyID, symbol: "doc.on.doc")
-            button.label.font = font
-            button.toolTip = address
-            button.setAccessibilityLabel("Copy address")
-            button.reservedTitles = [(display, "doc.on.doc"), ("✓ Copied", nil)]
-            button.showFeedback(key: peer.copyFeedbackKey)
-            button.pressed = { [weak self, weak button] in
-                guard let self, self.directoryResultsUsable, case .peer(let current) = self.selectedDirectoryResult,
-                      current.directoryControlID == id, current.directoryCopyAddress.utf8.elementsEqual(address.utf8) else { return }
-                self.copyPeer(current, control: button)
-            }
-        }
-        if menu != nil, !existing.contains(where: { $0.identifier?.rawValue == moreID }) {
-            let more = mount("Actions…", id: moreID)
-            more.pressed = { [weak self] in
-                guard let self, case .peer(let current) = self.selectedDirectoryResult, current.directoryControlID == id else { return }
-                _ = self.showDirectorySelectionMenu()
-            }
-        }
-        let visual = resolveHarnessVisual(peer.harness, harnesses: harnessMap)
-        let title = normalizedSessionTitle(peer.title, displayTitle: peer.display_title,
-            useAppTitle: peer.use_app_title, appName: visual.name)
-        root.selectionTitle.stringValue = "Selected: \(title.isEmpty ? shownAddress : title)"
-        root.selectionTitle.toolTip = root.selectionTitle.stringValue
-        if let more = bar.subviews.first(where: { $0.identifier?.rawValue == moreID }) as? MenuControl { more.menu = menu }
-    }
-
     func updateDirectoryActionAvailability() {
-        let enabled = directoryResultsUsable
-        if !enabled { removeAddressFallback() }
-        if let bar = workspaceView?.selectionActions, case .peer(let peer) = selectedDirectoryResult {
-            for case let control as MenuControl in bar.subviews {
-                control.isEnabled = enabled && (control.identifier?.rawValue != "copy_dir:\(peer.directoryControlID)" || !peer.directoryCopyAddress.isEmpty)
-            }
-        }
         guard activeDirectoryMode == .directory, let table = directoryTableView else { return }
         let visible = table.rows(in: table.visibleRect)
         guard visible.location != NSNotFound else { return }
@@ -132,54 +163,6 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     private func updateDirectoryCandidateAction(_ cell: DirectoryCandidateCellView, candidate: DirectoryCandidate) {
         cell.updateActionAvailability(current: directoryResultsUsable && localCandidates.contains(candidate),
             canListen: directoryResultsUsable && canListenToDirectoryCandidate(candidate), signingIn: hubSignInPending(candidate.hub))
-    }
-
-    func showDirectorySelectionMenu() -> Bool {
-        if activeDirectoryMode == .activity {
-            guard let item = selectedActivity, let table = directoryTableView, !table.isHiddenOrHasHiddenAncestor,
-                  let menu = activityMenu(for: item) else { return false }
-            #if CITO_HEADLESS_ORACLE
-            if headless {
-                // The offscreen window can't track a popup. Report the actual
-                // menu reached through AppKit's key dispatch instead.
-                diagnostic("directory-selection-menu \(item.activityIdentity.controlID) \(menu.items.map(\.title).joined(separator: ", "))")
-                return true
-            }
-            #endif
-            let row = table.rect(ofRow: directorySelectedIndex)
-            menu.popUp(positioning: nil, at: NSPoint(x: row.minX, y: row.maxY), in: table)
-            return true
-        }
-        guard directoryResultsUsable, case .peer(let peer) = selectedDirectoryResult,
-              let more = workspaceView?.selectionActions.subviews.first(where: { $0.identifier?.rawValue == "more_dir:\(peer.directoryControlID)" }) as? MenuControl,
-              let menu = more.menu else { return false }
-        more.popUpActionMenu(menu)
-        return true
-    }
-
-    func removeAddressFallback() {
-        workspaceView?.selectionActions.subviews.first { $0.identifier?.rawValue == "directory_copy_fallback" }?.removeFromSuperview()
-    }
-
-    func showAddressFallback(_ address: String) {
-        guard let bar = workspaceView?.selectionActions else { return }
-        removeAddressFallback()
-        let field = DirectoryCopyField(string: address)
-        field.frame = NSRect(x: 0, y: 0, width: 0, height: 24)
-        field.identifier = NSUserInterfaceItemIdentifier("directory_copy_fallback")
-        field.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        field.isEditable = false
-        field.isSelectable = true
-        field.isBezeled = true
-        field.focusRingType = .none
-        field.cell?.usesSingleLineMode = true
-        field.cell?.isScrollable = true
-        field.toolTip = "Could not copy automatically. Select and copy this address manually.\n\(address)"
-        field.setAccessibilityLabel("Address to copy manually")
-        bar.addSubview(field)
-        field.setAccessibilityHelp("Could not copy the address. Select and copy it manually.")
-        layoutWorkspaceChrome()
-        directoryPanel?.recalculateKeyViewLoop()
     }
 
     func showWorkspaceText(title: String, text value: String, recovery: (() -> Void)? = nil) {
@@ -404,7 +387,11 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
                 ?? rows[..<position].lastIndex { !$0.isSection } ?? 0
         }
         let selectionChanged = selected?.id != selectedDirectoryResult?.id
-        if selectionChanged { listenAndCompose = nil; removeAddressFallback() }
+        if selectionChanged {
+            workspaceView?.inspecting = false
+            listenAndCompose = nil
+            removeAddressFallback()
+        }
         // An invalidated mount has no viewport. Keep the surviving selection,
         // but restore the top instead of scrolling past the section header.
         updateTableRows(from: canDiff ? previous : nil, to: rows, id: \.id, selectedRow: selectedDirectoryTableRow,
@@ -421,7 +408,6 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             }
         }
         directoryDirty = false
-        updateDirectorySelectionActions()
     }
 
     func updateDirectorySummary() {
@@ -530,10 +516,9 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
 
     private func configureActivityCell(_ cell: DirectoryActivityCellView, item: ActivityItem) {
         cell.configure(with: item, harnesses: harnessMap)
-        cell.currentMenu = { [weak self] in self?.activityMenu(for: item) }
     }
 
-    private func activityMenu(for row: ActivityItem) -> NSMenu? {
+    fileprivate func activityMenu(for row: ActivityItem) -> NSMenu? {
         let identity = row.activityIdentity
         guard directoryVisible, activeDirectoryMode == .activity, activityResultsUsable, !activityClearConfirm,
               activityFilteredItems.contains(where: { $0.activityIdentity == identity && $0.row_generation == row.row_generation }) else { return nil }
@@ -568,10 +553,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     private func configureDirectoryPeer(_ cell: DirectoryNetworkPeerCellView, peer: RemotePeer) {
-        // Resolve the menu on demand so a mounted cell never caches earlier Hub policy.
-        cell.configure(with: peer, harnesses: harnessMap, showHub: showDirectoryRowHub) { [weak self] in
-            self?.sessionMenu(for: peer)
-        }
+        cell.configure(with: peer, harnesses: harnessMap, showHub: showDirectoryRowHub)
     }
 
     private func directorySectionCell(id: String, title: String, width: CGFloat) -> NSView {
@@ -624,153 +606,307 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         listenToCandidate(candidate, compose: false)
     }
 
-    private func sessionMenu(for peer: RemotePeer) -> NSMenu? {
-        guard directoryResultsUsable, let name = peer.hub,
-              let hub = hubs.first(where: { $0.name == name && $0.enabled }), peer.is_self_principal == true else { return nil }
-        let revision = workspaceNavigation.scopeRevision
-        let visit = directoryVisitGeneration
-        let menu = NSMenu()
-        func add(_ title: String, canUse: @escaping (RemotePeer, Hub) -> Bool, run: @escaping (Companion, RemotePeer) -> Void) {
-            guard canUse(peer, hub) else { return }
-            menu.addCommand(title) { [weak self] in
-                guard let self, self.directoryResultsUsable, self.workspaceNavigation.scopeRevision == revision,
-                      self.directoryVisitGeneration == visit,
-                      let current = self.directoryFilteredPeers.first(where: {
-                          $0.scoped_id.utf8.elementsEqual(peer.scoped_id.utf8) && $0.listener_id == peer.listener_id && $0.hub == name
-                      }),
-                      let currentHub = self.hubs.first(where: { $0.name == name && $0.enabled }),
-                      current.is_self_principal == true, current.local_binding == peer.local_binding,
-                      currentHub.action_authority == hub.action_authority, currentHub.sharesChannelAuthority(with: hub),
-                      canUse(current, currentHub) else { return }
-                run(self, current)
+    var selectedDirectoryPeer: RemotePeer? {
+        if case .peer(let peer) = selectedDirectoryResult { return peer }
+        return nil
+    }
+
+    func directoryMenu(_ invocation: SessionActionBuilder.Invocation, clickedRow: Int, selectedRow: Int) -> NSMenu? {
+        guard !activityClearConfirm else { return nil }
+        if activeDirectoryMode == .activity {
+            let row = invocation == .pointer ? clickedRow : selectedRow
+            guard activityFilteredItems.indices.contains(row) else { return nil }
+            return activityMenu(for: activityFilteredItems[row])
+        }
+        guard directoryResultsUsable else { return nil }
+        func rowTarget(_ index: Int) -> SessionActionBuilder.Target? {
+            guard case .peer(let peer) = directoryRow(at: index) else { return nil }
+            return directorySession(peer)?.target
+        }
+        guard let target = SessionActionBuilder.target(for: invocation, clicked: rowTarget(clickedRow), selected: rowTarget(selectedRow)),
+              let session = currentDirectorySession(target.id) else { return nil }
+        return SessionActionBuilder.menu(for: target, current: { [weak self] id in
+            guard let current = self?.currentDirectorySession(id), current.owner == session.owner else { return nil }
+            return current.target
+        }, isEnabled: { [weak self] action in
+            guard let self else { return false }
+            return action != .rename || !draftEditFenceActive
+        }, perform: { [weak self] action, _ in
+            self?.performDirectoryAction(action, session: session)
+        })
+    }
+
+    private struct DirectorySession {
+        let peer: RemotePeer
+        let owner: DirectorySessionOwner
+        let target: SessionActionBuilder.Target
+    }
+
+    private func directorySession(_ peer: RemotePeer) -> DirectorySession? {
+        guard let hub = hubs.first(where: { $0.name == peer.hub && $0.enabled }) else { return nil }
+        var row = peer
+        // Legacy projections did not carry a message capability bit.
+        row.can_message = canMessageDirectoryPeer(peer)
+        if peer.is_self_principal != true {
+            row.can_rename = false
+            row.can_set_scope = false
+            row.can_pin = false
+            row.can_stop = false
+        }
+        guard let target = SessionActionBuilder.Target(directory: row, authority: hub.action_authority) else { return nil }
+        return .init(peer: peer, owner: .init(id: target.id, hub: hub, binding: target.binding, harness: peer.harness,
+            session: peer.session_id.map { .init(wrappedValue: $0) }, visit: directoryVisitGeneration,
+            revision: workspaceNavigation.scopeRevision), target: target)
+    }
+
+    private func currentDirectorySession(_ id: SessionActionBuilder.Target.ID) -> DirectorySession? {
+        guard directoryResultsUsable, !activityClearConfirm else { return nil }
+        return directoryFilteredPeers.lazy.filter {
+            $0.hub == id.hub && $0.listener_id.utf8.elementsEqual(id.listenerID.utf8) &&
+                $0.scoped_id.utf8.elementsEqual(id.scopedID.utf8)
+        }.compactMap { self.directorySession($0) }.first { $0.target.id == id }
+    }
+
+    private func selectDirectoryPeer(_ peer: RemotePeer) {
+        guard let row = directoryRows.firstIndex(where: { $0.id == DirectoryRow.peer(peer).id }) else { return }
+        directoryTableView?.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        directoryTableView?.scrollRowToVisible(row)
+    }
+
+    private func performDirectoryAction(_ action: SessionActionBuilder.Action, session: DirectorySession) {
+        guard let current = currentDirectorySession(session.target.id), current.owner == session.owner,
+              let item = SessionActionBuilder.items(for: current.target).first(where: { $0.action == action }), !item.checked else { return }
+        let peer = current.peer, hub = current.owner.hub
+        switch action {
+        case .copyAddress:
+            copyPeer(peer, control: selectedDirectoryPeer?.directoryControlID == peer.directoryControlID ? workspaceView?.inspector.copy : nil)
+        case .message:
+            selectDirectoryPeer(peer)
+            focusDirectoryComposer()
+        case .rename:
+            selectDirectoryPeer(peer)
+            if openDirectoryInspector(), let title = workspaceView?.inspector.title {
+                title.scrollToVisible(title.bounds)
+                title.selectText(nil)
             }
-        }
-        func submit(_ app: Companion, _ fields: [String: Any]) {
-            var action = fields
-            action["hub"] = name
-            action["listener_id"] = peer.listener_id
-            action["expected_authority"] = hub.action_authority?.wireValue
-            // A remote scope change has no local binding. Capture that absence
-            // explicitly rather than substituting a newer local listener.
-            action["expected_binding"] = peer.local_binding?.wireValue as Any? ?? NSNull()
-            app.emit(action, from: .directory)
-        }
-        add("Rename…", canUse: { row, currentHub in
-            row.can_rename == true && row.session_id != nil && currentHub.enabled &&
-                OptionalOpaqueString(wrappedValue: row.session_id) == .init(wrappedValue: peer.session_id) &&
-                (hub.action_authority == nil || peer.local_binding != nil)
-        }) { app, _ in app.renameDirectorySession(peer, on: hub) }
-        add(peer.listen_mode == "manual" ? "Unpin" : "Pin", canUse: {
-            $0.can_pin == true && $1.auto_listen == true && $0.listen_mode == peer.listen_mode
-        }) { app, row in
-            submit(app, ["op":"set_listen_mode", "listen_mode":row.listen_mode == "manual" ? "auto" : "manual"])
-        }
-        add(peer.scope == "workspace" ? "Only Me" : "Everyone", canUse: {
-            $0.can_set_scope == true && $1.auth_mode == "oidc" && $1.supports_workspace_scope == true &&
-                $1.readiness == .connected && $0.scope == peer.scope &&
-                $0.scope_generation == peer.scope_generation && (peer.scope_generation != nil || hub.action_authority == nil)
-        }) { app, row in
-            var action: [String: Any] = ["op":"set_scope", "scope":row.scope == "workspace" ? "self" : "workspace"]
-            action["expected_scope_generation"] = peer.scope_generation
-            submit(app, action)
-        }
-        add("Stop", canUse: { row, currentHub in
-            row.can_stop == true && row.session_id != nil && currentHub.enabled &&
-                OptionalOpaqueString(wrappedValue: row.session_id) == .init(wrappedValue: peer.session_id)
-        }) { app, row in
-            guard let session = row.session_id else { return }
-            submit(app, ["op":"unlisten_session", "harness":row.harness, "session_id":session])
-        }
-        return menu.items.isEmpty ? nil : menu
-    }
-
-    private func canCommitDirectoryRename(_ rename: DirectoryRenameSheet) -> Bool {
-        let hub = rename.authority.name
-        return directoryResultsUsable && !draftEditFenceActive &&
-            (directoryHub.isEmpty || directoryHub == hub) && serverDirectoryHub == directoryHub &&
-            hubs.contains { $0.name == hub && $0.enabled && $0.action_authority == rename.authority.action_authority &&
-                rename.authority.sharesChannelAuthority(with: $0) } &&
-            directoryFilteredPeers.contains {
-                $0.hub == hub && $0.scoped_id.utf8.elementsEqual(rename.peer.scoped_id.utf8) && $0.listener_id == rename.peer.listener_id &&
-                    $0.harness == rename.peer.harness && OptionalOpaqueString(wrappedValue: $0.session_id) == .init(wrappedValue: rename.peer.session_id) &&
-                    $0.local_binding == rename.peer.local_binding &&
-                    $0.can_rename == true && $0.is_self_principal == true
-            }
-    }
-
-    func refreshDirectoryRenameSheet() {
-        guard let rename = directoryRenameSheet else { return }
-        let enabled = canCommitDirectoryRename(rename)
-        let prompt: String
-        if draftEditFenceActive { prompt = "Rename is unavailable while Cito prepares to restart." }
-        else if enabled { prompt = rename.validationError ?? "Enter a title with 1 to 128 characters." }
-        else if currentDirectoryQueryNotice != nil { prompt = "Directory results are stale. Wait for fresh results or cancel. Your title is preserved while this sheet is open." }
-        else { prompt = "Rename is unavailable for this session. Copy your title or cancel to discard it." }
-        if rename.alert.informativeText != prompt {
-            rename.alert.informativeText = prompt
-            rename.alert.layout()
-        }
-        rename.alert.buttons[0].isEnabled = enabled
-    }
-
-    private func renameDirectorySession(_ peer: RemotePeer, on hub: Hub) {
-        guard !draftEditFenceActive, let window = directoryPanel, window.attachedSheet == nil,
-              directoryRenameSheet == nil, peer.session_id != nil else { return }
-        #if CITO_HEADLESS_ORACLE
-        guard testWorkspaceSheet == nil else { return }
-        #endif
-        let alert = NSAlert()
-        alert.messageText = "Rename session"
-        alert.addButton(withTitle: "Rename").identifier = NSUserInterfaceItemIdentifier("directory_rename_commit")
-        alert.addButton(withTitle: "Cancel").identifier = NSUserInterfaceItemIdentifier("directory_rename_cancel")
-        let input = EntryField(string: peer.title)
-        input.identifier = NSUserInterfaceItemIdentifier("directory_rename_title")
-        input.delegate = self
-        input.focusRingType = .none
-        input.frame = NSRect(x: 0, y: 0, width: 270, height: 24)
-        input.cell?.usesSingleLineMode = true
-        input.setAccessibilityLabel("Conversation title")
-        alert.accessoryView = input
-        alert.window.initialFirstResponder = input
-        directoryRenameSheet = .init(alert: alert, input: input, authority: hub, peer: peer)
-        presentDirectoryRenameSheet(alert, for: window)
-    }
-
-    private func presentDirectoryRenameSheet(_ alert: NSAlert, for window: NSWindow) {
-        refreshDirectoryRenameSheet()
-        let finish: (NSApplication.ModalResponse) -> Void = { [weak self, weak alert] response in
-            guard let self, let alert, let rename = self.directoryRenameSheet, rename.alert === alert else { return }
-            guard response == .alertFirstButtonReturn else { self.directoryRenameSheet = nil; return }
-            if self.canCommitDirectoryRename(rename), let session = rename.peer.session_id {
-                let title = rename.input.currentEditor()?.string ?? rename.input.stringValue
-                if !title.trimmedWhitespace.isEmpty, title.unicodeScalars.count <= 128 {
-                    self.directoryRenameSheet = nil
-                    var action: [String: Any] = ["op":"rename_session", "hub":rename.authority.name,
-                        "harness":rename.peer.harness, "session_id":session, "title":title]
-                    if let authority = rename.authority.action_authority, let binding = rename.peer.local_binding {
-                        action["listener_id"] = rename.peer.listener_id
-                        action["expected_authority"] = authority.wireValue
-                        action["expected_binding"] = binding.wireValue
-                    }
-                    self.emit(action, from: .directory)
-                    return
+        case .visibility(let choice):
+            guard current.target.visibility == session.target.visibility,
+                  current.target.scopeGeneration == session.target.scopeGeneration else { return }
+            // This endpoint carries the visibility CAS generation, unlike the generic command.
+            var fields = directorySessionFields(current)
+            fields["op"] = "set_scope"
+            fields["scope"] = choice.rawValue
+            fields["expected_scope_generation"] = current.target.scopeGeneration
+            emit(fields, from: .directory)
+            updateDirectoryInspector()
+        case .attachment(let verb):
+            guard current.target.listenMode == session.target.listenMode else { return }
+            if hub.supports_remote_management == true, let authority = current.target.authority,
+               let command = action.controlCommand(for: current.target) {
+                emitControl(command, authority: authority, expectedBinding: current.target.binding.map { .bound($0) } ?? .absent, from: .directory)
+            } else {
+                // Legacy daemons still support local pin/unpin and stop.
+                var fields = directorySessionFields(current)
+                switch verb {
+                case .pin, .unpin:
+                    fields["op"] = "set_listen_mode"
+                    fields["listen_mode"] = verb == .pin ? "manual" : "auto"
+                case .stop:
+                    guard let id = peer.session_id else { return }
+                    fields["op"] = "unlisten_session"
+                    fields["session_id"] = id
+                    fields["harness"] = peer.harness
                 }
-                let error = "Title must contain 1 to 128 characters."
-                self.directoryRenameSheet?.validationError = error
+                emit(fields, from: .directory)
             }
-            // Re-present the editor with sheet-local validation or authority feedback.
-            if let window = self.directoryPanel { self.presentDirectoryRenameSheet(alert, for: window) }
         }
-        #if CITO_HEADLESS_ORACLE
-        if headless { presentOffscreenWorkspaceSheet(alert, finish: finish); return }
-        #endif
-        alert.beginSheetModal(for: window, completionHandler: finish)
     }
 
-    func messageAction(for peer: RemotePeer) -> (() -> Void)? {
-        guard peer.harness != "human" || peer.is_self_principal != true else { return nil }
-        return { [weak self] in
-            self?.openComposer(target: peer.scoped_id, hub: peer.hub ?? "", displayTarget: peer.display_address)
+    private func directorySessionFields(_ session: DirectorySession) -> [String: Any] {
+        var fields: [String: Any] = ["hub": session.target.id.hub, "listener_id": session.target.id.listenerID]
+        fields["expected_authority"] = session.target.authority?.wireValue
+        fields["expected_binding"] = session.target.binding?.wireValue as Any? ?? NSNull()
+        return fields
+    }
+
+    func canMessageDirectoryPeer(_ peer: RemotePeer) -> Bool {
+        peer.can_message ?? (peer.harness != "human" || peer.is_self_principal != true)
+    }
+
+    var showingCompactInspector: Bool {
+        activeDirectoryMode == .directory && workspaceView?.compactDirectory == true &&
+            workspaceView?.inspecting == true && selectedDirectoryPeer != nil
+    }
+
+    @discardableResult
+    func openDirectoryInspector() -> Bool {
+        guard activeDirectoryMode == .directory, selectedDirectoryPeer != nil, let root = workspaceView,
+              allowPanelKey("command-i", in: directoryPanel), !activityClearConfirm else { return false }
+        root.inspecting = true
+        layoutWorkspaceChrome()
+        directoryPanel?.recalculateKeyViewLoop()
+        let inspector = root.inspector
+        let entry: NSView = root.compactDirectory ? inspector.back : (inspector.title.isEditable ? inspector.title : inspector.copy)
+        entry.scrollToVisible(entry.bounds)
+        directoryPanel?.focusIfAvailable(entry)
+        return true
+    }
+
+    func backToDirectoryList() {
+        guard let root = workspaceView, allowPanelKey("escape", in: directoryPanel) else { return }
+        root.inspecting = false
+        layoutWorkspaceChrome()
+        directoryPanel?.recalculateKeyViewLoop()
+        directoryPanel?.focusIfAvailable(directoryTableView)
+        if let row = selectedDirectoryTableRow { directoryTableView?.scrollRowToVisible(row) }
+    }
+
+    func removeAddressFallback() {
+        workspaceView?.addressFallback.isHidden = true
+    }
+
+    func showAddressFallback(for peer: RemotePeer) {
+        selectDirectoryPeer(peer)
+        guard let field = workspaceView?.addressFallback else { return }
+        field.stringValue = peer.directoryCopyAddress
+        field.toolTip = "Could not copy automatically. Select and copy this address manually.\n\(peer.directoryCopyAddress)"
+        field.isHidden = false
+        updateDirectoryWarnings()
+        directoryPanel?.recalculateKeyViewLoop()
+        field.selectText(nil)
+    }
+
+    func updateDirectoryInspector() {
+        guard let root = workspaceView else { return }
+        let inspector = root.inspector
+        let session = selectedDirectoryPeer.flatMap(directorySession)
+        if inspector.owner != session?.owner {
+            if inspector.title.currentEditor() != nil { directoryPanel?.makeFirstResponder(nil) }
+            inspector.owner = session?.owner
+            inspector.baseline = session?.peer.title ?? ""
+            inspector.title.stringValue = inspector.baseline
+            removeAddressFallback()
+            inspector.contentView.scroll(to: .zero)
+        }
+        guard let session else {
+            inspector.copy.identifier = nil
+            return
+        }
+        let peer = session.peer
+        let live = currentDirectorySession(session.target.id) != nil
+        let actions = SessionActionBuilder.items(for: session.target)
+        let rename = actions.contains { $0.action == .rename }
+        if !inspector.titleChanged || inspector.titleText.utf8.elementsEqual(peer.title.utf8) {
+            if inspector.title.currentEditor() == nil, !inspector.title.stringValue.utf8.elementsEqual(peer.title.utf8) {
+                inspector.title.stringValue = peer.title
+            }
+            inspector.baseline = peer.title
+        }
+        inspector.title.isHidden = !rename && !inspector.titleChanged
+        inspector.title.isEditable = live && rename && !draftEditFenceActive
+        inspector.save.isHidden = inspector.title.isHidden
+        inspector.save.isEnabled = inspector.title.isEditable
+        inspector.save.pressed = { [weak self] in self?.commitDirectoryTitle() }
+        let visual = resolveHarnessVisual(peer.harness, harnesses: harnessMap)
+        let name = normalizedSessionTitle(peer.title, displayTitle: peer.display_title,
+            useAppTitle: peer.use_app_title, appName: visual.name)
+        inspector.heading.stringValue = name.isEmpty ? "Directory Inspector" : name
+        let copyID = NSUserInterfaceItemIdentifier("copy_dir:\(peer.directoryControlID)")
+        let address = peer.directoryCopyAddress
+        if inspector.copy.identifier != copyID || inspector.copy.toolTip?.utf8.elementsEqual(address.utf8) != true {
+            let font = NSFont.monospacedSystemFont(ofSize: CitoMetrics.supportingText, weight: .medium)
+            let display = compactAddressLabel(showDirectoryRowHub ? address : peer.display_address,
+                                              maxWidth: 220, font: font, paddingX: 11)
+            inspector.copy.identifier = copyID
+            inspector.copy.label.font = font
+            inspector.copy.clearFeedback(title: display, accessibilityLabel: "Copy address")
+            inspector.copy.toolTip = address
+            inspector.copy.reservedTitles = [(display, "doc.on.doc"), ("✓ Copied", nil)]
+        }
+        inspector.copy.isEnabled = live && !peer.directoryCopyAddress.isEmpty
+        inspector.copy.showFeedback(key: peer.copyFeedbackKey)
+        inspector.copy.pressed = { [weak self, weak inspector] in
+            guard let self, let current = currentDirectorySession(session.target.id), current.owner == session.owner,
+                  selectedDirectoryPeer?.directoryControlID == peer.directoryControlID else { return }
+            copyPeer(current.peer, control: inspector?.copy)
+        }
+        let visible = actions.filter { if case .visibility = $0.action { return true }; return false }
+        var selected: MenuControl?
+        for (choice, button) in zip(SessionVisibility.allCases, inspector.visibility.subviews.compactMap { $0 as? MenuControl }) {
+            let item = visible.first { $0.action == .visibility(choice) }
+            button.isEnabled = live && item != nil
+            if session.target.visibility == choice { selected = button }
+            button.pressed = { [weak self] in self?.performDirectoryAction(.visibility(choice), session: session) }
+        }
+        inspector.visibility.select(selected)
+        inspector.visibilityLabel.isHidden = selected == nil
+        inspector.visibility.isHidden = selected == nil
+        for (button, verb) in [(inspector.pin, peer.listen_mode == "manual" ? ControlCommand.AttachmentAction.unpin : .pin),
+                               (inspector.stop, .stop)] {
+            let action = SessionActionBuilder.Action.attachment(verb)
+            button.isHidden = !actions.contains { $0.action == action }
+            button.isEnabled = live
+            if button === inspector.pin {
+                let title = verb == .pin ? "Pin Session" : "Unpin Session"
+                if button.label.stringValue != title { button.clearFeedback(title: title, accessibilityLabel: title) }
+            }
+            button.pressed = { [weak self] in self?.performDirectoryAction(action, session: session) }
+        }
+        let hub = session.owner.hub
+        let state = hubManagement[hub.name].flatMap { $0.authority == session.target.authority ? $0 : nil }
+        let explicit = state?.grants.map { grants in
+            grants.contains { grant in
+                grant.listener_id.utf8.elementsEqual(peer.listener_id.utf8) &&
+                    (grant.kind == .hosted || (grant.host_id != nil &&
+                        OptionalOpaqueString(wrappedValue: grant.host_id) == .init(wrappedValue: peer.host_id)))
+            }
+        } ?? peer.trusted_manager
+        let policy = state?.policy ?? hub.management_policy
+        let grant = explicit.map { $0 ? "Granted" : "Not granted" } ?? "Unknown"
+        let effective: String
+        switch policy {
+        case .off: effective = "Off — management blocked"
+        case .allow: effective = "Allow — approval not required"
+        case .ask:
+            effective = explicit == true ? "Ask — explicit grant bypasses approval" :
+                (explicit == false ? "Ask — approval required" : "Ask — depends on the explicit grant")
+        case nil: effective = "Unknown"
+        }
+        inspector.trust.stringValue = "Trusted Manager\nExplicit grant: \(grant)\nEffective Hub policy: \(effective)"
+        inspector.checkTrust.isHidden = peer.can_manage_trust != true || hub.can_manage_trust != true || session.target.authority == nil
+        inspector.checkTrust.isEnabled = live && session.target.authority.map {
+            !isManagementPending(.sessionGrants, authority: $0)
+        } == true
+        inspector.checkTrust.pressed = { [weak self] in
+            guard let self, let current = currentDirectorySession(session.target.id), current.owner == session.owner,
+                  let authority = current.target.authority, !isManagementPending(.sessionGrants, authority: authority) else { return }
+            requestSessionGrants(authority: authority, from: .directory)
+            updateDirectoryInspector()
+        }
+    }
+
+    func commitDirectoryTitle() {
+        guard !draftEditFenceActive, let inspector = workspaceView?.inspector, let owner = inspector.owner,
+              let current = currentDirectorySession(owner.id), current.owner == owner,
+              current.target.canRename, inspector.titleChanged,
+              (inspector.title.currentEditor() as? NSTextInputClient)?.hasMarkedText() != true else { return }
+        let title = inspector.titleText
+        guard !title.trimmedWhitespace.isEmpty, title.unicodeScalars.count <= 128 else {
+            showDirectoryActionError("Title must contain 1 to 128 characters.")
+            return
+        }
+        if current.owner.hub.supports_remote_management == true, let authority = current.target.authority {
+            emitControl(.node(listenerID: owner.id.listenerID, action: .rename(title: title)), authority: authority,
+                        expectedBinding: current.target.binding.map { .bound($0) } ?? .absent, from: .directory)
+        } else if let session = current.peer.session_id {
+            var fields: [String: Any] = ["op": "rename_session", "hub": owner.id.hub,
+                "harness": current.peer.harness, "session_id": session, "title": title]
+            if let authority = current.target.authority, let binding = current.target.binding {
+                fields["listener_id"] = owner.id.listenerID
+                fields["expected_authority"] = authority.wireValue
+                fields["expected_binding"] = binding.wireValue
+            } else if current.target.authority != nil { return }
+            emit(fields, from: .directory)
         }
     }
 

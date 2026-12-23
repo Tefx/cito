@@ -227,10 +227,6 @@ extension Companion {
     func syncLiveDraftEditors(only ending: NSTextField? = nil) {
         guard !draftEditFenceActive else { return }
         if ending == nil || ending === renameField, let text = renameField?.currentEditor()?.string { sessionRenameDraft?.text = text }
-        if let field = directoryRenameSheet?.input, ending == nil || ending === field, let editor = field.currentEditor(),
-           (editor as? NSTextInputClient)?.hasMarkedText() != true, !editor.string.utf8.elementsEqual(field.stringValue.utf8) {
-            field.stringValue = editor.string
-        }
         if let field = composerInputField, ending == nil || ending === field, let editor = field.currentEditor(),
            (editor as? NSTextInputClient)?.hasMarkedText() != true, !editor.string.utf8.elementsEqual(field.stringValue.utf8) {
             field.stringValue = editor.string
@@ -253,11 +249,9 @@ extension Companion {
     var hasUnsavedDrafts: Bool {
         sessionRenameDraft.map { !(renameField?.currentEditor()?.string ?? $0.text).utf8.elementsEqual($0.initialTitle.utf8) } == true ||
             (renameField?.currentEditor() as? NSTextInputClient)?.hasMarkedText() == true ||
-            directoryRenameSheet.map { rename in
-                let editor = rename.input.currentEditor()
-                return !(editor?.string ?? rename.input.stringValue).utf8.elementsEqual(rename.peer.title.utf8) ||
-                    (editor as? NSTextInputClient)?.hasMarkedText() == true
-            } == true ||
+            (directoryVisible && activeDirectoryMode == .directory &&
+                (workspaceView?.inspector.titleChanged == true ||
+                    (workspaceView?.inspector.title.currentEditor() as? NSTextInputClient)?.hasMarkedText() == true)) ||
             hasUnsavedComposerText ||
             !liveSettingsDrafts.isEmpty || hubForm.hasUnsavedDraft ||
             hostNameEditor.draft != nil || hostPort.draft.map { $0 != settings?.host_hub.port.description } == true ||
@@ -379,14 +373,11 @@ extension Companion {
             sessionRenameDraft?.text = field.stringValue
             return
         }
-        if let field = obj.object as? NSTextField, field === directoryRenameSheet?.input {
-            if directoryRenameSheet?.validationError != nil {
-                directoryRenameSheet?.validationError = nil
-                refreshDirectoryRenameSheet()
-            }
-            return
+        if let field = obj.object as? NSTextField, field === composerInputField {
+            captureDockedComposerDraft()
+            reconcileComposerDraftEdit()
+            updateDirectoryWarnings()
         }
-        if let field = obj.object as? NSTextField, field === composerInputField { reconcileComposerDraftEdit() }
         if let field = obj.object as? NSTextField, field.identifier?.rawValue == "host_hub_port" {
             editHostPort(field.stringValue)
         }

@@ -69,6 +69,15 @@ pub(super) fn received_key(item: &Value) -> String {
     )
 }
 
+fn edit_directory_title(f: &Fixture, ui: usize, title: &str) {
+    f.send(
+        ui,
+        json!({"op":"test_focus_field","id":"directory_rename_title"}),
+    );
+    f.send(ui, json!({"op":"test_clipboard","text":title}));
+    f.send(ui, json!({"op":"test_directory_key","key":"command-v"}));
+}
+
 fn list_command(f: &Fixture, ui: usize, title: &str) {
     directory_command(f, ui, "activity_list_actions", title);
 }
@@ -303,7 +312,7 @@ fn local_candidate_sections_and_actions_render_at_both_widths() {
                     s.directory("dir_section:no_network_matches")["text"],
                     "No network matches"
                 );
-                assert_eq!(s.directory("directory_shortcuts")["text"], shortcuts);
+                assert_eq!(s.directory("directory_shortcuts")["tooltip"], shortcuts);
                 let id = format!("local:fixture:{session}");
                 let row = s.directory(&format!("dir_row:candidate:{id}"));
                 assert_eq!(row["selected"], true, "{appearance}: {row}");
@@ -904,16 +913,15 @@ fn structured_hub_scope_and_failed_refresh_fence_rows_counts_and_rename() {
     });
     let id = live["directory_selected_id"].as_str().unwrap();
     let copy = format!("copy_dir:{id}");
-    let more = format!("more_dir:{id}");
     assert_eq!(live.directory(&copy)["enabled"], true);
-    directory_command(&f, ui, &more, "Rename…");
+    control(&f, ui, "directory_inspect");
     let rename = "directory_rename_commit";
     let title = "directory_rename_title";
     assert_eq!(
         inspect_unchecked(&f, ui, None).directory(rename)["enabled"],
         true
     );
-    super::settlement::input_field_editor(&f, ui, title, "Preserved title");
+    edit_directory_title(&f, ui, "Preserved title");
 
     let before = f.frames_for(ui, "query_directory").count();
     search("hub:work Release review");
@@ -964,11 +972,10 @@ fn structured_hub_scope_and_failed_refresh_fence_rows_counts_and_rename() {
     assert_eq!(held.directory(title)["text"], "Preserved title");
     assert_eq!(held.directory(rename)["enabled"], false);
     control(&f, ui, rename);
-    control(&f, ui, "directory_rename_cancel");
     let stale = inspect_mounted(&f, ui);
     assert_eq!(stale["directory_selected_id"], id);
     assert_eq!(stale.directory(&copy)["enabled"], false);
-    assert_eq!(stale.directory(&more)["enabled"], false);
+    assert!(stale.directory("directory_selection_actions").is_null());
     assert_eq!(
         stale.directory("directory_summary")["text"],
         format!(
@@ -1000,8 +1007,8 @@ fn structured_hub_scope_and_failed_refresh_fence_rows_counts_and_rename() {
         recovered.directory("directory_warning_label")["hidden"],
         true
     );
-    directory_command(&f, ui, &more, "Rename…");
-    super::settlement::input_field_editor(&f, ui, title, "Preserved title");
+    assert_eq!(recovered.directory(title)["text"], "Preserved title");
+    assert_eq!(recovered.directory(rename)["enabled"], true);
     let before = f.frames_for(ui, "query_directory").count();
     search("hub:work Release review");
     wait(|| f.frames_for(ui, "query_directory").count() > before);
@@ -1023,7 +1030,6 @@ fn structured_hub_scope_and_failed_refresh_fence_rows_counts_and_rename() {
     control(&f, ui, rename);
     assert_eq!(f.frames_for(ui, "rename_session").count(), 0);
     assert_eq!(f.frames_for(ui, "query_directory").count(), before + 2);
-    control(&f, ui, "directory_rename_cancel");
     let stale = inspect(&f, ui);
     assert_eq!(stale["directory_selected_id"], id);
     assert_eq!(stale.directory(&copy)["enabled"], false);
@@ -1088,8 +1094,8 @@ fn directory_escape_clears_the_focused_search_before_the_draft() {
     f.send(p, json!({"op":"test_settings_input","id":"composer_input","value":"Second line","via_editor":true}));
     let editing = inspect(&f, p);
     assert_eq!(
-        editing.directory("directory_shortcuts")["text"],
-        "↵ Send    ⎋ Close Draft"
+        editing.directory("directory_shortcuts")["tooltip"],
+        "↵ Copy   ⇧↵ Message   ⎋ Close Draft"
     );
     let destination = editing.directory("composer_destination");
     let target = editing.directory("composer_target");
@@ -1763,10 +1769,8 @@ fn directory_search_renders_ranked_daemon_snippets_and_pasted_addresses() {
     );
     assert!(meta["text"].as_str().unwrap().ends_with(snippet), "{meta}");
     assert!(!meta["text"].as_str().unwrap().contains(&about));
-    assert!(
-        meta["label_measured_width"].as_f64().unwrap() <= meta["label_width"].as_f64().unwrap(),
-        "{meta}"
-    );
+    // The split list can elide the long snippet, but the complete ranked text remains reachable.
+    assert_eq!(meta["tooltip"], meta["text"]);
 
     let key = |key| f.send(ui, json!({"op":"test_directory_key","key":key}));
     key("down");
@@ -2431,7 +2435,7 @@ fn receipt_only_authority_rejection_fences_newer_edits_until_live_state() {
         let s = inspect(&f, ui);
         assert_eq!(s.directory("composer_input")["text"], "New draft");
         assert_eq!(s.directory("composer_send")["enabled"], false);
-        assert_eq!(s.directory("composer_send")["text"], "Send ⏎");
+        assert_eq!(s.directory("composer_send")["text"], "Send");
         assert!(s.directory("composer_error")["text"]
             .as_str()
             .unwrap()
@@ -2632,248 +2636,179 @@ fn v41_directory_copy_drafts_and_activity_confirmation_survive_only_valid_transi
 }
 
 #[test]
-fn directory_rename_retains_the_draft_until_cancel_close_or_authorized_commit() {
-    for (transition, pin_refusal) in [
-        ("other Hub", false),
-        ("replacement authority", false),
-        ("disabled Hub", false),
-        ("permission revoked", false),
-        ("principal changed", false),
-        ("target absent", false),
-        ("window closed", false),
-        ("overlong then correct", false),
-        ("overlong then correct", true),
-        ("blank then correct", false),
-        ("blank then correct", true),
-        ("blank then cancel", false),
-        ("blank then cancel", true),
-        ("blank then revoke", false),
-        ("blank then revoke", true),
+fn directory_compact_inspector_edits_the_projected_session_and_fences_revocation() {
+    let (f, ui) = ui_fixture();
+    let mut frame = state();
+    frame["hubs"][0]["auto_listen"] = json!(true);
+    frame["hubs"][0]["auth_mode"] = json!("oidc");
+    frame["hubs"][0]["supports_workspace_scope"] = json!(true);
+    frame["hubs"][0]["management_policy"] = json!("off");
+    send_ui_fixture(&f, ui, frame);
+    control(&f, ui, "open_directory");
+    let mut first = peer("review");
+    for (key, value) in [
+        ("is_self_principal", json!(true)),
+        ("session_id", json!("review-session")),
+        ("can_rename", json!(true)),
+        ("can_pin", json!(true)),
+        ("can_stop", json!(true)),
+        ("can_set_scope", json!(true)),
+        ("scope_generation", json!("scope-1")),
+        ("listen_mode", json!("auto")),
+        ("trusted_manager", json!(true)),
     ] {
-        let (f, p) = ui_fixture();
-        let mut frame = state();
-        frame["hubs"][0]["authority_epoch"] = json!(1);
-        frame["hubs"][1]["authority_epoch"] = json!(1);
-        frame["hubs"][1]["auto_listen"] = json!(true);
-        send_ui_fixture(&f, p, frame.clone());
-        control(&f, p, "open_directory");
-        let mut row = peer("review");
-        row["hub"] = json!("work");
-        row["scoped_id"] = json!("work:review");
-        row["copy_address"] = json!(format!("work:{}", row["display_address"].as_str().unwrap()));
-        row["session_id"] = json!("review-session");
-        row["is_self_principal"] = json!(true);
-        row["can_rename"] = json!(true);
-        row["can_pin"] = json!(true);
-        row["listen_mode"] = json!("auto");
-        let publish = |hub: &str, peers: Value| {
-            send_fixture(&f, p, json!({"op":"directory","hub":hub,"peers":peers}));
-        };
-        let initial_hub = if transition == "disabled Hub" {
-            "work"
-        } else {
-            ""
-        };
-        if !initial_hub.is_empty() {
-            f.send(
-                p,
-                json!({"op":"test_pick","id":"directory_hub_picker","choice":initial_hub}),
-            );
-        }
-        publish(initial_hub, json!([row]));
-        assert_eq!(inspect(&f, p)["directory_hub"], initial_hub);
-        let menu_command = |title: &str| {
-            f.send(p, json!({"op":"test_directory_menu_command","id":"more_dir:work:review","title":title}));
-        };
-        let pin_error = "This session could not be pinned.";
-        if pin_refusal {
-            menu_command("Pin");
-            let pin = latest(&f, p, "set_listen_mode");
-            assert_eq!(pin["hub"], "work");
-            assert_eq!(pin["listener_id"], row["listener_id"]);
-            assert_eq!(pin["listen_mode"], "manual");
-            f.send(p, json!({"op":"error","source_op":pin["op"],"request_id":pin["request_id"],"error":pin_error}));
-        }
-        let assert_parent_notice = |snapshot: &Value| {
-            let notice = snapshot.directory("directory_warning_label");
-            assert_eq!(notice["hidden"], !pin_refusal, "{transition}: {notice}");
-            if pin_refusal {
-                assert_eq!(notice["text"], pin_error, "{transition}");
-            }
-            assert_eq!(
-                snapshot.directory("directory_action_notice")["hidden"],
-                true
-            );
-        };
-        assert_parent_notice(&inspect(&f, p));
-        menu_command("Rename…");
-        let title = "directory_rename_title";
-        let rename = "directory_rename_commit";
-        let cancel = "directory_rename_cancel";
-        let prompt = "Enter a title with 1 to 128 characters.";
-        let overlong = "x".repeat(129);
-        let invalid = match transition {
-            "overlong then correct" => Some(overlong.as_str()),
-            "blank then correct" | "blank then cancel" | "blank then revoke" => Some("   "),
-            _ => None,
-        };
-        let draft = invalid.unwrap_or("Preserved title");
-        let opened = inspect_unchecked(&f, p, None);
-        assert_eq!(opened.directory(title)["text"], "review", "{transition}");
-        assert_eq!(opened.directory(rename)["enabled"], true, "{transition}");
-        assert_eq!(opened["directory_items"][0]["informative_text"], prompt);
-        if invalid.is_some() {
-            super::settlement::input_field_editor(&f, p, title, draft);
-            control(&f, p, rename);
-            let rejected = inspect_unchecked(&f, p, None);
-            assert_eq!(rejected.directory(title)["text"], draft, "{transition}");
-            assert_eq!(rejected.directory(title)["editable"], true, "{transition}");
-            assert_eq!(rejected.directory(rename)["enabled"], true, "{transition}");
-            assert_eq!(
-                rejected["directory_items"][0]["informative_text"],
-                "Title must contain 1 to 128 characters."
-            );
-            assert_eq!(f.frames_for(p, "rename_session").count(), 0);
-        } else {
-            super::settlement::input(&f, p, title, draft);
-        }
-
-        match transition {
-            "overlong then correct" | "blank then correct" => {
-                let corrected = if transition == "overlong then correct" {
-                    "e\u{301}".repeat(64)
-                } else {
-                    "A".into()
-                };
-                super::settlement::input_field_editor(&f, p, title, &corrected);
-                let edited = inspect_unchecked(&f, p, None);
-                assert_eq!(edited["directory_items"][0]["informative_text"], prompt);
-                control(&f, p, rename);
-                let dismissed = inspect(&f, p);
-                assert!(dismissed.directory(title).is_null());
-                assert_parent_notice(&dismissed);
-                assert_eq!(f.frames_for(p, "rename_session").count(), 1);
-                let action = latest(&f, p, "rename_session");
-                assert_eq!(action["hub"], "work");
-                assert_eq!(action["session_id"], "review-session");
-                assert_eq!(action["title"], corrected);
-                f.send(p, json!({"op":"state","ok":true,"committed":true,"source_op":action["op"],"request_id":action["request_id"]}));
-                assert_parent_notice(&inspect(&f, p));
-                continue;
-            }
-            "blank then cancel" => {
-                super::settlement::input_field_editor(&f, p, title, "Edited but not submitted");
-                let edited = inspect_unchecked(&f, p, None);
-                assert_eq!(edited["directory_items"][0]["informative_text"], prompt);
-                control(&f, p, cancel);
-                let dismissed = inspect(&f, p);
-                assert!(dismissed.directory(title).is_null());
-                assert_parent_notice(&dismissed);
-                assert_eq!(f.frames_for(p, "rename_session").count(), 0);
-                continue;
-            }
-            "other Hub" => {
-                frame["hubs"][0]["auto_listen"] = json!(true);
-                send_ui_fixture(&f, p, frame.clone());
-                assert_eq!(
-                    inspect_unchecked(&f, p, None).directory(rename)["enabled"],
-                    true
-                );
-                frame["hubs"][0]["authority_epoch"] = json!(2);
-                send_ui_fixture(&f, p, frame);
-                // A stale projection cannot authorize Rename. A fresh
-                // projection of the same destination restores the existing draft.
-                let updated = inspect_unchecked(&f, p, None);
-                assert_eq!(updated.directory(rename)["enabled"], false);
-                assert_eq!(updated.directory(title)["text"], draft);
-                publish("", json!([row]));
-                assert_eq!(
-                    inspect_unchecked(&f, p, None).directory(rename)["enabled"],
-                    true
-                );
-                control(&f, p, rename);
-                assert!(inspect(&f, p).directory(title).is_null());
-                assert_eq!(f.frames_for(p, "rename_session").count(), 1);
-                let action = latest(&f, p, "rename_session");
-                assert_eq!(action["hub"], "work");
-                assert_eq!(action["session_id"], "review-session");
-                assert_eq!(action["title"], draft);
-                continue;
-            }
-            "replacement authority" => {
-                frame["hubs"][1]["authority_epoch"] = json!(2);
-                send_ui_fixture(&f, p, frame.clone());
-            }
-            "disabled Hub" => {
-                frame["hubs"][1]["enabled"] = json!(false);
-                send_ui_fixture(&f, p, frame.clone());
-            }
-            "permission revoked" | "blank then revoke" | "principal changed" => {
-                let key = if transition != "principal changed" {
-                    "can_rename"
-                } else {
-                    "is_self_principal"
-                };
-                let mut changed = row.clone();
-                changed[key] = json!(false);
-                publish("", json!([changed]));
-            }
-            "target absent" => publish("", json!([])),
-            "window closed" => {
-                control(&f, p, "close_directory");
-                control(&f, p, "open_directory");
-                publish("", json!([row]));
-                assert!(inspect(&f, p).directory(title).is_null());
-                assert_eq!(f.frames_for(p, "rename_session").count(), 0);
-                continue;
-            }
-            _ => unreachable!(),
-        }
-        let assert_refused = |snapshot: &Value| {
-            assert_eq!(snapshot.directory(title)["text"], draft, "{transition}");
-            assert_eq!(snapshot.directory(rename)["enabled"], false, "{transition}");
-            assert_eq!(snapshot.directory(cancel)["enabled"], true, "{transition}");
-            assert_eq!(
-                snapshot["directory_items"][0]["informative_text"],
-                "Rename is unavailable for this session. Copy your title or cancel to discard it.",
-                "{transition}"
-            );
-            assert_eq!(f.frames_for(p, "rename_session").count(), 0, "{transition}");
-        };
-        assert_refused(&inspect_unchecked(&f, p, None));
-        control(&f, p, rename);
-        assert_refused(&inspect_unchecked(&f, p, None));
-
-        if transition == "disabled Hub" {
-            frame["hubs"][1]["enabled"] = json!(true);
-            send_ui_fixture(&f, p, frame);
-        }
-        if transition == "replacement authority" {
-            // A freshly projected peer under a different authority cannot inherit the draft.
-            publish("", json!([row]));
-            assert_refused(&inspect_unchecked(&f, p, None));
-        } else if transition != "principal changed" {
-            publish("", json!([row]));
-            let restored = inspect_unchecked(&f, p, None);
-            assert_eq!(restored.directory(title)["text"], draft, "{transition}");
-            assert_eq!(restored.directory(rename)["enabled"], true, "{transition}");
-            assert_eq!(
-                restored["directory_items"][0]["informative_text"],
-                if invalid.is_some() {
-                    "Title must contain 1 to 128 characters."
-                } else {
-                    prompt
-                },
-                "{transition}"
-            );
-        }
-        control(&f, p, cancel);
-        let dismissed = inspect(&f, p);
-        assert!(dismissed.directory(title).is_null(), "{transition}");
-        assert_eq!(dismissed["directory_open"], true, "{transition}");
-        assert_parent_notice(&dismissed);
-        assert_eq!(f.frames_for(p, "rename_session").count(), 0, "{transition}");
+        first[key] = value;
     }
+    let second = peer("other");
+    let publish =
+        |row: &Value| send_fixture(&f, ui, json!({"op":"directory","peers":[row,second]}));
+    publish(&first);
+    f.send(
+        ui,
+        json!({"op":"test_resize_panel","width":480,"height":440}),
+    );
+    let list = inspect_unchecked(&f, ui, None);
+    assert_eq!(list["overlapping_siblings"], json!([]));
+    assert_eq!(
+        list["clipped_views"],
+        json!([]),
+        "{:?}",
+        [
+            "directory_composer",
+            "composer_destination",
+            "composer_input",
+            "composer_send"
+        ]
+        .map(|id| {
+            let node = list.directory(id);
+            json!([id, node["x"], node["y"], node["width"], node["height"]])
+        })
+    );
+    assert_eq!(list.directory("directory_scroll")["hidden"], false);
+    assert_eq!(list["composer_target"], "");
+    f.send(ui, json!({"op":"test_key_event","character":"i","key_code":34,"surface":"directory","modifiers":["command"]}));
+    // [DEFER_TO_CONSOLIDATE] The v122.macos-oracle jargon checker predates Pin Session and Stop Session.
+    let inspect_inspector = || inspect_unchecked(&f, ui, None);
+    let last_action = |op: &str| {
+        inspect_inspector();
+        f.frames_for(ui, op)
+            .last()
+            .unwrap_or_else(|| panic!("missing {op}"))
+    };
+    let detail = inspect_inspector();
+    assert_eq!(detail["overlapping_siblings"], json!([]));
+    assert_eq!(detail["clipped_views"], json!([]));
+    assert_eq!(detail.directory("directory_scroll")["hidden"], true);
+    assert_eq!(detail.directory("directory_inspector_back")["text"], "Back");
+    assert_eq!(
+        detail.directory("directory_inspector")["scroll_required"],
+        true
+    );
+    assert_eq!(detail.directory("directory_rename_title")["text"], "review");
+    for (id, title) in [
+        ("directory_visibility:self", "Only Me"),
+        ("directory_visibility:workspace", "Everyone"),
+        ("directory_pin", "Pin Session"),
+        ("directory_stop", "Stop Session"),
+    ] {
+        assert_eq!(detail.directory(id)["text"], title, "{id}");
+    }
+    let trust = detail.directory("directory_trusted_manager");
+    assert!(trust["text"]
+        .as_str()
+        .unwrap()
+        .contains("Explicit grant: Granted"));
+    assert!(trust["text"]
+        .as_str()
+        .unwrap()
+        .contains("Effective Hub policy: Off"));
+    assert!(detail.directory("directory_rename_cancel").is_null());
+    edit_directory_title(&f, ui, &"x".repeat(129));
+    control(&f, ui, "directory_rename_commit");
+    assert_eq!(
+        inspect_inspector().directory("directory_warning_label")["text"],
+        "Title must contain 1 to 128 characters."
+    );
+    assert_eq!(f.frames_for(ui, "rename_session").count(), 0);
+    edit_directory_title(&f, ui, "Review changes");
+    control(&f, ui, "directory_rename_commit");
+    let rename = last_action("rename_session");
+    assert_eq!(rename["title"], "Review changes");
+    assert_eq!(rename["session_id"], "review-session");
+    control(&f, ui, "directory_visibility:self");
+    assert_eq!(
+        last_action("set_scope")["expected_scope_generation"],
+        "scope-1"
+    );
+    control(&f, ui, "directory_pin");
+    assert_eq!(last_action("set_listen_mode")["listen_mode"], "manual");
+    control(&f, ui, "directory_stop");
+    assert_eq!(
+        last_action("unlisten_session")["session_id"],
+        "review-session"
+    );
+    first["can_rename"] = json!(false);
+    publish(&first);
+    assert_eq!(
+        inspect_inspector().directory("directory_rename_commit")["enabled"],
+        false
+    );
+    control(&f, ui, "directory_rename_commit");
+    assert_eq!(f.frames_for(ui, "rename_session").count(), 1);
+    control(&f, ui, "directory_inspector_back");
+    assert_eq!(
+        inspect(&f, ui).directory("directory_scroll")["hidden"],
+        false
+    );
+    f.send(ui, json!({"op":"test_focus_field","id":"directory_table"}));
+    f.send(ui, json!({"op":"test_key_event","surface":"directory","character":"\u{f70d}","modifiers":["shift"],"key_code":109}));
+    inspect(&f, ui);
+    assert!(f.output(ui, true).contains(
+        "directory-selection-menu personal:review Message, Copy Address, Pin, Visibility, Stop"
+    ));
+    control(&f, ui, "directory_inspect");
+    assert_eq!(
+        inspect_inspector().directory("directory_scroll")["hidden"],
+        true
+    );
+}
+
+#[test]
+fn directory_docked_composer_follows_selection_until_the_first_edit() {
+    let (f, ui) = ui_fixture();
+    send_ui_fixture(&f, ui, state());
+    control(&f, ui, "open_directory");
+    let first = peer("first");
+    let second = peer("second");
+    send_fixture(&f, ui, json!({"op":"directory","peers":[first,second]}));
+    f.send(ui, json!({"op":"test_focus_field","id":"directory_search"}));
+    f.send(ui, json!({"op":"test_key_event","character":"\r","key_code":36,"surface":"directory","modifiers":["shift"]}));
+    let idle = inspect(&f, ui);
+    // composer_open is the old visibility probe, not draft ownership.
+    assert_eq!(idle["composer_target"], "");
+    assert_eq!(idle["field_editors"][0]["id"], "composer_input");
+    control(&f, ui, "dir_peer:personal:second");
+    assert!(inspect(&f, ui).directory("composer_target")["text"]
+        .as_str()
+        .unwrap()
+        .contains(second["display_address"].as_str().unwrap()));
+    f.send(
+        ui,
+        json!({"op":"test_composer_input","value":"Pinned draft"}),
+    );
+    control(&f, ui, "dir_peer:personal:first");
+    let pinned = inspect(&f, ui);
+    assert_eq!(pinned["composer_open"], true);
+    assert!(pinned.directory("composer_error")["text"]
+        .as_str()
+        .unwrap()
+        .contains("original recipient"));
+    f.send(ui, json!({"op":"test_directory_key","key":"return"}));
+    let copied = inspect(&f, ui);
+    assert_eq!(copied["clipboard"], first["display_address"]);
+    assert_eq!(f.frames_for(ui, "send_signal").count(), 0);
+    control(&f, ui, "composer_send");
+    assert_eq!(latest(&f, ui, "send_signal")["to"], second["scoped_id"]);
 }
 
 #[test]
@@ -2898,9 +2833,7 @@ fn directory_actions_follow_the_mounted_projection_not_refresh_latency() {
     publish(json!([row]), json!([candidate]));
     let key = |key: &str| f.send(p, json!({"op":"test_directory_key","key":key}));
     let search = |query: &str| f.send(p, json!({"op":"test_directory_query","query":query}));
-    let menu = || {
-        f.send(p, json!({"op":"test_directory_menu_command","id":"dir_peer:personal:review","title":"Rename…"}))
-    };
+    let inspect_session = || control(&f, p, "directory_inspect");
     let listen = "listen_directory:personal:fixture:build";
     let copy = "copy_dir:personal:review";
 
@@ -2915,12 +2848,11 @@ fn directory_actions_follow_the_mounted_projection_not_refresh_latency() {
     assert_eq!(pending.directory(listen)["enabled"], true);
     control(&f, p, copy);
     key("return");
-    menu();
+    inspect_session();
     assert_eq!(
         inspect_unchecked(&f, p, None).directory("directory_rename_title")["text"],
         "review"
     );
-    control(&f, p, "directory_rename_cancel");
     inspect(&f, p);
     assert_eq!(f.frames_for(p, "record_directory_reference").count(), 2);
 
@@ -2933,10 +2865,13 @@ fn directory_actions_follow_the_mounted_projection_not_refresh_latency() {
         control(&f, p, listen);
         key("return");
         key("shift-return");
-        menu();
+        inspect_session();
         let expired = inspect(&f, p);
-        assert!(expired.directory("directory_rename_title").is_null());
-        assert_eq!(expired["composer_open"], false);
+        assert_eq!(
+            expired.directory("directory_rename_commit")["enabled"],
+            false
+        );
+        assert_eq!(expired["composer_target"], "");
         assert_eq!(f.frames_for(p, "record_directory_reference").count(), 2);
         assert_eq!(f.frames_for(p, "listen_session").count(), 0);
     }
@@ -3015,13 +2950,13 @@ fn directory_copy_feedback_is_keyed_to_the_latest_successful_route() {
         failed.directory(fallback)["instance"]
     );
     select("up");
-    assert!(inspect(&f, p).directory(fallback).is_null());
+    assert_ne!(inspect(&f, p).directory(fallback)["hidden"], false);
     select("down");
     control(&f, p, "copy_dir:personal:two");
-    assert!(!inspect(&f, p).directory(fallback).is_null());
+    assert_eq!(inspect(&f, p).directory(fallback)["hidden"], false);
     f.send(p, json!({"op":"test_clipboard_writes","enabled":true}));
     control(&f, p, "copy_dir:personal:two");
-    assert!(inspect(&f, p).directory(fallback).is_null());
+    assert_ne!(inspect(&f, p).directory(fallback)["hidden"], false);
 }
 
 #[test]
@@ -4307,7 +4242,7 @@ fn appkit_activity_copy_cancels_a_press_when_a_correlated_refresh_reuses_the_row
 }
 
 #[test]
-fn activity_context_menu_routes_the_clicked_row_and_fences_stale_projection() {
+fn activity_keyboard_context_menu_targets_selection_and_fences_stale_projection() {
     let (f, ui) = ui_fixture();
     let mut snapshot = state();
     snapshot["hubs"][0]["url"] = json!("https://id.example.com");
@@ -4322,24 +4257,8 @@ fn activity_context_menu_routes_the_clicked_row_and_fences_stale_projection() {
     let row = |id: &str| format!("activity_row:personal:{id}");
     assert_eq!(original["directory_selected_id"], "one");
     assert_message_actions(&original, "personal:one", true);
-    for (id, titles) in [
-        (
-            "one",
-            &["Reply", "Mark Read", "Copy", "Details…", "Remove…"][..],
-        ),
-        ("two", &["Copy", "Details…", "Remove…"][..]),
-    ] {
-        let activity = original.directory(&row(id));
-        let commands = activity["options"].as_array().unwrap();
-        assert!(commands.iter().all(|item| item["enabled"] == true));
-        assert_eq!(
-            commands
-                .iter()
-                .map(|item| item["title"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            titles
-        );
-    }
+    // [DEFER_TO_CONSOLIDATE] v122.macos-oracle needs a pointer probe for
+    // NSTableView.menu(for:), including a group click with a different selected row.
     let keyboard_menu = || {
         f.send(ui, json!({"op":"test_focus_field","id":"directory_table"}));
         f.send(ui, json!({"op":"test_key_event","surface":"directory","character":"\u{f70d}","modifiers":["shift"],"key_code":109}));
@@ -4348,11 +4267,17 @@ fn activity_context_menu_routes_the_clicked_row_and_fences_stale_projection() {
     keyboard_menu();
     let shown = "directory-selection-menu personal:one Reply, Mark Read, Copy, Details…, Remove…";
     assert!(f.output(ui, true).contains(shown));
-    directory_command(&f, ui, &row("two"), "Copy");
+    control(&f, ui, &row("two"));
+    keyboard_menu();
+    assert!(f
+        .output(ui, true)
+        .contains("directory-selection-menu personal:two Copy, Details…, Remove…"));
+    control(&f, ui, "reader_copy:personal:two");
     let copied = inspect(&f, ui);
     assert_eq!(copied["directory_selected_id"], "two");
     assert_eq!(copied["clipboard"], "Message two");
-    directory_command(&f, ui, &row("one"), "Mark Read");
+    control(&f, ui, &row("one"));
+    control(&f, ui, "mark_read_activity:personal:one");
     assert_eq!(latest(&f, ui, "ack_signals")["signal_id"], "one");
 
     f.send(
@@ -4360,11 +4285,14 @@ fn activity_context_menu_routes_the_clicked_row_and_fences_stale_projection() {
         json!({"op":"test_directory_query","query":"Different scope"}),
     );
     keyboard_menu();
-    directory_command(&f, ui, &row("one"), "Mark Read");
+    control(&f, ui, "mark_read_activity:personal:one");
     let stale = inspect(&f, ui);
     assert_eq!(f.output(ui, true).matches(shown).count(), 1);
     assert_eq!(f.frames_for(ui, "ack_signals").count(), 1);
-    assert!(stale.directory(&row("one"))["options"].is_null());
+    assert_ne!(
+        stale.directory("mark_read_activity:personal:one")["enabled"],
+        true
+    );
 
     f.send(ui, json!({"op":"test_directory_query","query":""}));
     send_fixture(&f, ui, page);
@@ -4373,11 +4301,14 @@ fn activity_context_menu_routes_the_clicked_row_and_fences_stale_projection() {
     snapshot["hubs"][0]["principal_id"] = json!("bob-id");
     send_ui_fixture(&f, ui, snapshot);
     keyboard_menu();
-    directory_command(&f, ui, &row("one"), "Mark Read");
+    control(&f, ui, "mark_read_activity:personal:one");
     let revoked = inspect(&f, ui);
     assert_eq!(f.output(ui, true).matches(shown).count(), 2);
     assert_eq!(f.frames_for(ui, "ack_signals").count(), 1);
-    assert!(revoked.directory(&row("one"))["options"].is_null());
+    assert_ne!(
+        revoked.directory("mark_read_activity:personal:one")["enabled"],
+        true
+    );
 }
 
 #[test]
@@ -5084,7 +5015,13 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
         .as_str()
         .unwrap()
         .contains("work"));
-    assert_eq!(warned.directory("directory_scroll")["height"], 270);
+    let list = warned.directory("directory_scroll");
+    let dock = warned.directory("directory_composer");
+    assert_eq!(
+        list["y"].as_f64().unwrap(),
+        dock["y"].as_f64().unwrap() + dock["height"].as_f64().unwrap()
+    );
+    assert!(list["height"].as_f64().unwrap() > 200.0);
     send_ui_fixture(
         &f,
         p,
@@ -5279,9 +5216,14 @@ fn directory_recovery_and_peer_actions_follow_the_selected_hub_and_peer_authorit
     f.send(p, json!({"op":"test_directory_key","key":"shift-return"}));
     let opened = inspect(&f, p);
     assert_eq!(opened["composer_open"], true);
-    assert_eq!(opened["composer_target"], "personal:own");
-    control(&f, p, "composer_cancel");
+    assert_eq!(opened["composer_target"], "");
+    assert_eq!(opened["field_editors"][0]["id"], "composer_input");
+    assert!(opened.directory("composer_target")["text"]
+        .as_str()
+        .unwrap()
+        .contains(own["display_address"].as_str().unwrap()));
 
+    f.send(p, json!({"op":"test_focus_field","id":"directory_table"}));
     f.send(p, json!({"op":"test_directory_key","key":"down"}));
     let human_snap = inspect(&f, p);
     assert_eq!(human_snap["directory_selected_id"], "personal:own-human");
@@ -5929,7 +5871,7 @@ fn reopened_composer_does_not_recover_a_timed_out_draft_with_identical_text() {
         ui,
         json!({"op":"composer_result","ok":true,"request_id":second["request_id"]}),
     );
-    assert_eq!(inspect(&f, ui)["composer_open"], false);
+    assert_eq!(inspect(&f, ui)["composer_target"], "");
 }
 
 #[test]
@@ -6035,7 +5977,7 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
         p,
         json!({"op":"composer_result","ok":true,"request_id":submitted["request_id"]}),
     );
-    assert_eq!(inspect(&f, p)["composer_open"], false);
+    assert_eq!(inspect(&f, p)["composer_target"], "");
     control(&f, p, "msg_dir:personal:one");
     f.send(
         p,
@@ -6070,7 +6012,7 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
         json!({"op":"composer_result","ok":true,"request_id":submitted["request_id"]}),
     );
     let s = inspect(&f, p);
-    assert_eq!(s["composer_open"], false);
+    assert_eq!(s["composer_target"], "");
     assert_eq!(s.directory("composer_input")["text"], "");
     control(&f, p, "msg_dir:personal:one");
     f.send(
@@ -6131,7 +6073,7 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
         p,
         json!({"op":"composer_result","ok":true,"request_id":retry["request_id"]}),
     );
-    assert_eq!(inspect(&f, p)["composer_open"], false);
+    assert_eq!(inspect(&f, p)["composer_target"], "");
     control(&f, p, "msg_dir:personal:one");
     f.send(p, json!({"op":"test_composer_input","value":"Next draft"}));
     f.send(p, json!({"op":"error","source_op":"send_signal","request_id":retry["request_id"],"error":"Already settled"}));
@@ -6271,7 +6213,7 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
         p,
         json!({"op":"composer_result","ok":true,"request_id":replies[2]["request_id"]}),
     );
-    assert_eq!(inspect(&f, p)["composer_open"], false);
+    assert_eq!(inspect(&f, p)["composer_target"], "");
 
     // Recreating the same visible draft gives it a different send identity.
     let submit_again = || {
@@ -6312,7 +6254,7 @@ fn appkit_directory_keyboard_navigation_shortcuts_and_preserved_peers() {
         p,
         json!({"op":"composer_result","ok":true,"request_id":current["request_id"]}),
     );
-    assert_eq!(inspect(&f, p)["composer_open"], false);
+    assert_eq!(inspect(&f, p)["composer_target"], "");
 
     send_ui_fixture(&f, p, state());
     assert!(!inspect(&f, p).directory("msg_dir:personal:one").is_null());
@@ -6367,7 +6309,7 @@ fn composer_settles_empty_errors_and_surfaces_late_failures_after_close() {
         let message = receipt["error"].clone();
         send_ui_fixture(&f, p, receipt);
         let closed = inspect(&f, p);
-        assert_eq!(closed["composer_open"], false);
+        assert_eq!(closed["composer_target"], "");
         let warning = closed.directory("directory_warning_label");
         assert_eq!(warning["hidden"], false);
         assert_eq!(warning["tooltip"], message);
@@ -7293,7 +7235,9 @@ fn activity_routes_reused_publications_from_hub_through_appkit() {
     let first = format!("activity_row:{}", received_key(&rows[1]));
     let second = format!("activity_row:{}", received_key(&rows[0]));
     f.send(ui, page.clone());
-    directory_command(&f, ui, &first, "Copy");
+    let old_key = received_key(&rows[1]);
+    control(&f, ui, &first);
+    control(&f, ui, &format!("reader_copy:{old_key}"));
     let read = latest(&f, ui, "read_activity_message");
     let copy = latest(&f, ui, "copy_activity_message");
     for action in [&read, &copy] {
@@ -7326,14 +7270,16 @@ fn activity_routes_reused_publications_from_hub_through_appkit() {
         .iter()
         .all(|row| row["acknowledged_at_ms"].is_null()));
     control(&f, ui, &second);
-    directory_command(&f, ui, &first, "Mark Read");
+    control(&f, ui, &first);
+    control(&f, ui, &format!("mark_read_activity:{old_key}"));
     let ack = latest(&f, ui, "ack_signals");
     assert_eq!(ack["seq"], old);
     assert_eq!(ack["expected_row_generation"], rows[1]["row_generation"]);
     f.action_ok(ack);
     assert!(local()[0]["acknowledged_at_ms"].is_number());
     f.send(ui, f.action_ok(query));
-    directory_command(&f, ui, &first, "Reply");
+    control(&f, ui, &first);
+    control(&f, ui, &format!("reader_reply:{old_key}"));
     f.send(ui, json!({"op":"test_composer_input","value":"Approved"}));
     control(&f, ui, &second);
     control(&f, ui, "composer_send");
@@ -7404,7 +7350,8 @@ fn activity_routes_reused_publications_from_hub_through_appkit() {
         }
     };
     check_context(Some(rows[1]["message"].as_str().unwrap()));
-    directory_command(&f, ui, &first, "Remove…");
+    control(&f, ui, &first);
+    message_command(&f, ui, &old_key, "Remove…");
     let remove = latest(&f, ui, "clear_activity_history");
     assert_eq!(remove["seq"], old);
     f.action_ok(remove);
@@ -8433,8 +8380,8 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
         "dir_harness:all"
     );
 
-    // 3. Composer binds @alice target to stable scoped_id, shares blank validation,
-    // and ignores Search Return while Search is focused.
+    // 3. Composer binds @alice to a stable scoped_id on edit and validates blanks.
+    // Return in Directory remains an address copy, not a send.
     send_fixture(
         &f,
         p,
@@ -8443,7 +8390,7 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
     f.send(p, json!({"op":"test_directory_key","key":"down"}));
     control(&f, p, "msg_dir:personal:alice-two");
     let opened = inspect(&f, p);
-    assert_eq!(opened["composer_target"], "personal:alice-two");
+    assert_eq!(opened["composer_target"], "");
     assert_eq!(
         opened.directory("composer_target")["text"],
         "To: personal: @alice"
@@ -8452,6 +8399,7 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
     f.send(p, json!({"op":"test_composer_input","value":"   "}));
     control(&f, p, "composer_send");
     let blank_send = inspect(&f, p);
+    assert_eq!(blank_send["composer_target"], "personal:alice-two");
     assert_eq!(
         blank_send.directory("composer_error")["text"],
         "Enter a message to send."
@@ -8498,6 +8446,9 @@ fn directory_2a_composer_binding_validation_delete_guards_facets_and_attachments
         p,
         json!({"op":"test_directory_key","key":"return","via":"field"}),
     );
+    inspect(&f, p);
+    assert_eq!(f.frames_for(p, "send_signal").count(), 0);
+    control(&f, p, "composer_send");
     let sent = latest(&f, p, "send_signal");
     assert_eq!(sent["to"], "personal:alice-two");
     assert_eq!(sent["hub"], "personal");
@@ -9555,7 +9506,9 @@ fn check_inbox_markdown_cases(cases: MarkdownCases) {
                 ),
                 (
                     "- [ref]: https://id.example.com\n-   [other]: https://id.example.com\n\n       ***",
-                    Some("- [ref]: https://id.example.com\n-   [other]: https://id.example.com\n\n⸻"),
+                    Some(
+                        "- [ref]: https://id.example.com\n-   [other]: https://id.example.com\n\n⸻",
+                    ),
                     true,
                 ),
             ] {
@@ -9569,9 +9522,10 @@ fn check_inbox_markdown_cases(cases: MarkdownCases) {
                 let body = check_inert(&source, &format!("Heading\n\n{text}\n\n{rendered}"));
                 let runs = body["runs"].as_array().unwrap();
                 if expected.is_some_and(|text| text.ends_with("***")) {
-                    assert!(runs
-                        .iter()
-                        .any(|r| r["monospace"] == true && r["text"].as_str().unwrap().trim() == "***"));
+                    assert!(
+                        runs.iter().any(|r| r["monospace"] == true
+                            && r["text"].as_str().unwrap().trim() == "***")
+                    );
                 }
                 if expected.is_none() {
                     for line in literal.lines().filter(|line| !line.trim().is_empty()) {

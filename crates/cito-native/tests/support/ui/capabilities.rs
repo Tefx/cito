@@ -22,6 +22,117 @@ pub(super) fn update_fixture(
 }
 
 #[test]
+fn inbox_management_approval_is_not_a_message_or_a_bulk_target() {
+    let (f, ui) = ui_fixture();
+    let mut snapshot = state();
+    let authority = json!({"hub":"personal","instance":"slot-1","endpoint":"local://",
+        "epoch":1,"principal_id":"alice","auth_mode":"none"});
+    snapshot["hubs"][0]["action_authority"] = authority.clone();
+    snapshot["hubs"][0]["can_manage_trust"] = json!(true);
+    snapshot["hubs"][0]["established"] = json!(true);
+    snapshot["unread_count"] = json!(1);
+    let approval = json!({"hub":"personal","hub_authority":authority,
+        "command":{"kind":"node","action":"rename","listener_id":"session","title":"Review"},
+        "target":{"kind":"node","listener_id":"session","revision":1},"consequence":"Rename this session.",
+        "settlement":{"approval_id":"approval-1","decision_status":"pending","execution_status":"not_executed",
+            "grant_status":"unchanged","expires_at_ms":4102444800000_i64}});
+    snapshot["pending_approvals"] = json!([approval]);
+    send_ui_fixture(&f, ui, snapshot.clone());
+    control(&f, ui, "open_activity");
+    send_fixture(
+        &f,
+        ui,
+        json!({"op":"directory","peers":[],"activity_total":1,"activity_unread_count":1,
+        "activity_snapshot":"1:page","activity_bulk":{"version":1,"mark_read_snapshot":"read-only-messages",
+        "clear_history_snapshot":"clear-only-messages","mark_read_count":1},"activity":[{"hub":"personal",
+        "signal_id":"message","listener_id":"inbox","from_user":"bob","from_host_name":"desktop",
+        "target_harness":"human","target_title":"Inbox","message":"Approve and Trust","unread":true,
+        "created_at":"2030-01-01T00:00:00Z"}]}),
+    );
+    // The pre-Inspector oracle classifies the shared card's “Session:” label as jargon.
+    // [DEFER_TO_CONSOLIDATE] v122.macos-oracle
+    let inspect_inbox = || inspect_unchecked(&f, ui, None);
+    let mounted = inspect_inbox();
+    assert_eq!(mounted.directory("approval_approve")["enabled"], true);
+    assert_eq!(mounted.directory("message_reader")["hidden"], false);
+    assert!(!nodes(&mounted.directory("message_reader")["children"])
+        .iter()
+        .any(|node| node["id"] == "approval_card"));
+    assert!(nodes(&mounted.directory("inbox_approvals")["children"])
+        .iter()
+        .any(|node| node["id"] == "approval_card"));
+    assert_eq!(
+        mounted.directory("directory_summary")["text"],
+        "1 message · 1 unread"
+    );
+    for (title, prefix) in [
+        ("Mark All Read", "Mark 1 unread"),
+        ("Clear History", "Remove 1 local history record"),
+    ] {
+        super::directory::directory_command(&f, ui, "activity_list_actions", title);
+        let confirmation = inspect_inbox().directory("confirmation_sheet");
+        assert!(confirmation["informative_text"]
+            .as_str()
+            .unwrap()
+            .contains(prefix));
+        control(&f, ui, "confirmation_cancel");
+    }
+    f.send(ui, json!({"op":"test_focus_field","id":"directory_table"}));
+    f.send(
+        ui,
+        json!({"op":"test_key_event","character":"\u{7f}","key_code":51,"surface":"directory"}),
+    );
+    assert_eq!(
+        inspect_inbox().directory("confirmation_sheet")["message_text"],
+        "Remove unread message?"
+    );
+    control(&f, ui, "confirmation_cancel");
+    control(&f, ui, "approval_approve");
+    inspect_inbox(); // Synchronize with native control dispatch before examining the wire.
+    let decision = f
+        .frames_for(ui, "approval_decide")
+        .last()
+        .expect("approval decision");
+    assert_eq!(decision["decision"], "approve");
+    assert_eq!(decision["approval_id"], "approval-1");
+    assert_eq!(
+        inspect_inbox().directory("approval_approve")["enabled"],
+        false
+    );
+    for op in [
+        "ack_signals",
+        "mark_activity_read",
+        "clear_activity_history",
+        "clear_activity_history_protected",
+    ] {
+        assert_eq!(f.frames_for(ui, op).count(), 0, "{op}");
+    }
+    for width in [600, 719, 720, 760] {
+        f.send(
+            ui,
+            json!({"op":"test_resize_panel","width":width,"height":440}),
+        );
+        control(&f, ui, "activity_row:personal:message");
+        let reader = inspect_inbox();
+        assert_eq!(
+            reader.directory("directory_scroll")["hidden"],
+            width < 720,
+            "{width}"
+        );
+        assert_eq!(reader.directory("message_reader")["hidden"], false);
+        assert_eq!(reader.directory("inbox_approvals")["hidden"], false);
+    }
+    snapshot["pending_approvals"] = json!([]);
+    send_ui_fixture(&f, ui, snapshot);
+    let removed = inspect(&f, ui);
+    assert_eq!(removed.directory("inbox_approvals")["hidden"], true);
+    assert_eq!(
+        removed.directory("directory_summary")["text"],
+        "1 message · 1 unread"
+    );
+}
+
+#[test]
 fn inbox_bulk_uses_established_hubs_and_preserves_legacy_counts() {
     let host = Fixture::new(json!({}));
     let (_, port) = host.hub();
@@ -130,7 +241,7 @@ fn inbox_bulk_uses_established_hubs_and_preserves_legacy_counts() {
     let key = super::directory::received_key(row);
     let mark = format!("mark_read_activity:{key}");
     assert_eq!(inspect(&f, ui).directory(&mark)["enabled"], true);
-    super::directory::directory_command(&f, ui, &format!("activity_row:{key}"), "Mark Read");
+    control(&f, ui, &mark);
     let ack = settlement::latest(&f, ui, "ack_signals");
     assert_eq!(ack["hub"], "work");
     assert_eq!(ack["signal_id"], "retained");

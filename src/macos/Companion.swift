@@ -163,9 +163,6 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var testStatusAnchor: NSPanel?
     var testWorkspaceSheet: (alert: NSAlert, finish: (NSApplication.ModalResponse) -> Void)?
     #endif
-    var directoryRenameSheet: DirectoryRenameSheet? {
-        didSet { if oldValue != nil && directoryRenameSheet == nil { resumeUpdateAfterSheet() } }
-    }
     var directoryVisible = false
     #if CITO_HEADLESS_ORACLE
     var directoryMode: String { activeDirectoryMode.rawValue }
@@ -282,7 +279,7 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             if draftEditFenceActive {
                 recordingGlobalHotKey = false
                 renameField?.window?.endEditing(for: nil)
-                directoryRenameSheet?.alert.window.endEditing(for: nil)
+                if workspaceView?.inspector.title.currentEditor() != nil { directoryPanel?.endEditing(for: nil) }
                 if composerInputField?.currentEditor() != nil { directoryPanel?.endEditing(for: nil) }
                 if settingsFieldControls.values.contains(where: { $0.isEditable && $0.currentEditor() != nil }) {
                     settingsPanel?.endEditing(for: nil)
@@ -290,11 +287,10 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
             }
             composerInputField?.isEditable = !draftEditFenceActive
             renameField?.isEditable = !draftEditFenceActive
-            directoryRenameSheet?.input.isEditable = !draftEditFenceActive
             for field in settingsFieldControls.values where field is EntryField || field is SecureEntryField {
                 field.isEditable = !draftEditFenceActive
             }
-            refreshDirectoryRenameSheet()
+            updateDirectoryInspector()
             layoutComposer()
             rebuild(preservingEditor: !draftEditFenceActive)
             rebuildSettingsPanel(preservingEditor: false, tabs: [.apps, .hubs, .channels])

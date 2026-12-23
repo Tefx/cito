@@ -20,7 +20,6 @@ extension Companion {
     }
 
     func dismissDirectorySheet() {
-        directoryRenameSheet = nil
         dismissActivityBulkConfirmation()
         if let panel = directoryPanel, let sheet = panel.attachedSheet { panel.endSheet(sheet, returnCode: .abort) }
         #if CITO_HEADLESS_ORACLE
@@ -30,6 +29,7 @@ extension Companion {
 
     func resetDirectoryActionContext() {
         exitActivityReader()
+        workspaceView?.inspecting = false
         listenAndCompose = nil
         removeAddressFallback()
         resetActivitySelection()
@@ -146,7 +146,6 @@ extension Companion {
         for item in activityAllItems where item.hub == hub { feedback.expire(item.copyFeedbackKey) }
         directoryAllPeers.removeAll(where: belongs)
         directoryFilteredPeers.removeAll(where: belongs)
-        refreshDirectoryRenameSheet()
         activityAllItems.removeAll { $0.hub == hub }
         // The mounted array is also the pre-image for table selection and
         // scroll anchors. Let the normal render retire its removed rows.
@@ -169,10 +168,9 @@ extension Companion {
         }
         guard watched else { return }
         // Unscoped sheets and bulk Activity context still expire across All Hubs.
-        // Rename only owns its sheet and the authority of its destination Hub.
         // Bound sheets revalidate after the entire projection and visit reset,
         // so cleanup cannot erase the stale-target notice.
-        if directoryRenameSheet == nil && confirmationSheet?.binding == nil { dismissDirectorySheet() }
+        if confirmationSheet?.binding == nil { dismissDirectorySheet() }
         directoryDirty = true
         let activityInOtherScope = activeDirectoryMode == .activity && directoryHub != hub
         if !activityInOtherScope {

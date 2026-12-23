@@ -41,10 +41,10 @@ extension Companion {
         let address = peer.directoryCopyAddress
         guard !address.isEmpty else { return false }
         guard copyText(address, control: control, key: peer.copyFeedbackKey) else {
-            showAddressFallback(address)
+            showAddressFallback(for: peer)
             return false
         }
-        if workspaceView?.selectionActions.subviews.contains(where: { $0.identifier?.rawValue == "directory_copy_fallback" }) == true {
+        if workspaceView?.addressFallback.isHidden == false {
             removeAddressFallback()
             layoutWorkspaceChrome()
         }
@@ -138,7 +138,6 @@ extension Companion {
             resetActivitySelection()
             exitActivityReader()
         }
-        updateDirectorySelectionActions()
         updateDirectoryFacetStyles()
         loadVisibleActivityBody()
     }

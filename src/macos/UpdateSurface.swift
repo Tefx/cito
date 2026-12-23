@@ -55,7 +55,7 @@ extension Companion {
 
     func showUpdates(openSettings: Bool = false, confirmingDraftsFor candidate: UpdateCandidate? = nil) {
         guard quitState == .running else { return }
-        if confirmationSheet != nil || directoryRenameSheet != nil || settingsPanel?.attachedSheet != nil || directoryPanel?.attachedSheet != nil {
+        if confirmationSheet != nil || settingsPanel?.attachedSheet != nil || directoryPanel?.attachedSheet != nil {
             if let request = draftRestartRequest { deferredUpdatePresentation = .restart(request) }
             else if let candidate { deferredUpdatePresentation = .install(candidate) }
             return

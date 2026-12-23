@@ -758,7 +758,8 @@ fn directory_return_copies_and_stays_in_an_ordinary_workspace() {
     send_ui_fixture(&f, p, state());
     f.send(p, json!({"op":"test_open_panel","surface":"directory"}));
     let open = latest(&f, p, "open_directory");
-    let selected = peer("selected");
+    let mut selected = peer("selected");
+    selected["copy_address"] = json!("personal:alice/fixture#selected");
     send_fixture(
         &f,
         p,
@@ -776,17 +777,32 @@ fn directory_return_copies_and_stays_in_an_ordinary_workspace() {
     ] {
         assert_ne!(
             press_return(modifiers, repeat)["clipboard"],
-            selected["display_address"]
+            selected["copy_address"]
         );
         assert_eq!(f.frames_for(p, "record_directory_reference").count(), 0);
     }
-    let copied = press_return(&[], false);
-    assert_eq!(copied["directory_open"], true);
-    assert_eq!(copied["clipboard"], selected["display_address"]);
-    assert_eq!(
-        latest(&f, p, "record_directory_reference")["scoped_id"],
-        selected["scoped_id"]
-    );
+    for width in [480, 600, 720, 760] {
+        f.send(
+            p,
+            json!({"op":"test_resize_panel","width":width,"height":440}),
+        );
+        f.send(p, json!({"op":"test_clipboard","text":"previous"}));
+        let copied = press_return(&[], false);
+        assert_eq!(copied["directory_open"], true, "{width}");
+        assert_eq!(copied["clipboard"], selected["copy_address"], "{width}");
+        assert_eq!(copied.directory("directory_scroll")["hidden"], false);
+        assert_eq!(
+            copied.directory("directory_inspector")["hidden"],
+            width < 600
+        );
+        assert_eq!(copied.directory("directory_inspect")["text"], "Inspect…");
+        assert!(copied.directory("directory_selection_actions").is_null());
+        assert_eq!(
+            latest(&f, p, "record_directory_reference")["scoped_id"],
+            selected["scoped_id"]
+        );
+    }
+    assert_eq!(f.frames_for(p, "record_directory_reference").count(), 4);
     assert_eq!(f.frames_for(p, "send_signal").count(), 0);
 }
 

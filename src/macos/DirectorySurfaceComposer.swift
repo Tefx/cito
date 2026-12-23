@@ -1,16 +1,65 @@
 import AppKit
 
 extension Companion {
+    private var dockedDirectoryPeer: RemotePeer? {
+        guard directoryResultsUsable, let peer = selectedDirectoryPeer, canMessageDirectoryPeer(peer),
+              let hub = hubs.first(where: { $0.name == peer.hub && $0.enabled }), hub.readiness == .connected else { return nil }
+        return peer
+    }
+
+    func focusDirectoryComposer() {
+        guard dockedDirectoryPeer != nil, !draftEditFenceActive, !activityClearConfirm else { return }
+        updateDirectoryWarnings()
+        guard let field = composerInputField, field.isEditable, !field.isHiddenOrHasHiddenAncestor else { return }
+        field.scrollToVisible(field.bounds)
+        directoryPanel?.focusIfAvailable(field)
+    }
+
+    // Capture the dock recipient when the first edit lands. Browsing alone
+    // never creates a draft or changes an existing draft's destination.
+    func captureDockedComposerDraft() {
+        guard composerState.draft == nil, !composerDraftText.isEmpty, let peer = dockedDirectoryPeer,
+              let hub = hubs.first(where: { $0.name == peer.hub && $0.enabled }) else { return }
+        composerAttempts.draftGeneration += 1
+        composerState = .open(.init(target: peer.scoped_id, hub: hub.name, replyIdentity: nil,
+            displayTarget: peer.display_address, acknowledgeReply: false, authority: hub))
+    }
+
+    func layoutComposerDock(x: CGFloat, y: CGFloat, width: CGFloat, cap: CGFloat) {
+        guard let scroll = workspaceView?.composerScroll, let bar = directoryComposerBar else { return }
+        let wasHidden = scroll.isHidden
+        let wasAtTop = scroll.documentVisibleRect.maxY >= bar.bounds.maxY - 1
+        let initialHeight = min(cap, bar.frame.height)
+        scroll.frame = NSRect(x: x, y: y, width: width, height: initialHeight)
+        scroll.tile()
+        layoutComposer()
+        scroll.isHidden = bar.isHidden
+        guard !bar.isHidden else { return }
+        scroll.frame.size.height = min(cap, bar.frame.height)
+        if wasHidden || wasAtTop {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, bar.frame.height - scroll.contentSize.height)))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+    }
+
     func layoutComposer() {
         guard let bar = directoryComposerBar, let target = composerTargetPill, let destination = target.superview,
               let input = composerInputField as? DirectoryComposerField, let send = composerSendButton,
-              let cancel: MenuControl = findView(in: destination, id: "composer_cancel") else { return }
+              let cancel = workspaceView?.cancelComposer, let compose = workspaceView?.focusComposer else { return }
+        let documentWidth = max(1, workspaceView?.composerScroll.viewportWidth ?? bar.frame.width)
+        if bar.frame.width != documentWidth { bar.setFrameSize(NSSize(width: documentWidth, height: bar.frame.height)) }
         let draft = composerState.draft
-        bar.isHidden = draft == nil
-        guard let draft else { return }
+        let idle = draft == nil ? dockedDirectoryPeer : nil
+        bar.isHidden = draft == nil && idle == nil
+        guard !bar.isHidden else { return }
         let canEdit = !draftEditFenceActive
+        let fromDirectory = activeDirectoryMode == .directory
+        cancel.isHidden = draft == nil
         cancel.isEnabled = canEdit
-        let cancelTitle = draft.replySignalId == nil ? "Close" : "Cancel"
+        compose.isHidden = idle == nil
+        compose.isEnabled = canEdit
+        compose.identifier = idle.map { .init("msg_dir:\($0.directoryControlID)") }
+        let cancelTitle = draft?.replySignalId == nil ? "Close" : "Cancel"
         if cancel.label.stringValue != cancelTitle {
             cancel.clearFeedback(title: cancelTitle, accessibilityLabel: cancelTitle)
         }
@@ -18,43 +67,65 @@ extension Companion {
         let availabilityError = composerAvailabilityError(at: composerNow())
         if pendingComposer == nil {
             let checking = availabilityError == nil && checkingComposerSendStatus
-            let title = checking ? "Check Send Status" : "Send ⏎"
-            if send.label.stringValue != title {
-                send.clearFeedback(title: title, accessibilityLabel: checking ? "Check Send Status (Return)" : "Send message (Return)")
-            }
+            let title = checking ? "Check Send Status" : (fromDirectory ? "Send" : "Send ⏎")
+            if send.label.stringValue != title { send.clearFeedback(title: title, accessibilityLabel: title) }
         }
-        let authorityChanged = draft.authority?.sharesChannelAuthority(with: hubs.first { $0.name == draft.hub && $0.enabled }) != true
+        let authorityChanged = draft.map { draft in
+            draft.authority?.sharesChannelAuthority(with: hubs.first { $0.name == draft.hub && $0.enabled }) != true
+        } ?? false
         if authorityChanged, input.currentEditor() != nil { directoryPanel?.makeFirstResponder(nil) }
         if input.isHidden != authorityChanged { input.isHidden = authorityChanged }
         if input.isEditable != (!authorityChanged && canEdit) { input.isEditable = !authorityChanged && canEdit }
-        let otherReply = draft.replySignalId != nil && !composerRepliesToSelection
-        let error = availabilityError ?? draft.error
-        let message = error.isEmpty && otherReply ? "This reply belongs to a different message. The destination has not changed." : error
+        let otherReply = draft?.replySignalId != nil && !composerRepliesToSelection
+        let otherPeer = draft.map { draft in
+            fromDirectory && hasUnsavedComposerText &&
+                (selectedDirectoryPeer?.hub != draft.hub || selectedDirectoryPeer?.scoped_id.utf8.elementsEqual(draft.target.utf8) != true)
+        } ?? false
+        let error = availabilityError ?? draft?.error ?? ""
+        let pinned = otherReply && error.isEmpty ? "This reply belongs to a different message. The destination has not changed." :
+            (otherPeer ? "This draft is still addressed to the original recipient." : "")
+        let message = [pinned, error].filter { !$0.isEmpty }.joined(separator: " ")
+        let recipient = draft?.displayTarget ?? idle?.display_address ?? ""
+        let hub = draft?.hub ?? idle?.hub ?? ""
+        let shown = enabledDirectoryHubs.count > 1 && !hub.isEmpty && !recipient.hasPrefix("\(hub):") ? "\(hub): \(recipient)" : recipient
+        let destinationText = (draft?.replySignalId == nil ? "To: " : "Reply to: ") + shown
+        if composerTargetLabel?.stringValue != destinationText { composerTargetLabel?.stringValue = destinationText }
+        composerTargetLabel?.maximumNumberOfLines = 0
+        composerTargetLabel?.lineBreakMode = .byCharWrapping
+        composerTargetLabel?.toolTip = shown
+        target.setAccessibilityLabel(destinationText)
+        target.toolTip = shown
         composerErrorLabel?.textColor = error.isEmpty ? CitoPalette.secondaryText : CitoPalette.dangerText
         let left = CitoMetrics.sectionGap, right = CitoMetrics.groupGap, gap = CitoMetrics.relatedGap
-        let width = max(0, bar.bounds.width - left - right)
+        let width = max(0, documentWidth - left - right)
         let detailHeight = message.isEmpty ? 0 : min(34, max(22, measureWrappedHeight(message, width: width,
             font: composerErrorLabel?.font ?? .systemFont(ofSize: CitoMetrics.supportingText))))
         let y = gap + (detailHeight == 0 ? 0 : detailHeight + CitoMetrics.inlineGap)
-        let inputWidth = max(0, width - send.reservedWidth - gap)
+        let sendWidth = send.reservedWidth
+        let inputWidth = max(0, width - sendWidth - gap)
         let inputHeight = input.isHidden ? 28 : input.draftHeight(forWidth: inputWidth)
         // Resizing the active AppKit editor is safe; bouncing it through a
         // temporary single-line frame on every projection is not necessary.
         let inputFrame = NSRect(x: left, y: y, width: inputWidth, height: inputHeight)
         if input.frame != inputFrame { input.frame = inputFrame }
-        layoutBar(in: bar, insetLeft: left, insetRight: right, y: y, height: inputHeight, trailing: [send])
+        send.frame = NSRect(x: left + inputWidth + gap, y: y + (inputHeight - 24) / 2, width: sendWidth, height: 24)
+        send.layoutContents()
         let destinationY = y + inputHeight + gap
-        let destinationHeight: CGFloat = 24
-        destination.frame = NSRect(x: 0, y: destinationY, width: bar.bounds.width, height: destinationHeight)
+        let inset = CitoMetrics.relatedGap
+        let actionWidth = [compose, cancel].filter { !$0.isHidden }.reduce(CGFloat(0)) { $0 + $1.reservedWidth + gap }
+        let labelWidth = max(1, width - actionWidth - 2 * inset)
+        let labelHeight = composerTargetLabel?.measuredHeight(forWidth: labelWidth) ?? 0
+        let destinationHeight = max(24, labelHeight + 2 * CitoMetrics.relatedGap)
+        destination.frame = NSRect(x: 0, y: destinationY, width: documentWidth, height: destinationHeight)
+        target.frame.size.height = destinationHeight
         layoutBar(in: destination, insetLeft: left, insetRight: right, y: 0, height: destinationHeight, spacing: gap,
-                  flexible: target, trailing: [cancel])
-        if let label = composerTargetLabel {
-            let inset = CitoMetrics.relatedGap
-            let height = label.measuredIntrinsicHeight
-            label.frame = NSRect(x: inset, y: floor((target.bounds.height - height) / 2),
-                                 width: max(0, target.bounds.width - 2 * inset), height: height)
+                  flexible: target, trailing: [compose, cancel])
+        composerTargetLabel?.frame = NSRect(x: inset, y: floor((destinationHeight - labelHeight) / 2),
+                                            width: labelWidth, height: labelHeight)
+        let height = destinationY + destinationHeight + gap
+        if bar.frame.height != height || bar.frame.width != documentWidth {
+            bar.setFrameSize(NSSize(width: documentWidth, height: height))
         }
-        bar.frame.size.height = destinationY + destinationHeight + gap
         if let field = composerErrorLabel {
             field.stringValue = message
             field.toolTip = message
@@ -62,8 +133,8 @@ extension Companion {
             layoutWorkspaceDiagnostic(field, text: message, in: bar, y: gap, height: detailHeight, trailing: [])
         }
         if pendingComposer == nil {
-            send.isEnabled = canEdit && availabilityError == nil
-            send.toolTip = availabilityError ?? (checkingComposerSendStatus ? "Check Send Status (Return)" : "Send message (Return)")
+            send.isEnabled = draft != nil && canEdit && availabilityError == nil
+            send.toolTip = availabilityError ?? (checkingComposerSendStatus ? "Check Send Status" : "Send message")
         }
     }
     func setComposerStatus(_ message: String) {
@@ -121,19 +192,7 @@ extension Companion {
         return true
     }
 
-    func updateComposerTargetPresentation() {
-        guard let draft = composerState.draft else { return }
-        let showHub = enabledDirectoryHubs.count > 1 && !draft.hub.isEmpty
-        let shownTarget = showHub && !draft.displayTarget.hasPrefix("\(draft.hub):")
-            ? "\(draft.hub): \(draft.displayTarget)" : draft.displayTarget
-        let displayTargetText = draft.replySignalId == nil ? "To: \(shownTarget)" : "Reply to: \(shownTarget)"
-        composerTargetLabel?.stringValue = displayTargetText
-        composerTargetLabel?.lineBreakMode = .byTruncatingMiddle
-        composerTargetLabel?.toolTip = shownTarget
-        layoutComposer()
-        composerTargetPill?.setAccessibilityLabel(shownTarget)
-        composerTargetPill?.toolTip = shownTarget
-    }
+    func updateComposerTargetPresentation() { layoutComposer() }
 
     static let composerAuthorityRecovery = "The Hub or signed-in account changed. Check Hub access in Settings. Your draft is preserved."
 
@@ -169,6 +228,11 @@ extension Companion {
         let editor = composerInputField?.currentEditor() as? NSTextView
         guard editor?.hasMarkedText() != true else { return }
         let text = composerDraftText
+        if activeDirectoryMode == .directory, text.isEmpty, draft.replyIdentity == nil,
+           !draft.intent.isUnresolved, pendingComposer == nil, dockedDirectoryPeer != nil {
+            composerState = .closed
+            return
+        }
         if text.trimmedWhitespace.utf8.elementsEqual(draft.intent.text.trimmedWhitespace.utf8) {
             composerState.draft?.intent.text = text
             if case .accepted = draft.intent.publication {
@@ -192,9 +256,9 @@ extension Companion {
         updateDirectoryShortcuts()
         updateDirectoryWarnings()
         guard restoringFocus else { return }
-        if activeDirectoryMode == .activity, workspaceView?.reading != true || workspaceView?.compact == false {
-            directoryPanel?.makeFirstResponder(directoryTableView)
-        } else { directoryPanel?.makeFirstResponder(nil) }
+        if showingCompactReader { directoryPanel?.focusIfAvailable(workspaceView?.reader.back) }
+        else if showingCompactInspector { directoryPanel?.focusIfAvailable(workspaceView?.inspector.back) }
+        else { directoryPanel?.focusIfAvailable(directoryTableView) }
         updateDirectoryShortcuts()
     }
 
