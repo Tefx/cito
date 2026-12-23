@@ -98301,7 +98301,7 @@ phases:
     agent: blind-tester
   - id: v122.verify-runtime
     name: 'Wave 4 (Peer): Live Isolated End-to-End Runtime Smoke Verification'
-    status: claimed
+    status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Live isolated end-to-end runtime verification in disposable temp\
       \ CITO_STATE_DIR/HOME (NEVER touching ~/.cito/, running candidate daemons, or\
@@ -98338,8 +98338,6 @@ phases:
     - v122.fix-ui04b
     - v122.pivot-approvals-authority
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-23T22:38:37.559487Z'
   - id: v122.audit-uiux
     name: 'Wave 4 (Peer): Native macOS UI/UX, Contrast, Geometry & Anti-Spoofing Visual
       Audit'
