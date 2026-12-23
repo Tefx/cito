@@ -98299,6 +98299,7 @@ phases:
     - v122.fix-ui04b
     - v122.pivot-approvals-authority
     - v122.fix-ui04c
+    - v122.final-site-prose-and-native-log
     agent: blind-tester
   - id: v122.verify-runtime
     name: 'Wave 4 (Peer): Live Isolated End-to-End Runtime Smoke Verification'
@@ -98339,6 +98340,7 @@ phases:
     - v122.fix-ui04b
     - v122.pivot-approvals-authority
     - v122.fix-ui04c
+    - v122.final-site-prose-and-native-log
     agent: integration-verifier
   - id: v122.audit-uiux
     name: 'Wave 4 (Peer): Native macOS UI/UX, Contrast, Geometry & Anti-Spoofing Visual
@@ -98387,6 +98389,7 @@ phases:
     - v122.fix-ui04b
     - v122.pivot-approvals-authority
     - v122.fix-ui04c
+    - v122.final-site-prose-and-native-log
     agent: uiux-auditor
   - id: v122.gate
     name: 'Wave 4 (Peer): Independent FULL Milestone Gate (v121–v122)'
@@ -98431,6 +98434,7 @@ phases:
     - v122.fix-ui04b
     - v122.pivot-approvals-authority
     - v122.fix-ui04c
+    - v122.final-site-prose-and-native-log
     agent: gate-reviewer
   - id: v122.seam-closure
     name: 'Wave 3A.5: Rust ↔ Swift Wire Seam Closure (ApprovalView Metadata, Remote
@@ -99120,3 +99124,44 @@ phases:
       - cargo check --locked --tests -p cito-native, shipping swiftc -O -warnings-as-errors
       (no CITO_HEADLESS_ORACLE), cargo clippy --workspace --all-targets -- -D warnings,
       cargo fmt --all -- --check, git diff --check -> all exit 0.'
+  - id: v122.final-site-prose-and-native-log
+    name: 'Wave 4R6: Site Architecture Prose Alignment & Fresh Raw Native Suite Log
+      (E-DOCS-AND-SITE, G-REGRESSION-FREE)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver (Closing E-DOCS-AND-SITE + G-REGRESSION-FREE):\n- [E-DOCS-AND-SITE]\
+      \ site/docs/architecture.html (authorized under Option A Personal:sig_764eb438db9e4a69997dffc6c8745726;\
+      \ version stays 0.33.0, zero push / pages.yml / tag changes):\n  1. Line 249\
+      \ (#cli-commands): fix the prose contradiction stating `unlisten` never resolves\
+      \ an explicit target directly so it accurately matches `unlisten <target>` and\
+      \ `crates/cito-native/src/core/cli.rs:2335-2429` (Human-authorized direct target\
+      \ resolution, plus implicit-local vs explicit-device `--all` behavior).\n  2.\
+      \ Line 175 (#listener-lifecycle): remove/replace the stale reference to the\
+      \ retired `Stop This Mac` control so it matches the shipped per-device `Auto:\
+      \ On/Off/—` / `Stop All` / `Quit`-only footer contract.\n  3. Verify zero other\
+      \ stale references to retired controls (`Stop This Mac`, `DirectoryRenameSheet`,\
+      \ `selectionActions`, `my_remote_listeners`, `MenuCandidate`, `menuLocalListeners`)\
+      \ inside `site/docs/architecture.html`.\n- [G-REGRESSION-FREE] Fresh Raw Native\
+      \ Suite Log: run unfiltered `NEXTEST_TEST_THREADS=6 cargo nextest run --locked\
+      \ --test native --no-fail-fast` saving full raw stdout/stderr to `/tmp/cito-v122-final-native.log`\
+      \ (0 failed, exit 0), plus `node --test crates/cito-native/tests/support/site-clipboard.mjs`\
+      \ (41/41, exit 0) and `git diff --check`.\n\nBoundary:\n- allowed_paths: site/docs/architecture.html\n\
+      - blocked_paths: plan.yaml, Cargo.toml, crates/cito-native/Cargo.toml, Cargo.lock,\
+      \ bin/**, plugins/*/bin/**, packaging/**, .github/**\n- Exclusions: Do NOT modify\
+      \ any other file under site/, bump versions from 0.33.0, touch tag v0.33.0 or\
+      \ pages.yml, push, or mutate ~/.cito/ or /Applications/Cito.app.\n\nAdmit:\n\
+      - `NEXTEST_TEST_THREADS=6 cargo nextest run --locked --test native --no-fail-fast\
+      \ > /tmp/cito-v122-final-native.log 2>&1` (exit 0, 0 failed), `node --test crates/cito-native/tests/support/site-clipboard.mjs`\
+      \ (41/41, exit 0), and `git diff --check` (exit 0).\n\nRecovery:\n- Keep repository\
+      \ edits strictly inside `site/docs/architecture.html`; preserve `/tmp/cito-v122-final-native.log`\
+      \ and report BLOCKED if any native test fails or requires edits outside `allowed_paths`."
+    verification: NEXTEST_TEST_THREADS=6 cargo nextest run --locked --test native
+      --no-fail-fast > /tmp/cito-v122-final-native.log 2>&1 && node --test crates/cito-native/tests/support/site-clipboard.mjs
+      && git diff --check
+    refs:
+    - site/docs/architecture.html
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v122.fix-ui04c
+    agent: software-engineer
