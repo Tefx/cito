@@ -98262,7 +98262,7 @@ phases:
   - id: v122.verify-public-contracts
     name: 'Wave 4 (Peer): Black-Box Public Contract Verification (CLI, Local MCP &
       Hosted /mcp)'
-    status: claimed
+    status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Mode A read-only black-box verification of all public machine and\
       \ CLI interfaces using ONLY docs/EXPERIENCE.md, docs/DESIGN.md, CLI --help,\
@@ -98296,8 +98296,6 @@ phases:
     - v122.consolidate
     - v122.fix-wave4
     agent: blind-tester
-    claimed_by: blind-tester
-    claimed_at: '2026-12-23T20:57:25.126776Z'
   - id: v122.verify-runtime
     name: 'Wave 4 (Peer): Live Isolated End-to-End Runtime Smoke Verification'
     status: claimed
