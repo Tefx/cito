@@ -1145,6 +1145,213 @@ fn cli_stop_and_human_controls_keep_their_hub_and_device_scopes() {
 }
 
 #[test]
+fn cli_management_projects_real_hub_receipts_and_preserves_rename_fanout() {
+    let host = Fixture::new(json!({}));
+    let (hub_child, port) = host.hub();
+    let f = Fixture::new(json!({"default_hub":"local","hubs":{
+        "local":{"url":"local://"},"work":{"url":format!("http://127.0.0.1:{port}"),"user":"local"}
+    }}));
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    let run = |args: &[&str]| -> Value {
+        let cmd = [args, &["--json"]].concat();
+        let (ok, out, err) = f.command(NATIVE, &cmd, "");
+        assert!(ok && err.is_empty(), "{cmd:?}: {out} {err}");
+        serde_json::from_str(&out).unwrap()
+    };
+    let enroll = |hub| {
+        f.tool(
+            "cito_listen",
+            json!({"hub":hub,"about":"Review"}),
+            meta.clone(),
+        )
+    };
+    let work = enroll("work");
+    let local = enroll("local");
+    let local_id = local["canonical_listener_id"].as_str().unwrap();
+    let route = format!("work:{}", work["canonical_listener_id"].as_str().unwrap());
+    let inventory = || run(&["devices", "--hub", "work"]);
+    let this_device = inventory()["devices"][0]["host_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    f.action_ok(json!({"op":"set_human_device","hub":"work","attach":true}));
+    let device_status = || rpc(port, "device_control_get", json!({"host_id":this_device}));
+    wait(|| device_status()["supports_remote_management"] == true);
+    for (mode, desired) in [("on", true), ("off", false)] {
+        let receipt = run(&[
+            "auto-listen",
+            mode,
+            "--device",
+            &this_device,
+            "--hub",
+            "work",
+        ]);
+        assert_eq!(receipt["settlement"]["execution_status"], "committed");
+        wait(|| {
+            let _ = f.snapshot();
+            let status = device_status();
+            status["reported_auto_listen"] == desired
+                && status["applied_revision"] == receipt["settlement"]["control_revision"]
+        });
+        assert_eq!(
+            run(&["auto-listen", "status", "--hub", "work"])["device"]["auto_listen"],
+            desired
+        );
+    }
+    let rename = run(&["rename", "Selected title", &route, "--hub", "work"]);
+    assert_eq!(rename["settlement"]["execution_status"], "committed");
+    assert_ne!(
+        f.rows("SELECT title FROM local_listeners WHERE hub='local' AND harness='fixture'")[0]
+            ["title"],
+        "Selected title"
+    );
+    assert_eq!(
+        run(&["unpin", &route, "--device", &this_device])["committed"],
+        true
+    );
+    assert_eq!(
+        run(&["pin", &route, "--device", &this_device])["committed"],
+        true
+    );
+
+    assert_eq!(run(&["grant", "allow", "--hub", "work"])["policy"], "allow");
+    assert_eq!(run(&["grant", "revoke", "--hub", "work"])["policy"], "ask");
+    assert_eq!(
+        run(&["grant", "list", "--hub", "work"])["grants"],
+        json!([])
+    );
+    let principal = cito_native::core::identity::principal("local");
+    let principal_id = principal["principal_id"].as_str().unwrap();
+    let register = |session| {
+        let id = cito_native::core::identity::listener_id(principal_id, "agent", session);
+        rpc(
+            port,
+            "kv_create",
+            json!({"key":id,"data":{"listener_id":id,"principal_id":principal_id,
+            "harness":"agent","session_id":session,"scope":"workspace","state":"ACTIVE","channels":{
+                "desk:agent":{"state":"ACTIVE","host_id":"desk","host_name":"Shared","owner_token":"fixture-owner","binding_generation":1},
+                "laptop:agent":{"state":"ACTIVE","host_id":"laptop","host_name":"Shared","owner_token":"second-owner","binding_generation":1}
+            }}}),
+        );
+        id
+    };
+    let caller = register("manager");
+    let target = register("worker");
+    wait(|| {
+        let snapshot = f.snapshot();
+        snapshot["fleet"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["listener_id"] == target)
+            .count()
+            == 2
+    });
+    let target = format!("work:{target}");
+    for args in [
+        &["pin", &target][..],
+        &["pin", &target, "--device", "Shared"][..],
+    ] {
+        let (ok, out, err) = f.command(NATIVE, args, "");
+        assert!(
+            !ok && out.is_empty() && (err.contains("--device") || err.contains("ambiguous")),
+            "{args:?}: {out} {err}"
+        );
+    }
+    assert!(inventory()["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|device| device["host_id"] == "desk"));
+    let stopped = run(&["unlisten", &target, "--device", "desk"]);
+    assert_eq!(stopped["settlement"]["execution_status"], "committed");
+    wait(|| {
+        f.snapshot()["fleet"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| {
+                row["hub"] == "work"
+                    && format!("work:{}", row["listener_id"].as_str().unwrap_or_default()) == target
+            })
+            .map(|row| row["host_id"].clone())
+            .collect::<Vec<_>>()
+            == [json!("laptop")]
+    });
+    let submit = |title| {
+        let receipt = rpc(
+            port,
+            "node_control",
+            json!({"idempotency_key":title,
+            "caller":{"kind":"native","listener_id":caller,"host_id":"desk","owner_token":"fixture-owner"},
+            "command":{"kind":"node","action":"rename","listener_id":work["canonical_listener_id"],"title":title}}),
+        );
+        assert_eq!(receipt["decision_status"], "pending", "{receipt}");
+        receipt["approval_id"].as_str().unwrap().to_owned()
+    };
+    let deny = submit("Not applied");
+    let approve = submit("Approved title");
+    wait(|| {
+        run(&["approvals", "list", "--hub", "work"])["approvals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["settlement"]["approval_id"] == approve)
+    });
+    assert_eq!(
+        run(&["approvals", "deny", &deny, "--hub", "work"])["settlement"]["decision_status"],
+        "denied"
+    );
+    let approved = run(&["approvals", "approve", &approve, "--trust", "--hub", "work"]);
+    assert_eq!(approved["settlement"]["grant_status"], "granted");
+    assert_eq!(
+        run(&["grant", "list", "--hub", "work"])["grants"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        run(&["grant", "revoke-all", "--hub", "work"])["committed"],
+        true
+    );
+    assert_eq!(
+        run(&["grant", "list", "--hub", "work"])["grants"],
+        json!([])
+    );
+
+    host.stop(hub_child);
+    let partial = run(&[
+        "rename",
+        "Fanout title",
+        "--harness",
+        "fixture",
+        "--session",
+        "session-1",
+    ]);
+    let outcomes = partial["outcomes"].as_array().unwrap();
+    assert!(
+        outcomes
+            .iter()
+            .any(|row| row["hub"] == "local" && row["committed"] == true),
+        "{partial}"
+    );
+    assert!(
+        outcomes
+            .iter()
+            .any(|row| row["hub"] == "work" && row["ok"] == false),
+        "{partial}"
+    );
+    assert_eq!(
+        local_id,
+        f.rows(
+            "SELECT listener_id FROM local_listeners WHERE hub='local' AND title='Fanout title'"
+        )[0]["listener_id"]
+    );
+}
+
+#[test]
 fn cli_prints_a_committed_warning_once_on_stderr() {
     let f = Fixture::new(json!({}));
     f.provider("delivered_unconfirmed");
@@ -2760,6 +2967,13 @@ fn rolling_hub_replays_offline_this_mac_policy_only_with_cas() {
         );
     };
     remote_policy(host);
+    let (ok, out, err) = f.command(NATIVE, &["auto-listen", "on", "--hub", "work"], "");
+    assert!(
+        !ok && out.is_empty()
+            && err.contains("Upgrade the Hub")
+            && !err.contains("DEVICE_UPGRADE_REQUIRED"),
+        "{out} {err}"
+    );
     mode("no-control");
     remote_policy(host);
     assert!(f
@@ -3340,13 +3554,21 @@ fn daemon_sets_scope_on_own_cloud_mcp_listener() {
     assert_eq!(expected["scope"], "self");
     let listener = expected["listener_id"].clone();
     expected.as_object_mut().unwrap().remove("ok");
-    for scope in ["workspace", "self"] {
-        let receipt = f
-            .action_ok(json!({"op":"set_scope","hub":"work","listener_id":listener,"scope":scope}));
-        assert_eq!(receipt["committed"], true, "{receipt}");
+    let route = format!("work:{}", listener.as_str().unwrap());
+    for (alias, scope, visibility) in [
+        ("everyone", "workspace", "Everyone"),
+        ("only-me", "self", "Only Me"),
+    ] {
+        let (ok, out, err) = f.command(NATIVE, &["scope", alias, &route], "");
+        assert!(ok && err.is_empty(), "{out} {err}");
+        assert_eq!(out.trim_end(), format!("Visibility: {visibility}"));
         expected["scope"] = json!(scope);
         assert_eq!(tool("cito_status", json!({}))["nodes"], json!([expected]));
     }
+    // The Settings sibling uses the same Hub control semantics.
+    let receipt =
+        f.action_ok(json!({"op":"set_scope","hub":"work","listener_id":listener,"scope":"self"}));
+    assert_eq!(receipt["committed"], true, "{receipt}");
     let (status, local_poll) = f.mcp_response("tools/call", json!({"name":"cito_poll"}));
     assert_eq!(status, 200);
     assert_eq!(local_poll["error"]["code"], -32602);

@@ -1,4 +1,11 @@
-use super::http_boundary::{coded_error, ErrorCode};
+use super::{
+    http_boundary::{coded_error, ErrorCode},
+    identity::string,
+    management::{
+        ControlCommand, DecisionStatus, DeviceAction, DeviceCommand, NodeAction, NodeCommand,
+        Scope, SettlementStatus,
+    },
+};
 use crate::plugins::{ensure_daemon, http_post_mcp, LoadedPlugins, NativeConfig};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::{json, Map, Value};
@@ -16,7 +23,14 @@ Commands:
   send       Publish a signal to an exact route
   inbox      Preview with cito inbox --peek
   unlisten   Stop a session or detach this Human device
-  rename     Rename the current session across its Hubs
+  rename     Rename a session on one Hub or across its Hubs
+  devices    List devices associated with your Hub accounts
+  scope      Change a session's visibility
+  pin        Switch a session attachment to manual listening
+  unpin      Switch a session attachment to automatic listening
+  auto-listen  Inspect or change a device's Auto-Listen policy
+  grant      Inspect or change session management grants
+  approvals  List or decide management approvals
   setup      Configure Cito, Hubs, and app integrations
   hub        Run a standalone Hub
   daemon     Run the local daemon
@@ -76,14 +90,26 @@ Pins the agent session on the default or selected Hub; it does not send.
 The Human form attaches this device only. Use cito inbox for policy."
         }
         "unlisten" => {
-            "Usage: cito unlisten [--hub <hub>] [--json]
-                     [--all | --harness <id> [--session <id>]]
+            "Usage: cito unlisten [<target> | --all] [--device <device>] [--hub <hub>] [--yes] [--json]
+       cito unlisten [--harness <id> [--session <id>]] [--hub <hub>] [--json]
 Stops one agent session on the selected Hub, or across its Hubs.
 This leaves Auto-Listen unchanged. --all stops agents on this host
 and turns off local Auto-Listen on the selected or all configured Hubs.
+--all with an explicit device requires --yes and does not turn off its Auto-Listen.
 --harness human detaches this device; cito inbox pause pauses delivery."
         }
-        "rename" => "Usage: cito rename <title> [--harness <id> [--session <id>]] [--json]",
+        "rename" => "Usage: cito rename <title> [<target>] [--hub <hub>] [--json]
+       cito rename <title> [--harness <id> [--session <id>]] [--json]
+Quote the title when specifying a target. Use an exact route from cito find or status.
+Without a target or --hub, rename updates the local session title and reports each Hub outcome.",
+        "devices" => "Usage: cito devices [--hub <hub>] [--json]",
+        "scope" => "Usage: cito scope <self|workspace|only-me|everyone> [<target>] [--hub <hub>] [--json]\nSet Visibility to Only Me or Everyone. Pass the visibility as a positional argument.",
+        "pin" => "Usage: cito pin [<target>] [--device <device>] [--hub <hub>] [--json]",
+        "unpin" => "Usage: cito unpin [<target>] [--device <device>] [--hub <hub>] [--json]",
+        "auto-listen" => "Usage: cito auto-listen [on|off|status] [--device <device>] [--hub <hub>] [--json]",
+        "grant" => "Usage: cito grant [list|allow|revoke [<grant-id>]|revoke-all] [--hub <hub>] [--json]\nAllow permits cross-session management without prompting. Revoke without an ID restores approval prompts; revoke-all removes individual session grants.",
+        "approvals" => "Usage: cito approvals [list|approve <id> [--trust]|deny <id>] [--hub <hub>] [--json]",
+
         "find" => {
             "Usage: cito find [query] [--hub <hub>] [--harness <id>] [--json]
                  [--user <user> | -u <user>] [--host <host>] [--repo <repo>]
@@ -135,6 +161,19 @@ On Linux this is automatic when no display or browser override is set."
 fn read_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
     super::cli_value::read(args, i, flag, false).map(str::to_owned)
 }
+fn management_cli(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "devices" | "scope" | "pin" | "unpin" | "auto-listen" | "grant" | "approvals"
+    )
+}
+
+fn exact_node_route(raw: &str) -> bool {
+    let route = raw.split_once(':').map_or(raw, |(_, route)| route);
+    super::identity::canonical_node_id(route).is_ok()
+        || super::identity::readable_alias(route).is_some()
+}
+
 pub fn parse_cli(
     cmd: &str,
     args: &[String],
@@ -153,8 +192,13 @@ pub fn parse_cli(
         let flag = raw.split('=').next().unwrap_or(raw);
         let scope_alias = matches!(cmd, "listen" | "inbox")
             && matches!(flag, "--only-me" | "--everyone" | "--self" | "--workspace");
+        let new_switch = matches!(
+            (cmd, flag),
+            ("unlisten", "--yes") | ("approvals", "--trust")
+        );
         if raw.contains('=')
             && (scope_alias
+                || new_switch
                 || matches!(
                     flag,
                     "--team"
@@ -169,7 +213,9 @@ pub fn parse_cli(
             return Err(format!("{flag} does not accept a value"));
         }
         if let Some(plugin) = plugins.agent_plugins().into_iter().find(|p| {
-            p.cli_flag
+            !management_cli(cmd)
+                && !matches!(flag, "--device" | "--yes" if cmd == "unlisten")
+                && p.cli_flag
                 && !crate::core::primitives::reserved_cli_flag(flag.trim_start_matches('-'))
                 && flag == format!("--{}", p.id)
         }) {
@@ -195,13 +241,19 @@ pub fn parse_cli(
             continue;
         }
         match flag {
-            "--hub" if cmd == "rename" => {
-                return Err("cito rename applies to all Hubs and does not accept --hub".into());
-            }
             "--hub" => {
                 input.insert("hub".into(), json!(read_value(args, &mut i, flag)?));
             }
-            "--harness" => {
+            "--device" if matches!(cmd, "pin" | "unpin" | "unlisten" | "auto-listen") => {
+                input.insert("device".into(), json!(read_value(args, &mut i, flag)?));
+            }
+            "--yes" if cmd == "unlisten" => {
+                input.insert("yes".into(), json!(true));
+            }
+            "--trust" if cmd == "approvals" => {
+                input.insert("trust".into(), json!(true));
+            }
+            "--harness" if !management_cli(cmd) => {
                 let harness = read_value(args, &mut i, flag)?;
                 if meta
                     .get("expected_harness")
@@ -211,7 +263,7 @@ pub fn parse_cli(
                 }
                 meta.insert("expected_harness".into(), json!(harness));
             }
-            "--session" => {
+            "--session" if !management_cli(cmd) => {
                 meta.insert(
                     "expected_session_id".into(),
                     json!(read_value(args, &mut i, flag)?),
@@ -415,9 +467,33 @@ pub fn parse_cli(
         if positionals.is_empty() {
             return Err("rename requires a title".into());
         }
-        let title = positionals.join(" ");
-        crate::core::primitives::validate_title(&title)?;
-        input.insert("title".into(), json!(title));
+        if positionals.len() == 2
+            && (exact_node_route(&positionals[1]) || input.contains_key("hub"))
+        {
+            if !meta.is_empty() {
+                return Err(
+                    "A rename target cannot be combined with session selector flags".into(),
+                );
+            }
+            input.insert("target".into(), json!(positionals.pop().unwrap()));
+        }
+        input.insert("title".into(), json!(positionals.join(" ")));
+    } else if cmd == "unlisten" || management_cli(cmd) {
+        parse_management_positionals(cmd, &positionals, &mut input)?;
+        if cmd == "unlisten" {
+            if !meta.is_empty() && (input.contains_key("target") || input.contains_key("device")) {
+                return Err(
+                    "A target or device cannot be combined with session selector flags".into(),
+                );
+            }
+            if input.contains_key("all")
+                && input.contains_key("device")
+                && !input.contains_key("yes")
+            {
+                return Err("Stopping all sessions on an explicit device requires --yes".into());
+            }
+            input.remove("yes");
+        }
     } else if !positionals.is_empty() {
         return Err(format!("Unexpected argument: {}", positionals[0]));
     }
@@ -443,7 +519,7 @@ pub fn parse_cli(
     if input.get("all") == Some(&json!(true))
         && (input
             .keys()
-            .any(|key| !matches!(key.as_str(), "all" | "hub"))
+            .any(|key| !matches!(key.as_str(), "all" | "hub" | "device"))
             || !meta.is_empty())
     {
         return Err("--all cannot be combined with session selectors".into());
@@ -454,7 +530,7 @@ pub fn parse_cli(
     if cmd == "send" && (!input.contains_key("to") || !input.contains_key("message")) {
         return Err("send requires --to and --message".into());
     }
-    if cmd == "status" {
+    if cmd == "status" || matches!(cmd, "devices" | "auto-listen" | "grant" | "approvals") {
         return Ok((Value::Object(input), Value::Object(meta)));
     }
     meta.insert(
@@ -472,6 +548,59 @@ pub fn parse_cli(
         json!(std::env::current_dir().map_err(|e| e.to_string())?),
     );
     Ok((Value::Object(input), Value::Object(meta)))
+}
+
+fn parse_management_positionals(
+    cmd: &str,
+    args: &[String],
+    input: &mut Map<String, Value>,
+) -> Result<(), String> {
+    let words = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut put = |key: &str, value: &str| {
+        input.insert(key.into(), json!(value));
+    };
+    match (cmd, words.as_slice()) {
+        ("devices" | "pin" | "unpin" | "unlisten", []) => {}
+        ("pin" | "unpin" | "unlisten", [target]) if !target.is_empty() => put("target", target),
+        ("scope", [visibility, rest @ ..]) if rest.len() <= 1 => {
+            let scope = match *visibility {
+                "self" | "only-me" => "self",
+                "workspace" | "everyone" => "workspace",
+                _ => {
+                    return Err("Expected visibility: self, workspace, only-me, or everyone".into())
+                }
+            };
+            put("scope", scope);
+            if let [target] = rest {
+                if target.is_empty() {
+                    return Err("Empty target".into());
+                }
+                put("target", target);
+            }
+        }
+        ("auto-listen", [] | ["status"]) => put("subcommand", "status"),
+        ("auto-listen", [mode @ ("on" | "off")]) => put("subcommand", mode),
+        ("grant" | "approvals", [] | ["list"]) => put("subcommand", "list"),
+        ("grant", [op @ ("allow" | "revoke" | "revoke-all")]) => put("subcommand", op),
+        ("grant", ["revoke", id]) if !id.trim().is_empty() => {
+            put("subcommand", "revoke");
+            put("id", id);
+        }
+        ("approvals", [op @ ("approve" | "deny"), id]) if !id.trim().is_empty() => {
+            put("subcommand", op);
+            put("id", id);
+        }
+        _ => {
+            return Err(format!(
+                "Invalid arguments. {}",
+                command_usage(cmd).unwrap()
+            ))
+        }
+    }
+    if input.contains_key("trust") && input["subcommand"] != "approve" {
+        return Err("--trust requires approvals approve <id>".into());
+    }
+    Ok(())
 }
 
 pub fn exit_cli_error(command: &str, error: &str) -> ! {
@@ -525,7 +654,7 @@ fn bare_error_copy(raw: &str) -> Option<&'static str> {
             "The state changed. Refresh and try again."
         }
         DestinationInUse => "This destination is already in use.",
-        DeviceUpgradeRequired => "Update the Hub or device to use remote management.",
+        DeviceUpgradeRequired => "Upgrade Hub or update the device to use remote management.",
         HubDisabled => "This Hub is disabled.",
         HubUnavailable | Unavailable => "The service is unavailable. Try again later.",
         IdempotencyConflict => {
@@ -1681,6 +1810,14 @@ fn decode_inbox_reference(encoded: &str) -> Result<String, String> {
         .ok_or_else(|| "INVALID_INPUT: Invalid encoded signal reference".into())
 }
 
+fn visibility(scope: &str) -> &str {
+    match scope {
+        "self" => "Only Me",
+        "workspace" => "Everyone",
+        _ => "Unknown",
+    }
+}
+
 fn format_receipt(
     cmd: &str,
     payload: &Value,
@@ -1720,7 +1857,7 @@ fn format_receipt(
             let mut output = format!(
                 "Listening as {}\n  Hub: {hub} · Visibility: {}\n",
                 address(),
-                string("scope")
+                visibility(string("scope"))
             );
             let _ = writeln!(output, "  Exact route: {route}");
             for (label, field) in [("Title", "title"), ("About", "about")] {
@@ -1773,7 +1910,19 @@ fn format_receipt(
             let scope = selected.unwrap_or("this session's Hubs");
             format!("Stopped this agent session on {scope}\n  Removed: {} · Hub Auto-Listen unchanged\n  Use cito listen to pin the session again.\n", count("removed"))
         }
-        "rename" => format!("Renamed session to {}\n", string("title")),
+        "rename" => {
+            let mut output = format!("Renamed session to {}\n", string("title"));
+            for row in payload["outcomes"].as_array().into_iter().flatten() {
+                if row["committed"] == true {
+                    let _ = writeln!(
+                        output,
+                        "  {}: Renamed",
+                        row["hub"].as_str().unwrap_or_default()
+                    );
+                }
+            }
+            output
+        }
         "send" => {
             let reference = terminal_reference(string("signal_id"), "--reply-to-encoded");
             format!("Hub accepted signal for {}\n  Signal: {reference}\n  Acceptance does not confirm delivery.\n", string("to"))
@@ -1910,10 +2059,12 @@ fn format_receipt(
                 } else {
                     "active"
                 };
-                let scope = record
-                    .get("scope")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown scope");
+                let scope = visibility(
+                    record
+                        .get("scope")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                );
                 let ack = if record
                     .get("human_ack_on_delivery")
                     .and_then(Value::as_bool)
@@ -1976,20 +2127,475 @@ fn terminal_text(text: &str) -> String {
         .collect()
 }
 
+// The snapshot is a cooperative local projection, not authorization. The daemon
+// revalidates the captured authority and the Hub admits the exact typed command.
+fn snapshot_rows<'a>(snapshot: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    snapshot[key].as_array().into_iter().flatten()
+}
+
+fn device_inventory(snapshot: &Value, local_id: &str, hub: &Value) -> Vec<Value> {
+    use std::collections::BTreeMap;
+    let mut devices = BTreeMap::new();
+    for row in snapshot_rows(snapshot, "fleet").filter(|row| row["hub"] == hub["name"]) {
+        let id = string(row, "host_id");
+        if id != local_id && !id.is_empty() {
+            devices.insert(
+                id,
+                json!({"hub":hub["name"],"host_id":id,"host_name":row["host_name"],
+                "is_local":false,"device_control":row["device_control"],
+                "supports_remote_management":row["supports_remote_management"]}),
+            );
+        }
+    }
+    let control = snapshot_rows(snapshot, "fleet").find(|row| {
+        row["hub"] == hub["name"] && row["host_id"] == local_id && row["device_control"].is_object()
+    });
+    devices.insert(
+        local_id,
+        json!({"hub":hub["name"],"host_id":local_id,"is_local":true,
+        "host_name":snapshot["settings"]["host_name"]["effective"],"auto_listen":hub["auto_listen"],
+        "supports_remote_management":hub["supports_remote_management"],
+        "device_control":control.map(|row| &row["device_control"])}),
+    );
+    devices.into_values().collect()
+}
+
+fn select_device<'a>(devices: &'a [Value], selector: &str) -> Result<&'a Value, String> {
+    // IDs take precedence over labels even if another device advertises that ID as its label.
+    if let Some(device) = devices.iter().find(|row| row["host_id"] == selector) {
+        return Ok(device);
+    }
+    let mut matches = devices.iter().filter(|row| row["host_name"] == selector);
+    match (matches.next(), matches.next()) {
+        (Some(row), None) => Ok(row),
+        (None, _) => Err("Device not found. Run cito devices for device IDs.".into()),
+        _ => Err("Device name is ambiguous. Pass an exact device ID from cito devices.".into()),
+    }
+}
+
+fn node_matches(row: &Value, target: &str) -> bool {
+    let display = string(row, "display_address");
+    let display = display
+        .strip_prefix(string(row, "hub"))
+        .and_then(|s| s.strip_prefix(':'))
+        .unwrap_or(display);
+    row["listener_id"] == target
+        || row["scoped_id"]
+            .as_str()
+            .and_then(|s| s.split_once(':'))
+            .is_some_and(|(_, route)| route == target)
+        || (!display.is_empty() && display == target)
+}
+
+fn cli_control(config: &NativeConfig, action: &Value) -> Result<Value, String> {
+    match request_control(config, action, CONTROL_REQUEST_TIMEOUT)? {
+        Ok(receipt) => Ok(receipt),
+        Err(rejected) if approval_required(&rejected.receipt).is_some() => Ok(rejected.receipt),
+        Err(rejected) => Err(rejected.error),
+    }
+}
+
+fn management_request(
+    cmd: &str,
+    input: &Value,
+    meta: &Value,
+    config: &NativeConfig,
+    json_output: bool,
+) -> Result<Value, String> {
+    let snapshot = control_request(config, &json!({"op":"get_snapshot","read_only":true}))?;
+    let explicit_hub = input["hub"].as_str();
+    let target = input["target"].as_str();
+    let qualified = target.and_then(|target| target.split_once(':'));
+    if qualified.is_some_and(|(hub, _)| explicit_hub.is_some_and(|selected| selected != hub)) {
+        return Err("The target's Hub conflicts with --hub".into());
+    }
+    let hub = explicit_hub
+        .or_else(|| qualified.map(|(hub, _)| hub))
+        .unwrap_or(string(&snapshot, "hub"));
+    let find_hub = |name| {
+        snapshot_rows(&snapshot, "hubs")
+            .find(|row| row["name"] == name && !hub_disabled(row))
+            .ok_or_else(|| format!("Unknown or disabled Hub: {name}"))
+    };
+    let hub_row = find_hub(hub)?;
+    let request = |mut action: Value| {
+        action["hub"] = json!(hub);
+        if let Some(authority) = hub_row.get("action_authority") {
+            action["expected_authority"] = authority.clone();
+        }
+        cli_control(config, &action)
+    };
+    let subcommand = string(input, "subcommand");
+    match (cmd, subcommand) {
+        ("grant", "list") => return request(json!({"op":"session_grants"})),
+        ("grant", "revoke") if input["id"].is_string() => {
+            return request(json!({"op":"session_grants","revoke_grant_id":input["id"]}));
+        }
+        ("grant", "allow" | "revoke") => {
+            let policy = if subcommand == "allow" {
+                "allow"
+            } else {
+                "ask"
+            };
+            return request(json!({"op":"management_policy","policy":policy}));
+        }
+        ("grant", "revoke-all") => {
+            let before = request(json!({"op":"session_grants"}))?;
+            let grants = before["grants"]
+                .as_array()
+                .ok_or("Invalid grant inventory")?;
+            let ids = grants
+                .iter()
+                .map(|row| row["grant_id"].as_str().ok_or("Invalid grant ID"))
+                .collect::<Result<Vec<_>, _>>()?;
+            let outcomes = ids
+                .into_iter()
+                .map(|id| {
+                    let mut receipt = request(json!({"op":"session_grants","revoke_grant_id":id}))
+                        .unwrap_or_else(
+                            |error| json!({"ok":false,"committed":false,"error":error}),
+                        );
+                    receipt["grant_id"] = json!(id);
+                    // Single-grant revocation returns the entire remaining inventory.
+                    receipt
+                        .as_object_mut()
+                        .map(|fields| fields.remove("grants"));
+                    receipt
+                })
+                .collect::<Vec<_>>();
+            return Ok(json!({"ok":outcomes.iter().all(|row| row["ok"] == true),
+                "committed":outcomes.iter().any(|row| row["committed"] == true),"outcomes":outcomes}));
+        }
+        ("approvals", "list") => {
+            let approvals = ["pending_approvals", "recent_approvals"]
+                .into_iter()
+                .flat_map(|key| snapshot_rows(&snapshot, key))
+                .filter(|row| row["hub"] == hub)
+                .collect::<Vec<_>>();
+            return Ok(json!({"ok":true,"hub":hub,"approvals":approvals}));
+        }
+        ("approvals", "approve" | "deny") => {
+            let decision = if input["trust"] == true {
+                "trust"
+            } else {
+                subcommand
+            };
+            return request(
+                json!({"op":"approval_decide","approval_id":input["id"],"decision":decision}),
+            );
+        }
+        _ => {}
+    }
+
+    let local_id = crate::support::read_optional(&config.state_dir.join("host-id"))?
+        .filter(|raw| crate::is_valid_transcript_uuid(raw.trim()))
+        .ok_or("Daemon host ID is missing or invalid")?;
+    let local_id = local_id.trim();
+    if cmd == "devices" {
+        let devices = snapshot_rows(&snapshot, "hubs")
+            .filter(|row| !hub_disabled(row) && explicit_hub.is_none_or(|hub| row["name"] == hub))
+            .flat_map(|row| device_inventory(&snapshot, local_id, row))
+            .collect::<Vec<_>>();
+        return Ok(json!({"ok":true,"devices":devices}));
+    }
+    let needs_device = matches!(cmd, "pin" | "unpin" | "unlisten" | "auto-listen");
+    let devices = needs_device.then(|| device_inventory(&snapshot, local_id, hub_row));
+    let selected_device = input["device"]
+        .as_str()
+        .map(|device| select_device(devices.as_deref().unwrap_or_default(), device))
+        .transpose()?;
+    let device_id = |device: &Value| string(device, "host_id").to_owned();
+    if cmd == "auto-listen" || input["all"] == true {
+        let device = selected_device.unwrap_or(select_device(
+            devices.as_deref().unwrap_or_default(),
+            local_id,
+        )?);
+        if subcommand == "status" {
+            return Ok(json!({"ok":true,"device":device}));
+        }
+        let action = if input["all"] == true {
+            DeviceAction::StopAll
+        } else {
+            DeviceAction::SetAutoListen {
+                enabled: subcommand == "on",
+            }
+        };
+        let mut request_body = json!({"op":"control","command":ControlCommand::Device(DeviceCommand {host_id:device_id(device),action})});
+        if cmd == "auto-listen" {
+            if let Some(revision) = device
+                .pointer("/device_control/desired_revision")
+                .filter(|r| r.is_i64())
+            {
+                request_body["expected_revision"] = revision.clone();
+            }
+        }
+        return request(request_body);
+    }
+
+    let explicit_target = target.is_some();
+    let target = qualified.map(|(_, target)| target).or(target);
+    let caller_status;
+    let target = if let Some(target) = target {
+        target
+    } else if meta["expected_session_id"].is_string() {
+        // Preserve explicit, cross-terminal selectors without treating them as
+        // credentials or asking a provider to bind the invoking terminal.
+        ""
+    } else {
+        caller_status = mcp_cli_request(config, "status", &json!({"hub":hub}), meta, json_output)?;
+        if caller_status["registered"] != true {
+            return Err("No listening session on this Hub. Specify an exact target.".into());
+        }
+        let address = string(&caller_status, "display_address");
+        address
+            .strip_prefix(hub)
+            .and_then(|s| s.strip_prefix(':'))
+            .unwrap_or(address)
+    };
+    let matches = |row: &&Value| {
+        row["hub"] == hub
+            && row["harness"] != "human"
+            && if target.is_empty() {
+                row["is_local"] == true
+                    && row["harness"] == meta["expected_harness"]
+                    && row["session_id"] == meta["expected_session_id"]
+            } else {
+                node_matches(row, target)
+            }
+    };
+    let mut nodes = snapshot_rows(&snapshot, "fleet").filter(matches).peekable();
+    let first = nodes.peek().copied();
+    let id = if let Some(row) = first {
+        string(row, "listener_id").to_owned()
+    } else if explicit_target && !needs_device {
+        // Exact canonical IDs also cover hosted nodes with no Fleet device.
+        super::identity::canonical_node_id(target)?
+    } else {
+        return Err("Session not found. Use an exact route from cito find or status.".into());
+    };
+    let mut hosts = std::collections::BTreeSet::new();
+    let mut local_binding = None;
+    for node in nodes {
+        if node["listener_id"] != id {
+            return Err("Target is ambiguous. Use an exact session route.".into());
+        }
+        if let Some(host) = node["host_id"].as_str() {
+            hosts.insert(host);
+            if host == local_id {
+                local_binding = node.get("local_binding");
+            }
+        }
+    }
+    let device = if needs_device {
+        let id = if let Some(selected) = selected_device {
+            let id = string(selected, "host_id");
+            if !hosts.contains(id) {
+                return Err("Session is not attached to the selected device.".into());
+            }
+            id
+        } else if !explicit_target && hosts.contains(local_id) {
+            local_id
+        } else if hosts.len() == 1 {
+            hosts.first().copied().unwrap()
+        } else {
+            return Err(
+                "Specify --device for this session. Run cito devices for device IDs.".into(),
+            );
+        };
+        Some(id.to_owned())
+    } else {
+        None
+    };
+    let action = match cmd {
+        "scope" => NodeAction::SetScope {
+            scope: if input["scope"] == "self" {
+                Scope::SelfOnly
+            } else {
+                Scope::Workspace
+            },
+        },
+        "rename" => NodeAction::Rename {
+            title: string(input, "title").to_owned(),
+        },
+        "pin" => NodeAction::Pin,
+        "unpin" => NodeAction::Unpin,
+        "unlisten" => NodeAction::Stop,
+        _ => unreachable!("CLI management dispatch and admission differ"),
+    };
+    let use_binding = device.as_deref().is_none_or(|id| id == local_id);
+    let mut body = json!({"op":"control","command":ControlCommand::Node(NodeCommand {listener_id:id,device,action})});
+    if let Some(binding) = local_binding.filter(|_| use_binding) {
+        body["expected_binding"] = binding.clone();
+    }
+    request(body)
+}
+
+fn approval_required(payload: &Value) -> Option<Value> {
+    let settlement = payload.get("settlement").unwrap_or(payload);
+    let (id, expires) = if payload["status"] == "approval_required" {
+        (
+            payload["approval_id"].as_str()?,
+            payload["expires_at"].as_i64()?,
+        )
+    } else {
+        if settlement["decision_status"] != "pending" {
+            return None;
+        }
+        let status = serde_json::from_value::<SettlementStatus>(settlement.clone()).ok()?;
+        if status.decision_status != DecisionStatus::Pending {
+            return None;
+        }
+        (settlement["approval_id"].as_str()?, status.expires_at_ms)
+    };
+    Some(
+        json!({"ok":false,"status":"approval_required","error_code":"APPROVAL_REQUIRED","approval_id":id,"expires_at":expires}),
+    )
+}
+
+fn cli_settlement(mut payload: Value) -> (Value, u8) {
+    if let Some(mut approval) = approval_required(&payload) {
+        for field in ["hub", "committed", "settlement"] {
+            if let Some(value) = payload.get(field) {
+                approval[field] = value.clone();
+            }
+        }
+        return (approval, 2);
+    }
+    let pending_outcome = snapshot_rows(&payload, "outcomes").find_map(approval_required);
+    if let Some(Value::Object(fields)) = pending_outcome {
+        payload.as_object_mut().unwrap().extend(fields);
+        return (payload, 2);
+    }
+    let exit = u8::from(
+        payload["ok"] == false || payload["settlement"]["execution_status"] == "superseded",
+    );
+    (payload, exit)
+}
+
+fn mcp_cli_request(
+    config: &NativeConfig,
+    cmd: &str,
+    input: &Value,
+    meta: &Value,
+    json_output: bool,
+) -> Result<Value, String> {
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":format!("cito_{cmd}"),"arguments":input,"_meta":meta}});
+    let response = http_post_mcp(
+        config.daemon_port,
+        &body.to_string(),
+        Duration::from_secs(30),
+    )?;
+    let rpc = crate::extract_jsonrpc_from_http_body(&response.body)
+        .ok_or_else(|| format!("HTTP {}", response.status))?;
+    let diagnostic = |value: &Value| {
+        if !json_output {
+            if let Some(copy) = envelope_error_code(value).and_then(error_detail_override) {
+                return copy.to_owned();
+            }
+        }
+        crate::support::response_diagnostic(value, "The request failed")
+    };
+    if let Some(error) = rpc.get("error") {
+        if approval_required(&error["data"]).is_some() {
+            return Ok(error["data"].clone());
+        }
+        return Err(diagnostic(&rpc));
+    }
+    let result = &rpc["result"];
+    let text = result["content"][0]["text"]
+        .as_str()
+        .ok_or("Invalid daemon response")?;
+    let parsed = serde_json::from_str::<Value>(text);
+    if result["isError"] == true
+        && !parsed
+            .as_ref()
+            .is_ok_and(|value| approval_required(value).is_some())
+    {
+        return Err(parsed
+            .map(|value| diagnostic(&value))
+            .unwrap_or_else(|_| text.to_owned()));
+    }
+    parsed.map_err(|e| e.to_string())
+}
+
+fn format_management_receipt(cmd: &str, input: &Value, payload: &Value) -> String {
+    use std::fmt::Write;
+    let clean = |row: &Value, key| super::identity::sanitize_single_line_text(string(row, key));
+    match (cmd, string(input, "subcommand")) {
+        ("devices", _) => {
+            let mut text = String::from("Devices\n");
+            for row in snapshot_rows(payload, "devices") {
+                let local = if row["is_local"] == true { " (this device)" } else { "" };
+                let _ = writeln!(text, "  {} · {} [{}]{local}", clean(row, "hub"), clean(row, "host_name"), clean(row, "host_id"));
+            }
+            text
+        }
+        ("scope", _) => format!("Visibility: {}\n", visibility(string(input, "scope"))),
+        ("rename", _) => format!("Renamed session to {} on {}\n", clean(input, "title"), clean(payload, "hub")),
+        ("pin", _) => "Pinned session on the selected device.\n".into(),
+        ("unpin", _) => "Unpinned session on the selected device.\n".into(),
+        ("unlisten", _) if input["all"] == true => "Stop-all committed on the Hub. Auto-Listen was not changed.\n".into(),
+        ("unlisten", _) => "Stopped the selected session attachment. Auto-Listen was not changed.\n".into(),
+        ("auto-listen", "status") => {
+            let row = &payload["device"];
+            let status = |value: &Value| match value.as_bool() { Some(true) => "On", Some(false) => "Off", None => "Unknown" };
+            let reported = row.get("auto_listen").unwrap_or(&row["device_control"]["reported_auto_listen"]);
+            let mut text = format!("Auto-Listen: {} on {} [{}]\n", status(reported), clean(row, "host_name"), clean(row, "host_id"));
+            if let Some(desired) = row.pointer("/device_control/desired_auto_listen").filter(|v| v.is_boolean()) {
+                let _ = writeln!(text, "  Hub policy: {}", status(desired));
+            }
+            text
+        }
+        ("auto-listen", mode) => format!("Auto-Listen {mode} committed on the Hub. Check status for the device's applied state.\n"),
+        ("grant", "revoke-all") => format!("Revocation requests committed: {}\n", snapshot_rows(payload, "outcomes").filter(|row| row["committed"] == true).count()),
+        ("grant", _) => {
+            let policy = match string(payload, "policy") {
+                "allow" => "Allow without approval",
+                "ask" => "Ask for approval unless the session is trusted",
+                "off" => "Cross-session management disabled",
+                _ => "Unknown",
+            };
+            let mut text = format!("Management policy: {policy}\n");
+            for row in snapshot_rows(payload, "grants") {
+                let _ = writeln!(text, "  {} · {}", clean(row, "grant_id"), clean(row, "listener_id"));
+            }
+            text
+        }
+        ("approvals", "list") => {
+            let mut text = String::from("Approvals\n");
+            for row in snapshot_rows(payload, "approvals") {
+                let settlement = &row["settlement"];
+                let _ = writeln!(text, "  {} · {} · {}", clean(settlement, "approval_id"), clean(settlement, "decision_status"), clean(row, "consequence"));
+            }
+            text
+        }
+        ("approvals", "deny") => "Approval denied. No control command was executed.\n".into(),
+        ("approvals", _) if payload["settlement"]["grant_status"] == "granted" => "Approved and executed. Session trusted.\n".into(),
+        ("approvals", _) => "Approved and executed.\n".into(),
+        _ => unreachable!(),
+    }
+}
+
 pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugins: &LoadedPlugins) {
-    let result = (|| -> Result<(), String> {
+    let json_output = args.iter().any(|a| a == "--json");
+    let result = (|| -> Result<u8, String> {
         let (input, meta) = parse_cli(cmd, args, plugins)?;
         ensure_daemon(config)?;
-        let payload = if cmd == "inbox" && inbox_policy(&input) {
+        let managed = management_cli(cmd)
+            || (cmd == "rename" && (input["target"].is_string() || input["hub"].is_string()))
+            || (cmd == "unlisten" && (input["target"].is_string() || input["device"].is_string()));
+        let payload = if managed {
+            management_request(cmd, &input, &meta, config, json_output)?
+        } else if cmd == "inbox" && inbox_policy(&input) {
             let mut action = input.clone();
             action["op"] = json!("human_inbox_update");
-            control_request(config, &action)?
+            cli_control(config, &action)?
         } else if matches!(cmd, "listen" | "unlisten") && meta["expected_harness"] == "human" {
             let mut action = json!({"op":"set_human_device","attach":cmd=="listen"});
             if let Some(hub) = input.get("hub") {
                 action["hub"] = hub.clone();
             }
-            control_request(config, &action)?
+            cli_control(config, &action)?
         } else if cmd == "rename" || cmd == "status" || input["all"] == true {
             let action = match cmd {
                 "rename" => json!({"op":"rename_session","title":input["title"],"meta":meta}),
@@ -2002,7 +2608,9 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
                     action
                 }
             };
-            let payload = control_request(config, &action)?;
+            // Untargeted rename preserves daemon-side caller attribution, local
+            // title persistence, and its explicit per-Hub ControlCommand fanout.
+            let payload = cli_control(config, &action)?;
             if cmd == "status" {
                 let (_, _, rest) =
                     crate::core::config::read_normalized_config(&config.config_path)?;
@@ -2015,60 +2623,67 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
                 payload
             }
         } else {
-            let body=json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":format!("cito_{cmd}"),"arguments":input,"_meta":meta}}).to_string();
-            let response = http_post_mcp(config.daemon_port, &body, Duration::from_secs(30))?;
-            let rpc = crate::extract_jsonrpc_from_http_body(&response.body)
-                .ok_or_else(|| format!("HTTP {}", response.status))?;
-            let json_output = args.iter().any(|a| a == "--json");
-            let diagnostic = |value: &Value| {
-                if !json_output {
-                    if let Some(copy) = envelope_error_code(value).and_then(error_detail_override) {
-                        return copy.to_owned();
-                    }
-                }
-                crate::support::response_diagnostic(value, "The request failed")
-            };
-            if rpc.get("error").is_some() {
-                return Err(diagnostic(&rpc));
-            }
-            let text = rpc["result"]["content"][0]["text"]
-                .as_str()
-                .ok_or("Invalid daemon response")?;
-            if rpc["result"]["isError"] == true {
-                return Err(serde_json::from_str::<Value>(text)
-                    .map(|v| diagnostic(&v))
-                    .unwrap_or_else(|_| text.to_owned()));
-            }
-            serde_json::from_str(text).map_err(|e| e.to_string())?
+            mcp_cli_request(config, cmd, &input, &meta, json_output)?
         };
-        if args.iter().any(|a| a == "--json") {
+        let (payload, exit) = cli_settlement(payload);
+        if json_output {
             println!("{payload}");
+        } else if exit == 2 {
+            eprintln!(
+                "Approval required: {}. Run cito approvals list on the target Hub.",
+                super::identity::sanitize_single_line_text(string(&payload, "approval_id"))
+            );
         } else {
-            let text = terminal_text(&format_receipt(
-                cmd,
-                &payload,
-                &input,
-                &meta,
-                std::io::stdout().is_terminal(),
-            ));
-            // Let the terminal soft-wrap without altering literal data.
-            print!("{text}");
+            if exit == 0
+                || (cmd == "grant"
+                    && input["subcommand"] == "revoke-all"
+                    && payload["committed"] == true)
+            {
+                let text = if managed {
+                    format_management_receipt(cmd, &input, &payload)
+                } else {
+                    format_receipt(
+                        cmd,
+                        &payload,
+                        &input,
+                        &meta,
+                        std::io::stdout().is_terminal(),
+                    )
+                };
+                // Let the terminal soft-wrap without altering literal data.
+                print!("{}", terminal_text(&text));
+            } else if payload["settlement"]["execution_status"] == "superseded" {
+                eprintln!("Approved, but not executed because the target or session changed.");
+            }
             for warning in receipt_warnings(&payload) {
                 eprintln!("Warning: {}", terminal_text(&warning));
             }
-        }
-        Ok(())
-    })();
-    if let Err(e) = result {
-        if args.iter().any(|a| a == "--json") {
-            eprintln!("{e}");
-        } else {
-            if cmd == "unlisten" && coded_error(&e).0 == "DETACH_PENDING" {
-                eprintln!("Stop or detach incomplete. Some changes may have applied. Check cito status before retrying.");
+            if cmd == "grant" && input["subcommand"] == "revoke-all" {
+                for row in snapshot_rows(&payload, "outcomes").filter(|row| row["ok"] == false) {
+                    eprintln!(
+                        "Could not revoke {}: {}",
+                        string(row, "grant_id"),
+                        presentation_error(string(row, "error"))
+                    );
+                }
             }
-            eprintln!("{}", presentation_error(&e));
         }
-        std::process::exit(1);
+        Ok(exit)
+    })();
+    match result {
+        Ok(0) => {}
+        Ok(code) => std::process::exit(i32::from(code)),
+        Err(e) => {
+            if json_output {
+                eprintln!("{e}");
+            } else {
+                if cmd == "unlisten" && coded_error(&e).0 == "DETACH_PENDING" {
+                    eprintln!("Stop or detach incomplete. Some changes may have applied. Check cito status before retrying.");
+                }
+                eprintln!("{}", presentation_error(&e));
+            }
+            std::process::exit(1);
+        }
     }
 }
 #[cfg(test)]
@@ -2231,15 +2846,15 @@ mod tests {
         for (record, expected) in [
             (
                 json!({"human_paused":true,"scope":"self","human_ack_on_delivery":true}),
-                "Human inbox policy updated on default Hub\n  Inbox: paused · Visibility: self\n  Acknowledge on external delivery: enabled\n  This device's attachment was not changed.\n",
+                "Human inbox policy updated on default Hub\n  Inbox: paused · Visibility: Only Me\n  Acknowledge on external delivery: enabled\n  This device's attachment was not changed.\n",
             ),
             (
                 json!({"human_paused":false,"scope":"workspace","human_ack_on_delivery":false}),
-                "Human inbox policy updated on default Hub\n  Inbox: active · Visibility: workspace\n  Acknowledge on external delivery: disabled\n  This device's attachment was not changed.\n",
+                "Human inbox policy updated on default Hub\n  Inbox: active · Visibility: Everyone\n  Acknowledge on external delivery: disabled\n  This device's attachment was not changed.\n",
             ),
             (
                 json!({"scope":"self"}),
-                "Human inbox policy updated on default Hub\n  Inbox: active · Visibility: self\n  Acknowledge on external delivery: enabled\n  This device's attachment was not changed.\n",
+                "Human inbox policy updated on default Hub\n  Inbox: active · Visibility: Only Me\n  Acknowledge on external delivery: enabled\n  This device's attachment was not changed.\n",
             ),
         ] {
             assert_eq!(format_receipt("inbox", &json!({"record":record})), expected);
@@ -2829,6 +3444,135 @@ mod tests {
             ),
             ["Cleanup pending"]
         );
+    }
+
+    #[test]
+    fn management_arguments_keep_legacy_selectors_and_make_visibility_positional() {
+        let plugins = LoadedPlugins {
+            plugins: Vec::new(),
+            rejected_ids: Default::default(),
+        };
+        let parse = |cmd, args: &[&str]| {
+            parse_cli(
+                cmd,
+                &args.iter().map(|s| (*s).into()).collect::<Vec<_>>(),
+                &plugins,
+            )
+            .map(|(input, _)| input)
+        };
+        for (arg, scope) in [
+            ("self", "self"),
+            ("only-me", "self"),
+            ("workspace", "workspace"),
+            ("everyone", "workspace"),
+        ] {
+            assert_eq!(
+                parse(
+                    "scope",
+                    &[arg, "work:alice/agent#abcd", "--hub=work", "--json"]
+                )
+                .unwrap(),
+                json!({"scope":scope,"hub":"work","target":"work:alice/agent#abcd"})
+            );
+        }
+        for flag in [
+            "--scope=workspace",
+            "--only-me",
+            "--everyone",
+            "--team",
+            "--self",
+            "--workspace",
+        ] {
+            assert!(parse("scope", &["self", flag]).is_err(), "{flag}");
+        }
+        assert_eq!(
+            parse("rename", &["Backend", "API"]).unwrap(),
+            json!({"title":"Backend API"})
+        );
+        assert_eq!(
+            parse("rename", &["Backend API", "work:alice/agent#abcd"]).unwrap(),
+            json!({"title":"Backend API","target":"work:alice/agent#abcd"})
+        );
+        for (cmd, args) in [
+            ("approvals", &["approve"][..]),
+            ("approvals", &["deny", "ap_id", "--trust"]),
+            ("approvals", &["list", "extra"]),
+            ("grant", &["allow", "extra"]),
+            ("auto-listen", &["invalid"]),
+            ("devices", &["--device", "desk"]),
+            ("unlisten", &["--all", "--device", "desk"]),
+            ("unlisten", &["--all", "target", "--yes"]),
+            ("unpin", &["--device="]),
+        ] {
+            assert!(parse(cmd, args).is_err(), "{cmd} {args:?}");
+        }
+        assert_eq!(
+            parse("unlisten", &["--all", "--device", "desk", "--yes"]).unwrap(),
+            json!({"all":true,"device":"desk"})
+        );
+        assert_eq!(
+            parse("approvals", &["approve", "ap_id", "--trust"]).unwrap(),
+            json!({"subcommand":"approve","id":"ap_id","trust":true})
+        );
+        assert_eq!(
+            parse("grant", &["revoke", "grant-id"]).unwrap(),
+            json!({"subcommand":"revoke","id":"grant-id"})
+        );
+    }
+
+    #[test]
+    fn pending_hub_settlement_maps_to_exit_two_without_hiding_partial_commits() {
+        use super::super::{
+            hub::{HubEngine, TestDirectory},
+            identity::{listener_id, principal},
+        };
+        let dir = TestDirectory(std::env::temp_dir().join(crate::support::random_uuid_v4()));
+        let hub = HubEngine::open(&dir.0).unwrap();
+        let account = principal("alice");
+        let rpc = |op, args| hub.rpc(op, &args, Some(&account)).unwrap();
+        let enroll = |session| {
+            let id = listener_id(string(&account, "principal_id"), "agent", session);
+            rpc(
+                "kv_create",
+                json!({"key":id,"data":{"listener_id":id,"principal_id":account["principal_id"],
+                "harness":"agent","session_id":session,"scope":"workspace","state":"ACTIVE","channels":{
+                    "desk:agent":{"state":"ACTIVE","host_id":"desk","owner_token":"fixture-owner","binding_generation":1}
+                }}}),
+            );
+            id
+        };
+        let caller = enroll("caller");
+        let target = enroll("target");
+        rpc("management_policy", json!({"policy":"ask"}));
+        let pending = rpc(
+            "node_control",
+            json!({"idempotency_key":"cli-pending",
+            "caller":{"kind":"native","listener_id":caller,"host_id":"desk","owner_token":"fixture-owner"},
+            "command":{"kind":"node","action":"rename","listener_id":target,"title":"Review"}}),
+        );
+        assert_eq!(pending["decision_status"], "pending");
+        let wire = json!({"ok":true,"hub":"work","committed":false,"settlement":pending});
+        let (payload, code) = cli_settlement(wire.clone());
+        assert_eq!(code, 2);
+        assert_eq!(
+            payload,
+            json!({"ok":false,"status":"approval_required","error_code":"APPROVAL_REQUIRED",
+            "approval_id":pending["approval_id"],"expires_at":pending["expires_at_ms"],
+            "hub":"work","committed":false,"settlement":pending})
+        );
+        let outcomes = json!([{"ok":true,"hub":"local","committed":true},wire]);
+        let (fanout, code) =
+            cli_settlement(json!({"ok":true,"committed":true,"outcomes":outcomes}));
+        assert_eq!(
+            (code, &fanout["committed"], &fanout["outcomes"]),
+            (2, &json!(true), &outcomes)
+        );
+        let denied = rpc(
+            "approval_decide",
+            json!({"approval_id":pending["approval_id"],"decision":"deny"}),
+        );
+        assert_eq!(cli_settlement(json!({"ok":true,"settlement":denied})).1, 0);
+        hub.shutdown();
     }
 
     #[test]

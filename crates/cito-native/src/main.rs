@@ -569,7 +569,10 @@ fn main() {
                 load_native_config().unwrap_or_else(|e| cli::exit_cli_error("cito daemon", &e));
             daemon::run_daemon(&config, &plugins);
         }
-        Some("listen" | "unlisten" | "rename" | "status" | "find" | "send" | "inbox") => {
+        Some(
+            "listen" | "unlisten" | "rename" | "status" | "find" | "send" | "inbox" | "devices"
+            | "scope" | "pin" | "unpin" | "auto-listen" | "grant" | "approvals",
+        ) => {
             let (config, plugins) = plugins::load_native_config_readonly()
                 .unwrap_or_else(|e| cli::exit_cli_error("cito", &e));
             daemon::run_cli_command(&args[1], &args[2..], &config, &plugins);
