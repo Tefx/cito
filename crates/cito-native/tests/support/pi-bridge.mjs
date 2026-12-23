@@ -274,10 +274,12 @@ try {
   ['find','Finding sessions…','Query: Review'],
   ['listen','Starting listener…','About: Review'],
   ['unlisten','Stopping listeners…'], ['inbox','Checking inbox…'], ['status','Checking status…'],
+  ['devices','Checking devices…'], ['manage_node','Requesting session change…','Requested target: work:bob/agent#123'],
+  ['manage_device','Requesting device change…','Requested device: laptop'],
  ]) {
   const tool=toolRenderer(`mcp__cito__cito_${action}`,()=>undefined);
   for(const expanded of [false,true]) {
-   const pending=tool.renderCall({...args,hub:'work',query:'Review',about:'Review'},plain,{...renderContext,expanded,state:{}}).render(60).join('\n');
+   const pending=tool.renderCall({...args,hub:'work',query:'Review',about:'Review',target:args.to,device:'laptop'},plain,{...renderContext,expanded,state:{}}).render(60).join('\n');
    assert.ok(pending.includes(`Cito · ${outcome}`));
    assert.ok(pending.includes('Requested Hub: work'));
    if(subject) assert.ok(pending.includes(subject));
@@ -302,11 +304,21 @@ try {
   assert.equal(rendered.includes(error.content),expanded);
  }
  assert.deepEqual(title.render(60),[],'The call frame must disappear once the combined result card is available');
- function renderTool(action, receipt) {
+ function renderTool(action, receipt, args = renderContext.args) {
   const tool=toolRenderer(`mcp__cito__cito_${action}`,()=>undefined);
-  return tool.renderResult({content:JSON.stringify(receipt)},{expanded:false},plain,{...renderContext,state:{}}).render(120).join('\n');
+  return tool.renderResult({content:JSON.stringify(receipt)},{expanded:false},plain,{...renderContext,args,state:{}}).render(120).join('\n');
  }
  assert.match(renderTool('send',{ok:true,signal_id:'sig_1',maintenance_warning:'Sent history unavailable'}),/sig_1[\s\S]*Warning: Sent history unavailable/);
+ const approval={approval_id:'ap_1',decision_status:'approved',execution_status:'committed'};
+ const inventory=renderTool('devices',{ok:true,hubs:[{hub:'work',agent_management_policy:'ask',trusted_manager:true,devices:[{}],pending_approvals:[{}]},{hub:'cloud',devices:[]}]});
+ assert.match(inventory,/Device inventory[\s\S]*Result Hubs: work, cloud[\s\S]*work: 1 device · 1 pending · Management: Ask · Trusted Manager/);
+ assert.match(renderTool('devices',{ok:true,hubs:[{hub:'cloud',recent_approvals:[{settlement:approval}]}]},{approval_id:'ap_1'}),/cloud: ap_1 · approved · committed/);
+ for(const action of ['manage_node','manage_device']) {
+  const pending=renderTool(action,{ok:true,hub:'work',status:'approval_required',committed:false,approval_id:'ap_1',expires_at:9000});
+  assert.match(pending,/Approval required[\s\S]*Use cito_devices with the approval reference to check the current decision[\s\S]*Approval reference: ap_1/);
+  assert.doesNotMatch(pending,/Change committed/);
+  assert.match(renderTool(action,{ok:true,hub:'work',status:'committed',committed:true,approval_id:'ap_1'}),/Change committed/);
+ }
  const found=renderTool('find',{matched_count:2,online_count:1,listeners:[{display_address:'alice/agent#review',listener_id:'opaque'},{display_address:'bob/agent#test'}]});
  assert.match(found,/2 listeners · 1 online[\s\S]*alice\/agent#review[\s\S]*bob\/agent#test/);
  assert.doesNotMatch(found,/opaque|display_address/);

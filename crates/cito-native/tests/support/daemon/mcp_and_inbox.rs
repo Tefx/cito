@@ -3642,7 +3642,10 @@ fn mcp_http_initialize_tool_schemas_and_malformed_boundaries() {
             "cito_unlisten",
             "cito_find",
             "cito_send",
-            "cito_inbox"
+            "cito_inbox",
+            "cito_devices",
+            "cito_manage_node",
+            "cito_manage_device",
         ]
     );
     let listen = list["tools"]
@@ -3827,8 +3830,17 @@ fn mcp_explicit_session_asserts_native_caller_instead_of_overriding_it() {
     for tool in list["tools"].as_array().unwrap() {
         let name = tool["name"].as_str().unwrap();
         let props = &tool["inputSchema"]["properties"];
-        if name == "cito_find" {
+        if matches!(
+            name,
+            "cito_find" | "cito_devices" | "cito_manage_node" | "cito_manage_device"
+        ) {
             assert!(props.get("session").is_none());
+            f.assert_invalid_tool(
+                name,
+                json!({"session":"another-session"}),
+                meta.clone(),
+                "INVALID_INPUT: Unknown argument: session",
+            );
             continue;
         }
         assert_eq!(
@@ -7927,6 +7939,149 @@ fn implicit_send_fallback_requires_an_in_process_local_hub() {
     assert!(f
         .rows("SELECT 1 FROM local_signals WHERE message='Same-host only'")
         .is_empty());
+}
+
+#[test]
+fn local_stdio_management_preserves_native_attribution_and_approval_receipts() {
+    let f = Fixture::new(json!({}));
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    let stdio = f.spawn(NATIVE, &["mcp-stdio"], &[]);
+    let next = std::cell::Cell::new(0);
+    let request = |method, params: Value| {
+        let id = next.get() + 1;
+        next.set(id);
+        f.send(
+            stdio,
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
+        );
+        wait(|| f.frames(stdio).iter().any(|row| row["id"] == id));
+        f.frames(stdio)
+            .into_iter()
+            .find(|row| row["id"] == id)
+            .unwrap()
+    };
+    let tool = |name, args: Value, caller: &Value| {
+        request(
+            "tools/call",
+            json!({"name":name,"arguments":args,"_meta":caller}),
+        )
+    };
+    let decode = |frame: Value, error: bool| {
+        let result = &frame["result"];
+        assert_eq!(result["isError"], error, "{frame}");
+        serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let run = |name, args| decode(tool(name, args, &meta), false);
+    let tools = request("tools/list", json!({}))["result"]["tools"].clone();
+    assert_eq!(tools.as_array().unwrap().len(), 9);
+    assert_eq!(tools[6]["annotations"]["readOnlyHint"], true);
+    assert_eq!(
+        tools[7]["inputSchema"]["properties"]["reason"]["maxLength"],
+        300
+    );
+    assert_eq!(
+        tools[8]["inputSchema"]["required"],
+        json!(["hub", "device", "action"])
+    );
+    for params in [
+        json!({"enabled":"false"}),
+        json!({"enabled":false,"reason":"x".repeat(301)}),
+        json!({"enabled":false,"caller":{"kind":"human"}}),
+    ] {
+        let mut args = json!({"hub":"local","device":"local","action":"set_auto_listen"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(params.as_object().unwrap().clone());
+        assert_eq!(
+            tool("cito_manage_device", args, &meta)["error"]["code"],
+            -32602
+        );
+    }
+    let listed = run("cito_devices", json!({"hub":"local"}));
+    assert_eq!(listed["hubs"][0]["hub"], "local");
+    let enrollment = run(
+        "cito_listen",
+        json!({"about":"Observe management settlement"}),
+    );
+    let id = &enrollment["canonical_listener_id"];
+    assert!(id.is_string(), "{enrollment}");
+    let policy =
+        |policy| f.action_ok(json!({"op":"management_policy","hub":"local","policy":policy}));
+    let device = json!({"hub":"local","device":"local","action":"set_auto_listen","enabled":false,"idempotency_key":"auto-change"});
+    assert_eq!(policy("off")["policy"], "off");
+    assert_eq!(
+        decode(tool("cito_manage_device", device.clone(), &meta), true)["error"]["code"],
+        "FORBIDDEN"
+    );
+    assert_eq!(
+        run(
+            "cito_manage_node",
+            json!({"target":id,"action":"rename","title":"Managed fixture"})
+        )["status"],
+        "committed"
+    );
+    assert_eq!(run("cito_status", json!({}))["registered"], true);
+    assert_eq!(policy("ask")["policy"], "ask");
+    let pending = run("cito_manage_device", device.clone());
+    assert_eq!(pending["status"], "approval_required");
+    assert_eq!(pending["committed"], false);
+    let approval_id = &pending["approval_id"];
+    assert_eq!(run("cito_manage_device", device), pending);
+    let lookup = json!({"hub":"local","approval_id":approval_id});
+    assert_eq!(
+        run("cito_devices", lookup.clone())["hubs"][0]["pending_approvals"][0]["settlement"]
+            ["decision_status"],
+        "pending"
+    );
+    let approved = f.action_ok(
+        json!({"op":"approval_decide","hub":"local","approval_id":approval_id,"decision":"trust"}),
+    );
+    assert_eq!(
+        approved["settlement"]["execution_status"], "committed",
+        "{approved}"
+    );
+    let recent = run("cito_devices", lookup.clone());
+    assert_eq!(
+        recent["hubs"][0]["recent_approvals"][0]["settlement"]["approval_id"],
+        *approval_id
+    );
+    assert_eq!(recent["hubs"][0]["trusted_manager"], true);
+    wait(|| {
+        !f.rows("SELECT 1 FROM local_signals WHERE message LIKE 'A management request settled.%' AND state='DISPATCHED'")
+            .is_empty()
+    });
+    assert!(
+        fs::read_to_string(f.state.join("plugins/fixture/calls.jsonl"))
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|call| call["op"] == "wake"
+                && call["signals"][0]["message"]
+                    == "A management request settled. Check cito_devices for its receipt.")
+    );
+    assert_eq!(
+        run(
+            "cito_manage_device",
+            json!({"hub":"local","device":"local","action":"set_auto_listen","enabled":true})
+        )["status"],
+        "committed"
+    );
+    assert_eq!(policy("allow")["policy"], "allow");
+    assert_eq!(
+        run(
+            "cito_manage_node",
+            json!({"target":id,"device":"local","action":"pin"})
+        )["committed"],
+        true
+    );
+    assert_eq!(run("cito_unlisten", json!({}))["status"], "unlistened");
+    assert_eq!(
+        run("cito_devices", lookup)["hubs"][0]["trusted_manager"],
+        false
+    );
+    f.eof(stdio);
+    wait(|| f.exited(stdio));
 }
 
 #[test]

@@ -31,6 +31,7 @@ use crate::core::mcp_protocol::{
 
 mod directory;
 mod inbox;
+mod manage;
 mod send;
 mod sessions;
 pub(super) use directory::DirectoryFlights;
@@ -144,6 +145,7 @@ pub(super) enum ToolCall {
         pending_is_error: bool,
     },
     McpFind(Value),
+    Manage(manage::Call),
     Find {
         args: Value,
         harness: Option<String>,
@@ -258,6 +260,7 @@ impl ToolCall {
                 Ok(result)
             }
             Self::McpFind(args) => return snapshot.find_listeners(args, None, |_| Ok(())),
+            Self::Manage(call) => call.execute(snapshot),
             Self::Find { candidate_hubs, .. } if candidate_hubs.is_empty() => Ok(
                 json!({"ok":true,"shown_count":0,"listeners":[],"warnings":[],"matched_count":0,"online_count":0}),
             ),
@@ -320,6 +323,9 @@ impl ToolCall {
             // A structured rejection has no commit to preserve on authority change.
             Ok(value) if matches!(self, Self::RegistrationEdit { .. }) && value["ok"] == false => {
                 Ok(value)
+            }
+            Ok(_) if matches!(self, Self::Manage(manage::Call::Inventory { .. })) => {
+                Err(reason.to_owned())
             }
             Ok(mut value)
                 if !matches!(self, Self::Find { .. } | Self::McpFind(_) | Self::Ready(_)) =>
@@ -384,6 +390,7 @@ impl ToolCall {
     fn targets(&self, name: &str) -> bool {
         match self {
             Self::Ready(_) => false,
+            Self::Manage(call) => call.targets(name),
             Self::RegistrationEdit { hubs, .. } => hubs.iter().any(|hub| hub == name),
             Self::Drain { batch, .. } => batch.0.iter().any(|target| target.hub == name),
             Self::Find { args, .. } | Self::McpFind(args) => {
@@ -695,6 +702,9 @@ impl DaemonService {
             .as_str()
             .unwrap_or(&self.config.default_hub)
             .to_string();
+        if crate::core::mcp_protocol::is_management_tool(name) {
+            return manage::Call::prepare(self, name, args, caller, hub).map(ToolCall::Manage);
+        }
         match name {
             "cito_unlisten" | "cito_send" => {}
             "cito_find" | "cito_inbox" if args["hub"].is_null() => {}

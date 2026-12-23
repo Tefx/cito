@@ -184,10 +184,11 @@ interface ToolRenderers {
   }): ReturnType<NotificationRenderer>;
 }
 interface ToolRenderState { showResult?: boolean }
-type CitoAction = "send" | "find" | "listen" | "unlisten" | "inbox" | "status";
+type CitoAction = "send" | "find" | "listen" | "unlisten" | "inbox" | "status" | "devices" | "manage_node" | "manage_device";
 const pendingOutcome: Record<CitoAction, string> = {
   send: "Sending…", find: "Finding sessions…", listen: "Starting listener…",
   unlisten: "Stopping listeners…", inbox: "Checking inbox…", status: "Checking status…",
+  devices: "Checking devices…", manage_node: "Requesting session change…", manage_device: "Requesting device change…",
 };
 function toolHub(action: CitoAction, receipt?: Record<string, unknown>, args?: Record<string, unknown>): string {
   const scope = (s: unknown) => typeof s === "string" ? /^([A-Za-z0-9][A-Za-z0-9_-]{0,31}):/.exec(s)?.[1] : undefined;
@@ -201,9 +202,13 @@ function toolHub(action: CitoAction, receipt?: Record<string, unknown>, args?: R
     const hubs = [...new Set(rows.map(row => object(row)?.hub).filter(isHub))];
     if (hubs.length) return `Result ${hubs.length === 1 ? "Hub" : "Hubs"}: ${hubs.join(", ")}`;
   }
-  const requested = args?.hub ?? (action === "send" ? scope(args?.to) : undefined);
+  if (action === "devices" && Array.isArray(receipt?.hubs)) {
+    const hubs = receipt.hubs.map(row => object(row)?.hub).filter(isHub);
+    if (hubs.length) return `Result ${hubs.length === 1 ? "Hub" : "Hubs"}: ${hubs.join(", ")}`;
+  }
+  const requested = args?.hub ?? (action === "send" ? scope(args?.to) : action === "manage_node" ? scope(args?.target) : undefined);
   if (isHub(requested)) return `Requested Hub: ${requested}`;
-  return action === "find" || action === "inbox" || action === "unlisten" ? "Scope: Available Hubs" : "Hub: Not reported";
+  return action === "find" || action === "inbox" || action === "unlisten" || action === "devices" ? "Scope: Available Hubs" : "Hub: Not reported";
 }
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -223,7 +228,7 @@ function receiptWarnings(receipt: Record<string, unknown>): Set<string> {
   if (typeof receipt.maintenance_warning === "string" && receipt.maintenance_warning) warnings.add(receipt.maintenance_warning);
   return warnings;
 }
-function toolSummary(action: CitoAction, receipt: Record<string, unknown>): string[] {
+function toolSummary(action: CitoAction, receipt: Record<string, unknown>, args?: Record<string, unknown>): string[] {
   const addresses = (rows: unknown[]) => rows.flatMap(row => {
     const peer = object(row);
     const address = peer?.display_address;
@@ -242,6 +247,27 @@ function toolSummary(action: CitoAction, receipt: Record<string, unknown>): stri
     : typeof receipt.registered === "boolean" ? [`${receipt.registered ? "Listening" : "Not listening"} · ${receipt.unread_count ?? 0} unread`, ...addresses([{ display_address: receipt.display_address ?? receipt.listener_id }])]
     : [receipt.display_address ?? receipt.listener_id ?? receipt.to].flatMap(value => typeof value === "string" ? [value + trustLabel(receipt.trust)] : []);
   if (action === "send" && typeof receipt.signal_id === "string") summary.push(`Signal reference: ${receipt.signal_id}`);
+  if (action === "manage_node" || action === "manage_device") {
+    if (typeof receipt.approval_id === "string") summary.push(`Approval reference: ${receipt.approval_id}`);
+  }
+  if (action === "devices" && Array.isArray(receipt.hubs)) {
+    for (const hub of receipt.hubs.map(object)) {
+      if (typeof hub?.hub !== "string") continue;
+      const devices = Array.isArray(hub.devices) ? hub.devices.length : 0;
+      const pending = Array.isArray(hub.pending_approvals) ? hub.pending_approvals : [];
+      const recent = Array.isArray(hub.recent_approvals) ? hub.recent_approvals : [];
+      const policies = { off: "Off", ask: "Ask", allow: "Allow" } as const;
+      const policy = hub.agent_management_policy;
+      const label = policy === "off" || policy === "ask" || policy === "allow" ? policies[policy] : "Unknown";
+      const approval = typeof args?.approval_id === "string" ? [...pending, ...recent]
+        .map(row => object(object(row)?.settlement)).find(row => row?.approval_id === args.approval_id) : undefined;
+      if (typeof approval?.approval_id === "string") {
+        summary.push(`${hub.hub}: ${approval.approval_id} · ${approval.decision_status} · ${approval.execution_status}`);
+      } else {
+        summary.push(`${hub.hub}: ${devices} device${devices === 1 ? "" : "s"} · ${pending.length} pending · Management: ${label}${hub.trusted_manager === true ? " · Trusted Manager" : ""}`);
+      }
+    }
+  }
   const warnings = receiptWarnings(receipt);
   for (const hub of Array.isArray(receipt.hubs) ? receipt.hubs : []) {
     const row = object(hub);
@@ -289,6 +315,12 @@ function toolOutcome(action: CitoAction, receipt: Record<string, unknown> | unde
     case "unlisten": if (typeof receipt?.removed === "number") return [receipt.removed > 0 ? "Stopped listening" : "No listeners stopped", "Check status to see where you are listening."]; break;
     case "inbox": if (Array.isArray(receipt?.signals)) return [receipt.signals.length ? "Inbox results" : "No signals returned", receipt.signals.length ? "Expand to read messages and exact reply routes." : "Check Hub warnings or wait for new messages."]; break;
     case "status": if (typeof receipt?.registered === "boolean") return ["Listener status", receipt.registered ? "Check Hub warnings or open the inbox." : "Use /cito on to start listening."]; break;
+    case "devices": if (Array.isArray(receipt?.hubs)) return ["Device inventory", "Expand for devices, capabilities and approval details."]; break;
+    case "manage_node":
+    case "manage_device":
+      if (receipt?.status === "approval_required") return ["Approval required", "Use cito_devices with the approval reference to check the current decision."];
+      if (receipt?.committed === true) return ["Change committed", "Use cito_devices to check the resulting state."];
+      break;
   }
   return ["Result not confirmed", "Expand to inspect the response."];
 }
@@ -389,15 +421,18 @@ export default function citoBridge(pi: BridgeAPI): void {
   const resolvedStateDir = expandHome(stateDir);
   pi.registerMessageRenderer?.("cito-notification", notificationRenderer);
   pi.registerToolRenderer?.((name, next) => {
-    const action = /^mcp__cito__cito_(send|find|listen|unlisten|inbox|status)$/.exec(name)?.[1] as CitoAction | undefined;
+    const action = /^mcp__cito__cito_(send|find|listen|unlisten|inbox|status|devices|manage_node|manage_device)$/.exec(name)?.[1] as CitoAction | undefined;
     if (!action) return next();
     return {
       renderShell: "self",
       renderCall(args, theme, context) {
-        const subject = action === "send" ? args.to : action === "find" ? args.query : action === "listen" ? args.about : undefined;
+        const [label, subject] = action === "send" ? ["Requested target", args.to]
+          : action === "find" ? ["Query", args.query] : action === "listen" ? ["About", args.about]
+          : action === "manage_node" ? ["Requested target", args.target]
+          : action === "manage_device" ? ["Requested device", args.device] : [];
         const lines = [`Cito · ${pendingOutcome[action]}`, toolHub(action, undefined, args)];
         if (typeof subject === "string" && subject) {
-          lines.push(`${action === "send" ? "Requested target" : action === "find" ? "Query" : "About"}: ${subject.split(aboutLineBreak).join(" ")}`);
+          lines.push(`${label}: ${subject.split(aboutLineBreak).join(" ")}`);
         }
         const card = notificationRenderer({ content: lines.join("\n") }, context, theme);
         return { ...card, render: width => context.state.showResult ? [] : card.render(width) };
@@ -413,7 +448,7 @@ export default function citoBridge(pi: BridgeAPI): void {
         const detailKey = !options.expanded && raw && context.keyText?.("app.tools.expand");
         const body = [
           `Cito · ${outcome}`, toolHub(action, receipt, context.args), `Next: ${next}`,
-          ...(receipt && !context.isError && receipt.ok !== false && !receipt.error ? toolSummary(action, receipt) : []),
+          ...(receipt && !context.isError && receipt.ok !== false && !receipt.error ? toolSummary(action, receipt, context.args) : []),
           ...(options.expanded && raw ? ["", "Raw details", raw] : detailKey ? [`Raw details: ${detailKey}`] : []),
         ].join("\n");
         return notificationRenderer({ content: body }, { ...options, outputPad: context.outputPad }, theme);

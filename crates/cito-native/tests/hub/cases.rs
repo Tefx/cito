@@ -6239,6 +6239,255 @@ fn hosted_mcp_unnamed_hub_accepts_issued_selectors_after_upgrade() {
 }
 
 #[test]
+fn hosted_mcp_management_receipts_policy_and_device_authority() -> Result<(), String> {
+    let dir = temp();
+    let engine = test_engine(&dir);
+    let mut auth = HubAuth::new("token", Some("fixture-token".into()), None, None)?;
+    auth.set_mcp_config(Some("https://hub.example.com/"), None)?;
+    let server = engine.start_server("127.0.0.1", 0, auth)?;
+    let post = |method, params: Value| -> Value {
+        ureq::post(&format!("http://{}/mcp", server.address))
+            .timeout(Duration::from_secs(3))
+            .set("Authorization", "Bearer fixture-token")
+            .send_json(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
+            .unwrap()
+            .into_json::<Value>()
+            .unwrap()["result"]
+            .clone()
+    };
+    let tool = |name, args: Value, proof: &Value| {
+        let meta = if proof.is_null() {
+            json!({})
+        } else {
+            json!({"cito/cloudBindingProof":proof})
+        };
+        post(
+            "tools/call",
+            json!({"name":name,"arguments":args,"_meta":meta}),
+        )
+    };
+    let list = post("tools/list", json!({}));
+    let tools = list["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 10);
+    assert_eq!(tools[6]["name"], "cito_devices");
+    assert_eq!(tools[6]["annotations"]["readOnlyHint"], true);
+    assert_eq!(
+        tools[8]["inputSchema"]["properties"]["enabled"]["type"],
+        "boolean"
+    );
+    assert_eq!(tools[9]["name"], "cito_poll");
+
+    let no_proof = Value::Null;
+    let cloud = |session| {
+        tool(
+            "cito_listen",
+            json!({"session":session,"about":"Manage fixture sessions"}),
+            &no_proof,
+        )
+    };
+    let requester = cloud("requester");
+    let other = cloud("peer");
+    let caller = &requester["_meta"]["cito/cloudBindingProof"];
+    let other_proof = &other["_meta"]["cito/cloudBindingProof"];
+    let from = &requester["structuredContent"]["listener_id"];
+    let to = &other["structuredContent"]["display_address"];
+    assert!(caller.is_string() && other_proof.is_string());
+    // Human-side operations on the stable Hosted token principal, not a legacy token username.
+    let human = json!({"principal_id":"token#hub","owner_user":"local","auth_mode":"token"});
+    let rpc = |op, params| engine.rpc(op, &params, Some(&human));
+    let error = |result: Value, code: &str| {
+        assert_eq!(result["isError"], true, "{result}");
+        assert_eq!(result["structuredContent"]["error_code"], code, "{result}");
+    };
+    let data = |result: Value| {
+        assert_eq!(result["isError"], false, "{result}");
+        let content: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(content, result["structuredContent"]);
+        content
+    };
+    let devices = |args, proof| data(tool("cito_devices", args, proof))["hubs"][0].clone();
+    let rename = json!({"target":to,"action":"rename","title":"Peer renamed","reason":"Clarify its role","idempotency_key":"rename-peer"});
+    rpc("management_policy", json!({"policy":"off"}))?;
+    assert_eq!(devices(json!({}), caller)["agent_management_policy"], "off");
+    error(
+        tool("cito_manage_node", rename.clone(), caller),
+        "FORBIDDEN",
+    );
+    assert_eq!(
+        data(tool(
+            "cito_manage_node",
+            json!({"target":from,"action":"rename","title":"Requester"}),
+            caller
+        ))["committed"],
+        true
+    );
+    for name in [
+        "cito_management_policy",
+        "cito_session_grants",
+        "cito_approval_decide",
+    ] {
+        error(tool(name, json!({}), caller), "INVALID_INPUT");
+    }
+    error(
+        tool("cito_devices", json!({"policy":"allow"}), caller),
+        "INVALID_INPUT",
+    );
+    let report_device = |host, host_name| {
+        rpc(
+            "human_device_attach",
+            json!({"host_id":host,"channel_id":format!("{host}:human"),"host_name":host_name,"binding_generation":1,
+            "owner_token":format!("owner-{host}"),"remote_management_v1":true,"auto_listen":true}),
+        )
+    };
+    report_device("laptop-a", "Laptop")?;
+    report_device("laptop-b", "Laptop")?;
+    let device =
+        |name| json!({"hub":"local","device":name,"action":"set_auto_listen","enabled":false});
+    error(
+        tool("cito_manage_device", device("local"), caller),
+        "INVALID_INPUT",
+    );
+    error(
+        tool("cito_manage_device", device("Laptop"), caller),
+        "INVALID_INPUT",
+    );
+    error(
+        tool("cito_manage_device", device("laptop-a"), caller),
+        "FORBIDDEN",
+    );
+    let inventory = devices(json!({}), caller);
+    assert_eq!(inventory["devices"].as_array().unwrap().len(), 3);
+    assert!(inventory["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(
+            |row| row["host_id"] == "laptop-a" && row["capabilities"]["remote_management"] == true
+        ));
+    assert!(!inventory.to_string().contains("owner-laptop"));
+    assert!(!inventory.to_string().contains(caller.as_str().unwrap()));
+
+    rpc("management_policy", json!({"policy":"ask"}))?;
+    let receipt = data(tool("cito_manage_node", rename.clone(), caller));
+    assert_eq!(receipt["status"], "approval_required");
+    assert_eq!(receipt["committed"], false);
+    assert!(receipt["expires_at"].as_i64().unwrap() > now_ms());
+    let id = &receipt["approval_id"];
+    assert_eq!(
+        data(tool("cito_manage_node", rename.clone(), caller)),
+        receipt
+    );
+    let mut conflict = rename.clone();
+    conflict["title"] = json!("Different intent");
+    error(
+        tool("cito_manage_node", conflict, caller),
+        "IDEMPOTENCY_CONFLICT",
+    );
+    let lookup = json!({"approval_id":id});
+    assert_eq!(
+        devices(json!({}), caller)["pending_approvals"][0]["settlement"]["approval_id"],
+        *id
+    );
+    error(
+        tool("cito_devices", lookup.clone(), other_proof),
+        "NOT_FOUND",
+    );
+    assert_eq!(
+        devices(json!({}), other_proof)["pending_approvals"],
+        json!([])
+    );
+    assert_eq!(
+        rpc(
+            "approval_decide",
+            json!({"approval_id":id,"decision":"trust"})
+        )?["execution_status"],
+        "committed"
+    );
+    let settled = devices(lookup.clone(), caller);
+    assert_eq!(settled["recent_approvals"][0]["reason"], "Clarify its role");
+    assert_eq!(
+        settled["recent_approvals"][0]["settlement"]["decision_status"],
+        "approved"
+    );
+    assert_eq!(settled["trusted_manager"], true);
+    let inbox = data(tool(
+        "cito_inbox",
+        json!({"session":"requester","ack_all":false}),
+        &no_proof,
+    ));
+    assert_eq!(inbox["signals"].as_array().unwrap().len(), 1);
+    assert!(s(&inbox["signals"][0], "message").contains("management request settled"));
+    assert!(!inbox.to_string().contains(id.as_str().unwrap()));
+    assert_eq!(
+        data(tool("cito_manage_device", device("laptop-a"), caller))["status"],
+        "committed"
+    );
+    assert_eq!(
+        rpc("device_control_get", json!({"host_id":"laptop-a"}))?["desired_auto_listen"],
+        false
+    );
+    rpc("management_policy", json!({"policy":"allow"}))?;
+    assert_eq!(
+        data(tool("cito_manage_device", device("laptop-b"), other_proof))["status"],
+        "committed"
+    );
+    assert_eq!(devices(json!({}), other_proof)["trusted_manager"], false);
+    let native_id = listener_id("token#hub", "agent", "dual-device");
+    let route = |host: &str, name: &str| json!({"host_id":host,"host_name":name,"owner_token":host,"state":"ACTIVE","listen_mode":"manual"});
+    rpc(
+        "kv_create",
+        json!({"key":native_id,"data":{"listener_id":native_id,"principal_id":"token#hub","owner_user":"local",
+        "harness":"agent","session_id":"dual-device","scope":"workspace","binding_generation":1,"state":"ACTIVE",
+        "channels":{"station:agent":route("station","Station"),"portable:agent":route("portable","Portable")}}}),
+    )?;
+    // A retained sibling still counts. Age only its Hub-owned attachment clock.
+    engine.inner.db.execute("UPDATE hub_kv SET value=json_set(CAST(value AS TEXT),'$.channels.\"portable:agent\".updated_at_ms',?) WHERE key=?", &[json!(now_ms()-70_000),json!(native_id)])?;
+    for args in [
+        json!({"target":native_id,"action":"stop"}),
+        json!({"target":native_id,"action":"rename","title":"New title"}),
+    ] {
+        let rejected = tool("cito_manage_node", args, caller);
+        assert!(
+            s(&rejected["structuredContent"], "message").contains("Specify device"),
+            "{rejected}"
+        );
+        error(rejected, "INVALID_INPUT");
+    }
+    let stop = json!({"target":native_id,"action":"stop","device":"Portable","idempotency_key":"stop-portable"});
+    let stopped = data(tool("cito_manage_node", stop.clone(), caller));
+    assert_eq!(stopped["status"], "committed");
+    assert_eq!(
+        data(tool("cito_manage_node", stop, caller)),
+        stopped,
+        "Replay must not resolve the detached hostname again"
+    );
+    let inventory = devices(json!({}), caller);
+    assert!(inventory["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["host_id"] == "station" && row["sessions"][0]["listener_id"] == native_id));
+    assert!(!inventory["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["host_id"] == "portable"));
+    data(tool(
+        "cito_unlisten",
+        json!({"session":"requester"}),
+        &no_proof,
+    ));
+    let settled = devices(lookup, caller);
+    assert_eq!(
+        settled["recent_approvals"][0]["settlement"]["approval_id"],
+        *id
+    );
+    assert_eq!(settled["trusted_manager"], false);
+    Ok(())
+}
+
+#[test]
 fn http_mcp_stateless_mount_and_protected_resource_admission() -> Result<(), String> {
     let dir = temp();
     let engine = test_engine(&dir);

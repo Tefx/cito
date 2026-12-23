@@ -38,6 +38,12 @@ impl HubEngine {
         if caller_is_mcp(principal) && !management::is_management_rpc(op) {
             return Err("FORBIDDEN: MCP audience is not authorized for legacy Hub RPCs".into());
         }
+        if op == "agent_inventory" {
+            return self
+                .inner
+                .db
+                .read(|c| self.management_rpc(c, op, params, principal, &mut Vec::new()));
+        }
         if op.starts_with("human_channel") {
             return self.human_rpc(op, params, context);
         }

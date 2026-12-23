@@ -644,19 +644,27 @@ fn device_incarnation(
         return Ok(None);
     }
     let (_, human) = find_human(c, principal)?;
-    let Some(reg) = human else { return Ok(None) };
+    Ok(human
+        .as_ref()
+        .and_then(|reg| device_route(reg, host, now))
+        .map(|(incarnation, route)| (incarnation, route.clone())))
+}
+fn device_route<'a>(reg: &'a Value, host: &str, now: i64) -> Option<(String, &'a Value)> {
+    if host == "hub" {
+        return None;
+    }
     let route = &reg["channels"][format!("{host}:human")];
     let token = s(route, "owner_token");
     if route["host_id"] != host
         || token.is_empty()
         || attachment_availability(route, now as u64) != "ACTIVE"
     {
-        return Ok(None);
+        return None;
     }
-    Ok(Some((
+    Some((
         hash(&json!([route["binding_generation"], hash(token)]).to_string()),
-        route.clone(),
-    )))
+        route,
+    ))
 }
 fn principal_wire(pid: &str) -> Value {
     json!({"principal_id":pid})
@@ -672,11 +680,17 @@ pub(super) fn withdraw_capability(
     Ok(())
 }
 fn device_status(c: &Connection, pid: &str, host: &str) -> Result<Value, String> {
-    let row = device_row(c, pid, host)?;
     let device = device_incarnation(c, &principal_wire(pid), host, now_ms())?;
-    let live = device
-        .as_ref()
-        .is_some_and(|(inc, _)| row["device_incarnation"] == *inc);
+    project_device_status(c, pid, host, device.as_ref().map(|(inc, _)| inc.as_str()))
+}
+fn project_device_status(
+    c: &Connection,
+    pid: &str,
+    host: &str,
+    incarnation: Option<&str>,
+) -> Result<Value, String> {
+    let row = device_row(c, pid, host)?;
+    let live = incarnation.is_some_and(|inc| row["device_incarnation"] == inc);
     let supported = live && row["supports_remote_management"] == 1;
     Ok(
         json!({"host_id":host,"desired_auto_listen":row["desired_auto_listen"].as_i64().map(|n| n != 0),
@@ -684,7 +698,7 @@ fn device_status(c: &Connection, pid: &str, host: &str) -> Result<Value, String>
         "reported_auto_listen":live.then(||row["reported_auto_listen"].as_i64().map(|n|n != 0)).flatten(),
         "applied_revision":if live {n(&row,"applied_revision")} else {0},"attempted_revision":if live {n(&row,"attempted_revision")} else {0},
         "last_error":if live {row["last_error"].clone()} else {Value::Null},"supports_remote_management":supported,
-        "supports_policy_cas":device.is_none() || supported}),
+        "supports_policy_cas":incarnation.is_none() || supported}),
     )
 }
 fn report_device(
@@ -768,9 +782,13 @@ fn resolve_target(
             let revision = n(&node_control(c, pid, &id)?, "revision");
             match action {
                 NodeAction::SetScope { .. } | NodeAction::Rename { .. } => {
-                    if device.is_some() {
-                        return Err("INVALID_INPUT: Node control does not accept device".into());
-                    }
+                    let attachment = device
+                        .as_ref()
+                        .map(|device| {
+                            attachment_stamp(&reg, device, now)
+                                .ok_or("LISTENER_NOT_FOUND: Device attachment not found")
+                        })
+                        .transpose()?;
                     if let NodeAction::Rename { title } = action {
                         if title.trim().is_empty()
                             || title.chars().count() > 128
@@ -781,16 +799,17 @@ fn resolve_target(
                             return Err("INVALID_INPUT: Invalid Hub title".into());
                         }
                     }
-                    let stamp = hash(
-                        &json!([
-                            reg["binding_generation"],
-                            reg["harness"],
-                            reg["session_id"],
-                            reg["scope"],
-                            reg["title"]
-                        ])
-                        .to_string(),
-                    );
+                    let mut binding = vec![
+                        reg["binding_generation"].clone(),
+                        reg["harness"].clone(),
+                        reg["session_id"].clone(),
+                        reg["scope"].clone(),
+                        reg["title"].clone(),
+                    ];
+                    if let Some(attachment) = attachment {
+                        binding.push(json!(attachment));
+                    }
+                    let stamp = hash(&json!(binding).to_string());
                     (
                         ResolvedTarget::Node {
                             listener_id: id,
@@ -1051,9 +1070,11 @@ fn approval(c: &Connection, id: &str, now: i64) -> Result<Value, String> {
 fn approval_view(row: &Value, now: i64) -> Result<Value, String> {
     let command: ControlCommand = stored(row, "command")?;
     let frozen: FrozenTarget = stored(row, "target")?;
-    Ok(
-        json!({"settlement":settlement(row,now)?,"command":command,"target":frozen.target,"consequence":describe_consequence(&command,&frozen.target)}),
-    )
+    let mut view = json!({"settlement":settlement(row,now)?,"command":command,"target":frozen.target,"consequence":describe_consequence(&command,&frozen.target)});
+    if let Some(reason) = stored::<Value>(row, "receipt")?.get("reason") {
+        view["reason"] = reason.clone();
+    }
+    Ok(view)
 }
 fn hint(events: &mut Vec<Value>) {
     events.push(json!({"type":"kv"}));
@@ -1071,24 +1092,54 @@ fn submit(
     let now = now_ms();
     let who = actor(p, principal)?;
     let incarnation = encode(&who)?;
-    let command: ControlCommand = decode(&p["command"])?;
-    if !matches!(
-        (op, &command),
-        ("node_control", ControlCommand::Node(_)) | ("host_control", ControlCommand::Device(_))
-    ) {
+    let mut command: ControlCommand = decode(&p["command"])?;
+    let agent_tool = op == "agent_control";
+    if agent_tool && who == Actor::Human {
+        return Err(NO_BINDING.into());
+    }
+    if !agent_tool
+        && !matches!(
+            (op, &command),
+            ("node_control", ControlCommand::Node(_)) | ("host_control", ControlCommand::Device(_))
+        )
+    {
         return Err("INVALID_INPUT: Command kind does not match control operation".into());
     }
-    let command_text = encode(&command)?;
+    let intent = encode(&command)?;
+    let reason = match p.get("reason").filter(|_| agent_tool) {
+        None | Some(Value::Null) => Value::Null,
+        Some(Value::String(reason)) if reason.chars().count() <= 300 => json!(reason),
+        _ => return Err("INVALID_INPUT: reason must be at most 300 characters".into()),
+    };
     let key = bounded(p, "idempotency_key")?;
     let args = [json!(pid), json!(incarnation), json!(key)];
     if let Some(old) = one(c,"SELECT command,receipt,retain_until_ms FROM hub_management_approvals WHERE principal_id=? AND incarnation=? AND idempotency_key=?",&args)? {
         if n(&old,"retain_until_ms") > now {
-            return if old["command"] == command_text { stored(&old,"receipt") } else { Err("IDEMPOTENCY_CONFLICT: Key already used for another control".into()) };
+            let receipt: Value = stored(&old, "receipt")?;
+            let matches = if agent_tool {
+                receipt["requested_command"] == intent && receipt["reason"] == reason
+            } else {
+                receipt["requested_command"].is_null() && old["command"] == intent
+            };
+            return if matches { Ok(receipt) } else { Err("IDEMPOTENCY_CONFLICT: Key already used for another control".into()) };
         }
         c.execute("DELETE FROM hub_management_approvals WHERE principal_id=? AND incarnation=? AND idempotency_key=?",&args)?;
     }
     if who != Actor::Human && !actor_live(c, pid, &who, now)? {
         return Err(NO_BINDING.into());
+    }
+    if agent_tool {
+        match &mut command {
+            ControlCommand::Node(node) => {
+                node.listener_id = resolve_node_address(c, pid, &node.listener_id)?;
+                if let Some(device) = &mut node.device {
+                    *device = resolve_device_name(c, pid, device, now)?;
+                }
+            }
+            ControlCommand::Device(device) => {
+                device.host_id = resolve_device_name(c, pid, &device.host_id, now)?;
+            }
+        }
     }
     if matches!(
         &command,
@@ -1114,6 +1165,22 @@ fn submit(
             .ok_or("INVALID_INPUT: Invalid expected_revision")?;
         if n(&device_row(c, pid, host_id)?, "desired_revision") != expected {
             return Err(STALE.into());
+        }
+    }
+    if let ControlCommand::Node(node) = &command {
+        if matches!(
+            node.action,
+            NodeAction::Rename { .. } | NodeAction::SetScope { .. }
+        ) {
+            if !agent_tool && node.device.is_some() {
+                return Err("INVALID_INPUT: Node control does not accept device".into());
+            }
+            if agent_tool
+                && node.device.is_none()
+                && hosts(&owned_node(c, pid, &node.listener_id)?.1, now).len() > 1
+            {
+                return Err("INVALID_INPUT: Specify device for this session".into());
+            }
         }
     }
     let frozen = resolve_target(c, pid, &command, now, None)?;
@@ -1152,8 +1219,16 @@ fn submit(
         control_revision: revision,
         expires_at_ms: now + APPROVAL_MS,
     };
-    let receipt = wire(&status)?;
-    c.execute("INSERT INTO hub_management_approvals(approval_id,principal_id,incarnation,idempotency_key,command,target,receipt,expires_at_ms,retain_until_ms,decision_status,execution_status,grant_status,control_revision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",&[json!(status.approval_id),json!(pid),json!(incarnation),json!(key),json!(command_text),json!(encode(&frozen)?),json!(encode(&receipt)?),json!(status.expires_at_ms),json!(now+RETENTION_MS),receipt["decision_status"].clone(),receipt["execution_status"].clone(),receipt["grant_status"].clone(),json!(revision)])?;
+    let mut receipt = wire(&status)?;
+    if !reason.is_null() {
+        receipt["reason"] = reason;
+    }
+    if agent_tool {
+        // Replays match the submitted spelling, even if a stopped device's
+        // name no longer resolves. Settlement always uses the frozen target.
+        receipt["requested_command"] = json!(intent);
+    }
+    c.execute("INSERT INTO hub_management_approvals(approval_id,principal_id,incarnation,idempotency_key,command,target,receipt,expires_at_ms,retain_until_ms,decision_status,execution_status,grant_status,control_revision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",&[json!(status.approval_id),json!(pid),json!(incarnation),json!(key),json!(encode(&command)?),json!(encode(&frozen)?),json!(encode(&receipt)?),json!(status.expires_at_ms),json!(now+RETENTION_MS),receipt["decision_status"].clone(),receipt["execution_status"].clone(),receipt["grant_status"].clone(),json!(revision)])?;
     hint(events);
     Ok(receipt)
 }
@@ -1215,12 +1290,81 @@ fn decide(
     }
     let response = wire(&status)?;
     c.execute("UPDATE hub_management_approvals SET decision_status=?,execution_status=?,grant_status=?,control_revision=? WHERE approval_id=?",&[response["decision_status"].clone(),response["execution_status"].clone(),response["grant_status"].clone(),response["control_revision"].clone(),json!(status.approval_id)])?;
+    if stored::<Value>(row, "receipt")?["requested_command"].is_string() {
+        c.execute("SAVEPOINT approval_wake", &[])?;
+        let before = events.len();
+        if let Err(error) = wake_requester(c, pid, &who, now, events) {
+            c.execute("ROLLBACK TO approval_wake", &[])?;
+            events.truncate(before);
+            eprintln!(
+                "Could not enqueue management settlement wake: {}",
+                legacy_hub_error(&error).0.wire()
+            );
+        }
+        c.execute("RELEASE approval_wake", &[])?;
+    }
     hint(events);
     Ok(response)
 }
 
+fn wake_requester(
+    c: &Connection,
+    pid: &str,
+    who: &Actor,
+    now: i64,
+    events: &mut Vec<Value>,
+) -> Result<(), String> {
+    let (id, host) = match who {
+        Actor::Native {
+            listener_id,
+            host_id,
+            ..
+        } => (listener_id, host_id.as_str()),
+        Actor::Hosted { listener_id, .. } => (listener_id, "hub"),
+        Actor::Human => return Ok(()),
+    };
+    if !actor_live(c, pid, who, now)? {
+        return Ok(());
+    }
+    let (_, reg) = owned_node(c, pid, id)?;
+    if !routes(&reg, host).any(|(_, route)| {
+        attachment_availability(route, now as u64) == "ACTIVE"
+            && match who {
+                Actor::Native {
+                    owner_token_hash, ..
+                } => constant_eq(&hash(s(route, "owner_token")), owner_token_hash),
+                _ => true,
+            }
+    }) {
+        return Ok(());
+    }
+    // The normal signal pipeline wakes native and hosted listeners. Do not put
+    // the approval ID, decision or reason on a shared Node's signaling routes.
+    let data = json!({"signal_id":random_id("sig_")?, "to":id,
+        "target_generation":reg["binding_generation"],
+        "from":{"principal_id":pid,"user":"cito","host_name":"Hub","title":"Cito Hub"},
+        "message":"A management request settled. Check cito_devices for its receipt."});
+    let principal = principal_wire(pid);
+    publish_payload(
+        c,
+        &format!("cito.signal.{id}"),
+        &data,
+        None,
+        None,
+        Caller {
+            principal: Some(&principal),
+            remote_ingress: Some(true),
+        },
+        events,
+    )?;
+    Ok(())
+}
+
 pub(super) fn mcp_rpc(op: &str) -> bool {
-    matches!(op, "node_control" | "host_control" | "approvals")
+    matches!(
+        op,
+        "node_control" | "host_control" | "approvals" | "agent_inventory" | "agent_control"
+    )
 }
 pub(super) fn is_management_rpc(op: &str) -> bool {
     mcp_rpc(op)
@@ -1234,6 +1378,260 @@ pub(super) fn is_management_rpc(op: &str) -> bool {
                 | "attachment_control_get"
         )
 }
+// Walk only this account's authoritative records, including the older OIDC key.
+fn visit_owned(
+    c: &Connection,
+    pid: &str,
+    mut visit: impl FnMut(Value) -> Result<bool, String>,
+) -> Result<(), String> {
+    c.query_while("SELECT key,CAST(value AS TEXT) AS value FROM hub_kv WHERE principal_id IN (?,?) ORDER BY key",
+        &[json!(pid),json!(alternate_oidc_principal(pid))], |row| {
+            let reg = parse(&row,"value");
+            if reg["listener_id"] == row["key"] && same(pid, &reg) {
+                return visit(reg);
+            }
+            Ok(true)
+        })
+}
+
+fn inventory_routes(reg: &Value, now: i64) -> impl Iterator<Item = &Value> {
+    reg["channels"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+        .chain((reg.get("channels").is_none()).then_some(reg))
+        .filter(move |route| live(route, now) && !s(route, "host_id").is_empty())
+}
+
+fn resolve_device_name(
+    c: &Connection,
+    pid: &str,
+    selector: &str,
+    now: i64,
+) -> Result<String, String> {
+    check_id(selector)?;
+    if selector.eq_ignore_ascii_case("local") {
+        return Err("INVALID_INPUT: Select an exact device ID or name, not local".into());
+    }
+    let (mut exact, mut matching, mut ambiguous) = (false, None::<String>, false);
+    visit_owned(c, pid, |reg| {
+        for route in inventory_routes(&reg, now) {
+            let host = s(route, "host_id");
+            if host == selector {
+                exact = true;
+                return Ok(false);
+            }
+            if ["host_name", "display_host_name", "os_host_name"]
+                .iter()
+                .any(|key| s(route, key).eq_ignore_ascii_case(selector))
+            {
+                if matching.as_deref().is_some_and(|other| other != host) {
+                    ambiguous = true;
+                }
+                matching.get_or_insert_with(|| host.to_owned());
+            }
+        }
+        Ok(true)
+    })?;
+    if exact {
+        Ok(selector.into())
+    } else if ambiguous {
+        Err("INVALID_INPUT: Ambiguous device name; specify its device ID".into())
+    } else {
+        Ok(matching.unwrap_or_else(|| selector.into()))
+    }
+}
+
+fn resolve_node_address(c: &Connection, pid: &str, selector: &str) -> Result<String, String> {
+    use crate::core::mcp_protocol::NodeAddress;
+    match NodeAddress::parse(selector) {
+        Some(NodeAddress::Canonical(id)) => Ok(id),
+        Some(address @ NodeAddress::Alias(..)) => {
+            let mut found = None;
+            visit_owned(c, pid, |reg| {
+                if agent(&reg)
+                    && address.matches(&reg, true)
+                    && found.replace(s(&reg, "listener_id").to_owned()).is_some()
+                {
+                    return Err("INVALID_INPUT: Ambiguous target; specify its listener ID".into());
+                }
+                Ok(true)
+            })?;
+            found.ok_or_else(|| "LISTENER_NOT_FOUND: Control target not found".into())
+        }
+        _ => Err("INVALID_INPUT: Invalid agent target address".into()),
+    }
+}
+
+fn agent_inventory(
+    c: &Connection,
+    p: &Value,
+    principal: &Value,
+    pid: &str,
+    fallback: Policy,
+    now: i64,
+) -> Result<Value, String> {
+    const LIST_LIMIT: usize = 50;
+    const INVENTORY_BUDGET: usize = 2 * 1024 * 1024;
+    let who = p.get("caller").map(|_| actor(p, principal)).transpose()?;
+    let mut pending = Vec::new();
+    let mut recent = Vec::new();
+    let mut trusted_manager = false;
+    let exact = p.get("approval_id").is_some();
+    if let Some(who) = who {
+        let incarnation = encode(&who)?;
+        let args = [json!(pid), json!(incarnation)];
+        trusted_manager = actor_live(c, pid, &who, now)?
+            && one(
+                c,
+                "SELECT 1 FROM hub_session_grants WHERE principal_id=? AND incarnation=?",
+                &args,
+            )?
+            .is_some();
+        if p.get("approval_id").is_some() {
+            let row = self::approval(c, &bounded(p, "approval_id")?, now)?;
+            if row["principal_id"] != pid || !constant_eq(s(&row, "incarnation"), &incarnation) {
+                return Err("NOT_FOUND: Approval not found".into());
+            }
+            let view = approval_view(&row, now)?;
+            if view["settlement"]["decision_status"] == "pending" {
+                pending.push(view);
+            } else {
+                recent.push(view);
+            }
+        } else {
+            let params = [
+                args[0].clone(),
+                args[1].clone(),
+                json!(now),
+                json!(LIST_LIMIT),
+            ];
+            for (list, predicate) in [
+                (
+                    &mut pending,
+                    "decision_status='pending' AND expires_at_ms>?3",
+                ),
+                (
+                    &mut recent,
+                    "NOT (decision_status='pending' AND expires_at_ms>?3)",
+                ),
+            ] {
+                c.query_while(&format!("SELECT * FROM hub_management_approvals WHERE principal_id=?1 AND incarnation=?2 AND retain_until_ms>?3 AND ({predicate}) ORDER BY expires_at_ms DESC, rowid DESC LIMIT ?4"), &params, |row| {
+                    list.push(approval_view(&row,now)?);
+                    Ok(true)
+                })?;
+            }
+        }
+    } else if p.get("approval_id").is_some() {
+        return Err("NOT_FOUND: Approval not found".into());
+    }
+    let mut devices = std::collections::BTreeMap::<String, Value>::new();
+    // An exact receipt is intentionally independent of the size or health of Fleet.
+    if !exact {
+        let (_, human) = find_human(c, &principal_wire(pid))?;
+        let mut remaining = INVENTORY_BUDGET;
+        visit_owned(c, pid, |reg| {
+            if !agent(&reg) && reg["harness"] != "human" {
+                return Ok(true);
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for route in inventory_routes(&reg, now) {
+                let host = s(route, "host_id");
+                if !seen.insert(host) {
+                    continue;
+                }
+                let budget = |remaining: &mut usize, row: &Value| -> Result<(), String> {
+                    *remaining = remaining
+                        .checked_sub(row.to_string().len() + 1)
+                        .ok_or("RESOURCE_LIMIT: Device inventory exceeds response budget")?;
+                    Ok(())
+                };
+                let device = match devices.entry(host.to_owned()) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        let incarnation =
+                            human.as_ref().and_then(|reg| device_route(reg, host, now));
+                        let status = project_device_status(
+                            c,
+                            pid,
+                            host,
+                            incarnation.as_ref().map(|(inc, _)| inc.as_str()),
+                        )?;
+                        let host_name = route["display_host_name"]
+                            .as_str()
+                            .unwrap_or_else(|| s(route, "host_name"));
+                        let row = json!({"host_id":host,"host_name":host_name,
+                            "capabilities":{"remote_management":status["supports_remote_management"]},
+                            "desired_auto_listen":status["desired_auto_listen"],"reported_auto_listen":status["reported_auto_listen"],"sessions":[]});
+                        budget(&mut remaining, &row)?;
+                        entry.insert(row)
+                    }
+                };
+                if agent(&reg) {
+                    let session = json!({"listener_id":reg["listener_id"],"public_id":reg["public_id"],"harness":reg["harness"],
+                        "session_id":reg["session_id"],"title":reg["title"],"scope":reg["scope"],"listen_mode":route["listen_mode"],
+                        "availability":attachment_availability(route,now as u64)});
+                    budget(&mut remaining, &session)?;
+                    if let Some(sessions) = device["sessions"].as_array_mut() {
+                        sessions.push(session);
+                    }
+                }
+            }
+            Ok(true)
+        })?;
+    }
+    Ok(
+        json!({"agent_management_policy":policy(c,pid,fallback)?,"trusted_manager":trusted_manager,
+        "devices":devices.into_values().collect::<Vec<_>>(),"pending_approvals":pending,"recent_approvals":recent}),
+    )
+}
+
+pub(super) fn hosted_proof(
+    c: &Connection,
+    principal: &Value,
+    listener: Option<&str>,
+    proof: &Value,
+    approval_id: &Value,
+) -> Result<Option<Value>, String> {
+    let Some(proof) = proof.as_str() else {
+        return Ok(None);
+    };
+    check_id(proof)?;
+    let pid = canonical(required(principal, "principal_id")?);
+    let proof_hash = hash(proof);
+    let from_receipt = if let Some(id) = approval_id.as_str() {
+        let row = approval(c, id, now_ms())?;
+        match stored::<Actor>(&row, "incarnation")? {
+            Actor::Hosted {
+                listener_id,
+                proof_hash: stored,
+            } if row["principal_id"] == pid && constant_eq(&stored, &proof_hash) => {
+                Some(listener_id)
+            }
+            _ => return Err("NOT_FOUND: Approval not found".into()),
+        }
+    } else {
+        None
+    };
+    let id = match (listener, from_receipt) {
+        (Some(listener), Some(id)) if id != listener => {
+            return Err("NOT_FOUND: Approval not found".into())
+        }
+        (Some(listener), _) => listener.into(),
+        (_, Some(id)) => id,
+        _ => one(
+            c,
+            "SELECT listener_id FROM hub_cloud_bindings WHERE principal_id=? AND proof_hash=?",
+            &[json!(pid), json!(proof_hash)],
+        )?
+        .and_then(|row| row["listener_id"].as_str().map(str::to_owned))
+        .ok_or(NO_BINDING)?,
+    };
+    Ok(Some(
+        json!({"kind":"hosted","listener_id":id,"cloud_binding_proof":proof}),
+    ))
+}
+
 impl HubEngine {
     pub(super) fn management_rpc(
         &self,
@@ -1264,7 +1662,10 @@ impl HubEngine {
         let fallback = self.inner.management_default;
         let now = now_ms();
         match op {
-            "node_control" | "host_control" => submit(c, p, principal, &pid, op, fallback, events),
+            "node_control" | "host_control" | "agent_control" => {
+                submit(c, p, principal, &pid, op, fallback, events)
+            }
+            "agent_inventory" => agent_inventory(c, p, principal, &pid, fallback, now),
             "management_policy" => {
                 human(p, principal)?;
                 if let Some(requested) = p.get("policy") {

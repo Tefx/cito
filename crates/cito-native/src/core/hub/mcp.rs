@@ -223,6 +223,9 @@ fn tool_call(
         legacy,
     };
     names.require(args["hub"].as_str())?;
+    if protocol::is_management_tool(name) {
+        return management_tool(engine, principal, &names, name, args, &params["_meta"]);
+    }
     let requested = session(name, args, &params["_meta"])?;
     let mut events = Vec::new();
     let watched = watched_signals(args, &names)?;
@@ -298,6 +301,66 @@ fn tool_call(
         engine.emit(event);
     }
     Ok(result)
+}
+
+fn management_tool(
+    engine: &HubEngine,
+    principal: &Value,
+    names: &HubNames<'_>,
+    name: &str,
+    args: &Value,
+    meta: &Value,
+) -> Result<Value, String> {
+    let hub = names.canonical;
+    let mut principal = principal.clone();
+    principal["management_mcp"] = json!(true);
+    let inventory = name == "cito_devices";
+    let selected = session(name, args, meta)?
+        .map(|session| listener_id(s(&principal, "principal_id"), "mcp", &session));
+    let proof = engine.inner.db.read(|c| {
+        management::hosted_proof(
+            c,
+            &principal,
+            selected
+                .as_deref()
+                .or_else(|| meta["cito/listenerId"].as_str()),
+            &meta["cito/cloudBindingProof"],
+            &args["approval_id"],
+        )
+    })?;
+    let result = if inventory {
+        let mut request = json!({});
+        if let Some(caller) = proof {
+            request["caller"] = caller;
+        }
+        if let Some(id) = args.get("approval_id") {
+            request["approval_id"] = id.clone();
+        }
+        let mut row = engine.rpc("agent_inventory", &request, Some(&principal))?;
+        row["hub"] = json!(hub);
+        json!({"ok":true,"hub":hub,"hubs":[row]})
+    } else {
+        let (prefix, target) = s(args, "target")
+            .split_once(':')
+            .map_or((None, s(args, "target")), |(prefix, target)| {
+                (Some(prefix), target)
+            });
+        names.require(prefix)?;
+        let device = args["device"].as_str();
+        if device.is_some_and(|device| device.eq_ignore_ascii_case("local")) {
+            return Err("INVALID_INPUT: Hosted MCP does not accept local as a device".into());
+        }
+        let proof =
+            proof.ok_or("BINDING_REQUIRED: Use the cloud binding proof from cito_listen")?;
+        let request = protocol::control_request(name, args, target, device, &proof);
+        let receipt = engine.rpc("agent_control", &request, Some(&principal))?;
+        protocol::management_receipt(
+            hub,
+            serde_json::from_value(receipt)
+                .map_err(|_| "STATE_ERROR: Invalid control settlement")?,
+        )
+    };
+    tool_result(result)
 }
 
 fn require_binding(reg: &Value, meta: &Value) -> Result<(), String> {

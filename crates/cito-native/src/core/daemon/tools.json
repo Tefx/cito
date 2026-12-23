@@ -33,5 +33,32 @@
     "session":{"type":"string","pattern":"^[A-Za-z0-9._:-]{1,128}$"},
     "ack_all":{"type":"boolean"},"ack_ids":{"type":"array","maxItems":1000,"items":{"type":"string","minLength":1,"maxLength":168,"anyOf":[{"maxLength":128,"pattern":"^(?!(?:signal|batch)/(?:local|(?![lL][oO][cC][aA][lL](?:$|:))[A-Za-z0-9][A-Za-z0-9_-]{0,31}):$)"},{"pattern":"^(?:(?:signal|batch)/)?(?:local|(?![lL][oO][cC][aA][lL](?:$|:))[A-Za-z0-9][A-Za-z0-9_-]{0,31}):[\\s\\S]{1,128}$"}],"description":"Signal or batch reference. Use signal/<hub>:<signal_id> or batch/<hub>:<batch_id> to select one namespace. Schema length bounds count characters. The daemon enforces 1..128 UTF-8 bytes for the raw ID, excluding any namespace and Hub prefix."}},
     "limit":{"type":"integer","minimum":1,"maximum":1000}
-  }}}
+  }}},
+  {"name":"cito_devices","description":"Inspect Agent Management policy, your Trusted Manager status, and devices, sessions and capabilities under your account across enabled Hubs or on hub. Shows up to 50 pending and 50 recent approvals for your binding per Hub. Use approval_id to look up one receipt, including after settlement; with multiple Hubs supply the Hub from the receipt.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":false,"properties":{
+    "hub":{"type":"string","pattern":"^(?:local|(?![lL][oO][cC][aA][lL](?:$|:))[A-Za-z0-9][A-Za-z0-9_-]{0,31})$"},
+    "approval_id":{"type":"string","minLength":1,"maxLength":128}
+  }}},
+  {"name":"cito_manage_node","description":"Manage an agent session on its Hub. Use the exact node address and select device when it has multiple attachments. Rename and scope are Hub-wide; set_scope requires OIDC. Pin, unpin and stop affect one attachment. Approval required is a submission receipt, not confirmation of a change. Use cito_devices with the returned Hub and approval_id for the current decision. Cannot change policy or grants.","inputSchema":{"type":"object","additionalProperties":false,"required":["target","action"],"properties":{
+    "target":{"type":"string","minLength":1,"maxLength":160,"description":"Listener ID or display address, optionally Hub-qualified."},
+    "hub":{"type":"string","pattern":"^(?:local|(?![lL][oO][cC][aA][lL](?:$|:))[A-Za-z0-9][A-Za-z0-9_-]{0,31})$"},
+    "device":{"type":"string","minLength":1,"maxLength":256,"description":"Device ID or unambiguous device name. On the native daemon, local selects this device."},
+    "action":{"type":"string","enum":["rename","set_scope","pin","unpin","stop"]},
+    "title":{"type":"string","minLength":1,"maxLength":128},
+    "scope":{"type":"string","enum":["self","workspace"]},
+    "reason":{"type":"string","maxLength":300},
+    "idempotency_key":{"type":"string","minLength":1,"maxLength":128,"description":"Opaque key of 1..128 UTF-8 bytes, not Unicode code points."}
+  },"allOf":[
+    {"if":{"properties":{"action":{"const":"rename"}}},"then":{"required":["title"]},"else":{"not":{"required":["title"]}}},
+    {"if":{"properties":{"action":{"const":"set_scope"}}},"then":{"required":["scope"]},"else":{"not":{"required":["scope"]}}}
+  ]}},
+  {"name":"cito_manage_device","description":"Request Auto-Listen or stop all agent attachments on a selected device. Does not stop Human delivery. Approval required is a submission receipt, not confirmation of a change. Use cito_devices with the returned Hub and approval_id for the current decision. Cannot change policy or grants.","inputSchema":{"type":"object","additionalProperties":false,"required":["hub","device","action"],"properties":{
+    "hub":{"type":"string","pattern":"^(?:local|(?![lL][oO][cC][aA][lL](?:$|:))[A-Za-z0-9][A-Za-z0-9_-]{0,31})$"},
+    "device":{"type":"string","minLength":1,"maxLength":256,"description":"Device ID or unambiguous device name. On the native daemon, local selects this device."},
+    "action":{"type":"string","enum":["set_auto_listen","stop_all"]},
+    "enabled":{"type":"boolean"},
+    "reason":{"type":"string","maxLength":300},
+    "idempotency_key":{"type":"string","minLength":1,"maxLength":128,"description":"Opaque key of 1..128 UTF-8 bytes, not Unicode code points."}
+  },"allOf":[
+    {"if":{"properties":{"action":{"const":"set_auto_listen"}}},"then":{"required":["enabled"]},"else":{"not":{"required":["enabled"]}}}
+  ]}}
 ]}
