@@ -98077,7 +98077,7 @@ phases:
   - id: v122.macos-oracle
     name: 'Wave 3A: HeadlessOracle Geometry, Dark-Mode Contrast & Keyboard Closure
       (340/480/600/720/760)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [C-ORACLE] src/macos/HeadlessOracle.swift, HeadlessOracleCommands.swift,\
       \ HeadlessOracleInspection.swift, HeadlessOracleInteraction.swift, HeadlessOracleProbes.swift,\
@@ -98124,6 +98124,8 @@ phases:
     - v122.macos-directory-inbox
     - v122.macos-settings-hubs
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-23T16:50:11.615781Z'
   - id: v122.consolidate
     name: 'Wave 3B: Docs Amendment Ledger (EXPERIENCE.md & DESIGN.md) & Full-Workspace
       Consolidation Barrier'
