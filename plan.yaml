@@ -97436,7 +97436,7 @@ phases:
   - id: v121.fix-gate-2
     name: 'Close Remaining V121-01 Lost-CAS-Reply Predecessor Recovery Finding [REQUIRES_SKILL:
       dse-closure]'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\nClose the sole remaining blocking finding V121-01\
       \ (UNCLOSED_ORIGINAL | A1-LOCAL) from /tmp/cito-v121-gate.delta-6a84f883.report.json\
@@ -97509,6 +97509,36 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-23T14:44:28.860770Z'
+    done_at: '2026-12-23T14:58:29.512397+00:00'
+    evidence: 'Integrated commit a5e46af7b8b1ee450e9738a2cf2ef1bdae84f44a on main
+      (worktree removed, RECLAIMED_KB=3003284, CodeGraph synced 5 files / 311 nodes).
+      4 files changed (+257/-42), all within allowed_paths; zero blocked paths touched,
+      zero new Hub RPCs, zero schema/version changes (0.33.0, state.sqlite user_version=7).
+
+      V121-01 fix: preserves one idempotency key per policy value at each baseline;
+      on CAS conflict, replays predecessor against stale baseline and advances only
+      when its committed receipt exactly matches Hub desired_revision; persists recovered
+      baseline before submitting successor so repeated lost ACKs remain recoverable;
+      independent Human edits still win.
+
+      Verification (all exit 0):
+
+      - cargo test --locked -p cito-native --lib core::daemon -> 214 passed
+
+      - cargo test --locked -p cito-native --lib core::state -> 65 passed
+
+      - cargo test --locked --test native -- config_and_hubs -> 57 passed, 1 ignored
+      (v0.24.0 historical-release fixture)
+
+      - cargo clippy --workspace --all-targets -- -D warnings -> clean
+
+      - cargo fmt --all -- --check -> clean
+
+      - git diff --check -> clean
+
+      New tests cover real relay response loss, daemon restart, opposite-toggle recovery,
+      independent Human edits, same-key replay, repeated lost checkpoints, and interrupted
+      publication.'
 - id: v122
   name: 'V122 First-Class MCP/CLI/Pi Surfaces, Native macOS AppKit UI/UX Overhaul,
     Anti-Spoofed Approvals, Docs Sync & Full-Stack Acceptance [REQUIRES_SKILL: dse-closure]'
