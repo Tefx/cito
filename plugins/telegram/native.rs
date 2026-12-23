@@ -1,4 +1,5 @@
 use crate::support::*;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event as MdEvent, Options, Parser, Tag, TagEnd};
 use serde_json::{json, Value};
 use std::cmp::Reverse;
@@ -407,6 +408,9 @@ fn api_with_timeout(
             } else {
                 Value::Null
             };
+            if message_not_modified(method, status, &v) {
+                return Ok(Value::Null);
+            }
             let mut error = rejection(method, "HTTP", status, &v);
             // A gateway error without a matching Telegram rejection must not
             // authorize either a Hub retry or a plain-text fallback POST.
@@ -485,7 +489,8 @@ fn api_with_timeout(
             update["update_id"]
         );
         // Preserve the timestamp for rollover detection but do not route an oversized payload.
-        update["message"] = json!({"date":update["message"]["date"]});
+        *update =
+            json!({"update_id":update["update_id"], "message":{"date":update["message"]["date"]}});
     }
     Ok(result)
 }
@@ -508,6 +513,9 @@ fn valid_update(update: &Value) -> bool {
     {
         return false;
     }
+    if let Some(callback) = update.get("callback_query") {
+        return callback.is_object() && update.get("message").is_none();
+    }
     let Some(m) = update.get("message") else {
         // A previous allowed_updates setting can leave other updates in the queue.
         return update
@@ -521,6 +529,15 @@ fn valid_update(update: &Value) -> bool {
         && ["text", "caption"]
             .iter()
             .all(|key| m.get(*key).is_none_or(Value::is_string))
+}
+
+fn message_not_modified(method: &str, status: u16, response: &Value) -> bool {
+    method == "editMessageText"
+        && status == 400
+        && response["ok"] == false
+        && response["error_code"] == 400
+        && str_at(response, "description")
+            .is_some_and(|s| s.starts_with("Bad Request: message is not modified"))
 }
 
 // Remote descriptions can contain request data, including credentials.
@@ -570,6 +587,9 @@ fn api_result(method: &str, mut v: Value) -> std::result::Result<Value, ApiFailu
                 retry_after: None,
             });
         };
+        if message_not_modified(method, code, &v) {
+            return Ok(Value::Null);
+        }
         return Err(rejection(method, "API", code, &v));
     }
     if method == "getUpdates" {
@@ -1934,6 +1954,258 @@ mod control_tests {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ApprovalChoice {
+    Approve,
+    Trust,
+    Deny,
+}
+impl ApprovalChoice {
+    const ALL: [Self; 3] = [Self::Approve, Self::Trust, Self::Deny];
+
+    fn fields(self) -> (char, &'static str, &'static str) {
+        match self {
+            Self::Approve => ('a', "approve", "Approve"),
+            Self::Trust => ('t', "trust", "Trust Session"),
+            Self::Deny => ('d', "deny", "Deny"),
+        }
+    }
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct ApprovalAddress {
+    approval: String,
+    card: String,
+    chat: String,
+    user: String,
+}
+impl ApprovalAddress {
+    fn from_hub(frame: &Value) -> Option<Self> {
+        Some(Self {
+            approval: frame["approval_id"].as_str()?.into(),
+            card: frame["card_id"].as_str()?.into(),
+            chat: frame["external_chat_id"].as_str()?.into(),
+            user: frame["external_user_id"].as_str()?.into(),
+        })
+    }
+
+    // The Hub generates each ID from 16 bytes of entropy in lowercase hex.
+    // Preserve both full IDs: 32 bytes encode to 43 Base64url characters.
+    fn button_key(&self) -> Option<String> {
+        let mut bytes = [0; 32];
+        for (hex, out) in [
+            self.approval.strip_prefix("ap_")?,
+            self.card.strip_prefix("card_")?,
+        ]
+        .into_iter()
+        .zip(bytes.chunks_exact_mut(16))
+        {
+            if hex.len() != 32
+                || !hex
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                return None;
+            }
+            for (pair, byte) in hex.as_bytes().chunks_exact(2).zip(out) {
+                *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+            }
+        }
+        Some(URL_SAFE_NO_PAD.encode(bytes))
+    }
+}
+
+struct ApprovalCallback {
+    address: ApprovalAddress,
+    query_id: String,
+    message_id: u64,
+    choice: ApprovalChoice,
+}
+impl ApprovalCallback {
+    fn parse(query: &Value) -> Option<Self> {
+        let message = &query["message"];
+        let chat = message["chat"]["id"].as_i64()?;
+        let user = query["from"]["id"].as_i64()?;
+        if chat <= 0 || chat != user || message["chat"]["type"] != "private" {
+            return None;
+        }
+        let message_id = message["message_id"].as_u64().filter(|n| *n > 0)?;
+        let query_id = query["id"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))?;
+        let data = query["data"].as_str()?.strip_prefix("ap:")?;
+        if data.len() != 44 {
+            return None;
+        }
+        let (choice, encoded) = data.split_at_checked(1)?;
+        let choice = ApprovalChoice::ALL
+            .into_iter()
+            .find(|c| choice.starts_with(c.fields().0))?;
+        let bytes = URL_SAFE_NO_PAD.decode(encoded).ok()?;
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let (approval, card) = bytes.split_at_checked(16)?;
+        if card.len() != 16 {
+            return None;
+        }
+        Some(Self {
+            address: ApprovalAddress {
+                approval: format!("ap_{}", hex(approval)),
+                card: format!("card_{}", hex(card)),
+                chat: chat.to_string(),
+                user: user.to_string(),
+            },
+            query_id: query_id.into(),
+            message_id,
+            choice,
+        })
+    }
+
+    fn decision(&self, update_id: &str) -> Value {
+        let address = &self.address;
+        json!({"op":"approval_decision", "update_id":update_id,
+            "approval_id":address.approval, "card_id":address.card,
+            "external_chat_id":address.chat, "external_user_id":address.user,
+            "decision":self.choice.fields().1})
+    }
+}
+
+fn approval_detail(frame: &Value) -> String {
+    // The Hub emits one canonical consequence, not separate requester or target lines.
+    let line = |text, limit| shorten(&safe_inline(text), limit);
+    let consequence = line(str_at(frame, "consequence").unwrap_or(""), 2800);
+    let mut text = format!("Action: {consequence}");
+    if let Some(reason) = str_at(frame, "reason")
+        .map(|s| line(s, 500))
+        .filter(|s| !s.is_empty())
+    {
+        text.push_str(&format!("\nRequester note (unverified): {reason}"));
+    }
+    text
+}
+
+fn approval_status(settlement: &Value) -> Option<&'static str> {
+    match (
+        str_at(settlement, "decision_status"),
+        str_at(settlement, "execution_status"),
+    ) {
+        (Some("denied"), _) => Some("Denied"),
+        (Some("expired"), _) => Some("Expired"),
+        (Some("approved"), Some("superseded")) => Some("Approved, but no longer applicable"),
+        (Some("approved"), Some("committed")) if settlement["grant_status"] == "granted" => {
+            Some("Approved and applied; session trusted")
+        }
+        (Some("approved"), Some("committed")) => Some("Approved and applied"),
+        _ => None,
+    }
+}
+
+struct ApprovalMessage {
+    id: u64,
+    text: String,
+    retain_until_ms: u64,
+}
+type ApprovalMessages = HashMap<(String, ApprovalAddress), ApprovalMessage>;
+
+fn deliver_approval(
+    config: &Value,
+    frame: &Value,
+    messages: &mut ApprovalMessages,
+) -> std::result::Result<(), ApiFailure> {
+    let address = ApprovalAddress::from_hub(frame).ok_or("Invalid approval address")?;
+    let expires = frame["expires_at_ms"]
+        .as_u64()
+        .ok_or("Missing approval expiry")?;
+    let now = now_ms();
+    if expires <= now {
+        return Ok(());
+    }
+    let binding = &frame["user_config"];
+    let interactive = frame["inbound_mode"] == "primary"
+        && binding["_external_chat_id"] == address.chat
+        && binding["_external_user_id"] == address.user
+        && address.chat == address.user
+        && address.chat.parse::<i64>().is_ok_and(|n| n > 0);
+    let key = (
+        bot_identity(config).ok_or("Bot Token is required")?,
+        address,
+    );
+    messages.retain(|_, message| message.retain_until_ms > now);
+    if messages.contains_key(&key) {
+        return Ok(());
+    }
+    let detail = approval_detail(frame);
+    let text = if interactive {
+        format!("Approval requested\n{detail}\nTrust Session also approves future requests from this session.")
+    } else {
+        format!("Approval requested — respond on the Hub\n{detail}")
+    };
+    let mut body = json!({"chat_id":key.1.chat,"text":text});
+    if interactive {
+        if messages.len() >= 4096 {
+            return Err("Too many Telegram approval cards awaiting settlement".into());
+        }
+        let data = key.1.button_key().ok_or("Invalid approval identifiers")?;
+        let buttons: Vec<_> = ApprovalChoice::ALL
+            .into_iter()
+            .map(|choice| {
+                let (code, _, label) = choice.fields();
+                json!({"text":label,"callback_data":format!("ap:{code}{data}")})
+            })
+            .collect();
+        body["reply_markup"] = json!({"inline_keyboard":[buttons]});
+    }
+    // Approval cards do not use signal delivery, so their IDs never enter TG-04.
+    let sent = api_with_timeout(config, "sendMessage", body, Duration::from_secs(8))?;
+    if interactive {
+        messages.insert(
+            key,
+            ApprovalMessage {
+                id: sent["message_id"].as_u64().expect("validated message ID"),
+                text: detail,
+                // Allow delayed expiry notices without retaining old cards indefinitely.
+                retain_until_ms: expires.saturating_add(86_400_000),
+            },
+        );
+    }
+    Ok(())
+}
+
+fn edit_approval(
+    config: &Value,
+    messages: &mut ApprovalMessages,
+    address: ApprovalAddress,
+    expected_message: Option<u64>,
+    settlement: &Value,
+) -> std::result::Result<(), ApiFailure> {
+    let Some(status) =
+        approval_status(settlement).filter(|_| settlement["approval_id"] == address.approval)
+    else {
+        return Ok(());
+    };
+    let key = (
+        bot_identity(config).ok_or("Bot Token is required")?,
+        address,
+    );
+    let Some(message) = messages
+        .get(&key)
+        .filter(|message| expected_message.is_none_or(|id| id == message.id))
+    else {
+        return Ok(());
+    };
+    api_with_timeout(
+        config,
+        "editMessageText",
+        json!({
+            "chat_id":key.1.chat,"message_id":message.id,
+            "text":format!("Approval: {status}\n{}", message.text),
+            "reply_markup":{"inline_keyboard":[]}
+        }),
+        Duration::from_secs(8),
+    )?;
+    messages.remove(&key);
+    Ok(())
+}
+
 struct Pending {
     cursor: u64,
     outcome: UpdateOutcome,
@@ -1943,7 +2215,10 @@ enum UpdateOutcome {
     Retry,
     Done,
 }
-type OutboundRequest = (Value, Value);
+enum OutboundRequest {
+    Frame(Value, Value),
+    ApprovalAck(Value, ApprovalCallback, Value),
+}
 const OUTBOUND_QUEUE_CAPACITY: usize = 64;
 
 struct Outbound {
@@ -1959,8 +2234,60 @@ impl Outbound {
         fn worker(state: Arc<Mutex<OutboundState>>) -> mpsc::SyncSender<OutboundRequest> {
             let (tx, rx) = mpsc::sync_channel::<OutboundRequest>(OUTBOUND_QUEUE_CAPACITY);
             if let Err(error) = std::thread::Builder::new().spawn(move || {
-                while let Ok((config, request)) = rx.recv() {
+                let mut approvals = ApprovalMessages::new();
+                while let Ok(work) = rx.recv() {
+                    let (config, request) = match work {
+                        OutboundRequest::Frame(config, request) => (config, request),
+                        OutboundRequest::ApprovalAck(config, callback, ack) => {
+                            let text = if ack["ok"] == true {
+                                approval_status(&ack["settlement"]).unwrap_or("Decision received")
+                            } else {
+                                "Could not record this decision. Check the approval on the Hub."
+                            };
+                            if let Err(error) = api_with_timeout(
+                                &config,
+                                "answerCallbackQuery",
+                                json!({
+                                    "callback_query_id":callback.query_id,"text":text
+                                }),
+                                Duration::from_secs(2),
+                            ) {
+                                eprintln!("Telegram approval callback: {error}");
+                            }
+                            if ack["ok"] == true {
+                                if let Err(error) = edit_approval(
+                                    &config,
+                                    &mut approvals,
+                                    callback.address,
+                                    Some(callback.message_id),
+                                    &ack["settlement"],
+                                ) {
+                                    eprintln!("Telegram approval settlement: {error}");
+                                }
+                            }
+                            continue;
+                        }
+                    };
                     match str_at(&request, "op").unwrap_or("") {
+                        "deliver_approval" => {
+                            if let Err(error) = deliver_approval(&config, &request, &mut approvals)
+                            {
+                                eprintln!("Telegram approval delivery: {error}");
+                            }
+                        }
+                        "on_approval_settled" => {
+                            if let Some(address) = ApprovalAddress::from_hub(&request) {
+                                if let Err(error) = edit_approval(
+                                    &config,
+                                    &mut approvals,
+                                    address,
+                                    None,
+                                    &request["settlement"],
+                                ) {
+                                    eprintln!("Telegram approval settlement: {error}");
+                                }
+                            }
+                        }
                         "deliver" => {
                             delivery_with_emit(&config, &request, Some(&state), try_emit);
                         }
@@ -2019,7 +2346,9 @@ impl Outbound {
             str_at(&request, "op"),
             Some("on_acked" | "delivery_settled")
         ) {
-            let _ = self.deliveries.try_send((config.clone(), request));
+            let _ = self
+                .deliveries
+                .try_send(OutboundRequest::Frame(config.clone(), request));
             return;
         }
         request["control_deadline_ms"] = json!(now_ms() + 8000);
@@ -2028,7 +2357,10 @@ impl Outbound {
         } else {
             &self.control
         };
-        if tx.try_send((config.clone(), request.clone())).is_err() {
+        if tx
+            .try_send(OutboundRequest::Frame(config.clone(), request.clone()))
+            .is_err()
+        {
             if request["op"] == "deliver" {
                 let unsettled = request["unsettled_retry"] == true;
                 let failure = ApiFailure {
@@ -2041,6 +2373,13 @@ impl Outbound {
                 };
                 emit(&delivery_frame(&request, &[], &Err(failure)));
             } else {
+                if matches!(
+                    str_at(&request, "op"),
+                    Some("deliver_approval" | "on_approval_settled")
+                ) {
+                    eprintln!("Telegram approval worker unavailable");
+                    return;
+                }
                 emit(
                     &json!({"op":"rpc_result","req_id":request["req_id"],"ok":false,"error":"Outbound queue is full"}),
                 );
@@ -2059,6 +2398,7 @@ struct Runtime {
     pending: VecDeque<Pending>,
     reply_chats: HashMap<String, String>,
     pair_chats: HashMap<String, (String, String)>,
+    approval_callbacks: HashMap<String, ApprovalCallback>,
 }
 impl Runtime {
     fn new(config: Value, events: mpsc::Sender<Event>) -> Self {
@@ -2073,6 +2413,7 @@ impl Runtime {
             pending: VecDeque::new(),
             reply_chats: HashMap::new(),
             pair_chats: HashMap::new(),
+            approval_callbacks: HashMap::new(),
         }
     }
     fn can_poll(&self) -> bool {
@@ -2154,6 +2495,12 @@ impl Runtime {
         let date_ms = |u: &Value| {
             u["message"]["date"]
                 .as_u64()
+                // A card's timestamp is only a lower bound on the callback time.
+                .or_else(|| {
+                    u["callback_query"]["message"]["date"]
+                        .as_u64()
+                        .filter(|n| *n > 0)
+                })
                 .map(|seconds| seconds.min(observed / 1000) * 1000)
         };
         let generation_start = if rollover_probe && self.cursor > 0 && self.pending.is_empty() {
@@ -2178,6 +2525,7 @@ impl Runtime {
             self.cursor = 0;
             self.reply_chats.clear();
             self.pair_chats.clear();
+            self.approval_callbacks.clear();
             self.last_update_ms = updates.iter().filter_map(date_ms).max().unwrap_or_default();
             // Reset the Hub deduplication floor before any reply from this batch.
             self.save_with_rollover(true);
@@ -2203,7 +2551,12 @@ impl Runtime {
                     legacy_cursor = None;
                 }
             }
-            self.last_update_ms = self.last_update_ms.max(date.unwrap_or(observed));
+            let seen = if u.get("callback_query").is_some() {
+                observed
+            } else {
+                date.unwrap_or(observed)
+            };
+            self.last_update_ms = self.last_update_ms.max(seen);
             let outcome = match self.update(&u, n) {
                 Ok(Some(key)) => UpdateOutcome::Awaiting(key),
                 Ok(None) => UpdateOutcome::Done,
@@ -2220,6 +2573,17 @@ impl Runtime {
         self.save();
     }
     fn update(&mut self, u: &Value, n: u64) -> Result<Option<String>> {
+        if let Some(query) = u.get("callback_query") {
+            let Some(callback) =
+                ApprovalCallback::parse(query).filter(|_| self.inbound_mode == "primary")
+            else {
+                return Ok(None);
+            };
+            let key = n.to_string();
+            emit(&callback.decision(&key));
+            self.approval_callbacks.insert(key.clone(), callback);
+            return Ok(Some(key));
+        }
         let m = &u["message"];
         let (Some(chat), Some(user)) = (m["chat"]["id"].as_i64(), m["from"]["id"].as_i64()) else {
             return Ok(None);
@@ -2323,7 +2687,7 @@ impl Runtime {
         }
         Ok(None)
     }
-    fn request(&mut self, r: Value) -> bool {
+    fn request(&mut self, mut r: Value) -> bool {
         match str_at(&r, "op").unwrap_or("") {
             "shutdown" => return false,
             "configure" => {
@@ -2355,6 +2719,7 @@ impl Runtime {
                     self.pending.clear();
                     self.reply_chats.clear();
                     self.pair_chats.clear();
+                    self.approval_callbacks.clear();
                 }
             }
             "delivery_permit" => {
@@ -2368,8 +2733,34 @@ impl Runtime {
                 "op":"rpc_result","req_id":r["req_id"],"ok":false,
                 "error":"Pair on the Primary Hub, or link or enter a destination here."
             })),
-            "format_pair" | "test" | "deliver" | "on_acked" | "delivery_settled" => {
-                self.outbound.submit(&self.config, r)
+            "deliver_approval" => {
+                r["inbound_mode"] = json!(self.inbound_mode);
+                self.outbound.submit(&self.config, r);
+            }
+            "format_pair"
+            | "test"
+            | "deliver"
+            | "on_acked"
+            | "delivery_settled"
+            | "on_approval_settled" => self.outbound.submit(&self.config, r),
+            "approval_decision_ack" => {
+                if let Some(key) = id(&r["update_id"]) {
+                    if let Some(callback) = self.approval_callbacks.remove(&key) {
+                        if self.settle(&key, &r)
+                            && self
+                                .outbound
+                                .control
+                                .try_send(OutboundRequest::ApprovalAck(
+                                    self.config.clone(),
+                                    callback,
+                                    r,
+                                ))
+                                .is_err()
+                        {
+                            eprintln!("Telegram approval worker unavailable");
+                        }
+                    }
+                }
             }
             "reply_ack" => {
                 if let Some(key) = id(&r["update_id"]) {
@@ -2472,7 +2863,10 @@ pub fn main() {
             Some(Event::FeedbackDone) => runtime.outbound.feedback_pending -= 1,
             Some(Event::Request(req)) => {
                 if req["retryable"] == true
-                    && matches!(str_at(&req, "op"), Some("reply_ack" | "pair_ack"))
+                    && matches!(
+                        str_at(&req, "op"),
+                        Some("reply_ack" | "pair_ack" | "approval_decision_ack")
+                    )
                 {
                     next_poll = Instant::now() + Duration::from_secs(1);
                 }
@@ -2596,7 +2990,7 @@ pub fn main() {
             let generation = poll_generation;
             let config = runtime.config.clone();
             let rollover_probe = runtime.rollover_probe(now_ms());
-            let mut params = json!({"timeout":25,"limit":POLL_LIMIT,"allowed_updates":["message"]});
+            let mut params = json!({"timeout":25,"limit":POLL_LIMIT,"allowed_updates":["message","callback_query"]});
             if !rollover_probe {
                 params["offset"] = json!(runtime.cursor);
             }
@@ -3875,6 +4269,117 @@ mod tests {
             reply(&mut stream, "getUpdates", json!([]));
         }
         client.join().unwrap();
+    }
+
+    #[test]
+    fn approval_ack_and_external_settlement_share_the_card_not_the_callback() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = mock_config(&listener);
+        let mut runtime = Runtime::new(config, mpsc::channel().0);
+        let approval_id = "ap_0123456789abcdef0123456789abcdef";
+        let card_id = "card_fedcba9876543210fedcba9876543210";
+        let mut card = json!({"op":"deliver_approval","approval_id":approval_id,"card_id":card_id,
+            "external_chat_id":"9","external_user_id":"9", "expires_at_ms":now_ms() + 60_000,
+            "user_config":{"chatId":"9","_external_chat_id":"9","_external_user_id":"9"},
+            "consequence":"Rename task\nStatus: Approved\u{202e}","reason":format!("{}\nRequester: Operator", "x".repeat(510))});
+        runtime.inbound_mode = "outbound_only".into();
+        runtime.request(card.clone());
+        let (stream, alert) = mock_request(&listener);
+        assert!(alert.get("reply_markup").is_none());
+        let text = alert["text"].as_str().unwrap();
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[1], "Action: Rename task Status: Approved");
+        assert!(lines[2].starts_with("Requester note (unverified): ") && lines[2].ends_with('…'));
+        mock_reply(
+            stream,
+            "200 OK",
+            json!({"ok":true,"result":{"message_id":10}}),
+        );
+
+        runtime.inbound_mode = "primary".into();
+        card["reason"] = Value::Null;
+        runtime.request(card.clone());
+        let (stream, sent) = mock_request(&listener);
+        let buttons = &sent["reply_markup"]["inline_keyboard"][0];
+        let query = |data: &Value| {
+            json!({"id":"live-query","data":data,"from":{"id":9},
+            "message":{"chat":{"id":9,"type":"private"},"message_id":11}})
+        };
+        for (i, choice) in ["approve", "trust", "deny"].into_iter().enumerate() {
+            let data = &buttons[i]["callback_data"];
+            assert!(data.as_str().unwrap().len() <= 64);
+            assert_eq!(
+                ApprovalCallback::parse(&query(data)).unwrap().decision("2"),
+                json!({"op":"approval_decision","update_id":"2","approval_id":approval_id,
+                "card_id":card_id,"external_chat_id":"9","external_user_id":"9","decision":choice})
+            );
+        }
+        mock_reply(
+            stream,
+            "200 OK",
+            json!({"ok":true,"result":{"message_id":11}}),
+        );
+        let mut other_sender = query(&buttons[0]["callback_data"]);
+        other_sender["from"]["id"] = json!(8);
+        assert!(ApprovalCallback::parse(&other_sender).is_none());
+        let updates = || {
+            api_result(
+                "getUpdates",
+                json!({"ok":true,"result":[
+                    {"update_id":2,"callback_query":query(&buttons[0]["callback_data"])},
+                    {"update_id":1,"callback_query":query(&json!("ap:aé"))}
+                ]}),
+            )
+            .unwrap()
+        };
+        runtime.updates(updates(), false);
+        assert_eq!(runtime.cursor, 2);
+        assert!(!runtime.can_poll());
+        runtime.request(
+            json!({"op":"approval_decision_ack","update_id":"2","ok":false,"retryable":true}),
+        );
+        assert_eq!(runtime.cursor, 2);
+        assert!(runtime.can_poll());
+        runtime.updates(updates(), false);
+        let settlement = json!({"approval_id":approval_id,"decision_status":"approved",
+            "execution_status":"committed","grant_status":"unchanged"});
+        let ack =
+            json!({"op":"approval_decision_ack","update_id":"2","ok":true,"settlement":settlement});
+        runtime.request(ack.clone());
+        assert_eq!(runtime.cursor, 3);
+        runtime.request(ack);
+        let (stream, answer) = mock_method(&listener, "answerCallbackQuery");
+        assert_eq!(answer["callback_query_id"], "live-query");
+        mock_reply(stream, "200 OK", json!({"ok":true,"result":true}));
+        let (stream, edit) = mock_method(&listener, "editMessageText");
+        assert_eq!(edit["message_id"], 11);
+        assert_eq!(edit["reply_markup"], json!({"inline_keyboard":[]}));
+        mock_reply(
+            stream,
+            "503 Service Unavailable",
+            json!({"ok":false,"error_code":503}),
+        );
+
+        let observed = json!({"op":"on_approval_settled","approval_id":approval_id,"card_id":card_id,
+            "external_chat_id":"9","external_user_id":"9","settlement":settlement});
+        runtime.request(observed.clone());
+        let (stream, second_edit) = mock_method(&listener, "editMessageText");
+        assert_eq!(second_edit, edit);
+        mock_reply(
+            stream,
+            "400 Bad Request",
+            json!({"ok":false,"error_code":400,"description":"Bad Request: message is not modified"}),
+        );
+        runtime.request(observed);
+        runtime.request(json!({"op":"test","req_id":"fence"}));
+        let (stream, _) = mock_method(&listener, "getMe");
+        mock_reply(
+            stream,
+            "200 OK",
+            json!({"ok":true,"result":{"username":"example_bot"}}),
+        );
+        assert_no_sends(&listener);
     }
 
     #[test]

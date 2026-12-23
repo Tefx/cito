@@ -12,6 +12,8 @@ import threading
 sent = []
 polls = 0
 attempts = {}
+HOME = pathlib.Path(os.environ['HOME'])
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -34,6 +36,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         result = True
+        rejection = None
         if method == 'getMe':
             if token == 'botverify-once:fixture-secret':
                 attempts[token] = attempts.get(token, 0) + 1
@@ -78,17 +81,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with (pathlib.Path(os.environ['HOME']) / 'api-sends.jsonl').open('a') as log:
                 log.write(json.dumps(body) + '\n')
             result = dict(message_id=100 + len(sent))
+        elif method == 'answerCallbackQuery':
+            if body['callback_query_id'] == 'stale-query':
+                rejection = 'Bad Request: query is too old'
+        elif method == 'editMessageText':
+            preedited = HOME / 'api-preedited-message'
+            if preedited.exists() and preedited.read_text() == str(body['message_id']):
+                rejection = 'Bad Request: message is not modified: content is unchanged'
+            result = dict(message_id=body['message_id'])
         elif method == 'getUpdates':
             polls += 1
             with (pathlib.Path(os.environ['HOME']) / 'api-polls.jsonl').open('a') as log:
                 log.write(json.dumps(dict(path=self.path, **body)) + '\n')
-            if polls == 1:
+            if token == 'botapprovals:test':
+                # Deliberately replay the supplied page, including IDs below offset.
+                # The plugin, not the fixture, must fence already accepted updates.
+                threading.Event().wait(0.05)
+                result = json.loads((HOME / 'api-updates.json').read_text())
+            elif polls == 1:
                 result = [dict(update_id=12, message=dict(chat=dict(id=9, type='private'), **{'from': dict(id=9)}, text='/start cito-abcdefghij')),dict(update_id=15,message=dict(chat=dict(id=9,type='private'),**{'from':dict(id=9)},text='ship',reply_to_message=dict(message_id=101)))]
             else:
                 threading.Event().wait(0.5)
                 result = []
-        data = json.dumps(dict(ok=True,result=result)).encode()
-        self.send_response(200)
+        status = 400 if rejection else 200
+        if token == 'botapprovals:test' and method in ('sendMessage', 'answerCallbackQuery', 'editMessageText'):
+            with (HOME / 'api-approval-calls.jsonl').open('a') as log:
+                log.write(json.dumps(dict(method=method, body=body, result=result, status=status)) + '\n')
+        data = json.dumps(dict(ok=False, error_code=status, description=rejection) if rejection else dict(ok=True, result=result)).encode()
+        self.send_response(status)
         self.send_header('Content-Length', str(len(data)))
         self.end_headers()
         try:

@@ -12,6 +12,7 @@
     "./bin/cito-plugin-telegram"
   ],
   "supportsOutboundOnly": true,
+  "interactiveApprovals": true,
   "inboundModeEnv": "CITO_TELEGRAM_INBOUND_MODE",
   "serviceActions": {
     "save": "Save Gateway Token",

@@ -1910,6 +1910,289 @@ sys.exit(worker.returncode)
 }
 
 #[test]
+fn telegram_approval_cards_follow_hub_settlement_without_creating_reply_routes() {
+    let f = Fixture::new(json!({}));
+    let queue = |updates: Value| {
+        let next = f.home.join("api-updates.next");
+        fs::write(&next, updates.to_string()).unwrap();
+        fs::rename(next, f.home.join("api-updates.json")).unwrap();
+    };
+    queue(json!([]));
+    let api = root().join("crates/cito-native/tests/support/telegram-api.py");
+    let server = f.spawn("python3", &[api.to_str().unwrap()], &[]);
+    wait(|| !f.frames(server).is_empty());
+    let endpoint = format!("http://127.0.0.1:{}", f.frames(server)[0]["port"]);
+    let plugin = f.state.join("hub/plugins/telegram");
+    fs::create_dir_all(&plugin).unwrap();
+    let mut manifest = read_json(root().join("plugins/telegram/plugin.json"));
+    manifest["command"] = json!([TELEGRAM]);
+    manifest["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"key":"apiBaseUrl","scope":"hub","type":"string"}));
+    fs::write(plugin.join("plugin.json"), manifest.to_string()).unwrap();
+    let (_, port) = f.hub();
+    let db = f.db("hub/hub.sqlite");
+    let call = |op, args| rpc(port, op, args);
+    call(
+        "human_channels_configure",
+        json!({"plugin_id":"telegram","inbound_mode":"primary",
+        "hub_config":{"botToken":"approvals:test","apiBaseUrl":endpoint}}),
+    );
+    let code = call("human_channel_pair_start", json!({"plugin_id":"telegram"}))["code"].clone();
+    let message = |n, text: &str| {
+        json!({"update_id":n,"message":{
+        "chat":{"id":9,"type":"private"},"from":{"id":9},"text":text}})
+    };
+    queue(json!([message(
+        1,
+        &format!("/start {}", code.as_str().unwrap())
+    )]));
+    let bindings = || {
+        db.query("SELECT principal_id FROM hub_human_channels WHERE plugin_id='telegram' AND enabled=1 AND json_extract(user_config_json,'$._external_user_id')='9'", &[]).unwrap()
+    };
+    wait(|| !bindings().is_empty());
+    let principal = bindings()[0]["principal_id"].as_str().unwrap().to_owned();
+    let register = |session: &str| {
+        let id = cito_native::core::identity::listener_id(&principal, "agent", session);
+        call(
+            "kv_create",
+            json!({"key":id,"data":{
+            "listener_id":id,"principal_id":principal,"harness":"agent","session_id":session,
+            "scope":"workspace","state":"ACTIVE","binding_generation":1,"channels":{
+                "desk:agent":{"host_id":"desk","owner_token":"fixture-owner","state":"ACTIVE","listen_mode":"auto"}
+            }}}),
+        );
+        id
+    };
+    let manager = register("manager");
+    let target = register("worker");
+    let caller = json!({"kind":"native","listener_id":manager,"host_id":"desk","owner_token":"fixture-owner"});
+    call("management_policy", json!({"policy":"ask"}));
+    let submit = |title: &str| {
+        let receipt = call(
+            "node_control",
+            json!({"caller":caller,"idempotency_key":title,
+            "command":{"kind":"node","action":"rename","listener_id":target,"title":title}}),
+        );
+        assert_eq!(receipt["decision_status"], "pending", "{receipt}");
+        receipt["approval_id"].clone()
+    };
+    let settlement =
+        |id: &Value| call("approvals", json!({"approval_id":id}))["settlement"].clone();
+    let logs = |name: &str| -> Vec<Value> {
+        fs::read_to_string(f.home.join(name))
+            .unwrap_or_default()
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect()
+    };
+    let calls = || logs("api-approval-calls.jsonl");
+    let card = |title: &str| {
+        let id = submit(title);
+        let sent = || {
+            calls().into_iter().find(|c| {
+                c["method"] == "sendMessage"
+                    && c["body"]["text"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("Approval requested\n") && s.contains(title))
+            })
+        };
+        wait(|| sent().is_some());
+        let sent = sent().unwrap();
+        let buttons = &sent["body"]["reply_markup"]["inline_keyboard"][0];
+        assert_eq!(
+            buttons
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| b["text"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["Approve", "Trust Session", "Deny"]
+        );
+        assert!(buttons
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|b| b["callback_data"].as_str().unwrap().len() <= 64));
+        (id, sent)
+    };
+    let callback = |n, query: &str, sent: &Value, choice: usize| {
+        json!({"update_id":n,"callback_query":{
+         "id":query,"from":{"id":9},"message":{"message_id":sent["result"]["message_id"],
+         "chat":{"id":9,"type":"private"}},"data":sent["body"]["reply_markup"]["inline_keyboard"][0][choice]["callback_data"]}})
+    };
+    let cursor = |n| {
+        wait(|| {
+            db.query("SELECT 1 FROM hub_plugin_services WHERE plugin_id='telegram' AND json_extract(service_state_json,'$.cursor')>=?", &[json!(n)]).unwrap().len() == 1
+        })
+    };
+    let cleared = |sent: &Value, text: &str, status| {
+        let edited = || {
+            calls()
+                .into_iter()
+                .filter(|c| {
+                    c["method"] == "editMessageText"
+                        && c["body"]["message_id"] == sent["result"]["message_id"]
+                })
+                .collect::<Vec<_>>()
+        };
+        wait(|| !edited().is_empty());
+        let edits = edited();
+        assert_eq!(edits.len(), 1, "{edits:?}");
+        let edit = &edits[0];
+        assert_eq!(edit["status"], status);
+        assert_eq!(edit["body"]["reply_markup"], json!({"inline_keyboard":[]}));
+        assert!(
+            edit["body"]["text"].as_str().unwrap().starts_with(text),
+            "{edit}"
+        );
+    };
+    let answered = |query: &str, status, text: &str| {
+        let answers = || {
+            calls()
+                .into_iter()
+                .filter(|c| {
+                    c["method"] == "answerCallbackQuery" && c["body"]["callback_query_id"] == query
+                })
+                .collect::<Vec<_>>()
+        };
+        wait(|| !answers().is_empty());
+        let answers = answers();
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        assert_eq!(answers[0]["status"], status);
+        assert!(answers[0]["body"]["text"].as_str().unwrap().contains(text));
+    };
+
+    let (approved, approved_card) = card("Approved change");
+    let click = callback(4, "stale-query", &approved_card, 0);
+    queue(json!([click, {"update_id":3,"callback_query":{"id":"broken","data":false}}, click]));
+    cursor(5);
+    assert_eq!(settlement(&approved)["execution_status"], "committed");
+    answered("stale-query", 400, "Approved and applied");
+    cleared(&approved_card, "Approval: Approved and applied", 200);
+
+    let (denied, denied_card) = card("Denied change");
+    queue(json!([callback(5, "deny-query", &denied_card, 2), click]));
+    cursor(6);
+    answered("deny-query", 200, "Denied");
+    cleared(&denied_card, "Approval: Denied", 200);
+    assert_eq!(settlement(&denied)["decision_status"], "denied");
+    answered("stale-query", 400, "Approved and applied");
+    assert_eq!(
+        db.query(
+            "SELECT update_id FROM hub_approval_updates ORDER BY update_id",
+            &[]
+        )
+        .unwrap(),
+        [json!({"update_id":"4"}), json!({"update_id":"5"})]
+    );
+
+    let (expired, expired_card) = card("Expiry case");
+    fs::write(
+        f.home.join("api-preedited-message"),
+        expired_card["result"]["message_id"].to_string(),
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE hub_management_approvals SET expires_at_ms=0 WHERE approval_id=?",
+        std::slice::from_ref(&expired),
+    )
+    .unwrap();
+    call("human_channel_poll", json!({"plugin_id":"telegram"}));
+    cleared(&expired_card, "Approval: Expired", 400);
+    assert_eq!(settlement(&expired)["decision_status"], "expired");
+
+    let (external, external_card) = card("External decision");
+    // This is the human management RPC (not a Telegram decision).
+    assert_eq!(
+        call(
+            "approval_decide",
+            json!({"approval_id":external,"decision":"deny"})
+        )["decision_status"],
+        "denied"
+    );
+    cleared(&external_card, "Approval: Denied", 200);
+    cleared(&expired_card, "Approval: Expired", 400);
+
+    let (revoked, revoked_card) = card("Revoked binding case");
+    call(
+        "human_channels_configure",
+        json!({"plugin_id":"telegram","enabled":false}),
+    );
+    queue(json!([callback(6, "revoked-query", &revoked_card, 0)]));
+    cursor(7);
+    answered("revoked-query", 200, "Could not record");
+    assert_eq!(settlement(&revoked)["decision_status"], "pending");
+    call(
+        "human_channels_configure",
+        json!({"plugin_id":"telegram","enabled":true}),
+    );
+
+    // Publish a regular delivery after re-enable, then put a newer approval card
+    // in the same chat. Quotes of the card fail; recency still resolves the signal.
+    let human_id = db
+        .query(
+            "SELECT key FROM hub_kv WHERE json_extract(CAST(value AS TEXT),'$.harness')='human'",
+            &[],
+        )
+        .unwrap()[0]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(
+        "js_publish",
+        json!({"subject":format!("cito.signal.{human_id}"),"data":{
+        "signal_id":"return-address","from":{"listener_id":manager},"message":"Ordinary notification"}}),
+    );
+    wait(|| {
+        db.query("SELECT 1 FROM hub_channel_deliveries WHERE signal_id='return-address' AND status='delivered'", &[]).unwrap().len() == 1
+    });
+    let (trusted, trusted_card) = card("Trusted change");
+    let mut quote = message(7, "Quoted approval");
+    quote["message"]["reply_to_message"] = trusted_card["result"].clone();
+    queue(json!([
+        callback(9, "trust-query", &trusted_card, 1),
+        message(8, "Unquoted reply"),
+        quote
+    ]));
+    cursor(10);
+    answered("trust-query", 200, "session trusted");
+    cleared(
+        &trusted_card,
+        "Approval: Approved and applied; session trusted",
+        200,
+    );
+    assert_eq!(settlement(&trusted)["grant_status"], "granted");
+    wait(|| {
+        calls().iter().any(|c| {
+            c["body"]["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("Message reference expired"))
+        })
+    });
+    assert_eq!(
+        db.query(
+            "SELECT signal_id FROM hub_channel_delivery_msgs WHERE plugin_id='telegram'",
+            &[]
+        )
+        .unwrap(),
+        [json!({"signal_id":"return-address"})]
+    );
+    assert_eq!(
+        db.query(
+            "SELECT COUNT(*) AS n FROM hub_signals WHERE subject=?",
+            &[json!(format!("cito.signal.{manager}"))]
+        )
+        .unwrap(),
+        [json!({"n":1})]
+    );
+    assert!(logs("api-polls.jsonl")
+        .iter()
+        .all(|p| p["allowed_updates"] == json!(["message", "callback_query"])));
+}
+
+#[test]
 fn external_delivery_settlement_marks_the_mac_read_only_when_enabled_and_successful() {
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
