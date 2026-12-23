@@ -98294,6 +98294,7 @@ phases:
     - docs/DESIGN.md
     depends_on:
     - v122.consolidate
+    - v122.fix-wave4
     agent: blind-tester
   - id: v122.verify-runtime
     name: 'Wave 4 (Peer): Live Isolated End-to-End Runtime Smoke Verification'
@@ -98329,6 +98330,7 @@ phases:
     - crates/cito-native/tests/support/telegram-api.py
     depends_on:
     - v122.consolidate
+    - v122.fix-wave4
     agent: integration-verifier
   - id: v122.audit-uiux
     name: 'Wave 4 (Peer): Native macOS UI/UX, Contrast, Geometry & Anti-Spoofing Visual
@@ -98372,6 +98374,7 @@ phases:
     - src/macos/SettingsHubsTab.swift
     depends_on:
     - v122.consolidate
+    - v122.fix-wave4
     agent: uiux-auditor
   - id: v122.gate
     name: 'Wave 4 (Peer): Independent FULL Milestone Gate (v121–v122)'
@@ -98387,14 +98390,17 @@ phases:
       \ --locked --test native, cargo test --workspace --lib, Clippy 0 warnings, Swift\
       \ debug+release builds, and Node Pi bridge tests.\n  3. Verify hard coexistence\
       \ & ownership guardrails: git diff bf87a48b..HEAD confirms ZERO modifications\
-      \ to site/, Cargo.toml/manifests/plugin versions (still 0.33.0), tag v0.33.0,\
-      \ or host state (~/.cito/, /Applications/Cito.app); zero integration-specific\
-      \ hardcoding in core/ or src/macos/*.swift; English-only UI/code/docs with vendor-neutral\
-      \ examples; v1..v120 DONE history untouched.\n\nBoundary:\n- allowed_paths:\
-      \ []\n- blocked_paths: plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml,\
-      \ Cargo.lock, bin/**, plugins/*/bin/**, packaging/**, .github/**\n\nRecovery:\n\
-      - If any peer terminal check or invariant fails, all 4 peer terminal steps defer\
-      \ back to PENDING together for bounded repair before re-verifying in DELTA mode."
+      \ to site/ (except site/docs/architecture.html, authorized under Option A by\
+      \ Personal:sig_764eb438db9e4a69997dffc6c8745726; version stays 0.33.0, zero\
+      \ push / pages.yml / tag changes), Cargo.toml/manifests/plugin versions (still\
+      \ 0.33.0), tag v0.33.0, or host state (~/.cito/, /Applications/Cito.app); zero\
+      \ integration-specific hardcoding in core/ or src/macos/*.swift; English-only\
+      \ UI/code/docs with vendor-neutral examples; v1..v120 DONE history untouched.\n\
+      \nBoundary:\n- allowed_paths: []\n- blocked_paths: plan.yaml, site/**, Cargo.toml,\
+      \ crates/cito-native/Cargo.toml, Cargo.lock, bin/**, plugins/*/bin/**, packaging/**,\
+      \ .github/**\n\nRecovery:\n- If any peer terminal check or invariant fails,\
+      \ all 4 peer terminal steps defer back to PENDING together for bounded repair\
+      \ before re-verifying in DELTA mode."
     verification: git diff --stat bf87a48b..HEAD && cargo clippy --workspace --all-targets
       -- -D warnings && verify peer terminal receipts on identical HEAD
     evidence_template: FULL Gate verdict (PASS/FAIL), reviewed commit range (bf87a48b..HEAD),
@@ -98408,6 +98414,7 @@ phases:
     - plugins/pi/cito-bridge.ts
     depends_on:
     - v122.consolidate
+    - v122.fix-wave4
     agent: gate-reviewer
   - id: v122.seam-closure
     name: 'Wave 3A.5: Rust ↔ Swift Wire Seam Closure (ApprovalView Metadata, Remote
@@ -98567,3 +98574,89 @@ phases:
 
       Gaps: full unfiltered workspace suite (next in v122.consolidate) and separately
       installed historical Hub binary live check remain unverified.'
+  - id: v122.fix-wave4
+    name: 'Wave 4R: Bounded macOS UI/UX & CLI Doc Repair (FIX-1..FIX-5) [REQUIRES_SKILL:
+      dse-closure]'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver (verified live Wave 4 findings on git:796fe003):
+
+      - [FIX-1] UX-DIR-INBOX (src/macos/DirectorySurface.swift:472-477): `Return`
+      inside the focused Composer editor MUST submit the draft (never copy the selected
+      Directory row''s canonical address); plain `Return` in Directory list/search
+      continues copying canonical address at every width.
+
+      - [FIX-2] UX-ANTI-SPOOF (src/macos/CompanionReceipts.swift:157-191, src/macos/InboxSurface.swift:125-146):
+      a matching `Approved / Committed` (or `Denied` / `Expired`) receipt MUST permanently
+      fence/retire the Inbox `ApprovalCardView` decision buttons against stale pending
+      projections (never re-enabling them or emitting a contradictory `Deny` intent
+      before readback). Audit and close symmetric Menu approval strip handling too.
+
+      - [FIX-3] UX-MATRIX-CONTRAST (src/macos/InboxSurface.swift:97-114): preserve/restore
+      keyboard focus on the focused `ApprovalCardView` action control across `760
+      -> 480 pt` resize in BOTH Light/Dark appearances and Overlay/Legacy scroller
+      styles.
+
+      - [FIX-4] UX-MENU-340 (src/macos/MenuSurface.swift:40-72,1914-1918): lay out
+      the rail overflow control inside actual scroll content width so vertical-overflow
+      Legacy scrollers (`323 pt` content inside `340 pt` popover) never clip the right
+      edge (`x=328 pt`) in Light or Dark.
+
+      - [FIX-5] PC-CLI-PARITY doc clarification (docs/EXPERIENCE.md:146): note explicitly
+      that authenticated Human CLI invocations commit directly (`decision_status:
+      "not_required"`), while any pending approval receipt returned to CLI exits `2`
+      with `APPROVAL_REQUIRED` JSON (`cli.rs:2433-2456,3553-3559`), and `cito rename`
+      positional target is mutually exclusive with `--harness`/`--session`. (Law I
+      HOLD on blind-tester''s finding that Human CLI returned `not_required`.)
+
+
+      Boundary:
+
+      - allowed_paths: src/macos/DirectorySurface.swift, src/macos/DirectorySurfaceComposer.swift,
+      src/macos/CompanionReceipts.swift, src/macos/InboxSurface.swift, src/macos/ApprovalCardView.swift,
+      src/macos/MenuSurface.swift, src/macos/HeadlessOracle*.swift (only if needed
+      for new assertions), crates/cito-native/tests/support/ui/**, docs/EXPERIENCE.md
+
+      - blocked_paths: plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml,
+      Cargo.lock, bin/**, plugins/*/bin/**, packaging/**, .github/**
+
+      - Exclusions: Do NOT touch any DONE step, modify site/, bump versions from 0.33.0,
+      move tag v0.33.0, or mutate ~/.cito/ or /Applications/Cito.app.
+
+
+      Admit:
+
+      - New regression tests in `crates/cito-native/tests/support/ui/**` covering
+      all 4 Swift fixes (FIX-1..FIX-4) + full `NEXTEST_TEST_THREADS=6 cargo nextest
+      run --locked --test native -E ''test(/ui::/)''` + headless & shipping Swift
+      (`-O -warnings-as-errors`, without `CITO_HEADLESS_ORACLE`) + `cargo clippy --workspace
+      --all-targets -- -D warnings` + `cargo fmt --all -- --check` + `git diff --check`.
+
+
+      Recovery:
+
+      - Keep fixes strictly bounded to the 5 verified Wave 4 items and their DSE sibling
+      orbit (including Menu approval strip symmetry for FIX-2); report BLOCKED if
+      any fix requires changing Rust core/daemon wire contracts outside `allowed_paths`.'
+    verification: 'Targeted ui:: nextest regression tests covering FIX-1..FIX-4 +
+      NEXTEST_TEST_THREADS=6 cargo nextest run --locked --test native -E ''test(/ui::/)''
+      + headless & shipping Swift (-O -warnings-as-errors, without CITO_HEADLESS_ORACLE)
+      + cargo clippy --workspace --all-targets -- -D warnings + cargo fmt --all --
+      --check + git diff --check'
+    refs:
+    - src/macos/DirectorySurface.swift
+    - src/macos/DirectorySurfaceComposer.swift
+    - src/macos/CompanionReceipts.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/ApprovalCardView.swift
+    - src/macos/MenuSurface.swift
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v122.consolidate
+    agent: senior-engineer
