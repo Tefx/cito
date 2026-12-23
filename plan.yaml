@@ -97858,7 +97858,7 @@ phases:
   - id: v122.macos-menu
     name: 'Wave 2A: Menu Bar Popover Overhaul (340 pt Device Fleet, Approval Strip
       & Bucket 2 Deletions)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [C2-MENU] src/macos/MenuSurface.swift (340 pt popover):\n  - Keep\
       \ Hub Options reachable even on a sole healthy built-in Hub (F05, distinguishing\
@@ -97904,6 +97904,27 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-23T15:30:00.045093Z'
+    done_at: '2026-12-23T16:04:55.804009+00:00'
+    evidence: 'Integrated commit 29322bc3c1028164b8de2a19397f02a6b5096d6f on main
+      (rebased cleanly from 4f5501138e3fda38c3a7db36f6f3c17cf62ecff1 onto 716f1639;
+      worktree removed, RECLAIMED_KB=1980108). 2 files changed (+955/-642): src/macos/MenuSurface.swift,
+      crates/cito-native/tests/support/ui/menu.rs. Blocked paths untouched, version
+      0.33.0.
+
+      Verification (all exit 0):
+
+      - ui::menu nextest -> 48 passed, 0 failed
+
+      - Shipping Swift typecheck -> clean
+
+      - cargo clippy --workspace --all-targets -- -D warnings -> clean
+
+      - git diff --check -> clean
+
+      Deferred to v122.macos-oracle: nested Visibility choices, outer scroll view
+      restored offset, intentional hostname truncation recognition, approval card
+      ''Session:'' label. Remote Stop All stays disabled until daemon projects missing
+      snapshot fields.'
   - id: v122.macos-directory-inbox
     name: 'Wave 2B: Directory Master-Detail Inspector, Inbox Anti-Spoofed Approvals
       & Bucket 2 Deletions'
