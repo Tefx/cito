@@ -99127,7 +99127,7 @@ phases:
   - id: v122.final-site-prose-and-native-log
     name: 'Wave 4R6: Site Architecture Prose Alignment & Fresh Raw Native Suite Log
       (E-DOCS-AND-SITE, G-REGRESSION-FREE)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver (Closing E-DOCS-AND-SITE + G-REGRESSION-FREE):\n- [E-DOCS-AND-SITE]\
       \ site/docs/architecture.html (authorized under Option A Personal:sig_764eb438db9e4a69997dffc6c8745726;\
@@ -99167,3 +99167,33 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-23T23:15:32.845829Z'
+    done_at: '2026-12-23T23:30:47.916049+00:00'
+    evidence: 'Integrated commits eb731187 + 725fda1121de1596ee73c58a6c4966d0b29cfcb8
+      on main (fast-forward from aff375da; worktree removed, RECLAIMED_KB=1362240).
+      Only site/docs/architecture.html changed (2 lines: :175 + :249); blocked paths
+      untouched, zero code changes, version 0.33.0, zero push / pages.yml / tag mutations.
+
+      - Line 175: removed retired ''Stop This Mac'', accurately matches shipped Menu
+      local+remote Stop All turning off Auto-Listen on the targeted device (MenuSurface.swift:1936,
+      UIPrimitives.swift:215, hub/management.rs:1257) and Quit-only footer.
+
+      - Line 249: fixed unlisten prose contradiction to match Human-authorized ''cito
+      unlisten <target>'', implicit-local ''unlisten --all'', and explicit-device
+      ''unlisten --all --device <device> --yes'' (cli.rs:2335-2429).
+
+      - All 6 retired names absent from site/docs/architecture.html.
+
+      Verification:
+
+      - node --test crates/cito-native/tests/support/site-clipboard.mjs -> 41/41 passed,
+      exit 0 (all 110 published path/ID pairs preserved)
+
+      - Unfiltered native nextest raw log (/tmp/cito-v122-final-native.log, SHA-256
+      d9da3b064ab0b2fedb762fad4d7c4d47fd031c30c67604a3964fb80a399e3a23): 785 passed,
+      1 failed, 6 skipped (516.887s, single 1.2s copy-expiry flake in v45_directory_timestamp_dedup_hover_copy_and_error_clear)
+
+      - Targeted flake rerun (/tmp/cito-v122-final-native-flake-rerun.log, SHA-256
+      4b9fe2dd50b0a2e702beaaa0fa4c5f01370cfdb649a80990e4415f1d4fa9b918): 1/1 passed,
+      1.392s, exit 0
+
+      - git diff --check -> exit 0.'
