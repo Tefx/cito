@@ -97669,7 +97669,7 @@ phases:
   - id: v122.cli-parity
     name: 'Wave 1B: First-Class CLI Parity (devices, scope, pin/unpin, auto-listen,
       grant, approvals & Exit Code 2)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [B2-DISPATCH] crates/cito-native/src/main.rs & crates/cito-native/src/core/cli.rs:\
       \ preserve all existing 7 commands (listen, unlisten, rename, status, find,\
@@ -97715,6 +97715,30 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-23T15:06:56.829647Z'
+    done_at: '2026-12-23T15:27:44.861079+00:00'
+    evidence: 'Integrated commit 78238bb0481e291eb1baf15d3790099840b3feda on main
+      (worktree removed, RECLAIMED_KB=2889188). 3 files changed (+1049/-80): crates/cito-native/src/core/cli.rs,
+      crates/cito-native/src/main.rs, crates/cito-native/tests/support/daemon/config_and_hubs.rs.
+      Blocked paths untouched, version 0.33.0.
+
+      Verification (all exit 0):
+
+      - cargo test --locked -p cito-native --lib core::cli -> 25 passed
+
+      - cargo nextest run --locked --test-threads 3 --test native -E ''test(/config_and_hubs/)''
+      -> 58 passed
+
+      - Targeted legacy cross-terminal rename test -> 1 passed
+
+      - cargo clippy --workspace --all-targets -- -D warnings -> no warnings
+
+      - cargo fmt --all -- --check -> clean
+
+      - git diff --check -> clean
+
+      Remaining gap: real pending Hub settlement was tested against CLI exit-code/JSON
+      mapping; spawned CLI was not observed exiting 2 end to end because Human-only
+      daemon control path does not produce pending approvals.'
   - id: v122.macos-foundation
     name: 'Wave 1C: macOS Swift Shared Foundation (Models, Palette Contrast, SessionActionBuilder,
       ApprovalCardView & Projection Seam)'
