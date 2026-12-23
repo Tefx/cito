@@ -98577,7 +98577,7 @@ phases:
   - id: v122.fix-wave4
     name: 'Wave 4R: Bounded macOS UI/UX & CLI Doc Repair (FIX-1..FIX-5) [REQUIRES_SKILL:
       dse-closure]'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -98662,3 +98662,44 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-23T20:11:08.628911Z'
+    done_at: '2026-12-23T20:57:18.522457+00:00'
+    evidence: 'Integrated commit 70f048211f7ec1c92b1fd5f269b5837fbb6768a0 on main
+      (fast-forward from 1dcdecd6; worktree removed, RECLAIMED_KB=2881584, CodeGraph
+      synced 10 files / 857 nodes). 11 files changed (+355/-122), blocked paths untouched,
+      version 0.33.0. Authorized WorkspaceState.swift edit kept the authority+ID terminal-receipt
+      fence in its single authority (ApprovalProjection).
+
+      All 5 items closed:
+
+      - FIX-1 (Directory Return): src/macos/DirectorySurface.swift:840 routes Return
+      by focus (Composer submits draft without clipboard mutation, list/search copies
+      at 480/600/720/760 pt; 3 sibling Composer-copy expectations updated).
+
+      - FIX-2 (Approval settlement fence): src/macos/WorkspaceState.swift:121 + CompanionReceipts.swift:166
+      permanently fence terminal receipts against stale pending snapshots on both
+      Inbox and Menu.
+
+      - FIX-3 (Inbox resize focus): src/macos/InboxSurface.swift:115 restores matching
+      decision control across 760->480 pt in Light/Dark x Overlay/Legacy without stealing
+      unrelated search focus.
+
+      - FIX-4 (Menu Legacy overflow): src/macos/MenuSurface.swift:62 follows actual
+      scroll content width (64-session Legacy vertical overflow ends 12 pt inside
+      content rail; wrapped diagnostics & badges pass).
+
+      - FIX-5 (OPS docs): docs/EXPERIENCE.md:146 clarifies direct Human CLI commits
+      (decision_status: not_required), exit 2 APPROVAL_REQUIRED on pending receipts,
+      and mutually exclusive rename selectors.
+
+      Verification:
+
+      - NEXTEST_TEST_THREADS=6 cargo nextest run --locked --test native -E ''test(/ui::/)''
+      -> 444 passed, 0 failed, 346 filtered, 421.314s, exit 0 (/tmp/cito-v122-fix-wave4-ui.log)
+
+      - cargo check --locked --tests -p cito-native -> exit 0
+
+      - Shipping swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 (no CITO_HEADLESS_ORACLE)
+      -> exit 0
+
+      - cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all --
+      --check && git diff --check -> all exit 0.'
