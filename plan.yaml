@@ -96809,7 +96809,7 @@ phases:
   - id: v121.daemon-reconcile-projection
     name: 'Wave 2A: Daemon Control Reconciliation, Single Capability Projection &
       Bucket 2 Rust Deletions'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -96909,6 +96909,35 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-23T12:17:34.506617Z'
+    done_at: '2026-12-23T13:02:16.881857+00:00'
+    evidence: 'Integrated commit aa00b8c68733a2fd121f0ff9c728e57feb366093 (rebased
+      cleanly from eecdcebc2ee4d8f122006ac7f0c96980f550a76b onto 5db7aae7; worktree
+      removed, RECLAIMED_KB=4084908, CodeGraph synced 29 files / 1599 nodes). 25 files
+      changed (+1518/-264); authorized narrow additions: core/hub/management.rs (optional
+      expected_revision CAS + supports_policy_cas:true on device_control_get), core/daemon/mcp.rs,
+      core/daemon/mcp/sessions.rs, tests/support/ui/settlement.rs. Blocked paths &
+      plugins/telegram untouched (version 0.33.0, state.sqlite v7).
+
+      Verification:
+
+      - cargo test --locked -p cito-native --lib core::daemon -> exit 0 (213 passed)
+
+      - cargo test --locked -p cito-native --lib core::state -> exit 0 (65 passed)
+
+      - cargo test --locked --test native -- config_and_hubs -> exit 0 (54 passed,
+      1 tag-gated ignored)
+
+      - cargo clippy --workspace --all-targets -- -D warnings -> exit 0
+
+      - cargo fmt --all -- --check -> exit 0
+
+      - git diff --check -> exit 0
+
+      Gaps noted for v121.consolidate / v121.gate: single cli_human_device ingress
+      compatibility spelling retained solely for tests/support/daemon/human_and_channels.rs
+      (to be removed in v121.consolidate); offline local Stop replays captured attachment
+      detaches rather than fresh Hub Stop All; local config write and pending-policy
+      SQLite write are separate commits; AppKit rendering not manually exercised.'
   - id: v121.telegram-approvals
     name: 'Wave 2B: Telegram Interactive Approvals Plugin (callback_query, Primary
       Recheck & Keyboard Clear)'
