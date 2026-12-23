@@ -449,10 +449,17 @@ fn directory_captured_scope_and_rename_fence_replacement_before_writes() -> Resu
         .action(&scope)
         .unwrap_err()
         .starts_with("STALE_GENERATION:"));
-    s.action(&rename)?;
+    assert_eq!(
+        s.action(&rename)?["settlement"]["execution_status"],
+        "committed"
+    );
+    assert_eq!(
+        s.state.listener("local", id)?.unwrap()["title"],
+        "New title"
+    );
     assert_eq!(
         s.state.custom_title("agent", "initial")?.as_deref(),
-        Some("New title")
+        Some("Before")
     );
     s.retire_id("local", id, "hard_exit")?;
     s.action(&call)?;
@@ -462,6 +469,88 @@ fn directory_captured_scope_and_rename_fence_replacement_before_writes() -> Resu
         .unwrap_err()
         .starts_with("STALE_GENERATION:"));
     assert_eq!(s.state.custom_title("agent", "initial")?, title);
+    Ok(())
+}
+
+#[test]
+fn remote_approval_hints_project_without_changing_activity_or_unread() -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    let s = &mut f.service;
+    let slot = s.slot("work")?.clone();
+    let enroll = |s: &mut DaemonService, session_id| {
+        s.listen(
+            "work",
+            &json!({"about":"Approval fixture"}),
+            &json!({"harness":"agent","session_id":session_id,"title":session_id}),
+        )
+    };
+    let caller = enroll(s, "requester")?;
+    let target = enroll(s, "target")?;
+    let other = s.listen(
+        "local",
+        &json!({"about":"Other Hub"}),
+        &json!({"harness":"agent","session_id":"target","title":"Other Hub title"}),
+    )?;
+    let caller = s
+        .state
+        .listener("work", string(&caller, "canonical_listener_id"))?
+        .unwrap();
+    s.action(&json!({"op":"management_policy","hub":"work","policy":"ask"}))?;
+    let baseline = s.snapshot()?;
+    let revision = slot.event_revision();
+    let receipt = slot.rpc("node_control", &json!({"idempotency_key":"rename-target",
+        "caller":{"kind":"native","listener_id":caller["listener_id"],"host_id":caller["host_id"],"owner_token":caller["owner_token"]},
+        "command":{"kind":"node","listener_id":target["canonical_listener_id"],"action":"rename","title":"Approved title"}}))?;
+    assert_eq!(receipt["decision_status"], "pending");
+    let wait_for = |s: &mut DaemonService, bucket: &str| -> Result<Value, String> {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            s.poll()?;
+            let snapshot = s.snapshot()?;
+            if snapshot[bucket].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row["settlement"]["approval_id"] == receipt["approval_id"])
+            }) {
+                assert_eq!(snapshot["unread_count"], baseline["unread_count"]);
+                assert_eq!(snapshot["activity"], baseline["activity"]);
+                assert_eq!(snapshot["activity_bulk"], baseline["activity_bulk"]);
+                return Ok(snapshot);
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("Approval did not reach {bucket}: {snapshot}"));
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+    };
+    slot.wait_for_event(revision, Instant::now() + Duration::from_secs(2));
+    assert_ne!(slot.event_revision(), revision);
+    let pending = wait_for(s, "pending_approvals")?;
+    assert_eq!(pending["recent_approvals"], json!([]));
+    assert_eq!(pending["pending_approvals"][0]["hub"], "work");
+    assert!(!pending["pending_approvals"]
+        .to_string()
+        .contains(string(&caller, "owner_token")));
+    let decided = s.action(&json!({"op":"approval_decide","hub":"work","approval_id":receipt["approval_id"],"decision":"approve"}))?;
+    assert_eq!(decided["settlement"]["execution_status"], "committed");
+    let recent = wait_for(s, "recent_approvals")?;
+    assert_eq!(recent["pending_approvals"], json!([]));
+    assert_eq!(
+        recent["recent_approvals"][0]["settlement"]["decision_status"],
+        "approved"
+    );
+    assert_eq!(
+        s.state
+            .listener("work", string(&target, "canonical_listener_id"))?
+            .unwrap()["title"],
+        "Approved title"
+    );
+    assert_eq!(s.state.custom_title("agent", "target")?, None);
+    assert_eq!(
+        s.state
+            .listener("local", string(&other, "canonical_listener_id"))?
+            .unwrap()["title"],
+        "Other Hub title"
+    );
     Ok(())
 }
 
@@ -1759,9 +1848,11 @@ fn hub_projection_reuses_the_captured_authorization_and_human_observation() -> R
             .iter()
             .find(|row| row["hub"] == "work" && row["session_id"] == "review")
             .ok_or("Missing retained local agent")?;
-        for control in ["can_pin", "can_rename", "can_stop"] {
+        for control in ["can_pin", "can_stop"] {
             assert_eq!(agent[control], true, "{control}: {status}");
         }
+        assert_eq!(agent["can_rename"], auth_valid);
+        assert_eq!(agent["can_message"], auth_valid);
         assert_eq!(agent["can_set_scope"], false);
         let activity = &snapshot["activity"][0];
         assert_eq!(activity["signal_id"], "sample-signal");

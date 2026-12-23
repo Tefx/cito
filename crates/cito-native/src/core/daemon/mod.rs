@@ -487,7 +487,9 @@ impl DaemonService {
     pub fn get_effective_user(&self) -> Result<String, String> {
         self.global_user(&self.raw_config()?)
     }
+}
 
+impl HubAccess {
     fn global_user(&self, raw: &Value) -> Result<String, String> {
         let user = std::env::var("CITO_USER")
             .ok()
@@ -499,8 +501,7 @@ impl DaemonService {
         }
         Ok(user.to_ascii_lowercase())
     }
-}
-impl HubAccess {
+
     fn slot(&self, name: &str) -> Result<&HubClient, String> {
         self.slots
             .get(name)
@@ -572,7 +573,9 @@ impl DaemonService {
         self.active_settings_hub = None;
         self.update_discovery_demand();
     }
+}
 
+impl HubAccess {
     fn mutate_config(
         &self,
         action: impl FnOnce(&mut Value) -> Result<(), String>,
@@ -657,7 +660,9 @@ impl DaemonService {
         before_publish()?;
         crate::support::atomic_write_with_mode(target, bytes, Some(0o600))
     }
+}
 
+impl DaemonService {
     fn cancel_logins(&self) {
         // Wake callback and lock waits before joining workers. Do not acquire
         // publication locks here: login workers release them before re-entering service.

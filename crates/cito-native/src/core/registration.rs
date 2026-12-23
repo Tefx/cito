@@ -55,7 +55,8 @@ impl HostName {
 }
 
 /// Reconcile durable naming intent without replacing another host's binding.
-pub fn sync_custom_title(
+#[cfg(test)]
+pub(super) fn sync_custom_title(
     state: &LocalState,
     client: &HubClient,
     host_id: &str,
@@ -497,7 +498,7 @@ pub(super) fn attach_human_device(
     token: &str,
 ) -> Result<Value, String> {
     // Older Hubs use host_name as the machine supersession key.
-    let mut request = json!({"channel_id":format!("{host_id}:human"),"host_id":host_id,"host_name":machine_name,"os_host_name":machine_name,"display_host_name":host_name,"binding_generation":generation,"owner_token":token});
+    let mut request = json!({"channel_id":format!("{host_id}:human"),"host_id":host_id,"host_name":machine_name,"os_host_name":machine_name,"display_host_name":host_name,"binding_generation":generation,"owner_token":token,"remote_management_v1":true,"auto_listen":client.config["autoListen"] == true});
     if let Some(id) = node_id {
         request["node_id"] = json!(id);
     }
@@ -662,6 +663,16 @@ fn register_locked(
             .is_some_and(|v| revision.load(std::sync::atomic::Ordering::Acquire) != v)
     };
     let restoring = args["_restore"] == true;
+    // Capture once: a KV retry must not adopt a stop committed after Listen began.
+    let control = client.attachment_control(host_id, harness, session)?;
+    let stop_revision = control.as_ref().and_then(|v| v["stop_revision"].as_i64());
+    if automatic && stop_revision.is_some() {
+        return Err("STALE_DISCOVERY: Attachment was stopped on this Hub".into());
+    }
+    let fence = (!automatic && control.is_some()).then(|| super::management::ExplicitListenFence {
+        host_id: host_id.to_owned(),
+        expected_stop_revision: stop_revision,
+    });
     if automatic
         && initial_local
             .as_ref()
@@ -828,7 +839,7 @@ fn register_locked(
         {
             return Err("STALE_DISCOVERY: Candidate was revoked before registration".into());
         }
-        match client.kv_save(&id, &value, remote.map(|r| r.1)) {
+        match client.save_registration(&id, &value, remote.map(|r| r.1), fence.as_ref()) {
             Ok(_) => {}
             Err(error) if error.starts_with("10071:") => continue,
             Err(error) => return Err(error),

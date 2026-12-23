@@ -76,8 +76,8 @@ pub(super) fn mutating_action(action: &Value) -> bool {
                 | "human_inbox_update"
                 | "listen_session"
                 | "rename_session"
-                | "cli_rename"
-                | "cli_human_device"
+                | "control"
+                | "approval_decide"
                 | "set_human_device"
                 | "unlisten_session"
                 | "unlisten_all"
@@ -86,4 +86,6 @@ pub(super) fn mutating_action(action: &Value) -> bool {
                 | "mark_activity_read"
                 | "clear_activity_history_protected"
         )
+        || (action["op"] == "management_policy" && action.get("policy").is_some())
+        || (action["op"] == "session_grants" && action.get("revoke_grant_id").is_some())
 }

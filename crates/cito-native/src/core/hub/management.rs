@@ -650,7 +650,8 @@ fn device_status(c: &Connection, pid: &str, host: &str) -> Result<Value, String>
         "desired_revision":n(&row,"desired_revision"),"stop_all_revision":n(&row,"stop_all_revision"),"enrollment_cutoff":row["enrollment_cutoff"],
         "reported_auto_listen":live.then(||row["reported_auto_listen"].as_i64().map(|n|n != 0)).flatten(),
         "applied_revision":if live {n(&row,"applied_revision")} else {0},"attempted_revision":if live {n(&row,"attempted_revision")} else {0},
-        "last_error":if live {row["last_error"].clone()} else {Value::Null},"supports_remote_management":live && row["supports_remote_management"] == 1}),
+        "last_error":if live {row["last_error"].clone()} else {Value::Null},"supports_remote_management":live && row["supports_remote_management"] == 1,
+        "supports_policy_cas":true}),
     )
 }
 fn report_device(
@@ -1057,6 +1058,22 @@ fn submit(
     ) && fallback != Policy::Ask
     {
         return Err("INVALID_INPUT: Scope management requires OIDC".into());
+    }
+    if let Some(expected) = p.get("expected_revision").filter(|value| !value.is_null()) {
+        let ControlCommand::Device(DeviceCommand {
+            host_id,
+            action: DeviceAction::SetAutoListen { .. },
+        }) = &command
+        else {
+            return Err("INVALID_INPUT: expected_revision requires set_auto_listen".into());
+        };
+        let expected = expected
+            .as_i64()
+            .filter(|r| *r >= 0)
+            .ok_or("INVALID_INPUT: Invalid expected_revision")?;
+        if n(&device_row(c, pid, host_id)?, "desired_revision") != expected {
+            return Err(STALE.into());
+        }
     }
     let frozen = resolve_target(c, pid, &command, now, None)?;
     let pending = if who == Actor::Human || self_control(&who, &frozen.target) {

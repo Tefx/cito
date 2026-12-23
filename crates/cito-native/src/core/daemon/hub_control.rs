@@ -6,7 +6,9 @@ use super::{
 use crate::core::{
     http_boundary::ErrorCode,
     identity::{listener_id, string},
+    management::{ExecutionStatus, NodeAction, NodeCommand, Scope},
     transport::HubClient,
+    ControlCommand, SettlementStatus,
 };
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
@@ -21,10 +23,7 @@ fn current_human_record(slot: &HubClient) -> Option<Value> {
 impl HubAccess {
     pub(super) fn action_binding(&self, slot: &HubClient, action: &Value) -> Result<Value, String> {
         use crate::core::registration::{binding_stamp, local_node};
-        let row = if matches!(
-            action["op"].as_str(),
-            Some("set_human_device" | "cli_human_device")
-        ) {
+        let row = if matches!(action["op"].as_str(), Some("set_human_device")) {
             local_node(&self.state, slot, "human", "default")?
         } else if matches!(
             action["op"].as_str(),
@@ -43,7 +42,15 @@ impl HubAccess {
                 return Err(STALE_HUB.into());
             }
             row
-        } else if let Some(id) = action["listener_id"].as_str() {
+        } else if let Some(id) = if action["op"] == "control" {
+            action["command"]["listener_id"].as_str().filter(|_| {
+                action["command"]["device"]
+                    .as_str()
+                    .is_none_or(|host| host == self.host_id)
+            })
+        } else {
+            action["listener_id"].as_str()
+        } {
             self.state.listener(&slot.name, id)?.filter(|row| {
                 row["status"] != "FENCED_INACTIVE"
                     && (action["op"] != "set_scope" || row["status"] == "ACTIVE")
@@ -85,6 +92,80 @@ impl HubAccess {
                 &self.host_id,
                 &self.host_name,
             );
+        }
+        let operation = string(action, "op");
+        if matches!(
+            operation,
+            "management_policy" | "session_grants" | "approval_decide"
+        ) {
+            let mut params = json!({});
+            for key in match operation {
+                "management_policy" => &["policy"][..],
+                "session_grants" => &["revoke_grant_id"][..],
+                _ => &["approval_id", "decision"][..],
+            } {
+                if let Some(value) = action.get(key) {
+                    params[key] = value.clone();
+                }
+            }
+            let result = slot.rpc(operation, &params)?;
+            super::wake_daemon();
+            if operation == "approval_decide" {
+                let settlement = serde_json::from_value(result)
+                    .map_err(|_| "HUB_UNAVAILABLE: Invalid approval settlement")?;
+                return Ok(control_receipt(hub, settlement));
+            }
+            let mut result = result;
+            result["ok"] = json!(true);
+            result["committed"] =
+                json!(params.as_object().is_some_and(|fields| !fields.is_empty()));
+            return Ok(result);
+        }
+        if matches!(
+            operation,
+            "control" | "rename_session" | "set_listen_mode" | "unlisten_session"
+        ) {
+            let command: ControlCommand = if operation == "control" {
+                serde_json::from_value(action["command"].clone())
+                    .map_err(|_| "INVALID_INPUT: Invalid control command")?
+            } else {
+                let (node_action, device) = match operation {
+                    "rename_session" => (
+                        NodeAction::Rename {
+                            title: string(action, "title").into(),
+                        },
+                        None,
+                    ),
+                    "unlisten_session" => (NodeAction::Stop, Some(self.host_id.clone())),
+                    _ => (
+                        match action["listen_mode"].as_str() {
+                            Some("manual") => NodeAction::Pin,
+                            Some("auto") => NodeAction::Unpin,
+                            _ => {
+                                return Err(
+                                    "INVALID_INPUT: listen_mode must be auto or manual".into()
+                                )
+                            }
+                        },
+                        Some(self.host_id.clone()),
+                    ),
+                };
+                ControlCommand::Node(NodeCommand {
+                    listener_id: string(action, "listener_id").into(),
+                    device,
+                    action: node_action,
+                })
+            };
+            if let ControlCommand::Node(node) = &command {
+                if matches!(
+                    node.action,
+                    NodeAction::Pin | NodeAction::Unpin | NodeAction::Stop
+                ) && node.device.as_deref().is_none_or(str::is_empty)
+                {
+                    return Err("INVALID_INPUT: Attachment control requires an exact device".into());
+                }
+            }
+            return self.submit_hub_control_locked(slot, action, &command);
         }
         let human_update = |params: Value| {
             let result = slot.human_request("human_inbox_update", &params)?;
@@ -178,6 +259,23 @@ impl HubAccess {
                     json!({"node_id":id,"expected_control_revision":row["human_control_revision"],"scope":scope}),
                 );
             }
+            if crate::core::hub::configured_auth_mode(&slot.config) == Some("oidc") {
+                let command = ControlCommand::Node(NodeCommand {
+                    listener_id: id.into(),
+                    device: None,
+                    action: NodeAction::SetScope {
+                        scope: if scope == "self" {
+                            Scope::SelfOnly
+                        } else {
+                            Scope::Workspace
+                        },
+                    },
+                });
+                match self.submit_hub_control_locked(slot, action, &command) {
+                    Err(error) if HubClient::management_unsupported(&error, "node_control") => {}
+                    result => return result,
+                }
+            }
             let result = if row["harness"] == "mcp" {
                 slot.rpc(
                     "mcp_set_scope",
@@ -215,4 +313,132 @@ impl HubAccess {
         });
         Ok(committed_projection(json!({"ok":true}), projection))
     }
+
+    fn submit_hub_control_locked(
+        &self,
+        slot: &HubClient,
+        action: &Value,
+        command: &ControlCommand,
+    ) -> Result<Value, String> {
+        let fresh_key;
+        let key = if let Some(key) = action.get("idempotency_key") {
+            key.as_str()
+                .ok_or("INVALID_INPUT: idempotency_key must be a string")?
+        } else {
+            fresh_key = crate::support::random_uuid_v4();
+            &fresh_key
+        };
+        let expected = action
+            .get("expected_revision")
+            .filter(|v| !v.is_null())
+            .map(|value| {
+                value
+                    .as_i64()
+                    .filter(|r| *r >= 0)
+                    .ok_or("INVALID_INPUT: Invalid expected_revision")
+            })
+            .transpose()?;
+        let settlement = match slot.submit_control(command, key, expected) {
+            Err(error)
+                if action["op"] == "rename_session"
+                    && HubClient::management_unsupported(&error, "node_control") =>
+            {
+                let ControlCommand::Node(NodeCommand {
+                    listener_id,
+                    action: NodeAction::Rename { title },
+                    ..
+                }) = command
+                else {
+                    return Err(error);
+                };
+                return self.rename_legacy_binding(slot, listener_id, title);
+            }
+            result => result?,
+        };
+        let mut receipt = control_receipt(&slot.name, settlement);
+        if receipt["committed"] == true {
+            if let ControlCommand::Node(node) = command {
+                let projected = (|| {
+                    if node
+                        .device
+                        .as_deref()
+                        .is_none_or(|host| host == self.host_id)
+                    {
+                        if let Some(row) = self
+                            .state
+                            .listener(&slot.name, &node.listener_id)?
+                            .filter(|row| {
+                                row["host_id"] == self.host_id
+                                    && slot.matches_endpoint(string(row, "hub_url"))
+                                    && crate::core::auth::principal_matches(
+                                        string(row, "principal_id"),
+                                        &slot.identity,
+                                    )
+                            })
+                        {
+                            self.reconcile_attachment_locked(slot, &row)?;
+                        }
+                    }
+                    slot.directory().map(drop)
+                })();
+                receipt = committed_projection(receipt, projected);
+            }
+        }
+        super::wake_daemon();
+        Ok(receipt)
+    }
+
+    fn rename_legacy_binding(
+        &self,
+        slot: &HubClient,
+        id: &str,
+        title: &str,
+    ) -> Result<Value, String> {
+        use crate::core::registration::{remote_matches_listener, validate_title};
+        validate_title(title)?;
+        let row = self
+            .state
+            .listener(&slot.name, id)?
+            .filter(|row| {
+                row["harness"] != "human"
+                    && row["status"] == "ACTIVE"
+                    && row["host_id"] == self.host_id
+                    && slot.matches_endpoint(string(row, "hub_url"))
+                    && crate::core::auth::principal_matches(
+                        string(row, "principal_id"),
+                        &slot.identity,
+                    )
+            })
+            .ok_or("LISTENER_NOT_FOUND: Local binding no longer exists")?;
+        let channel = format!("{}:{}", self.host_id, string(&row, "harness"));
+        for _ in 0..3 {
+            let (mut remote, revision) = slot
+                .kv_get(id)?
+                .filter(|(record, _)| {
+                    record["channels"][&channel]["state"] == "ACTIVE"
+                        && remote_matches_listener(record, &row, &channel)
+                })
+                .ok_or(STALE_HUB)?;
+            remote["title"] = json!(title);
+            remote["custom_title"] = json!(true);
+            match slot.kv_save(id, &remote, Some(revision)) {
+                Err(error) if action_error_code(&error) == Some(ErrorCode::KvRevisionConflict) => {
+                    continue
+                }
+                result => {
+                    result?;
+                }
+            }
+            let projection = slot.with_current(|| self.state.db.execute("UPDATE local_listeners SET title=? WHERE hub=? AND listener_id=? AND status='ACTIVE' AND binding_generation=? AND owner_token=?", &[json!(title),json!(slot.name),json!(id),row["binding_generation"].clone(),row["owner_token"].clone()])).map(drop);
+            return Ok(committed_projection(
+                json!({"ok":true,"hub":slot.name}),
+                projection,
+            ));
+        }
+        Err(STALE_HUB.into())
+    }
+}
+
+fn control_receipt(hub: &str, settlement: SettlementStatus) -> Value {
+    json!({"ok":true,"hub":hub,"committed":settlement.execution_status == ExecutionStatus::Committed,"settlement":settlement})
 }

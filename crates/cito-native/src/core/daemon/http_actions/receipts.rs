@@ -357,6 +357,8 @@ impl DaemonService {
         // Settings owns their advisory; Composer uses its dedicated receipt.
         let state_receipt = result.as_ref().ok().filter(|value| {
             action["op"] == "unlisten_all"
+                || value.get("settlement").is_some()
+                || matches!(string(action, "op"), "management_policy" | "session_grants")
                 || (value["committed"] == true
                     && value["ok"] != false
                     && action["op"] != "send_signal"
@@ -380,6 +382,10 @@ impl DaemonService {
                     "outcomes",
                     "local_errors",
                     "policy_errors",
+                    "settlement",
+                    "policy",
+                    "trust_domain",
+                    "grants",
                     "warnings",
                 ] {
                     if let Some(field) = value.get(key) {

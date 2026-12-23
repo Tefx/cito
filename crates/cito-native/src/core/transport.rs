@@ -197,6 +197,16 @@ struct InboxObservations {
     resumed: u64,
 }
 
+#[derive(Clone, Default)]
+pub(super) struct ManagementObservation {
+    pub(super) ready: Option<u64>,
+    pub(super) applied_revision: Option<i64>,
+    pub(super) supported: bool,
+    pub(super) devices: std::collections::BTreeMap<String, Value>,
+    pub(super) approvals: Arc<[Value]>,
+    pub(super) projection_revision: u64,
+}
+
 #[derive(Clone)]
 pub struct HubClient {
     pub name: String,
@@ -207,6 +217,7 @@ pub struct HubClient {
     pub(super) authority_id: Arc<str>,
     route_trusted: Arc<AtomicBool>,
     directory_cache: Arc<Mutex<(u64, Vec<Value>)>>,
+    pub(super) management: Arc<Mutex<ManagementObservation>>,
     observation_sequence: Arc<AtomicU64>,
     inbox_observations: Arc<Mutex<InboxObservations>>,
     directory_revision: Arc<AtomicU64>,
@@ -294,6 +305,7 @@ impl HubClient {
                 rejection: None,
             })),
             directory_cache: Arc::default(),
+            management: Arc::default(),
             observation_sequence: Arc::default(),
             inbox_observations: Arc::default(),
             directory_revision: Arc::new(AtomicU64::new(0)),
@@ -613,6 +625,7 @@ impl HubClient {
         self.channel_connection_revision = old.channel_connection_revision.clone();
         self.credential_revision = old.credential_revision.clone();
         self.event_revision = old.event_revision.clone();
+        self.management = old.management.clone();
         self.event_wait = old.event_wait.clone();
         self.event_wake = old.event_wake.clone();
         self.directory_observed_at = old.directory_observed_at.clone();
@@ -1220,21 +1233,86 @@ impl HubClient {
         let record: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         Ok(Some((record, value["revision"].as_u64().unwrap_or(0))))
     }
+    pub(super) fn submit_control(
+        &self,
+        command: &super::ControlCommand,
+        key: &str,
+        expected_revision: Option<i64>,
+    ) -> Result<super::SettlementStatus, String> {
+        let mut params = json!({"command":command,"idempotency_key":key});
+        if let Some(expected) = expected_revision {
+            params["expected_revision"] = json!(expected);
+        }
+        let op = match command {
+            super::ControlCommand::Node(_) => "node_control",
+            super::ControlCommand::Device(_) => "host_control",
+        };
+        serde_json::from_value(self.rpc(op, &params)?)
+            .map_err(|_| "HUB_UNAVAILABLE: Invalid control settlement".into())
+    }
+
+    pub(super) fn management_unsupported(error: &str, op: &str) -> bool {
+        error == format!("INVALID_INPUT: Unknown hub RPC op: {op}")
+    }
+
+    pub(super) fn attachment_control(
+        &self,
+        host_id: &str,
+        harness: &str,
+        session_id: &str,
+    ) -> Result<Option<Value>, String> {
+        let op = "attachment_control_get";
+        match self.rpc(
+            op,
+            &json!({"host_id":host_id,"harness":harness,"session_id":session_id}),
+        ) {
+            Ok(value)
+                if value.is_null()
+                    || (value["revision"].as_i64().is_some()
+                        && (value["stop_revision"].is_null()
+                            || value["stop_revision"].as_i64().is_some())
+                        && (value["listen_mode"].is_null()
+                            || matches!(
+                                value["listen_mode"].as_str(),
+                                Some("auto" | "manual")
+                            ))) =>
+            {
+                Ok(Some(value))
+            }
+            Ok(_) => Err("HUB_UNAVAILABLE: Invalid attachment control response".into()),
+            Err(error) if Self::management_unsupported(&error, op) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn kv_save(&self, id: &str, value: &Value, revision: Option<u64>) -> Result<Value, String> {
+        self.save_registration(id, value, revision, None)
+    }
+
+    pub(super) fn save_registration(
+        &self,
+        id: &str,
+        value: &Value,
+        revision: Option<u64>,
+        fence: Option<&super::management::ExplicitListenFence>,
+    ) -> Result<Value, String> {
         let mut value = value.clone();
         if let Some(fields) = value.as_object_mut() {
             fields.remove("server_now_ms");
             fields.remove("directory_kv_revision");
         }
         let data = STANDARD.encode(serde_json::to_vec(&value).map_err(|e| e.to_string())?);
-        self.rpc(
-            if revision.is_some() {
-                "kv_update"
-            } else {
-                "kv_create"
-            },
-            &json!({"key":id,"data_b64":data,"revision":revision.unwrap_or(0)}),
-        )
+        let mut params = json!({"key":id,"data_b64":data,"revision":revision.unwrap_or(0)});
+        let op = if let Some(fence) = fence {
+            params["host_id"] = json!(fence.host_id);
+            params["expected_stop_revision"] = json!(fence.expected_stop_revision);
+            "attachment_listen_explicit"
+        } else if revision.is_some() {
+            "kv_update"
+        } else {
+            "kv_create"
+        };
+        self.rpc(op, &params)
     }
     pub fn directory(&self) -> Result<Vec<Value>, String> {
         let _update = self

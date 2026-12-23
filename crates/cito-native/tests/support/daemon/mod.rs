@@ -8,7 +8,7 @@ fn human() -> Value {
 }
 fn enroll(f: &Fixture, meta: Value) -> Value {
     if meta["expected_harness"] == "human" {
-        let (status, result) = f.action(json!({"op":"cli_human_device","attach":true}));
+        let (status, result) = f.action(json!({"op":"set_human_device","attach":true}));
         assert_eq!(status, 200, "{result}");
         return result;
     }

@@ -84,34 +84,38 @@ impl DaemonService {
                 .is_none_or(|(seen, at)| *seen != revision || *at <= Instant::now());
             if due && !self.workers.contains_key(&key) && slot.can_schedule_rpc() {
                 let slot = slot.clone();
+                let access = self.access.clone();
                 let state = self.state.clone();
                 let host_id = self.host_id.clone();
                 let flights = self.directory_flights.clone();
                 self.workers.insert(
                     key,
                     spawn_worker(move || {
-                        let refreshed = (|| -> Result<(), String> {
-                            flights.refresh(&slot)?;
-                            let registration = state.registration_lock(&slot.name)?;
-                            let _registration = registration
-                                .lock()
-                                .map_err(|_| "STATE_ERROR: Registration lock poisoned")?;
-                            if slot.closed.load(Ordering::Acquire) {
-                                return Ok(());
-                            }
-                            // A Human policy write may have advanced the cache while we
-                            // waited. Project its current record, not the earlier RPC result.
-                            for remote in slot.cached_directory() {
-                                registration::reconcile_directory_scope(
-                                    &state, &slot, &host_id, &remote,
-                                )?;
-                            }
-                            Ok(())
-                        })();
-                        wake_daemon();
-                        if refreshed.is_ok() && slot.local.is_none() {
-                            let _ = Self::reconcile_unlistened(&state, &slot, &host_id);
+                        let refreshed = flights.refresh(&slot);
+                        if refreshed.is_ok() {
+                            let _ = (|| -> Result<(), String> {
+                                let registration = state.registration_lock(&slot.name)?;
+                                let _registration = registration
+                                    .lock()
+                                    .map_err(|_| "STATE_ERROR: Registration lock poisoned")?;
+                                if slot.closed.load(Ordering::Acquire) {
+                                    return Ok(());
+                                }
+                                // A Human policy write may have advanced the cache while we
+                                // waited. Project its current record, not the earlier RPC result.
+                                for remote in slot.cached_directory() {
+                                    registration::reconcile_directory_scope(
+                                        &state, &slot, &host_id, &remote,
+                                    )?;
+                                }
+                                let result = access.reconcile_management_locked(&slot);
+                                let detaches =
+                                    Self::reconcile_unlistened_locked(&state, &slot, &host_id);
+                                result.and(detaches)
+                            })();
+                            let _ = access.refresh_management_projection(&slot);
                         }
+                        wake_daemon();
                     })?,
                 );
                 self.hubs
@@ -375,7 +379,18 @@ impl DaemonService {
             if !crate::core::registration::remote_matches_listener(&remote, &row, channel)
                 || remote["channels"][channel]["state"] != "ACTIVE"
             {
-                slot.with_current(|| state.fence_listener_for(&row, "fenced_before_dispatch"))?;
+                if slot
+                    .attachment_control(
+                        host_id,
+                        string(&row, "harness"),
+                        string(&row, "session_id"),
+                    )?
+                    .is_some_and(|control| control["stop_revision"].is_number())
+                {
+                    state.retire_managed_attachment(slot, &row, true)?;
+                } else {
+                    slot.with_current(|| state.fence_listener_for(&row, "fenced_before_dispatch"))?;
+                }
                 return Ok(false);
             }
             registration::project_listener_scope(state, slot, channel, &row, &remote)?;

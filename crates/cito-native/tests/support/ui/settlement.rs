@@ -2773,7 +2773,7 @@ fn swift_decodes_daemon_fleet_after_host_name_and_directory_reference_commits() 
         }}),
     );
     f.recording_daemon();
-    f.action_ok(json!({"op":"cli_human_device","hub":"work","attach":true}));
+    f.action_ok(json!({"op":"set_human_device","hub":"work","attach":true}));
     let local = f.rows("SELECT host_id FROM local_listeners WHERE hub='work' AND harness='human' AND status='ACTIVE'");
     let local_host = &local[0]["host_id"];
     assert_ne!(local_host, remote);
@@ -2951,7 +2951,7 @@ fn human_device_names_and_machine_supersession_reach_the_directory_cell() {
         receipt["result"]["record"].clone()
     };
     let mut cycle = RelayLoop::new(&f);
-    f.action_ok(json!({"op":"cli_human_device","hub":"work","attach":true}));
+    f.action_ok(json!({"op":"set_human_device","hub":"work","attach":true}));
     let local = f.rows("SELECT host_id FROM local_listeners WHERE hub='work' AND harness='human' AND status='ACTIVE'");
     let local_host = local[0]["host_id"].as_str().unwrap();
     let old = device("human_device_attach", "retired", "Retired label");

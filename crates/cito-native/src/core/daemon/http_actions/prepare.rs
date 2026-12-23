@@ -1,5 +1,6 @@
 //! Action admission, local edits and capture of deferred Hub work.
 use super::*;
+use crate::core::daemon::HubAccess;
 use crate::core::state::{ActivityBulk, ActivityMutation};
 
 pub(super) fn edit_host<S: std::borrow::BorrowMut<DaemonService>>(
@@ -37,7 +38,7 @@ pub(super) fn edit_host<S: std::borrow::BorrowMut<DaemonService>>(
                     .as_object_mut()
                     .ok_or("INVALID_INPUT: Host hub must be an object")?
                     .insert("enabled".into(), json!(false));
-                DaemonService::publish_config(
+                HubAccess::publish_config(
                     &target,
                     &serde_json::to_vec_pretty(&raw).map_err(|e| e.to_string())?,
                     || Ok(()),
@@ -168,6 +169,13 @@ impl DaemonService {
             return Err("INVALID_INPUT: Action must be an object".into());
         }
         let op = string(action, "op");
+        if matches!(
+            op,
+            "control" | "approval_decide" | "management_policy" | "session_grants"
+        ) && action.get("caller").is_some()
+        {
+            return Err("INVALID_INPUT: Management actions on this channel are Human-only".into());
+        }
         // Interactive sign-in must enter through the daemon's single-flight
         // dispatcher; it is not the reconnect/enable mutation below.
         if interactive_login(action) {
@@ -179,7 +187,7 @@ impl DaemonService {
             {
                 return Err("INVALID_INPUT: Unknown hub action".into())
             }
-            "cli_human_device" | "set_human_device" if !action["attach"].is_boolean() => {
+            "set_human_device" if !action["attach"].is_boolean() => {
                 return Err("INVALID_INPUT: attach must be a boolean".into())
             }
             "set_launch_at_login" if !action["enabled"].is_boolean() => {
@@ -298,6 +306,9 @@ impl DaemonService {
             return Ok(ToolCall::Ready(receipt));
         }
         if op == "set_human_device"
+            && (ui_generation.is_some()
+                || action.get("expected_authority").is_some()
+                || action.get("expected_binding").is_some())
             && (action.get("expected_authority").is_none()
                 || action.get("expected_binding").is_none()
                 || !action["hub"].is_string())
@@ -308,26 +319,57 @@ impl DaemonService {
             );
         }
         if op == "rename_session"
-            && (action.get("expected_authority").is_some()
+            && (action.get("hub").is_some()
+                || action.get("expected_authority").is_some()
                 || action.get("expected_binding").is_some())
         {
             let hub = action_hub(action)?;
-            if !action["expected_authority"].is_object()
-                || !action["expected_binding"].is_object()
-                || !action["listener_id"].is_string()
+            let slot = self.slot(hub)?;
+            let mut targeted = action.clone();
+            if action.get("expected_authority").is_some()
+                || action.get("expected_binding").is_some()
             {
-                return Err(
-                    "INVALID_INPUT: Rename requires the captured Hub and local binding".into(),
-                );
+                if !action["expected_authority"].is_object()
+                    || !action["expected_binding"].is_object()
+                    || !action["listener_id"].is_string()
+                {
+                    return Err(
+                        "INVALID_INPUT: Rename requires the captured Hub and local binding".into(),
+                    );
+                }
+            } else if action["listener_id"].is_null() {
+                let harness = string(action, "harness");
+                let session = string(action, "session_id");
+                super::super::mcp::validate_agent_session(harness, session)?;
+                let row =
+                    crate::core::registration::local_node(&self.state, slot, harness, session)?
+                        .ok_or("LISTENER_NOT_FOUND: Session is unknown on this Hub")?;
+                targeted["listener_id"] = row["listener_id"].clone();
+                targeted["expected_binding"] = crate::core::registration::binding_stamp(Some(&row));
             }
-            return Ok(ToolCall::RegistrationEdit {
-                action: action.clone(),
-                hubs: vec![hub.to_owned()],
-                ui_generation,
-                expected_profile: None,
+            return Ok(ToolCall::HubControl {
+                hub: hub.to_owned(),
+                action: targeted,
             });
         }
-        if (matches!(op, "cli_human_device" | "set_human_device") && action["attach"] == false)
+        if matches!(op, "set_listen_mode" | "unlisten_session")
+            && action.get("expected_binding").is_some()
+            && action["harness"] != "human"
+            && action["listener_id"].is_string()
+        {
+            let hub = action_hub(action)?;
+            let slot = self.slot(hub)?;
+            if slot.connection_status() == "connected"
+                && (slot.local.is_some()
+                    || slot.management.lock().is_ok_and(|cache| cache.supported))
+            {
+                return Ok(ToolCall::HubControl {
+                    hub: hub.into(),
+                    action: action.clone(),
+                });
+            }
+        }
+        if (op == "set_human_device" && action["attach"] == false)
             || matches!(
                 op,
                 "set_auto_listen"
@@ -370,17 +412,8 @@ impl DaemonService {
                 self.menu_open = true;
                 self.refresh_available()?;
             }
-            "cli_human_device" => {
-                let slot = self.slot(&hub)?;
-                let caller = json!({"harness":"human","session_id":"default","cwd":"","title":"Human","principal_id":slot.identity["principal_id"]});
-                return Ok(ToolCall::Listen {
-                    hub,
-                    args: json!({"about":"Human"}),
-                    caller,
-                    expected_authority: action.get("expected_authority").cloned(),
-                });
-            }
-            "set_human_device" => {
+            "set_human_device" | "control" | "approval_decide" | "management_policy"
+            | "session_grants" => {
                 self.slot(&hub)?;
                 return Ok(ToolCall::HubControl {
                     hub,
@@ -432,8 +465,8 @@ impl DaemonService {
                     ),
                 });
             }
-            "cli_rename" | "rename_session" => {
-                let caller = if op == "cli_rename" {
+            "rename_session" => {
+                let caller = if action.get("meta").is_some() {
                     let meta = &action["meta"];
                     let harness = string(meta, "expected_harness");
                     let session = string(meta, "expected_session_id");
@@ -738,7 +771,7 @@ impl DaemonService {
                             &self.config.config_path,
                             &self.config.home_dir,
                             &self.plugins,
-                            || Self::publish_config(target, bytes, || Ok(())),
+                            || HubAccess::publish_config(target, bytes, || Ok(())),
                         )
                     },
                 )?;

@@ -202,7 +202,7 @@ impl HubAccess {
         Ok(self.settle_title(harness, session, title))
     }
 
-    pub(super) fn settle_title(&self, harness: &str, session: &str, title: &str) -> Value {
+    fn settle_title(&self, harness: &str, session: &str, title: &str) -> Value {
         self.propagate_session_title(harness,session,title).unwrap_or_else(|error|json!({"ok":true,"committed":true,"title":title,"warning":error,"warnings":[{"message":error}]}))
     }
 
@@ -213,20 +213,21 @@ impl HubAccess {
         title: &str,
     ) -> Result<Value, String> {
         let mut warnings = Vec::new();
+        let mut outcomes = Vec::new();
         for row in self
             .state
             .active()?
             .into_iter()
             .filter(|r| r["harness"] == harness && r["session_id"] == session)
         {
-            if let Some(slot) = self.slots.get(string(&row, "hub")) {
-                if let Err(error) = crate::core::registration::sync_custom_title(
-                    &self.state,
-                    slot,
-                    &self.host_id,
-                    &row,
-                ) {
-                    warnings.push(json!({"hub":row["hub"],"message":error}));
+            let hub = string(&row, "hub");
+            let action = json!({"op":"rename_session","harness":harness,"session_id":session,
+                "listener_id":row["listener_id"],"title":title,"expected_binding":crate::core::registration::binding_stamp(Some(&row))});
+            match self.execute_hub_control(hub, &action) {
+                Ok(receipt) => outcomes.push(receipt),
+                Err(error) => {
+                    outcomes.push(json!({"hub":hub,"ok":false,"committed":false,"error":error}));
+                    warnings.push(json!({"hub":hub,"message":error}));
                 }
             }
         }
@@ -237,7 +238,9 @@ impl HubAccess {
                 .collect::<Vec<_>>()
                 .join("; ")
         });
-        Ok(json!({"ok":true,"title":title,"warning":warning,"warnings":warnings}))
+        Ok(
+            json!({"ok":true,"committed":true,"title":title,"outcomes":outcomes,"warning":warning,"warnings":warnings}),
+        )
     }
 
     pub(in crate::core::daemon) fn listen(

@@ -318,19 +318,33 @@ impl LocalState {
                 .iter()
                 .any(|r| r["name"] == "human_context"))
         };
-        let ensure_human_context = |c: &Connection| -> Result<(), String> {
+        let has_device_control = |c: &Connection| -> Result<bool, String> {
+            Ok(!c.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_device_control'", &[])?.is_empty())
+        };
+        let ensure_additions = |c: &Connection| -> Result<(), String> {
             if !has_human_context(c)? {
                 c.execute(
                     "ALTER TABLE local_sent_idempotency ADD COLUMN human_context TEXT",
                     &[],
                 )?;
             }
+            c.execute("CREATE TABLE IF NOT EXISTS local_device_control (
+                endpoint TEXT NOT NULL, principal_id TEXT NOT NULL, host_id TEXT NOT NULL,
+                applied_revision INTEGER NOT NULL DEFAULT 0, desired_revision INTEGER NOT NULL DEFAULT 0,
+                pending_key TEXT, pending_auto_listen INTEGER,
+                CHECK((pending_key IS NULL AND pending_auto_listen IS NULL) OR (pending_key IS NOT NULL AND pending_auto_listen IS NOT NULL AND pending_auto_listen IN (0,1))),
+                PRIMARY KEY(endpoint,principal_id,host_id)
+            )", &[])?;
             Ok(())
         };
-        if current != 7 || !db.read(|c| Ok(schema_complete(c)? && has_human_context(c)?))? {
+        if current != 7
+            || !db.read(|c| {
+                Ok(schema_complete(c)? && has_human_context(c)? && has_device_control(c)?)
+            })?
+        {
             db.transaction(|c| {
             let version=c.query("PRAGMA user_version",&[])?.first().and_then(|v|v["user_version"].as_i64()).unwrap_or(0);
-            if version == 7 && schema_complete(c)? { return ensure_human_context(c); }
+            if version == 7 && schema_complete(c)? { return ensure_additions(c); }
             if version>7 { return Err(format!("Unsupported state schema version {version}")); }
             if version < 4 {
                 c.execute("DROP TABLE IF EXISTS local_pairwise_wakes; DROP TABLE IF EXISTS local_signals; DROP TABLE IF EXISTS local_listeners; DROP TABLE IF EXISTS local_sent_idempotency; DROP TABLE IF EXISTS pending_hub_acks; DROP TABLE IF EXISTS pending_hub_detaches; DROP TABLE IF EXISTS wake_retries; DROP TABLE IF EXISTS daemon_owner;", &[])?;
@@ -393,7 +407,7 @@ impl LocalState {
             c.execute("INSERT OR IGNORE INTO local_instance VALUES(1,?)", &[json!(crate::support::random_uuid_v4())])?;
             // Opening another handle must never steal a live dispatch lease. Frozen
             // rows recover after lease expiry, or the daemon's explicit startup hook.
-            ensure_human_context(c)
+            ensure_additions(c)
         })?;
         }
         let instance_id = db
@@ -418,6 +432,32 @@ impl LocalState {
             .map_err(|_| "STATE_ERROR: Registration registry lock poisoned")?;
         Ok(locks.entry(hub.to_owned()).or_default().clone())
     }
+    /// A Hub stop already retired the remote route. Auto-Listen Off, unlike
+    /// Stop, keeps its legacy detach intent and does not install a stop fence.
+    pub(super) fn retire_managed_attachment(
+        &self,
+        slot: &super::transport::HubClient,
+        row: &Value,
+        stopped: bool,
+    ) -> Result<(), String> {
+        slot.with_current(|| self.db.transaction(|c| {
+            let binding = [row["hub"].clone(), row["listener_id"].clone(), row["binding_generation"].clone(), row["owner_token"].clone(), json!(now_ms()), json!(stopped)];
+            if c.execute("UPDATE local_listeners SET status='UNLISTENED',updated_at=?5,user_stopped=MAX(user_stopped,?6),retirement_reason=CASE WHEN ?6 THEN 'user' ELSE 'auto_disabled' END,dispatcher_token=NULL,lease_until_ms=0 WHERE hub=?1 AND listener_id=?2 AND binding_generation=?3 AND owner_token=?4 AND status!='FENCED_INACTIVE' AND (?6 OR (status='ACTIVE' AND listen_mode='auto'))", &binding)? == 0 {
+                return Ok(());
+            }
+            let key = &binding[..2];
+            c.execute("DELETE FROM wake_retries WHERE hub=? AND listener_id=?", key)?;
+            c.execute("UPDATE local_signals SET state='STORED_PASSIVE',held_reason='unlistened',dispatcher_token=NULL WHERE hub=? AND listener_id=? AND acknowledged_at_ms IS NULL AND state IN ('RECEIVED','DISPATCHING')", key)?;
+            if stopped {
+                c.execute("DELETE FROM pending_hub_detaches WHERE hub=? AND listener_id=?", key)?;
+            } else {
+                c.execute("INSERT INTO pending_hub_detaches(hub,listener_id,hub_url) SELECT hub,listener_id,hub_url FROM local_listeners WHERE hub=? AND listener_id=? AND hub_url<>'' ON CONFLICT(hub,listener_id) DO UPDATE SET hub_url=excluded.hub_url", key)?;
+            }
+            Ok(())
+        }))?;
+        self.invalidate_discovery(string(row, "harness"))
+    }
+
     /// Retire only the local incarnation whose remote cleanup just completed.
     pub fn clear_pending_detach_if_current(
         &self,

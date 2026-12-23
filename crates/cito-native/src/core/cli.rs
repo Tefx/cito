@@ -791,7 +791,7 @@ pub(super) fn project_status(
                     | "listeners"
                     | "available"
                     | "discovery"
-                    | "my_remote_listeners"
+                    | "fleet"
                     | "directory_online_count"
                     | "harnesses"
             )
@@ -832,7 +832,7 @@ fn scope_status(payload: &mut Value, hub: &Value) -> Result<(), String> {
     if let Some(available) = payload["available"].as_array_mut() {
         available.retain(|row| available_on(row, hub));
     }
-    if let Some(remote) = payload["my_remote_listeners"].as_array_mut() {
+    if let Some(remote) = payload["fleet"].as_array_mut() {
         remote.retain(|row| &row["hub"] == hub);
     }
     if let Some(discovery) = payload["discovery"].as_array_mut() {
@@ -1984,14 +1984,14 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
             action["op"] = json!("human_inbox_update");
             control_request(config, &action)?
         } else if matches!(cmd, "listen" | "unlisten") && meta["expected_harness"] == "human" {
-            let mut action = json!({"op":"cli_human_device","attach":cmd=="listen"});
+            let mut action = json!({"op":"set_human_device","attach":cmd=="listen"});
             if let Some(hub) = input.get("hub") {
                 action["hub"] = hub.clone();
             }
             control_request(config, &action)?
         } else if cmd == "rename" || cmd == "status" || input["all"] == true {
             let action = match cmd {
-                "rename" => json!({"op":"cli_rename","title":input["title"],"meta":meta}),
+                "rename" => json!({"op":"rename_session","title":input["title"],"meta":meta}),
                 "status" => json!({"op":"get_snapshot","read_only":true}),
                 _ => {
                     let mut action = json!({"op":"unlisten_all"});
@@ -2134,7 +2134,7 @@ mod tests {
             "hubs":[{"name":"local"},{"name":"work"}],
             "listeners":[{"hub":"local"}],
             "available":[{"listening_hubs":["work"]},{"listening_hubs":["local"]}],
-            "my_remote_listeners":[{"hub":"local"},{"hub":"work"}],
+            "fleet":[{"hub":"local"},{"hub":"work"}],
             "discovery":[{"harness":"editor","status":"scanning"},
                          {"harness":"editor","hub":"local"},
                          {"harness":"editor","hub":"work"}],
@@ -2147,10 +2147,7 @@ mod tests {
         assert!(unscoped.get("activity").is_none());
         assert!(unscoped.get("activity_query").is_none());
         assert_eq!(unscoped["directory_online_count"], 4);
-        assert_eq!(
-            unscoped["my_remote_listeners"],
-            payload["my_remote_listeners"]
-        );
+        assert_eq!(unscoped["fleet"], payload["fleet"]);
         assert_eq!(unscoped["discovery"], payload["discovery"]);
         assert_eq!(
             project_status(payload, Some(&json!("work")), None).unwrap(),
@@ -2158,7 +2155,7 @@ mod tests {
                 "host_name": unscoped["host_name"],
                 "hub":"work", "status":"idle", "hubs":[{"name":"work"}],
                 "listeners":[], "available":[{"listening_hubs":["local"]}],
-                "my_remote_listeners":[{"hub":"work"}],
+                "fleet":[{"hub":"work"}],
                 "discovery":[{"harness":"editor","status":"scanning"},
                              {"harness":"editor","hub":"work"}]
             })

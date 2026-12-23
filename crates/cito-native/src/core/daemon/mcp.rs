@@ -177,10 +177,6 @@ pub(super) enum ToolCall {
         caller: Value,
         title: String,
     },
-    PropagateTitle {
-        caller: Value,
-        title: String,
-    },
     Unlisten {
         hubs: Vec<String>,
         caller: Value,
@@ -294,11 +290,6 @@ impl ToolCall {
                 caller,
                 meta,
             } => snapshot.send_from_mcp(hub, args, caller.as_ref(), meta),
-            Self::PropagateTitle { caller, title } => Ok(snapshot.settle_title(
-                string(caller, "harness"),
-                string(caller, "session_id"),
-                title,
-            )),
             Self::Rename { caller, title } => snapshot.rename_session(
                 string(caller, "harness"),
                 string(caller, "session_id"),
@@ -323,6 +314,9 @@ impl ToolCall {
         reason: &str,
     ) -> Result<Value, String> {
         match result {
+            Ok(value) if value.get("settlement").is_some() && value["committed"] != true => {
+                Ok(value)
+            }
             // A structured rejection has no commit to preserve on authority change.
             Ok(value) if matches!(self, Self::RegistrationEdit { .. }) && value["ok"] == false => {
                 Ok(value)
@@ -396,7 +390,7 @@ impl ToolCall {
                 args["hub"].as_str().is_none_or(|hub| hub == name)
             }
             Self::Listen { hub, .. } | Self::HubControl { hub, .. } => hub == name,
-            Self::Rename { .. } | Self::PropagateTitle { .. } => true,
+            Self::Rename { .. } => true,
             Self::Send {
                 hub, args, caller, ..
             }

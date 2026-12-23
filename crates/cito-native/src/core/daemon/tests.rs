@@ -837,7 +837,7 @@ fn authoritative_commits_survive_secondary_local_projection_failures() -> Result
     let mut service = TestService::open(&config, &test_plugins(vec![]))?;
     let result = (|| -> Result<(), String> {
         service.local.set_plugin_roots(&[])?;
-        let registered = service.action(&json!({"op":"cli_human_device","attach":true}))?;
+        let registered = service.action(&json!({"op":"set_human_device","attach":true}))?;
         let id = string(&registered, "canonical_listener_id");
         assert!(!id.is_empty(), "{registered}");
         let client = service.slot("local")?.clone();
@@ -1109,7 +1109,7 @@ fn mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
             "kv_snapshot",
         ),
         (
-            "cli_human_device",
+            "set_human_device",
             json!({"hub":"work","attach":true}),
             "human_device_attach",
         ),
@@ -1332,7 +1332,7 @@ fn mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
             );
             http_actions::dispatch_action(&service, &json!({"op":"close_menu"}), None)?;
             let disable = json!({"op":"setup_toggle_hub","hub":"work","enabled":false});
-            if tool == "cli_human_device" {
+            if tool == "set_human_device" {
                 // Attaching the Human device is not committed just because the mock
                 // Hub has its response ready. Wait for the HTTP worker to finish.
                 release.send(()).map_err(|e| e.to_string())?;
@@ -7443,11 +7443,11 @@ fn malformed_control_actions_leave_config_unchanged() -> Result<(), String> {
             "INVALID_INPUT:",
         ),
         (
-            json!({"op":"cli_human_device","hub":"local"}),
+            json!({"op":"set_human_device","hub":"local"}),
             "INVALID_INPUT:",
         ),
         (
-            json!({"op":"cli_human_device","attach":"false"}),
+            json!({"op":"set_human_device","attach":"false"}),
             "INVALID_INPUT:",
         ),
         (json!({"op":"set_launch_at_login"}), "INVALID_INPUT:"),
@@ -12011,24 +12011,192 @@ fn snapshot_counts_distinct_active_nodes_and_keeps_retained_remote_rows() -> Res
     ]);
     let snapshot = service.snapshot_from(&samples, false)?;
     assert_eq!(snapshot["directory_online_count"], 2);
-    for key in ["my_remote_listeners", "fleet"] {
-        let routes: Vec<_> = snapshot[key]
-            .as_array()
-            .ok_or("Missing remote projection")?
-            .iter()
-            .filter(|row| row["harness"] == "fixture") // Ignore the automatically enrolled local Human.
-            .map(|row| (string(row, "hub"), string(row, "listener_id")))
-            .collect();
+    let routes: Vec<_> = snapshot["fleet"]
+        .as_array()
+        .ok_or("Missing Fleet projection")?
+        .iter()
+        .filter(|row| row["harness"] == "fixture")
+        .map(|row| (string(row, "hub"), string(row, "listener_id")))
+        .collect();
+    assert_eq!(
+        routes,
+        [
+            ("work", "c_aaaaaaaaaaaaaaaa"),
+            ("work", "c_bbbbbbbbbbbbbbbb"),
+            ("local", "c_aaaaaaaaaaaaaaaa"),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn offline_device_policy_replays_only_at_its_observed_revision() -> Result<(), String> {
+    use crate::core::management::{DeviceAction, DeviceCommand};
+    use crate::core::ControlCommand;
+    let (_dir, mut service) = TestService::local()?;
+    service.action(&json!({"op":"set_human_device","attach":true}))?;
+    let slot = service.slot("local")?.clone();
+    let args = json!({"host_id": service.host_id});
+    let reconcile = |s: &DaemonService| {
+        let lock = s.state.registration_lock(&slot.name)?;
+        let _guard = lock.lock().unwrap();
+        s.reconcile_management_locked(&slot)
+    };
+    // A Human device advertises without any Agent enrollment.
+    reconcile(&service)?;
+    let before = slot.rpc("device_control_get", &args)?;
+    assert_eq!(before["supports_remote_management"], true);
+    assert_eq!(before["desired_revision"], 0);
+    service.action(&json!({"op":"set_auto_listen","hub":"local","enabled":true}))?;
+    assert_eq!(
+        slot.rpc("device_control_get", &args)?["desired_revision"],
+        0
+    );
+    reconcile(&service)?;
+    let replayed = slot.rpc("device_control_get", &args)?;
+    assert_eq!(replayed["desired_auto_listen"], true);
+    assert_eq!(replayed["applied_revision"], replayed["desired_revision"]);
+    let base = replayed["desired_revision"].as_i64().unwrap();
+
+    // Capture a local pending Off, then let an authenticated remote On win.
+    service.action(&json!({"op":"set_auto_listen","hub":"local","enabled":false}))?;
+    let command = ControlCommand::Device(DeviceCommand {
+        host_id: service.host_id.clone(),
+        action: DeviceAction::SetAutoListen { enabled: true },
+    });
+    let receipt = slot.submit_control(&command, "remote-on", Some(base))?;
+    assert_eq!(
+        slot.submit_control(&command, "remote-on", Some(base))?,
+        receipt
+    );
+    let stale = slot
+        .submit_control(&command, "stale-offline-key", Some(base))
+        .unwrap_err();
+    assert!(
+        matches!(
+            action::action_error_code(&stale),
+            Some(crate::core::http_boundary::ErrorCode::ControlRevisionConflict)
+        ),
+        "{stale}"
+    );
+    reconcile(&service)?;
+    let latest = slot.rpc("device_control_get", &args)?;
+    assert_eq!(latest["desired_revision"], json!(receipt.control_revision));
+    assert_eq!(latest["desired_auto_listen"], true);
+    assert_eq!(latest["applied_revision"], latest["desired_revision"]);
+    assert_eq!(service.raw_config()?["hubs"]["local"]["autoListen"], true);
+    assert_eq!(
+        service.state.db.query("PRAGMA user_version", &[])?[0]["user_version"],
+        7
+    );
+    Ok(())
+}
+
+#[test]
+fn managed_stop_replays_before_auto_listen_and_only_explicit_listen_clears_it() -> Result<(), String>
+{
+    use crate::core::management::{DeviceAction, DeviceCommand, NodeAction, NodeCommand};
+    use crate::core::ControlCommand;
+    let (_dir, mut service) = TestService::local()?;
+    service.action(&json!({"op":"set_human_device","attach":true}))?;
+    let slot = service.slot("local")?.clone();
+    let host_id = service.host_id.clone();
+    let caller = json!({"harness":"fixture","session_id":"managed-stop","title":"First title"});
+    let input = json!({"about":"Example session"});
+    let enrollment = service.listen("local", &input, &caller)?;
+    let id = string(&enrollment, "canonical_listener_id");
+    let (mut record, revision) = slot.kv_get(id)?.unwrap();
+    record["channels"]["travel:fixture"] = json!({"state":"ACTIVE","host_id":"travel","host_name":"Travel laptop","listen_mode":"auto","updated_at_ms":slot.server_now(),"owner_token":"travel-owner"});
+    slot.kv_save(id, &record, Some(revision))?;
+    for (action, mode) in [(NodeAction::Unpin, "auto"), (NodeAction::Pin, "manual")] {
+        let command = ControlCommand::Node(NodeCommand {
+            listener_id: id.into(),
+            device: Some(host_id.clone()),
+            action,
+        });
         assert_eq!(
-            routes,
-            [
-                ("work", "c_aaaaaaaaaaaaaaaa"),
-                ("work", "c_bbbbbbbbbbbbbbbb"),
-                ("local", "c_aaaaaaaaaaaaaaaa"),
-            ],
-            "{key}"
+            service.action(&json!({"op":"control","hub":"local","command":command}))?["committed"],
+            true
+        );
+        assert_eq!(
+            service.state.listener("local", id)?.unwrap()["listen_mode"],
+            mode
         );
     }
+    let stop = ControlCommand::Device(DeviceCommand {
+        host_id: host_id.clone(),
+        action: DeviceAction::StopAll,
+    });
+    let receipt = slot.submit_control(&stop, "bulk-stop", None)?;
+    let stopped = receipt.control_revision.unwrap();
+    let on = ControlCommand::Device(DeviceCommand {
+        host_id: host_id.clone(),
+        action: DeviceAction::SetAutoListen { enabled: true },
+    });
+    let on = slot
+        .submit_control(&on, "then-on", None)?
+        .control_revision
+        .unwrap();
+    let reconcile = |s: &DaemonService| {
+        let lock = s.state.registration_lock(&slot.name)?;
+        let _guard = lock.lock().unwrap();
+        s.reconcile_management_locked(&slot)
+    };
+    service.state.db.execute("CREATE TRIGGER refuse_retirement BEFORE UPDATE OF status ON local_listeners WHEN NEW.status='UNLISTENED' BEGIN SELECT RAISE(ABORT,'fixture cannot save retirement'); END",&[])?;
+    assert!(reconcile(&service).is_err());
+    let status = slot.rpc("device_control_get", &json!({"host_id":host_id}))?;
+    assert_eq!(status["attempted_revision"], on);
+    assert!(status["applied_revision"].as_i64().unwrap() < stopped);
+    assert!(status["last_error"].is_string());
+    service
+        .state
+        .db
+        .execute("DROP TRIGGER refuse_retirement", &[])?;
+    reconcile(&service)?;
+    let status = slot.rpc("device_control_get", &json!({"host_id":host_id}))?;
+    assert_eq!(status["applied_revision"], on);
+    assert!(status["last_error"].is_null());
+    assert_eq!(
+        service.state.listener("local", id)?.unwrap()["status"],
+        "UNLISTENED"
+    );
+    let channel = format!("{host_id}:fixture");
+    let record = slot.kv_get(id)?.unwrap().0;
+    assert_eq!(record["channels"]["travel:fixture"]["state"], "ACTIVE");
+    assert_eq!(record["channels"][&channel]["state"], "UNLISTENED");
+    assert!(service
+        .listen(
+            "local",
+            &json!({"about":"Example session","_auto":true}),
+            &caller
+        )
+        .is_err());
+    assert_eq!(
+        slot.attachment_control(&host_id, "fixture", "managed-stop")?
+            .unwrap()["stop_revision"],
+        stopped
+    );
+    service.listen("local", &input, &caller)?;
+    let reenrolled = slot.kv_get(id)?.unwrap().0;
+    assert_eq!(reenrolled["channels"][&channel]["state"], "ACTIVE");
+    assert_ne!(
+        reenrolled["channels"][&channel]["owner_token"],
+        record["channels"][&channel]["owner_token"]
+    );
+    assert_eq!(
+        reenrolled["channels"]["travel:fixture"],
+        record["channels"]["travel:fixture"]
+    );
+    assert!(slot
+        .attachment_control(&host_id, "fixture", "managed-stop")?
+        .unwrap()["stop_revision"]
+        .is_null());
+    // The same committed stop cannot retire a later explicit enrollment.
+    reconcile(&service)?;
+    assert_eq!(
+        service.state.listener("local", id)?.unwrap()["status"],
+        "ACTIVE"
+    );
     Ok(())
 }
 
@@ -12088,9 +12256,10 @@ fn fleet_splits_owned_devices_and_keeps_local_controls_in_passive_frames() -> Re
         assert_eq!(local["listen_mode"], "manual");
         for key in ["can_pin", "can_rename", "can_stop"] {
             assert_eq!(local[key], true);
-            assert_eq!(travel[key], false);
+            assert_eq!(travel[key], true);
+            assert!(travel["local_binding"].is_null());
         }
-        assert_eq!(local["can_message"], false);
+        assert_eq!(local["can_message"], true);
         assert_eq!(travel["can_message"], true);
         assert_eq!(travel["listen_mode"], "auto");
         assert_eq!(travel["host_name"], "Travel laptop");
@@ -12186,10 +12355,15 @@ fn check_remote_scope_projection(mut mode_fields: Value, auth_mode: &str) -> Res
         .as_array()
         .and_then(|rows| rows.iter().find(|r| r["name"] == "work"))
         .ok_or("Missing Hub projection")?;
-    let peer = snapshot["my_remote_listeners"]
-        .as_array()
-        .and_then(|rows| rows.iter().find(|r| r["hub"] == "work"))
-        .ok_or("Missing remote Human")?;
+    let project_peer = |service: &DaemonService, sample: &super::projection::HubSample| {
+        let row = client
+            .cached_directory()
+            .into_iter()
+            .find(|row| row["harness"] == "human")
+            .unwrap();
+        service.peer_dto("work", &row, "alice", sample)
+    };
+    let peer = project_peer(&service, &service.hub_samples(false)["work"]);
     assert_eq!(hub["human_availability"], "ACTIVE");
     assert_eq!(hub["human_state_status"], "current");
     assert_eq!(hub["auth_mode"], auth_mode);
@@ -12232,13 +12406,14 @@ fn check_remote_scope_projection(mut mode_fields: Value, auth_mode: &str) -> Res
         }
         assert_ne!(client.human_observation_current(Instant::now()), current);
         let frame = service.snapshot_from(&samples, true)?;
-        for (key, name_field) in [("hubs", "name"), ("my_remote_listeners", "hub")] {
-            let projected = frame[key]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|r| r[name_field] == "work")
-                .unwrap();
+        let peer = project_peer(&service, &samples["work"]);
+        let hub = frame["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == "work")
+            .unwrap();
+        for projected in [hub, &peer] {
             assert_eq!(
                 projected["human_state_status"],
                 if current { "current" } else { "stale" }
@@ -12259,12 +12434,7 @@ fn check_remote_scope_projection(mut mode_fields: Value, auth_mode: &str) -> Res
         .iter()
         .find(|r| r["name"] == "work")
         .unwrap();
-    let peer = snapshot["my_remote_listeners"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["hub"] == "work")
-        .unwrap();
+    let peer = project_peer(&service, &service.hub_samples(false)["work"]);
     assert_eq!(hub["human_state_status"], "stale");
     assert_eq!(hub["human_can_set_scope"], false);
     assert_eq!(hub["human_state_status"], peer["human_state_status"]);
@@ -12277,10 +12447,10 @@ fn check_remote_scope_projection(mut mode_fields: Value, auth_mode: &str) -> Res
         assert!(client.auth_valid());
         assert_eq!(client.connection_status(), "disconnected");
         let offline = service.snapshot()?;
-        let peer = &offline["my_remote_listeners"][0];
-        assert_eq!(peer["hub"], "work");
-        assert_eq!(peer["can_set_scope"], true);
         let samples = service.hub_samples(false);
+        let peer = project_peer(&service, &samples["work"]);
+        assert_eq!(peer["hub"], "work");
+        assert_eq!(peer["can_set_scope"], false);
         for (principal, owned) in [
             (&client.identity["principal_id"], true),
             (&json!("none#bob"), false),
@@ -12291,7 +12461,8 @@ fn check_remote_scope_projection(mut mode_fields: Value, auth_mode: &str) -> Res
                 "",
                 &samples["work"],
             );
-            assert_eq!(agent["can_set_scope"], owned);
+            assert_eq!(agent["can_set_scope"], false);
+            assert_eq!(agent["is_self_principal"], owned);
         }
         assert_eq!(peer["human_can_set_scope"], false);
         let hub = offline["hubs"]
@@ -12380,7 +12551,7 @@ fn ui_mailbox_emits_complete_ndjson_snapshots_and_receipts() {
     let listeners: Vec<_> = (0..65)
         .map(|i| json!({"listener_id":format!("node-{i}"),"cwd":"/workspace"}))
         .collect();
-    let snapshot = json!({"op":"state","listeners":listeners,"my_remote_listeners":listeners,
+    let snapshot = json!({"op":"state","listeners":listeners,"fleet":listeners,
         "hubs":[{"attachments":attachments}],"settings":{"host_hub":{"token":credential,"invite_command":command},
         "channels":[{"id":"channel","pairing_command":command,"pairing_url":url}]}});
     let pair = json!({"op":"pair_code","request_id":"pair","hub":"local","channel_id":"channel",
@@ -12751,7 +12922,7 @@ fn control_scope_damaged_unlisten_all_and_auto_listen_profile_lock() -> Result<(
         json!({"default_hub":"local","hubs":{"local":{"url":"local://","autoListen":true}}}),
     );
     let mut service = TestService::open(&config, &test_plugins(vec![]))?;
-    service.action(&json!({"op":"cli_human_device","attach":true}))?;
+    service.action(&json!({"op":"set_human_device","attach":true}))?;
     for bad_scope in [json!("invalid"), json!(""), json!(123)] {
         assert!(service
             .action(&json!({"op":"human_inbox_update","scope":bad_scope}))

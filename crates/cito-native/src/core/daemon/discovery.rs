@@ -1,6 +1,14 @@
 //! Discovery demand, available sessions and automatic enrollment policy.
 use super::*;
 
+fn control_ready(slot: &HubClient) -> bool {
+    slot.management.lock().is_ok_and(|cache| {
+        cache
+            .ready
+            .is_some_and(|seen| seen == slot.event_revision())
+    })
+}
+
 impl DaemonService {
     pub(super) fn normalized_hub_profile(
         &self,
@@ -74,8 +82,19 @@ impl DaemonService {
         detaches: &mut mcp::Detaches,
     ) -> Result<Result<(), String>, String> {
         self.publish_auto_listen_locked(hub, enabled, expected)?;
+        let queued = self
+            .slots
+            .get(hub)
+            .map_or(Ok(()), |slot| self.queue_device_policy(slot, enabled));
+        self.hubs
+            .entry(hub.into())
+            .or_default()
+            .observations
+            .remove(&HubWorker::Directory);
+        wake_daemon();
         if !enabled {
-            return Ok(self.retire_auto_listeners(hub, detaches));
+            let retired = self.retire_auto_listeners(hub, detaches);
+            return Ok(queued.and(retired));
         }
         if let Some(activity) = self.session_activity.as_mut() {
             for plugin in self.access.plugins.agent_plugins() {
@@ -83,7 +102,7 @@ impl DaemonService {
             }
             activity.refresh_discovery();
         }
-        Ok(Ok(()))
+        Ok(queued)
     }
 
     pub(super) fn retire_auto_listeners(
@@ -181,6 +200,7 @@ impl DaemonService {
         }
         let mut stale = HashSet::new();
         let mut remote = HashMap::<String, Vec<(Value, Value)>>::new();
+        let mut admission = HashMap::new();
         for candidate in candidates {
             let harness = string(&candidate, "harness");
             let Some(plugin) = self.plugins.find_by_id(harness) else {
@@ -207,6 +227,31 @@ impl DaemonService {
             }
             for (hub, slot) in &self.slots {
                 if slot.connection_status() != "connected"
+                    || !*admission.entry(hub).or_insert_with(|| {
+                        if slot.local.is_some() {
+                            // Embedded calls need no network worker. Refuse a new
+                            // enrollment until the background worker has replayed
+                            // the latest bulk stop, even before the hint is read.
+                            let Ok(device) =
+                                slot.rpc("device_control_get", &json!({"host_id":self.host_id}))
+                            else {
+                                return false;
+                            };
+                            let applied = slot
+                                .management
+                                .lock()
+                                .ok()
+                                .and_then(|cache| cache.applied_revision)
+                                .unwrap_or(0);
+                            device["stop_all_revision"]
+                                .as_i64()
+                                .is_some_and(|stop| stop <= applied)
+                                && (device["desired_auto_listen"] != false
+                                    || slot.config["autoListen"] != true)
+                        } else {
+                            control_ready(slot)
+                        }
+                    })
                     || self.hub_control(hub).is_some_and(|control| {
                         !discovered_after_stop(&candidate, &control.discovery_stop)
                     })
@@ -365,7 +410,7 @@ impl DaemonService {
                             if slot.closed.load(Ordering::SeqCst) {
                                 break;
                             }
-                            if !discovered_after_stop(&args, &stop) {
+                            if !control_ready(&slot) || !discovered_after_stop(&args, &stop) {
                                 continue;
                             }
                             if let Err(error) = crate::core::registration::register_endpoint_locked(

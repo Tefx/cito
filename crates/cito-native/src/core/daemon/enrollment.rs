@@ -1,6 +1,371 @@
 //! Automatic Human enrollment and durable detach reconciliation.
 use super::*;
 
+use crate::core::config::hub_enabled;
+use crate::core::management::{DeviceAction, DeviceCommand};
+use crate::core::{ControlCommand, ResolvedTarget, SettlementStatus};
+use ureq::serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, Serialize)]
+#[serde(crate = "ureq::serde")]
+struct ApprovalView {
+    settlement: SettlementStatus,
+    command: ControlCommand,
+    target: ResolvedTarget,
+    consequence: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(crate = "ureq::serde")]
+struct DeviceStatus {
+    host_id: String,
+    desired_auto_listen: Option<bool>,
+    desired_revision: i64,
+    stop_all_revision: i64,
+    enrollment_cutoff: Option<i64>,
+    reported_auto_listen: Option<bool>,
+    applied_revision: i64,
+    attempted_revision: i64,
+    last_error: Option<String>,
+    supports_remote_management: bool,
+    #[serde(default)]
+    supports_policy_cas: bool,
+}
+
+impl DeviceStatus {
+    fn decode(value: Value, host: &str) -> Result<Self, String> {
+        let invalid = "HUB_UNAVAILABLE: Invalid device control response";
+        let status: Self = serde_json::from_value(value).map_err(|_| invalid)?;
+        if status.host_id != host
+            || status.desired_revision < 0
+            || status.stop_all_revision < 0
+            || status.applied_revision < 0
+            || status.applied_revision > status.attempted_revision
+            || status.attempted_revision > status.revision()
+            || (status.desired_revision > 0 && status.desired_auto_listen.is_none())
+        {
+            return Err(invalid.into());
+        }
+        Ok(status)
+    }
+
+    fn revision(&self) -> i64 {
+        self.desired_revision.max(self.stop_all_revision)
+    }
+}
+
+impl HubAccess {
+    fn device_key(&self, slot: &HubClient) -> [Value; 3] {
+        [
+            json!(slot.endpoint()),
+            slot.identity["principal_id"].clone(),
+            json!(self.host_id),
+        ]
+    }
+
+    pub(super) fn queue_device_policy(
+        &self,
+        slot: &HubClient,
+        enabled: bool,
+    ) -> Result<(), String> {
+        let mut args = self.device_key(slot).to_vec();
+        args.extend([json!(random_uuid_v4()), json!(enabled)]);
+        self.state.db.execute("INSERT INTO local_device_control(endpoint,principal_id,host_id,pending_key,pending_auto_listen) VALUES(?,?,?,?,?) ON CONFLICT(endpoint,principal_id,host_id) DO UPDATE SET pending_key=excluded.pending_key,pending_auto_listen=excluded.pending_auto_listen", &args)?;
+        Ok(())
+    }
+
+    pub(super) fn reconcile_management_locked(&self, slot: &HubClient) -> Result<(), String> {
+        let revision = slot.event_revision();
+        let query = json!({"host_id":self.host_id});
+        let read = || {
+            slot.rpc("device_control_get", &query)
+                .and_then(|value| DeviceStatus::decode(value, &self.host_id))
+        };
+        let mut device = match read() {
+            Ok(device) => device,
+            Err(e) if HubClient::management_unsupported(&e, "device_control_get") => {
+                let mut cache = slot.management.lock().unwrap_or_else(|e| e.into_inner());
+                *cache = crate::core::transport::ManagementObservation {
+                    ready: Some(revision),
+                    projection_revision: cache
+                        .projection_revision
+                        .wrapping_add(u64::from(cache.supported)),
+                    ..Default::default()
+                };
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        let key = self.device_key(slot);
+        let checkpoint = self.state.db.query("SELECT applied_revision,desired_revision,pending_key,pending_auto_listen FROM local_device_control WHERE endpoint=? AND principal_id=? AND host_id=?", &key)?.pop().unwrap_or_default();
+        let baseline = checkpoint["desired_revision"].as_i64().unwrap_or(0);
+        let mut auto = slot.config["autoListen"] == true;
+        let mut attempted = device.revision();
+        let mut applied = device.applied_revision;
+        let mut clear_pending = false;
+        let result = (|| -> Result<(), String> {
+            auto = self.device_profile_auto_listen(slot, &self.raw_config()?)?;
+            let pending = checkpoint["pending_key"].as_str();
+            let matches_local = checkpoint["pending_auto_listen"].as_i64() == Some(i64::from(auto));
+            clear_pending =
+                pending.is_some() && (!matches_local || device.desired_revision != baseline);
+            if let Some(request_id) = pending.filter(|_| {
+                matches_local && device.supports_remote_management && device.supports_policy_cas
+            }) {
+                let command = ControlCommand::Device(DeviceCommand {
+                    host_id: self.host_id.clone(),
+                    action: DeviceAction::SetAutoListen { enabled: auto },
+                });
+                // Even if a prior reply was lost, retry the original key. The Hub
+                // settles that receipt before comparing the expected revision.
+                match slot.submit_control(&command, request_id, Some(baseline)) {
+                    Ok(_) => {}
+                    Err(error)
+                        if action::action_error_code(&error)
+                            == Some(
+                                crate::core::http_boundary::ErrorCode::ControlRevisionConflict,
+                            ) => {}
+                    Err(error) => return Err(error),
+                }
+                device = read()?;
+                attempted = device.revision();
+                clear_pending = true;
+            }
+            let desired = device.desired_revision;
+            // A stop applies only where the Hub installed an exact attachment
+            // fence. The latest bulk cutoff is not a list of affected bindings.
+            for row in self.state.db.query("SELECT * FROM local_listeners WHERE hub=? AND host_id=? AND harness!='human' AND status!='FENCED_INACTIVE' AND (status='ACTIVE' OR user_stopped=0)", &[json!(slot.name),json!(self.host_id)])? {
+                if !slot.matches_endpoint(string(&row,"hub_url"))
+                    || !crate::core::auth::principal_matches(string(&row,"principal_id"), &slot.identity) {
+                    continue;
+                }
+                self.reconcile_attachment_locked(slot, &row)?;
+            }
+            if desired > baseline {
+                let enabled = device
+                    .desired_auto_listen
+                    .ok_or("HUB_UNAVAILABLE: Missing desired Auto-Listen policy")?;
+                if auto != enabled {
+                    self.mutate_config_checked(
+                        |raw| {
+                            self.device_profile_auto_listen(slot, raw)?;
+                            if raw["hubs"][&slot.name].is_null() {
+                                raw["hubs"][&slot.name] = json!({"url":"local://"});
+                            }
+                            raw["hubs"][&slot.name]["autoListen"] = json!(enabled);
+                            Ok(())
+                        },
+                        || slot.check_current(),
+                    )?;
+                    auto = enabled;
+                }
+                if !enabled {
+                    for row in self.state.active()?.into_iter().filter(|row| {
+                        row["hub"] == slot.name
+                            && row["host_id"] == self.host_id
+                            && row["harness"] != "human"
+                            && row["listen_mode"] == "auto"
+                            && slot.matches_endpoint(string(row, "hub_url"))
+                            && crate::core::auth::principal_matches(
+                                string(row, "principal_id"),
+                                &slot.identity,
+                            )
+                    }) {
+                        self.state.retire_managed_attachment(slot, &row, false)?;
+                    }
+                }
+            }
+            if desired != baseline
+                || checkpoint["applied_revision"].as_i64().unwrap_or(0) != attempted
+                || clear_pending
+            {
+                let mut args = key.to_vec();
+                args.extend([json!(attempted), json!(desired), json!(clear_pending)]);
+                slot.with_current(|| self.state.db.execute("INSERT INTO local_device_control(endpoint,principal_id,host_id,applied_revision,desired_revision) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(endpoint,principal_id,host_id) DO UPDATE SET applied_revision=excluded.applied_revision,desired_revision=excluded.desired_revision,pending_key=CASE WHEN ?6 THEN NULL ELSE pending_key END,pending_auto_listen=CASE WHEN ?6 THEN NULL ELSE pending_auto_listen END", &args))?;
+            }
+            applied = attempted;
+            Ok(())
+        })();
+        if let Some(human) = registration::local_node(&self.state, slot, "human", "default")?
+            .filter(|row| row["status"] == "ACTIVE")
+        {
+            // Report only a stable diagnostic, never local paths or network details.
+            let last_error = result
+                .as_ref()
+                .err()
+                .map(|_| "Local device reconciliation did not complete");
+            attempted = attempted.max(device.attempted_revision);
+            let report = slot.rpc(
+                "device_control_report",
+                &json!({"host_id":self.host_id,
+                "binding_generation":human["binding_generation"],"owner_token":human["owner_token"],
+                "remote_management_v1":true,"auto_listen":auto,"applied_revision":applied,
+                "attempted_revision":attempted,"last_error":last_error}),
+            );
+            match report.and_then(|value| DeviceStatus::decode(value, &self.host_id)) {
+                Ok(report) => device = report,
+                Err(error) if result.is_ok() => return Err(error),
+                Err(_) => {}
+            }
+        }
+        // Publish admission independently of the optional approval/device views.
+        let mut cache = slot.management.lock().unwrap_or_else(|e| e.into_inner());
+        cache.ready = result.is_ok().then_some(revision);
+        if result.is_ok() {
+            cache.applied_revision = Some(applied);
+        }
+        let device = json!(device);
+        if !cache.supported || cache.devices.get(&self.host_id) != Some(&device) {
+            cache.supported = true;
+            cache.devices.insert(self.host_id.clone(), device);
+            cache.projection_revision = cache.projection_revision.wrapping_add(1);
+        }
+        result
+    }
+
+    pub(super) fn refresh_management_projection(&self, slot: &HubClient) -> Result<(), String> {
+        if !slot
+            .management
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .supported
+        {
+            return Ok(());
+        }
+        let mut devices = std::collections::BTreeMap::new();
+        let mut approvals = Vec::new();
+        let directory = slot.cached_directory();
+        let hosts: std::collections::BTreeSet<_> = directory
+            .iter()
+            .filter(|row| {
+                row["harness"] == "human"
+                    && crate::core::auth::principal_matches(
+                        string(row, "principal_id"),
+                        &slot.identity,
+                    )
+            })
+            .flat_map(|row| crate::core::lease::attachments(row, &self.host_id, now_ms()))
+            .filter(|a| a["availability"] == "ACTIVE" && a["host_id"] != self.host_id)
+            .filter_map(|a| a["host_id"].as_str().map(str::to_owned))
+            .collect();
+        for host in hosts {
+            let device = DeviceStatus::decode(
+                slot.rpc("device_control_get", &json!({"host_id":host}))?,
+                &host,
+            )?;
+            devices.insert(host, json!(device));
+        }
+        let mut cursor: Option<String> = None;
+        let mut remaining = 8 * 1024 * 1024usize;
+        loop {
+            let params = cursor
+                .as_ref()
+                .map_or_else(|| json!({}), |c| json!({"after_approval_id":c}));
+            let response = slot.rpc("approvals", &params)?;
+            remaining = remaining
+                .checked_sub(response.to_string().len())
+                .ok_or("HUB_UNAVAILABLE: Approval snapshot budget exceeded")?;
+            let rows = response["approvals"]
+                .as_array()
+                .ok_or("HUB_UNAVAILABLE: Invalid approvals response")?;
+            for row in rows {
+                let view: ApprovalView = serde_json::from_value(row.clone())
+                    .map_err(|_| "HUB_UNAVAILABLE: Invalid approval entry")?;
+                approvals.push(json!(view));
+            }
+            match response["next_cursor"].as_str() {
+                None => break,
+                Some(next)
+                    if cursor.as_deref().is_none_or(|c| next > c) && approvals.len() < 10_000 =>
+                {
+                    cursor = Some(next.into())
+                }
+                Some(_) => {
+                    return Err(
+                        "HUB_UNAVAILABLE: Approval snapshot cursor or budget exceeded".into(),
+                    )
+                }
+            }
+        }
+        let mut cache = slot.management.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(local) = cache.devices.get(&self.host_id) {
+            devices.insert(self.host_id.clone(), local.clone());
+        }
+        if cache.devices != devices || cache.approvals.as_ref() != approvals.as_slice() {
+            cache.devices = devices;
+            cache.approvals = approvals.into();
+            cache.projection_revision = cache.projection_revision.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    fn device_profile_auto_listen(&self, slot: &HubClient, raw: &Value) -> Result<bool, String> {
+        let (default, mut hubs, _) =
+            crate::core::config::try_normalize_existing_config(Some(&raw.to_string()))?;
+        let default = std::env::var("CITO_HUB")
+            .ok()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(default);
+        let mut profile = hubs.remove(&slot.name).ok_or(action::STALE_HUB)?;
+        crate::plugins::apply_hub_url_override(&slot.name, &default, &mut profile)?;
+        if !hub_enabled(&profile)
+            || !super::same_profile_authority(&profile, &slot.config)
+            || profile["token"] != slot.config["token"]
+        {
+            return Err(action::STALE_HUB.into());
+        }
+        if profile["authMode"] != "oidc" {
+            let user = profile["user"]
+                .as_str()
+                .map(str::to_ascii_lowercase)
+                .map_or_else(|| self.global_user(raw), Ok)?;
+            if slot.identity["owner_user"] != user {
+                return Err(action::STALE_HUB.into());
+            }
+        }
+        slot.check_current()?;
+        Ok(profile["autoListen"] == true)
+    }
+
+    pub(super) fn reconcile_attachment_locked(
+        &self,
+        slot: &HubClient,
+        row: &Value,
+    ) -> Result<(), String> {
+        let harness = string(row, "harness");
+        let id = string(row, "listener_id");
+        let Some(control) =
+            slot.attachment_control(&self.host_id, harness, string(row, "session_id"))?
+        else {
+            return Ok(());
+        };
+        if control["stop_revision"].is_number() {
+            if row["status"] != "UNLISTENED" || row["user_stopped"] != 1 {
+                self.state.retire_managed_attachment(slot, row, true)?;
+            }
+        } else if row["status"] == "ACTIVE" {
+            let channel = format!("{}:{harness}", self.host_id);
+            if let Some((remote, _)) = slot.kv_get(id)? {
+                registration::project_listener_scope(&self.state, slot, &channel, row, &remote)?;
+                if registration::remote_matches_listener(&remote, row, &channel)
+                    && remote["channels"][&channel]["state"] == "ACTIVE"
+                {
+                    let mode = control["listen_mode"]
+                        .as_str()
+                        .and_then(|_| remote["channels"][&channel]["listen_mode"].as_str())
+                        .filter(|mode| matches!(*mode, "manual" | "auto"))
+                        .unwrap_or(string(row, "listen_mode"));
+                    let title = remote["title"].as_str().unwrap_or(string(row, "title"));
+                    if row["title"] != title || row["listen_mode"] != mode {
+                        slot.with_current(|| self.state.db.execute("UPDATE local_listeners SET title=?,listen_mode=?,last_activity_at_ms=CASE WHEN listen_mode='manual' AND ?='auto' THEN MAX(COALESCE(last_activity_at_ms,0),?) ELSE last_activity_at_ms END WHERE hub=? AND listener_id=? AND status='ACTIVE' AND binding_generation=? AND owner_token=?", &[json!(title),json!(mode),json!(mode),json!(now_ms()),json!(slot.name),json!(id),row["binding_generation"].clone(),row["owner_token"].clone()]))?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl DaemonService {
     pub(in crate::core) fn reconcile_unlistened(
         state: &LocalState,

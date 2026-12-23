@@ -2990,7 +2990,7 @@ fn same_channel_takeover_fences_old_owner_and_preserves_winner() {
             .clone()
     };
     assert_eq!(work(&a.snapshot()["hubs"])["human_paused"], false);
-    a.action_ok(json!({"op":"cli_human_device","hub":"work","attach":true}));
+    a.action_ok(json!({"op":"set_human_device","hub":"work","attach":true}));
     let reattached =
         a.rows("SELECT * FROM local_listeners WHERE hub='work' AND harness='human'")[0].clone();
     assert_eq!(reattached["status"], "ACTIVE");
@@ -4245,7 +4245,7 @@ fn removing_one_unread_human_message_marks_only_that_message_read_on_another_dev
     a.daemon(&[]);
     b.daemon(&[]);
     for f in [&a, &b] {
-        f.action_ok(json!({"op":"cli_human_device","hub":"work","attach":true}));
+        f.action_ok(json!({"op":"set_human_device","hub":"work","attach":true}));
     }
     for message in ["Remove this", "Keep this unread"] {
         assert_eq!(
@@ -6719,19 +6719,19 @@ fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
         json!({"key":remote_id,"data":{
             "listener_id":remote_id,"public_id":"alice-8a4f123456789abc",
             "principal_id":"none#alice","owner_user":"alice","harness":"agent",
-            "session_id":"other-device","scope":"workspace","state":"ACTIVE",
+            "session_id":"other-device","scope":"workspace","state":"ACTIVE","host_id":"travel","host_name":"Travel laptop",
             "updated_at_ms":cito_native::plugins::now_ms()
         }}),
     );
     wait(|| {
-        f.snapshot()["my_remote_listeners"]
+        f.snapshot()["fleet"]
             .as_array()
             .unwrap()
             .iter()
             .any(|row| row["listener_id"] == remote_id)
     });
     let remote_peer = |snapshot: &Value| {
-        snapshot["my_remote_listeners"]
+        snapshot["fleet"]
             .as_array()
             .unwrap()
             .iter()
@@ -6741,6 +6741,8 @@ fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
     };
     let remote_before = remote_peer(&f.snapshot());
     f.action_ok(json!({"op":"record_directory_reference","scoped_id":remote_before["scoped_id"]}));
+    let remote_before = remote_peer(&f.snapshot());
+    assert!(remote_before["mru_rank"].is_number());
     let page = f.action_ok(json!({"op":"query_directory","hub":"work","query":"other-device"}));
     // Session IDs are searchable in Directory. Neither a hit nor an empty
     // result may change the unfiltered remote fleet DTO.
@@ -6774,7 +6776,7 @@ fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
     for hub in ["work", "local"] {
         let scoped = status(&["--hub", hub]);
         assert_eq!(scoped["hub"], hub);
-        let remote = scoped["my_remote_listeners"].as_array().unwrap();
+        let remote = scoped["fleet"].as_array().unwrap();
         assert!(remote.iter().all(|row| row["hub"] == hub));
         assert_eq!(
             remote.iter().any(|row| row["listener_id"] == remote_id),

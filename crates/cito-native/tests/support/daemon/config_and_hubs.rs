@@ -2627,11 +2627,11 @@ fn peer_mutations_return_committed_receipts_only_after_success() {
     let mut actions = [
         json!({"op":"human_inbox_update","paused":true}),
         json!({"op":"set_scope","listener_id":human["listener_id"],"scope":"workspace"}),
-        json!({"op":"cli_human_device","attach":false}),
-        json!({"op":"cli_human_device","attach":true}),
+        json!({"op":"set_human_device","attach":false}),
+        json!({"op":"set_human_device","attach":true}),
         json!({"op":"listen_session","harness":"fixture","session_id":"session-1"}),
         json!({"op":"rename_session","harness":"fixture","session_id":"session-1","title":"Renamed"}),
-        json!({"op":"cli_rename","meta":meta,"title":"CLI renamed"}),
+        json!({"op":"rename_session","meta":meta,"title":"CLI renamed"}),
     ];
     for (index, action) in actions.iter_mut().enumerate() {
         let request = format!("mutation-{index}");

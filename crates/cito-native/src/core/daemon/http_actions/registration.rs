@@ -79,10 +79,7 @@ impl DaemonService {
         &self,
         action: &Value,
     ) -> Result<Vec<String>, String> {
-        if matches!(
-            action["op"].as_str(),
-            Some("cli_human_device" | "set_human_device")
-        ) {
+        if matches!(action["op"].as_str(), Some("set_human_device")) {
             let hub = action["hub"].as_str().unwrap_or(&self.config.default_hub);
             self.session_node_id(hub, "human", "default")?;
             return Ok(vec![hub.into()]);
@@ -139,31 +136,19 @@ impl DaemonService {
         let op = string(action, "op");
         let mut detaches = Detaches::default();
         match op {
-            "rename_session" => {
-                let harness = string(action, "harness");
-                let session = string(action, "session_id");
-                super::super::mcp::validate_agent_session(harness, session)?;
-                let title = string(action, "title");
-                self.state.set_custom_title(harness, session, title)?;
-                // The title is durable. Propagate it only after dropping the registration guard.
-                Ok(ToolCall::PropagateTitle {
-                    caller: action.clone(),
-                    title: title.into(),
-                })
-            }
             "set_human_device" => {
                 let id = self.session_node_id(&hub, "human", "default")?;
                 let removed = detaches.retire(self, &hub, &id, "user")?;
+                if action.get("expected_authority").is_none() {
+                    return Ok(
+                        detaches.settle(json!({"ok":true,"removed":u8::from(removed)}), true)
+                    );
+                }
                 wake_daemon();
                 Ok(ToolCall::Ready(
                     json!({"ok":true,"committed":true,"hub":hub,"removed":u8::from(removed),
                     "detach_status":if detaches.is_empty() {"complete"} else {"pending"}}),
                 ))
-            }
-            "cli_human_device" => {
-                let id = self.session_node_id(&hub, "human", "default")?;
-                let removed = detaches.retire(self, &hub, &id, "user")?;
-                Ok(detaches.settle(json!({"ok":true,"removed":u8::from(removed)}), true))
             }
             "unlisten_session" => {
                 let mut detach_errors = Vec::new();
@@ -334,7 +319,18 @@ impl DaemonService {
                         .auto_listen_profile(&name)
                         .and_then(|profile| self.publish_auto_listen_locked(&name, false, &profile))
                     {
-                        Ok(()) => durable_commit = true,
+                        Ok(()) => {
+                            durable_commit = true;
+                            if let Some(slot) = self.slots.get(&name) {
+                                if let Err(error) = self.queue_device_policy(slot, false) {
+                                    policy_errors.push(format!("{name}: {error}"));
+                                }
+                            }
+                            if let Some(runtime) = self.hubs.get_mut(&name) {
+                                runtime.observations.remove(&HubWorker::Directory);
+                            }
+                            wake_daemon();
+                        }
                         Err(error) => policy_errors.push(format!("{name}: {error}")),
                     }
                 }

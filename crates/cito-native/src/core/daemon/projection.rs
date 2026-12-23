@@ -52,7 +52,6 @@ const SESSION_FIELDS: &[&str] = &[
     "channels",
 ];
 const FLEET_NODE_FIELDS: &[&str] = &[
-    "local_binding",
     "listener_id",
     "harness",
     "session_id",
@@ -63,10 +62,6 @@ const FLEET_NODE_FIELDS: &[&str] = &[
     "repo",
     "branch",
     "scope",
-    "can_pin",
-    "can_rename",
-    "can_stop",
-    "can_set_scope",
 ];
 const ACTIVITY_FIELDS: &[&str] = &[
     "seq",
@@ -252,6 +247,7 @@ pub(super) struct HubSample {
     human_current: bool,
     inbox_override: Option<bool>,
     inventory: InventorySample,
+    management: crate::core::transport::ManagementObservation,
 }
 
 #[derive(Clone, Default)]
@@ -322,10 +318,17 @@ impl HubSample {
     fn capture_at(slot: &HubClient, directory: Vec<Value>, now: Instant) -> Self {
         let human_current = slot.human_observation_current(now);
         let capabilities = slot.capability_state();
+        let mut management = slot
+            .management
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        management.supported |= slot.local.is_some();
         Self {
             directory,
             inbox_override: None,
             inventory: InventorySample::default(),
+            management,
             // Credential rejection between the reads must not leave a current
             // Human observation on a frame that reports invalid authorization.
             human_current: human_current && capabilities.auth_valid(),
@@ -526,6 +529,13 @@ impl DaemonService {
             hub["established"] = json!(Self::established(slot));
             hub["action_authority"] = self.hub_authority(slot);
             hub["this_mac_human"] = self.this_mac_human(slot);
+            let managed = &sample.management;
+            hub["can_manage_trust"] = json!(
+                managed.supported && status == "connected" && sample.capabilities.auth_valid()
+            );
+            if let Some(device) = managed.devices.get(&self.host_id) {
+                hub["supports_remote_management"] = device["supports_remote_management"].clone();
+            }
             hub["user"] = slot.identity["owner_user"].clone();
             hub["principal_id"] = slot.identity["principal_id"].clone();
             hub["sub"] = slot.identity["sub"].clone();
@@ -1292,7 +1302,7 @@ impl DaemonService {
         let sessions = self.local_sessions(samples, &addresses)?;
         let (inventory, discovery) =
             self.discovery_rows(&sessions, settings["apps"].as_array().into_iter().flatten())?;
-        let (remote, online) = self.remote_listeners(&order, samples, &sessions, &addresses);
+        let online = self.directory_online_count(&order, samples);
         let fleet = self.fleet(
             &order,
             samples,
@@ -1315,12 +1325,13 @@ impl DaemonService {
                 hub
             })
             .collect();
-        let mut frame = json!({"op":"state","status":if sessions.is_empty(){"idle"}else{"active"},"hubs":enabled_hubs,"hub":self.config.default_hub,"listeners":sessions,"available":inventory.rows,"discovery":discovery,"my_remote_listeners":remote,"directory_online_count":online,"harnesses":harnesses,"settings":settings});
+        let mut frame = json!({"op":"state","status":if sessions.is_empty(){"idle"}else{"active"},"hubs":enabled_hubs,"hub":self.config.default_hub,"listeners":sessions,"available":inventory.rows,"discovery":discovery,"directory_online_count":online,"harnesses":harnesses,"settings":settings});
         frame["composer_reconcile_only"] = json!(true);
         frame["update"] = settings["update"].clone();
         frame["global_shortcut"] = settings["global_shortcut"].clone();
         frame["fleet"] = json!(fleet);
         frame["directory_revision"] = self.directory_invalidation(&order)?;
+        self.project_approvals(&mut frame, &order, samples);
         self.project_activity_from(&mut frame, &addresses, samples, None)?;
         Ok(frame)
     }
@@ -1337,7 +1348,7 @@ impl DaemonService {
             .filter(|row| self.slots.contains_key(string(row, "hub")))
             .collect();
         for row in &mut sessions {
-            self.project_local_session(row, addresses, &samples[string(row, "hub")].capabilities)?;
+            self.project_local_session(row, addresses, &samples[string(row, "hub")])?;
             if row["harness"] == "human" {
                 let directory = &samples[string(row, "hub")].directory;
                 if let Some(peer) = directory
@@ -1475,12 +1486,24 @@ impl DaemonService {
     /// Project one resolved Fleet node/device pair onto the companion wire.
     #[doc(hidden)]
     pub fn project_fleet_device(
+        entry: Value,
+        attachment: Value,
+        listen_mode: &str,
+        effective_host_name: &str,
+        auth_valid: bool,
+        _local_binding: bool,
+    ) -> Value {
+        let mut entry =
+            Self::fleet_device_fields(entry, attachment, listen_mode, effective_host_name);
+        entry["can_message"] = json!(agent_message_reachable(&entry, auth_valid));
+        entry
+    }
+
+    fn fleet_device_fields(
         mut entry: Value,
         mut attachment: Value,
         listen_mode: &str,
         effective_host_name: &str,
-        auth_valid: bool,
-        local_binding: bool,
     ) -> Value {
         let is_local = attachment["is_local"] == true;
         if is_local {
@@ -1492,10 +1515,6 @@ impl DaemonService {
         entry["availability"] = attachment["availability"].clone();
         entry["is_local"] = json!(is_local);
         entry["listen_mode"] = json!(listen_mode);
-        entry["can_message"] = json!(!is_local && entry["harness"] != "human" && auth_valid);
-        for key in ["can_pin", "can_rename", "can_stop", "can_set_scope"] {
-            entry[key] = json!(local_binding && entry[key] == true);
-        }
         entry["attachments"] = json!([attachment]);
         entry
     }
@@ -1536,6 +1555,10 @@ impl DaemonService {
                 entry["scoped_id"] = json!(scoped_id);
                 entry["user"] = row["owner_user"].clone();
                 entry["is_self_principal"] = json!(true);
+                entry["node_availability"] = row
+                    .get("node_availability")
+                    .cloned()
+                    .unwrap_or_else(|| json!(evaluate_node_lease(row, now)));
                 entry["display_address"] = json!(crate::core::identity::display_address(
                     hub,
                     &self.config.default_hub,
@@ -1548,16 +1571,11 @@ impl DaemonService {
                 }
                 entry
             };
-            let auth_valid = sample.capabilities.auth_valid();
-            let project_device = |entry, attachment, mode: &str, local_binding| {
-                Self::project_fleet_device(
-                    entry,
-                    attachment,
-                    mode,
-                    effective_host_name,
-                    auth_valid,
-                    local_binding,
-                )
+            let project_device = |entry, attachment, mode: &str| {
+                let mut entry =
+                    Self::fleet_device_fields(entry, attachment, mode, effective_host_name);
+                self.project_session_controls(&mut entry, sample);
+                entry
             };
             for row in &sample.directory {
                 if !principal_ids_equal(
@@ -1583,7 +1601,7 @@ impl DaemonService {
                         let common = common.get_or_insert_with(|| project_node(row));
                         devices.insert(
                             (node, host),
-                            project_device(common.clone(), attachment, mode, false),
+                            project_device(common.clone(), attachment, mode),
                         );
                     }
                 } else {
@@ -1603,7 +1621,6 @@ impl DaemonService {
                                 project_node(row),
                                 attachment,
                                 row["listen_mode"].as_str().unwrap_or("manual"),
-                                false,
                             ),
                         );
                     }
@@ -1617,20 +1634,24 @@ impl DaemonService {
                 // The local binding owns local capabilities even while the Hub is offline.
                 // Replace only its own device, not other hosts of the same Node.
                 let key = (string(row, "listener_id"), self.host_id.clone());
-                let mut attachment = devices
+                let attachment = devices
                     .remove(&key)
                     .map(|mut entry| entry["attachments"][0].take())
                     .unwrap_or_else(|| {
-                        device_attachment(row, &self.host_id, effective_host_name, "ACTIVE", true)
+                        device_attachment(
+                            row,
+                            &self.host_id,
+                            effective_host_name,
+                            string(row, "availability"),
+                            true,
+                        )
                     });
-                attachment["availability"] = json!("ACTIVE");
                 devices.insert(
                     key,
                     project_device(
                         project_node(row),
                         attachment,
                         row["listen_mode"].as_str().unwrap_or("manual"),
-                        true,
                     ),
                 );
             }
@@ -1639,14 +1660,11 @@ impl DaemonService {
         Ok(fleet)
     }
 
-    fn remote_listeners(
+    fn directory_online_count(
         &self,
         order: &[String],
         samples: &HashMap<&str, HubSample>,
-        sessions: &[Value],
-        addresses: &HashMap<&str, Vec<Value>>,
-    ) -> (Vec<Value>, usize) {
-        let mut remote = Vec::new();
+    ) -> usize {
         let mut online = HashSet::new();
         let now = now_ms();
         for hub in order {
@@ -1662,30 +1680,58 @@ impl DaemonService {
                 if row["scope"] == "self" && !own {
                     continue;
                 }
-                match crate::core::lease::evaluate_node_lease(row, now) {
-                    "ACTIVE" => {
-                        online.insert(string(row, "listener_id"));
-                    }
-                    "DISCONNECTED_RETAINED" => {}
-                    _ => continue,
-                }
-                if own
-                    && !sessions
-                        .iter()
-                        .any(|s| s["hub"] == *hub && s["listener_id"] == row["listener_id"])
-                {
-                    let display = crate::core::identity::display_address(
-                        hub,
-                        &self.config.default_hub,
-                        row,
-                        &addresses[hub.as_str()],
-                    );
-                    remote.push(self.peer_dto(hub, row, &display, sample));
+                if evaluate_node_lease(row, now) == "ACTIVE" {
+                    online.insert(string(row, "listener_id"));
                 }
             }
         }
-        (remote, online.len())
+        online.len()
     }
+
+    fn project_approvals(
+        &self,
+        frame: &mut Value,
+        order: &[String],
+        samples: &HashMap<&str, HubSample>,
+    ) {
+        let mut pending = Vec::new();
+        let mut recent = Vec::new();
+        for hub in order {
+            let Some(sample) = samples
+                .get(hub.as_str())
+                .filter(|sample| sample.capabilities.auth_valid())
+            else {
+                continue;
+            };
+            let slot = &self.slots[hub];
+            let now = slot.server_now();
+            for mut row in sample.management.approvals.iter().cloned() {
+                row["hub"] = json!(hub);
+                row["hub_authority"] = self.hub_authority(slot);
+                match row["settlement"]["decision_status"].as_str() {
+                    Some("pending")
+                        if row["settlement"]["expires_at_ms"]
+                            .as_u64()
+                            .is_some_and(|at| at <= now) =>
+                    {
+                        row["settlement"]["decision_status"] = json!("expired");
+                        recent.push(row);
+                    }
+                    Some("pending") => pending.push(row),
+                    Some("approved" | "denied" | "expired") => recent.push(row),
+                    _ => {}
+                }
+            }
+        }
+        frame["pending_approvals"] = json!(pending);
+        frame["recent_approvals"] = json!(recent);
+    }
+}
+
+fn agent_message_reachable(row: &Value, connected: bool) -> bool {
+    connected
+        && row["harness"] != "human"
+        && row.get("node_availability").unwrap_or(&row["availability"]) == "ACTIVE"
 }
 fn directory_availability(row: &Value, now: u64) -> (&'static str, Vec<&'static str>) {
     let clock = registration_now(row, now);
@@ -1831,7 +1877,8 @@ impl super::HubAccess {
             .filter_map(|a| a["display_name"].as_str())
             .collect::<Vec<_>>());
         result["attachments"] = json!(attachments);
-        self.project_session_controls(&mut result, &sample.capabilities);
+        result["availability"] = json!(evaluate_node_lease(row, now));
+        self.project_session_controls(&mut result, sample);
         if result["is_self_principal"] == true {
             if let Some(revision) = row["directory_kv_revision"].as_u64() {
                 result["scope_generation"] =
@@ -1856,10 +1903,34 @@ impl DaemonService {
         &self,
         row: &mut Value,
         addresses: &HashMap<&str, Vec<Value>>,
-        capabilities: &HubCapabilities,
+        sample: &HubSample,
     ) -> Result<(), String> {
+        let channel = format!("{}:{}", self.host_id, string(row, "harness"));
+        let now = now_ms();
+        let (availability, node_availability) = sample
+            .directory
+            .iter()
+            .find(|remote| {
+                remote["listener_id"] == row["listener_id"]
+                    && principal_ids_equal(
+                        string(remote, "principal_id"),
+                        string(row, "principal_id"),
+                    )
+                    && crate::core::registration::remote_matches_listener(remote, row, &channel)
+            })
+            .map_or(("ACTIVE", "ACTIVE"), |remote| {
+                let node = evaluate_node_lease(remote, now);
+                let device = remote["channels"].as_object().map_or(node, |channels| {
+                    channels.get(&channel).map_or("UNLISTENED", |route| {
+                        attachment_availability(route, registration_now(remote, now))
+                    })
+                });
+                (device, node)
+            });
         *row = project_fields(row, SESSION_FIELDS);
-        self.project_session_controls(row, capabilities);
+        row["availability"] = json!(availability);
+        row["node_availability"] = json!(node_availability);
+        self.project_session_controls(row, sample);
         row["custom_title"] = json!(self
             .state
             .custom_title(string(row, "harness"), string(row, "session_id"))?
@@ -1876,15 +1947,18 @@ impl DaemonService {
     }
 }
 impl super::HubAccess {
-    fn project_session_controls(&self, row: &mut Value, capabilities: &HubCapabilities) {
+    fn project_session_controls(&self, row: &mut Value, sample: &HubSample) {
         let slot = self.slots.get(string(row, "hub"));
         let own = slot.is_some_and(|slot| {
             crate::core::auth::principal_matches(string(row, "principal_id"), &slot.identity)
         }) || row["is_self_principal"] == true;
-        let local = self
-            .state
-            .listener(string(row, "hub"), string(row, "listener_id"))
-            .ok()
+        let local = (row["host_id"] == self.host_id)
+            .then(|| {
+                self.state
+                    .listener(string(row, "hub"), string(row, "listener_id"))
+                    .ok()
+                    .flatten()
+            })
             .flatten()
             .filter(|listener| {
                 listener["status"] == "ACTIVE"
@@ -1900,15 +1974,51 @@ impl super::HubAccess {
             row["listen_mode"] = listener["listen_mode"].clone();
             row["local_binding"] = crate::core::registration::binding_stamp(Some(listener));
         }
-        let local_controls = own && local.is_some() && row["harness"] != "human";
+        let connected =
+            sample.capabilities.auth_valid() && sample.capabilities.status() == "connected";
+        let supports_hub = sample.management.supported;
+        let device = sample.management.devices.get(string(row, "host_id"));
+        let supports_device =
+            device.is_some_and(|status| status["supports_remote_management"] == true);
+        let agent = row["harness"] != "human";
+        let local_controls = own && local.is_some();
+        let remote_node = own && supports_hub && connected;
+        let available = |row: &Value| {
+            matches!(
+                row["availability"].as_str(),
+                Some("ACTIVE" | "DISCONNECTED_RETAINED")
+            )
+        };
+        let host = string(row, "host_id");
+        let remote_attachment = remote_node
+            && !host.is_empty()
+            && row["attachments"]
+                .as_array()
+                .filter(|routes| !routes.is_empty())
+                .map_or_else(
+                    || available(row),
+                    |routes| {
+                        routes
+                            .iter()
+                            .any(|route| route["host_id"] == host && available(route))
+                    },
+                );
         row["is_self_principal"] = json!(own);
+        row["can_message"] = json!(agent_message_reachable(row, connected));
         row["can_set_scope"] = json!(
-            own && capabilities.auth_valid()
+            own && connected
                 && slot.is_some_and(|slot| configured_auth_mode(&slot.config) == Some("oidc"))
         );
-        row["can_pin"] = json!(local_controls);
-        row["can_rename"] = json!(local_controls);
-        row["can_stop"] = json!(local_controls);
+        row["can_pin"] = json!(agent && (local_controls || remote_attachment));
+        row["can_rename"] = json!(agent && connected && (local_controls || remote_node));
+        row["can_stop"] = json!(agent && (local_controls || remote_attachment));
+        row["can_manage_trust"] = json!(supports_hub && connected);
+        row["supports_remote_management"] = json!(supports_device);
+        row["device_can_manage"] =
+            json!(own && (row["host_id"] == self.host_id || (supports_device && connected)));
+        if let Some(status) = device.filter(|_| own && sample.capabilities.auth_valid()) {
+            row["device_control"] = status.clone();
+        }
     }
 
     fn project_human(&self, record: Option<&Value>, current: bool, can_set_scope: bool) -> Value {
@@ -2154,10 +2264,24 @@ impl DaemonService {
             .slots
             .iter()
             .map(|(name, slot)| {
+                let now = slot.server_now();
+                let managed = slot.management.lock().unwrap_or_else(|e| e.into_inner());
+                let expired = managed
+                    .approvals
+                    .iter()
+                    .filter(|row| {
+                        row["settlement"]["decision_status"] == "pending"
+                            && row["settlement"]["expires_at_ms"]
+                                .as_u64()
+                                .is_some_and(|at| at <= now)
+                    })
+                    .count();
                 json!([
                     name,
                     slot.event_revision(),
                     slot.directory_revision(),
+                    managed.projection_revision,
+                    expired,
                     slot.capabilities(),
                     self.mcp_health(name)
                         .map(|health| (health.enabled, &health.url))
@@ -2280,7 +2404,7 @@ impl DaemonService {
             "active"
         });
         let (order, configured, _) = self.hub_projection_config();
-        let (remote, online) = self.remote_listeners(&order, &samples, &sessions, &addresses);
+        let online = self.directory_online_count(&order, &samples);
         let fleet = self.fleet(
             &order,
             &samples,
@@ -2288,7 +2412,7 @@ impl DaemonService {
             &addresses,
             &self.host_name.current(),
         )?;
-        frame["my_remote_listeners"] = json!(remote);
+        self.project_approvals(&mut frame, &order, &samples);
         frame["directory_online_count"] = json!(online);
         frame["listeners"] = json!(sessions);
         let mut hubs = self.enabled_hubs(&order, &configured, &samples);

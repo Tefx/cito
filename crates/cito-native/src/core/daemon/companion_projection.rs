@@ -17,7 +17,10 @@ pub(super) fn correlate_receipt(
 ) {
     if let Some(error) = frame["error"].as_str() {
         let code = crate::core::http_boundary::coded_error(error).0;
-        if matches!(code, "STALE_GENERATION" | "CHANNEL_AUTHORITY_MISMATCH") {
+        if matches!(
+            code,
+            "STALE_GENERATION" | "CHANNEL_AUTHORITY_MISMATCH" | "CONTROL_REVISION_CONFLICT"
+        ) {
             frame["error_code"] = json!(code);
             if frame["committed"].is_null() {
                 frame["committed"] = json!(false);
@@ -46,6 +49,18 @@ pub(super) fn correlate_receipt(
     ] {
         if let Some(value) = action.get(key).filter(|v| v.is_string() || v.is_u64()) {
             target.insert(key.into(), value.clone());
+        }
+    }
+    if action["op"] == "control" {
+        let command = &action["command"];
+        for key in ["kind", "action", "host_id", "listener_id", "device"] {
+            if let Some(value) = command[key].as_str() {
+                target.insert(key.into(), json!(value));
+            }
+        }
+    } else if action["op"] == "approval_decide" {
+        if let Some(id) = action["approval_id"].as_str() {
+            target.insert("approval_id".into(), json!(id));
         }
     }
     if action["op"] == "set_human_device" && action["attach"].is_boolean() {
@@ -295,7 +310,7 @@ pub fn project_companion_frame(frame: &mut Value, process_home: &Path) {
         .to_owned();
         labels.node_presentation(row, &user);
     }
-    for key in ["my_remote_listeners", "peers", "fleet"] {
+    for key in ["peers", "fleet"] {
         for row in rows(frame, key) {
             let user = string(row, "user").to_owned();
             labels.node_presentation(row, &user);
