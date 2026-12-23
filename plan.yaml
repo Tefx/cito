@@ -97200,8 +97200,175 @@ phases:
     - plugins/telegram/native.rs
     - docs/DESIGN.md
     depends_on:
-    - v121.consolidate
+    - v121.fix-gate-1
     agent: gate-reviewer
+  - id: v121.fix-gate-1
+    name: 'Close All 6 v121.gate Blocking Findings (V121-01..V121-06) [REQUIRES_SKILL:
+      dse-closure]'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\nClose all 6 blocking findings from v121.gate (/tmp/cito-v121-gate.full-3f06f7e2.report.json,\
+      \ bound to git:3f06f7e255600803c79bf39f8b2fb2ed7ea272c2) in one unified single-owner\
+      \ repair pass across HubEngine, DaemonService, generic approval plugin seam,\
+      \ Telegram plugin, tests, and docs/DESIGN.md (keeping local state.sqlite strictly\
+      \ at PRAGMA user_version=7, hub.sqlite changes strictly additive, zero Telegram\
+      \ hardcoding in core/, and product version 0.33.0 unchanged):\n\n1. [V121-01\
+      \ | A1-LOCAL] Offline Auto-Listen is not a recoverable committed intent\n  \
+      \ - Refs: crates/cito-native/src/core/daemon/{discovery,enrollment}.rs, crates/cito-native/src/core/daemon/http_actions/registration.rs,\
+      \ crates/cito-native/src/core/state.rs, crates/cito-native/tests/support/daemon/config_and_hubs.rs.\n\
+      \   - Defect: Both This Mac Auto-Listen and Stop This Mac publish autoListen\
+      \ in config.json before separately queuing the CAS intent in SQLite. A crash\
+      \ or failed SQLite write leaves an unqueued offline edit that reconciliation\
+      \ neither submits nor repairs on reconnect at unchanged desired_revision.\n\
+      \   - Closure: Inject a queue-write failure or restart at the public action\
+      \ publication boundary; after reconnect the change must either have a recoverable,\
+      \ authority-bound CAS intent or not have been published as committed. A subsequent\
+      \ concurrent newer Hub edit must still win.\n\n2. [V121-02 | A1-LOCAL, C1-PROJ]\
+      \ Connection loss after Stop admission blocks an owned local retirement\n  \
+      \ - Refs: crates/cito-native/src/core/daemon/http_actions/{prepare,registration}.rs,\
+      \ crates/cito-native/src/core/daemon/hub_control.rs.\n   - Defect: When a Hub\
+      \ disconnects after the connection sample but before node_control completes,\
+      \ unlisten_session fails before committing local retirement or queuing detach,\
+      \ leaving the locally owned listener active even though can_stop was true.\n\
+      \   - Closure: Cut the Hub at the control RPC after observing can_stop for an\
+      \ exact local binding; assert local retirement commits with truthful pending\
+      \ cleanup, does not affect siblings, and cannot retire a replacement binding.\n\
+      \n3. [V121-03 | A3-OPS] Valid Hub-scoped rename to \"Agent\" is presented as\
+      \ a fallback\n   - Refs: crates/cito-native/src/core/hub/management.rs, crates/cito-native/src/core/daemon/{projection,companion_projection}.rs,\
+      \ crates/cito-native/src/core/registration.rs (and coupled hub/directory.rs,\
+      \ hub/rpc.rs, hub/storage.rs, transport.rs as needed).\n   - Defect: Managed\
+      \ rename sets the Hub title without explicit-title provenance; local projection\
+      \ derives custom_title solely from Hub-agnostic session_custom_titles, so renaming\
+      \ to \"Agent\" falls back to description/app label.\n   - Closure: Through real\
+      \ rename RPC + companion projection, show exact \"Agent\" on the selected Hub\
+      \ in listeners, peers, and Fleet while preserving the other Hub's title and\
+      \ leaving session_custom_titles unchanged; preserve per-Hub provenance across\
+      \ renew/rejoin.\n\n4. [V121-04 | A4-ROLLING, C1-PROJ] Legacy rollback in same\
+      \ device incarnation leaves management capability enabled\n   - Refs: crates/cito-native/src/core/hub/{rpc,management}.rs,\
+      \ crates/cito-native/src/core/registration.rs, crates/cito-native/src/core/daemon/poll.rs,\
+      \ crates/cito-native/tests/support/daemon/config_and_hubs.rs.\n   - Defect:\
+      \ Same-credential legacy attach & heartbeat omitting capability fields skip\
+      \ report processing on the new Hub, leaving supports_remote_management = true\
+      \ and allowing a pending Trust approval to commit and grant trust instead of\
+      \ settling as superseded.\n   - Closure: Drive a capable attachment through\
+      \ a same-generation/token legacy reattach + heartbeat without capability fields;\
+      \ Hub & remote Fleet must drop management capability, new control must return\
+      \ DEVICE_UPGRADE_REQUIRED (HTTP 400), pending approval must settle superseded\
+      \ without a grant, while current devices sending positive capability remain\
+      \ supported.\n\n5. [V121-05 | A5-SEAM, A5-TG, E-DESIGN-CORE] Approval handoff\
+      \ is recorded as external delivery and keyboard settlement\n   - Refs: crates/cito-native/src/core/hub/{management,worker,storage}.rs,\
+      \ crates/cito-native/src/core/hub_plugins.rs, plugins/telegram/native.rs, crates/cito-native/tests/support/daemon/human_and_channels.rs,\
+      \ crates/cito-native/tests/hub/channel.py, crates/cito-native/tests/support/telegram-api.py,\
+      \ docs/DESIGN.md.\n   - Defect: Generic Hub sets sent=1/notified=1 when writing\
+      \ the NDJSON frame, not upon delivery/keyboard-clear receipt; transient 503\
+      \ leaves the card uncleared with no retry; Hub+plugin restart with unchanged\
+      \ Primary loses in-memory Telegram message ID, leaving the card uncleared with\
+      \ notified=1; docs/DESIGN.md omits this behavior.\n   - Closure: Distinguish\
+      \ pipe handoff from usable card and terminal keyboard settlement via real plugin\
+      \ receipt/message-handle persistence (hub.sqlite additive field/column or opaque\
+      \ plugin-issued external handle returned to Hub so restarts with unchanged Primary\
+      \ clear pre-restart cards); retry transient send/edit failures (503); verify\
+      \ expiry or distinct Human settlement clears pre-restart card on unchanged Primary;\
+      \ preserve revoked-binding rejection, token redaction, and TG-04 isolation;\
+      \ align docs/DESIGN.md.\n\n6. [V121-06 | A5-SEAM, A5-TG] Approval update_id\
+      \ deduplication crosses unrelated external service identities\n   - Refs: crates/cito-native/src/core/hub/{storage,management,channel_config}.rs,\
+      \ plugins/telegram/native.rs.\n   - Defect: Approval dedup uses (plugin_id,\
+      \ update_id) alone and is not scoped/reset per service identity, so rotating\
+      \ to a different bot with overlapping numeric update_id rejects valid decisions\
+      \ as duplicates.\n   - Closure: Scope approval update dedup to external service/binding\
+      \ identity (or reset on service identity replacement); prove two valid cards\
+      \ across rotated service identities with the same update_id both settle once,\
+      \ while same-identity retransmissions remain deduplicated and revoked old cards\
+      \ remain invalid.\n\nBoundary:\n- allowed_paths: crates/cito-native/src/core/config.rs,\
+      \ crates/cito-native/src/core/state.rs, crates/cito-native/src/core/state_tests.rs,\
+      \ crates/cito-native/src/core/management.rs, crates/cito-native/src/core/plugins.rs,\
+      \ crates/cito-native/src/core/hub_plugins.rs, crates/cito-native/src/core/registration.rs,\
+      \ crates/cito-native/src/core/transport.rs, crates/cito-native/src/core/hub.rs,\
+      \ crates/cito-native/src/core/hub/storage.rs, crates/cito-native/src/core/hub/management.rs,\
+      \ crates/cito-native/src/core/hub/rpc.rs, crates/cito-native/src/core/hub/http.rs,\
+      \ crates/cito-native/src/core/hub/directory.rs, crates/cito-native/src/core/hub/worker.rs,\
+      \ crates/cito-native/src/core/hub/channels.rs, crates/cito-native/src/core/hub/channel_config.rs,\
+      \ crates/cito-native/src/core/hub/replies.rs, crates/cito-native/src/core/hub/regression_tests.rs,\
+      \ crates/cito-native/src/core/hub/resilience_tests.rs, crates/cito-native/src/core/daemon/mod.rs,\
+      \ crates/cito-native/src/core/daemon/discovery.rs, crates/cito-native/src/core/daemon/enrollment.rs,\
+      \ crates/cito-native/src/core/daemon/poll.rs, crates/cito-native/src/core/daemon/slots.rs,\
+      \ crates/cito-native/src/core/daemon/hub_control.rs, crates/cito-native/src/core/daemon/projection.rs,\
+      \ crates/cito-native/src/core/daemon/companion_projection.rs, crates/cito-native/src/core/daemon/http_actions.rs,\
+      \ crates/cito-native/src/core/daemon/http_actions/prepare.rs, crates/cito-native/src/core/daemon/http_actions/registration.rs,\
+      \ crates/cito-native/src/core/daemon/http_actions/receipts.rs, crates/cito-native/src/core/daemon/tests.rs,\
+      \ crates/cito-native/src/core/daemon/event_tests.rs, plugins/telegram/native.rs,\
+      \ crates/cito-native/tests/hub/cases.rs, crates/cito-native/tests/hub/hub_plugin_cases.rs,\
+      \ crates/cito-native/tests/hub/channel.py, crates/cito-native/tests/support/telegram-api.py,\
+      \ crates/cito-native/tests/support/daemon/config_and_hubs.rs, crates/cito-native/tests/support/daemon/human_and_channels.rs,\
+      \ crates/cito-native/tests/support/daemon/mod.rs, docs/DESIGN.md\n- blocked_paths:\
+      \ plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml, Cargo.lock,\
+      \ bin/**, plugins/*/bin/**, packaging/**, .github/**\n- Exclusions: Keep state.sqlite\
+      \ strictly at PRAGMA user_version=7; keep hub.sqlite schema changes strictly\
+      \ additive (CREATE TABLE IF NOT EXISTS / additive columns compatible with existing\
+      \ DBs); zero Telegram hardcoding in core/; do NOT modify src/macos/**, site/,\
+      \ tag v0.33.0, or bump versions from 0.33.0; do NOT touch ~/.cito/, running\
+      \ daemons, or /Applications/Cito.app. English-only, vendor-neutral examples.\n\
+      \nRecovery:\n- Resolve all 6 findings cohesively within this single-owner step;\
+      \ if an external contract contradiction blocks any item, pause and escalate\
+      \ with a minimal counterexample without weakening assertions or touching blocked_paths."
+    verification: cargo nextest run --locked --test native -E 'test(/hub|daemon|telegram|human_and_channels|config_and_hubs/)'
+      && cargo test --locked --workspace --lib && cargo test --locked -p cito-native
+      --bin cito-plugin-telegram && cargo clippy --workspace --all-targets -- -D warnings
+      && cargo fmt --all -- --check && git diff --check
+    evidence_template: '- Commit SHA & git diff --stat (0 blocked paths touched; version
+      strictly 0.33.0; state.sqlite PRAGMA user_version=7 unchanged)
+
+      - V121-01 (A1-LOCAL): <recoverable offline Auto-Listen / Stop publication +
+      injected failure/restart + concurrent newer Hub edit wins test receipt>
+
+      - V121-02 (A1-LOCAL, C1-PROJ): <mid-action Hub disconnect local Stop retirement
+      + sibling/replacement isolation test receipt>
+
+      - V121-03 (A3-OPS): <per-Hub explicit-title provenance for "Agent" in listeners/peers/Fleet
+      + other Hub & session_custom_titles preserved across renew/rejoin test receipt>
+
+      - V121-04 (A4-ROLLING, C1-PROJ): <same-incarnation legacy reattach+heartbeat
+      drops capability + DEVICE_UPGRADE_REQUIRED HTTP 400 + pending Trust superseded
+      without grant + capable device preserved test receipt>
+
+      - V121-05 (A5-SEAM, A5-TG, E-DESIGN-CORE): <real delivery/keyboard-settlement
+      receipts + opaque handle persistence across Hub+plugin restart on unchanged
+      Primary + 503 retry + expiry/external Human settlement + revoked-binding/redaction/TG-04
+      isolation + docs/DESIGN.md diff>
+
+      - V121-06 (A5-SEAM, A5-TG): <service-identity-scoped approval update_id dedup
+      across rotated bots + same-identity dedup + revoked old card invalid test receipt>
+
+      - Verification commands & exits: nextest hub/daemon/telegram cone, cargo test
+      --workspace --lib, cito-plugin-telegram bin tests, cargo clippy --workspace
+      --all-targets -- -D warnings, cargo fmt --all -- --check, git diff --check;
+      gaps (if any).'
+    refs:
+    - crates/cito-native/src/core/daemon/discovery.rs
+    - crates/cito-native/src/core/daemon/enrollment.rs
+    - crates/cito-native/src/core/daemon/http_actions/prepare.rs
+    - crates/cito-native/src/core/daemon/http_actions/registration.rs
+    - crates/cito-native/src/core/daemon/hub_control.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/companion_projection.rs
+    - crates/cito-native/src/core/daemon/poll.rs
+    - crates/cito-native/src/core/registration.rs
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/hub/management.rs
+    - crates/cito-native/src/core/hub/rpc.rs
+    - crates/cito-native/src/core/hub/storage.rs
+    - crates/cito-native/src/core/hub/worker.rs
+    - crates/cito-native/src/core/hub/channel_config.rs
+    - crates/cito-native/src/core/hub_plugins.rs
+    - plugins/telegram/native.rs
+    - crates/cito-native/tests/hub/channel.py
+    - crates/cito-native/tests/support/telegram-api.py
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    - docs/DESIGN.md
+    depends_on:
+    - v121.consolidate
+    agent: senior-engineer
 - id: v122
   name: 'V122 First-Class MCP/CLI/Pi Surfaces, Native macOS AppKit UI/UX Overhaul,
     Anti-Spoofed Approvals, Docs Sync & Full-Stack Acceptance [REQUIRES_SKILL: dse-closure]'
