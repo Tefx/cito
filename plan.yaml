@@ -97046,7 +97046,7 @@ phases:
   - id: v121.consolidate
     name: 'Wave 3: v121 Integration Consolidation, Bidirectional Mixed-Version Tests
       & Core DESIGN.md Sync'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -97117,6 +97117,52 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-23T13:02:25.730010Z'
+    done_at: '2026-12-23T13:38:19.582044+00:00'
+    evidence: 'Integrated commit c5502a9d712c1781572d60b212f05155136df45d on main
+      (cumulative from cdb16197: 13 files, +670/-79; includes initial consolidation
+      56843813 + senior-engineer repair c5502a9d; worktree removed, RECLAIMED_KB=3489644,
+      CodeGraph synced 12 files / 648 nodes). Blocked paths untouched (version 0.33.0,
+      state.sqlite user_version=7). Zero cli_human_device callers remain across crates/
+      and src/.
+
+      Defects closed (zero weakened assertions, zero Swift edits):
+
+      1. activity_reply_requires_a_bound_human_sender: share listen_receipt between
+      Human and agent registration so Human listen preserves scoped IDs/display address/trust.
+
+      2. pin_stop_and_auto_listen_settle_through_the_real_daemon_with_semantic_a:
+      explicit Listen transactionally restores manual mode for the selected attachment
+      (including when no stop fence exists).
+
+      3. agent_registration_reuses_only_live_hub_bindings: pin generation only for
+      active siblings and defer expired-route pruning to Hub after admission.
+
+      4. DEVICE_UPGRADE_REQUIRED (HTTP 400): wired at single control authority, direct-control
+      capability checks, remote affordance gating, superseded approval settlement
+      when capability disappears, and docs/DESIGN.md.
+
+      Verification (all exit 0):
+
+      - cargo nextest run --locked --test native -E ''test(/hub|daemon|telegram|human_and_channels|config_and_hubs/)''
+      -> 395 passed, 0 failed, 378 excluded
+
+      - cargo test --locked --workspace --lib -> 884 passed, 0 failed, 7 ignored
+
+      - cargo test --locked -p cito-native --bin cito-plugin-telegram -> 41 passed,
+      0 failed
+
+      - cargo clippy --workspace --all-targets -- -D warnings -> 0 warnings
+
+      - cargo fmt --all -- --check -> exit 0
+
+      - git diff --check -> exit 0
+
+      Logs: /tmp/cito-v121-consolidate-fix-{target-lib,target-native,native,lib,telegram,clippy,fmt}.log.
+
+      Gaps for v121.gate: mixed-version verification uses real Hub+daemon with legacy
+      wire shapes rather than a historical release binary; Swift ''Upgrade Hub'' copy
+      stays in v122; stopped hosted listener with lost/missing cloud_binding_proof
+      fails closed with no Human recovery RPC yet.'
   - id: v121.gate
     name: v121 Independent FULL Gate
     status: pending
