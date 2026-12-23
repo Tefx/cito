@@ -97205,7 +97205,7 @@ phases:
   - id: v121.fix-gate-1
     name: 'Close All 6 v121.gate Blocking Findings (V121-01..V121-06) [REQUIRES_SKILL:
       dse-closure]'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\nClose all 6 blocking findings from v121.gate (/tmp/cito-v121-gate.full-3f06f7e2.report.json,\
       \ bound to git:3f06f7e255600803c79bf39f8b2fb2ed7ea272c2) in one unified single-owner\
@@ -97369,6 +97369,8 @@ phases:
     depends_on:
     - v121.consolidate
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-23T13:55:54.372485Z'
 - id: v122
   name: 'V122 First-Class MCP/CLI/Pi Surfaces, Native macOS AppKit UI/UX Overhaul,
     Anti-Spoofed Approvals, Docs Sync & Full-Stack Acceptance [REQUIRES_SKILL: dse-closure]'
