@@ -98176,7 +98176,7 @@ phases:
   - id: v122.consolidate
     name: 'Wave 3B: Docs Amendment Ledger (EXPERIENCE.md & DESIGN.md) & Full-Workspace
       Consolidation Barrier'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [E-DOCS] docs/EXPERIENCE.md & docs/DESIGN.md: apply the complete\
       \ Docs Amendment Ledger so specs and E2E contracts match shipped code 100%:\n\
@@ -98225,6 +98225,40 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-23T19:01:00.094021Z'
+    done_at: '2026-12-23T19:50:28.607106+00:00'
+    evidence: 'Integrated both docs commit 052e83f764d6851f41142b9c7227523821e91d12
+      (docs/DESIGN.md + docs/EXPERIENCE.md, +52/-34, zero retired-control references,
+      PRAGMA user_version = 7 preserved) and Option-A consolidation fix commit e79eac5ace5dc3ee2987314d1382f91f214a2561
+      (mcp_and_inbox.rs:6853 per-Hub rename + site/docs/architecture.html authorized
+      by Personal:sig_764eb438db9e4a69997dffc6c8745726, +111/-25, version stays 0.33.0,
+      zero push / pages.yml / tag changes). Worktrees removed (RECLAIMED_KB=2526492
+      + 1543804), CodeGraph synced.
+
+      Full-workspace verification barrier:
+
+      - NEXTEST_TEST_THREADS=6 cargo nextest run --locked --test native (unfiltered,
+      zero added exclusions): 784 passed, 0 failed, 6 pre-existing ignored, exit 0
+      (note: first full run exited 100 at 783/784 on unchanged app_check_pending_uses_checking_label_and_accessibility;
+      passed in isolation and in clean unfiltered rerun with zero code change).
+
+      - node --test crates/cito-native/tests/support/site-clipboard.mjs: 41/41 passed,
+      exit 0 (all 110 published path/ID pairs preserved).
+
+      - cargo test --locked --workspace --lib: 891 passed, 0 failed, 7 ignored, 70s,
+      exit 0 (/tmp/cito-v122-consolidate-lib.log).
+
+      - cargo clippy --workspace --all-targets -- -D warnings: exit 0 (/tmp/cito-v122-consolidate-clippy.log).
+
+      - node crates/cito-native/tests/support/pi-bridge.mjs: 1 passed, exit 0 (/tmp/cito-v122-consolidate-pi.log).
+
+      - Optimized headless Swift (cargo check --locked --tests -p cito-native) + shipping
+      swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 (no CITO_HEADLESS_ORACLE):
+      both exit 0.
+
+      - cargo fmt --all -- --check && git diff --check: both exit 0.
+
+      Environment-gated gap disclosed honestly: ignored live unlocked-desktop 1s approval-clock
+      test remains unrun (Mac locked/occluded; hidden-window timer quiescence proven).'
   - id: v122.verify-public-contracts
     name: 'Wave 4 (Peer): Black-Box Public Contract Verification (CLI, Local MCP &
       Hosted /mcp)'
