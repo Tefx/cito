@@ -98376,7 +98376,7 @@ phases:
   - id: v122.seam-closure
     name: 'Wave 3A.5: Rust ↔ Swift Wire Seam Closure (ApprovalView Metadata, Remote
       Hub Policy/Grants & Remote DeviceStopSnapshot) [REQUIRES_SKILL: dse-closure]'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -98486,3 +98486,48 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-23T18:25:55.817097Z'
+    done_at: '2026-12-23T19:00:46.424550+00:00'
+    evidence: 'Integrated commit ec9b79e4976df4418cf4b59b7cc8d25a7483f193 on main
+      (fast-forward from b1b23cd0; worktree removed, RECLAIMED_KB=3557072, CodeGraph
+      synced 19 files / 2,416 nodes). 19 files changed (+736/-133), blocked paths
+      untouched, version 0.33.0.
+
+      Closed all 3 coupled Rust <-> Swift wire seams:
+
+      - SEAM-1 (ApprovalView metadata): Hub captures verified requester metadata +
+      optional reason (hub/management.rs:1117,1285), daemon preserves (daemon/enrollment.rs:12),
+      both Inbox and Menu render sanitized requester + isolated untrusted note box
+      (ApprovalCardView.swift:68); metadata-only changes invalidate cached Inbox cards.
+
+      - SEAM-2 (Management summary & partial Revoke All): shared live-grant count
+      across embedded & remote Hubs (hub/management.rs:1751), cached in ManagementObservation
+      without projection-time RPC or read pruning (daemon/projection.rs:543); SQLite-triggered
+      mid-sequence revoke failure verified partial receipt ''Revoked 1. 1 remaining
+      at last confirmation.''
+
+      - SEAM-3 (Remote DeviceStopSnapshot): Hub-owned binding stamps (hub/management.rs:682,691),
+      Menu builds exact remote snapshot (UIPrimitives.swift:167, MenuSurface.swift:1784),
+      Hub revalidates reviewed pre-image transactionally and disables Auto-Listen
+      atomically (hub/management.rs:1257); tests cover same-count replacement, stale
+      rejection, legacy omission, cancel, idempotency, and other devices untouched.
+
+      Verification:
+
+      - cargo test --locked --workspace --lib -- event_tests hub::regression_tests
+      daemon::tests -> 263 passed, 0 failed, 635 filtered, exit 0
+
+      - NEXTEST_TEST_THREADS=6 cargo nextest run --locked --test native -E ''test(/ui::menu|ui::directory|ui::settings_hubs|ui::capabilities|ui::oracle_e2e/)''
+      -> 275 passed, 0 failed, 515 skipped, 280.458s, exit 0
+
+      - cargo check --locked --tests -p cito-native -> exit 0
+
+      - Shipping swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 (no CITO_HEADLESS_ORACLE)
+      -> exit 0
+
+      - cargo clippy --workspace --all-targets -- -D warnings -> exit 0
+
+      - cargo fmt --all -- --check && git diff --check && git diff --cached --check
+      -> exit 0
+
+      Gaps: full unfiltered workspace suite (next in v122.consolidate) and separately
+      installed historical Hub binary live check remain unverified.'
