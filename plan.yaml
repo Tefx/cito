@@ -97585,7 +97585,7 @@ phases:
   - id: v122.mcp-and-pi
     name: 'Wave 1A: First-Class MCP Tools (Local & Hosted /mcp), Schema Validation
       & Pi Bridge Closure'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -97666,6 +97666,33 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-23T15:06:56.809385Z'
+    done_at: '2026-12-23T15:37:10.945557+00:00'
+    evidence: 'Integrated commit 29b6311a9197cd0489b5ff4ee874cd98b32bab16 on main
+      (rebased cleanly from 93e80006eb6b7c3238e991bb6ff6833059ff98e6 onto a00f0e22;
+      worktree removed, RECLAIMED_KB=3339796, CodeGraph synced 10 files / 636 nodes).
+      11 files changed (+1328/-64); authorized expansion added core/hub/management.rs
+      & core/hub/rpc.rs for caller-scoped read-only agent inventory RPC and decide()
+      requester wake signal. Blocked paths & src/macos untouched, version 0.33.0.
+
+      Verification (all exit 0):
+
+      - core::mcp_protocol -> 13 passed
+
+      - mcp_and_inbox|hub::cases (nextest) -> 81 passed
+
+      - core::hub::tests:: -> 105 passed, 1 ignored
+
+      - approval (lib) -> 2 passed
+
+      - node crates/cito-native/tests/support/pi-bridge.mjs -> 1 passed
+
+      - cargo clippy --workspace --all-targets -- -D warnings -> clean
+
+      - fmt & git diff --check -> clean
+
+      Follow-up: updating sibling-owned config_and_hubs.rs:1023 (6->9), :3330 (7->10),
+      :3331 (poll index 6->9 / by name) now alongside the 4 macos-foundation Producer->Consumer
+      wire fields. Hosted management tested over real Token HTTP (not live OIDC deployment).'
   - id: v122.cli-parity
     name: 'Wave 1B: First-Class CLI Parity (devices, scope, pin/unpin, auto-listen,
       grant, approvals & Exit Code 2)'
