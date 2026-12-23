@@ -65,6 +65,10 @@ extension Companion {
         // Hub saves can resolve a new canonical profile name at commit.
         if pending.op == "setup_save_hub" { submitted.hub = nil }
         if frame.target?.agrees(with: submitted) == false { return false }
+        if ManagementOperation(rawValue: pending.op) != nil, !frame.failed {
+            guard let target = frame.target, target.hub == pending.hub,
+                  target.managementSubject == submitted.managementSubject, target.action == submitted.action else { return false }
+        }
         guard let target = pending.bannerOwner.control else { return true }
         let authority = frame.authority_changed == true ? frame.origin_authority : frame.receipt_authority
         if pending.op == "set_human_device", !frame.failed, frame.target?.attach != submitted.attach { return false }
@@ -150,12 +154,56 @@ extension Companion {
         }
     }
 
+    private func settleManagementReceipt(_ frame: ReceiptEnvelope, pending: PendingControl,
+                                         operation: ManagementOperation) {
+        guard let request = frame.request_id, let authority = pending.expectedAuthority,
+              frame.authority_changed != true, managementHub(pending.hub)?.action_authority == authority else { return }
+        var state = hubManagement[pending.hub].flatMap { $0.authority == authority ? $0 : nil }
+            ?? HubManagementState(authority: authority)
+        var validPayload = false
+        var settlement: SettlementStatus?
+        if !frame.failed && frame.ok == true {
+            switch operation {
+            case .control, .approvalDecide:
+                if let status = frame.settlement,
+                   operation == .control || status.approval_id == pending.submitted.approval_id {
+                    settlement = status
+                    validPayload = true
+                }
+            case .managementPolicy:
+                if let policy = frame.policy, let domain = frame.trust_domain {
+                    state.policy = policy
+                    state.trustDomain = domain
+                    validPayload = true
+                }
+            case .sessionGrants:
+                if let policy = frame.policy, let grants = frame.grants {
+                    state.policy = policy
+                    state.grants = grants
+                    validPayload = true
+                }
+            }
+        }
+        let message = validPayload ? nil : frame.error ?? "No usable confirmation was received. Refresh before retrying."
+        // An accepted decision can still be denied or superseded. Only the
+        // settlement's execution status describes whether it executed.
+        state.latestReceipt = .init(requestID: request, operation: operation, ok: frame.ok == true,
+            committed: frame.committed, outcomeUnknown: frame.outcome_unknown == true || (!validPayload && frame.committed != false),
+            settlement: settlement, error: message, advisory: frame.advisoryText)
+        hubManagement[pending.hub] = state
+        updateActionBanner(message ?? frame.advisoryText, owner: pending.bannerOwner, advisory: message == nil)
+    }
+
     // A projection may be missing, stale, or malformed. Only the correlated
     // receipt owns settlement; projected settings still reconcile saved fields.
     @discardableResult
     func settleReceipt(_ receipt: ReceiptEnvelope, pending: PendingControl?, frame: Frame? = nil,
                                projectionUnavailable: Bool = false) -> Bool {
         let operation = receipt.operation ?? pending?.op ?? receipt.op
+        if let pending, let management = ManagementOperation(rawValue: pending.op) {
+            settleManagementReceipt(receipt, pending: pending, operation: management)
+            return true
+        }
         let failed = receipt.failed
         let succeeded = !failed && (receipt.ok == true || receipt.committed == true)
         let warning = receipt.advisoryText

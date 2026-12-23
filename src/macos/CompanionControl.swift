@@ -1,5 +1,94 @@
 import AppKit
 
+enum ManagementOperation: String, CaseIterable {
+    case control, approvalDecide = "approval_decide", managementPolicy = "management_policy", sessionGrants = "session_grants"
+}
+
+enum ControlBindingExpectation {
+    case absent, bound(LocalBinding)
+
+    var wireValue: Any {
+        switch self {
+        case .absent: return NSNull()
+        case .bound(let binding): return binding.wireValue
+        }
+    }
+}
+
+extension Companion {
+    func managementHub(_ hub: String) -> Hub? {
+        guard settings?.hubs.first(where: { $0.name == hub })?.enabled != false,
+              let row = hubs.first(where: { $0.name == hub }) ?? controlHub(hub), row.enabled else { return nil }
+        return row
+    }
+
+    func isManagementPending(_ operation: ManagementOperation, authority: ChannelAuthority,
+                             subject: ManagementSubject? = nil) -> Bool {
+        pendingControls.values.contains {
+            $0.op == operation.rawValue && $0.expectedAuthority == authority && $0.submitted.managementSubject == subject
+        }
+    }
+
+    /// The caller supplies the authority and binding displayed at action ingress.
+    /// Only Set Auto-Listen accepts a policy CAS revision on the current wire.
+    @discardableResult
+    func emitControl(_ command: ControlCommand, authority: ChannelAuthority,
+                     expectedBinding: ControlBindingExpectation? = nil, expectedRevision: Int64? = nil,
+                     idempotencyKey: String? = nil, requestID: String = UUID().uuidString,
+                     from surface: ActionSurface) -> String? {
+        if case .attachment(_, let host, _) = command, host?.isEmpty != false { return nil }
+        if let expectedRevision {
+            guard case .device(_, .setAutoListen) = command, expectedRevision >= 0 else { return nil }
+        }
+        guard let data = try? JSONEncoder().encode(command),
+              let wire = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        var fields: [String: Any] = ["command": wire]
+        fields["expected_binding"] = expectedBinding?.wireValue
+        fields["expected_revision"] = expectedRevision
+        fields["idempotency_key"] = idempotencyKey
+        return emitManagement(.control, fields: fields, authority: authority, requestID: requestID, from: surface)
+    }
+
+    @discardableResult
+    func decideApproval(_ approval: ManagementApproval, decision: ApprovalDecision,
+                        from surface: ActionSurface) -> String? {
+        guard pendingApprovals.contains(approval), approval.settlement.expiresAt > Date() else { return nil }
+        return emitManagement(.approvalDecide,
+            fields: ["approval_id": approval.settlement.approval_id, "decision": decision.rawValue],
+            authority: approval.hub_authority, from: surface)
+    }
+
+    @discardableResult
+    func requestManagementPolicy(authority: ChannelAuthority, policy: ManagementPolicy? = nil,
+                                 from surface: ActionSurface = .settings) -> String? {
+        var fields: [String: Any] = [:]
+        fields["policy"] = policy?.rawValue
+        return emitManagement(.managementPolicy, fields: fields, authority: authority, from: surface)
+    }
+
+    @discardableResult
+    func requestSessionGrants(authority: ChannelAuthority, revokeGrantID: String? = nil,
+                              from surface: ActionSurface = .settings) -> String? {
+        var fields: [String: Any] = [:]
+        fields["revoke_grant_id"] = revokeGrantID
+        return emitManagement(.sessionGrants, fields: fields, authority: authority, from: surface)
+    }
+
+    private func emitManagement(_ operation: ManagementOperation, fields: [String: Any], authority: ChannelAuthority,
+                                requestID: String = UUID().uuidString, from surface: ActionSurface) -> String? {
+        guard !requestID.isEmpty, !awaitsReceipt(requestID), let hub = authority.hub, authority.instance != nil,
+              let row = managementHub(hub), row.action_authority == authority,
+              operation == .control || row.can_manage_trust == true else { return nil }
+        var action = fields
+        action["op"] = operation.rawValue
+        action["hub"] = hub
+        action["request_id"] = requestID
+        action["expected_authority"] = authority.wireValue
+        emit(action, from: surface)
+        return pendingControls[requestID] == nil ? nil : requestID
+    }
+}
+
 extension Companion {
     func changedHubAuthorities(from old: [Hub], to new: [Hub], live: Bool = false) -> Set<String> {
         Set(old.compactMap { hub in
@@ -24,6 +113,15 @@ extension Companion {
             return "Hub settings changed while editing. Cancel and reopen the Hub to review the changes."
         }
         return nil
+    }
+
+    func invalidateManagementAuthority(_ hub: String) {
+        approvalProjection.invalidate(hub: hub)
+        hubManagement.removeValue(forKey: hub)
+        for (request, pending) in pendingControls where pending.hub == hub && ManagementOperation(rawValue: pending.op) != nil {
+            pendingControls.removeValue(forKey: request)
+            receiptTimers.removeValue(forKey: request)?.invalidate()
+        }
     }
 
     func invalidateHubAuthority(_ hub: String, replacement: Hub?) {
@@ -64,6 +162,7 @@ extension Companion {
         invalidateMenuAuthority(hub)
         invalidateDirectoryAuthority(hub)
         fleet.removeAll { $0.hub == hub }
+        invalidateManagementAuthority(hub)
         for target in feedback.deadlines(for: .menuCopy).keys {
             feedback.expire(.init(.menuCopy, target, authority: hub))
         }
@@ -107,7 +206,7 @@ extension Companion {
     static let hubSignInActions = ["login", "sign_in", "switch_account"]
     static let sessionControlOps = ["listen_session", "unlisten_session", "rename_session", "set_scope", "set_listen_mode"]
     static let updateOps = ["check_for_updates", "install_update"]
-    static let trackedOps = channelControlOps + hubOrderOps + updateOps + ["set_host_hub", "set_human_device", "human_inbox_update", "unlisten_all", "setup_apply", "setup_remove_app", "setup_remove_hub", "set_scope", "set_auto_listen", "unlisten_session", "set_listen_mode", "rename_session", "hub_action", "setup_toggle_hub", "set_launch_at_login", "setup_disconnect_all", "listen_session", "setup_save_hub", "paste_hub_invite", "set_global_shortcut"]
+    static let trackedOps = channelControlOps + hubOrderOps + updateOps + ManagementOperation.allCases.map(\.rawValue) + ["set_host_hub", "set_human_device", "human_inbox_update", "unlisten_all", "setup_apply", "setup_remove_app", "setup_remove_hub", "set_scope", "set_auto_listen", "unlisten_session", "set_listen_mode", "rename_session", "hub_action", "setup_toggle_hub", "set_launch_at_login", "setup_disconnect_all", "listen_session", "setup_save_hub", "paste_hub_invite", "set_global_shortcut"]
 
     func awaitsReceipt(_ request: String) -> Bool {
         if case .pending(let owner, _) = hostNameEditor.settlement, owner.requestID == request { return true }
@@ -284,8 +383,15 @@ extension Companion {
             if !hub.isEmpty { submitted.hub = hub }
             let objectSpelling = operation == "setup_save_hub" && hub.isEmpty ? hubForm.effectiveURL : bannerTarget
             let targetIdentity = controlTarget(operation, hub: hub, target: objectSpelling, submitted: submitted)
-            guard !pendingControls.values.contains(where: { $0.bannerOwner.control == targetIdentity ||
-                (targetIdentity.object == .signIn && $0.hub == hub && $0.bannerOwner.control?.object == .signIn) }) else {
+            let management = ManagementOperation(rawValue: operation)
+            guard !pendingControls.values.contains(where: { pending in
+                if management != nil {
+                    return pending.op == operation && pending.hub == hub &&
+                        pending.submitted.managementSubject == submitted.managementSubject
+                }
+                return pending.bannerOwner.control == targetIdentity ||
+                    (targetIdentity.object == .signIn && pending.hub == hub && pending.bannerOwner.control?.object == .signIn)
+            }) else {
                 if hubForm.draft.pendingSave?.requestId == request {
                     hubForm.draft.pendingSave = nil
                     hubForm.error = .init("A save for this Hub is already pending.")
@@ -384,7 +490,8 @@ extension Companion {
            (tracked.contains(operation) && !isParsePreview) || directoryActionOps.contains(operation) || ["send_signal", "set_host_name", "paste_hub_invite"].contains(operation) {
             scheduleReceiptExpiry(request: request, operation: operation)
         }
-        let directoryRequest = (Self.directoryQueryOps.contains(operation) || directoryActionOps.contains(operation))
+        let directoryRequest = (Self.directoryQueryOps.contains(operation) || directoryActionOps.contains(operation) ||
+            ManagementOperation(rawValue: operation) != nil)
             ? outgoing["request_id"] as? String : nil
         writeFrame(data + Data([10]), directoryRequest: directoryRequest)
     }

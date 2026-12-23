@@ -118,6 +118,47 @@ struct DirectoryQueryAttempt {
     }
 }
 
+// Approvals are a separate control stream, not Activity rows or bulk selections.
+struct ApprovalProjection: Equatable {
+    private(set) var pending: [ManagementApproval] = []
+    private(set) var recent: [ManagementApproval] = []
+
+    mutating func apply(pending: [ManagementApproval]?, recent: [ManagementApproval]?, hubs: [Hub]) {
+        let authorities = Set(hubs.lazy.filter(\.enabled).compactMap(\.action_authority))
+        func current(_ rows: [ManagementApproval]) -> [ManagementApproval] {
+            rows.filter { $0.hub == $0.hub_authority.hub && authorities.contains($0.hub_authority) }
+        }
+        self.pending = current(pending ?? self.pending).filter { $0.settlement.decision_status == .pending }
+        self.recent = current(recent ?? self.recent).filter {
+            switch $0.settlement.decision_status {
+            case .approved, .denied, .expired: return true
+            case .pending, .notRequired: return false
+            }
+        }
+    }
+
+    mutating func invalidate(hub: String) {
+        pending.removeAll { $0.hub == hub }
+        recent.removeAll { $0.hub == hub }
+    }
+}
+
+struct HubManagementState: Equatable {
+    let authority: ChannelAuthority
+    var policy: ManagementPolicy?
+    var trustDomain: ManagementTrustDomain?
+    var grants: [SessionGrant]?
+    var latestReceipt: ManagementReceipt?
+}
+
+struct ManagementReceipt: Equatable {
+    let requestID: String
+    let operation: ManagementOperation
+    let ok: Bool, committed: Bool?, outcomeUnknown: Bool
+    let settlement: SettlementStatus?
+    let error: String?, advisory: String?
+}
+
 struct ActivityProjection {
     var scopeRevision: Int?
     var visit: Int?

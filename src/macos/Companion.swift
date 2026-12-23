@@ -142,6 +142,14 @@ final class Companion: NSObject, NSSearchFieldDelegate, NSTextFieldDelegate, NSW
     var scopedDirectoryOnlineCount = 0
     var directoryMatchedCount = 0
     var unreadCount = 0
+    // Posted after a received frame settles management state. Observers can
+    // update management controls without touching the message reader.
+    static let managementDidChange = Notification.Name("CitoCompanionManagementDidChange")
+    var approvalProjection = ApprovalProjection()
+    var pendingApprovals: [ManagementApproval] { approvalProjection.pending }
+    var recentApprovals: [ManagementApproval] { approvalProjection.recent }
+    var pendingApprovalCount: Int { pendingApprovals.count }
+    var hubManagement: [String: HubManagementState] = [:]
     var workspaceNavigation = WorkspaceNavigation()
     var activityProjection = ActivityProjection()
     var activityFilteredItems: [ActivityItem] = []

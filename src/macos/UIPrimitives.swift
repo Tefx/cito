@@ -26,6 +26,20 @@ extension NSMenu {
     }
 }
 
+/// Present untrusted text as a single line without preserving bidi formatting
+/// or allowing control characters to inject new UI rows.
+func singleLineDisplayText(_ raw: String) -> String {
+    var clean = String.UnicodeScalarView()
+    for scalar in raw.unicodeScalars {
+        if CharacterSet.newlines.contains(scalar) || scalar == "\t" {
+            if clean.last != " " { clean.append(" ") }
+        } else if !CharacterSet.controlCharacters.contains(scalar) {
+            clean.append(scalar)
+        }
+    }
+    return String(clean).trimmedWhitespace
+}
+
 func safeHTTPSURL(_ raw: String?) -> URL? {
     guard let raw, let url = URL(string: raw), url.scheme?.lowercased() == "https",
           let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else { return nil }
@@ -127,6 +141,30 @@ final class ConfirmationSheet {
     }
 }
 
+/// An exact pre-image, not a count or a display label. Build it from current
+/// authority-owned records; an unknown incarnation is not a valid snapshot.
+struct DeviceStopSnapshot: Equatable {
+    enum Incarnation: Hashable {
+        case local(LocalBinding)
+        case remote(OpaqueString)
+    }
+    struct Attachment: Hashable {
+        @OpaqueString var listenerID: String
+        let incarnation: Incarnation
+    }
+    struct AutoListen: Equatable {
+        let enabled: Bool?
+        let desiredRevision: Int64?
+        let stopAllRevision: Int64?
+    }
+
+    let authority: ChannelAuthority
+    @OpaqueString var hostID: String
+    let deviceIncarnation: Incarnation
+    let affected: Set<Attachment>
+    let autoListen: AutoListen
+}
+
 private enum ConfirmationButton: String {
     case cancel = "confirmation_cancel"
     case accept = "confirmation_accept"
@@ -135,6 +173,23 @@ private enum ConfirmationButton: String {
 }
 
 extension Companion {
+    /// Use a stable parent window, not transient popover contents. A stale
+    /// snapshot cancels on refresh and is also checked at acceptance.
+    func confirmStopAll(on parent: NSWindow, from invoker: NSView? = nil, deviceName: String,
+                        snapshot: DeviceStopSnapshot, current: @escaping () -> DeviceStopSnapshot?,
+                        showStaleNotice: @escaping () -> Void, perform: @escaping (DeviceStopSnapshot) -> Void) {
+        let name = singleLineDisplayText(deviceName)
+        let device = name.isEmpty ? "this device" : name
+        let count = snapshot.affected.count
+        let detail = "This turns off Auto-Listen on \(device) and stops \(count) \(count == 1 ? "session" : "sessions") on that device. Other devices are unchanged."
+        let alert = makeConfirmationAlert(title: "Stop All Sessions on \(device)?", detail: detail,
+                                          confirm: "Stop All", destructive: true)
+        presentConfirmationSheet(alert, over: parent, from: invoker,
+                                 binding: .init(isCurrent: { current() == snapshot }, showStaleNotice: showStaleNotice)) { accepted in
+            if accepted { perform(snapshot) }
+        }
+    }
+
     func makeConfirmationAlert(title: String, detail: String, confirm: String, destructive: Bool) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = destructive ? .warning : .informational
@@ -978,6 +1033,7 @@ final class MenuControl: NSControl {
     func invalidatePress() { gestureToken &+= 1; isPressed = false }
     var style: Style = .neutral { didSet { layoutContents(); applyVisualState() } }
     var normalColor: NSColor = .labelColor { didSet { applyVisualState() } }
+    var outlineColor: NSColor? { didSet { applyVisualState() } }
     var reservedTitles: [(title: String, symbol: String?)] = []
     var maximumWidth: CGFloat = .greatestFiniteMagnitude
     var reservedWidth: CGFloat { min(maximumWidth, unfittedWidth) }
@@ -1199,6 +1255,8 @@ final class MenuControl: NSControl {
             let oldFill = presentation.backgroundColor
             CATransaction.begin()
             CATransaction.setDisableActions(true)
+            layer.borderColor = outlineColor?.cgColor
+            layer.borderWidth = outlineColor == nil ? 0 : 1
             // Composite copied ink against a canonical opaque surface, not stacked card tints.
             if isCopied, let fill = CitoPalette.copiedFill.usingColorSpace(.sRGB) {
                 let alpha = fill.alphaComponent + (isPressed ? 0.04 : 0)

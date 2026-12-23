@@ -298,6 +298,10 @@ struct Hub: Decodable, Equatable {
     var attachments: [ChannelAttachment]? = nil
     var is_builtin: Bool? = nil
     var supports_workspace_scope: Bool? = nil
+    @OptionalProjection var can_manage_trust: Bool?
+    @OptionalProjection var supports_remote_management: Bool?
+    @OptionalProjection var management_policy: ManagementPolicy?
+    @OptionalProjection var trusted_manager: Bool?
     var can_login: Bool? = nil
     var issuer: String? = nil
     var client_id: String? = nil
@@ -340,6 +344,7 @@ struct Hub: Decodable, Equatable {
              available_count, needs_reload_count, fleet_active_count, fleet_offline_count,
              human_scope, human_state_status, attachments, is_builtin,
              supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id, established, sub, can_configure_hub, authority_epoch, action_authority, this_mac_human, trust, endpoint, capabilities, mcp_enabled, mcp_url, saved_url, profile_generation
+        case can_manage_trust, supports_remote_management, management_policy, trusted_manager
         case wireEnabled = "enabled", wireDefault = "is_default", wireURL = "url"
     }
 }
@@ -358,6 +363,13 @@ struct Listener: Decodable, Equatable {
     var can_pin: Bool? = nil
     var can_rename: Bool? = nil
     var can_stop: Bool? = nil
+    var can_message: Bool? = nil
+    var can_manage_trust: Bool? = nil
+    var device_can_manage: Bool? = nil
+    var supports_remote_management: Bool? = nil
+    @OptionalProjection var device_control: DeviceControlStatus?
+    @OptionalProjection var trusted_manager: Bool?
+    var host_id: String? = nil
     var local_binding: LocalBinding? = nil
     var display_title: String? = nil
     var use_app_title: Bool? = nil
@@ -493,6 +505,13 @@ struct RemotePeer: Decodable, Equatable {
     @OptionalProjection var can_pin: Bool?
     @OptionalProjection var can_rename: Bool?
     @OptionalProjection var can_stop: Bool?
+    @OptionalProjection var can_message: Bool?
+    @OptionalProjection var can_manage_trust: Bool?
+    @OptionalProjection var device_can_manage: Bool?
+    @OptionalProjection var supports_remote_management: Bool?
+    @OptionalProjection var device_control: DeviceControlStatus?
+    @OptionalProjection var trusted_manager: Bool?
+    var host_id: String? = nil
     var attachments: [ChannelAttachment]? = nil
     var display_title: String? = nil
     var use_app_title: Bool? = nil
@@ -511,6 +530,12 @@ struct FleetEntry: Codable, Equatable {
     let availability: String
     let is_local: Bool, is_self_principal: Bool
     let can_pin: Bool, can_rename: Bool, can_stop: Bool, can_set_scope: Bool, can_message: Bool
+    var can_manage_trust: Bool? = nil
+    var device_can_manage: Bool? = nil
+    var supports_remote_management: Bool? = nil
+    var node_availability: String? = nil
+    var device_control: DeviceControlStatus? = nil
+    var trusted_manager: Bool? = nil
     let attachments: [ChannelAttachment]
     private(set) var last_referenced_at_ms: UInt64?, mru_rank: Int?
     let display_title: String?, use_app_title: Bool?, display_about: String?
@@ -937,20 +962,192 @@ struct HubInviteConfig: Decodable, Equatable {
     let clientId: String?, client_id: String?, oidcClientId: String?
     let redirect_port: InvitePort?, redirectPort: InvitePort?, oidcRedirectPort: InvitePort?
 }
+enum SessionVisibility: String, Codable, CaseIterable {
+    case onlyMe = "self", everyone = "workspace"
+
+    static let label = "Visibility"
+    var title: String { self == .onlyMe ? "Only Me" : "Everyone" }
+}
+
+private enum ManagementWireKey: String, CodingKey {
+    case kind, action, listener_id, host_id, device, scope, title, enabled, revision, enrollment_cutoff
+}
+
+private enum ManagementKind: String, Codable { case node, attachment, device }
+
+enum ControlCommand: Codable, Equatable {
+    enum NodeAction: Equatable { case setVisibility(SessionVisibility), rename(title: String) }
+    enum AttachmentAction: String, Codable { case pin, unpin, stop }
+    enum DeviceAction: Equatable { case setAutoListen(enabled: Bool), stopAll }
+
+    case node(listenerID: String, action: NodeAction)
+    // Agent requests may omit the device when the Hub can resolve its sole attachment.
+    case attachment(listenerID: String, hostID: String?, action: AttachmentAction)
+    case device(hostID: String, action: DeviceAction)
+
+    private enum Verb: String, Codable {
+        case setScope = "set_scope", rename, pin, unpin, stop
+        case setAutoListen = "set_auto_listen", stopAll = "stop_all"
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: ManagementWireKey.self)
+        let kind = try fields.decode(ManagementKind.self, forKey: .kind)
+        let action = try fields.decode(Verb.self, forKey: .action)
+        switch (kind, action) {
+        case (.node, .setScope):
+            self = .node(listenerID: try fields.decode(String.self, forKey: .listener_id),
+                         action: .setVisibility(try fields.decode(SessionVisibility.self, forKey: .scope)))
+        case (.node, .rename):
+            self = .node(listenerID: try fields.decode(String.self, forKey: .listener_id),
+                         action: .rename(title: try fields.decode(String.self, forKey: .title)))
+        case (.node, .pin), (.node, .unpin), (.node, .stop):
+            self = .attachment(listenerID: try fields.decode(String.self, forKey: .listener_id),
+                               hostID: try fields.decodeIfPresent(String.self, forKey: .device),
+                               action: try fields.decode(AttachmentAction.self, forKey: .action))
+        case (.device, .setAutoListen):
+            self = .device(hostID: try fields.decode(String.self, forKey: .host_id),
+                           action: .setAutoListen(enabled: try fields.decode(Bool.self, forKey: .enabled)))
+        case (.device, .stopAll):
+            self = .device(hostID: try fields.decode(String.self, forKey: .host_id), action: .stopAll)
+        default:
+            throw DecodingError.dataCorruptedError(forKey: .action, in: fields, debugDescription: "Action does not match control kind.")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: ManagementWireKey.self)
+        switch self {
+        case .node(let listener, let action):
+            try fields.encode(ManagementKind.node, forKey: .kind)
+            try fields.encode(listener, forKey: .listener_id)
+            switch action {
+            case .setVisibility(let scope):
+                try fields.encode(Verb.setScope, forKey: .action)
+                try fields.encode(scope, forKey: .scope)
+            case .rename(let title):
+                try fields.encode(Verb.rename, forKey: .action)
+                try fields.encode(title, forKey: .title)
+            }
+        case .attachment(let listener, let host, let action):
+            try fields.encode(ManagementKind.node, forKey: .kind)
+            try fields.encode(listener, forKey: .listener_id)
+            try fields.encodeIfPresent(host, forKey: .device)
+            try fields.encode(action, forKey: .action)
+        case .device(let host, let action):
+            try fields.encode(ManagementKind.device, forKey: .kind)
+            try fields.encode(host, forKey: .host_id)
+            switch action {
+            case .setAutoListen(let enabled):
+                try fields.encode(Verb.setAutoListen, forKey: .action)
+                try fields.encode(enabled, forKey: .enabled)
+            case .stopAll:
+                try fields.encode(Verb.stopAll, forKey: .action)
+            }
+        }
+    }
+}
+
+enum ResolvedTarget: Decodable, Equatable {
+    case node(listenerID: String, revision: Int64)
+    case attachment(listenerID: String, hostID: String, revision: Int64)
+    case device(hostID: String, revision: Int64, enrollmentCutoff: Int64)
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: ManagementWireKey.self)
+        let revision = try fields.decode(Int64.self, forKey: .revision)
+        switch try fields.decode(ManagementKind.self, forKey: .kind) {
+        case .node:
+            self = .node(listenerID: try fields.decode(String.self, forKey: .listener_id), revision: revision)
+        case .attachment:
+            self = .attachment(listenerID: try fields.decode(String.self, forKey: .listener_id),
+                               hostID: try fields.decode(String.self, forKey: .host_id), revision: revision)
+        case .device:
+            self = .device(hostID: try fields.decode(String.self, forKey: .host_id), revision: revision,
+                           enrollmentCutoff: try fields.decode(Int64.self, forKey: .enrollment_cutoff))
+        }
+    }
+}
+
+struct DeviceControlStatus: Codable, Equatable {
+    let host_id: String
+    let desired_auto_listen: Bool?, reported_auto_listen: Bool?
+    let desired_revision: Int64, stop_all_revision: Int64, applied_revision: Int64, attempted_revision: Int64
+    let enrollment_cutoff: Int64?, last_error: String?
+    let supports_remote_management: Bool, supports_policy_cas: Bool
+}
+
+enum ManagementPolicy: String, Decodable, CaseIterable { case off, ask, allow }
+enum ManagementTrustDomain: String, Decodable { case oidcAudience = "oidc_audience", cooperative }
+enum ApprovalDecision: String { case deny, approve, trust }
+
+struct SessionGrant: Decodable, Equatable {
+    enum Kind: String, Decodable { case native, hosted }
+    let grant_id: String, listener_id: String
+    let host_id: String?, kind: Kind
+    let granted_ms: Int64
+}
+
+struct SettlementStatus: Decodable, Equatable {
+    enum Decision: String, Decodable { case notRequired = "not_required", pending, approved, denied, expired }
+    enum Execution: String, Decodable { case notExecuted = "not_executed", committed, superseded }
+    enum Grant: String, Decodable { case unchanged, granted }
+
+    let approval_id: String
+    let decision_status: Decision, execution_status: Execution, grant_status: Grant
+    let control_revision: Int64?, expires_at_ms: Int64
+
+    var expiresAt: Date { Date(timeIntervalSince1970: Double(expires_at_ms) / 1_000) }
+}
+
+struct ManagementApproval: Decodable, Equatable {
+    struct ID: Hashable {
+        let authority: ChannelAuthority
+        @OpaqueString var approvalID: String
+    }
+
+    let hub: String, hub_authority: ChannelAuthority
+    let command: ControlCommand, target: ResolvedTarget
+    let consequence: String, settlement: SettlementStatus
+
+    var id: ID { .init(authority: hub_authority, approvalID: settlement.approval_id) }
+}
+
+enum ManagementSubject: Hashable {
+    case node(OpaqueString), attachment(OpaqueString, OpaqueString), device(OpaqueString), approval(OpaqueString)
+}
+
 struct ReceiptTarget: Decodable, Equatable {
     var hub: String?, action: String?, channel_id: String?, harness: String?, listener_id: String?
+    var kind: String?, host_id: String?, device: String?, approval_id: String?
+
+    var managementSubject: ManagementSubject? {
+        switch kind {
+        case "node":
+            guard let listener_id else { return nil }
+            let listener = OpaqueString(wrappedValue: listener_id)
+            return device.map { .attachment(listener, OpaqueString(wrappedValue: $0)) } ?? .node(listener)
+        case "device": return host_id.map { .device(OpaqueString(wrappedValue: $0)) }
+        default: return approval_id.map { .approval(OpaqueString(wrappedValue: $0)) }
+        }
+    }
     @OptionalOpaqueString var session_id: String?
     var signal_id: String?, scoped_id: String?, to: String?, in_reply_to: String?, scope: String?
     var name: String?, original_name: String?, port: Int?
     var attach: Bool?
 
     init(action fields: [String: Any]) {
+        let command = fields["command"] as? [String: Any] ?? [:]
         hub = fields["hub"] as? String
-        action = fields["action"] as? String
+        action = (command["action"] ?? fields["action"]) as? String
+        kind = command["kind"] as? String
+        host_id = command["host_id"] as? String
+        device = command["device"] as? String
+        approval_id = fields["approval_id"] as? String
         channel_id = fields["channel_id"] as? String
         harness = fields["harness"] as? String
         _session_id = .init(wrappedValue: fields["session_id"] as? String)
-        listener_id = fields["listener_id"] as? String
+        listener_id = (command["listener_id"] ?? fields["listener_id"]) as? String
         signal_id = fields["signal_id"] as? String
         scoped_id = fields["scoped_id"] as? String
         to = fields["to"] as? String
@@ -966,7 +1163,8 @@ struct ReceiptTarget: Decodable, Equatable {
         // Channel receipts may have been reconstructed by the daemon from the
         // retained slot and channel ID alone. Compare every shared coordinate.
         let coordinates: [KeyPath<Self, String?>] = [\.hub, \.action, \.channel_id, \.harness,
-            \.session_id, \.listener_id, \.signal_id, \.scoped_id, \.to, \.in_reply_to, \.scope, \.name, \.original_name]
+            \.session_id, \.listener_id, \.signal_id, \.scoped_id, \.to, \.in_reply_to, \.scope, \.name, \.original_name,
+            \.kind, \.host_id, \.device, \.approval_id]
         return (port == nil || submitted.port == nil || port == submitted.port) &&
             (attach == nil || attach == submitted.attach) && coordinates.allSatisfy { key in
             guard let a = self[keyPath: key], let b = submitted[keyPath: key] else { return true }
@@ -987,6 +1185,7 @@ struct ReceiptEnvelope: Decodable {
         case channelAuthorityMismatch = "CHANNEL_AUTHORITY_MISMATCH"
         case invalidInput = "INVALID_INPUT"
         case resourceLimit = "RESOURCE_LIMIT"
+        case controlRevisionConflict = "CONTROL_REVISION_CONFLICT"
     }
     @OptionalProjection var error_code: ErrorCode?
     let op: String
@@ -999,11 +1198,16 @@ struct ReceiptEnvelope: Decodable {
     @OptionalProjection var target: ReceiptTarget?
     @OptionalProjection var receipt_authority: ReceiptAuthority?
     @OptionalProjection var origin_authority: ReceiptAuthority?
+    @OptionalProjection var settlement: SettlementStatus?
+    @OptionalProjection var policy: ManagementPolicy?
+    @OptionalProjection var trust_domain: ManagementTrustDomain?
+    @OptionalProjection var grants: [SessionGrant]?
 
     private enum CodingKeys: String, CodingKey {
         case op, request_id, source_op, hub, action, channel, channel_id, scoped_id, display_address, signal_id,
              ok, committed, outcome_unknown, authority_changed, error, error_code, warning, maintenance_warning, target, receipt_authority, origin_authority
         case operationField = "operation"
+        case settlement, policy, trust_domain, grants
     }
 
     init(op: String, request_id: String?, source_op: String? = nil, error: String? = nil) {
@@ -1155,6 +1359,8 @@ struct FrameProjection: Decodable {
     let fleet: [FleetEntry]?
     let directory_online_count: Int?
     let unread_count: Int?
+    @OptionalProjection var pending_approvals: [ManagementApproval]?
+    @OptionalProjection var recent_approvals: [ManagementApproval]?
     let activity: [ActivityItem]?
     let harnesses: [HarnessMeta]?
     let discovery: [DiscoveryState]?

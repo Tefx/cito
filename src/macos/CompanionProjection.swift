@@ -27,6 +27,8 @@ extension Companion {
             }
         }
         let previousSettings = settingsPanel == nil ? nil : settingsPresentation()
+        let previousApprovals = approvalProjection
+        let previousManagement = hubManagement
         let previousMenuBanner = visibleMenuBanner
         let previousStandaloneMenu = envelope.op == "settings" ? menuInputs : nil
         let expectedProjection = nextControlProjection
@@ -49,6 +51,7 @@ extension Companion {
             receiptTimers.removeValue(forKey: request)?.invalidate()
         }
         let matched = takeControlReceipt(envelope, projection: projection)
+        let managementReceipt = matched.flatMap { ManagementOperation(rawValue: $0.op) } != nil
         if let request = envelope.request_id {
             if let pendingReceipt, matched == nil,
                envelope.op != "pair_code" || !controlReceiptMatches(envelope, pendingReceipt) { return }
@@ -169,6 +172,9 @@ extension Companion {
             }
             revalidateConfirmationSheet(for: settingsPanel)
             revalidateConfirmationSheet(for: directoryPanel)
+            if let parent = confirmationSheet?.parent, parent !== settingsPanel, parent !== directoryPanel {
+                revalidateConfirmationSheet(for: parent)
+            }
             if !failedSubscription && envelope.authority_changed != true { refreshChannelSettingsIfNeeded() }
             if directoryVisible, directoryQueryState.owner == nil {
                 refreshDirectoryViews()
@@ -178,10 +184,14 @@ extension Companion {
                 updateDirectoryEmptyState()
             }
             defer { channelsAuthorityInvalidated = false }
+            if managementReceipt || previousApprovals != approvalProjection || previousManagement != hubManagement {
+                NotificationCenter.default.post(name: Self.managementDidChange, object: self)
+            }
             if let previousSettings {
                 let current = settingsPresentation()
                 var tabs = current.changedTabs(from: previousSettings)
                 if channelsAuthorityInvalidated { tabs.insert(.channels) }
+                if previousManagement != hubManagement { tabs.insert(.hubs) }
                 if !tabs.isEmpty || current.banner != previousSettings.banner || current.launchAtLogin != previousSettings.launchAtLogin ||
                     updateChanged || updateReceipt {
                     let closedForm = previousSettings.hubForm.isOpen && !current.hubForm.isOpen && activeSettingsTab == .hubs
@@ -207,7 +217,7 @@ extension Companion {
             }
         }
         guard let frame = projection else {
-            if !failedSubscription, settleReceipt(envelope, pending: matched, projectionUnavailable: true) {
+            if !failedSubscription, settleReceipt(envelope, pending: matched, projectionUnavailable: true), !managementReceipt {
                 rebuild(preservingEditor: true)
                 refreshDirectoryViews()
             }
@@ -321,10 +331,12 @@ extension Companion {
             return
         }
         // A committed action can omit the state projection.
-        if frame.op == "state", frame.ok == true, frame.committed == true,
+        if frame.op == "state", frame.ok == true, frame.committed == true || managementReceipt,
            frame.request_id != nil, frame.hubs == nil || frame.listeners == nil {
-            rebuild(preservingEditor: true)
-            refreshDirectoryViews()
+            if !managementReceipt {
+                rebuild(preservingEditor: true)
+                refreshDirectoryViews()
+            }
             return
         }
         if frame.op == "settings", let value = nextSettings {
@@ -414,7 +426,16 @@ extension Companion {
                 return candidate.blockedRoute(before?.readiness) != route ||
                     (route != nil && before?.profile_generation != after?.profile_generation)
             }) { directoryDirty = true }
+            let nextAuthority = Dictionary(h.map { ($0.name, $0.action_authority) }, uniquingKeysWith: { _, last in last })
+            for hub in hubs where !authorityChanges.contains(hub.name) && hub.action_authority != (nextAuthority[hub.name] ?? nil) {
+                // A reconnect may preserve channel drafts but changes the wire
+                // instance that owns management decisions and cached policy.
+                invalidateManagementAuthority(hub.name)
+            }
             hubs = h
+            if frame.authority_changed != true {
+                approvalProjection.apply(pending: frame.pending_approvals, recent: frame.recent_approvals, hubs: h)
+            }
             let supportsReconciliation = frame.composer_reconcile_only == true
             let capabilityChanged = supportsComposerReconciliation != supportsReconciliation
             supportsComposerReconciliation = supportsReconciliation

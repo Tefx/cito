@@ -92,6 +92,11 @@ enum CitoPalette {
         }
         return color
     }
+    // Urgent countdown text sits on the opaque warning surface. Do not use
+    // dangerText here: the dark-mode red does not meet AA on this backdrop.
+    static let approvalUrgencyText = adaptive(
+        NSColor(srgbRed: 0.43, green: 0.19, blue: 0.00, alpha: 1),
+        NSColor(srgbRed: 1.00, green: 0.81, blue: 0.45, alpha: 1))
     static let warningBorder = adaptive(
         NSColor(srgbRed: 0.64, green: 0.28, blue: 0.00, alpha: 0.32),
         NSColor(srgbRed: 1.00, green: 0.62, blue: 0.04, alpha: 0.40))
