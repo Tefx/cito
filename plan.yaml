@@ -98381,7 +98381,7 @@ phases:
     agent: uiux-auditor
   - id: v122.gate
     name: 'Wave 4 (Peer): Independent FULL Milestone Gate (v121–v122)'
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent FULL Gate certification of the complete v121+v122 milestone (bf87a48b..HEAD)\
       \ on the same merged HEAD as peer terminal verifiers (v122.verify-public-contracts,\
@@ -98420,8 +98420,6 @@ phases:
     - v122.fix-wave4
     - v122.fix-ui04
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-23T21:32:19.726612Z'
   - id: v122.seam-closure
     name: 'Wave 3A.5: Rust ↔ Swift Wire Seam Closure (ApprovalView Metadata, Remote
       Hub Policy/Grants & Remote DeviceStopSnapshot) [REQUIRES_SKILL: dse-closure]'
