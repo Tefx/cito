@@ -99045,7 +99045,7 @@ phases:
   - id: v122.fix-ui04c
     name: 'Wave 4R5: S-Law Ingress Pre-Image Capture for In-Flight Approval Receipt
       (UI-04c)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver (UI-04c — S-Law Ingress Pre-Image Capture for Omission-Before-Receipt\
       \ on git:c10e328d):\n- [UI-04c] src/macos/WorkspaceState.swift:ApprovalProjection\
@@ -99095,3 +99095,5 @@ phases:
     depends_on:
     - v122.pivot-approvals-authority
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-23T22:49:18.288137Z'
