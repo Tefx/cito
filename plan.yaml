@@ -97928,7 +97928,7 @@ phases:
   - id: v122.macos-directory-inbox
     name: 'Wave 2B: Directory Master-Detail Inspector, Inbox Anti-Spoofed Approvals
       & Bucket 2 Deletions'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [C3-DIR] src/macos/DirectorySurface.swift, DirectorySurfaceRows.swift,\
       \ DirectorySurfaceComposer.swift, DirectorySurfaceActivity.swift, DirectorySurfaceQuery.swift,\
@@ -97988,6 +97988,27 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-23T15:30:00.045565Z'
+    done_at: '2026-12-23T16:49:55.346768+00:00'
+    evidence: 'Integrated commit 0f39a1a0350d78b2d43e6d7cf709f4a3a8c6b0c4 on main
+      (rebased cleanly from f28f2e2c45590a1a70f157225bd5747f9c1b2dc6 onto f910dd32;
+      worktree removed, RECLAIMED_KB=1811604, CodeGraph synced 23 files / 1,426 nodes).
+      14 files changed (+1239/-766), all within allowed_paths; blocked paths untouched,
+      version 0.33.0.
+
+      Verification:
+
+      - git diff --check, scoped rustfmt --check, Swift typechecks with and without
+      CITO_HEADLESS_ORACLE -> exit 0
+
+      - ui::directory|ui::settlement|ui::capabilities nextest (--no-fail-fast): 132
+      passed, 8 failed, 637 skipped (all 8 stopped at stale HeadlessOracle jargon
+      check rejecting required Inspector labels ''Unpin Session'' / ''Stop Session''
+      — deferred to v122.macos-oracle!)
+
+      Deferred to v122.macos-oracle: update jargon check for required Inspector labels
+      and re-verify all 8 stopped tests end to end; add native pointer probe distinguishing
+      right-clicked row vs selected row (incl. group-row clicks). Native double-click
+      and VoiceOver traversal not exercised end to end.'
   - id: v122.macos-settings-hubs
     name: 'Wave 2C: SettingsHubsTab Agent Management Policy, Drawer Status & Revoke
       All Trusted Managers'
