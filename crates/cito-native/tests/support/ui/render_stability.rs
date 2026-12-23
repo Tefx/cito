@@ -284,7 +284,9 @@ fn menu_rebuilds_only_for_rendered_hub_inputs() {
     send_ui_fixture(&f, p, frame.clone());
     f.send(p, json!({"op":"test_menu_open"}));
     let before = inspect_mounted(&f, p);
-    let instance = before.menu("stop_all")["instance"].clone();
+    let options = "fleet_device_options:this_mac";
+    assert!(before.menu(options).option("stop_all").is_object());
+    let instance = before.menu(options)["instance"].clone();
     assert!(!instance.is_null());
     for (hub, field) in [
         (1, "human_ack_on_delivery"),
@@ -294,7 +296,8 @@ fn menu_rebuilds_only_for_rendered_hub_inputs() {
         frame["hubs"][hub][field] = json!(true);
         send_ui_fixture(&f, p, frame.clone());
         let steady = inspect_mounted(&f, p);
-        assert_eq!(steady.menu("stop_all")["instance"], instance);
+        assert_eq!(steady.menu(options)["instance"], instance);
+        assert!(steady.menu(options).option("stop_all").is_object());
         assert_eq!(steady["rebuilds"], before["rebuilds"]);
     }
     frame["hubs"][1]["status"] = json!("offline");
@@ -340,7 +343,9 @@ fn another_hubs_shared_ack_and_candidate_enrollment_keep_menu_and_listen_mounted
     f.send(ui, first);
     f.send(ui, json!({"op":"test_menu_open"}));
     let before = inspect_mounted(&f, ui);
-    assert!(!before.menu("stop_all")["instance"].is_null());
+    let options = "fleet_device_options:this_mac";
+    assert!(super::menu::local_stop_available(&before));
+    assert!(!before.menu(options)["instance"].is_null());
     f.action_ok(
         json!({"op":"human_inbox_update","hub":"work","principal_id":remote["principal_id"],
         "expected_control_revision":remote["human_control_revision"],"ack_on_delivery":false}),
@@ -355,8 +360,8 @@ fn another_hubs_shared_ack_and_candidate_enrollment_keep_menu_and_listen_mounted
     let after = inspect_mounted(&f, ui);
     assert_eq!(after["rebuilds"], before["rebuilds"]);
     assert_eq!(
-        after.menu("stop_all")["instance"],
-        before.menu("stop_all")["instance"]
+        after.menu(options)["instance"],
+        before.menu(options)["instance"]
     );
 
     let listen = "listen:fixture:session-1";
@@ -875,7 +880,8 @@ fn mounted_peer_menu_tracks_hub_policy_without_replacing_the_row() {
     control(&f, p, "open_directory");
     let mut row = peer("review");
     row["is_self_principal"] = json!(true);
-    row["can_pin"] = json!(true);
+    row["listen_mode"] = json!("auto");
+    row["can_pin"] = json!(false);
     row["can_rename"] = json!(true);
     row["session_id"] = json!("review-session");
     row["local_binding"] = json!({"listener_id":row["listener_id"],"generation":7,"status":"ACTIVE","revision":"displayed"});
@@ -885,21 +891,26 @@ fn mounted_peer_menu_tracks_hub_policy_without_replacing_the_row() {
     let pin_from_row = || {
         f.send(
             p,
-            json!({"op":"test_directory_menu_command","id":id,"title":"Pin"}),
+            json!({"op":"test_directory_pointer_menu","id":id,"title":"Pin"}),
         )
     };
     let before = inspect(&f, p);
-    assert_eq!(
-        before.directory("more_dir:personal:review")["enabled"],
-        true
-    );
+    assert_eq!(before.directory("directory_rename_commit")["enabled"], true);
+    assert_eq!(before.directory("directory_pin")["hidden"], true);
     pin_from_row();
     inspect(&f, p);
     assert_eq!(pinned(), 0);
 
+    // Pin is a per-attachment capability, independent of the device Auto-Listen setting.
     frame["hubs"][0]["auto_listen"] = json!(true);
     send_ui_fixture(&f, p, frame.clone());
+    pin_from_row();
+    inspect(&f, p);
+    assert_eq!(pinned(), 0);
+    row["can_pin"] = json!(true);
+    send_fixture(&f, p, json!({"op":"directory","peers":[row]}));
     let after = inspect(&f, p);
+    assert_eq!(after.directory("directory_pin")["hidden"], false);
     assert_eq!(
         after.directory(id)["instance"],
         before.directory(id)["instance"]
@@ -913,6 +924,12 @@ fn mounted_peer_menu_tracks_hub_policy_without_replacing_the_row() {
 
     frame["hubs"][0]["auto_listen"] = json!(false);
     send_ui_fixture(&f, p, frame);
+    row["can_pin"] = json!(false);
+    send_fixture(&f, p, json!({"op":"directory","peers":[row]}));
+    assert_eq!(
+        inspect(&f, p).directory(id)["instance"],
+        before.directory(id)["instance"]
+    );
     pin_from_row();
     inspect(&f, p);
     assert_eq!(pinned(), 1);
@@ -1451,7 +1468,14 @@ fn activity_resumes_visible_reads_when_directory_confirmations_settle() {
     let escape = || f.send(ui, json!({"op":"test_directory_key","key":"escape"}));
     let reads = || f.frames_for(ui, "read_activity_message").count();
     let open = |id: &str, command| {
-        directory_command(&f, ui, id, command);
+        if id == "activity_list_actions" {
+            directory_command(&f, ui, id, command);
+        } else {
+            f.send(
+                ui,
+                json!({"op":"test_directory_pointer_menu","id":id,"title":command}),
+            );
+        }
         let sheet = inspect_mounted(&f, ui).directory("confirmation_sheet");
         assert!(sheet["instance"].is_string(), "{command}");
         sheet["instance"].clone()
@@ -1754,7 +1778,16 @@ fn check_delayed_activity_deletes(
                 "clear_activity_history",
             )
         };
-        let submit = || directory_command(&f, ui, &invoker, command);
+        let submit = || {
+            if bulk {
+                directory_command(&f, ui, &invoker, command);
+            } else {
+                f.send(
+                    ui,
+                    json!({"op":"test_directory_pointer_menu","id":invoker,"title":command}),
+                );
+            }
+        };
         if unread {
             submit();
             assert!(inspect_mounted(&f, ui)
@@ -1819,22 +1852,35 @@ fn check_delayed_activity_deletes(
             }
         };
         let stale = expires.then(|| {
-            control(&f, ui, "act_filter:unread");
-            let overlap = f.action_ok(latest(&f, ui, "query_directory"));
+            // An inspection reply on stderr does not fence the action queue on stdout.
+            // Never replay a previous visit's request while the new one is in flight.
+            let next_page = |op: &str, event: Value| {
+                let before = f.frames_for(ui, op).count();
+                f.send(ui, event);
+                wait(|| f.frames_for(ui, op).count() > before);
+                f.action_ok(f.frames_for(ui, op).nth(before).unwrap())
+            };
+            let unread_page = || {
+                next_page(
+                    "query_directory",
+                    json!({"op":"test_control","id":"act_filter:unread"}),
+                )
+            };
+            let overlap = unread_page();
             assert_eq!(overlap["activity_filter"], "unread");
             assert!(overlap["activity_bulk"]["mark_read_snapshot"].is_string());
             f.send(ui, overlap);
             check_fenced();
             control(&f, ui, "close_directory");
-            f.send(
-                ui,
+            let reopened = next_page(
+                "open_directory",
                 json!({"op":"test_open_panel","mode":"activity","width":736}),
             );
-            f.send(ui, f.action_ok(latest(&f, ui, "open_directory")));
+            assert_eq!(reopened["activity_filter"], "unread");
+            f.send(ui, reopened);
             check_fenced();
             // Issue another same-selector query before expiry but withhold the page.
-            control(&f, ui, "act_filter:unread");
-            f.action_ok(latest(&f, ui, "query_directory"))
+            unread_page()
         });
         let queries = || f.frames_for(ui, "query_directory").count();
         let before = queries();
@@ -1973,6 +2019,14 @@ fn timed_out_send_settles_from_the_daemons_reference_without_replacing_a_new_edi
     f.send(ui, json!({"op":"test_focus_field","id":"composer_input"}));
     f.send(ui, json!({"op":"test_composer_time","seconds":100}));
     press_return();
+    let copied = inspect(&f, ui);
+    assert_eq!(copied.directory("composer_input")["text"], "Submitted text");
+    assert_eq!(f.frames_for(ui, "send_signal").count(), 0);
+    f.send(ui, json!({"op":"test_focus_field","id":"composer_send"}));
+    f.send(
+        ui,
+        json!({"op":"test_directory_key","key":"space","via":"responder"}),
+    );
     let submitted = latest(&f, ui, "send_signal");
     let receipt = settlement::publish_and_hold_receipt(&f, &submitted);
     assert_eq!(receipt["ok"], true);
@@ -1994,6 +2048,7 @@ fn timed_out_send_settles_from_the_daemons_reference_without_replacing_a_new_edi
     assert_eq!(render_state(&f, ui)["composer_reference"], Value::Null);
     f.send(ui, json!({"op":"test_composer_time","seconds":1901}));
     press_return();
+    control(&f, ui, "composer_send");
     let expired = inspect(&f, ui);
     assert_eq!(expired.directory("composer_send")["enabled"], false);
     assert_eq!(
@@ -2119,7 +2174,17 @@ fn v45_activity_copy_survives_cell_replacement_and_confirmation_stays_mounted() 
     let item = json!({"hub":"personal","signal_id":"stable","listener_id":"agent","from_user":"bob","from_host_name":"laptop","from_title":"Build","target_harness":"fixture","target_title":"Session","target_scoped_id":"personal:agent","message":"Build ready","created_at":"2030-01-01T00:00:00Z","unread":true,"for_me":true});
     let mut frame = json!({"op":"directory","peers":[],"activity":[item],"activity_total":1,"activity_filter":"me","activity_query":"","activity_snapshot":"1:fixture","activity_bulk":{"version":1,"clear_history_snapshot":"fixture-clear"},"warnings":[]});
     send_fixture(&f, p, frame.clone());
-    control(&f, p, "reader_copy:personal:stable");
+    // Keep feedback live across the native sheet and multiple snapshot round trips.
+    // The final peer copy below still exercises the production expiration timer.
+    let copy_activity = || {
+        let id = "reader_copy:personal:stable";
+        control(&f, p, id);
+        f.send(
+            p,
+            json!({"op":"test_expire_copy_feedback","id":id,"after_seconds":8}),
+        );
+    };
+    copy_activity();
     f.send(p, json!({"op":"test_directory_menu_command","id":"activity_list_actions","title":"Clear History"}));
     let before = inspect(&f, p);
     let confirm = before.directory("confirmation_cancel");
@@ -2145,7 +2210,7 @@ fn v45_activity_copy_survives_cell_replacement_and_confirmation_stays_mounted() 
             > 0.0
     );
     // Switching away forces a peer cell to replace the activity row before it returns.
-    control(&f, p, "reader_copy:personal:stable");
+    copy_activity();
     control(&f, p, "dir_mode:directory");
     send_fixture(
         &f,
@@ -2450,7 +2515,7 @@ fn v45_menu_candidate_timestamp_empty_drawer_and_active_rename_stability() {
     assert!(number(&field, "y") >= number(&detail, "y") + number(&detail, "height"));
     assert!(number(&field, "y") + number(&field, "height") <= number(&card, "height"));
     assert!(number(&field, "x") + number(&field, "width") <= number(&card, "width"));
-    assert!(mounted.menu("active_scroll")["fully_visible_rows"]
+    assert!(mounted["menu_scroll"]["fully_visible_rows"]
         .as_array()
         .unwrap()
         .contains(&json!(format!("session:{session}"))));

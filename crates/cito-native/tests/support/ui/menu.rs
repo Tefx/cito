@@ -1037,13 +1037,13 @@ fn stop_all_drains_exact_targets_even_when_auto_listen_publication_fails() {
     stop_two_sessions(true);
 }
 
-fn local_stop_available(view: &Value) -> bool {
+pub(super) fn local_stop_available(view: &Value) -> bool {
     view.menu("fleet_device_options:this_mac")
         .option("stop_all")["enabled"]
         == true
 }
 
-fn open_local_stop_sheet(f: &Fixture, ui: usize) {
+pub(super) fn open_local_stop_sheet(f: &Fixture, ui: usize) {
     pick(f, ui, "fleet_device_options:this_mac", "stop_all");
     let sheet = inspect(f, ui).directory("confirmation_sheet");
     assert_eq!(sheet["message_text"], "Stop All Sessions on This Mac?");
@@ -3538,13 +3538,14 @@ fn listening_rows_fit_native_actions_in_the_single_popover_viewport() {
         assert_eq!(mounted["overlapping_siblings"], json!([]));
     }
     pick(&f, p, &format!("more:{id}"), "rename");
-    let edited = inspect_mounted(&f, p);
-    assert!(edited.menu(&format!("rename_field:{id}")).is_object());
-    assert_eq!(
-        edited["field_editors"][0]["id"],
-        format!("rename_field:{id}")
-    );
-    assert_eq!(edited["field_editors"][0]["attached"], true);
+    // MenuSurface schedules focus on the next AppKit run-loop turn, after mounting the field.
+    let field = format!("rename_field:{id}");
+    wait(|| {
+        let edited = inspect_mounted(&f, p);
+        assert!(edited.menu(&field).is_object());
+        let editor = &edited["field_editors"][0];
+        editor["id"] == field && editor["attached"] == true
+    });
 }
 
 #[test]

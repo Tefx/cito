@@ -841,7 +841,7 @@ fn updates_prompt_for_directory_rename_drafts_and_fence_restart_approval() {
             row["is_self_principal"] = json!(true);
             row["can_rename"] = json!(true);
             send_fixture(&f, p, json!({"op":"directory","peers":[row]}));
-            f.send(p, json!({"op":"test_directory_menu_command","id":"more_dir:personal:review","title":"Rename…"}));
+            f.send(p, json!({"op":"test_directory_pointer_menu","id":"dir_peer:personal:review","title":"Rename…"}));
             let view = || inspect_unchecked(&f, p, None);
             assert_eq!(view().directory(title)["text"], "review");
             let focus = || f.send(p, json!({"op":"test_focus_field","id":title}));
@@ -967,7 +967,7 @@ fn updates_prompt_for_directory_rename_drafts_and_fence_restart_approval() {
                 assert_eq!(frozen.directory(title)["editable"], false);
                 assert_eq!(frozen.directory(rename)["enabled"], false);
                 assert_eq!(
-                    frozen["directory_items"][0]["informative_text"],
+                    frozen.directory(rename)["accessibility_help"],
                     "Rename is unavailable while Cito prepares to restart."
                 );
                 if !consumed {
@@ -1067,15 +1067,20 @@ fn staged_update_rechecks_directory_and_settings_drafts_after_admission() {
             json!({"op":"directory","peers":[peer("one"),peer("two")],"matched_count":2,"online_count":2}),
         );
         control(&f, p, "msg_dir:personal:one");
-        assert_eq!(inspect(&f, p)["composer_target"], "personal:one");
+        let dock = inspect(&f, p);
+        assert_idle_directory_composer(&dock);
+        assert_eq!(dock["directory_selected_id"], "personal:one");
+        assert_eq!(dock.directory("msg_dir:personal:one")["enabled"], true);
         match draft {
             "directory" => {
                 f.send(
                     p,
                     json!({"op":"test_composer_input","value":"Keep this message"}),
                 );
+                let edited = inspect(&f, p);
+                assert_eq!(edited["composer_target"], "personal:one");
                 assert_eq!(
-                    inspect(&f, p).directory("composer_input")["text"],
+                    edited.directory("composer_input")["text"],
                     "Keep this message"
                 );
             }
@@ -1186,8 +1191,13 @@ fn staged_update_rechecks_directory_and_settings_drafts_after_admission() {
             control(&f, p, "open_add_hub");
             super::settlement::input(&f, p, "host_hub_port", "5432");
             let frozen = inspect(&f, p);
-            assert_eq!(frozen["composer_target"], "personal:one");
-            assert_eq!(frozen.directory("composer_input")["text"], "");
+            assert_idle_directory_composer(&frozen);
+            assert_eq!(frozen["directory_selected_id"], "personal:one");
+            assert_eq!(frozen.directory("msg_dir:personal:one")["enabled"], false);
+            assert_eq!(
+                frozen.directory("composer_target")["text"],
+                dock.directory("composer_target")["text"]
+            );
             assert_eq!(frozen.settings("open_add_hub")["enabled"], false);
             assert_eq!(frozen.settings("host_hub_port")["editable"], false);
             assert_eq!(frozen.settings("host_hub_port")["text"], "4291");
@@ -1797,8 +1807,9 @@ fn daemon_directory_fences_stale_rename_and_routes_search_keys_to_the_current_ro
     assert_eq!(failed.directory(fallback)["text"], address);
     assert_eq!(failed["clipboard"], "Existing clipboard");
     let escaped = key("\u{1b}", 53, &[]);
-    assert!(escaped.directory(fallback).is_null());
-    assert_eq!(escaped["directory_query"], "");
+    assert_eq!(escaped.directory(fallback)["hidden"], true);
+    assert_eq!(escaped["directory_query"], query);
+    assert_eq!(key("\u{1b}", 53, &[])["directory_query"], "");
     search();
     inspect_mounted(&f, ui);
     f.send(ui, projection(latest(&f, ui, "query_directory")));
@@ -1811,7 +1822,13 @@ fn daemon_directory_fences_stale_rename_and_routes_search_keys_to_the_current_ro
     );
     assert_eq!(inspect_mounted(&f, ui)["field_editors"][0]["marked"], true);
     // AppKit may commit marked text on Return, but it must not also compose a message.
-    assert_eq!(key("\r", 36, &["shift"])["composer_open"], false);
+    let committed = key("\r", 36, &["shift"]);
+    assert_eq!(committed["composer_target"], "");
+    assert!(!committed["field_editors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["id"] == "composer_input" && e["attached"] == true));
     f.send(ui, json!({"op":"test_end_editing","surface":"directory"}));
     search();
     inspect_mounted(&f, ui);
@@ -1820,13 +1837,14 @@ fn daemon_directory_fences_stale_rename_and_routes_search_keys_to_the_current_ro
     assert_eq!(focused["directory_selected_id"], id);
     assert_eq!(focused["field_editors"][0]["id"], "directory_search");
     assert_eq!(focused.directory("directory_search")["text"], query);
-    assert_eq!(key("\r", 36, &["shift"])["composer_open"], true);
+    let focused = key("\r", 36, &["shift"]);
+    assert_idle_directory_composer(&focused);
+    assert_eq!(focused["field_editors"][0]["id"], "composer_input");
     assert_eq!(f.frames_for(ui, "send_signal").count(), 0);
-    control(&f, ui, "composer_cancel");
 
     f.send(
         ui,
-        json!({"op":"test_directory_menu_command","id":format!("more_dir:{id}"),"title":"Rename…"}),
+        json!({"op":"test_directory_pointer_menu","id":format!("dir_peer:{id}"),"title":"Rename…"}),
     );
     let title = "directory_rename_title";
     let commit = "directory_rename_commit";
@@ -1852,7 +1870,7 @@ fn daemon_directory_fences_stale_rename_and_routes_search_keys_to_the_current_ro
     assert_eq!(stale.directory(commit)["enabled"], false);
     control(&f, ui, commit);
     assert_eq!(f.frames_for(ui, "rename_session").count(), 0);
-    control(&f, ui, "directory_rename_cancel");
+    assert_eq!(f.frames_for(ui, "control").count(), 0);
     control(&f, ui, "directory_query_retry");
     let recovery = latest(&f, ui, "query_directory");
     assert_ne!(recovery["request_id"], retry["request_id"]);
@@ -1862,7 +1880,7 @@ fn daemon_directory_fences_stale_rename_and_routes_search_keys_to_the_current_ro
         recovered.directory(&format!("copy_dir:{id}"))["enabled"],
         true
     );
-    assert!(recovered.directory(fallback).is_null());
+    assert_eq!(recovered.directory(fallback)["hidden"], true);
 }
 
 #[test]
@@ -2555,18 +2573,10 @@ fn failed_state_and_directory_receipts_route_errors_before_projection_guards() {
     send_ui_fixture(&f, p, frame);
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:channels");
-    for (operation, id) in [
-        ("human_inbox_update", "toggle_inbox"),
-        ("unlisten_all", "stop_all"),
-    ] {
-        control(&f, p, id);
-        inspect(&f, p);
-        let request = f
-            .frames(p)
-            .into_iter()
-            .rev()
-            .find(|a| a["op"] == operation)
-            .unwrap();
+    {
+        let operation = "human_inbox_update";
+        control(&f, p, "toggle_inbox");
+        let request = latest(&f, p, operation);
         send_ui_fixture(
             &f,
             p,
@@ -2629,6 +2639,25 @@ fn failed_state_and_directory_receipts_route_errors_before_projection_guards() {
             "Directory failures must not replace the Settings banner"
         );
     }
+
+    // Stop All now belongs to the device menu, and requires a complete stop snapshot.
+    let caller = f.provider("delivered");
+    f.daemon(&[]);
+    f.tool("cito_listen", json!({"about":"Review"}), caller);
+    let ui = start(&f);
+    f.send(ui, f.snapshot());
+    super::menu::open_local_stop_sheet(&f, ui);
+    control(&f, ui, "confirmation_accept");
+    let stop = latest(&f, ui, "unlisten_all");
+    f.send(ui, json!({"op":"state","ok":false,"source_op":"unlisten_all","request_id":stop["request_id"],"error":"Mutation failed"}));
+    let failed = inspect(&f, ui);
+    assert_eq!(failed["pending_controls"], json!([]));
+    let banner = failed.menu("menu_error_row");
+    let label = &banner["children"][0];
+    assert_eq!(label["text"], "Mutation failed");
+    assert_eq!(label["wraps"], true);
+    assert_eq!(label["height"], 14);
+    assert!(failed.settings("settings_error_label").is_null());
 }
 
 #[test]
@@ -2899,7 +2928,8 @@ fn pin_stop_and_auto_listen_settle_through_the_real_daemon_with_semantic_a() {
         json!({"about":"Lifecycle check"}),
         meta.clone(),
     );
-    let s = cycle.until(|s| !s.menu("stop_all").is_null());
+    let auto = "fleet_device_auto:this_mac";
+    let s = cycle.until(super::menu::local_stop_available);
     let more_id = nodes(&s["items"])
         .into_iter()
         .find_map(|n| {
@@ -2913,28 +2943,30 @@ fn pin_stop_and_auto_listen_settle_through_the_real_daemon_with_semantic_a() {
     let session_id = more_id.replacen("more:", "session:", 1);
     assert!(s.menu(&stop_id).is_null());
     assert_eq!(s.menu(&more_id).option("stop")["title"], "Stop");
-    assert!(
-        s.menu(&more_id).option("pin").is_null(),
-        "Pin is an Auto-Listen action"
-    );
+    assert_eq!(s.menu(auto)["text"], "Auto: Off");
+    assert_eq!(s.menu(&more_id).option("pin")["title"], "Unpin");
+    let marker = more_id.replacen("more:", "session_pinned:", 1);
+    assert!(s.menu(&marker).is_null());
     let pin_title = |s: &Value| s.menu(&more_id).option("pin")["title"].clone();
 
-    cycle.control("toggle_auto_listen");
-    let s = cycle.until(|s| pin_title(s) == "Unpin");
-    assert!(s.menu("toggle_auto_listen")["tooltip"]
+    cycle.control(auto);
+    let s = cycle.until(|s| pin_title(s) == "Unpin" && s.menu(&marker).is_object());
+    assert_eq!(s.menu(auto)["text"], "Auto: On");
+    assert!(s.menu(auto)["tooltip"]
         .as_str()
         .unwrap()
         .contains("keeps pinned sessions listening"));
-    cycle.control("toggle_auto_listen");
-    let s = cycle.until(|s| s.menu("toggle_auto_listen")["text"] == "Auto-Listen: Off");
+    cycle.control(auto);
+    let s = cycle.until(|s| s.menu(auto)["text"] == "Auto: Off");
     assert!(
         !s.menu(&session_id).is_null(),
         "Turning Auto-Listen off preserves pinned listeners"
     );
-    assert!(pin_title(&s).is_null());
+    assert_eq!(pin_title(&s), "Unpin");
+    assert!(s.menu(&marker).is_null());
 
-    cycle.control("toggle_auto_listen");
-    cycle.until(|s| pin_title(s) == "Unpin");
+    cycle.control(auto);
+    cycle.until(|s| pin_title(s) == "Unpin" && s.menu(&marker).is_object());
     pick(&f, cycle.ui, &more_id, "pin");
     cycle.until(|s| pin_title(s) == "Pin");
     assert!(cycle
@@ -2947,10 +2979,8 @@ fn pin_stop_and_auto_listen_settle_through_the_real_daemon_with_semantic_a() {
     cycle.until(|s| pin_title(s) == "Unpin");
     pick(&f, cycle.ui, &more_id, "pin");
     cycle.until(|s| pin_title(s) == "Pin");
-    cycle.control("toggle_auto_listen");
-    cycle.until(|s| {
-        s.menu(&session_id).is_null() && s.menu("toggle_auto_listen")["text"] == "Auto-Listen: Off"
-    });
+    cycle.control(auto);
+    cycle.until(|s| s.menu(&session_id).is_null() && s.menu(auto)["text"] == "Auto: Off");
 
     f.tool("cito_listen", json!({"about":"Stop only me"}), meta.clone());
     let s = cycle.until(|s| !s.menu(&session_id).is_null());
@@ -2958,19 +2988,18 @@ fn pin_stop_and_auto_listen_settle_through_the_real_daemon_with_semantic_a() {
         s.menu(&stop_id).is_null(),
         "Re-listening does not restore the action strip"
     );
-    cycle.control("toggle_auto_listen");
-    cycle.until(|s| pin_title(s) == "Unpin");
+    cycle.control(auto);
+    cycle.until(|s| pin_title(s) == "Unpin" && s.menu(&marker).is_object());
     pick(&f, cycle.ui, &more_id, "stop");
     let s = cycle.until(|s| s.menu(&session_id).is_null());
-    assert_eq!(s.menu("toggle_auto_listen")["text"], "Auto-Listen: On");
+    assert_eq!(s.menu(auto)["text"], "Auto: On");
     assert_eq!(f.snapshot()["hubs"][0]["auto_listen"], true);
 
     f.tool("cito_listen", json!({"about":"Stop all agents"}), meta);
-    cycle.until(|s| !s.menu("stop_all").is_null());
-    cycle.control("stop_all");
-    cycle.until(|s| {
-        s.menu(&session_id).is_null() && s.menu("toggle_auto_listen")["text"] == "Auto-Listen: Off"
-    });
+    cycle.until(|s| super::menu::local_stop_available(s) && s.menu(&session_id).is_object());
+    super::menu::open_local_stop_sheet(&f, cycle.ui);
+    cycle.control("confirmation_accept");
+    cycle.until(|s| s.menu(&session_id).is_null() && s.menu(auto)["text"] == "Auto: Off");
     assert_eq!(f.snapshot()["hubs"][0]["auto_listen"], false);
     let (status, _) = f.action(json!({"op":"unlisten_all","hub":"local"}));
     assert_eq!(
@@ -3544,8 +3573,38 @@ fn settings_hub_management_drawer_and_form_stay_in_the_keyboard_matrix() {
                 json!({"op":"test_resize_panel","surface":"settings","width":width,"height":420}),
             );
             relay.control("hub_options:work");
-            relay.until(|s| s.settings(count)["text"] == "Active Trusted Managers: 1");
+            // A previous count can remain visible while this opening refreshes the grants.
+            relay.until(|s| {
+                s.settings(count)["text"] == "Active Trusted Managers: 1"
+                    && s["pending_controls"] == json!([])
+            });
             f.send(p, json!({"op":"test_focus_field","id":edit}));
+            if width == 760 {
+                let mounted = inspect(&f, p).settings(edit);
+                f.send(
+                    p,
+                    json!({"op":"test_resize_panel","surface":"settings","width":480,"height":420}),
+                );
+                for appearance in ["light", "dark"] {
+                    let shrunk = inspect_as(&f, p, Some(appearance));
+                    assert_eq!(shrunk.settings("settings_panel")["width"], 480);
+                    assert_eq!(shrunk.settings(edit)["instance"], mounted["instance"]);
+                    assert_eq!(shrunk.settings(edit)["focused"], true);
+                    assert_eq!(
+                        shrunk.settings("settings_hubs_tab")["scroller_style"],
+                        raw_style
+                    );
+                    for id in ["hub_management_policy:work", count] {
+                        let label = shrunk.settings(id);
+                        assert!(
+                            label["label_measured_width"].as_f64().unwrap()
+                                <= label["label_width"].as_f64().unwrap(),
+                            "{style} {appearance}: {label}"
+                        );
+                    }
+                }
+                f.send(p, json!({"op":"test_resize_panel","surface":"settings","width":width,"height":420}));
+            }
             for appearance in ["light", "dark"] {
                 let drawer = inspect_as(&f, p, Some(appearance));
                 assert_eq!(
@@ -3715,7 +3774,12 @@ fn text_and_exterior_keyboard_focus_keep_contrast_in_both_appearances() {
     control(&f, p, "dir_mode:directory");
     send_fixture(&f, p, json!({"op":"directory","peers":[peer("review")]}));
     f.send(p, json!({"op":"test_clipboard_writes","enabled":false}));
+    control(&f, p, "directory_inspect");
     control(&f, p, "copy_dir:personal:review");
+    assert_eq!(
+        inspect(&f, p).directory("directory_copy_fallback")["hidden"],
+        false
+    );
     check("directory_copy_fallback", false);
     capture("directory", "copy-fallback", compact);
     control(&f, p, "open_settings");
@@ -4246,13 +4310,25 @@ fn native_edit_shortcuts_use_real_field_editors_for_secure_text_search_and_compo
         assert_eq!(table["column_width"], directory["content_width"]);
         let message = s.directory("msg_dir:personal:one");
         let copy = s.directory("copy_dir:personal:one");
+        let inspector = s.directory("directory_inspector");
+        let dock = s.directory("directory_composer");
         assert!(
-            message["x"].as_f64().unwrap() + message["width"].as_f64().unwrap()
-                < copy["x"].as_f64().unwrap()
+            dock["y"].as_f64().unwrap() + dock["height"].as_f64().unwrap()
+                <= inspector["y"].as_f64().unwrap()
+        );
+        assert_eq!(copy["x"], 16);
+        assert!(
+            copy["x"].as_f64().unwrap() + copy["width"].as_f64().unwrap()
+                <= inspector["content_width"].as_f64().unwrap() - 16.0
+        );
+        let target = s.directory("composer_target");
+        assert!(
+            target["x"].as_f64().unwrap() + target["width"].as_f64().unwrap()
+                < message["x"].as_f64().unwrap()
         );
         assert_eq!(
-            copy["x"].as_f64().unwrap() + copy["width"].as_f64().unwrap(),
-            s.directory("directory_panel")["width"].as_f64().unwrap() - 16.0
+            message["x"].as_f64().unwrap() + message["width"].as_f64().unwrap(),
+            dock["content_width"].as_f64().unwrap() - 12.0
         );
         for panel in [s.settings("settings_panel"), s.directory("directory_panel")] {
             assert_eq!(panel["radius"], 0);
@@ -5823,7 +5899,7 @@ fn r3_r5_real_daemon_hub_and_composer_errors_and_retina_states() {
     l.control("composer_cancel");
     l.until(|s| s.directory("confirmation_accept")["text"] == "Discard Draft");
     l.control("confirmation_accept");
-    l.until(|s| s["composer_open"] == false);
+    assert_idle_directory_composer(&l.until(|s| s["composer_target"] == ""));
     db.execute("DROP TRIGGER reject_send", &[]).unwrap();
     l.control(&msg);
     l.until(|s| s["composer_open"] == true);
@@ -5832,7 +5908,7 @@ fn r3_r5_real_daemon_hub_and_composer_errors_and_retina_states() {
         json!({"op":"test_composer_input","value":"Closed-loop delivery"}),
     );
     l.control("composer_send");
-    l.until(|s| s["composer_open"] == false);
+    assert_idle_directory_composer(&l.until(|s| s["composer_target"] == ""));
     l.snapshot("directory", "r5_real_composer_acknowledged.png");
     for op in ["state", "settings", "directory", "composer_result", "error"] {
         assert!(
@@ -7149,7 +7225,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
             overflow.option("copy")["tooltip"],
             format!("alice/{agent_id}#abcd")
         );
-        for (id, title) in [("stop", "Stop"), ("rename", "Rename")] {
+        for (id, title) in [("stop", "Stop"), ("rename", "Rename…")] {
             assert_eq!(overflow.option(id)["title"], title);
             assert_eq!(overflow.option(id)["enabled"], true);
         }
@@ -7167,7 +7243,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
         "AVAILABLE ON THIS MAC · 0"
     );
     assert_eq!(site.menu("toggle_available")["symbol"], "chevron.right");
-    assert_eq!(site.menu("toggle_auto_listen")["text"], "Auto-Listen: On");
+    assert_eq!(site.menu("fleet_device_auto:this_mac")["text"], "Auto: On");
     assert!(site.menu("available_empty_target").is_null());
     capture("menu", "menu_site");
     send_ui_fixture(&f, p, frame);
@@ -7245,7 +7321,7 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     );
     control(&f, p, "composer_cancel");
     control(&f, p, "confirmation_accept");
-    assert_eq!(inspect_mounted(&f, p)["composer_open"], false);
+    assert_idle_directory_composer(&inspect_mounted(&f, p));
     control(&f, p, "dir_mode:activity");
     send_fixture(
         &f,
@@ -7502,7 +7578,9 @@ fn v29_canonical_four_surface_retina_states_in_both_appearances() {
     control(&f, p, "hub_options:work");
     control(&f, p, "edit_hub:work");
     let remote = inspect(&f, p);
-    assert_action_bar_visible(&remote, 284.0);
+    let management = remote.settings("hub_management_section");
+    assert_eq!(management["height"], 66);
+    assert_action_bar_visible(&remote, 284.0 + coord(&management, "height"));
     assert_eq!(
         remote.settings("hub_oidc_discovery_summary")["text"],
         "OIDC: id.example.com · Auto-discovered"
@@ -8628,7 +8706,11 @@ fn correlation_editor_keys_and_modal_escape() {
         fleet.menu(remote_menu).option("copy")["title"],
         "Copy Address"
     );
-    assert!(fleet.menu(remote_menu).option("rename").is_null());
+    assert_eq!(fleet.menu(remote_menu).option("rename")["enabled"], false);
+    pick(&f, p, remote_menu, "rename");
+    assert!(inspect(&f, p)
+        .menu("rename_field:remote:personal:remote")
+        .is_null());
     pick(&f, p, "fleet_device_picker", "this-mac");
     assert!(inspect(&f, p).menu(remote_menu).is_null());
     pick(&f, p, "fleet_device_picker", "remote");
@@ -8696,12 +8778,21 @@ fn correlation_editor_keys_and_modal_escape() {
         p,
         json!({"op":"test_directory_key","key":"return","via":"field"}),
     );
+    assert_eq!(inspect(&f, p)["clipboard"], peer("one")["display_address"]);
+    f.send(p, json!({"op":"test_composer_input","value":" "}));
+    control(&f, p, "composer_send");
     assert_eq!(
         inspect(&f, p).directory("composer_error")["text"],
         "Enter a message to send."
     );
+    assert_eq!(f.frames_for(p, "send_signal").count(), 0);
     f.send(p, json!({"op":"test_directory_key","key":"escape"}));
-    assert_eq!(inspect(&f, p)["composer_open"], false);
+    assert_eq!(
+        inspect(&f, p).directory("confirmation_accept")["text"],
+        "Discard Draft"
+    );
+    control(&f, p, "confirmation_accept");
+    assert_idle_directory_composer(&inspect(&f, p));
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:hubs");
     control(&f, p, "hub_options:personal");

@@ -265,15 +265,17 @@ extension Companion {
         policy.identifier = NSUserInterfaceItemIdentifier("hub_management_policy:\(name)")
         grants.identifier = NSUserInterfaceItemIdentifier("hub_grant_count:\(name)")
         for view in [policy, grants, edit, revoke] as [NSView] { section.addSubview(view) }
-        layoutBar(in: section, insetRight: 14 + allowance, y: 31, height: 22, flexible: policy, trailing: [edit])
-        layoutBar(in: section, insetRight: 14 + allowance, y: 5, height: 22, flexible: grants, trailing: [revoke])
+        // The labels flex with the drawer. Reserve the narrowest width only for measuring wrapped text.
+        layoutBar(in: section, insetRight: 14, y: 31, height: 22, flexible: policy, trailing: [edit])
+        layoutBar(in: section, insetRight: 14, y: 5, height: 22, flexible: grants, trailing: [revoke])
         if let reason = management.unavailable {
-            let help = textLabel(reason, NSRect(x: 14, y: 0, width: row.bounds.width - 28 - allowance, height: 0),
+            let help = textLabel(reason, NSRect(x: 14, y: 0, width: row.bounds.width - 28, height: 0),
                                  size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)
             help.identifier = NSUserInterfaceItemIdentifier("hub_management_unavailable:\(name)")
             help.maximumNumberOfLines = 0
             help.lineBreakMode = .byWordWrapping
-            help.frame.size.height = help.measuredHeight(forWidth: help.bounds.width)
+            help.autoresizingMask = [.width]
+            help.frame.size.height = help.measuredHeight(forWidth: help.bounds.width - allowance)
             let space = help.frame.height + CitoMetrics.inlineGap
             for view in section.subviews { view.frame.origin.y += space }
             section.frame.size.height += space

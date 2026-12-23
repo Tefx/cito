@@ -648,21 +648,17 @@ fn directory_arrows_preserve_unaffected_row_views_without_reloading() {
             );
         }
         assert_eq!(after.directory(spectator)["hovered"], true);
-        let bar = after.directory("directory_selection_actions");
-        let title = format!(
-            "Selected: {}",
-            after.directory(&format!("dir_title:personal:{selected}"))["text"]
-                .as_str()
-                .unwrap()
-        );
+        let inspector = after.directory("directory_inspector");
+        let title = after.directory(&format!("dir_title:personal:{selected}"))["text"].clone();
+        assert_eq!(title, selected);
         assert!(
-            nodes(&bar["children"])
+            nodes(&inspector["children"])
                 .iter()
-                .any(|node| node["text"] == title),
-            "expected {title}: {bar}"
+                .any(|node| node["text"] == title && node["hidden"] == false),
+            "expected {title}: {inspector}"
         );
         let action = format!("msg_dir:personal:{selected}");
-        assert!(nodes(&bar["children"])
+        assert!(nodes(&after.directory("composer_destination")["children"])
             .iter()
             .any(|node| node["id"] == action && node["enabled"] == true));
         assert_eq!(render_state(&f, p)["directory_reloads"], reloads);

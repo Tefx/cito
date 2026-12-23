@@ -261,7 +261,7 @@ extension Companion {
             return true
         }
         if op == "test_settings_input", let id = object["id"] as? String, let value = object["value"] as? String {
-            let directoryField = id == "composer_input" ? composerInputField : testWorkspaceSheet?.alert.accessoryView as? NSTextField
+            let directoryField: NSTextField? = directoryInteractionWindow?.contentView.flatMap { findView(in: $0, id: id) }
             if let field = directoryField.flatMap({ $0.identifier?.rawValue == id ? $0 : nil }) ?? settingsFieldControls[id] ?? (settingsPanel?.contentView.flatMap { findView(in: $0, id: id, as: NSTextField.self) }) ?? findView(in: menuPopover.rows, id: id, as: NSTextField.self) {
                 if object["via_editor"] as? Bool == true {
                     if let editor = field.currentEditor() as? NSTextView, editor.isEditable {
@@ -350,7 +350,11 @@ extension Companion {
             let roots = [menuPopover.rows, settingsPanel?.contentView, directoryPanel?.contentView].compactMap { $0 }
             for root in roots {
                 if let control: MenuControl = findView(in: root, id: id), let key = control.feedbackKey {
-                    feedback.expire(key)
+                    if let delay = object["after_seconds"] as? TimeInterval, feedback.contains(key) {
+                        feedback.set(key, until: Date().addingTimeInterval(delay))
+                    } else {
+                        feedback.expire(key)
+                    }
                     return true
                 }
             }

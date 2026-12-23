@@ -380,7 +380,7 @@ extension Companion: NSPopoverDelegate {
         guard isCurrentMenuHub(hub) else { return nil }
         return fleet.first { row in
             row.hub == id.hub && row.is_self_principal && row.harness != "human" &&
-                SessionActionBuilder.Target(menu: row, authority: hub.action_authority).id == id
+                SessionActionBuilder.Target(menu: row, hub: hub).id == id
         }
     }
 
@@ -465,10 +465,12 @@ extension Companion: NSPopoverDelegate {
     }
 
     private func makeSessionActions(_ row: FleetEntry, hub: Hub, id: String, title: String, device: String) -> [NSControl] {
-        let displayed = SessionActionBuilder.Target(menu: row, authority: hub.action_authority)
+        let displayed = SessionActionBuilder.Target(menu: row, hub: hub)
         let name = "Manage \(title) on \(device)"
         let current: (SessionActionBuilder.Target.ID) -> SessionActionBuilder.Target? = { [weak self] key in
-            self?.menuSession(key, on: hub).map { .init(menu: $0, authority: hub.action_authority) }
+            guard let self, let live = hubs.first(where: { $0.name == hub.name }),
+                  let row = menuSession(key, on: hub) else { return nil }
+            return .init(menu: row, hub: live)
         }
         let enabled: (SessionActionBuilder.Action) -> Bool = { [weak self] action in
             self?.sessionActionEnabled(action, target: displayed, row: row, rowID: id) == true
@@ -642,7 +644,7 @@ extension Companion: NSPopoverDelegate {
             let paused = hub.human_paused == true
             let summary = menuAvailability(for: hub, preview: candidates, harnesses: map)
             return MenuInputs.Selection(hub: drawer(hub), account: hub.user,
-                workspace: hub.auth_mode == "oidc" && hub.supports_workspace_scope == true, autoListen: hub.auto_listen,
+                workspace: hub.supportsSessionVisibility, autoListen: hub.auto_listen,
                 available: summary.total, reloadNotice: summary.notice, active: hub.fleet_active_count, offline: hub.fleet_offline_count,
                 listening: hub.human_availability == "ACTIVE", paused: paused, inboxCurrent: paused && hub.human_state_status == "current",
                 inboxID: paused ? hub.human_listener_id : nil, revision: paused ? hub.human_control_revision : nil,
@@ -695,7 +697,14 @@ extension Companion: NSPopoverDelegate {
                 guard let group = groups[harness], group.indices.contains(index) else { return nil }
                 return group[index]
             }
-        }.prefix(8))
+        }.prefix(8)).map { candidate in
+            // Both render equality and the mounted Listen action compare the selected Hub's slice.
+            var row = candidate
+            row.listening_hubs = nil
+            row.generic_title = candidate.generic_title == true || candidate.title_fallback_hubs?.contains(target) == true
+            row.title_fallback_hubs = nil
+            return row
+        }
     }
 
     private func menuHubChoices() -> [InventoryPicker.Choice] {
@@ -1455,7 +1464,7 @@ extension Companion: NSPopoverDelegate {
                         let row = NSView(frame: NSRect(x: 0, y: 0, width: candidateWidth, height: rowHeight))
                         let shortCwd = compactHomePath(c.cwd)
                         let branchSuffix = sessionBranchSuffix(c.branch)
-                        let candidateTitle = c.generic_title == true || c.title_fallback_hubs?.contains(targetHub) == true ? visual.name : c.title
+                        let candidateTitle = c.generic_title == true ? visual.name : c.title
                         let detailY = hintText == nil ? CitoMetrics.inlineGap : hintHeight + CitoMetrics.relatedGap
                         let location = textLabel(shortCwd + branchSuffix, NSRect(x: 46, y: detailY, width: textWidth, height: 0),
                                                  size: CitoMetrics.supportingText, color: CitoPalette.secondaryText)

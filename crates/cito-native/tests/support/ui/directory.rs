@@ -1667,7 +1667,9 @@ fn local_candidate_quick_select_and_correlated_listen_promote_without_sending() 
     let promoted = cycle.until(|s| {
         s["directory_matched_count"] == 1 && !s.directory("dir_section:network").is_null()
     });
-    assert_eq!(promoted["composer_open"], false);
+    assert_idle_directory_composer(&promoted);
+    assert_eq!(promoted["clipboard"], "Original clipboard");
+    assert_eq!(f.frames_for(ui, "send_signal").count(), 0);
     assert_eq!(promoted["directory_selected_index"], 1);
     assert!(promoted.directory(ready).is_null());
     let (_, _, receipt) = cycle.results.iter().find(|(a, _, _)| a == &listen).unwrap();
@@ -1700,13 +1702,15 @@ fn local_candidate_quick_select_and_correlated_listen_promote_without_sending() 
     assert_eq!(*status, 200, "{result}");
     let target = result["scoped_id"].clone();
     assert!(target.is_string(), "{result}");
-    cycle.until(|s| s["composer_open"] == true && s["directory_selected_id"] == target);
+    cycle.until(|s| s["composer_target"] == target && s["directory_selected_id"] == target);
     for appearance in ["light", "dark"] {
         let composed = inspect_as(&f, ui, Some(appearance));
         assert_eq!(composed["composer_target"], target);
+        assert_eq!(composed["composer_open"], true);
+        assert_eq!(composed.directory("composer_send")["text"], "Send");
         assert_eq!(
-            composed.directory("directory_shortcuts")["text"],
-            "↵ Send    ⎋ Close Draft"
+            composed.directory("directory_shortcuts")["tooltip"],
+            "↵ Copy   ⇧↵ Message   ⎋ Close Draft"
         );
         assert_eq!(composed.directory("composer_input")["text"], "");
     }
@@ -3012,6 +3016,7 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
         let s = inspect(&f, p);
         let inbox = s.settings("scope:inbox");
         let agent = s.menu(&overflow_id);
+        let visibility = agent.option("Visibility");
         if mode == "oidc" {
             assert_eq!(inbox["text"], "Everyone");
             assert_eq!(inbox["symbol"], "person.2");
@@ -3020,12 +3025,13 @@ fn inbox_scope_gating_read_all_search_and_confirmed_empty_directory() {
                 .unwrap()
                 .contains("Any signed-in member"));
             assert_eq!(agent["kind"], "popup");
-            assert_eq!(agent.option("self")["title"], "Scope: Only Me");
-            assert_eq!(agent.option("workspace")["title"], "Scope: Everyone");
-            assert_eq!(agent.option("workspace")["state"], 1);
-            assert_eq!(agent.option("self")["state"], 0);
+            assert_eq!(visibility.option("self")["title"], "Only Me");
+            assert_eq!(visibility.option("workspace")["title"], "Everyone");
+            assert_eq!(visibility.option("workspace")["state"], 1);
+            assert_eq!(visibility.option("self")["state"], 0);
         } else {
             assert!(inbox.is_null());
+            assert!(visibility.is_null());
             assert!(agent.option("self").is_null());
             assert!(agent.option("workspace").is_null());
         }
@@ -4842,29 +4848,28 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
         })
         .collect::<Vec<_>>());
     frame["available"] = json!((0..6).map(|i|json!({"harness":"fixture","session_id":format!("candidate-{i}"),"title":"Review","cwd":"/tmp","endpoint_pid":4242})).collect::<Vec<_>>());
+    // Leave enough trailing content to scroll the first candidate to the top of the single rail.
+    frame["available"][5]["needs_reload"] = json!(true);
+    frame["available"][5]["reload_hint"] = json!("Reload to connect.\n".repeat(100));
     send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "toggle_available");
-    let available = inspect(&f, p).menu("available_scroll");
-    assert_eq!(available["scroll_required"], true, "{available}");
-    // The available document starts with a 28pt group header. Scroll into its first candidate.
-    let scrolls = [("active_scroll", 35), ("available_scroll", 48)];
-    for (id, offset) in scrolls {
-        f.send(p, json!({"op":"test_scroll","id":id,"offset":offset}));
-    }
-    let scrolled = inspect(&f, p);
-    for (id, offset) in scrolls {
-        assert_eq!(scrolled.menu(id)["content_y"], offset, "{id}");
-    }
+    let initial = inspect(&f, p);
+    assert_eq!(initial["menu_scroll"]["scroll_required"], true);
+    assert_eq!(initial["menu_vertical_scroll_owners"], 1);
+    let offset = |s: &Value| s["menu_scroll"]["content_y"].as_f64().unwrap();
+    let scroll_to = |y: f64| {
+        f.send(p, json!({"op":"test_scroll","id":"menu_scroll","offset":y}));
+        assert_eq!(offset(&inspect(&f, p)), y);
+    };
+    let local_y = initial.menu("session:personal:row-0")["y"]
+        .as_f64()
+        .unwrap()
+        + 35.0;
+    scroll_to(local_y);
     frame["unread_count"] = json!(1);
     send_ui_fixture(&f, p, frame.clone());
     let refreshed = inspect(&f, p);
-    for (id, offset) in scrolls {
-        assert_eq!(
-            refreshed.menu(id)["content_y"],
-            offset,
-            "{id} must survive a rebuild"
-        );
-    }
+    assert_eq!(offset(&refreshed), local_y);
     let session_delta = refreshed.menu("session:personal:row-0")["height"]
         .as_f64()
         .unwrap();
@@ -4880,29 +4885,18 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
         .insert(0, local_inserted);
     send_ui_fixture(&f, p, frame.clone());
     assert_eq!(
-        inspect(&f, p).menu("active_scroll")["content_y"]
-            .as_f64()
-            .unwrap(),
-        35.0 + session_delta,
-        "active_scroll preserves its viewed local row after insertion"
+        offset(&inspect(&f, p)),
+        local_y + session_delta,
+        "The menu preserves its viewed local row after insertion"
     );
     frame["listeners"].as_array_mut().unwrap().remove(0);
     send_ui_fixture(&f, p, frame.clone());
-    assert_eq!(inspect(&f, p).menu("active_scroll")["content_y"], 35);
+    assert_eq!(offset(&inspect(&f, p)), local_y);
 
     let remote_y = refreshed.menu("session:remote:personal:remote-2")["y"]
         .as_f64()
         .unwrap();
-    f.send(
-        p,
-        json!({"op":"test_scroll","id":"active_scroll","offset":remote_y}),
-    );
-    assert_eq!(
-        inspect(&f, p).menu("active_scroll")["content_y"]
-            .as_f64()
-            .unwrap(),
-        remote_y
-    );
+    scroll_to(remote_y);
     let mut remote_inserted = frame["remote_fleet_fixture"][0].clone();
     remote_inserted["scoped_id"] = json!("personal:remote-inserted");
     remote_inserted["public_id"] = json!("remote-inserted");
@@ -4915,23 +4909,16 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
         .insert(0, remote_inserted);
     send_ui_fixture(&f, p, frame.clone());
     assert_eq!(
-        inspect(&f, p).menu("active_scroll")["content_y"]
-            .as_f64()
-            .unwrap(),
+        offset(&inspect(&f, p)),
         remote_y + session_delta,
-        "active_scroll preserves its viewed remote row after insertion"
+        "The menu preserves its viewed remote row after insertion"
     );
     frame["remote_fleet_fixture"]
         .as_array_mut()
         .unwrap()
         .remove(0);
     send_ui_fixture(&f, p, frame.clone());
-    assert_eq!(
-        inspect(&f, p).menu("active_scroll")["content_y"]
-            .as_f64()
-            .unwrap(),
-        remote_y
-    );
+    assert_eq!(offset(&inspect(&f, p)), remote_y);
     // A second expanded harness shares the same viewport and does not move the anchor.
     let mut expanded = frame.clone();
     for i in 0..2 {
@@ -4939,10 +4926,12 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
     }
     send_ui_fixture(&f, p, expanded);
     let snapshot = inspect(&f, p);
-    let available_scroll = snapshot.menu("available_scroll");
-    assert_eq!(available_scroll["height"], 200);
-    assert_eq!(available_scroll["content_y"], 48);
-    let available_rows = nodes(&available_scroll["children"]);
+    assert_eq!(
+        snapshot["menu_scroll"]["height"],
+        initial["menu_scroll"]["height"]
+    );
+    assert_eq!(offset(&snapshot), remote_y);
+    let available_rows = nodes(&snapshot["items"]);
     for id in [
         "toggle_group:fixture",
         "candidate:fixture:candidate-0",
@@ -4951,28 +4940,29 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
     ] {
         assert!(available_rows.iter().any(|node| node["id"] == id), "{id}");
     }
-    assert_eq!(
-        nodes(&snapshot["items"])
-            .iter()
-            .filter(|node| node["id"]
-                .as_str()
-                .is_some_and(|id| id.starts_with("available_scroll")))
-            .count(),
-        1
-    );
+    assert_eq!(snapshot["menu_vertical_scroll_owners"], 1);
     control(&f, p, "toggle_group:second");
     let grouped = inspect(&f, p);
     assert!(grouped.menu("candidate:second:other-0").is_null());
-    assert_eq!(grouped.menu("available_scroll")["content_y"], 48);
+    assert_eq!(offset(&grouped), remote_y);
+    scroll_to(local_y);
     control(&f, p, "toggle_available");
-    assert!(inspect(&f, p).menu("available_scroll").is_null());
+    let collapsed = inspect(&f, p);
+    assert!(collapsed.menu("candidate:fixture:candidate-0").is_null());
+    assert_eq!(offset(&collapsed), local_y);
     control(&f, p, "toggle_available");
     let reopened = inspect(&f, p);
-    assert_eq!(reopened.menu("available_scroll")["content_y"], 48);
+    assert_eq!(offset(&reopened), local_y);
     assert_eq!(
         reopened.menu("toggle_group:second")["symbol"],
         "chevron.right"
     );
+    send_ui_fixture(&f, p, frame.clone());
+    let candidate_y = inspect(&f, p).menu("candidate:fixture:candidate-0")["y"]
+        .as_f64()
+        .unwrap()
+        + 20.0;
+    scroll_to(candidate_y);
     let mut inserted = frame["available"][0].clone();
     inserted["session_id"] = json!("inserted");
     frame["available"]
@@ -4981,20 +4971,21 @@ fn r1_passive_refresh_preserves_viewports_errors_and_pending_composer() {
         .insert(0, inserted);
     send_ui_fixture(&f, p, frame.clone());
     assert_eq!(
-        inspect(&f, p).menu("available_scroll")["content_y"],
-        92,
+        offset(&inspect(&f, p)),
+        candidate_y + 44.0,
         "Keep candidate-0 at the same screen position after an insertion"
     );
     frame["available"][0]["needs_reload"] = json!(true);
+    frame["available"][0]["reload_hint"] = json!("Reload this session.\nThen choose Listen.");
     send_ui_fixture(&f, p, frame.clone());
     assert_eq!(
-        inspect(&f, p).menu("available_scroll")["content_y"],
-        120,
+        offset(&inspect(&f, p)),
+        candidate_y + 72.0,
         "Keep the anchor after a row above it grows"
     );
     frame["available"].as_array_mut().unwrap().remove(0);
     send_ui_fixture(&f, p, frame.clone());
-    assert_eq!(inspect(&f, p).menu("available_scroll")["content_y"], 48);
+    assert_eq!(offset(&inspect(&f, p)), candidate_y);
     control(&f, p, "open_directory");
     send_ui_fixture(
         &f,

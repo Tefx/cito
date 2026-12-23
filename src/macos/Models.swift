@@ -298,6 +298,7 @@ struct Hub: Decodable, Equatable {
     var attachments: [ChannelAttachment]? = nil
     var is_builtin: Bool? = nil
     var supports_workspace_scope: Bool? = nil
+    var supportsSessionVisibility: Bool { auth_mode == "oidc" && supports_workspace_scope == true }
     @OptionalProjection var can_manage_trust: Bool?
     @OptionalProjection var supports_remote_management: Bool?
     @OptionalProjection var management_policy: ManagementPolicy?
@@ -379,7 +380,7 @@ struct Candidate: Decodable, Equatable {
     let harness: String, title: String, cwd: String
     @OpaqueString var session_id: String
     let branch: String?, endpoint_pid: Int?
-    let listening_hubs: [String]?
+    var listening_hubs: [String]?
     let custom_title: Bool?
     let needs_reload: Bool?
     let reload_hint: String?

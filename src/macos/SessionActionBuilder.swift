@@ -21,19 +21,18 @@ enum SessionActionBuilder {
         let listenMode: String?
         let canMessage: Bool, canRename: Bool, canSetVisibility: Bool, canPin: Bool, canStop: Bool
 
-        init(menu row: FleetEntry, authority: ChannelAuthority?) {
+        init(menu row: FleetEntry, hub: Hub) {
             self.init(hub: row.hub, listenerID: row.listener_id, scopedID: row.scoped_id, hostID: row.host_id,
-                      authority: authority, binding: row.local_binding, copyAddress: row.display_address,
+                      authority: hub.action_authority, binding: row.local_binding, copyAddress: row.display_address,
                       scope: row.scope, scopeGeneration: row.scope_generation, listenMode: row.listen_mode, canMessage: row.can_message,
-                      canRename: row.can_rename, canSetVisibility: row.can_set_scope, canPin: row.can_pin, canStop: row.can_stop)
+                      canRename: row.can_rename, canSetVisibility: row.can_set_scope && hub.supportsSessionVisibility, canPin: row.can_pin, canStop: row.can_stop)
         }
 
-        init?(directory row: RemotePeer, authority: ChannelAuthority?) {
-            guard let hub = row.hub else { return nil }
-            self.init(hub: hub, listenerID: row.listener_id, scopedID: row.scoped_id, hostID: row.host_id,
-                      authority: authority, binding: row.local_binding, copyAddress: row.directoryCopyAddress,
+        init(directory row: RemotePeer, hub: Hub) {
+            self.init(hub: hub.name, listenerID: row.listener_id, scopedID: row.scoped_id, hostID: row.host_id,
+                      authority: hub.action_authority, binding: row.local_binding, copyAddress: row.directoryCopyAddress,
                       scope: row.scope, scopeGeneration: row.scope_generation, listenMode: row.listen_mode, canMessage: row.can_message == true,
-                      canRename: row.can_rename == true, canSetVisibility: row.can_set_scope == true,
+                      canRename: row.can_rename == true, canSetVisibility: row.can_set_scope == true && hub.supportsSessionVisibility,
                       canPin: row.can_pin == true, canStop: row.can_stop == true)
         }
 

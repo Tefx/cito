@@ -1013,7 +1013,10 @@ fn v48_team_controls_use_authoritative_capabilities_and_directory_identity() {
             ("self", scope_allowed),
             ("workspace", scope_allowed),
         ] {
-            let item = overflow.option(command);
+            let item = match command {
+                "self" | "workspace" => overflow.option("Visibility").option(command),
+                _ => overflow.option(command),
+            };
             if expected {
                 assert_eq!(item["enabled"], true, "{command} · {status}");
             } else {
@@ -1026,6 +1029,7 @@ fn v48_team_controls_use_authoritative_capabilities_and_directory_identity() {
     send_ui_fixture(&f, ui, frame);
     let final_state = inspect(&f, ui);
     let overflow = final_state.menu("more:personal:repo-abcdefghijkl");
+    assert!(overflow.option("Visibility").is_null());
     assert!(overflow.option("self").is_null());
     assert!(overflow.option("workspace").is_null());
 }

@@ -2645,7 +2645,14 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
     cycle.control("settings_tab:channels");
     let unchanged = inspect(&f, cycle.ui);
     assert_eq!(unchanged.directory("composer_send")["enabled"], true);
-    assert!(unchanged.directory(&message).is_object());
+    // The Message shortcut belongs to the idle dock, not to an active draft.
+    assert_eq!(unchanged["composer_target"], id);
+    assert_eq!(
+        unchanged.directory("composer_input")["text"],
+        "old message draft"
+    );
+    assert_eq!(unchanged.directory("composer_input")["hidden"], false);
+    assert!(unchanged.directory(&format!("dir_title:{id}")).is_object());
     assert_eq!(unchanged.menu(&more).option("rename")["enabled"], true);
     assert_eq!(unchanged.settings(field)["text"], "old account draft");
     assert_eq!(unchanged.settings(badge)["hidden"], true);
@@ -2655,7 +2662,9 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
     // Inspect the new authority before relaying the new Directory/Channels queries.
     let changed = inspect(&f, cycle.ui);
     assert_eq!(changed["directory_hub"], "");
-    assert!(changed.directory(&message).is_null());
+    assert!(changed.directory(&format!("dir_title:{id}")).is_null());
+    assert_eq!(changed["composer_target"], id);
+    assert_eq!(changed.directory("composer_input")["hidden"], true);
     assert_eq!(
         changed.directory("composer_input")["text"],
         "old message draft"
@@ -2671,7 +2680,22 @@ fn hub_token_save_invalidates_surfaces_only_when_authority_changes() {
         s.settings(field).is_object() && s.directory(&format!("dir_title:{id}")).is_object()
     });
     cycle.control(&format!("dir_peer:{id}"));
-    assert!(inspect(&f, cycle.ui).directory(&message).is_object());
+    let fenced = inspect(&f, cycle.ui);
+    assert_eq!(fenced.directory("composer_send")["enabled"], false);
+    assert_eq!(fenced.directory("composer_input")["hidden"], true);
+    assert_eq!(
+        fenced.directory("composer_input")["text"],
+        "old message draft"
+    );
+    cycle.control("composer_cancel");
+    assert_eq!(
+        inspect(&f, cycle.ui).directory("confirmation_sheet")["default_id"],
+        "confirmation_cancel"
+    );
+    cycle.control("confirmation_accept");
+    let idle = inspect(&f, cycle.ui);
+    assert_idle_directory_composer(&idle);
+    assert_eq!(idle.directory(&message)["hidden"], false);
     assert_eq!(fresh.settings(field)["text"], "");
     let fresh_badge = fresh.settings(badge);
     assert_eq!(fresh_badge["hidden"], true, "{fresh_badge}");
@@ -3444,20 +3468,20 @@ fn v39_manifest_pairing_first_correlates_copy_and_preserves_feedback_on_refresh(
 }
 #[test]
 fn inbox_attachments_pause_agents_and_unavailable_details_follow_live_state() {
-    let (f, p) = ui_fixture();
+    // Stop requires the daemon's exact device and session bindings even as attachments change.
+    let f = Fixture::new(json!({"hubs":{"local":{"url":"local://","autoListen":true}}}));
+    let meta = f.provider("delivered");
+    f.daemon(&[]);
+    f.tool("cito_listen", json!({"hub":"local","about":"Review"}), meta);
+    let p = start(&f);
+    let mut frame = f.snapshot();
     let mut cfg = settings();
-    send_ui_fixture(&f, p, state());
+    cfg["hubs"] = frame["hubs"].clone();
+    cfg["settings_hub"] = json!("local");
+    frame["settings"] = cfg.clone();
+    send_ui_fixture(&f, p, frame.clone());
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:channels");
-    let mut frame = state();
-    let mut human = listener();
-    human["harness"] = json!("human");
-    human["title"] = json!("Human");
-    human["session_id"] = json!("default");
-    human["scoped_id"] = json!("personal:human");
-    human["display_address"] = json!("@alice");
-    human["host_name"] = json!("arbitrary-desktop.local");
-    frame["hubs"][0]["human_listener_id"] = json!("human-node");
     frame["hubs"][0]["human_control_revision"] = json!(7);
     frame["hubs"][0]["human_state_status"] = json!("current");
     frame["hubs"][0]["human_paused"] = json!(false);
@@ -3491,18 +3515,27 @@ fn inbox_attachments_pause_agents_and_unavailable_details_follow_live_state() {
             "{summary}"
         );
         assert_eq!(
-            snapshot.menu("stop_all")["text"],
-            "Stop This Mac · personal"
+            snapshot
+                .menu("fleet_device_options:this_mac")
+                .option("stop_all")["title"],
+            "Stop All Sessions on This Mac…"
         );
+        assert!(super::menu::local_stop_available(&snapshot));
         assert_eq!(snapshot.settings("toggle_inbox")["enabled"], true);
     }
     control(&f, p, "toggle_inbox");
     let update = latest(&f, p, "human_inbox_update");
     assert_eq!(update["expected_control_revision"], 7);
     assert_eq!(update["paused"], true);
-    control(&f, p, "stop_all");
+    super::menu::open_local_stop_sheet(&f, p);
+    assert_eq!(f.frames_for(p, "unlisten_all").count(), 0);
+    control(&f, p, "confirmation_accept");
     let stop = latest(&f, p, "unlisten_all");
-    assert_eq!(stop["hub"], "personal");
+    assert_eq!(stop["hub"], "local");
+    assert_eq!(
+        stop["expected_authority"],
+        frame["hubs"][0]["action_authority"]
+    );
     cfg["channels"][0]["warning"] = json!(true);
     cfg["channels"][0]["error_origin"] = json!("user");
     cfg["channels"][0]["status"] = json!("ready");
@@ -4118,7 +4151,7 @@ fn shared_human_inbox_survives_local_detach_and_disables_mutations_while_offline
     assert_eq!(remote.menu("header_subtitle")["text"], "Inbox paused");
     assert_eq!(remote.menu("inbox_paused_notice")["text"], "Inbox paused");
     assert_eq!(remote["count"], 0);
-    assert!(remote.menu("stop_all").is_null());
+    assert!(!super::menu::local_stop_available(&remote));
     assert_eq!(remote.menu("resume_inbox")["enabled"], true);
     control(&f, p, "open_settings");
     control(&f, p, "settings_tab:channels");

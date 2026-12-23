@@ -653,7 +653,7 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
             row.can_pin = false
             row.can_stop = false
         }
-        guard let target = SessionActionBuilder.Target(directory: row, authority: hub.action_authority) else { return nil }
+        let target = SessionActionBuilder.Target(directory: row, hub: hub)
         return .init(peer: peer, owner: .init(id: target.id, hub: hub, binding: target.binding, harness: peer.harness,
             session: peer.session_id.map { .init(wrappedValue: $0) }, visit: directoryVisitGeneration,
             revision: workspaceNavigation.scopeRevision), target: target)
@@ -806,6 +806,11 @@ extension Companion: NSTableViewDataSource, NSTableViewDelegate {
         inspector.title.isEditable = live && rename && !draftEditFenceActive
         inspector.save.isHidden = inspector.title.isHidden
         inspector.save.isEnabled = inspector.title.isEditable
+        let help = draftEditFenceActive ? "Rename is unavailable while Cito prepares to restart." : nil
+        inspector.title.toolTip = help
+        inspector.title.setAccessibilityHelp(help)
+        inspector.save.toolTip = help
+        inspector.save.setAccessibilityHelp(help)
         inspector.save.pressed = { [weak self] in self?.commitDirectoryTitle() }
         let visual = resolveHarnessVisual(peer.harness, harnesses: harnessMap)
         let name = normalizedSessionTitle(peer.title, displayTitle: peer.display_title,

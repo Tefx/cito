@@ -571,6 +571,16 @@ fn assert_segment_press(f: &Fixture, p: usize, id: &str, edge: &str, commit: boo
     assert_eq!(after[before], "true", "{id} at {edge}");
 }
 
+#[track_caller]
+fn assert_idle_directory_composer(snapshot: &Value) {
+    assert_eq!(snapshot["composer_open"], true);
+    assert_eq!(snapshot["composer_target"], "");
+    assert_eq!(snapshot["composer_reply_signal_id"], "");
+    assert_eq!(snapshot.directory("composer_input")["text"], "");
+    assert_eq!(snapshot.directory("composer_cancel")["hidden"], true);
+    assert_eq!(snapshot.directory("composer_send")["enabled"], false);
+}
+
 fn listening_header(snapshot: &Value) -> Value {
     snapshot.menu("listening_sessions_header")["children"][0]["text"].clone()
 }

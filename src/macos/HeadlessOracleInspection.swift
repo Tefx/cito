@@ -809,7 +809,7 @@ extension Companion {
                 result["draws_background"] = scroll.drawsBackground
                 result["content_x"] = scroll.contentView.bounds.origin.x
                 result["content_y"] = scroll.contentView.bounds.origin.y
-                if (name(scroll) == "active_scroll" || SettingsTab.allCases.contains { $0.scrollId == name(scroll) }), let doc = scroll.documentView {
+                if (name(scroll) == "menu_scroll" || SettingsTab.allCases.contains { $0.scrollId == name(scroll) }), let doc = scroll.documentView {
                     let viewport = scroll.documentVisibleRect
                     result["fully_visible_rows"] = doc.subviews.filter { viewport.contains($0.frame) }.map(name)
                 }

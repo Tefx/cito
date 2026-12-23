@@ -1269,8 +1269,14 @@ fn pending_setup_inspection_does_not_settle_first_launch() {
 #[test]
 fn menu_card_failure_stays_on_menu_and_is_scoped_to_its_hub_and_retry() {
     let (f, p) = ui_fixture();
-    open_settings(&f, p, &settings(), "apps");
-    control(&f, p, "toggle_auto_listen");
+    let mut frame = state_with_settings(settings());
+    frame["hubs"][0]["auto_listen"] = json!(false);
+    send_ui_fixture(&f, p, frame.clone());
+    control(&f, p, "open_settings");
+    f.send(p, json!({"op":"test_menu_open"}));
+    let auto = "fleet_device_auto:this_mac";
+    assert_eq!(inspect(&f, p).menu(auto)["text"], "Auto: Off");
+    control(&f, p, auto);
     let action = latest(&f, p, "set_auto_listen");
     f.send(p, json!({"op":"error","source_op":"set_auto_listen","request_id":action["request_id"],"error":"Auto-Listen could not be changed."}));
     let failed = inspect(&f, p);
@@ -1282,7 +1288,7 @@ fn menu_card_failure_stays_on_menu_and_is_scoped_to_its_hub_and_retry() {
     };
     assert_eq!(child(&failed)["height"], 14);
     assert!(failed.settings("settings_error_banner").is_null());
-    control(&f, p, "toggle_auto_listen");
+    control(&f, p, auto);
     let rejected = latest(&f, p, "set_auto_listen");
     assert_ne!(rejected["request_id"], action["request_id"]);
     let long = "Auto-Listen could not be changed. Check the connection to the Hub and try again.";
@@ -1297,18 +1303,20 @@ fn menu_card_failure_stays_on_menu_and_is_scoped_to_its_hub_and_retry() {
             <= wrapped.menu("menu_error_row")["height"].as_i64().unwrap()
     );
 
-    control(&f, p, "toggle_auto_listen");
+    control(&f, p, auto);
     let retry = latest(&f, p, "set_auto_listen");
     assert_ne!(retry["request_id"], rejected["request_id"]);
     assert!(inspect(&f, p).menu("menu_error_row").is_null());
-    let mut settled = state();
+    let mut settled = frame;
+    settled["hubs"][0]["auto_listen"] = json!(true);
     settled["ok"] = json!(true);
     settled["source_op"] = json!("set_auto_listen");
     settled["request_id"] = retry["request_id"].clone();
     send_ui_fixture(&f, p, settled);
     assert!(inspect(&f, p).menu("menu_error_row").is_null());
 
-    control(&f, p, "toggle_auto_listen");
+    assert_eq!(inspect(&f, p).menu(auto)["text"], "Auto: On");
+    control(&f, p, auto);
     wait(|| f.frames_for(p, "set_auto_listen").count() == 4);
     let late = f.frames_for(p, "set_auto_listen").next_back().unwrap();
     pick(&f, p, "menu_hub_picker", "work");
@@ -2298,6 +2306,13 @@ fn verify_composer_reconciliation(cases: [ComposerReconciliationCase; 4]) {
                     json!({"op":"test_focus_field","id":"composer_input","caret_only":true}),
                 );
                 enter();
+                inspect(&f, ui);
+                assert_eq!(f.frames_for(ui, "send_signal").count(), 1);
+                f.send(ui, json!({"op":"test_focus_field","id":"composer_send"}));
+                f.send(
+                    ui,
+                    json!({"op":"test_directory_key","key":"space","via":"responder"}),
+                );
                 latest(&f, ui, "send_signal")
             } else {
                 submit()
@@ -2348,7 +2363,7 @@ fn verify_composer_reconciliation(cases: [ComposerReconciliationCase; 4]) {
                 assert_eq!(marked["field_editors"][0]["marked"], true);
                 assert_eq!(marked.directory("composer_send")["enabled"], false);
                 f.send(ui, json!({"op":"test_cancel_marked"}));
-                wait(|| inspect(&f, ui)["composer_open"] == false);
+                wait(|| inspect(&f, ui)["composer_target"] == "");
             }
             Unsent | LateUnsent | LegacySuccess => f.send(ui, receipt.clone()),
             Legacy => wait(|| {
@@ -2384,13 +2399,23 @@ fn verify_composer_reconciliation(cases: [ComposerReconciliationCase; 4]) {
                     assert_eq!(send["enabled"], false, "{case:?}: {retry}");
                 };
                 assert_pending();
+                let pending_ids = || {
+                    f.frames_for(ui, "send_signal")
+                        .map(|action| action["request_id"].clone())
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    pending_ids(),
+                    [first["request_id"].clone(), retry["request_id"].clone()]
+                );
                 control(&f, ui, "composer_send");
                 enter();
                 assert_pending();
                 assert_eq!(
-                    f.frames_for(ui, "send_signal").count(),
+                    pending_ids().len(),
                     requests,
-                    "{case:?}"
+                    "{case:?}: {:?}",
+                    pending_ids()
                 );
                 if case == Pruned {
                     state
@@ -2434,7 +2459,7 @@ fn verify_composer_reconciliation(cases: [ComposerReconciliationCase; 4]) {
                     assert_eq!(lookup["signal_id"], receipt["signal_id"]);
                     if case == Late {
                         f.send(ui, receipt.clone());
-                        assert_eq!(inspect(&f, ui)["composer_open"], false);
+                        assert_idle_directory_composer(&inspect(&f, ui));
                     }
                     f.send(ui, lookup);
                 } else {
@@ -2471,14 +2496,14 @@ fn verify_composer_reconciliation(cases: [ComposerReconciliationCase; 4]) {
             }
             if case == Expired {
                 f.send(ui, receipt.clone());
-                assert_eq!(inspect(&f, ui)["composer_open"], false);
+                assert_idle_directory_composer(&inspect(&f, ui));
                 assert_eq!(
                     render_state(&f, ui)["composer_reference"]["signal_id"],
                     receipt["signal_id"]
                 );
             }
         } else {
-            assert_eq!(settled["composer_open"], false, "{case:?}");
+            assert_idle_directory_composer(&settled);
             assert_eq!(
                 render_state(&f, ui)["composer_reference"]["signal_id"],
                 receipt["signal_id"]
