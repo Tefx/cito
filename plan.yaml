@@ -96640,3 +96640,1018 @@ phases:
       \ **`992/992`** lib+bins (`7` ignored), **`309 + 33 = 342`** affected native\
       \ nextest, isolated signed-package smoke (`2.387s`), `syn` AST delta (**0 added/removed\
       \ edges, 0 new cycles, 0 cyclic core SCCs** on macOS 98 / Linux 95 modules)."
+- id: v121
+  name: 'V121 Cross-Machine Control Plane, HubEngine Authority, Daemon Reconciliation,
+    Capability Projection & Generic Approval Seam (incl. Telegram) [REQUIRES_SKILL:
+    dse-closure]'
+  status: pending
+  gate: 'Independent FULL Gate (v121.gate) passes on merged v121 HEAD: hub.sqlite
+    additive control tables (hub_management_policy, hub_device_control, hub_session_grants,
+    hub_management_approvals) are single authority while local state.sqlite stays
+    PRAGMA user_version=7; ControlCommand/describe_consequence/SettlementStatus unify
+    Node, exact-attachment, and Device control; OIDC audience separation and Token/local://
+    cooperative trust boundaries hold; generic interactiveApprovals plugin seam +
+    Telegram callback_query/Primary-revocation/keyboard-clear work with zero Telegram
+    hardcoding in core/; Bucket 2 Rust deletions (projection.rs local fleet override,
+    my_remote_listeners, cli_rename, cli_human_device) are closed; bidirectional v0.33.0
+    <-> new rolling-upgrade tests pass; Clippy has 0 warnings; no v0.33.0 tag, Cargo.toml/manifest/site/
+    version bump, or ~/.cito/ mutation occurred.'
+  depends_on:
+  - v120
+  steps:
+  - id: v121.hub-control-core
+    name: 'Wave 1: HubEngine Control Authority, hub.sqlite Additive Tables, OIDC/Token
+      Trust & Generic Approval Plugin Seam'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [A1-STORE] crates/cito-native/src/core/hub/storage.rs & hub.rs: add additive
+      CREATE TABLE IF NOT EXISTS for hub_management_policy (per principal_id: off|ask|allow;
+      read-time default allow for none/token, ask for oidc), hub_device_control (per
+      (principal_id, host_id): monotonic desired_auto_listen, desired_revision, stop_all_revision
+      + affected-incarnation set / enrollment cutoff; device-incarnation-authenticated
+      reported_auto_listen, applied_revision, attempted_revision, last_error, supports_remote_management),
+      hub_session_grants (verified caller incarnation: native (principal_id,listener_id,host_id,owner_token_hash),
+      hosted (principal_id,listener_id,cloud_binding_proof); auto-invalidate on replacement/stop/expiry/account
+      switch; distinct from effective policy), and hub_management_approvals (immutable
+      frozen ControlCommand, verified caller incarnation, target snapshot/revision,
+      idempotency_key returning original receipt on repeat or conflict on different
+      op, expiry, separate decision_status/execution_status/grant_status; queryable
+      by approval_id by original requester post-settlement; physically disjoint from
+      hub_signals).
+
+      - [A2-PIPE] crates/cito-native/src/core/hub/management.rs (or core/management.rs):
+      define canonical ControlCommand (Node|Device), pure describe_consequence(&ControlCommand,
+      &ResolvedTarget), and SettlementStatus shared across Hub/Daemon/CLI/MCP/Ask
+      replay; emit strictly non-sensitive invalidation hints on GET /v1/events (no
+      approval notes or callback secrets).
+
+      - [A3-OPS] crates/cito-native/src/core/hub/rpc.rs, http.rs, directory.rs, auth.rs:
+      implement node_control (keeping mcp_set_scope alive as wrapper: set_scope, per-Hub
+      rename override, exact-attachment (listener_id,host_id) pin/unpin/stop where
+      stop revokes ONLY target attachment without bumping Node-wide binding_generation
+      and records stop_intent(stop_revision) superseded only by explicit listen),
+      host_control (set_auto_listen, stop_all bound to exact incarnations/cutoff revoking
+      covered routes immediately), policy/grant/approval RPCs, managed-field ownership
+      guards across ALL Hub write paths (KV/enroll/renew/detach), OIDC audience separation
+      (CITO_OIDC_MCP_AUDIENCES; MCP callers cannot mutate policy/grants), honest Token/local://
+      single cooperative trust domain + clean Hosted Token /mcp principal binding,
+      and device heartbeat advertising remote_management_v1/auto_listen independent
+      of 0 active agents.
+
+      - [A5-SEAM] crates/cito-native/src/core/plugins.rs, hub_plugins.rs, hub/{worker,channels,replies}.rs:
+      add manifest capability interactiveApprovals: true and generic NDJSON ops deliver_approval,
+      on_approval_settled (Hub->Plugin) and approval_decision (Plugin->Hub with update_id
+      dedup); transactionally recheck enabled Primary binding incarnation, sender/chat,
+      and issued card, consuming once. Zero Telegram hardcoding in core/.
+
+      - [TRACER] Unstubbed end-to-end test proving 1 ControlCommand traverses HubEngine
+      RPC -> hub_management_approvals -> generic test channel plugin approval_decision
+      -> SettlementStatus + committed control state.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Share ControlCommand/SettlementStatus types from crate::core so v121.daemon-reconcile-projection
+      and v122 MCP/CLI import them directly.
+
+      - Verify legacy KV/enroll/renew/detach paths cannot clear stop_intent or overwrite
+      managed fields.
+
+
+      Boundary:
+
+      - allowed_paths: crates/cito-native/src/core/mod.rs, crates/cito-native/src/core/hub.rs,
+      crates/cito-native/src/core/hub/storage.rs, crates/cito-native/src/core/hub/rpc.rs,
+      crates/cito-native/src/core/hub/http.rs, crates/cito-native/src/core/hub/directory.rs,
+      crates/cito-native/src/core/hub/worker.rs, crates/cito-native/src/core/hub/channels.rs,
+      crates/cito-native/src/core/hub/replies.rs, crates/cito-native/src/core/hub/management.rs,
+      crates/cito-native/src/core/management.rs, crates/cito-native/src/core/auth.rs,
+      crates/cito-native/src/core/plugins.rs, crates/cito-native/src/core/hub_plugins.rs,
+      crates/cito-native/src/core/hub/regression_tests.rs, crates/cito-native/src/core/hub/resilience_tests.rs,
+      crates/cito-native/tests/hub/auth_cases.rs, crates/cito-native/tests/hub/hub_plugin_cases.rs,
+      crates/cito-native/tests/hub/channel.py
+
+      - blocked_paths: plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml,
+      Cargo.lock, bin/**, plugins/*/bin/**, packaging/**, .github/**
+
+      - Exclusions: Do not touch v0.33.0 tag, bump versions from 0.33.0, modify site/,
+      or touch ~/.cito/, running daemons, or /Applications/Cito.app. English-only,
+      vendor-neutral examples.
+
+
+      Recovery:
+
+      - Keep hub.sqlite changes strictly additive (CREATE TABLE IF NOT EXISTS); stop
+      and report BLOCKED if an external auth/schema contract contradicts an existing
+      invariant.'
+    verification: cargo test --locked -p cito-native --lib core::hub && cargo test
+      --locked -p cito-native --lib core::auth && cargo test --locked --test native
+      -- auth_cases hub_plugin_cases -x && cargo clippy --workspace --all-targets
+      -- -D warnings
+    evidence_template: Commands & exits (targeted Hub/auth/plugin nextest/cargo test
+      + clippy), verified schema tables & OIDC/Token/approval/tracer assertions, git
+      diff --stat, gaps.
+    refs:
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/storage.rs
+    - crates/cito-native/src/core/hub/rpc.rs
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/src/core/auth.rs
+    - crates/cito-native/src/core/plugins.rs
+    - crates/cito-native/src/core/hub_plugins.rs
+    agent: software-engineer
+  - id: v121.daemon-reconcile-projection
+    name: 'Wave 2A: Daemon Control Reconciliation, Single Capability Projection &
+      Bucket 2 Rust Deletions'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [A1-LOCAL] crates/cito-native/src/core/state.rs, config.rs: keep local state.sqlite
+      strictly at PRAGMA user_version = 7; do NOT duplicate Hub management policy
+      in local config.json; preserve offline This Mac Auto-Listen and Stop (F06) via
+      local pending revision reconciled on reconnect without clobbering newer remote
+      edits.
+
+      - [A1-A3-RECON] crates/cito-native/src/core/daemon/{discovery,poll,enrollment,slots,mod,hub_control,action}.rs,
+      daemon/http_actions.rs, daemon/http_actions/{prepare,registration,profiles,receipts}.rs,
+      registration.rs, transport.rs: consume non-sensitive GET /v1/events invalidation
+      hints and fetch authenticated revisioned control state on connect/refresh/reconnect;
+      advance applied_revision ONLY after all durable local effects (config.json +
+      listener retirement) commit, reporting partial failures via attempted_revision
+      + last_error; replay stop_all cleanup idempotently BEFORE auto-enrollment on
+      reconnect (subsequent Auto-Listen: On changes policy only, never undoing committed
+      stop_all); project per-Hub rename override onto that Hub''s local_listeners
+      without mutating Hub-agnostic session_custom_titles; enforce exact-attachment
+      (listener_id,host_id) pin/unpin/stop + stop_revision blocking autoListen resurrection
+      until explicit listen; send authenticated device capability heartbeat (remote_management_v1,
+      auto_listen) even with 0 active agent listeners; route UI/CLI control actions
+      through unified ControlCommand/SettlementStatus.
+
+      - [C1-PROJ] crates/cito-native/src/core/daemon/{projection,companion_projection,ui_ipc}.rs:
+      project single authoritative capabilities (can_message enabled for reachable
+      local+remote agents, can_rename, can_set_scope, can_pin, can_stop, can_manage_trust,
+      device_can_manage, supports_remote_management) plus top-level pending_approvals[]
+      and recent_approvals[] strictly disjoint from local_signals, unread_count, and
+      ActivityBulk.
+
+      - [D-DEBLOAT-RUST] Bucket 2 deletions: delete projection.rs local fleet() permission
+      override (can_message/local_binding overrides), audit & delete unused my_remote_listeners
+      from projection.rs, companion_projection.rs, cli.rs, and tests, and delete duplicate
+      cli_rename and cli_human_device alias ops from action.rs, http_actions*, hub_control.rs,
+      redirecting cli.rs callers (cli.rs:1987,1994) to canonical ops so all tests
+      stay green.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Verify every caller of cli_rename, cli_human_device, and my_remote_listeners
+      across daemon/tests.rs and tests/support/daemon/*.rs so zero dangling references
+      remain.
+
+      - Preserve local offline Stop (F06) reporting local commit separately from pending
+      Hub cleanup.
+
+
+      Boundary:
+
+      - allowed_paths: crates/cito-native/src/core/state.rs, crates/cito-native/src/core/config.rs,
+      crates/cito-native/src/core/registration.rs, crates/cito-native/src/core/transport.rs,
+      crates/cito-native/src/core/cli.rs, crates/cito-native/src/core/daemon/mod.rs,
+      crates/cito-native/src/core/daemon/discovery.rs, crates/cito-native/src/core/daemon/poll.rs,
+      crates/cito-native/src/core/daemon/enrollment.rs, crates/cito-native/src/core/daemon/slots.rs,
+      crates/cito-native/src/core/daemon/hub_control.rs, crates/cito-native/src/core/daemon/action.rs,
+      crates/cito-native/src/core/daemon/projection.rs, crates/cito-native/src/core/daemon/companion_projection.rs,
+      crates/cito-native/src/core/daemon/ui_ipc.rs, crates/cito-native/src/core/daemon/http_actions.rs,
+      crates/cito-native/src/core/daemon/http_actions/prepare.rs, crates/cito-native/src/core/daemon/http_actions/registration.rs,
+      crates/cito-native/src/core/daemon/http_actions/profiles.rs, crates/cito-native/src/core/daemon/http_actions/receipts.rs,
+      crates/cito-native/src/core/daemon/tests.rs, crates/cito-native/src/core/daemon/event_tests.rs,
+      crates/cito-native/src/core/state_tests.rs, crates/cito-native/tests/support/daemon/mod.rs,
+      crates/cito-native/tests/support/daemon/config_and_hubs.rs, crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+
+      - blocked_paths: plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml,
+      Cargo.lock, bin/**, plugins/*/bin/**, packaging/**, .github/**
+
+      - Exclusions: Keep state.sqlite PRAGMA user_version=7; zero integration-specific
+      hardcoding in core/; no version bumps, site/ edits, or ~/.cito/ touches.
+
+
+      Recovery:
+
+      - If any projection field change breaks a Swift model decode assumption, keep
+      additive optional JSON fields wire-compatible until v122.macos-foundation consumes
+      them.'
+    verification: cargo test --locked -p cito-native --lib core::daemon && cargo test
+      --locked -p cito-native --lib core::state && cargo test --locked --test native
+      -- config_and_hubs -x && cargo clippy --workspace --all-targets -- -D warnings
+    evidence_template: Commands & exits (daemon/projection/state tests + clippy),
+      proof PRAGMA user_version=7 unchanged, grep proof cli_rename/cli_human_device/my_remote_listeners
+      removed, git diff --stat, gaps.
+    refs:
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/companion_projection.rs
+    - crates/cito-native/src/core/daemon/discovery.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/registration.rs
+    - crates/cito-native/src/core/state.rs
+    depends_on:
+    - v121.hub-control-core
+    agent: software-engineer
+  - id: v121.telegram-approvals
+    name: 'Wave 2B: Telegram Interactive Approvals Plugin (callback_query, Primary
+      Recheck & Keyboard Clear)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [A5-TG-MANIFEST] plugins/telegram/plugin.json: declare interactiveApprovals:
+      true without changing plugin version (keep 0.33.0).
+
+      - [A5-TG-NATIVE] plugins/telegram/native.rs: update getUpdates allowed_updates
+      from ["message"] to ["message", "callback_query"]; implement generic deliver_approval
+      (interactive inline keyboard on Primary binding; plain-text alert WITHOUT buttons
+      on Alerts Only bindings; single-line-safe requester/target/command formatting
+      with untrusted reason clearly bounded), approval_decision (emit callback_query
+      payload + update_id to Hub for transactional Primary binding incarnation, authenticated
+      sender/chat, and issued-card verification), and on_approval_settled (independently
+      invoke answerCallbackQuery and editMessageText to clear inline keyboard after
+      commit, including expiry and Mac/CLI settlement); strictly exclude approval
+      cards from TG-04 quote/recency reply mappings.
+
+      - [A5-TG-TESTS] plugins/telegram/native.rs & crates/cito-native/tests/support/telegram-api.py:
+      add unit and fixture tests covering callback_query allow/trust/deny, duplicate
+      update_id dedup, revoked Primary binding rejection, answerCallbackQuery + editMessageText
+      keyboard clearing on commit/expiry/external settlement, TG-04 quote/recency
+      isolation, and Alerts Only button omission.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Keep answerCallbackQuery and editMessageText independent so a stale callback
+      query answer failure never skips clearing the inline keyboard (and vice versa).
+
+      - Keep all UI strings English-only and vendor-neutral.
+
+
+      Boundary:
+
+      - allowed_paths: plugins/telegram/plugin.json, plugins/telegram/native.rs, crates/cito-native/tests/support/telegram-api.py,
+      crates/cito-native/tests/support/daemon/human_and_channels.rs
+
+      - blocked_paths: plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml,
+      Cargo.lock, bin/**, plugins/*/bin/**, packaging/**, .github/**
+
+      - Exclusions: Zero changes to core/ (generic seam already landed in v121.hub-control-core);
+      do NOT bump plugins/telegram/plugin.json version from 0.33.0; no live Telegram
+      network calls.
+
+
+      Recovery:
+
+      - If an approval card editMessageText fails with message-not-modified, treat
+      keyboard clearing as idempotently settled without retry storms.'
+    verification: cargo test --locked -p cito-native --bin cito-plugin-telegram &&
+      cargo test --locked --test native -- human_and_channels -x && cargo clippy --workspace
+      --all-targets -- -D warnings
+    evidence_template: Commands & exits (telegram plugin unit + human_and_channels
+      tests + clippy), verified callback_query/Primary-revocation/TG-04-isolation
+      assertions, git diff --stat, gaps.
+    refs:
+    - plugins/telegram/plugin.json
+    - plugins/telegram/native.rs
+    - crates/cito-native/tests/support/telegram-api.py
+    depends_on:
+    - v121.hub-control-core
+    agent: software-engineer
+  - id: v121.consolidate
+    name: 'Wave 3: v121 Integration Consolidation, Bidirectional Mixed-Version Tests
+      & Core DESIGN.md Sync'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [A4-ROLLING] Add real Producer->Consumer integration tests across HubEngine
+      + DaemonService + plugins/telegram covering: (1) bidirectional mixed-version
+      compatibility (v0.33.0 legacy peer <-> new Hub/daemon): unsupported/unknown/supported
+      capability degradation returning DEVICE_UPGRADE_REQUIRED / Upgrade Hub, 0-agent
+      host capability heartbeat, legacy KV/enroll/renew/detach blocked from clearing
+      stop_intent or bypassing policy; (2) full end-to-end Telegram approval lifecycle
+      (deliver_approval -> callback_query -> Primary revocation race -> on_approval_settled
+      keyboard clearing -> daemon applied_revision commit); (3) offline This Mac Auto-Listen/Stop
+      (F06) pending-revision reconciliation vs newer remote edits and stop_all pre-auto-enrollment
+      replay; (4) verify local state.sqlite stays PRAGMA user_version=7 and pending_approvals
+      never contaminate unread_count/local_signals.
+
+      - [E-DESIGN-CORE] docs/DESIGN.md: update core architecture & protocol sections
+      for hub.sqlite control tables, ControlCommand/SettlementStatus, OIDC audience
+      separation vs Token cooperative trust, interactiveApprovals NDJSON seam, and
+      single capability projection (removing stale my_remote_listeners reference at
+      docs/DESIGN.md:114).
+
+      - [VERIFY-V121] Run full Rust workspace/nextest suite for Hub, Daemon, State,
+      and Telegram plus warning-free Clippy.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Simulate v0.33.0 legacy daemon/Hub wire shapes using real protocol fixtures
+      without checking out or altering tag v0.33.0.
+
+
+      Boundary:
+
+      - allowed_paths: crates/cito-native/tests/hub/cases.rs, crates/cito-native/tests/hub/hub_plugin_cases.rs,
+      crates/cito-native/tests/support/daemon/human_and_channels.rs, crates/cito-native/tests/support/daemon/config_and_hubs.rs,
+      crates/cito-native/src/core/hub/regression_tests.rs, docs/DESIGN.md
+
+      - blocked_paths: plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml,
+      Cargo.lock, bin/**, plugins/*/bin/**, packaging/**, .github/**
+
+      - Exclusions: Do NOT modify site/, bump versions from 0.33.0, touch tag v0.33.0,
+      or touch ~/.cito/ / running daemons / /Applications/Cito.app.
+
+
+      Recovery:
+
+      - Any cross-track seam bug discovered between hub-control-core, daemon-reconcile-projection,
+      and telegram-approvals must be reported clearly if outside allowed_paths rather
+      than worked around with stubs.'
+    verification: cargo nextest run --locked --test native -E 'test(/hub|daemon|telegram|human_and_channels|config_and_hubs/)'
+      && cargo test --locked --workspace --lib && cargo clippy --workspace --all-targets
+      -- -D warnings
+    evidence_template: Commands & exits (nextest hub+daemon+telegram cone, cargo test
+      --workspace --lib, clippy), mixed-version v0.33.0<->new test receipts, docs/DESIGN.md
+      diff summary, gaps.
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/tests/hub/hub_plugin_cases.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    depends_on:
+    - v121.daemon-reconcile-projection
+    - v121.telegram-approvals
+    agent: software-engineer
+  - id: v121.gate
+    name: v121 Independent FULL Gate
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Independent FULL Gate review of v121 (bf87a48b..HEAD) across {D, S, E} conservation\
+      \ laws, trust boundaries, and downward-projection de-bloat:\n  1. Single authority:\
+      \ hub_management_policy, hub_device_control, hub_session_grants, hub_management_approvals\
+      \ live exclusively in hub.sqlite (additive CREATE TABLE IF NOT EXISTS); local\
+      \ state.sqlite remains PRAGMA user_version=7; policy is never duplicated in\
+      \ config.json; approvals are physically disjoint from hub_signals/local_signals/unread_count.\n\
+      \  2. Trust & rolling upgrade: OIDC audience separation enforces Human-only\
+      \ policy/grant/approval mutations; Token/local:// trust domain is documented\
+      \ and enforced honestly; managed-field ownership holds on all Hub write paths;\
+      \ bidirectional v0.33.0 <-> new tests pass.\n  3. Plugin boundary & Bucket 2\
+      \ deletions: zero Telegram/Pi hardcoding in core/; interactiveApprovals NDJSON\
+      \ seam + Telegram callback_query/Primary-recheck/keyboard-clear/TG-04-isolation\
+      \ proven; projection.rs local fleet override, my_remote_listeners, cli_rename,\
+      \ and cli_human_device are deleted cleanly.\n  4. Scope & exclusion hygiene:\
+      \ git diff bf87a48b..HEAD confirms zero edits to site/, Cargo.toml/manifests\
+      \ versions (still 0.33.0), tag v0.33.0, or host state; English-only & vendor-neutral\
+      \ examples; Clippy 0 warnings.\n\nBoundary:\n- allowed_paths: []\n- blocked_paths:\
+      \ plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml, Cargo.lock,\
+      \ bin/**, plugins/*/bin/**, packaging/**, .github/**\n\nRecovery:\n- On any\
+      \ blocking defect, return FAIL with exact file:line counterexamples for bounded\
+      \ repair before advancing to v122."
+    verification: git diff --stat bf87a48b..HEAD && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo nextest run --locked --test native -E 'test(/hub|daemon|telegram/)'
+    evidence_template: Gate verdict (PASS/FAIL), reviewed commit range, executed verification
+      commands & exits, invariant audit table (A1..A5, Bucket 2 Rust, exclusions),
+      blocking findings (if any).
+    refs:
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/storage.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - plugins/telegram/native.rs
+    - docs/DESIGN.md
+    depends_on:
+    - v121.consolidate
+    agent: gate-reviewer
+- id: v122
+  name: 'V122 First-Class MCP/CLI/Pi Surfaces, Native macOS AppKit UI/UX Overhaul,
+    Anti-Spoofed Approvals, Docs Sync & Full-Stack Acceptance [REQUIRES_SKILL: dse-closure]'
+  status: locked
+  gate: 'Peer Terminal Acceptance Barrier (v122.verify-public-contracts, v122.verify-runtime,
+    v122.audit-uiux, v122.gate) ALL pass on the same merged v122 HEAD: 3 new orthogonal
+    MCP tools + Hosted /mcp + Pi bridge + CLI parity (exit 2 JSON) + 100% backward
+    compatibility of existing 6 MCP tools & 7 CLI commands; complete native macOS
+    AppKit UI/UX overhaul (Menu 340pt, Directory split>=600/compact<600 + Inbox<720,
+    anti-spoofed ApprovalCardView outside MessageReaderView, dark-mode <60s countdown
+    >=4.5:1, SettingsHubsTab Agent Management decoupled from Prompt Guard, Bucket
+    2 Swift deletions); HeadlessOracle checks pass across 480/600/720/760/Menu 340;
+    docs/EXPERIENCE.md & docs/DESIGN.md aligned; full cargo nextest --test native,
+    workspace tests, Clippy 0 warnings, Swift debug+release builds, Node Pi bridge
+    tests, and live isolated smoke verification pass with zero site/, v0.33.0 tag,
+    version-bump, ~/.cito/, or /Applications/Cito.app mutations.'
+  depends_on:
+  - v121
+  steps:
+  - id: v122.mcp-and-pi
+    name: 'Wave 1A: First-Class MCP Tools (Local & Hosted /mcp), Schema Validation
+      & Pi Bridge Closure'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [B1-SCHEMA] crates/cito-native/src/core/mcp_protocol.rs & daemon/tools.json:
+      fix mcp_protocol.rs:113 unreachable!() panic on bundled tools; generalize validate_tool_input
+      for booleans, enums, and bounded lengths; add schemas for cito_devices (read-only:
+      per-Hub agent_management_policy, caller trusted_manager, devices/sessions/capabilities,
+      pending_approvals[], recent_approvals[] queryable by approval_id), cito_manage_node
+      (target, hub?, device?, action: rename|set_scope|pin|unpin|stop, title?, scope?,
+      reason? <=300 chars, idempotency_key?), and cito_manage_device (hub, device,
+      action: set_auto_listen|stop_all, enabled?, reason?, idempotency_key?). Keep
+      existing 6 MCP tools 100% backward-compatible (SHIP-01, AG-01).
+
+      - [B1-DAEMON-HOSTED] crates/cito-native/src/core/daemon/mcp.rs, daemon/mcp/*.rs,
+      hub/mcp.rs: wire all 3 tools on local daemon stdio MCP and Hosted Hub /mcp;
+      enforce Agent Management: Off = self-only (blocking cross-session/device management
+      while preserving caller self cito_listen/cito_unlisten); [SHARP] reject any
+      MCP attempt to mutate policy or grants; Hosted /mcp rejects device:"local" and
+      ambiguous hostnames and binds Hosted Token /mcp principal cleanly; require explicit
+      device disambiguation when >1 active/retained attachment exists; non-blocking
+      Ask returns isError:false, status:"approval_required", approval_id, expires_at,
+      wakes requester if listening, and persists queryable terminal receipt.
+
+      - [B1-PI] plugins/pi/cito-bridge.ts & crates/cito-native/tests/support/pi-bridge.mjs:
+      update CitoAction union, tool regex (^mcp__cito__cito_...), toolSummary/toolOutcome
+      renderer, and approval_required outcome copy; add Node type-stripped tests covering
+      all 3 new tools and approval_required rendering.
+
+      - [B1-TESTS] crates/cito-native/tests/support/daemon/mcp_and_inbox.rs & tests/hub/cases.rs:
+      cover local stdio + Hosted /mcp schemas, Off/Ask/Allow + Trusted Manager flows,
+      idempotency_key replay/conflict, Hosted device:"local"/ambiguous rejection,
+      and backward compatibility of all 6 legacy tools.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Verify hub_tools_list() in mcp_protocol.rs assigns accurate Hosted descriptions
+      for all 9 model tools plus cito_poll without panicking.
+
+
+      Boundary:
+
+      - allowed_paths: crates/cito-native/src/core/mcp_protocol.rs, crates/cito-native/src/core/daemon/tools.json,
+      crates/cito-native/src/core/daemon/mcp.rs, crates/cito-native/src/core/daemon/mcp/directory.rs,
+      crates/cito-native/src/core/daemon/mcp/inbox.rs, crates/cito-native/src/core/daemon/mcp/send.rs,
+      crates/cito-native/src/core/daemon/mcp/sessions.rs, crates/cito-native/src/core/daemon/mcp/manage.rs,
+      crates/cito-native/src/core/hub/mcp.rs, plugins/pi/cito-bridge.ts, crates/cito-native/tests/support/pi-bridge.mjs,
+      crates/cito-native/tests/support/daemon/mcp_and_inbox.rs, crates/cito-native/tests/hub/cases.rs
+
+      - blocked_paths: plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml,
+      Cargo.lock, bin/**, plugins/*/bin/**, packaging/**, .github/**
+
+      - Exclusions: Do NOT bump versions from 0.33.0, modify site/, or hardcode Pi
+      logic inside core/.
+
+
+      Recovery:
+
+      - Keep existing 6 tool inputSchemas and success/error shapes strictly backward-compatible;
+      report BLOCKED if any legacy contract conflicts.'
+    verification: cargo test --locked -p cito-native --lib core::mcp_protocol && cargo
+      test --locked --test native -- mcp_and_inbox -x && node crates/cito-native/tests/support/pi-bridge.mjs
+      && cargo clippy --workspace --all-targets -- -D warnings
+    evidence_template: Commands & exits (mcp_protocol/daemon::mcp/hub::mcp tests,
+      node pi-bridge test, clippy), verified 9-tool tools/list + approval_required
+      + Hosted /mcp receipts, git diff --stat, gaps.
+    refs:
+    - crates/cito-native/src/core/mcp_protocol.rs
+    - crates/cito-native/src/core/daemon/tools.json
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/hub/mcp.rs
+    - plugins/pi/cito-bridge.ts
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    agent: software-engineer
+  - id: v122.cli-parity
+    name: 'Wave 1B: First-Class CLI Parity (devices, scope, pin/unpin, auto-listen,
+      grant, approvals & Exit Code 2)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [B2-DISPATCH] crates/cito-native/src/main.rs & crates/cito-native/src/core/cli.rs:\
+      \ preserve all existing 7 commands (listen, unlisten, rename, status, find,\
+      \ send, inbox) and flags 100% backward-compatible; dispatch and implement:\n\
+      \  - cito devices [--hub <h>] [--json]\n  - cito scope <self|workspace|only-me|everyone>\
+      \ [<target>] [--hub <h>] [--json] (positional scope ONLY; reject redundant scope\
+      \ flags)\n  - cito rename <title> [<target>] [--hub <h>] [--json] (untargeted\
+      \ cito rename <title> keeps explicit per-Hub fanout with partial receipts)\n\
+      \  - cito pin [<target>] [--device <d>] [--hub <h>] [--json] & cito unpin [<target>]\
+      \ [--device <d>] [--hub <h>] [--json]\n  - cito unlisten [<target>|--all] [--device\
+      \ <d>] [--hub <h>] [--yes] [--json]\n  - cito auto-listen [on|off|status] [--device\
+      \ <d>] [--hub <h>] [--json]\n  - cito grant [list|allow|revoke|revoke-all] [--hub\
+      \ <h>] [--json]\n  - cito approvals [list|approve <id> [--trust]|deny <id>]\
+      \ [--hub <h>] [--json]\n- [B2-EXIT2] Deterministic CLI exit code 2 + structured\
+      \ JSON ({ok:false, status:\"approval_required\", error_code:\"APPROVAL_REQUIRED\"\
+      , approval_id, expires_at}) whenever a command settles to approval_required;\
+      \ unify human output vocabulary to Visibility (Only Me / Everyone) and clean\
+      \ stdout/stderr separation.\n- [B2-TESTS] crates/cito-native/src/core/cli.rs\
+      \ & tests/support/daemon/config_and_hubs.rs: unit + integration tests covering\
+      \ argument parsing, positional-only scope, exit code 2 JSON envelope, device\
+      \ disambiguation, untargeted rename fanout receipts, grant/approvals subcommands,\
+      \ and backward compatibility of all 7 legacy commands.\n\nImplementation Notes\
+      \ (Non-Binding):\n- Route all mutations through v121 canonical ControlCommand\
+      \ daemon actions (zero reintroduction of cli_rename/cli_human_device).\n\nBoundary:\n\
+      - allowed_paths: crates/cito-native/src/main.rs, crates/cito-native/src/core/cli.rs,\
+      \ crates/cito-native/tests/support/daemon/config_and_hubs.rs\n- blocked_paths:\
+      \ plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml, Cargo.lock,\
+      \ bin/**, plugins/*/bin/**, packaging/**, .github/**\n- Exclusions: Do NOT modify\
+      \ MCP tool files (owned by v122.mcp-and-pi), bump versions from 0.33.0, or modify\
+      \ site/.\n\nRecovery:\n- Preserve exact legacy CLI flag semantics and exit codes\
+      \ (including DETACH_PENDING on unlisten) while adding exit code 2 strictly for\
+      \ approval_required."
+    verification: cargo test --locked -p cito-native --lib core::cli && cargo test
+      --locked --test native -- config_and_hubs -x && cargo clippy --workspace --all-targets
+      -- -D warnings
+    evidence_template: Commands & exits (cli unit tests + config_and_hubs CLI tests
+      + clippy), verified exit-code-2 JSON output and positional-only scope check,
+      git diff --stat, gaps.
+    refs:
+    - crates/cito-native/src/main.rs
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    agent: software-engineer
+  - id: v122.macos-foundation
+    name: 'Wave 1C: macOS Swift Shared Foundation (Models, Palette Contrast, SessionActionBuilder,
+      ApprovalCardView & Projection Seam)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [C1-MODELS] src/macos/Models.swift, WorkspaceState.swift, CompanionProjection.swift,\
+      \ CompanionControl.swift, CompanionReceipts.swift, Companion.swift: decode Rust-projected\
+      \ capabilities (can_message, can_rename, can_set_scope, can_pin, can_stop, can_manage_trust,\
+      \ device_can_manage, supports_remote_management), device control & management\
+      \ policy/trusted-manager state, and top-level pending_approvals[] & recent_approvals[];\
+      \ track pendingApprovalCount strictly separate from message-only unreadCount\
+      \ (never contaminating unread badges, Mark All Read, Clear History, Delete,\
+      \ or message ACKs); add typed action emitters for node/device/policy/grant/approval\
+      \ operations.\n- [C1-BUILDER] src/macos/SessionActionBuilder.swift (new): shared\
+      \ action builder unifying labels, ordering, and Visibility (Only Me / Everyone)\
+      \ vocabulary across Menu and Directory while preserving per-surface canonical\
+      \ copy value (copy_address ?? display_address in Directory) and capturing clicked\
+      \ vs selected identity cleanly.\n- [C4-PALETTE-PRIMITIVES] src/macos/PaletteAndMetrics.swift,\
+      \ UIPrimitives.swift, ApprovalCardView.swift (new):\n  - Contrast-safe dark-mode\
+      \ <60s countdown foreground (>= 4.5:1 on its surface, NOT dangerText on warningSurface\
+      \ which measured 3.88:1) + non-color urgency cue; keep warningBorder decorative\
+      \ with separate >= 3:1 focus/control border.\n  - ApprovalCardView structurally\
+      \ independent of MessageReaderView: sanitize ALL interpolated values (requester\
+      \ title, target name, rename new title, host name, reason) to single-line-safe\
+      \ display data; isolate reason inside labeled untrusted note box; 1-second countdown\
+      \ timer updates ONLY reserved label frames in place (no rebuilds, no focus theft,\
+      \ no hidden timers); local expiry disables new clicks without asserting \"No\
+      \ changes were made\" for in-flight decisions; announce once and return focus\
+      \ only if retiring control owned focus.\n  - Stable-window destructive confirmation\
+      \ sheet helper (Cancel default, bound to exact (Hub authority, device, affected\
+      \ membership/incarnations, policy effect) snapshot, explicitly stating \"turns\
+      \ off Auto-Listen on <Device>\" for Stop All).\n\nImplementation Notes (Non-Binding):\n\
+      - Keep existing directoryRenameSheet property compiling in Companion.swift during\
+      \ Wave 1; v122.macos-directory-inbox deletes DirectoryRenameSheet across all\
+      \ its callers cleanly in Wave 2.\n- Verify Swift compilation across both production\
+      \ and headless oracle profiles before completing.\n\nBoundary:\n- allowed_paths:\
+      \ src/macos/Models.swift, src/macos/PaletteAndMetrics.swift, src/macos/UIPrimitives.swift,\
+      \ src/macos/WorkspaceState.swift, src/macos/Companion.swift, src/macos/CompanionProjection.swift,\
+      \ src/macos/CompanionControl.swift, src/macos/CompanionReceipts.swift, src/macos/SessionActionBuilder.swift,\
+      \ src/macos/ApprovalCardView.swift\n- blocked_paths: plan.yaml, site/**, Cargo.toml,\
+      \ crates/cito-native/Cargo.toml, Cargo.lock, bin/**, plugins/*/bin/**, packaging/**,\
+      \ .github/**\n- Exclusions: Zero integration-specific (Telegram/Pi) hardcoding\
+      \ in Swift; English-only UI/code; do not touch surface files owned by Wave 2\
+      \ steps.\n\nRecovery:\n- Confirm swiftc typechecks clean for all src/macos/*.swift\
+      \ before completing so Wave 2 parallel surface steps branch from a green compiled\
+      \ seam."
+    verification: cargo check --locked --tests -p cito-native
+    evidence_template: Commands & exits (Swift debug + headless oracle typecheck/build),
+      verified contrast ratios for dark-mode <60s countdown & control border, new
+      symbols summary, git diff --stat, gaps.
+    refs:
+    - src/macos/Models.swift
+    - src/macos/PaletteAndMetrics.swift
+    - src/macos/UIPrimitives.swift
+    - src/macos/WorkspaceState.swift
+    - src/macos/CompanionProjection.swift
+    - src/macos/CompanionControl.swift
+    agent: frontend-engineer
+  - id: v122.macos-menu
+    name: 'Wave 2A: Menu Bar Popover Overhaul (340 pt Device Fleet, Approval Strip
+      & Bucket 2 Deletions)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [C2-MENU] src/macos/MenuSurface.swift (340 pt popover):\n  - Keep\
+      \ Hub Options reachable even on a sole healthy built-in Hub (F05, distinguishing\
+      \ .unknown from .detached).\n  - Add Cross-Hub Pending Approval Alert Strip\
+      \ (2-row layout bound to exact approval_id + authority; [Review] / [Deny] only,\
+      \ never blind [Approve]).\n  - Device-grouped Fleet: keep fleet_device_picker\
+      \ keyboard-reachable when devices.count >= 2 (E2E-05); enforce 2-rule expansion\
+      \ (<=3 devices expand THIS MAC + online remotes; >=4 expand THIS MAC + auto-expand\
+      \ filtered device); reserve-first rail width truncating ONLY hostname; single\
+      \ Auto: On/Off/— control per device header; keep THIS MAC management always\
+      \ reachable even with 0 sessions, offline, or filtered to a remote device; wire\
+      \ Stop All Sessions on <Device>… via the Wave 1C snapshot-bound confirmation\
+      \ sheet.\n  - Consume Rust-projected capabilities + SessionActionBuilder: enable\
+      \ Message for reachable local+remote agents (fixing greyed-out Message bug)\
+      \ and omit when unmessageable; use Visibility (Only Me / Everyone); ensure single\
+      \ vertical scroll owner.\n- [D-DEBLOAT-MENU] Bucket 2 deletions in MenuSurface.swift:\
+      \ delete footer \"Stop This Mac\" button (keep \"Quit Cito ⌘Q\" only), delete\
+      \ Available group-header Auto-Listen checkbox, delete client-side MenuCandidate/menuLocalListeners\
+      \ cross-recomputation, and delete greyed-out Message proxy.\n- [C2-TESTS] crates/cito-native/tests/support/ui/menu.rs:\
+      \ update/add tests covering sole healthy built-in Hub options, approval strip\
+      \ [Review]/[Deny], 2-rule device expansion, fleet_device_picker keyboard reachability,\
+      \ reserve-first rail width, THIS MAC 0-session/offline/remote-filtered reachability,\
+      \ Message enabled for local+remote agents, and footer Quit-only invariant.\n\
+      \nImplementation Notes (Non-Binding):\n- Verify pendingApprovalCount alert strip\
+      \ does not alter the Inbox message-only unread badge.\n\nBoundary:\n- allowed_paths:\
+      \ src/macos/MenuSurface.swift, crates/cito-native/tests/support/ui/menu.rs\n\
+      - blocked_paths: plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml,\
+      \ Cargo.lock, bin/**, plugins/*/bin/**, packaging/**, .github/**\n- Exclusions:\
+      \ Zero integration-specific hardcoding; English-only UI/code; do not touch Directory,\
+      \ Inbox, Settings, or HeadlessOracle files.\n\nRecovery:\n- If HeadlessOracleInspection.swift\
+      \ has a stale assertion referencing deleted footer Stop This Mac or Available\
+      \ Auto-Listen checkbox, mark [DEFER_TO_CONSOLIDATE] for v122.macos-oracle rather\
+      \ than editing HeadlessOracle files in parallel."
+    verification: cargo test --locked --test native -- ui::menu -x
+    evidence_template: Commands & exits (Swift build + targeted ui::menu test), grep
+      proof Stop This Mac / MenuCandidate / menuLocalListeners removed from MenuSurface.swift,
+      git diff --stat, gaps.
+    refs:
+    - src/macos/MenuSurface.swift
+    - crates/cito-native/tests/support/ui/menu.rs
+    depends_on:
+    - v122.macos-foundation
+    agent: frontend-engineer
+  - id: v122.macos-directory-inbox
+    name: 'Wave 2B: Directory Master-Detail Inspector, Inbox Anti-Spoofed Approvals
+      & Bucket 2 Deletions'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [C3-DIR] src/macos/DirectorySurface.swift, DirectorySurfaceRows.swift,\
+      \ DirectorySurfaceComposer.swift, DirectorySurfaceActivity.swift, DirectorySurfaceQuery.swift,\
+      \ DirectorySurfaceFacets.swift, DirectoryCell.swift, InboxSurface.swift, MessageReaderView.swift:\n\
+      \  - Keep Inbox < 720 pt reader breakpoint independent; split Directory at >=\
+      \ 600 pt and compact < 600 pt drill-in with < Back.\n  - Mount unified DirectoryTableView.menu\
+      \ using SessionActionBuilder (clicked row for pointer, selected row for Shift+F10,\
+      \ suppress empty group menus).\n  - Build scrollable Directory Inspector: entry..exit\
+      \ keyboard/AX reveal, wrapping/stacked narrow fallback, inline editable title,\
+      \ Visibility SegmentBar (Only Me / Everyone), Pin Session, Trusted Manager (showing\
+      \ explicit grant separately from effective Hub policy), Stop Session, and selectable\
+      \ copy fallback on clipboard failure.\n  - Build height-capped scrollable bottom\
+      \ Composer: empty docked Composer is NOT an active draft; non-empty draft pins\
+      \ To: to original target with banner when browsing other rows.\n  - Enforce\
+      \ keyboard contract (MAC-04, E2E-04): Plain Return ALWAYS copies canonical address\
+      \ at every width (closing/reactivating caller in .quickSelect); distinct visible\
+      \ Inspect… / ⌘I / double-click opens compact detail; ⇧Return focuses eligible\
+      \ Composer without sending.\n- [C4-INBOX] src/macos/InboxSurface.swift & MessageReaderView.swift:\
+      \ mount ApprovalCardView structurally OUTSIDE MessageReaderView; keep pending\
+      \ approvals strictly isolated from unread_count, Mark All Read, Clear History,\
+      \ Delete, and message ACKs.\n- [D-DEBLOAT-DIR] Bucket 2 deletions: delete selectionActions/selectionTitle\
+      \ bottom bar (InboxSurface.swift:6-7 & DirectorySurface*.swift), delete DirectoryRenameSheet\
+      \ across DirectorySurface*.swift, Companion.swift, CompanionApplication.swift,\
+      \ SurfaceStates.swift, UpdateSurface.swift, and delete DirectoryCell.swift cell-level\
+      \ menu(for:).\n- [C3-TESTS] crates/cito-native/tests/support/ui/{directory,settlement,capabilities}.rs:\
+      \ test >=600/<600 Directory breakpoints vs <720 Inbox, Return copy-at-every-width\
+      \ & ⌘I/Inspect/⇧Return, Inspector inline rename/Visibility/Pin/Trusted Manager/Stop,\
+      \ docked Composer draft pinning, ApprovalCardView isolation from MessageReaderView\
+      \ & ActivityBulk, and deletion of retired chrome.\n\nImplementation Notes (Non-Binding):\n\
+      - Ensure plain Return never opens Inspector or sends a message at any width\
+      \ (480, 600, 720, 760).\n\nBoundary:\n- allowed_paths: src/macos/DirectorySurface.swift,\
+      \ src/macos/DirectorySurfaceRows.swift, src/macos/DirectorySurfaceComposer.swift,\
+      \ src/macos/DirectorySurfaceActivity.swift, src/macos/DirectorySurfaceQuery.swift,\
+      \ src/macos/DirectorySurfaceFacets.swift, src/macos/DirectoryCell.swift, src/macos/InboxSurface.swift,\
+      \ src/macos/MessageReaderView.swift, src/macos/Companion.swift, src/macos/CompanionApplication.swift,\
+      \ src/macos/SurfaceStates.swift, src/macos/UpdateSurface.swift, crates/cito-native/tests/support/ui/directory.rs,\
+      \ crates/cito-native/tests/support/ui/settlement.rs, crates/cito-native/tests/support/ui/capabilities.rs\n\
+      - blocked_paths: plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml,\
+      \ Cargo.lock, bin/**, plugins/*/bin/**, packaging/**, .github/**\n- Exclusions:\
+      \ Zero integration-specific hardcoding; do not touch MenuSurface.swift, SettingsHubsTab*.swift,\
+      \ or HeadlessOracle*.swift.\n\nRecovery:\n- If HeadlessOracleInspection.swift\
+      \ references removed selectionActions/DirectoryRenameSheet identifiers, mark\
+      \ [DEFER_TO_CONSOLIDATE] for v122.macos-oracle."
+    verification: cargo test --locked --test native -- ui::directory ui::settlement
+      ui::capabilities -x
+    evidence_template: Commands & exits (Swift build + ui::directory/settlement/capabilities
+      tests), grep proof selectionActions/DirectoryRenameSheet/cell menu(for:) removed,
+      git diff --stat, gaps.
+    refs:
+    - src/macos/DirectorySurface.swift
+    - src/macos/DirectorySurfaceRows.swift
+    - src/macos/DirectoryCell.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/MessageReaderView.swift
+    depends_on:
+    - v122.macos-foundation
+    agent: frontend-engineer
+  - id: v122.macos-settings-hubs
+    name: 'Wave 2C: SettingsHubsTab Agent Management Policy, Drawer Status & Revoke
+      All Trusted Managers'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [C4-SETTINGS] src/macos/SettingsHubsTab.swift, SettingsHubsTabForm.swift,\
+      \ SettingsHubsTabRows.swift, SettingsHubsTabSharing.swift, SettingsHubsTabState.swift:\n\
+      \  - Allow editing Agent Management (Off / Ask / Allow) ONLY inside the scoped\
+      \ SettingsHubForm placed below Prompt Guard with clear visual and semantic decoupling\
+      \ (never conflating route Prompt Guard trust with Hub Agent Management policy).\n\
+      \  - In the Hub drawer, display committed effective Agent Management policy\
+      \ + [Edit Policy…] action and active Trusted Manager count + [Revoke All…] action\
+      \ wired to the Wave 1C stable-window destructive confirmation sheet (Cancel\
+      \ default, bound to exact Hub authority & active grant snapshot).\n  - Preserve\
+      \ all existing MAC-09 invariants (unsaved-form protection, Apply Port failure\
+      \ preservation, OIDC Sign In / Switch Account, protected remote defaults, non-echoed\
+      \ secrets).\n- [C4-SETTINGS-TESTS] crates/cito-native/tests/support/ui/{settings_hubs,oidc_settlement}.rs:\
+      \ verify Agent Management editing strictly inside SettingsHubForm below Prompt\
+      \ Guard, Hub drawer committed policy display + [Edit Policy…], active Trusted\
+      \ Manager count + [Revoke All…] confirmation & revocation, and OIDC authority\
+      \ fencing.\n\nImplementation Notes (Non-Binding):\n- Keep Agent Management control\
+      \ disabled/explained when caller lacks Human authority or Hub does not support\
+      \ remote management (Upgrade Hub).\n\nBoundary:\n- allowed_paths: src/macos/SettingsHubsTab.swift,\
+      \ src/macos/SettingsHubsTabForm.swift, src/macos/SettingsHubsTabRows.swift,\
+      \ src/macos/SettingsHubsTabSharing.swift, src/macos/SettingsHubsTabState.swift,\
+      \ crates/cito-native/tests/support/ui/settings_hubs.rs, crates/cito-native/tests/support/ui/oidc_settlement.rs\n\
+      - blocked_paths: plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml,\
+      \ Cargo.lock, bin/**, plugins/*/bin/**, packaging/**, .github/**\n- Exclusions:\
+      \ Zero integration-specific hardcoding; do not touch MenuSurface.swift, Directory/Inbox\
+      \ files, or HeadlessOracle*.swift.\n\nRecovery:\n- Mark any HeadlessOracle inspection\
+      \ update needed for SettingsHubsTab as [DEFER_TO_CONSOLIDATE] for v122.macos-oracle."
+    verification: cargo test --locked --test native -- ui::settings_hubs ui::oidc_settlement
+      -x
+    evidence_template: Commands & exits (Swift build + ui::settings_hubs/oidc_settlement
+      tests), verified Prompt Guard vs Agent Management decoupling & Revoke All confirmation,
+      git diff --stat, gaps.
+    refs:
+    - src/macos/SettingsHubsTab.swift
+    - src/macos/SettingsHubsTabForm.swift
+    - src/macos/SettingsHubsTabRows.swift
+    - src/macos/SettingsHubsTabState.swift
+    depends_on:
+    - v122.macos-foundation
+    agent: frontend-engineer
+  - id: v122.macos-oracle
+    name: 'Wave 3A: HeadlessOracle Geometry, Dark-Mode Contrast & Keyboard Closure
+      (340/480/600/720/760)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [C-ORACLE] src/macos/HeadlessOracle.swift, HeadlessOracleCommands.swift,\
+      \ HeadlessOracleInspection.swift, HeadlessOracleInteraction.swift, HeadlessOracleProbes.swift,\
+      \ HeadlessOracleRendering.swift: reconcile all [DEFER_TO_CONSOLIDATE] oracle\
+      \ inspections for the overhauled Menu, Directory Inspector, Inbox ApprovalCardView,\
+      \ and SettingsHubsTab; add deterministic geometry, contrast, focus, and keyboard\
+      \ probes across Menu 340 pt and Workspace widths 480, 600, 720, and 760 pt in\
+      \ BOTH Light and Dark appearances:\n  - Dark-mode <60s approval countdown contrast\
+      \ >= 4.5:1 + non-color urgency cue; control/focus border >= 3:1 separate from\
+      \ decorative warningBorder.\n  - 1-second approval timer updates reserved label\
+      \ frames in place without view rebuilds, focus theft, or hidden-window timer\
+      \ ticks.\n  - Plain Return copies canonical address at 480/600/720/760; ⌘I/Inspect…\
+      \ opens compact Inspector; ⇧Return focuses Composer; Inbox <720 vs Directory\
+      \ >=600/<600 breakpoints independent; ApprovalCardView strictly outside MessageReaderView.\n\
+      \  - Menu 340 pt reserve-first rail truncation (hostname only), zero clipped/crushed\
+      \ views, fleet_device_picker keyboard reachability, single vertical scroll owner.\n\
+      - [C-ORACLE-TESTS] crates/cito-native/tests/support/ui/{oracle_e2e,render_stability,lazy_rendering}.rs:\
+      \ verify all geometry/contrast/keyboard/timer/render-stability assertions across\
+      \ Light & Dark appearances and both scroller styles.\n\nImplementation Notes\
+      \ (Non-Binding):\n- Keep HeadlessOracle strictly under #if CITO_HEADLESS_ORACLE\
+      \ so release Swift builds continue excluding it.\n\nBoundary:\n- allowed_paths:\
+      \ src/macos/HeadlessOracle.swift, src/macos/HeadlessOracleCommands.swift, src/macos/HeadlessOracleInspection.swift,\
+      \ src/macos/HeadlessOracleInteraction.swift, src/macos/HeadlessOracleProbes.swift,\
+      \ src/macos/HeadlessOracleRendering.swift, crates/cito-native/tests/support/ui/oracle_e2e.rs,\
+      \ crates/cito-native/tests/support/ui/render_stability.rs, crates/cito-native/tests/support/ui/lazy_rendering.rs\n\
+      - blocked_paths: plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml,\
+      \ Cargo.lock, bin/**, plugins/*/bin/**, packaging/**, .github/**\n- Exclusions:\
+      \ Do not weaken any existing contrast or geometry oracle threshold; do not touch\
+      \ site/ or bump versions.\n\nRecovery:\n- Any real UI layout/contrast failure\
+      \ uncovered by the updated HeadlessOracle must be fixed in the owning Swift\
+      \ view rather than relaxing oracle checks (escalate/report if outside allowed_paths)."
+    verification: cargo test --locked --test native -- ui::oracle_e2e ui::render_stability
+      ui::lazy_rendering -x
+    evidence_template: Commands & exits (ui::oracle_e2e, ui::render_stability, ui::lazy_rendering
+      + Swift debug & release compile), width matrix (340/480/600/720/760 Light+Dark)
+      pass table, git diff --stat, gaps.
+    refs:
+    - src/macos/HeadlessOracleInspection.swift
+    - src/macos/HeadlessOracleInteraction.swift
+    - crates/cito-native/tests/support/ui/oracle_e2e.rs
+    - crates/cito-native/tests/support/ui/render_stability.rs
+    depends_on:
+    - v122.macos-menu
+    - v122.macos-directory-inbox
+    - v122.macos-settings-hubs
+    agent: frontend-engineer
+  - id: v122.consolidate
+    name: 'Wave 3B: Docs Amendment Ledger (EXPERIENCE.md & DESIGN.md) & Full-Workspace
+      Consolidation Barrier'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [E-DOCS] docs/EXPERIENCE.md & docs/DESIGN.md: apply the complete\
+      \ Docs Amendment Ledger so specs and E2E contracts match shipped code 100%:\n\
+      \  - docs/EXPERIENCE.md: update MAC-03 (340 pt Menu device-grouped fleet, Approval\
+      \ Strip, Hub Options on sole healthy built-in Hub, footer Quit-only), MAC-04\
+      \ (Directory >=600/<600 Inspector, Return copy-every-width, ⌘I/Inspect/⇧Return,\
+      \ docked Composer), MAC-05 (pending approvals isolated from unread_count/ActivityBulk\
+      \ & ApprovalCardView outside MessageReaderView), MAC-09 (SettingsHubsTab Agent\
+      \ Management decoupled below Prompt Guard, drawer policy + Revoke All), AG-01\
+      \ (9 model tools + cito_poll, Ask approval_required), AG-06 (Pi bridge new tools\
+      \ + approval_required copy), TG-01..05 (interactiveApprovals callback_query,\
+      \ Primary recheck, keyboard clear, Alerts Only omission, TG-04 isolation), OPS-01..03\
+      \ (CLI parity + exit code 2 JSON), and E2E-04/05/15.\n  - docs/DESIGN.md: finalize\
+      \ MCP/CLI/Pi/macOS UI architecture & IPC projection contract alignment.\n  -\
+      \ Leave site/docs/*.html untouched and versions at 0.33.0 (WEB-10 defers site\
+      \ & 0.34.0 cutover until after v0.33.0 publishes).\n- [CONSOL-VERIFY] Run the\
+      \ consolidated full-workspace verification barrier once on merged HEAD:\n  1.\
+      \ cargo nextest run --locked --test native\n  2. cargo test --locked --workspace\
+      \ --lib\n  3. cargo clippy --workspace --all-targets -- -D warnings\n  4. node\
+      \ crates/cito-native/tests/support/pi-bridge.mjs\n  5. Verify Swift debug and\
+      \ release builds succeed cleanly without touching committed release artifacts\
+      \ unless explicitly built in target/OUT_DIR.\n\nImplementation Notes (Non-Binding):\n\
+      - Keep docs strictly English-only with vendor-neutral examples; check zero stale\
+      \ references to retired controls (DirectoryRenameSheet, selectionActions, Stop\
+      \ This Mac, my_remote_listeners).\n\nBoundary:\n- allowed_paths: docs/EXPERIENCE.md,\
+      \ docs/DESIGN.md\n- blocked_paths: plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml,\
+      \ Cargo.lock, bin/**, plugins/*/bin/**, packaging/**, .github/**\n- Exclusions:\
+      \ Do NOT modify site/, bump versions from 0.33.0, move tag v0.33.0, or mutate\
+      \ ~/.cito/, running daemons, or /Applications/Cito.app.\n\nRecovery:\n- If full-workspace\
+      \ nextest uncovers a cross-track regression, collect the full failure batch\
+      \ without -x and report exact failing tests cleanly."
+    verification: cargo nextest run --locked --test native && cargo test --locked
+      --workspace --lib && cargo clippy --workspace --all-targets -- -D warnings &&
+      node crates/cito-native/tests/support/pi-bridge.mjs
+    evidence_template: Commands & exits (cargo nextest --test native, cargo test --workspace
+      --lib, clippy, node pi-bridge, Swift debug+release), docs/EXPERIENCE.md & docs/DESIGN.md
+      amendment checklist, git diff --stat, gaps.
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    depends_on:
+    - v122.mcp-and-pi
+    - v122.cli-parity
+    - v122.macos-oracle
+    agent: software-engineer
+  - id: v122.verify-public-contracts
+    name: 'Wave 4 (Peer): Black-Box Public Contract Verification (CLI, Local MCP &
+      Hosted /mcp)'
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
+      Deliver:\n- Mode A read-only black-box verification of all public machine and\
+      \ CLI interfaces using ONLY docs/EXPERIENCE.md, docs/DESIGN.md, CLI --help,\
+      \ and MCP tools/list (zero white-box src/** bias):\n  1. Local stdio MCP and\
+      \ Hosted Hub /mcp tools/list: verify all 6 legacy tools remain 100% backward-compatible,\
+      \ 3 new tools (cito_devices, cito_manage_node, cito_manage_device) have valid\
+      \ discoverable schemas, cito_poll stays hosted-app-only, and invalid enum/boolean/length/device:\"\
+      local\"/ambiguous inputs fail closed.\n  2. Public CLI black-box exercise in\
+      \ an isolated temp CITO_STATE_DIR/HOME: test all 7 legacy commands plus cito\
+      \ devices, cito scope (positional-only), cito rename (targeted + untargeted\
+      \ fanout), cito pin/unpin, cito unlisten, cito auto-listen, cito grant, and\
+      \ cito approvals; verify deterministic exit code 2 + structured JSON (APPROVAL_REQUIRED)\
+      \ on Ask and clean stdout/stderr separation.\n  3. Policy & trust enforcement:\
+      \ verify Agent Management: Off preserves caller self cito_listen/cito_unlisten\
+      \ while blocking cross-session/device management, and no MCP tool can mutate\
+      \ policy or Trusted Manager grants.\n\nBoundary:\n- allowed_paths: []\n- blocked_paths:\
+      \ plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml, Cargo.lock,\
+      \ bin/**, plugins/*/bin/**, packaging/**, .github/**\n- Exclusions: Strictly\
+      \ isolated temp dirs; NEVER touch ~/.cito/, running daemons, or /Applications/Cito.app.\n\
+      \nRecovery:\n- Report every public contract mismatch or discoverability gap\
+      \ with exact command/JSON-RPC transcripts and exit codes."
+    verification: Isolated black-box CLI + local stdio MCP + Hosted /mcp execution
+      against built target binary in temp CITO_STATE_DIR/HOME
+    evidence_template: Black-box test matrix (CLI commands + exit codes + JSON outputs,
+      local & Hosted /mcp tools/list + tool calls, Off/Ask/Allow behavior), exact
+      transcripts, verdict (PASS/FAIL), gaps.
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    depends_on:
+    - v122.consolidate
+    agent: blind-tester
+  - id: v122.verify-runtime
+    name: 'Wave 4 (Peer): Live Isolated End-to-End Runtime Smoke Verification'
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
+      Deliver:\n- Live isolated end-to-end runtime verification in disposable temp\
+      \ CITO_STATE_DIR/HOME (NEVER touching ~/.cito/, running candidate daemons, or\
+      \ /Applications/Cito.app):\n  1. Real daemon + embedded & standalone Hub + CLI\
+      \ + local/Hosted MCP + Pi bridge runtime trace exercising Ask -> approval_required\
+      \ -> approval settlement -> applied_revision commit & queryable receipt.\n \
+      \ 2. Telegram fixture verification: callback_query allow/trust/deny, revoked\
+      \ Primary binding rejection, answerCallbackQuery + editMessageText keyboard\
+      \ clear on commit/expiry/Mac/CLI settlement, Alerts Only button omission, and\
+      \ TG-04 quote/recency isolation.\n  3. Bidirectional mixed-version (v0.33.0\
+      \ <-> new) compatibility check: DEVICE_UPGRADE_REQUIRED / Upgrade Hub degradation,\
+      \ 0-agent host capability heartbeat, and managed-field ownership protection.\n\
+      \  4. Native macOS companion headless launch & daemon/UI pipe settlement smoke\
+      \ across Menu, Directory Inspector, Inbox Approvals, and SettingsHubsTab.\n\n\
+      Boundary:\n- allowed_paths: []\n- blocked_paths: plan.yaml, site/**, Cargo.toml,\
+      \ crates/cito-native/Cargo.toml, Cargo.lock, bin/**, plugins/*/bin/**, packaging/**,\
+      \ .github/**\n- Exclusions: Strictly isolated temp runtime; tear down all spawned\
+      \ processes in try/finally; mark any unavailable live hardware/network step\
+      \ UNPROVEN rather than simulating it.\n\nRecovery:\n- Preserve failure logs\
+      \ in temp dir and report exact reproduction commands if any live seam fails."
+    verification: Isolated live smoke run of built daemon, Hub, CLI, MCP, Pi bridge,
+      Telegram fixture, and headless macOS companion in temp CITO_STATE_DIR/HOME
+    evidence_template: Isolated live smoke receipts (daemon/Hub/CLI/MCP/Pi/Telegram/mixed-version/macOS
+      headless pipe), process teardown confirmation, verified zero ~/.cito/ mutation,
+      verdict (PASS/FAIL), gaps.
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - crates/cito-native/tests/support/telegram-api.py
+    depends_on:
+    - v122.consolidate
+    agent: integration-verifier
+  - id: v122.audit-uiux
+    name: 'Wave 4 (Peer): Native macOS UI/UX, Contrast, Geometry & Anti-Spoofing Visual
+      Audit'
+    status: pending
+    description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Independent UI/UX, token, contrast, geometry, and rendered visual audit of\
+      \ the macOS AppKit companion against docs/DESIGN.md and docs/EXPERIENCE.md:\n\
+      \  1. Inspect Retina captures & HeadlessOracle traces across BOTH Light and\
+      \ Dark appearances and both scroller styles at Menu 340 pt and Workspace widths\
+      \ 480, 600, 720, and 760 pt.\n  2. Verify contrast & visual safety: dark-mode\
+      \ <60s approval countdown >= 4.5:1 + non-color urgency cue; separate >= 3:1\
+      \ control/focus border from decorative warningBorder; ApprovalCardView structurally\
+      \ outside MessageReaderView with sanitized single-line values and labeled untrusted\
+      \ reason box.\n  3. Verify interaction & IA invariants: Menu 340 pt reserve-first\
+      \ rail truncation (hostname only), 2-rule device expansion, Hub Options on sole\
+      \ healthy built-in Hub, Approval Strip [Review]/[Deny] only, footer Quit-only;\
+      \ Directory >=600 split / <600 compact + independent Inbox <720, plain Return\
+      \ copy-every-width, ⌘I/Inspect/⇧Return, docked Composer draft pinning; SettingsHubsTab\
+      \ Agent Management decoupled below Prompt Guard and drawer [Edit Policy…] /\
+      \ [Revoke All…].\n  4. Verify Bucket 2 Swift deletions (no residual selectionActions,\
+      \ DirectoryRenameSheet, cell menu(for:), Stop This Mac, Available Auto-Listen\
+      \ checkbox, MenuCandidate/menuLocalListeners, greyed-out Message proxy).\n\n\
+      Boundary:\n- allowed_paths: []\n- blocked_paths: plan.yaml, site/**, Cargo.toml,\
+      \ crates/cito-native/Cargo.toml, Cargo.lock, bin/**, plugins/*/bin/**, packaging/**,\
+      \ .github/**\n\nRecovery:\n- Report every visual, contrast, clipping, focus,\
+      \ or IA defect with exact width, appearance, control ID, and screenshot/oracle\
+      \ trace evidence."
+    verification: HeadlessOracle Light/Dark + width matrix (340/480/600/720/760) capture
+      & inspection audit against DESIGN.md and EXPERIENCE.md
+    evidence_template: UI/UX audit matrix across Light/Dark + 340/480/600/720/760
+      pt, measured contrast ratios, Bucket 2 deletion verification, verdict (PASS/FAIL),
+      blocking findings (if any).
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - src/macos/PaletteAndMetrics.swift
+    - src/macos/MenuSurface.swift
+    - src/macos/DirectorySurface.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/SettingsHubsTab.swift
+    depends_on:
+    - v122.consolidate
+    agent: uiux-auditor
+  - id: v122.gate
+    name: 'Wave 4 (Peer): Independent FULL Milestone Gate (v121–v122)'
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Independent FULL Gate certification of the complete v121+v122 milestone (bf87a48b..HEAD)\
+      \ on the same merged HEAD as peer terminal verifiers (v122.verify-public-contracts,\
+      \ v122.verify-runtime, v122.audit-uiux):\n  1. Audit code diff, consolidation\
+      \ receipts, and peer terminal verifier/auditor outputs across all 5 contract\
+      \ areas (A: Shared HubEngine/Daemon/Telegram Mechanism, B: First-Class MCP/CLI/Pi,\
+      \ C: Native macOS UI/UX & Anti-Spoofed Approvals, D: Bucket 2 Deletions, E:\
+      \ Docs Amendment Ledger).\n  2. Verify zero regressions across full cargo nextest\
+      \ --locked --test native, cargo test --workspace --lib, Clippy 0 warnings, Swift\
+      \ debug+release builds, and Node Pi bridge tests.\n  3. Verify hard coexistence\
+      \ & ownership guardrails: git diff bf87a48b..HEAD confirms ZERO modifications\
+      \ to site/, Cargo.toml/manifests/plugin versions (still 0.33.0), tag v0.33.0,\
+      \ or host state (~/.cito/, /Applications/Cito.app); zero integration-specific\
+      \ hardcoding in core/ or src/macos/*.swift; English-only UI/code/docs with vendor-neutral\
+      \ examples; v1..v120 DONE history untouched.\n\nBoundary:\n- allowed_paths:\
+      \ []\n- blocked_paths: plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml,\
+      \ Cargo.lock, bin/**, plugins/*/bin/**, packaging/**, .github/**\n\nRecovery:\n\
+      - If any peer terminal check or invariant fails, all 4 peer terminal steps defer\
+      \ back to PENDING together for bounded repair before re-verifying in DELTA mode."
+    verification: git diff --stat bf87a48b..HEAD && cargo clippy --workspace --all-targets
+      -- -D warnings && verify peer terminal receipts on identical HEAD
+    evidence_template: FULL Gate verdict (PASS/FAIL), reviewed commit range (bf87a48b..HEAD),
+      peer verifier synthesis (verify-public-contracts, verify-runtime, audit-uiux),
+      full-suite receipts, guardrail checklist, blocking findings (if any).
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - crates/cito-native/src/core/mcp_protocol.rs
+    - crates/cito-native/src/core/cli.rs
+    - plugins/pi/cito-bridge.ts
+    depends_on:
+    - v122.consolidate
+    agent: gate-reviewer
