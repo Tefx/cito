@@ -97436,7 +97436,7 @@ phases:
   - id: v121.fix-gate-2
     name: 'Close Remaining V121-01 Lost-CAS-Reply Predecessor Recovery Finding [REQUIRES_SKILL:
       dse-closure]'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\nClose the sole remaining blocking finding V121-01\
       \ (UNCLOSED_ORIGINAL | A1-LOCAL) from /tmp/cito-v121-gate.delta-6a84f883.report.json\
@@ -97507,6 +97507,8 @@ phases:
     depends_on:
     - v121.fix-gate-1
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-23T14:44:28.860770Z'
 - id: v122
   name: 'V122 First-Class MCP/CLI/Pi Surfaces, Native macOS AppKit UI/UX Overhaul,
     Anti-Spoofed Approvals, Docs Sync & Full-Stack Acceptance [REQUIRES_SKILL: dse-closure]'
