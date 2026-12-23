@@ -921,6 +921,7 @@ final class MenuTitleField: NSTextField {
 final class MenuControl: NSControl {
     let label: NSTextField
     let inlineBadge: NSTextField?
+    var titleInsets: (leading: CGFloat, trailing: CGFloat)? { didSet { layoutContents() } }
     private(set) var exteriorFocusRing: CALayer?
 
     enum Style { case neutral, prominent, subtleHeader, destructiveHover, destructive }
@@ -958,6 +959,9 @@ final class MenuControl: NSControl {
                 inlineBadge.frame.origin = NSPoint(x: label.frame.maxX + CitoMetrics.gap,
                     y: floor((bounds.height - inlineBadge.frame.height) / 2))
             }
+        } else if let titleInsets {
+            label.frame = NSRect(x: titleInsets.leading, y: labelY,
+                                 width: max(0, width - titleInsets.leading - titleInsets.trailing), height: cellH)
         } else {
             // Leave room for the native cell's text insets, including in fixed-width controls.
             let inset = min(paddingX, max(0, (width - label.requiredSingleLineWidth) / 2))

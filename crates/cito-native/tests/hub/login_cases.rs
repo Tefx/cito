@@ -373,9 +373,7 @@ fn login_worker() {
     cancel_socket.set_nonblocking(true).unwrap();
     fs::write(dir.join("cancel.ready"), b"").unwrap();
     let is_cancelled = std::cell::Cell::new(false);
-    let cancellation_checks = std::cell::Cell::new(0u64);
     let cancelled = || {
-        cancellation_checks.set(cancellation_checks.get() + 1);
         if cancel_socket.recv(&mut [0u8; 1]).is_ok() {
             is_cancelled.set(true);
         }
@@ -408,11 +406,10 @@ fn login_worker() {
         config["force_account_select"] == true,
         &deadline,
     );
-    let mut value = match outcome {
+    let value = match outcome {
         Ok((token, identity)) => json!({"token":token,"identity":identity}),
         Err(error) => json!({"error":error}),
     };
-    value["cancellation_checks"] = json!(cancellation_checks.get());
     fs::write(dir.join("result.json"), value.to_string()).unwrap();
 }
 
@@ -1278,20 +1275,24 @@ fn cache_lock_deadline_and_cancellation_do_not_open_a_browser() {
         at: Instant::now() + LOGIN_TIMEOUT,
         cancelled: &|| false,
     };
-    let lock = deadline
-        .lock(
-            &cache_path(&dir.0, "work")
-                .unwrap()
-                .with_extension("json.lock"),
-        )
-        .unwrap();
+    let path = cache_path(&dir.0, "work")
+        .unwrap()
+        .with_extension("json.lock");
+    let lock = deadline.lock(&path).unwrap();
+    // Count only the contended lock. Discovery HTTP reads also check
+    // cancellation, and their fragmentation varies independently of backoff.
     let checks_at = |timeout| {
-        let value = result(&dir.0, worker(&dir.0, &provider.config(), None, timeout));
-        assert!(value["error"]
-            .as_str()
-            .unwrap()
-            .contains("OIDC_LOGIN_TIMEOUT"));
-        value["cancellation_checks"].as_u64().unwrap()
+        let checks = std::cell::Cell::new(0);
+        let waiter = Deadline {
+            at: Instant::now() + Duration::from_millis(timeout),
+            cancelled: &|| {
+                checks.set(checks.get() + 1);
+                false
+            },
+            cancellation_fd: None,
+        };
+        assert!(matches!(waiter.lock(&path), Err(e) if e.contains("OIDC_LOGIN_TIMEOUT")));
+        checks.get()
     };
     let short = checks_at(600);
     let long = checks_at(1200);
@@ -1299,6 +1300,13 @@ fn cache_lock_deadline_and_cancellation_do_not_open_a_browser() {
         long < short + 15,
         "Extending the contention window by 600ms must not add 50 Hz polling: {short} -> {long}"
     );
+    for timeout in [600, 1200] {
+        let value = result(&dir.0, worker(&dir.0, &provider.config(), None, timeout));
+        assert!(value["error"]
+            .as_str()
+            .unwrap()
+            .contains("OIDC_LOGIN_TIMEOUT"));
+    }
     let process = worker(&dir.0, &provider.config(), None, 3000);
     std::os::unix::net::UnixDatagram::unbound()
         .unwrap()

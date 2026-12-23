@@ -177,7 +177,62 @@ fn owns_http_peer_socket(
     }))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn peer_pid(stream: &TcpStream) -> Option<u32> {
+    use std::{fs, net::SocketAddrV4};
+
+    #[cfg(test)]
+    super::super::tests::observe_http_peer_lookup();
+    let (std::net::SocketAddr::V4(client), std::net::SocketAddr::V4(server)) =
+        (stream.peer_addr().ok()?, stream.local_addr().ok()?)
+    else {
+        return None;
+    };
+    // /proc/net/tcp prints native-endian IPv4 words and hexadecimal ports.
+    // Look up the reverse (client) tuple, not the daemon's accepted socket.
+    let address = |a: SocketAddrV4| {
+        format!(
+            "{:08X}:{:04X}",
+            u32::from_ne_bytes(a.ip().octets()),
+            a.port()
+        )
+    };
+    let (local, remote) = (address(client), address(server));
+    let table = fs::File::open("/proc/net/tcp").ok()?;
+    let mut inode = None;
+    for line in BufReader::new(table).lines().skip(1) {
+        let line = line.ok()?;
+        let mut fields = line.split_ascii_whitespace().skip(1);
+        if fields.next()? == local && fields.next()? == remote && fields.next()? == "01" {
+            // After state: queues, timer, retransmits, UID, timeout, inode.
+            // SAFETY: geteuid only reads the process credentials.
+            if fields.nth(3)?.parse::<u32>().ok()? != unsafe { libc::geteuid() } {
+                return None;
+            }
+            inode = Some(fields.nth(1)?.parse::<u64>().ok()?);
+            break;
+        }
+    }
+    let socket = std::path::PathBuf::from(format!("socket:[{}]", inode.filter(|&n| n != 0)?));
+    let owns = |pid| {
+        fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|fds| {
+            fds.flatten()
+                .any(|fd| fs::read_link(fd.path()).is_ok_and(|link| link == socket))
+        })
+    };
+    // A transferred connection can change owners between requests. Check all
+    // same-user processes, not just descendants eligible for harness discovery.
+    let mut owner = None;
+    for pid in crate::support::all_user_processes().ok()? {
+        if owns(pid) && (pid == std::process::id() || owner.replace(pid).is_some()) {
+            return None;
+        }
+    }
+    let pid = owner?;
+    (crate::support::same_user_process(pid) && owns(pid)).then_some(pid)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn peer_pid(_: &TcpStream) -> Option<u32> {
     // Caller-supplied endpoint hints are not transport attribution.
     None

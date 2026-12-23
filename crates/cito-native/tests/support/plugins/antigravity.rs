@@ -297,6 +297,7 @@ fn antigravity_offline_setup_preserves_denies_ownership_and_permissions() {
 #[test]
 fn antigravity_online_setup_reads_first_frame_and_never_falls_back_after_rpc_failure() {
     use std::sync::{Arc, Mutex};
+    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let config_path = f.home.join(".gemini/config/config.json");
     fs::create_dir_all(config_path.parent().unwrap()).unwrap();

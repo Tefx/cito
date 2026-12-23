@@ -7270,22 +7270,7 @@ fn implicit_send_reuses_local_reservations_after_default_hub_recovers() {
     assert_eq!(original.len(), 5);
     f.action_ok(json!({"op":"setup_toggle_hub","hub":"local","enabled":false}));
 
-    host.spawn(
-        NATIVE,
-        &[
-            "hub",
-            "--bind",
-            "127.0.0.1",
-            "--port",
-            &remote.to_string(),
-            "--data-dir",
-            host.state.join("hub").to_str().unwrap(),
-            "--auth",
-            "none",
-        ],
-        &[],
-    );
-    wait(|| std::net::TcpStream::connect(("127.0.0.1", remote)).is_ok());
+    host.hub_on(remote);
     let fallback_rows = || {
         f.rows("SELECT signal_id, fallback_key FROM local_sent_idempotency WHERE hub='local' ORDER BY signal_id")
     };
@@ -7684,22 +7669,7 @@ fn fallback_reservations_keep_pre_edit_effective_route_bytes() {
             );
         }
 
-        host.spawn(
-            NATIVE,
-            &[
-                "hub",
-                "--bind",
-                "127.0.0.1",
-                "--port",
-                &remote.to_string(),
-                "--data-dir",
-                host.state.join("hub").to_str().unwrap(),
-                "--auth",
-                "none",
-            ],
-            &[],
-        );
-        wait(|| std::net::TcpStream::connect(("127.0.0.1", remote)).is_ok());
+        host.hub_on(remote);
         assert_eq!(send(), receipt);
         assert_eq!(
             f.rows("SELECT signal_id FROM local_sent_idempotency"),

@@ -11680,7 +11680,7 @@ thread_local! {
     static HTTP_ATTRIBUTION_TRACE: std::cell::RefCell<Option<HttpAttributionTrace>> = const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(super) fn observe_http_peer_lookup() {
     HTTP_ATTRIBUTION_TRACE.with_borrow_mut(|trace| {
         if let Some(trace) = trace {
@@ -11699,7 +11699,7 @@ pub(super) fn observe_http_attribution(pid: Option<&Value>) {
     });
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn local_http_resolves_each_eligible_request_once_even_on_a_transferred_connection(
 ) -> Result<(), String> {
@@ -11834,7 +11834,7 @@ finally:
             .map(str::parse::<u64>)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-        // Each entry pairs the attributed PID with the cumulative libproc scan count.
+        // Each entry pairs the attributed PID with the cumulative peer lookup count.
         if scenario.starts_with("fragmented_") {
             assert_eq!(
                 trace.requests.len(),
@@ -11891,7 +11891,10 @@ fn local_http_keeps_endpoint_hints_separate_from_peer_attribution() -> Result<()
             .unwrap();
         let response = crate::plugins::read_http_response(&mut client)?;
         assert_eq!(response.status, 200, "{}", response.body);
-        assert_eq!(trace.requests, [(None, 0)]);
+        // A missing hint triggers a real lookup, but a self-connection cannot
+        // supply transport identity. An explicit hint must skip the lookup.
+        let lookups = usize::from(cfg!(target_os = "linux") && pid.is_none());
+        assert_eq!(trace.requests, [(None, lookups)]);
         if let Some(pid) = pid {
             assert_eq!(
                 crate::support::caller_pid_hint(&json!({"endpoint_pid":pid}), true)?,

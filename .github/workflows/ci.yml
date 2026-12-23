@@ -90,7 +90,7 @@ jobs:
       - name: Install build and test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libsqlite3-dev ruby
+          sudo apt-get install -y --no-install-recommends libsqlite3-dev sqlite3 ruby
           npm install --global @earendil-works/pi-coding-agent@1.10.0
       - name: Cache Cargo downloads
         uses: actions/cache@v4
@@ -114,9 +114,11 @@ jobs:
           # in this disposable runner instead of executing the checked-in Mach-O files.
           cargo test --workspace --locked --no-run
           for driver in plugins/*/bin/cito-*; do
-            install -m 755 "target/debug/${driver##*/}" "$driver"
+            # Every sandbox stages a private copy. Omit DWARF from these copies
+            # only, keeping debug assertions and the original test binaries.
+            install -s -m 755 "target/debug/${driver##*/}" "$driver"
           done
-          cargo test --workspace --locked
+          cargo test --workspace --locked -- --test-threads=2
       - name: Build the Linux release tarball
         run: python3 packaging/release.py build-linux "$RELEASE_ARCH" dist
       - name: Verify the relocated tarball with real Pi and the CLI daemon

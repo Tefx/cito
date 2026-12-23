@@ -1149,12 +1149,15 @@ fn setup_systemd_login_item_settles_without_user_bus_on_live_purge_and_uninstall
     let mut f = Fixture::new(json!({}));
     let xdg = f.home.join("config");
     let bin = f.dir.join("commands");
-    for cmd in ["systemctl", "loginctl"] {
-        script(
-            &bin.join(cmd),
-            "#!/bin/sh\n: > \"$HOME/supervisor-invoked\"\nexit 1\n",
-        );
-    }
+    script(
+        &bin.join("systemctl"),
+        "#!/bin/sh\n: > \"$HOME/supervisor-invoked\"\nexit 1\n",
+    );
+    // logind uses the system bus. Only the read-only linger probe is allowed.
+    script(
+        &bin.join("loginctl"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/loginctl-args\"\nexit 1\n",
+    );
     let path = f.env.get("PATH").unwrap();
     f.env
         .insert("PATH".into(), format!("{}:{path}", bin.display()));
@@ -1204,6 +1207,13 @@ fn setup_systemd_login_item_settles_without_user_bus_on_live_purge_and_uninstall
     wait(|| f.exited(daemon));
     assert!(!unit.exists() && !link.is_symlink());
     assert!(!f.home.join("supervisor-invoked").exists());
+    // SAFETY: geteuid only reads the caller's effective user ID.
+    let uid = unsafe { libc::geteuid() };
+    let probe = format!("--no-ask-password show-user {uid} --property=Linger --value\n");
+    assert_eq!(
+        fs::read_to_string(f.home.join("loginctl-args")).unwrap(),
+        probe.repeat(2)
+    );
 }
 
 #[cfg(target_os = "macos")]

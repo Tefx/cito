@@ -2568,10 +2568,17 @@ fn available_menu_counts_full_daemon_inventory_before_preview() {
         f.action_ok(json!({"op":"refresh_available"}));
         check(&mut ui, total);
         if total == 8 {
-            ui.send_command(json!({"op":"test_tile_scroll_views","style":"legacy"}));
-            let scroll = ui.inspect().menu("available_scroll");
-            assert_eq!(scroll["scroller_style"], 0);
-            assert_eq!(scroll["document_width"], scroll["content_width"]);
+            for (style, raw) in [("overlay", 1), ("legacy", 0)] {
+                ui.send_command(json!({"op":"test_tile_scroll_views","style":style}));
+                let mounted = ui.inspect();
+                let scroll = mounted.menu("available_scroll");
+                assert_eq!(scroll["scroller_style"], raw);
+                assert_eq!(scroll["document_width"], scroll["content_width"]);
+                assert_eq!(
+                    mounted.menu("toggle_group:fixture")["text"],
+                    "Fixture · 8 recent"
+                );
+            }
         }
         if total >= 50 {
             let page = f.action_ok(json!({"op":"query_directory","hub":"local","query":"","scope":"all","harness":"all"}));

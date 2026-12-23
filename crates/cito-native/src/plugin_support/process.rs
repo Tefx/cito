@@ -264,9 +264,9 @@ pub fn process_command(pid: u32) -> Result<String> {
     }
 }
 /// Enumerate same-user processes without launching one subprocess per endpoint.
-pub fn user_processes() -> Result<Vec<u32>> {
+pub(crate) fn all_user_processes() -> Result<Vec<u32>> {
     #[cfg(target_os = "macos")]
-    let mut pids = {
+    let pids = {
         // SAFETY: proc_listpids first reports capacity, then fills our bounded PID array.
         // libproc's PROC_ALL_PIDS is defined by sys/proc_info.h, absent from libc.
         const PROC_ALL_PIDS: u32 = 1;
@@ -292,7 +292,7 @@ pub fn user_processes() -> Result<Vec<u32>> {
         pids
     };
     #[cfg(not(target_os = "macos"))]
-    let mut pids: Vec<u32> = {
+    let pids: Vec<u32> = {
         use std::os::unix::fs::MetadataExt;
         let uid = unsafe { libc::geteuid() };
         std::fs::read_dir("/proc")
@@ -302,6 +302,11 @@ pub fn user_processes() -> Result<Vec<u32>> {
             .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
             .collect()
     };
+    Ok(pids)
+}
+
+pub fn user_processes() -> Result<Vec<u32>> {
+    let mut pids = all_user_processes()?;
     if let Some(root) = discovery_root() {
         let parents: std::collections::HashMap<_, _> = pids
             .iter()

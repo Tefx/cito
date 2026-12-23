@@ -2662,16 +2662,18 @@ mod tests {
 
     #[test]
     fn subprocess_failures_are_structured_and_timeout_kills_child() {
+        // Consume the request before exiting so EPIPE cannot mask the reply under test.
+        let reply = |script: &str| fixture(&format!("IFS= read -r request || exit 1\n{script}"));
         for script in [
             "printf 'invalid\\n'",
             "printf '{}\\n'; exit 4",
             "printf '{}\\n{}\\n'",
         ] {
-            let (root, plugin) = fixture(script);
+            let (root, plugin) = reply(script);
             assert!(plugin_request(&plugin, &json!({"op":"probe"})).is_err());
             fs::remove_dir_all(root).unwrap();
         }
-        let (root, plugin) = fixture("printf '%06000d\\n' 1 >&2; exit 4");
+        let (root, plugin) = reply("printf '%06000d\\n' 1 >&2; exit 4");
         let error = plugin_request(&plugin, &json!({"op":"probe"})).unwrap_err();
         assert!(
             error.chars().count() < 600,
@@ -2679,7 +2681,7 @@ mod tests {
         );
         fs::remove_dir_all(root).unwrap();
         let (root, plugin) =
-            fixture("printf '{\"ok\":false,\"error_code\":\"OFFLINE\",\"message\":\"Retry\"}\\n'");
+            reply("printf '{\"ok\":false,\"error_code\":\"OFFLINE\",\"message\":\"Retry\"}\\n'");
         let envelope = plugin_request(&plugin, &json!({"op":"probe"})).unwrap();
         assert_eq!(
             envelope["ok"], false,

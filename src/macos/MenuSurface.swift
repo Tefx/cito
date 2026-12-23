@@ -1565,9 +1565,7 @@ extension Companion: NSPopoverDelegate {
                 groupControl.label.alignment = .left
                 groupControl.label.autoresizingMask.insert(.width)
                 groupControl.label.lineBreakMode = .byTruncatingMiddle
-                let labelHeight = groupControl.label.measuredIntrinsicHeight
-                groupControl.label.frame = NSRect(x: 34, y: floor((groupControl.bounds.height - labelHeight) / 2),
-                                                  width: groupControl.bounds.width - 46, height: labelHeight)
+                groupControl.titleInsets = (leading: badge.frame.maxX + 2, trailing: 12)
                 if visual.tier == "experimental" || groupControl.label.requiredSingleLineWidth > groupControl.label.bounds.width {
                     groupControl.toolTip = groupControl.accessibilityLabel()
                 }
