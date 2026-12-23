@@ -97165,7 +97165,7 @@ phases:
       fails closed with no Human recovery RPC yet.'
   - id: v121.gate
     name: v121 Independent FULL Gate
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent FULL Gate review of v121 (bf87a48b..HEAD) across {D, S, E} conservation\
       \ laws, trust boundaries, and downward-projection de-bloat:\n  1. Single authority:\
@@ -97202,8 +97202,6 @@ phases:
     depends_on:
     - v121.fix-gate-1
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-23T14:26:53.600846Z'
   - id: v121.fix-gate-1
     name: 'Close All 6 v121.gate Blocking Findings (V121-01..V121-06) [REQUIRES_SKILL:
       dse-closure]'
