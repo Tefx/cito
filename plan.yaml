@@ -99204,7 +99204,7 @@ phases:
   - id: v122.fix-copy-flake
     name: 'Wave 4R7: Stabilize Directory Copy-Feedback Test Window & Fresh 786/786
       Native Suite Log'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -99258,3 +99258,5 @@ phases:
     depends_on:
     - v122.final-site-prose-and-native-log
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-23T23:48:02.921806Z'
