@@ -96644,7 +96644,7 @@ phases:
   name: 'V121 Cross-Machine Control Plane, HubEngine Authority, Daemon Reconciliation,
     Capability Projection & Generic Approval Seam (incl. Telegram) [REQUIRES_SKILL:
     dse-closure]'
-  status: in_progress
+  status: done
   gate: 'Independent FULL Gate (v121.gate) passes on merged v121 HEAD: hub.sqlite
     additive control tables (hub_management_policy, hub_device_control, hub_session_grants,
     hub_management_approvals) are single authority while local state.sqlite stays
@@ -97165,7 +97165,7 @@ phases:
       fails closed with no Human recovery RPC yet.'
   - id: v121.gate
     name: v121 Independent FULL Gate
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent FULL Gate review of v121 (bf87a48b..HEAD) across {D, S, E} conservation\
       \ laws, trust boundaries, and downward-projection de-bloat:\n  1. Single authority:\
@@ -97204,6 +97204,28 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-23T14:58:41.875444Z'
+    done_at: '2026-12-23T15:06:45.657723+00:00'
+    evidence: 'PASS — v121.gate DELTA PHASE_GATE at git:fa5103eac6688f5d3bc124aef2525f6a8ac4d1f1
+      (validated report /tmp/cito-v121-gate.delta2-fa5103ea.report.json, binding /tmp/cito-v121-gate.delta2.binding.json:
+      valid:true, binding_checked:true, evidence_disposition:POSITIVE_GATE_EVIDENCE,
+      errors:[]).
+
+      Convergence: FULL at 3f06f7e2 (6 findings V121-01..V121-06) -> v121.fix-gate-1
+      6b335f92 -> DELTA at 6a84f883 (5/6 closed, V121-01 lost-CAS-reply remaining)
+      -> v121.fix-gate-2 a5e46af7 -> DELTA2 at fa5103ea (PASS, 11/11 bound requirements
+      PROVEN: A1-STORE, A1-LOCAL, A2-PIPE, A3-OPS, A4-ROLLING, A5-SEAM, A5-TG, C1-PROJ,
+      D-DEBLOAT-RUST, E-DESIGN-CORE, EXCLUSIONS-V033; 0 blocking findings).
+
+      Independent verification: loopback probe confirmed V121-01 lost HTTP 200 recovery
+      applies newer offline Off (while distinct newer Human edit still wins), repeated
+      lost replies, same-key replay without second toggle, failed-publication recovery,
+      and legacy no-CAS fallback; 6 targeted tests passed; workspace Clippy -D warnings
+      clean; prior evidence retained for V121-02..V121-06. Non-blocking gaps recorded:
+      lost cloud_binding_proof recovery (fails closed, no Human recovery RPC in v121),
+      external delivery not exactly-once across crash between send and durable receipt
+      (documented at docs/DESIGN.md:357), rolling verification used released wire
+      shapes rather than a historical binary. Version remains 0.33.0, state.sqlite
+      PRAGMA user_version=7, site/ and tag v0.33.0 untouched.'
   - id: v121.fix-gate-1
     name: 'Close All 6 v121.gate Blocking Findings (V121-01..V121-06) [REQUIRES_SKILL:
       dse-closure]'
@@ -97544,7 +97566,7 @@ phases:
 - id: v122
   name: 'V122 First-Class MCP/CLI/Pi Surfaces, Native macOS AppKit UI/UX Overhaul,
     Anti-Spoofed Approvals, Docs Sync & Full-Stack Acceptance [REQUIRES_SKILL: dse-closure]'
-  status: locked
+  status: pending
   gate: 'Peer Terminal Acceptance Barrier (v122.verify-public-contracts, v122.verify-runtime,
     v122.audit-uiux, v122.gate) ALL pass on the same merged v122 HEAD: 3 new orthogonal
     MCP tools + Hosted /mcp + Pi bridge + CLI parity (exit 2 JSON) + 100% backward
