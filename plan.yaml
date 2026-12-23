@@ -98376,7 +98376,7 @@ phases:
   - id: v122.seam-closure
     name: 'Wave 3A.5: Rust ↔ Swift Wire Seam Closure (ApprovalView Metadata, Remote
       Hub Policy/Grants & Remote DeviceStopSnapshot) [REQUIRES_SKILL: dse-closure]'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -98484,3 +98484,5 @@ phases:
     depends_on:
     - v122.macos-oracle
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-23T18:25:55.817097Z'
