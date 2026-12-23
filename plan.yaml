@@ -98297,6 +98297,7 @@ phases:
     - v122.fix-wave4
     - v122.fix-ui04
     - v122.fix-ui04b
+    - v122.pivot-approvals-authority
     agent: blind-tester
   - id: v122.verify-runtime
     name: 'Wave 4 (Peer): Live Isolated End-to-End Runtime Smoke Verification'
@@ -98335,6 +98336,7 @@ phases:
     - v122.fix-wave4
     - v122.fix-ui04
     - v122.fix-ui04b
+    - v122.pivot-approvals-authority
     agent: integration-verifier
   - id: v122.audit-uiux
     name: 'Wave 4 (Peer): Native macOS UI/UX, Contrast, Geometry & Anti-Spoofing Visual
@@ -98381,6 +98383,7 @@ phases:
     - v122.fix-wave4
     - v122.fix-ui04
     - v122.fix-ui04b
+    - v122.pivot-approvals-authority
     agent: uiux-auditor
   - id: v122.gate
     name: 'Wave 4 (Peer): Independent FULL Milestone Gate (v121–v122)'
@@ -98423,6 +98426,7 @@ phases:
     - v122.fix-wave4
     - v122.fix-ui04
     - v122.fix-ui04b
+    - v122.pivot-approvals-authority
     agent: gate-reviewer
   - id: v122.seam-closure
     name: 'Wave 3A.5: Rust ↔ Swift Wire Seam Closure (ApprovalView Metadata, Remote
@@ -98894,3 +98898,107 @@ phases:
 
       - cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all --
       --check && git diff --check -> all exit 0.'
+  - id: v122.pivot-approvals-authority
+    name: 'Wave 4R4: PIVOT_PI_DOWN — Hub-Authoritative Approvals & Observed-Authority
+      Projection Boundary [REQUIRES_SKILL: dse-closure]'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver ([REQUIRES_SKILL: dse-closure] — Option A PIVOT_PI_DOWN, Personal:sig_9d1a5ac3b3c84856b14d40c0788369e1):
+
+      - [PIVOT-1] crates/cito-native/src/core/daemon/projection.rs:project_approvals
+      — DELETE lines 1721–1728 (never locally rewrite row["settlement"]["decision_status"]
+      from "pending" to "expired"). Route strictly by Hub-authoritative decision_status:
+      Some("pending") -> pending_approvals; Some("approved" | "denied" | "expired")
+      -> recent_approvals. Emit an explicit per-frame authority-observation boundary
+      identifying which Hub authorities actually contributed approval data on that
+      frame so Swift never mistakes a transiently omitted (!auth_valid()) Hub for
+      an empty [] prune.
+
+      - [PIVOT-2] src/macos/Models.swift, CompanionProjection.swift, WorkspaceState.swift:ApprovalProjection,
+      InboxSurface.swift, MenuSurface.swift — DELETE sawExpiredReadback and all decision_status
+      == .expired override special cases (WorkspaceState.swift:135, 156-159, 165,
+      180-188). Update per-Hub readback and transition .awaitingReadback -> .readBack
+      strictly when that Hub''s authority was observed on the frame and observed.contains(id);
+      when a Hub''s approval stream is omitted (!auth_valid()), retain previously
+      settled receipts/readback for that Hub instead of dropping or downgrading them.
+      Keep Menu/badge actionable attention counts restricted to non-expired pending
+      rows while keeping locally-elapsed in-flight .submitting rows visibly bound
+      to "Waiting for decision confirmation…" without asserting "Not executed".
+
+      - [PIVOT-3] src/macos/ApprovalCardView.swift — verify lines 244–250 preserve
+      "Waiting for decision confirmation…" and disabled controls when phase == .submitting
+      && locallyExpired until an authoritative receipt/readback arrives.
+
+      - [PIVOT-4] Add targeted Rust daemon + Swift/HeadlessOracle regression assertions
+      covering both counterexamples: (a) unconfirmed in-flight Deny past local deadline
+      stays "Waiting for decision confirmation…" with disabled controls (never "Decision:
+      Expired / Not executed" until Hub says so); (b) after Approved/Committed/Granted
+      receipt, a same-authority frame omitting that Hub''s approval stream (!auth_valid())
+      retains the settled card instead of dropping or downgrading it, and subsequent
+      authoritative readback transitions cleanly with zero duplicates and unpolluted
+      unread_count.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Match existing projection frame naming cleanly for the authority-observation
+      boundary (e.g., approvals_observed_authorities or approvals_omitted_hubs).
+
+      - Check Companion.swift:pendingApprovalCount alongside MenuSurface.swift and
+      InboxSurface.swift when keeping actionable Menu/badge counts restricted to non-expired
+      pending rows.
+
+
+      Boundary:
+
+      - allowed_paths: crates/cito-native/src/core/daemon/projection.rs, crates/cito-native/src/core/daemon/event_tests.rs,
+      crates/cito-native/src/core/daemon/tests.rs, crates/cito-native/tests/support/ui/**,
+      src/macos/Models.swift, src/macos/Companion.swift, src/macos/CompanionProjection.swift,
+      src/macos/WorkspaceState.swift, src/macos/ApprovalCardView.swift, src/macos/InboxSurface.swift,
+      src/macos/MenuSurface.swift
+
+      - blocked_paths: plan.yaml, site/**, Cargo.toml, crates/cito-native/Cargo.toml,
+      Cargo.lock, bin/**, plugins/*/bin/**, packaging/**, .github/**
+
+      - Exclusions: Do NOT touch any DONE step, modify site/, bump versions from 0.33.0,
+      move tag v0.33.0, or mutate ~/.cito/ or /Applications/Cito.app.
+
+
+      Admit:
+
+      - Targeted Rust daemon tests, NEXTEST_TEST_THREADS=6 cargo nextest run --locked
+      --test native --no-fail-fast -E ''test(/ui::menu|ui::oracle_e2e|ui::settlement|ui::capabilities/)'',
+      cargo check --locked --tests -p cito-native, shipping swiftc -O -warnings-as-errors
+      -target arm64-apple-macos13.0 (no CITO_HEADLESS_ORACLE), cargo clippy --workspace
+      --all-targets -- -D warnings, cargo fmt --all -- --check, and git diff --check
+      all exit 0.
+
+
+      Recovery:
+
+      - Keep changes bounded to allowed_paths; report BLOCKED if an unexpected external
+      seam outside allowed_paths requires modification.'
+    verification: Targeted Rust daemon tests + NEXTEST_TEST_THREADS=6 cargo nextest
+      run --locked --test native --no-fail-fast -E 'test(/ui::menu|ui::oracle_e2e|ui::settlement|ui::capabilities/)'
+      + cargo check --locked --tests -p cito-native + shipping swiftc -O -warnings-as-errors
+      -target arm64-apple-macos13.0 (no CITO_HEADLESS_ORACLE) + cargo clippy --workspace
+      --all-targets -- -D warnings + cargo fmt --all -- --check + git diff --check
+    refs:
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/support/ui/menu.rs
+    - src/macos/Models.swift
+    - src/macos/Companion.swift
+    - src/macos/CompanionProjection.swift
+    - src/macos/WorkspaceState.swift
+    - src/macos/ApprovalCardView.swift
+    - src/macos/InboxSurface.swift
+    - src/macos/MenuSurface.swift
+    depends_on:
+    - v122.fix-ui04b
+    agent: senior-engineer
