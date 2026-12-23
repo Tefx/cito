@@ -351,7 +351,7 @@ impl DaemonService {
                     .is_none_or(|updated| slot.server_now().saturating_sub(updated) >= 20_000)
         }) {
             // The Hub admits the metadata update only on the still-owned, live binding.
-            slot.human_request("human_device_heartbeat", &json!({"node_id":row["listener_id"],"channel_id":channel,"binding_generation":row["binding_generation"],"owner_token":row["owner_token"],"host_name":machine_name,"os_host_name":machine_name,"display_host_name":host_name}))?;
+            slot.human_request("human_device_heartbeat", &json!({"node_id":row["listener_id"],"channel_id":channel,"binding_generation":row["binding_generation"],"owner_token":row["owner_token"],"host_name":machine_name,"os_host_name":machine_name,"display_host_name":host_name,"remote_management_v1":true,"auto_listen":slot.config["autoListen"] == true}))?;
         }
         Ok(())
     }
@@ -387,7 +387,11 @@ impl DaemonService {
                     )?
                     .is_some_and(|control| control["stop_revision"].is_number())
                 {
-                    state.retire_managed_attachment(slot, &row, true)?;
+                    state.retire_managed_attachment(
+                        slot,
+                        &row,
+                        crate::core::state::Retirement::HubStop,
+                    )?;
                 } else {
                     slot.with_current(|| state.fence_listener_for(&row, "fenced_before_dispatch"))?;
                 }

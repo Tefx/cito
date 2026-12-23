@@ -348,6 +348,12 @@ fn save_service_state(
             "DELETE FROM hub_processed_replies WHERE plugin_id=?",
             &[json!(id)],
         )?;
+        // Approval callbacks share the service's update namespace, not the
+        // lifetime of the installed plugin or of an individual pairing.
+        c.execute(
+            "DELETE FROM hub_approval_updates WHERE plugin_id=?",
+            &[json!(id)],
+        )?;
         // Generic configuration edits retain confirmed chunks; identity replacement fences them.
         c.execute(
             "UPDATE hub_pairing_codes SET consumed_ms=? WHERE plugin_id=? AND consumed_ms IS NULL",

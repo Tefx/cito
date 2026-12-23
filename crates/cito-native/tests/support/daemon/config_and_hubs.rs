@@ -2553,7 +2553,7 @@ class Relay(http.server.BaseHTTPRequestHandler):
  def upstream(self, request):
   with contextlib.closing(http.client.HTTPConnection('127.0.0.1', int(sys.argv[2]), timeout=5)) as hub:
    hub.request(self.command, self.path, json.dumps(request) if request is not None else None,
-               {'Content-Type':'application/json', 'X-Cito-User':self.headers.get('X-Cito-User', 'alice')})
+               {'Content-Type':'application/json', 'X-Cito-User':self.headers.get('X-Cito-User', 'local')})
    response = hub.getresponse()
    return response.status, json.load(response)
  def reply(self, status, value):
@@ -2566,6 +2566,13 @@ class Relay(http.server.BaseHTTPRequestHandler):
  def forward(self, request):
   mode = mode_file.read_text()
   op = (request or {}).get('op')
+  if mode == 'deny-stop' and op == 'node_control':
+   return self.reply(403, {'ok':False,'error':{'code':'FORBIDDEN','message':'Stop rejected'}})
+  if mode == 'cut-stop' and op == 'node_control':
+   mode_file.write_text('offline')
+   print(json.dumps({'op':op,'action':request['command']['action']}), flush=True)
+   self.close_connection = True
+   return
   if mode == 'offline':
    return self.reply(503, {'ok':False, 'error':'HUB_UNAVAILABLE: Simulated outage'})
   if (mode == 'legacy' and op in ('device_control_get', 'host_control', 'attachment_control_get')) or (mode == 'no-control' and op == 'host_control'):
@@ -2590,7 +2597,8 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Relay) as 
  relay.serve_forever()
 "#, &relay_port.to_string(), &upstream.to_string(), mode_path.to_str().unwrap()], &[]);
     wait(|| f.frames_for(relay, "ready").next().is_some());
-    f.daemon(&[]);
+    let meta = f.provider("accepted");
+    let daemon = f.daemon(&[]);
     f.action_ok(json!({"op":"set_human_device","hub":"work","attach":true}));
     let host = fs::read_to_string(f.state.join("host-id")).unwrap();
     let host = host.trim();
@@ -2653,6 +2661,18 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Relay) as 
         "host_name":"legacy.local","owner_token":"legacy-owner","binding_generation":1}),
     );
     remote_policy("legacy");
+    let reject_legacy = || {
+        let (status, rejected) = http(
+            relay_port,
+            "/v1/rpc",
+            Some(
+                &json!({"op":"host_control","idempotency_key":"legacy-stop","command":{"kind":"device","host_id":"legacy","action":"stop_all"}}),
+            ),
+        );
+        assert_eq!(status, 400, "{rejected}");
+        assert_eq!(rejected["error"]["code"], "DEVICE_UPGRADE_REQUIRED");
+    };
+    reject_legacy();
     assert!(f
         .frames_for(relay, "host_control")
         .any(|frame| frame["response"]["error"]["code"] == "DEVICE_UPGRADE_REQUIRED"));
@@ -2676,10 +2696,27 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Relay) as 
     assert!(checkpoint()["pending_key"].is_null());
     mode("offline");
     wait(|| snapshot()["connected"] == false);
+    let db = f.db("state.sqlite");
+    let fail_queue = || {
+        db.execute("CREATE TRIGGER reject_queue BEFORE INSERT ON local_device_control WHEN NEW.pending_key IS NOT NULL BEGIN SELECT RAISE(ABORT,'queue unavailable'); END", &[]).unwrap()
+    };
+    fail_queue();
+    let (_, failed) = f.action(json!({"op":"set_auto_listen","hub":"work","enabled":true}));
+    assert_ne!(failed["committed"], true, "{failed}");
+    assert!(!config_on() && checkpoint()["pending_key"].is_null());
+    db.execute("DROP TRIGGER reject_queue", &[]).unwrap();
     assert_eq!(local_policy(true)["committed"], true);
     let pending = checkpoint()["pending_key"].clone();
     assert!(pending.is_string());
     assert!(config_on());
+    fail_queue();
+    let failed = f.action(json!({"op":"unlisten_all","hub":"work"})).1;
+    assert_ne!(failed["committed"], true, "{failed}");
+    assert!(config_on());
+    assert_eq!(checkpoint()["pending_key"], pending);
+    db.execute("DROP TRIGGER reject_queue", &[]).unwrap();
+    f.stop(daemon);
+    f.daemon(&[]);
     assert_eq!(device()["desired_revision"], 0);
     for variant in ["no-cas", "absent-cas"] {
         mode(variant);
@@ -2741,6 +2778,136 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Relay) as 
     assert_eq!(checkpoint()["applied_revision"], desired);
     assert!(config_on());
     assert_eq!(f.rows("PRAGMA user_version"), [json!({"user_version":7})]);
+
+    mode("current");
+    let listen = || {
+        f.tool(
+            "cito_listen",
+            json!({"about":"Local binding"}),
+            meta.clone(),
+        )
+    };
+    let id = listen()["canonical_listener_id"].clone();
+    let row = || {
+        db.query(
+            "SELECT * FROM local_listeners WHERE hub='work' AND listener_id=?",
+            std::slice::from_ref(&id),
+        )
+        .unwrap()
+        .pop()
+        .unwrap()
+    };
+    let original = row();
+    rpc(upstream, "management_policy", json!({"policy":"ask"}));
+    let pending = rpc(
+        upstream,
+        "host_control",
+        json!({"idempotency_key":"rollback-trust",
+        "caller":{"kind":"native","listener_id":id,"host_id":host,"owner_token":original["owner_token"]},
+        "command":{"kind":"device","host_id":"legacy","action":"stop_all"}}),
+    );
+    assert_eq!(pending["decision_status"], "pending");
+    let legacy = || rpc(upstream, "device_control_get", json!({"host_id":"legacy"}));
+    let mut renewal = json!({"node_id":attached["record"]["listener_id"],"channel_id":"legacy:human","host_name":"legacy.local","host_id":"legacy","owner_token":"legacy-owner","binding_generation":1});
+    for op in ["human_device_attach", "human_device_heartbeat"] {
+        assert_eq!(legacy()["supports_remote_management"], true);
+        rpc(upstream, op, renewal.clone());
+        assert_eq!(legacy()["supports_remote_management"], false);
+        assert_eq!(legacy()["supports_policy_cas"], false);
+        wait(|| {
+            projection("legacy")["device_can_manage"] == false
+                && projection("legacy")["supports_remote_management"] == false
+        });
+        reject_legacy();
+        remote_policy("legacy");
+        assert_eq!(device()["supports_remote_management"], true);
+        if op == "human_device_attach" {
+            renewal["remote_management_v1"] = json!(true);
+            renewal["auto_listen"] = json!(true);
+            rpc(upstream, "human_device_heartbeat", renewal.clone());
+            renewal
+                .as_object_mut()
+                .unwrap()
+                .remove("remote_management_v1");
+            renewal.as_object_mut().unwrap().remove("auto_listen");
+            wait(|| projection("legacy")["device_can_manage"] == true);
+        }
+    }
+    let denied = rpc(
+        upstream,
+        "approval_decide",
+        json!({"approval_id":pending["approval_id"],"decision":"trust"}),
+    );
+    assert_eq!(denied["execution_status"], "superseded");
+    assert_eq!(denied["grant_status"], "unchanged");
+    assert_eq!(
+        rpc(upstream, "session_grants", json!({}))["grants"],
+        json!([])
+    );
+    assert_eq!(legacy()["stop_all_revision"], 0);
+
+    let sibling = f.tool(
+        "cito_listen",
+        json!({"about":"Sibling","hub":"local"}),
+        meta.clone(),
+    );
+    let local = || {
+        db.query(
+            "SELECT status,owner_token FROM local_listeners WHERE hub='local' AND listener_id=?",
+            &[sibling["canonical_listener_id"].clone()],
+        )
+        .unwrap()
+    };
+    let before = local();
+    assert_eq!(before[0]["status"], "ACTIVE");
+    let frame = f.snapshot();
+    let selected = frame["listeners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["hub"] == "work" && r["listener_id"] == id)
+        .unwrap();
+    assert_eq!(selected["can_stop"], true);
+    let stop = json!({"op":"unlisten_session","hub":"work","harness":"fixture","session_id":"session-1","listener_id":id,
+        "expected_binding":selected["local_binding"],"expected_authority":snapshot()["action_authority"]});
+    mode("deny-stop");
+    let (status, rejected) = f.action(stop.clone());
+    // /ui encodes Hub rejections as 400 with the original business code.
+    assert_eq!(status, 400, "{rejected}");
+    assert_eq!(
+        rejected,
+        json!({"ok":false,"error":"FORBIDDEN: Stop rejected"})
+    );
+    assert_eq!(row()["status"], "ACTIVE");
+    assert_eq!(row()["owner_token"], original["owner_token"]);
+    mode("cut-stop");
+    let receipt = f.action_ok(stop.clone());
+    assert!(f
+        .frames_for(relay, "node_control")
+        .any(|r| r["action"] == "stop"));
+    assert_eq!(receipt["committed"], true);
+    assert_eq!(receipt["detach_status"], "pending");
+    assert_eq!(row()["status"], "UNLISTENED");
+    assert_eq!(row()["user_stopped"], 1);
+    let outstanding = || {
+        db.query(
+            "SELECT listener_id FROM pending_hub_detaches WHERE hub='work' AND listener_id=?",
+            std::slice::from_ref(&id),
+        )
+        .unwrap()
+    };
+    assert_eq!(outstanding().len(), 1);
+    assert_eq!(local(), before);
+    mode("current");
+    wait(|| snapshot()["connected"] == true && outstanding().is_empty());
+    listen();
+    let replacement = row();
+    assert_ne!(original["owner_token"], replacement["owner_token"]);
+    assert_ne!(f.action(stop).0, 200);
+    assert_eq!(row()["status"], "ACTIVE");
+    assert_eq!(row()["owner_token"], replacement["owner_token"]);
+    assert!(outstanding().is_empty());
+    assert_eq!(local(), before);
 }
 
 #[test]

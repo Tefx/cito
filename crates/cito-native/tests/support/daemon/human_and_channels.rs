@@ -1931,7 +1931,7 @@ fn telegram_approval_cards_follow_hub_settlement_without_creating_reply_routes()
         .unwrap()
         .push(json!({"key":"apiBaseUrl","scope":"hub","type":"string"}));
     fs::write(plugin.join("plugin.json"), manifest.to_string()).unwrap();
-    let (_, port) = f.hub();
+    let (first_hub, port) = f.hub();
     let db = f.db("hub/hub.sqlite");
     let call = |op, args| rpc(port, op, args);
     call(
@@ -2053,7 +2053,19 @@ fn telegram_approval_cards_follow_hub_settlement_without_creating_reply_routes()
             .all(|b| b["callback_data"].as_str().unwrap().len() <= 64));
         sent
     };
-    let card = |title: &str| (submit(title), await_card(title, &Value::Null));
+    let card_state = |id: &Value| {
+        db.query("SELECT sent,notified,external_message_ref,attempts,next_retry_ms FROM hub_approval_cards WHERE approval_id=? AND plugin_id='telegram'", std::slice::from_ref(id)).unwrap().pop().unwrap_or_default()
+    };
+    let card = |title: &str| {
+        let id = submit(title);
+        let sent = await_card(title, &Value::Null);
+        wait(|| card_state(&id)["sent"] == 1);
+        assert_eq!(
+            card_state(&id)["external_message_ref"],
+            sent["result"]["message_id"].to_string()
+        );
+        (id, sent)
+    };
     let callback = |n, query: &str, sent: &Value, choice: usize| {
         json!({"update_id":n,"callback_query":{
          "id":query,"from":{"id":9},"message":{"message_id":sent["result"]["message_id"],
@@ -2190,8 +2202,57 @@ fn telegram_approval_cards_follow_hub_settlement_without_creating_reply_routes()
     call("human_channel_poll", json!({"plugin_id":"telegram"}));
     cleared(&expired_card, "Approval: Expired", 400);
     assert_eq!(settlement(&expired)["decision_status"], "expired");
+    wait(|| card_state(&expired)["notified"] == 1);
+
+    let reject_send = f.home.join("reject-sendMessage");
+    fs::write(&reject_send, "").unwrap();
+    let retry_id = submit("Retry delivery");
+    let rejected = |method: &str| {
+        calls()
+            .iter()
+            .any(|r| r["method"] == method && r["status"] == 503)
+    };
+    wait(|| rejected("sendMessage"));
+    assert_eq!(card_state(&retry_id)["sent"], 0);
+    assert!(card_state(&retry_id)["external_message_ref"].is_null());
+    fs::remove_file(reject_send).unwrap();
+    let retry_card = await_card("Retry delivery", &Value::Null);
+    wait(|| card_state(&retry_id)["sent"] == 1);
+    let reject_edit = f.home.join("reject-editMessageText");
+    fs::write(&reject_edit, "").unwrap();
+    call(
+        "approval_decide",
+        json!({"approval_id":retry_id,"decision":"deny"}),
+    );
+    wait(|| rejected("editMessageText"));
+    call("human_channel_poll", json!({"plugin_id":"telegram"}));
+    assert_eq!(card_state(&retry_id)["notified"], 0);
+    fs::remove_file(reject_edit).unwrap();
+    wait(|| card_state(&retry_id)["notified"] == 1);
+    let edits: Vec<_> = calls()
+        .into_iter()
+        .filter(|r| {
+            r["method"] == "editMessageText"
+                && r["body"]["message_id"] == retry_card["result"]["message_id"]
+        })
+        .collect();
+    assert_eq!(edits[0]["status"], 503);
+    let success = edits.last().unwrap();
+    assert_eq!(success["status"], 200);
+    assert_eq!(
+        success["body"]["reply_markup"],
+        json!({"inline_keyboard":[]})
+    );
+    assert_eq!(success["body"], edits[0]["body"]);
+    assert!(!f.output(first_hub, true).contains("approvals:test"));
 
     let (external, external_card) = card("External decision");
+    let delivered = card_state(&external);
+    assert_eq!(delivered["notified"], 0);
+    queue(json!([]));
+    f.stop(first_hub);
+    f.hub_on(port);
+    assert_eq!(card_state(&external), delivered);
     // This is the human management RPC (not a Telegram decision).
     assert_eq!(
         call(
@@ -2201,6 +2262,14 @@ fn telegram_approval_cards_follow_hub_settlement_without_creating_reply_routes()
         "denied"
     );
     cleared(&external_card, "Approval: Denied", 200);
+    wait(|| card_state(&external)["notified"] == 1);
+    assert_eq!(
+        calls()
+            .iter()
+            .filter(|c| c["method"] == "sendMessage" && c["body"] == external_card["body"])
+            .count(),
+        1
+    );
     cleared(&expired_card, "Approval: Expired", 400);
 
     // Alerts Only never receives a Hub approval frame. The direct-plugin
@@ -2294,6 +2363,31 @@ fn telegram_approval_cards_follow_hub_settlement_without_creating_reply_routes()
     assert!(logs("api-polls.jsonl")
         .iter()
         .all(|p| p["allowed_updates"] == json!(["message", "callback_query"])));
+
+    let grant = call("session_grants", json!({}))["grants"][0]["grant_id"].clone();
+    call("session_grants", json!({"revoke_grant_id":grant}));
+    let (rotated, old) = card("Service rotation");
+    queue(json!([]));
+    call(
+        "human_channels_configure",
+        json!({"plugin_id":"telegram","hub_config":{"botToken":"replacement:test","apiBaseUrl":endpoint}}),
+    );
+    let new = await_card("Service rotation", &old["result"]["message_id"]);
+    queue(json!([
+        callback(4, "prior-service", &old, 2),
+        callback(5, "new-service", &new, 2)
+    ]));
+    cursor(6);
+    answered("prior-service", 200, "Could not record");
+    answered("new-service", 200, "Denied");
+    cleared(&new, "Approval: Denied", 200);
+    assert_eq!(settlement(&rotated)["decision_status"], "denied");
+    assert_eq!(settlement(&denied)["decision_status"], "denied");
+    assert_eq!(
+        db.query("SELECT update_id FROM hub_approval_updates", &[])
+            .unwrap(),
+        [json!({"update_id":"5"})]
+    );
 }
 
 #[test]

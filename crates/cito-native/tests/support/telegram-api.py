@@ -37,7 +37,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         result = True
         rejection = None
-        if method == 'getMe':
+        approval = token in ('botapprovals:test', 'botreplacement:test')
+        if approval and method in ('sendMessage', 'editMessageText') and (HOME / ('reject-' + method)).exists():
+            rejection = 'Unavailable: ' + self.path
+        elif method == 'getMe':
             if token == 'botverify-once:fixture-secret':
                 attempts[token] = attempts.get(token, 0) + 1
                 if attempts[token] == 1:
@@ -93,7 +96,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             polls += 1
             with (pathlib.Path(os.environ['HOME']) / 'api-polls.jsonl').open('a') as log:
                 log.write(json.dumps(dict(path=self.path, **body)) + '\n')
-            if token == 'botapprovals:test':
+            if approval:
                 # Deliberately replay the supplied page, including IDs below offset.
                 # The plugin, not the fixture, must fence already accepted updates.
                 threading.Event().wait(0.05)
@@ -103,8 +106,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:
                 threading.Event().wait(0.5)
                 result = []
-        status = 400 if rejection else 200
-        if token == 'botapprovals:test' and method in ('sendMessage', 'answerCallbackQuery', 'editMessageText'):
+        status = 503 if rejection and rejection.startswith('Unavailable:') else 400 if rejection else 200
+        if approval and method in ('sendMessage', 'answerCallbackQuery', 'editMessageText'):
             with (HOME / 'api-approval-calls.jsonl').open('a') as log:
                 log.write(json.dumps(dict(method=method, body=body, result=result, status=status)) + '\n')
         data = json.dumps(dict(ok=False, error_code=status, description=rejection) if rejection else dict(ok=True, result=result)).encode()

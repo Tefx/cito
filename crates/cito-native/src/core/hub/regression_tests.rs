@@ -2638,7 +2638,15 @@ fn approval_channel_trace_fences_decisions_and_stops_only_the_selected_device() 
         .collect::<Vec<_>>();
     assert!(frames.iter().any(|f| f["op"] == "on_approval_settled"
         && f["approval_id"] == approval_id
+        && f["external_message_ref"] == format!("ref-{}", s(f, "card_id"))
         && f["settlement"]["execution_status"] == "committed"));
+    assert_eq!(
+        f.hub.inner.db.query(
+            "SELECT sent,notified FROM hub_approval_cards WHERE approval_id=?",
+            &[json!(approval_id)]
+        )?,
+        [json!({"sent":1,"notified":1})]
+    );
     let old_card = &frames
         .iter()
         .find(|f| f["op"] == "deliver_approval" && f["approval_id"] == stale_id)
@@ -2660,6 +2668,13 @@ fn approval_channel_trace_fences_decisions_and_stops_only_the_selected_device() 
         receipt
     );
     decision(approval_id, "accepted", "alice")?;
+    // Replaying the same update against a different, still-valid card in
+    // this service must fail independently of terminal approval rejection.
+    decision(stale_id, "accepted", "alice")?;
+    assert_eq!(
+        status(stale_id)?["settlement"]["decision_status"],
+        "pending"
+    );
     let saved = f.hub.inner.db.read(|c| kv_row(c, id))?.unwrap();
     let reg = parse(&saved, "value");
     assert_eq!(reg["binding_generation"], 2);
@@ -2828,6 +2843,13 @@ fn device_control_advertises_before_any_agent_and_does_not_undo_stop_all() -> Re
         "command":{"kind":"device","host_id":host,"action":"stop_all"}}),
     )?;
     assert_eq!(pending["decision_status"], "pending");
+    let restore_pending = rpc(
+        "host_control",
+        json!({"idempotency_key":"before-restore",
+        "caller":{"kind":"native","listener_id":id,"host_id":host,"owner_token":"agent-token"},
+        "command":{"kind":"device","host_id":host,"action":"stop_all"}}),
+    )?;
+    assert_eq!(restore_pending["decision_status"], "pending");
     hb["remote_management_v1"] = json!(false);
     rpc("human_device_heartbeat", hb.clone())?;
     let result = rpc(
@@ -2839,6 +2861,13 @@ fn device_control_advertises_before_any_agent_and_does_not_undo_stop_all() -> Re
     assert_eq!(status()?["stop_all_revision"], 0);
     hb["remote_management_v1"] = json!(true);
     rpc("human_device_heartbeat", hb.clone())?;
+    let restored = rpc(
+        "approval_decide",
+        json!({"approval_id":restore_pending["approval_id"],"decision":"trust"}),
+    )?;
+    assert_eq!(restored["execution_status"], "superseded");
+    assert_eq!(restored["grant_status"], "unchanged");
+    assert_eq!(status()?["stop_all_revision"], 0);
     let stopped = host_op("stop-all", "stop_all", json!({}))?;
     assert_eq!(stopped["execution_status"], "committed");
     assert_eq!(
@@ -2870,7 +2899,11 @@ fn device_control_advertises_before_any_agent_and_does_not_undo_stop_all() -> Re
     assert!(legacy_save(&reg, None).unwrap_err().contains("was stopped"));
     assert_eq!(fence()?["stop_revision"], stopped["control_revision"]);
     rpc("human_device_heartbeat", legacy_heartbeat)?;
-    assert_eq!(status()?, after);
+    let mut unsupported = after.clone();
+    unsupported["supports_remote_management"] = json!(false);
+    unsupported["supports_policy_cas"] = json!(false);
+    unsupported["reported_auto_listen"] = Value::Null;
+    assert_eq!(status()?, unsupported);
     hb["applied_revision"] = on["control_revision"].clone();
     hb["attempted_revision"] = on["control_revision"].clone();
     assert_eq!(

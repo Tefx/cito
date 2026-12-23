@@ -74,10 +74,15 @@ impl HubAccess {
         &self,
         slot: &HubClient,
         enabled: bool,
+        before: bool,
     ) -> Result<(), String> {
+        // The atomic config rename selects one of the two possible values. Keep
+        // the prior published key if a second offline toggle dies before rename.
         let mut args = self.device_key(slot).to_vec();
-        args.extend([json!(random_uuid_v4()), json!(enabled)]);
-        self.state.db.execute("INSERT INTO local_device_control(endpoint,principal_id,host_id,pending_key,pending_auto_listen) VALUES(?,?,?,?,?) ON CONFLICT(endpoint,principal_id,host_id) DO UPDATE SET pending_key=excluded.pending_key,pending_auto_listen=excluded.pending_auto_listen", &args)?;
+        args.extend([json!(random_uuid_v4()), json!(enabled), json!(before)]);
+        self.state.db.execute("INSERT INTO local_device_control(endpoint,principal_id,host_id,pending_key,pending_auto_listen) VALUES(?,?,?,?,?) ON CONFLICT(endpoint,principal_id,host_id) DO UPDATE SET
+            previous_key=CASE WHEN ?6!=excluded.pending_auto_listen THEN CASE WHEN pending_auto_listen=?6 THEN pending_key ELSE previous_key END END,
+            pending_key=excluded.pending_key,pending_auto_listen=excluded.pending_auto_listen", &args)?;
         Ok(())
     }
 
@@ -100,7 +105,7 @@ impl HubAccess {
             Err(e) => return Err(e),
         };
         let key = self.device_key(slot);
-        let checkpoint = self.state.db.query("SELECT applied_revision,desired_revision,pending_key,pending_auto_listen FROM local_device_control WHERE endpoint=? AND principal_id=? AND host_id=?", &key)?.pop().unwrap_or_default();
+        let checkpoint = self.state.db.query("SELECT applied_revision,desired_revision,pending_key,pending_auto_listen,previous_key FROM local_device_control WHERE endpoint=? AND principal_id=? AND host_id=?", &key)?.pop().unwrap_or_default();
         let baseline = checkpoint["desired_revision"].as_i64().unwrap_or(0);
         let mut auto = slot.config["autoListen"] == true;
         let mut attempted = device.revision();
@@ -108,13 +113,16 @@ impl HubAccess {
         let mut clear_pending = false;
         let result = (|| -> Result<(), String> {
             auto = self.device_profile_auto_listen(slot, &self.raw_config()?)?;
-            let pending = checkpoint["pending_key"].as_str();
-            let matches_local = checkpoint["pending_auto_listen"].as_i64() == Some(i64::from(auto));
-            clear_pending =
-                pending.is_some() && (!matches_local || device.desired_revision != baseline);
-            if let Some(request_id) = pending.filter(|_| {
-                matches_local && device.supports_remote_management && device.supports_policy_cas
-            }) {
+            let pending = if checkpoint["pending_auto_listen"].as_i64() == Some(i64::from(auto)) {
+                checkpoint["pending_key"].as_str()
+            } else {
+                checkpoint["previous_key"].as_str()
+            };
+            clear_pending = checkpoint["pending_key"].is_string()
+                && (pending.is_none() || device.desired_revision != baseline);
+            if let Some(request_id) =
+                pending.filter(|_| device.supports_remote_management && device.supports_policy_cas)
+            {
                 let command = ControlCommand::Device(DeviceCommand {
                     host_id: self.host_id.clone(),
                     action: DeviceAction::SetAutoListen { enabled: auto },
@@ -174,7 +182,11 @@ impl HubAccess {
                                 &slot.identity,
                             )
                     }) {
-                        self.state.retire_managed_attachment(slot, &row, false)?;
+                        self.state.retire_managed_attachment(
+                            slot,
+                            &row,
+                            crate::core::state::Retirement::AutoDisabled,
+                        )?;
                     }
                 }
             }
@@ -184,7 +196,7 @@ impl HubAccess {
             {
                 let mut args = key.to_vec();
                 args.extend([json!(attempted), json!(desired), json!(clear_pending)]);
-                slot.with_current(|| self.state.db.execute("INSERT INTO local_device_control(endpoint,principal_id,host_id,applied_revision,desired_revision) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(endpoint,principal_id,host_id) DO UPDATE SET applied_revision=excluded.applied_revision,desired_revision=excluded.desired_revision,pending_key=CASE WHEN ?6 THEN NULL ELSE pending_key END,pending_auto_listen=CASE WHEN ?6 THEN NULL ELSE pending_auto_listen END", &args))?;
+                slot.with_current(|| self.state.db.execute("INSERT INTO local_device_control(endpoint,principal_id,host_id,applied_revision,desired_revision) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(endpoint,principal_id,host_id) DO UPDATE SET applied_revision=excluded.applied_revision,desired_revision=excluded.desired_revision,pending_key=CASE WHEN ?6 THEN NULL ELSE pending_key END,pending_auto_listen=CASE WHEN ?6 THEN NULL ELSE pending_auto_listen END,previous_key=CASE WHEN ?6 THEN NULL ELSE previous_key END", &args))?;
             }
             applied = attempted;
             Ok(())
@@ -341,7 +353,11 @@ impl HubAccess {
         };
         if control["stop_revision"].is_number() {
             if row["status"] != "UNLISTENED" || row["user_stopped"] != 1 {
-                self.state.retire_managed_attachment(slot, row, true)?;
+                self.state.retire_managed_attachment(
+                    slot,
+                    row,
+                    crate::core::state::Retirement::HubStop,
+                )?;
             }
         } else if row["status"] == "ACTIVE" {
             let channel = format!("{}:{harness}", self.host_id);
@@ -356,8 +372,12 @@ impl HubAccess {
                         .filter(|mode| matches!(*mode, "manual" | "auto"))
                         .unwrap_or(string(row, "listen_mode"));
                     let title = remote["title"].as_str().unwrap_or(string(row, "title"));
-                    if row["title"] != title || row["listen_mode"] != mode {
-                        slot.with_current(|| self.state.db.execute("UPDATE local_listeners SET title=?,listen_mode=?,last_activity_at_ms=CASE WHEN listen_mode='manual' AND ?='auto' THEN MAX(COALESCE(last_activity_at_ms,0),?) ELSE last_activity_at_ms END WHERE hub=? AND listener_id=? AND status='ACTIVE' AND binding_generation=? AND owner_token=?", &[json!(title),json!(mode),json!(mode),json!(now_ms()),json!(slot.name),json!(id),row["binding_generation"].clone(),row["owner_token"].clone()]))?;
+                    let explicit = remote["custom_title"] == true;
+                    if row["title"] != title
+                        || row["hub_title_explicit"] != i64::from(explicit)
+                        || row["listen_mode"] != mode
+                    {
+                        slot.with_current(|| self.state.db.execute("UPDATE local_listeners SET title=?,hub_title_explicit=?,listen_mode=?,last_activity_at_ms=CASE WHEN listen_mode='manual' AND ?='auto' THEN MAX(COALESCE(last_activity_at_ms,0),?) ELSE last_activity_at_ms END WHERE hub=? AND listener_id=? AND status='ACTIVE' AND binding_generation=? AND owner_token=?", &[json!(title),json!(explicit),json!(mode),json!(mode),json!(now_ms()),json!(slot.name),json!(id),row["binding_generation"].clone(),row["owner_token"].clone()]))?;
                     }
                 }
             }

@@ -371,7 +371,7 @@ fn transport_failure(
 fn incomplete_outcome(method: &str) -> FailureKind {
     match method {
         "sendMessage" => FailureKind::Unknown,
-        "getUpdates" => FailureKind::Retry,
+        "getUpdates" | "editMessageText" => FailureKind::Retry,
         _ => FailureKind::Rejected,
     }
 }
@@ -613,6 +613,11 @@ fn api_result(method: &str, mut v: Value) -> std::result::Result<Value, ApiFailu
             kind: FailureKind::Unknown,
             retry_after: None,
         });
+    }
+    if method == "editMessageText" && v["result"]["message_id"].as_u64().is_none_or(|id| id == 0) {
+        return Err(ApiFailure::deferred(
+            "Telegram edit confirmation is missing",
+        ));
     }
     Ok(v["result"].take())
 }
@@ -2101,7 +2106,8 @@ fn approval_status(settlement: &Value) -> Option<&'static str> {
 
 struct ApprovalMessage {
     id: u64,
-    text: String,
+    // None is a completed edit, retained briefly to collapse racing notices.
+    text: Option<String>,
     retain_until_ms: u64,
 }
 type ApprovalMessages = HashMap<(String, ApprovalAddress), ApprovalMessage>;
@@ -2110,14 +2116,14 @@ fn deliver_approval(
     config: &Value,
     frame: &Value,
     messages: &mut ApprovalMessages,
-) -> std::result::Result<(), ApiFailure> {
+) -> std::result::Result<Option<u64>, ApiFailure> {
     let address = ApprovalAddress::from_hub(frame).ok_or("Invalid approval address")?;
     let expires = frame["expires_at_ms"]
         .as_u64()
         .ok_or("Missing approval expiry")?;
     let now = now_ms();
     if expires <= now {
-        return Ok(());
+        return Ok(None);
     }
     let binding = &frame["user_config"];
     let interactive = frame["inbound_mode"] == "primary"
@@ -2130,8 +2136,8 @@ fn deliver_approval(
         address,
     );
     messages.retain(|_, message| message.retain_until_ms > now);
-    if messages.contains_key(&key) {
-        return Ok(());
+    if let Some(message) = messages.get(&key) {
+        return Ok(Some(message.id));
     }
     let detail = approval_detail(frame);
     let text = if interactive {
@@ -2142,7 +2148,12 @@ fn deliver_approval(
     let mut body = json!({"chat_id":key.1.chat,"text":text});
     if interactive {
         if messages.len() >= 4096 {
-            return Err("Too many Telegram approval cards awaiting settlement".into());
+            messages.retain(|_, message| message.text.is_some());
+            if messages.len() >= 4096 {
+                return Err(ApiFailure::deferred(
+                    "Too many Telegram approval cards awaiting settlement",
+                ));
+            }
         }
         let data = key.1.button_key().ok_or("Invalid approval identifiers")?;
         let buttons: Vec<_> = ApprovalChoice::ALL
@@ -2156,54 +2167,98 @@ fn deliver_approval(
     }
     // Approval cards do not use signal delivery, so their IDs never enter TG-04.
     let sent = api_with_timeout(config, "sendMessage", body, Duration::from_secs(8))?;
+    let id = sent["message_id"].as_u64().expect("validated message ID");
     if interactive {
         messages.insert(
             key,
             ApprovalMessage {
-                id: sent["message_id"].as_u64().expect("validated message ID"),
-                text: detail,
+                id,
+                text: Some(detail),
                 // Allow delayed expiry notices without retaining old cards indefinitely.
                 retain_until_ms: expires.saturating_add(86_400_000),
             },
         );
     }
-    Ok(())
+    Ok(interactive.then_some(id))
 }
 
 fn edit_approval(
     config: &Value,
     messages: &mut ApprovalMessages,
-    address: ApprovalAddress,
-    expected_message: Option<u64>,
-    settlement: &Value,
-) -> std::result::Result<(), ApiFailure> {
+    frame: &Value,
+    callback: Option<ApprovalCallback>,
+) -> std::result::Result<Option<u64>, ApiFailure> {
+    let settlement = &frame["settlement"];
+    let (address, id) = match callback {
+        Some(callback) => (callback.address, callback.message_id),
+        None => (
+            ApprovalAddress::from_hub(frame).ok_or("Invalid approval address")?,
+            str_at(frame, "external_message_ref")
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|n| *n > 0)
+                .ok_or("Missing approval message reference")?,
+        ),
+    };
     let Some(status) =
         approval_status(settlement).filter(|_| settlement["approval_id"] == address.approval)
     else {
-        return Ok(());
+        return Err("Missing terminal approval status".into());
     };
     let key = (
         bot_identity(config).ok_or("Bot Token is required")?,
         address,
     );
-    let Some(message) = messages
-        .get(&key)
-        .filter(|message| expected_message.is_none_or(|id| id == message.id))
-    else {
-        return Ok(());
+    // A callback can only edit a known card. After a restart, the Hub's
+    // settlement notice carries both the confirmed message ID and its detail.
+    let detail = match messages.get(&key) {
+        Some(message) if message.id != id => return Err("Approval message mismatch".into()),
+        Some(message) => match &message.text {
+            Some(text) => text.clone(),
+            None => return Ok(Some(id)),
+        },
+        None if frame["op"] == "on_approval_settled" => approval_detail(frame),
+        None => return Ok(None),
     };
-    api_with_timeout(
+    let edited = api_with_timeout(
         config,
         "editMessageText",
         json!({
-            "chat_id":key.1.chat,"message_id":message.id,
-            "text":format!("Approval: {status}\n{}", message.text),
+            "chat_id":key.1.chat,"message_id":id,
+            "text":format!("Approval: {status}\n{detail}"),
             "reply_markup":{"inline_keyboard":[]}
         }),
         Duration::from_secs(8),
     )?;
-    messages.remove(&key);
-    Ok(())
+    if !edited.is_null() && edited["message_id"] != id {
+        return Err(ApiFailure::deferred("Telegram edited a different message"));
+    }
+    if let Some(message) = messages.get_mut(&key) {
+        message.text = None;
+        message.retain_until_ms = now_ms() + 60_000;
+    }
+    Ok(Some(id))
+}
+
+fn approval_receipt(frame: &Value, outcome: std::result::Result<Option<u64>, ApiFailure>) {
+    let op = if frame["op"] == "deliver_approval" {
+        "approval_delivered"
+    } else {
+        "approval_settled_ack"
+    };
+    let mut receipt = json!({"op":op,"approval_id":frame["approval_id"],"card_id":frame["card_id"],
+        "external_chat_id":frame["external_chat_id"],"external_user_id":frame["external_user_id"],
+        "external_message_ref":frame["external_message_ref"],"ok":outcome.is_ok()});
+    match outcome {
+        Ok(Some(id)) => receipt["external_message_ref"] = json!(id.to_string()),
+        Ok(None) => return,
+        Err(error) => {
+            receipt["retryable"] = json!(error.retryable());
+            receipt["retry_after_ms"] =
+                json!(error.retry_after.unwrap_or_default().saturating_mul(1000));
+            eprintln!("Telegram approval: {error}");
+        }
+    }
+    emit(&receipt);
 }
 
 struct Pending {
@@ -2255,13 +2310,9 @@ impl Outbound {
                                 eprintln!("Telegram approval callback: {error}");
                             }
                             if ack["ok"] == true {
-                                if let Err(error) = edit_approval(
-                                    &config,
-                                    &mut approvals,
-                                    callback.address,
-                                    Some(callback.message_id),
-                                    &ack["settlement"],
-                                ) {
+                                if let Err(error) =
+                                    edit_approval(&config, &mut approvals, &ack, Some(callback))
+                                {
                                     eprintln!("Telegram approval settlement: {error}");
                                 }
                             }
@@ -2270,23 +2321,16 @@ impl Outbound {
                     };
                     match str_at(&request, "op").unwrap_or("") {
                         "deliver_approval" => {
-                            if let Err(error) = deliver_approval(&config, &request, &mut approvals)
-                            {
-                                eprintln!("Telegram approval delivery: {error}");
-                            }
+                            approval_receipt(
+                                &request,
+                                deliver_approval(&config, &request, &mut approvals),
+                            );
                         }
                         "on_approval_settled" => {
-                            if let Some(address) = ApprovalAddress::from_hub(&request) {
-                                if let Err(error) = edit_approval(
-                                    &config,
-                                    &mut approvals,
-                                    address,
-                                    None,
-                                    &request["settlement"],
-                                ) {
-                                    eprintln!("Telegram approval settlement: {error}");
-                                }
-                            }
+                            approval_receipt(
+                                &request,
+                                edit_approval(&config, &mut approvals, &request, None),
+                            );
                         }
                         "deliver" => {
                             delivery_with_emit(&config, &request, Some(&state), try_emit);
@@ -2377,7 +2421,10 @@ impl Outbound {
                     str_at(&request, "op"),
                     Some("deliver_approval" | "on_approval_settled")
                 ) {
-                    eprintln!("Telegram approval worker unavailable");
+                    approval_receipt(
+                        &request,
+                        Err(ApiFailure::deferred("Approval queue is full")),
+                    );
                     return;
                 }
                 emit(
@@ -4362,7 +4409,7 @@ mod tests {
         );
 
         let observed = json!({"op":"on_approval_settled","approval_id":approval_id,"card_id":card_id,
-            "external_chat_id":"9","external_user_id":"9","settlement":settlement});
+            "external_chat_id":"9","external_user_id":"9","external_message_ref":"11","settlement":settlement});
         runtime.request(observed.clone());
         let (stream, second_edit) = mock_method(&listener, "editMessageText");
         assert_eq!(second_edit, edit);

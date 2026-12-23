@@ -358,6 +358,43 @@ impl HubAccess {
         }
         let settlement = match slot.submit_control(command, key, expected) {
             Err(error)
+                if action["op"] == "unlisten_session"
+                    && action["expected_binding"].is_object()
+                    && matches!(
+                        action_error_code(&error),
+                        Some(ErrorCode::HubUnavailable | ErrorCode::Unavailable)
+                    ) =>
+            {
+                // Registration is still locked. A lost response is not proof that
+                // the Hub retired the route; reconcile this exact owner later.
+                let row = self
+                    .state
+                    .listener(&slot.name, string(action, "listener_id"))?
+                    .filter(|row| {
+                        row["status"] == "ACTIVE"
+                            && row["harness"] != "human"
+                            && row["host_id"] == self.host_id
+                            && slot.matches_endpoint(string(row, "hub_url"))
+                            && crate::core::auth::principal_matches(
+                                string(row, "principal_id"),
+                                &slot.identity,
+                            )
+                            && crate::core::registration::binding_stamp(Some(row))
+                                == action["expected_binding"]
+                    })
+                    .ok_or(STALE_HUB)?;
+                self.state.retire_managed_attachment(
+                    slot,
+                    &row,
+                    crate::core::state::Retirement::LocalStop,
+                )?;
+                super::wake_daemon();
+                return Ok(
+                    json!({"ok":true,"committed":true,"hub":slot.name,"detach_status":"pending",
+                    "warning":"Stopped on this host. Remote cleanup is pending."}),
+                );
+            }
+            Err(error)
                 if matches!(command, ControlCommand::Device(_))
                     && HubClient::management_unsupported(&error, "host_control") =>
             {
@@ -453,7 +490,7 @@ impl HubAccess {
                     result?;
                 }
             }
-            let projection = slot.with_current(|| self.state.db.execute("UPDATE local_listeners SET title=? WHERE hub=? AND listener_id=? AND status='ACTIVE' AND binding_generation=? AND owner_token=?", &[json!(title),json!(slot.name),json!(id),row["binding_generation"].clone(),row["owner_token"].clone()])).map(drop);
+            let projection = slot.with_current(|| self.state.db.execute("UPDATE local_listeners SET title=?,hub_title_explicit=1 WHERE hub=? AND listener_id=? AND status='ACTIVE' AND binding_generation=? AND owner_token=?", &[json!(title),json!(slot.name),json!(id),row["binding_generation"].clone(),row["owner_token"].clone()])).map(drop);
             return Ok(committed_projection(
                 json!({"ok":true,"hub":slot.name}),
                 projection,

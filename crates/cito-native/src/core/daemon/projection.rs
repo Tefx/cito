@@ -1927,14 +1927,18 @@ impl DaemonService {
                 });
                 (device, node)
             });
+        let explicit = row["hub_title_explicit"] == 1;
         *row = project_fields(row, SESSION_FIELDS);
         row["availability"] = json!(availability);
         row["node_availability"] = json!(node_availability);
         self.project_session_controls(row, sample);
-        row["custom_title"] = json!(self
-            .state
-            .custom_title(string(row, "harness"), string(row, "session_id"))?
-            .is_some());
+        row["custom_title"] = json!(
+            explicit
+                || self
+                    .state
+                    .custom_title(string(row, "harness"), string(row, "session_id"))?
+                    .is_some()
+        );
         row["scoped_id"] = json!(self.scoped(string(row, "hub"), string(row, "public_id")));
         let hub = string(row, "hub");
         row["display_address"] = json!(crate::core::identity::display_address(

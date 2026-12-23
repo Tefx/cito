@@ -10,7 +10,10 @@ impl HubEngine {
             let retry = one(c, "SELECT MIN(CASE WHEN status='in_flight' THEN delivered_ms+60001 ELSE next_retry_ms END) AS due FROM hub_channel_deliveries WHERE (status='in_flight' AND delivered_ms+60001>?) OR (status='failed' AND next_retry_ms>?)", &[json!(now),json!(now)])?
                 .and_then(|r| r["due"].as_i64()).unwrap_or(maintenance);
             let due = self.inner.push.deadline(c,now)?.unwrap_or(maintenance);
-            Ok(Duration::from_millis(maintenance.min(retry).min(due).saturating_sub(now).max(1) as u64))
+            let approval = one(c, "SELECT MIN(deadline) AS due FROM (
+                SELECT MIN(next_retry_ms) AS deadline FROM hub_approval_cards WHERE next_retry_ms>?1
+                UNION ALL SELECT MIN(expires_at_ms) FROM hub_management_approvals WHERE decision_status='pending' AND expires_at_ms>?1)", &[json!(now)])?.and_then(|r| r["due"].as_i64()).unwrap_or(maintenance);
+            Ok(Duration::from_millis(maintenance.min(retry).min(due).min(approval).saturating_sub(now).max(1) as u64))
         })
     }
     pub(super) fn plugin(&self, id: &str) -> Result<ChannelPlugin, String> {
@@ -412,6 +415,7 @@ impl HubEngine {
         "delivered"=>self.delivery_result(id,frame),
         "pair_redeem"=>self.redeem_pair(id,frame,true),
         "inbound_reply"=>self.inbound_reply(id,frame),
+        "approval_delivered" | "approval_settled_ack" => self.approval_receipt(id,frame),
         "approval_decision"=>self.approval_decision_frame(id,frame),
         "chat_started"=>self.chat_started(id,frame),
         _=>Ok(Value::Null),

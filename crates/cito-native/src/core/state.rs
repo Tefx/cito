@@ -41,6 +41,8 @@ const PENDING_ACK_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS pending_hub_acks(
     hub TEXT NOT NULL,node_id TEXT NOT NULL,signal_id TEXT NOT NULL,seq INTEGER,channel_id TEXT NOT NULL,
     acked_at_ms INTEGER NOT NULL,hub_url TEXT,principal_id TEXT,PRIMARY KEY(hub,node_id,signal_id,seq));";
 const PARENT_SEQ_COLUMN: (&str, &str) = ("parent_seq", "INTEGER");
+const PREVIOUS_POLICY_KEY: (&str, &str) = ("previous_key", "TEXT");
+const EXPLICIT_HUB_TITLE: (&str, &str) = ("hub_title_explicit", "INTEGER NOT NULL DEFAULT 0");
 const ADDED_SIGNAL_COLUMNS: &[(&str, &str)] = &[
     PARENT_SEQ_COLUMN,
     ("remote_ingress", "INTEGER DEFAULT NULL"),
@@ -205,6 +207,13 @@ pub(super) fn activity_revision(row: &Value, key: &str) -> Option<u64> {
         .or_else(|| row[key].as_u64())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Retirement {
+    HubStop,
+    LocalStop,
+    AutoDisabled,
+}
+
 enum WakeSettlement {
     Preserve,
     RebatchUnread,
@@ -318,8 +327,14 @@ impl LocalState {
                 .iter()
                 .any(|r| r["name"] == "human_context"))
         };
-        let has_device_control = |c: &Connection| -> Result<bool, String> {
-            Ok(!c.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_device_control'", &[])?.is_empty())
+        let has_control_columns = |c: &Connection| -> Result<bool, String> {
+            Ok(has_columns(
+                &c.query("PRAGMA table_info(local_device_control)", &[])?,
+                &[PREVIOUS_POLICY_KEY],
+            ) && has_columns(
+                &c.query("PRAGMA table_info(local_listeners)", &[])?,
+                &[EXPLICIT_HUB_TITLE],
+            ))
         };
         let ensure_additions = |c: &Connection| -> Result<(), String> {
             if !has_human_context(c)? {
@@ -335,11 +350,12 @@ impl LocalState {
                 CHECK((pending_key IS NULL AND pending_auto_listen IS NULL) OR (pending_key IS NOT NULL AND pending_auto_listen IS NOT NULL AND pending_auto_listen IN (0,1))),
                 PRIMARY KEY(endpoint,principal_id,host_id)
             )", &[])?;
-            Ok(())
+            add_missing_columns(c, "local_device_control", &[PREVIOUS_POLICY_KEY])?;
+            add_missing_columns(c, "local_listeners", &[EXPLICIT_HUB_TITLE])
         };
         if current != 7
             || !db.read(|c| {
-                Ok(schema_complete(c)? && has_human_context(c)? && has_device_control(c)?)
+                Ok(schema_complete(c)? && has_human_context(c)? && has_control_columns(c)?)
             })?
         {
             db.transaction(|c| {
@@ -432,23 +448,24 @@ impl LocalState {
             .map_err(|_| "STATE_ERROR: Registration registry lock poisoned")?;
         Ok(locks.entry(hub.to_owned()).or_default().clone())
     }
-    /// A Hub stop already retired the remote route. Auto-Listen Off, unlike
-    /// Stop, keeps its legacy detach intent and does not install a stop fence.
+    /// Only a confirmed Hub stop has already retired the remote route.
     pub(super) fn retire_managed_attachment(
         &self,
         slot: &super::transport::HubClient,
         row: &Value,
-        stopped: bool,
+        reason: Retirement,
     ) -> Result<(), String> {
+        let stopped = reason != Retirement::AutoDisabled;
         slot.with_current(|| self.db.transaction(|c| {
-            let binding = [row["hub"].clone(), row["listener_id"].clone(), row["binding_generation"].clone(), row["owner_token"].clone(), json!(now_ms()), json!(stopped)];
-            if c.execute("UPDATE local_listeners SET status='UNLISTENED',updated_at=?5,user_stopped=MAX(user_stopped,?6),retirement_reason=CASE WHEN ?6 THEN 'user' ELSE 'auto_disabled' END,dispatcher_token=NULL,lease_until_ms=0 WHERE hub=?1 AND listener_id=?2 AND binding_generation=?3 AND owner_token=?4 AND status!='FENCED_INACTIVE' AND (?6 OR (status='ACTIVE' AND listen_mode='auto'))", &binding)? == 0 {
+            let binding = [row["hub"].clone(), row["listener_id"].clone(), row["binding_generation"].clone(), row["owner_token"].clone(), json!(now_ms()), json!(stopped), row["status"].clone()];
+            if c.execute("UPDATE local_listeners SET status='UNLISTENED',updated_at=?5,user_stopped=MAX(user_stopped,?6),retirement_reason=CASE WHEN ?6 THEN 'user' ELSE 'auto_disabled' END,dispatcher_token=NULL,lease_until_ms=0 WHERE hub=?1 AND listener_id=?2 AND binding_generation=?3 AND owner_token=?4 AND status!='FENCED_INACTIVE' AND (?6 OR (status='ACTIVE' AND listen_mode='auto')) AND status=?7", &binding)? == 0 {
+                if reason == Retirement::LocalStop { return Err("STALE_GENERATION: Local binding changed".into()); }
                 return Ok(());
             }
             let key = &binding[..2];
             c.execute("DELETE FROM wake_retries WHERE hub=? AND listener_id=?", key)?;
             c.execute("UPDATE local_signals SET state='STORED_PASSIVE',held_reason='unlistened',dispatcher_token=NULL WHERE hub=? AND listener_id=? AND acknowledged_at_ms IS NULL AND state IN ('RECEIVED','DISPATCHING')", key)?;
-            if stopped {
+            if reason == Retirement::HubStop {
                 c.execute("DELETE FROM pending_hub_detaches WHERE hub=? AND listener_id=?", key)?;
             } else {
                 c.execute("INSERT INTO pending_hub_detaches(hub,listener_id,hub_url) SELECT hub,listener_id,hub_url FROM local_listeners WHERE hub=? AND listener_id=? AND hub_url<>'' ON CONFLICT(hub,listener_id) DO UPDATE SET hub_url=excluded.hub_url", key)?;

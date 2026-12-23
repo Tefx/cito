@@ -843,11 +843,14 @@ fn register_locked(
         {
             return Err("STALE_DISCOVERY: Candidate was revoked before registration".into());
         }
-        match client.save_registration(&id, &value, remote.map(|r| r.1), fence.as_ref()) {
-            Ok(_) => {}
+        let saved = match client.save_registration(&id, &value, remote.map(|r| r.1), fence.as_ref())
+        {
+            Ok(saved) => saved,
             Err(error) if error.starts_with("10071:") => continue,
             Err(error) => return Err(error),
-        }
+        };
+        let explicit = saved["explicit_title"].as_str();
+        let title = explicit.unwrap_or(title);
         if same_binding.is_some()
             && (previous["scope"] != value["scope"]
                 || (previous["scope_explicit"] == true) != explicit_scope.is_some())
@@ -878,7 +881,7 @@ fn register_locked(
                 &[json!(hub),json!(id),json!(public),tag.clone(),client.identity["principal_id"].clone(),client.identity["owner_user"].clone(),json!(host_id),json!(host_name),json!(harness),json!(session),caller["endpoint_pid"].clone(),json!(process_identity),json!(string(caller,"cwd")),caller["repo"].clone(),caller["branch"].clone(),json!(committed_title),json!(about),json!(scope),json!(if stale { "UNLISTENED" } else { "ACTIVE" }),json!(generation),json!(owner),json!(now_ms().max(cutoff))],
             )?;
             if changed == 0 { return Err("STALE_GENERATION: Local binding was replaced".into()); }
-            connection.execute("UPDATE local_listeners SET hub_url=? WHERE hub=? AND listener_id=?", &[json!(client.binding_url()),json!(hub),json!(id)])?;
+            connection.execute("UPDATE local_listeners SET hub_url=?,hub_title_explicit=? WHERE hub=? AND listener_id=?", &[json!(client.binding_url()),json!(explicit.is_some()),json!(hub),json!(id)])?;
             if stale {
                 // Preserve local stop/recovery intent while retaining the published owner for cleanup.
                 connection.execute("INSERT INTO pending_hub_detaches(hub,listener_id,hub_url) VALUES(?,?,?) ON CONFLICT(hub,listener_id) DO UPDATE SET hub_url=excluded.hub_url", &[json!(hub),json!(id),json!(client.binding_url())])?;

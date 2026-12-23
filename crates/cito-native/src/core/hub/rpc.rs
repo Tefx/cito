@@ -107,17 +107,24 @@ impl HubEngine {
             | "human_inbox_update" => {
                 let mut receipt =
                     human_operation(c, op, p, context, self.inner.default_human_scope, events)?;
-                if matches!(op, "human_device_attach" | "human_device_heartbeat")
-                    && (p.get("remote_management_v1").is_some() || p.get("auto_listen").is_some())
-                {
-                    let mut report = p.clone();
-                    if op == "human_device_heartbeat" {
-                        let channel = required(p, "channel_id")?;
-                        report["host_id"] =
-                            receipt["record"]["channels"][channel]["host_id"].clone();
+                if matches!(op, "human_device_attach" | "human_device_heartbeat") {
+                    let channel = required(p, "channel_id")?;
+                    let host = &receipt["record"]["channels"][channel]["host_id"];
+                    if p.get("remote_management_v1").is_none() || p.get("auto_listen").is_none() {
+                        // The lease operation already verified this exact owner. A
+                        // legacy renewal is not a renewal of a prior capability.
+                        management::withdraw_capability(c, &receipt["record"], host)?;
+                    } else {
+                        let mut report = p.clone();
+                        report["host_id"] = host.clone();
+                        receipt["device_control"] = self.management_rpc(
+                            c,
+                            "device_control_report",
+                            &report,
+                            caller,
+                            events,
+                        )?;
                     }
-                    receipt["device_control"] =
-                        self.management_rpc(c, "device_control_report", &report, caller, events)?;
                 }
                 Ok(receipt)
             }
@@ -473,10 +480,11 @@ impl HubEngine {
                     }
                 }
                 let now = now_ms();
+                let mut explicit_title = None;
                 if op != "kv_delete" {
                     validate_client_registration(key, &data, &previous, caller)?;
                     management::guard_native_write(c, caller, p, &data, &previous, explicit)?;
-                    management::project_managed(c, key, &mut data)?;
+                    explicit_title = management::project_managed(c, key, &mut data)?;
                     if let Some(fields) = data.as_object_mut() {
                         fields.remove("server_now_ms");
                     }
@@ -563,6 +571,8 @@ impl HubEngine {
                 }
                 Ok(if op == "kv_delete" {
                     json!({"deleted":true})
+                } else if let Some(title) = explicit_title {
+                    json!({"revision":revision,"explicit_title":title})
                 } else {
                     json!({"revision":revision})
                 })

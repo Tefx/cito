@@ -20,6 +20,11 @@ for line in sys.stdin:
         continue
     if op == "deliver_approval":
         approval_cards[request["approval_id"]] = request
+    if op in ("deliver_approval", "on_approval_settled"):
+        receipt = {key: request[key] for key in ("approval_id", "card_id", "external_chat_id", "external_user_id")}
+        receipt.update(ok=True, op="approval_delivered" if op == "deliver_approval" else "approval_settled_ack",
+                       external_message_ref=request.get("external_message_ref", "ref-" + request["card_id"]))
+        print(json.dumps(receipt), flush=True)
         continue
     if op == "delivery_settled":
         if settlement != 'true':

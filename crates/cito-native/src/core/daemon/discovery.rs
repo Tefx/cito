@@ -53,16 +53,25 @@ impl DaemonService {
         expected: &Value,
     ) -> Result<(), String> {
         // Compare before changing the shape of the implicit local profile.
-        self.mutate_config(|v| {
-            if self.normalized_hub_profile(v, hub)?.as_ref() != Some(expected) {
-                return Err("STALE_GENERATION: Hub configuration changed; retry".into());
-            }
-            if v["hubs"][hub].is_null() && hub == "local" {
-                v["hubs"][hub] = json!({"url":"local://"});
-            }
-            v["hubs"][hub]["autoListen"] = json!(enabled);
-            Ok(())
-        })?;
+        self.mutate_config_checked(
+            |v| {
+                if self.normalized_hub_profile(v, hub)?.as_ref() != Some(expected) {
+                    return Err("STALE_GENERATION: Hub configuration changed; retry".into());
+                }
+                if v["hubs"][hub].is_null() && hub == "local" {
+                    v["hubs"][hub] = json!({"url":"local://"});
+                }
+                v["hubs"][hub]["autoListen"] = json!(enabled);
+                Ok(())
+            },
+            || {
+                // Stage the authority-bound CAS before publishing either local action.
+                if let Some(slot) = self.slots.get(hub) {
+                    self.queue_device_policy(slot, enabled, expected["autoListen"] == true)?;
+                }
+                Ok(())
+            },
+        )?;
         if let Some(slot) = self.slots.get_mut(hub) {
             slot.config["autoListen"] = json!(enabled);
         }
@@ -82,10 +91,6 @@ impl DaemonService {
         detaches: &mut mcp::Detaches,
     ) -> Result<Result<(), String>, String> {
         self.publish_auto_listen_locked(hub, enabled, expected)?;
-        let queued = self
-            .slots
-            .get(hub)
-            .map_or(Ok(()), |slot| self.queue_device_policy(slot, enabled));
         self.hubs
             .entry(hub.into())
             .or_default()
@@ -93,8 +98,7 @@ impl DaemonService {
             .remove(&HubWorker::Directory);
         wake_daemon();
         if !enabled {
-            let retired = self.retire_auto_listeners(hub, detaches);
-            return Ok(queued.and(retired));
+            return Ok(self.retire_auto_listeners(hub, detaches));
         }
         if let Some(activity) = self.session_activity.as_mut() {
             for plugin in self.access.plugins.agent_plugins() {
@@ -102,7 +106,7 @@ impl DaemonService {
             }
             activity.refresh_discovery();
         }
-        Ok(queued)
+        Ok(Ok(()))
     }
 
     pub(super) fn retire_auto_listeners(

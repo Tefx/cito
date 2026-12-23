@@ -544,7 +544,52 @@ fn remote_approval_hints_project_without_changing_activity_or_unread() -> Result
             .unwrap()["title"],
         "Approved title"
     );
-    assert_eq!(s.state.custom_title("agent", "target")?, None);
+    let id = string(&target, "canonical_listener_id");
+    let rename = s.action(&json!({"op":"rename_session","hub":"work","harness":"agent","session_id":"target","title":"Agent"}))?;
+    assert_eq!(rename["settlement"]["execution_status"], "committed");
+    for stage in ["rename", "renew", "rejoin"] {
+        if stage == "renew" {
+            let row = s.state.listener("work", id)?.unwrap();
+            let renewed = enroll(s, "target")?;
+            assert_eq!(renewed["binding_generation"], row["binding_generation"]);
+            assert_eq!(renewed["title"], "Agent");
+            assert!(DaemonService::heartbeat_agent(
+                &s.state,
+                &slot,
+                &s.host_id,
+                &format!("{}:agent", s.host_id),
+                &row
+            )?);
+        } else if stage == "rejoin" {
+            s.retire_id("work", id, "hard_exit")?;
+            assert_eq!(enroll(s, "target")?["title"], "Agent");
+        }
+        let mut directory =
+            s.action(&json!({"op":"query_directory","hub":"work","query":"Agent"}))?;
+        let mut snapshot = s.snapshot()?;
+        for frame in [&mut directory, &mut snapshot] {
+            project_companion_frame(frame, &s.config.home_dir);
+        }
+        for (key, frame) in [
+            ("listeners", &snapshot),
+            ("fleet", &snapshot),
+            ("peers", &directory),
+        ] {
+            let row = frame[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["hub"] == "work" && row["listener_id"] == id)
+                .unwrap();
+            assert_eq!(row["title"], "Agent", "{stage} {key}: {row}");
+            assert_eq!(row["custom_title"], true, "{stage} {key}: {row}");
+            assert!(
+                row["display_title"].is_null() && row["use_app_title"] != true,
+                "{stage} {key}: {row}"
+            );
+        }
+        assert_eq!(s.state.custom_title("agent", "target")?, None);
+    }
     assert_eq!(
         s.state
             .listener("local", string(&other, "canonical_listener_id"))?

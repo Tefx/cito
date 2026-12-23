@@ -342,13 +342,18 @@ fn node_control(c: &Connection, pid: &str, id: &str) -> Result<Value, String> {
 }
 
 /// Apply the Hub-owned fields after parsing or changing client-managed metadata.
-pub(super) fn project_managed(c: &Connection, id: &str, reg: &mut Value) -> Result<(), String> {
+pub(super) fn project_managed(
+    c: &Connection,
+    id: &str,
+    reg: &mut Value,
+) -> Result<Option<String>, String> {
     if !agent(reg) {
-        return Ok(());
+        return Ok(None);
     }
     let node = node_control(c, &canonical(s(reg, "principal_id")), id)?;
     if node["title"].is_string() {
         reg["title"] = node["title"].clone();
+        reg["custom_title"] = json!(true);
     }
     if node["scope"].is_string() {
         reg["scope"] = node["scope"].clone();
@@ -372,7 +377,7 @@ pub(super) fn project_managed(c: &Connection, id: &str, reg: &mut Value) -> Resu
     if summary.is_string() {
         reg["listen_mode"] = summary;
     }
-    Ok(())
+    Ok(node["title"].as_str().map(str::to_owned))
 }
 
 pub(super) fn stop_revision(
@@ -656,17 +661,30 @@ fn device_incarnation(
 fn principal_wire(pid: &str) -> Value {
     json!({"principal_id":pid})
 }
+pub(super) fn withdraw_capability(
+    c: &Connection,
+    record: &Value,
+    host: &Value,
+) -> Result<(), String> {
+    c.execute("UPDATE hub_device_control SET capability_epoch=capability_epoch+supports_remote_management,
+        supports_remote_management=0,reported_auto_listen=NULL WHERE principal_id=? AND host_id=? AND (supports_remote_management!=0 OR reported_auto_listen IS NOT NULL)",
+        &[json!(canonical(required(record,"principal_id")?)),host.clone()])?;
+    Ok(())
+}
 fn device_status(c: &Connection, pid: &str, host: &str) -> Result<Value, String> {
     let row = device_row(c, pid, host)?;
-    let live = device_incarnation(c, &principal_wire(pid), host, now_ms())?
-        .is_some_and(|(inc, _)| row["device_incarnation"] == inc);
+    let device = device_incarnation(c, &principal_wire(pid), host, now_ms())?;
+    let live = device
+        .as_ref()
+        .is_some_and(|(inc, _)| row["device_incarnation"] == *inc);
+    let supported = live && row["supports_remote_management"] == 1;
     Ok(
         json!({"host_id":host,"desired_auto_listen":row["desired_auto_listen"].as_i64().map(|n| n != 0),
         "desired_revision":n(&row,"desired_revision"),"stop_all_revision":n(&row,"stop_all_revision"),"enrollment_cutoff":row["enrollment_cutoff"],
         "reported_auto_listen":live.then(||row["reported_auto_listen"].as_i64().map(|n|n != 0)).flatten(),
         "applied_revision":if live {n(&row,"applied_revision")} else {0},"attempted_revision":if live {n(&row,"attempted_revision")} else {0},
-        "last_error":if live {row["last_error"].clone()} else {Value::Null},"supports_remote_management":live && row["supports_remote_management"] == 1,
-        "supports_policy_cas":true}),
+        "last_error":if live {row["last_error"].clone()} else {Value::Null},"supports_remote_management":supported,
+        "supports_policy_cas":device.is_none() || supported}),
     )
 }
 fn report_device(
@@ -727,7 +745,7 @@ fn report_device(
         || n(&old, "applied_revision") != revisions[0]
         || n(&old, "attempted_revision") != revisions[1];
     if changed {
-        c.execute("INSERT INTO hub_device_control(principal_id,host_id,device_incarnation,reported_auto_listen,applied_revision,attempted_revision,last_error,supports_remote_management) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(principal_id,host_id) DO UPDATE SET device_incarnation=excluded.device_incarnation,reported_auto_listen=excluded.reported_auto_listen,applied_revision=excluded.applied_revision,attempted_revision=excluded.attempted_revision,last_error=excluded.last_error,supports_remote_management=excluded.supports_remote_management",&[json!(pid),json!(host),json!(inc),json!(auto),json!(revisions[0]),json!(revisions[1]),last_error,json!(remote)])?;
+        c.execute("INSERT INTO hub_device_control(principal_id,host_id,device_incarnation,reported_auto_listen,applied_revision,attempted_revision,last_error,supports_remote_management) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(principal_id,host_id) DO UPDATE SET device_incarnation=excluded.device_incarnation,reported_auto_listen=excluded.reported_auto_listen,applied_revision=excluded.applied_revision,attempted_revision=excluded.attempted_revision,last_error=excluded.last_error,capability_epoch=capability_epoch+(supports_remote_management=1 AND excluded.supports_remote_management=0),supports_remote_management=excluded.supports_remote_management",&[json!(pid),json!(host),json!(inc),json!(auto),json!(revisions[0]),json!(revisions[1]),last_error,json!(remote)])?;
     }
     Ok((device_status(c, pid, &host)?, changed))
 }
@@ -868,7 +886,12 @@ fn resolve_target(
                     revision,
                     enrollment_cutoff: cutoff,
                 },
-                inc,
+                // Re-advertising after rollback must not revive an old grant request.
+                if n(&row, "capability_epoch") == 0 {
+                    inc
+                } else {
+                    hash(&json!([inc, row["capability_epoch"]]).to_string())
+                },
                 affected,
             )
         }
@@ -1385,6 +1408,35 @@ fn primary(c: &Connection, plugin: &ChannelPlugin, pid: &str) -> Result<Option<P
     }))
 }
 
+fn issued_card(
+    c: &Connection,
+    plugin: &ChannelPlugin,
+    row: &Value,
+    frame: &Value,
+) -> Result<Value, String> {
+    for field in ["card_id", "external_chat_id", "external_user_id"] {
+        check_id(required(frame, field)?)?;
+    }
+    let destination = primary(c, plugin, s(row, "principal_id"))?
+        .ok_or("FORBIDDEN: Enabled Primary binding required")?;
+    let issued = one(
+        c,
+        "SELECT * FROM hub_approval_cards WHERE approval_id=? AND plugin_id=?",
+        &[row["approval_id"].clone(), json!(plugin.id)],
+    )?
+    .ok_or("FORBIDDEN: Approval card was not issued")?;
+    if issued["card_id"] != frame["card_id"]
+        || issued["binding_stamp"] != destination.stamp
+        || destination.chat != frame["external_chat_id"]
+        || destination.user != frame["external_user_id"]
+    {
+        return Err(
+            "FORBIDDEN: Approval card or sender no longer matches its Primary binding".into(),
+        );
+    }
+    Ok(issued)
+}
+
 impl HubEngine {
     pub(super) fn replay_approvals(
         &self,
@@ -1397,13 +1449,17 @@ impl HubEngine {
         let candidates = self.inner.db.read(|c| {
             let mut ids = Vec::new();
             let mut destinations = HashMap::new();
-            c.query_while("SELECT a.approval_id,a.principal_id,d.binding_stamp,d.sent,(a.decision_status='pending' AND a.expires_at_ms>?2) AS pending FROM hub_management_approvals a LEFT JOIN hub_approval_cards d ON d.approval_id=a.approval_id AND d.plugin_id=?1 WHERE a.retain_until_ms>?2 AND ((a.decision_status='pending' AND a.expires_at_ms>?2) OR (d.sent=1 AND d.notified=0)) ORDER BY a.expires_at_ms",&[json!(plugin.id),json!(now_ms())], |r| {
+            let now = now_ms();
+            c.query_while("SELECT a.approval_id,a.principal_id,d.binding_stamp,d.sent,d.next_retry_ms,(a.decision_status='pending' AND a.expires_at_ms>?2) AS pending FROM hub_management_approvals a LEFT JOIN hub_approval_cards d ON d.approval_id=a.approval_id AND d.plugin_id=?1 WHERE a.retain_until_ms>?2 AND ((a.decision_status='pending' AND a.expires_at_ms>?2) OR (d.sent=1 AND d.notified=0)) ORDER BY a.expires_at_ms",&[json!(plugin.id),json!(now)], |r| {
                 let pid = s(&r,"principal_id");
                 let current = match destinations.entry(pid.to_owned()) {
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::hash_map::Entry::Vacant(entry) => entry.insert(primary(c,plugin,pid)?.map(|dest|dest.stamp)),
                 };
-                if current.as_ref().is_some_and(|stamp| r["pending"] == 0 || r["sent"] != 1 || r["binding_stamp"] != *stamp) {
+                if current.as_ref().is_some_and(|stamp| {
+                    if r["binding_stamp"] != *stamp { return r["pending"] == 1; }
+                    (r["pending"] == 0 || r["sent"] != 1) && n(&r,"next_retry_ms") <= now
+                }) {
                     ids.push(s(&r,"approval_id").to_owned());
                 }
                 Ok(ids.len()<32)
@@ -1411,53 +1467,84 @@ impl HubEngine {
             Ok(ids)
         })?;
         for id in &candidates {
-            let Some((frame, flag)) = self.inner.db.transaction(|c| {
+            let Some(frame) = self.inner.db.transaction(|c| {
                 let now = now_ms();
                 let row = approval(c,id,now)?;
                 let Some(destination) = primary(c,plugin,s(&row,"principal_id"))? else { return Ok(None); };
                 let card = one(c,"SELECT * FROM hub_approval_cards WHERE approval_id=? AND plugin_id=?",&[json!(id),json!(plugin.id)])?.unwrap_or(Value::Null);
                 let status = settlement(&row,now)?;
-                if status.decision_status != DecisionStatus::Pending {
-                    if card["sent"] != 1 || card["notified"] == 1 { return Ok(None) }
-                    if card["binding_stamp"] != destination.stamp {
-                        c.execute("UPDATE hub_approval_cards SET notified=1 WHERE approval_id=? AND plugin_id=?",&[json!(id),json!(plugin.id)])?;
-                        return Ok(None);
-                    }
-                    return Ok(Some((json!({"op":"on_approval_settled","approval_id":id,"card_id":card["card_id"],"settlement":status,"external_chat_id":destination.chat,"external_user_id":destination.user}),"notified")));
-                }
-                if card["sent"] == 1 && card["binding_stamp"] == destination.stamp { return Ok(None); }
-                let card_id = if card["binding_stamp"] == destination.stamp {s(&card,"card_id").to_owned()} else {random_id("card_")?};
-                c.execute("INSERT INTO hub_approval_cards(approval_id,plugin_id,card_id,binding_stamp) VALUES(?,?,?,?) ON CONFLICT(approval_id,plugin_id) DO UPDATE SET card_id=excluded.card_id,binding_stamp=excluded.binding_stamp,sent=0,notified=0",&[json!(id),json!(plugin.id),json!(card_id),json!(destination.stamp)])?;
+                let pending = status.decision_status == DecisionStatus::Pending;
+                let card_id = if card["binding_stamp"] != destination.stamp {
+                    if !pending { return Ok(None); }
+                    let token = random_id("card_")?;
+                    c.execute("INSERT INTO hub_approval_cards(approval_id,plugin_id,card_id,binding_stamp) VALUES(?,?,?,?) ON CONFLICT(approval_id,plugin_id) DO UPDATE SET card_id=excluded.card_id,binding_stamp=excluded.binding_stamp,sent=0,notified=0,external_message_ref=NULL,attempts=0",&[json!(id),json!(plugin.id),json!(token),json!(destination.stamp)])?;
+                    token
+                } else {
+                    let needs_delivery = card["sent"] != 1;
+                    if n(&card,"next_retry_ms") > now || card["notified"] == 1 || needs_delivery != pending { return Ok(None); }
+                    s(&card,"card_id").to_owned()
+                };
+                // Reserve an attempt, not a delivery. A missing receipt (including
+                // a process exit) releases the reservation after a bounded lease.
+                c.execute("UPDATE hub_approval_cards SET next_retry_ms=?, attempts=attempts+1 WHERE approval_id=? AND plugin_id=?", &[json!(now+15_000),json!(id),json!(plugin.id)])?;
                 let view = approval_view(&row,now)?;
-                Ok(Some((json!({"op":"deliver_approval","approval_id":id,"card_id":card_id,"external_chat_id":destination.chat,"external_user_id":destination.user,"consequence":view["consequence"],"expires_at_ms":status.expires_at_ms,"user_config":destination.config}),"sent")))
+                let mut frame = json!({"approval_id":id,"card_id":card_id,"external_chat_id":destination.chat,"external_user_id":destination.user,"consequence":view["consequence"],"expires_at_ms":status.expires_at_ms});
+                if pending {
+                    frame["op"] = json!("deliver_approval");
+                    frame["user_config"] = destination.config;
+                } else {
+                    frame["op"] = json!("on_approval_settled");
+                    frame["external_message_ref"] = card["external_message_ref"].clone();
+                    frame["settlement"] = json!(status);
+                }
+                Ok(Some(frame))
             })? else { continue };
             process.send(&frame)?;
-            self.inner.db.transaction(|c| {
-                c.execute(&format!("UPDATE hub_approval_cards SET {flag}=1 WHERE approval_id=? AND plugin_id=? AND card_id=?"),&[json!(id),json!(plugin.id),frame["card_id"].clone()])?;
-                Ok(())
-            })?;
         }
         Ok(())
+    }
+
+    pub(super) fn approval_receipt(&self, id: &str, frame: &Value) -> Result<Value, String> {
+        let plugin = self.plugin(id)?;
+        let approval_id = bounded(frame, "approval_id")?;
+        let delivery = frame["op"] == "approval_delivered";
+        self.inner.db.transaction(|c| {
+            if !self.inner.channels_active.load(Ordering::Acquire) { return Err("FORBIDDEN: Human channels are disabled".into()); }
+            let now = now_ms();
+            let row = approval(c,&approval_id,now)?;
+            let card = issued_card(c,&plugin,&row,frame)?;
+            if card["notified"] == 1 || delivery && card["sent"] == 1 { return Ok(Value::Null); }
+            if !delivery && (card["sent"] != 1 || card["external_message_ref"] != frame["external_message_ref"] || settlement(&row,now)?.decision_status == DecisionStatus::Pending) {
+                return Err("FORBIDDEN: Invalid approval settlement receipt".into());
+            }
+            let key = [json!(approval_id),json!(id)];
+            if frame["ok"] == false {
+                let delay = (500_i64 << (n(&card,"attempts")-1).clamp(0,6)).max(n(frame,"retry_after_ms"));
+                let next = if frame["retryable"] == true { now + delay.min(600_000) } else { n(&row,"retain_until_ms") };
+                c.execute("UPDATE hub_approval_cards SET next_retry_ms=?3 WHERE approval_id=?1 AND plugin_id=?2", &[key[0].clone(),key[1].clone(),json!(next)])?;
+            } else if frame["ok"] != true {
+                return Err("INVALID_INPUT: Missing approval outcome".into());
+            } else if delivery {
+                let handle = bounded(frame,"external_message_ref")?;
+                c.execute("UPDATE hub_approval_cards SET sent=1,external_message_ref=?,next_retry_ms=0,attempts=0 WHERE approval_id=? AND plugin_id=?", &[json!(handle),json!(approval_id),json!(id)])?;
+            } else {
+                c.execute("UPDATE hub_approval_cards SET notified=1,next_retry_ms=0,attempts=0 WHERE approval_id=? AND plugin_id=?", &key)?;
+            }
+            Ok(Value::Null)
+        })
     }
 
     pub(super) fn approval_decision_frame(&self, id: &str, frame: &Value) -> Result<Value, String> {
         let plugin = self.plugin(id)?;
         let update = bounded(frame, "update_id")?;
         let approval_id = bounded(frame, "approval_id")?;
-        let card_id = bounded(frame, "card_id")?;
         let choice = decode(&frame["decision"])?;
-        let chat = bounded(frame, "external_chat_id")?;
-        let user = bounded(frame, "external_user_id")?;
         let mut events = Vec::new();
         let receipt = self.inner.db.transaction(|c| {
             if !self.inner.channels_active.load(Ordering::Acquire) { return Err("FORBIDDEN: Human channels are disabled".into()); }
             let now = now_ms();
             let row = approval(c,&approval_id,now)?;
-            let destination = primary(c,&plugin,s(&row,"principal_id"))?.ok_or("FORBIDDEN: Enabled Primary binding required")?;
-            let issued = one(c,"SELECT card_id,binding_stamp FROM hub_approval_cards WHERE approval_id=? AND plugin_id=?",&[json!(approval_id),json!(id)])?.ok_or("FORBIDDEN: Approval card was not issued")?;
-            if issued["card_id"] != card_id || issued["binding_stamp"] != destination.stamp || destination.chat != chat || destination.user != user {
-                return Err("FORBIDDEN: Approval card or sender no longer matches its Primary binding".into());
-            }
+            issued_card(c,&plugin,&row,frame)?;
             let inserted = c.execute("INSERT OR IGNORE INTO hub_approval_updates(plugin_id,update_id,retain_until_ms) VALUES(?,?,?)",&[json!(id),json!(update),json!(now+RETENTION_MS)])?;
             if inserted == 0 { return Err("INVALID_INPUT: Duplicate approval decision".into()); }
             decide(c,&row,choice,self.inner.management_default,now,&mut events)

@@ -321,11 +321,6 @@ impl DaemonService {
                     {
                         Ok(()) => {
                             durable_commit = true;
-                            if let Some(slot) = self.slots.get(&name) {
-                                if let Err(error) = self.queue_device_policy(slot, false) {
-                                    policy_errors.push(format!("{name}: {error}"));
-                                }
-                            }
                             if let Some(runtime) = self.hubs.get_mut(&name) {
                                 runtime.observations.remove(&HubWorker::Directory);
                             }

@@ -96,6 +96,20 @@ impl HubEngine {
             // Keep the legacy initial_human_scope column for rollback writers. New
             // pairings use the active Hub's default at redemption, not a saved scope.
             for(table,column,ty)in [("hub_signals","remote_ingress","INTEGER DEFAULT NULL"),("hub_human_channels","remote_ingress","INTEGER DEFAULT NULL"),("hub_pairing_codes","remote_ingress","INTEGER DEFAULT NULL"),("hub_signals","signal_id","TEXT"),("hub_signals","claimed_by_channel","TEXT"),("hub_signals","claim_until_ms","INTEGER"),("hub_signals","acked_at_ms","INTEGER"),("hub_pairing_codes","initial_human_scope","TEXT NOT NULL DEFAULT 'self'"),("hub_pairing_codes","instruction","TEXT"),("hub_pairing_codes","pairing_command","TEXT"),("hub_pairing_codes","pairing_url","TEXT"),("hub_pairing_codes","bot_username","TEXT"),("hub_pairing_codes","redemption_json","TEXT"),("hub_human_channels","delivery_verified_ms","INTEGER"),("hub_human_channels","binding_generation","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","reservation_id","TEXT"),("hub_channel_deliveries","attempts","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","next_retry_ms","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","last_error","TEXT")]{let columns=c.query(&format!("PRAGMA table_info({table})"),&[])?;if !columns.iter().any(|v|s(v,"name")==column){c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"),&[])?;}}
+            for (table, column, ty) in [
+                ("hub_device_control", "capability_epoch", "INTEGER NOT NULL DEFAULT 0"),
+                ("hub_approval_cards", "external_message_ref", "TEXT"),
+                ("hub_approval_cards", "next_retry_ms", "INTEGER NOT NULL DEFAULT 0"),
+                ("hub_approval_cards", "attempts", "INTEGER NOT NULL DEFAULT 0"),
+            ] {
+                if !c.query(&format!("PRAGMA table_info({table})"), &[])?.iter().any(|col| col["name"] == column) {
+                    c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"), &[])?;
+                    if column == "external_message_ref" {
+                        // Pre-receipt handoffs cannot prove either external effect.
+                        c.execute("UPDATE hub_approval_cards SET sent=0,notified=0", &[])?;
+                    }
+                }
+            }
             for sql in ["CREATE INDEX IF NOT EXISTS idx_hub_signals_subject_seq ON hub_signals(subject,seq)","CREATE INDEX IF NOT EXISTS idx_hub_signals_signal_id ON hub_signals(signal_id)"]{c.execute(sql,&[])?;}
             c.execute("CREATE INDEX IF NOT EXISTS idx_hub_kv_principal ON hub_kv(principal_id)", &[])?;
             c.execute("INSERT OR IGNORE INTO hub_meta(key,int_val) VALUES('kv_seq',0)",&[])?;
