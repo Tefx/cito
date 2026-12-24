@@ -100419,7 +100419,7 @@ phases:
   - id: v123.fix-uiux-r3
     name: 'Wave 4R3: Activity Refusal Closure, Escape Fallback, Hub Edit/Join Contracts,
       Filter Copy & Real-Producer Pipe Smoke (v123)'
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n    - tools/**\n\
       \    - crates/cito-native/tests/support/ui/**\n  blocked_paths:\n    - crates/cito-native/src/**\n\
@@ -100510,3 +100510,47 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-24T20:10:14.933638Z'
+    done_at: '2026-12-24T20:32:04.045694+00:00'
+    evidence: 'Integrated commit 738351fa5f10d1bf1f959b76ac2abad5c4a73abe on main
+      (10 files +374/-106; worktree/branch removed; CodeGraph synced 9 files / 1,130
+      nodes). Protected paths (crates/cito-native/src/, bin/, plugins/, packaging/,
+      .github/, Cargo.toml, Cargo.lock) are 100% empty vs a9e00617.
+
+      Closed Ruling A + Ruling B (Personal:sig_f9cb3fb290c6408fa0a8ca7a5569e4e9):
+
+      - E02-R2: Closed all 4 outcomes for .ackSignals/.markActivityRead/.clearActivityHistoryProtected;
+      surfaces scoped refusal ("No change was made. Review the refreshed counts and
+      items before retrying." + daemon diagnostic), clears activity, refreshes active
+      Activity view, never auto-retries. Real daemon stale-token refusals captured
+      in tests/macos/ActivityRefusals.json; authorityChanged covered via Swift decoder
+      (http_actions.rs:879).
+
+      - C04-R3: 5-step Escape precedence (focused search -> rename -> composer dismissal
+      -> unfocused remaining search -> allow close).
+
+      - C06-R2: Non-built-in Edit supports blank-name reset with original_name preview,
+      reviewed-name gating, reset_name:true + name_explicit:false + expected_name
+      + expected_profile_generation + expected_url, fresh re-confirm on mismatch;
+      built-in rename unavailable.
+
+      - C06-R3: Join exposes "Set as default Hub on this Mac" (top-level set_default),
+      initialized from invite preference while preserving existing enabled remote
+      default, retained across revised-name mismatch.
+
+      - E02-COPY: Bulk confirmations use For Me / Unread / All Activity without changing
+      wire values.
+
+      - Ruling B pipe smoke: backdoor-free real-producer decode smoke in crates/cito-native/tests/support/ui/pipe.rs
+      replays real Hub/approval/Activity/Settings/Directory/stale-token refusal frames
+      into rebuilt companion with zero cito-ui: stderr diagnostics and EOF exit 0.
+
+      Fresh owner verification: Swift 367/367 (1.476s exec / 1.66s wall), Swift macOS
+      13 -O typecheck, ui::pipe 5, ui:: 8, distribution:: 12 (+1 ignored), Node site-clipboard
+      37, Python packaging 76 (+2 Linux skips), cargo fmt, clippy --workspace --all-targets
+      --locked -D warnings, git diff --check.
+
+      Gallery: all 18 regenerated backing-store frames, only c04 changed pixels (For
+      Me), 63/63 sampled WCAG pairs pass, a05 tracking-menu text honestly unsampled.
+      Candidate DMG: 9,749,812 bytes, SHA-256 1a5e7446cc75e2e26b62015acf54105785e8d7aa8baf22dcfe658e574a0e3e68
+      (8 stripped Mach-O, strict ad-hoc codesign, hdiutil verify, 0 forbidden strings,
+      CLI cito v0.34.1).'
