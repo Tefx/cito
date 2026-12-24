@@ -99982,7 +99982,7 @@ phases:
   - id: v123.verify-runtime
     name: Independent Live Runtime, Layer 1-3 Desktop Behavior & Candidate .app/DMG
       Verification
-    status: claimed
+    status: pending
     description: "```yaml\nstep_type: verification\nrepo_change_policy: no_repo_change\n\
       scope:\n  allowed_paths: []\n  blocked_paths:\n    - \"**\"\n```\n\n[REQUIRES_SKILL:\
       \ system-rewrite] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\
@@ -100038,8 +100038,6 @@ phases:
     - v123.fix-uiux-r2
     - v123.fix-uiux-r3
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-24T20:32:11.757664Z'
   - id: v123.audit-uiux
     name: Independent Visual & UX Audit of All 18 Real 2x Retina Screenshots + Cross-Version
       Parity
