@@ -101015,7 +101015,7 @@ phases:
   - id: v123.fix-r7-exact
     name: 'Wave 4R8: R7 Exact-Parity Closure (WHATWG URL/IPv4 Canonicalization, Live-Fence
       Directory Sign-In, Case-Insensitive Hub Facets & Signed Candidate Rebuild)'
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n  blocked_paths:\n\
       \    - crates/cito-native/**\n    - tools/**\n    - plan.yaml\n    - bin/**\n\
@@ -101093,3 +101093,5 @@ phases:
     depends_on:
     - v123.fix-r6-micro
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-24T23:00:53.836720Z'
