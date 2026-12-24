@@ -101127,7 +101127,7 @@ phases:
   - id: v123.fix-f01-pi-down
     name: 'Wave 4R9: F01 Pi_down Closure (Omit Unsolicited Edit Trust, WHATWG Empty-Hex
       0x IPv4 Parity & Signed Candidate Rebuild)'
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n  blocked_paths:\n\
       \    - crates/cito-native/**\n    - tools/**\n    - plan.yaml\n    - bin/**\n\
@@ -101208,3 +101208,20 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-24T23:19:11.115834Z'
+    done_at: '2026-12-24T23:24:31.039085+00:00'
+    evidence: 'Integrated commit b580e09e3c87d1f5b1d74ae3e8a81583432bc546 on main
+      (4 files +60/-26; worktree/branch removed; CodeGraph synced 4 files / 977 nodes).
+      Protected paths (crates/cito-native/src/, bin/, plugins/, packaging/, .github/,
+      Cargo.toml, Cargo.lock) remain 100% empty vs a9e00617.
+
+      Closed F01 via Pi_down: Hub edits omit trust and trust_url unless the user explicitly
+      changes Prompt Guard; equivalent 0x/0X IPv4 spellings display Trusted (Unfenced);
+      genuinely different destination fails closed on daemon to Protected (Fenced);
+      explicit upgrades/downgrades send the choice bound to the reviewed URL.
+
+      Owner verification: Swift 379/379 (1.397s exec), arm64 macOS 13 -O -warnings-as-errors
+      typecheck, cargo fmt, git diff --check, 25/25 gallery PNGs byte-identical. Stripped
+      & signed candidate DMG: 8,968,322 bytes (8.55 MiB), SHA-256 385b453180d435b785dc6220796a37532b54f033857d257dc36ae25abd348572
+      (all 8 Mach-O stripped, both .app and .dmg pass strict deep ad-hoc signature
+      verification, hdiutil verify valid, mounted payload matches staged app byte-for-byte,
+      0 forbidden strings, CLI cito v0.34.1).'
