@@ -100792,7 +100792,7 @@ phases:
   - id: v123.fix-r5-polish
     name: 'Wave 4R6: Post-R5 Polish (Hub URL Prompt Guard, Directory Recovery, Composer
       Advisory Fence, Removal In-Flight Guard, Sharing Contrast & Signed DMG)'
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n    - tools/**\n\
       \  blocked_paths:\n    - crates/cito-native/src/**\n    - crates/cito-native/build.rs\n\
@@ -100871,3 +100871,5 @@ phases:
     depends_on:
     - v123.fix-gate-parity
     agent: frontend-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-24T21:45:52.563901Z'
