@@ -101231,7 +101231,7 @@ phases:
   - id: v123.fix-d9-last-sent
     name: 'Wave 4R10: V123-D9-F01 Same-Scope Failed-Refresh Advisory & Last Sent Message
       Preservation + Signed Candidate Rebuild'
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n  blocked_paths:\n\
       \    - crates/cito-native/**\n    - tools/**\n    - plan.yaml\n    - bin/**\n\
@@ -101314,3 +101314,5 @@ phases:
     depends_on:
     - v123.fix-f01-pi-down
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-24T23:39:31.700830Z'
