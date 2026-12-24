@@ -100121,7 +100121,7 @@ phases:
   - id: v123.fix-uiux-and-parity
     name: 'Wave 4R1: WCAG Contrast, Cross-Version UX Parity (C01-C06), Layout/Fixture
       Polish & Re-Capture/Candidate Rebuild'
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n    - tools/**\n\
       \  blocked_paths:\n    - crates/cito-native/src/**\n    - crates/cito-native/build.rs\n\
@@ -100218,3 +100218,5 @@ phases:
     depends_on:
     - v123.consolidate
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-24T18:58:03.330957Z'
