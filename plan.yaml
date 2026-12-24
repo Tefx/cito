@@ -99670,7 +99670,7 @@ phases:
   - id: v123.build-and-closed-loop
     name: Minimal build.rs Oracle Removal, distribution.rs Update & Layer 2 Real ClosedLoop
       E2E Inheritance (23+ Pathways)
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - crates/cito-native/build.rs\n    - crates/cito-native/tests/support/distribution.rs\n\
       \    - crates/cito-native/tests/support/ui/**\n  blocked_paths:\n    - crates/cito-native/src/**\n\
@@ -99735,6 +99735,27 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-24T17:26:03.344864Z'
+    done_at: '2026-12-24T17:41:21.484587+00:00'
+    evidence: 'Integrated commit 11d15e956c66b3e770bc44a542f2da2102b45b1d on main
+      (14 files, +390/-46,141; worktree removed, blocked paths untouched).
+
+      Verification:
+
+      - cargo clippy --tests --locked -- -D warnings -> exit 0 (6.62s)
+
+      - NEXTEST_TEST_THREADS=4 cargo nextest run --locked --test native -E ''test(ui::)
+      | test(distribution::)'' --no-fail-fast -> 18/19 passed (all 7/7 Layer 2 pipe
+      tests + current-build bundle check passed; sole failure was stale hosting.html
+      CITO_UI_FLEET_WIRE_TRACE, now removed by merged sibling 4e22c592 — full re-run
+      in v123.consolidate)
+
+      - Oracle-marker grep -> 0 matches
+
+      - 357/357 Swift tests pass.
+
+      Explicit inheritance gap carried forward to v123.consolidate: 1/23 pathways
+      wire-inherited (#14 settlement.rs:1331); 22/23 deferred pending Wave 2 SwiftUI
+      surfaces + native closed-loop harness closure in Wave 3.'
   - id: v123.docs-site-and-capture-tool
     name: Relocate Screenshot Harness to tools/ (18-Shot Stress Fixture + WCAG Checker)
       & Contract Docs/site-clipboard.mjs
