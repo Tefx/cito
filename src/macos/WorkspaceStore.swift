@@ -72,6 +72,7 @@ final class WorkspaceStore: ObservableObject {
         let generation: OpaqueString?
     }
     private struct ReplyReview {
+        let scope: DirectoryQueryAttempt.Scope
         let row: ActivityRowID
         let listener: OpaqueString
         let generation: OpaqueString
@@ -110,9 +111,10 @@ final class WorkspaceStore: ObservableObject {
     private var enrollment: Enrollment?
     private var bodyTransfer: Transfer?
     private var copyTransfer: (transfer: Transfer, clipboardRevision: Int)?
+    private(set) var pendingActivityMutations: [String: DirectoryQueryAttempt.Scope] = [:]
     private var attempts = ComposerAttempts()
     private var replyReviews: [String: ReplyReview] = [:]
-    private var replySource: ActivityItem?
+    private var replySource: (row: ActivityItem, scope: DirectoryQueryAttempt.Scope)?
     private var supportsLookup = false
     private var composerTimer: Timer?
     private var authorityByHub: [String: ControlFence] = [:]
@@ -167,6 +169,7 @@ final class WorkspaceStore: ObservableObject {
     func close() {
         guard isOpen else { return }
         isOpen = false
+        resetActivityMutations()
         selectDevice(.all)
         invalidatePage()
         app?.emit(.init(.closeDirectory))
@@ -347,16 +350,22 @@ final class WorkspaceStore: ObservableObject {
         case .clearActivityHistoryProtected: action = "Clear History"
         default: return
         }
+        let origin = pendingActivityMutations.removeValue(forKey: result.requestID)
+        guard isOpen, query.mode == .activity else { return }
+        switch result.outcome {
+        case .accepted: return
+        case .failed, .authorityChanged:
+            guard let origin, queryScope == origin else { return }
+        case .committed, .unknown: break
+        }
         activity = nil
         scopedUnreadCount = nil
-        if query.mode == .activity { refresh() }
+        refresh()
         // Starting a query clears the page error. Publish the refusal afterwards.
-        switch result.outcome {
-        case .failed, .authorityChanged:
+        if result.outcome == .failed || result.outcome == .authorityChanged {
             let detail = singleLineDisplayText(receipt?.error ?? "")
             error = "\(action): No change was made. Review the refreshed counts and items before retrying." +
                 (detail.isEmpty ? "" : " \(detail)")
-        case .committed, .accepted, .unknown: break
         }
     }
 
@@ -469,8 +478,25 @@ final class WorkspaceStore: ObservableObject {
         return activityRows.first { ActivityRowID($0) == ActivityRowID(row) && $0.row_generation.map(OpaqueString.init(wrappedValue:)) == row.row_generation.map(OpaqueString.init(wrappedValue:)) }
     }
 
+    func resetActivityMutations() { pendingActivityMutations.removeAll() }
+
+    private func submitActivityMutation(_ request: OutboundRequest, origin: DirectoryQueryAttempt.Scope) {
+        guard let app else { return }
+        // ReceiptTracker settles timeouts and lost writes through the same path.
+        guard pendingActivityMutations.count < 128 else {
+            app.notice("Action not sent", "Wait for pending Activity actions to finish before trying again.")
+            return
+        }
+        let id = UUID().uuidString
+        var action = request
+        action.fields["request_id"] = id
+        pendingActivityMutations[id] = origin
+        if app.submit(action) == nil { pendingActivityMutations.removeValue(forKey: id) }
+    }
+
     func markRead(_ item: ActivityItem) {
-        if let action = currentActivity(item)?.unreadAcknowledgement { app?.submit(action) }
+        guard let origin = queryScope, let action = currentActivity(item)?.unreadAcknowledgement else { return }
+        submitActivityMutation(action, origin: origin)
     }
 
     func copyMessage(_ item: ActivityItem) {
@@ -550,7 +576,7 @@ final class WorkspaceStore: ObservableObject {
             guard accept, let self, let proof = activity?.activity_bulk,
                   let request = OutboundRequest.activityBulk(review.action, proof: proof,
                     fields: ["hub": review.scope.hub, "filter": review.scope.filter.rawValue, "query": review.scope.text.wrappedValue]) else { return }
-            self.app?.submit(request)
+            submitActivityMutation(request, origin: review.context)
         }))
     }
 
@@ -564,7 +590,7 @@ final class WorkspaceStore: ObservableObject {
         }
         draft = .init(pin: .init(editor: UUID(), authority: .init(authority), target: target, reply: row?.activityIdentity,
                                  replyRowGeneration: row?.row_generation.map(OpaqueString.init(wrappedValue:))))
-        replySource = row
+        replySource = row.flatMap { row in queryScope.map { (row, $0) } }
         composerDisplayTarget = display
         composerStatus = .ready
         return true
@@ -607,11 +633,11 @@ final class WorkspaceStore: ObservableObject {
             self.draft = draft
             replyReviews = replyReviews.filter { $0.value.deadline > now }
             if let reply = draft.pin.reply, let generation = draft.pin.replyRowGeneration,
-               let source = replySource, source.activityIdentity == reply {
-                let row = activityRows.first(where: { ActivityRowID($0) == ActivityRowID(source) }) ?? source
+               let source = replySource, source.row.activityIdentity == reply {
+                let row = activityRows.first(where: { ActivityRowID($0) == ActivityRowID(source.row) }) ?? source.row
                 if row.isUnreadHuman, row.row_generation.map(OpaqueString.init(wrappedValue:)) == generation,
                    row.replyTarget?.utf8.elementsEqual(draft.pin.target.utf8) == true {
-                    replyReviews[id] = .init(row: .init(row), listener: .init(wrappedValue: row.listener_id), generation: generation,
+                    replyReviews[id] = .init(scope: source.scope, row: .init(row), listener: .init(wrappedValue: row.listener_id), generation: generation,
                                              target: .init(wrappedValue: draft.pin.target), deadline: now.addingTimeInterval(ComposerAttempts.protectionWindow))
                 }
             }
@@ -668,7 +694,7 @@ final class WorkspaceStore: ObservableObject {
                     row.row_generation.map(OpaqueString.init(wrappedValue:)) == review.generation &&
                     row.replyTarget.map(OpaqueString.init(wrappedValue:)) == review.target
             }) != false {
-                app.submit(review.row.signal.acknowledgement(expectedRowGeneration: review.generation.wrappedValue))
+                submitActivityMutation(review.row.signal.acknowledgement(expectedRowGeneration: review.generation.wrappedValue), origin: review.scope)
             }
         }
         settleComposer(result)

@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 @MainActor
@@ -554,8 +555,10 @@ private func clearHistoryDisclosure() throws {
     try expect(clear["activity_snapshot"] as? String == "new-clear-proof" && clear["filter"] as? String == "me")
 }
 
+private enum ActivitySettlementView { case origin, personalDirectory, personalUnread }
+
 @MainActor
-private func activitySettlement() throws {
+private func activitySettlement(in view: ActivitySettlementView) throws {
     // Captured by ui::pipe. The current daemon emits STALE_GENERATION for these
     // operations; also exercise the companion's authority_changed envelope path.
     let url = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent().appendingPathComponent("ActivityRefusals.json")
@@ -564,7 +567,7 @@ private func activitySettlement() throws {
     let proof: [String: Any] = ["version": 1, "mark_read_snapshot": "mark", "clear_history_snapshot": "clear",
                                 "mark_read_accounts": accounts, "clear_history_accounts": accounts, "mark_read_count": 1]
     for op in [OutboundOp.markActivityRead, .clearActivityHistoryProtected, .ackSignals] {
-        for outcome in [ReceiptTracker.Outcome.committed, .unknown, .failed, .authorityChanged] {
+        for outcome in [ReceiptTracker.Outcome.committed, .unknown, .failed, .authorityChanged, .accepted] {
             let f = StoreFixture(), workspace = f.app.workspace
             try f.snapshot()
             workspace.open(mode: .activity)
@@ -580,49 +583,147 @@ private func activitySettlement() throws {
             }
             let mutation = try f.action(op)
             let id = try (mutation["request_id"] as? String).unwrap("Missing mutation ID")
+            let origin = try workspace.queryScope.unwrap("Missing originating Activity scope")
+            try expect(workspace.pendingActivityMutations == [id: origin])
             let rejected = outcome == .failed || outcome == .authorityChanged
+            if view != .origin {
+                var query = workspace.query
+                query.hub = "personal"
+                query.mode = view == .personalDirectory ? .directory : .activity
+                query.filter = .unread
+                workspace.changeQuery(query)
+                let personal = try f.action(.queryDirectory)
+                if view == .personalDirectory {
+                    try f.directory(personal, fields: ["peers": [storePeer("peer", hub: "personal")]])
+                } else {
+                    try f.activity(personal, rows: [storeRow("personal-message").merging(["hub": "personal"]) { _, new in new }],
+                                   fields: ["activity_snapshot": "personal-page", "activity_unread_count": 2])
+                }
+                // Keep a real prior error alongside the mounted page. Directory
+                // refusals instead check that a clean Directory stays error-free.
+                if view == .personalUnread || !rejected {
+                    workspace.refresh()
+                    let request = try f.action(.queryDirectory)
+                    try f.receive(.error, ["request_id": request["request_id"]!, "source_op": "query_directory", "error": "Previous query failed."])
+                    try expect(workspace.error == "Previous query failed.")
+                }
+            }
+            let previousPage = workspace.activity?.activity_snapshot
+            let previousRows = workspace.activityRows.map(WorkspaceStore.ActivityRowID.init)
+            let previousCount = workspace.scopedUnreadCount
+            let previousError = workspace.error
+            let previousPeers = workspace.peers
+            let previousPending = workspace.queryPending
+            var diagnostic: String?
             if rejected {
-                var frame = op == .ackSignals ? ["op": "error", "source_op": op.rawValue, "ok": false] as [String: Any]
+                var frame = op == .ackSignals ? ["op": "error", "source_op": op.rawValue, "ok": false,
+                                                  "error": "Activity row generation has changed."] as [String: Any]
                     : try refusals.first { $0["operation"] as? String == op.rawValue }.unwrap("Missing daemon refusal")
                 frame["request_id"] = id
                 if outcome == .authorityChanged { frame["authority_changed"] = true }
+                diagnostic = try (frame["error"] as? String).unwrap("Missing refusal diagnostic")
                 f.app.receive(try decode(IncomingFrame.Envelope.self, frame))
-                let error = try workspace.error.unwrap("Silent refusal")
-                try expect(error.contains("No change was made. Review the refreshed counts and items before retrying."))
-                if let diagnostic = frame["error"] as? String { try expect(error.contains(diagnostic)) }
             } else {
                 try f.receive(.state, ["source_op": op.rawValue, "request_id": id, "committed": outcome == .committed,
-                                       "outcome_unknown": outcome == .unknown])
-                try expect(workspace.error == nil)
+                                       "outcome_unknown": outcome == .unknown, "ok": outcome == .accepted])
             }
-            try expect(!f.app.isPending(id) && workspace.activity == nil && workspace.queryPending && workspace.bulkReview(.markRead) == nil)
-            let refresh = try f.action(.queryDirectory)
-            try expect(refresh["mode"] as? String == "activity" && refresh["filter"] as? String == "me" && refresh["activity_snapshot"] == nil)
-            try f.activity(refresh, rows: [storeRow("fresh")], fields: ["activity_unread_count": 3])
-            try expect(workspace.activityRows.first?.signal_id == "fresh" && workspace.scopedUnreadCount == 3 && !workspace.queryPending)
-            try expect((workspace.error != nil) == rejected && f.written.isEmpty, "Unexpected retry or lost diagnostic")
+            let context = "\(op) / \(outcome) / \(view)"
+            try expect(!f.app.isPending(id) && workspace.pendingActivityMutations.isEmpty, context)
+            let shouldRefresh = view != .personalDirectory && outcome != .accepted && (!rejected || view == .origin)
+            if shouldRefresh {
+                let action = op == .ackSignals ? "Mark Read" : op == .markActivityRead ? "Mark All Read" : "Clear History"
+                let expectedError = diagnostic.map { "\(action): No change was made. Review the refreshed counts and items before retrying. \($0)" }
+                try expect(workspace.error == expectedError, context)
+                try expect(workspace.activity == nil && workspace.scopedUnreadCount == nil && workspace.queryPending, context)
+                let refresh = try f.action(.queryDirectory)
+                try expect(refresh["mode"] as? String == "activity" && refresh["hub"] as? String == workspace.query.hub &&
+                           refresh["filter"] as? String == workspace.query.filter.rawValue && refresh["activity_snapshot"] == nil, context)
+                try f.activity(refresh, rows: [storeRow("fresh")], fields: ["activity_unread_count": 3])
+                try expect(workspace.activityRows.first?.signal_id == "fresh" && workspace.scopedUnreadCount == 3 && !workspace.queryPending, context)
+                try expect(workspace.error == expectedError, context)
+            } else {
+                try expect(workspace.activity?.activity_snapshot == previousPage && workspace.activityRows.map(WorkspaceStore.ActivityRowID.init) == previousRows &&
+                           workspace.scopedUnreadCount == previousCount && workspace.error == previousError &&
+                           workspace.peers == previousPeers && workspace.queryPending == previousPending, context)
+            }
+            try expect(f.written.isEmpty, "Unexpected submission: \(context)")
         }
     }
 }
 
 @MainActor
-private func replyStore() throws {
+private func activityMutationCleanup() throws {
     let f = StoreFixture(), workspace = f.app.workspace
-    try f.snapshot()
     workspace.open(mode: .activity)
     try f.activity(f.action(.openDirectory), rows: [storeRow()])
-    let item = try workspace.activityRows.first.unwrap("No reply source")
+    let item = try workspace.activityRows.first.unwrap("No unread row")
     workspace.selectActivity(.init(item))
-    workspace.reply(to: item)
-    workspace.editComposer("Reply")
-    workspace.sendComposer()
-    let send = try f.action(.sendSignal)
-    try expect(send["in_reply_to"] as? String == "work:signal" && send["parent_seq"] as? Int == 7)
-    try f.receive(.composerResult, ["request_id": "unrelated", "ok": true, "committed": true, "hub": "work", "signal_id": "work:reply"])
-    try expect(f.written.isEmpty)
-    try f.receive(.composerResult, ["request_id": send["request_id"]!, "ok": true, "committed": true, "hub": "work", "signal_id": "work:reply"])
-    try expect(f.action(.ackSignals)["expected_row_generation"] as? String == "generation-7")
-    try expect(workspace.lastSent?.scopedID == "work:reply")
+    workspace.markRead(item)
+    let ack = try f.action(.ackSignals)
+    let id = try (ack["request_id"] as? String).unwrap("Missing ACK ID")
+    try f.receive(.error, ["request_id": "unrelated", "source_op": "ack_signals", "error": "Unrelated refusal"])
+    try expect(workspace.pendingActivityMutations.keys.contains(id) && workspace.error == nil && f.written.isEmpty)
+    f.now += ReceiptTracker.timeout
+    try f.receive(.error, ["request_id": id, "source_op": "ack_signals", "error": "Late refusal"])
+    try expect(workspace.pendingActivityMutations.isEmpty && !f.app.isPending(id) && workspace.error == nil)
+    try f.activity(f.action(.queryDirectory), rows: [storeRow()])
+    workspace.markRead(item)
+    _ = try f.action(.ackSignals)
+    try expect(workspace.pendingActivityMutations.count == 1)
+    workspace.close()
+    _ = try f.action(.closeDirectory)
+    try expect(workspace.pendingActivityMutations.isEmpty)
+
+    workspace.open(mode: .activity)
+    try f.activity(f.action(.openDirectory), rows: [storeRow()])
+    workspace.selectActivity(.init(item))
+    for _ in 0...128 { workspace.markRead(item) }
+    try expect(workspace.pendingActivityMutations.count == 128 && f.written.count == 128)
+    let pipe = Pipe()
+    var disconnected = false
+    f.app.onExit = { _ in disconnected = true; CFRunLoopStop(CFRunLoopGetCurrent()) }
+    f.app.start(fd: pipe.fileHandleForReading.fileDescriptor)
+    try pipe.fileHandleForWriting.close()
+    withExtendedLifetime(pipe) { _ = CFRunLoopRunInMode(.defaultMode, 0.5, false) }
+    try expect(disconnected && workspace.pendingActivityMutations.isEmpty)
+}
+
+@MainActor
+private func replyStore() throws {
+    for navigate in [false, true] {
+        let f = StoreFixture(), workspace = f.app.workspace
+        try f.snapshot()
+        workspace.open(mode: .activity)
+        try f.activity(f.action(.openDirectory), rows: [storeRow()])
+        let origin = try workspace.queryScope.unwrap("No reply scope")
+        let item = try workspace.activityRows.first.unwrap("No reply source")
+        workspace.selectActivity(.init(item))
+        workspace.reply(to: item)
+        workspace.editComposer("Reply")
+        workspace.sendComposer()
+        let send = try f.action(.sendSignal)
+        try expect(send["in_reply_to"] as? String == "work:signal" && send["parent_seq"] as? Int == 7)
+        try f.receive(.composerResult, ["request_id": "unrelated", "ok": true, "committed": true, "hub": "work", "signal_id": "work:reply"])
+        try expect(f.written.isEmpty)
+        if navigate {
+            var query = workspace.query; query.hub = "personal"; query.filter = .unread
+            workspace.changeQuery(query)
+            try f.activity(f.action(.queryDirectory), rows: [])
+        }
+        try f.receive(.composerResult, ["request_id": send["request_id"]!, "ok": true, "committed": true, "hub": "work", "signal_id": "work:reply"])
+        let ack = try f.action(.ackSignals)
+        let id = try (ack["request_id"] as? String).unwrap("Missing reply ACK ID")
+        try expect(ack["expected_row_generation"] as? String == "generation-7" && workspace.pendingActivityMutations == [id: origin])
+        try expect(workspace.lastSent?.scopedID == "work:reply")
+        try f.receive(.error, ["request_id": id, "source_op": "ack_signals", "error": "The replied-to row changed."])
+        if navigate {
+            try expect(workspace.error == nil && workspace.scopedUnreadCount == 1 && workspace.activity != nil)
+        } else {
+            try expect(workspace.error?.hasSuffix("The replied-to row changed.") == true && workspace.activity == nil)
+            _ = try f.action(.queryDirectory)
+        }
+        try expect(workspace.pendingActivityMutations.isEmpty && f.written.isEmpty)
+    }
 }
 
 @MainActor
@@ -948,8 +1049,11 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store Listen-to-compose receipt gate", enrollmentStore),
      ("Store Activity identity, explicit read, bulk proof, and paging", activityStore),
      ("Store Clear History hides and acknowledges the reviewed counts", clearHistoryDisclosure),
-     ("Store Activity settlement, refreshed counts and no mutation retry", activitySettlement),
-     ("Store committed reply acknowledgement", replyStore),
+     ("Store Activity settlement in its originating scope", { try activitySettlement(in: .origin) }),
+     ("Store Activity settlement after navigating to Personal Directory", { try activitySettlement(in: .personalDirectory) }),
+     ("Store Activity settlement after navigating to Personal Unread", { try activitySettlement(in: .personalUnread) }),
+     ("Store Activity mutation scope cleanup and admission bound", activityMutationCleanup),
+     ("Store committed reply acknowledgement retains its Activity scope", replyStore),
      ("Store Settings subscription, Hub guard, host name, and port", settingsStore),
      ("Store optional Hub name preview and save", addHubWithOptionalName),
      ("Store Hub discovery mismatch requires a fresh name confirmation", hubDiscoveryNameChange),

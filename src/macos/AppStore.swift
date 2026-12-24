@@ -156,6 +156,7 @@ final class AppStore: ObservableObject {
         lifecycle = .finished
         quitWork?.cancel()
         restartTimer?.invalidate()
+        workspace.resetActivityMutations()
         onExit(nativeQuit)
     }
 
