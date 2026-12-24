@@ -100019,6 +100019,7 @@ phases:
     - crates/cito-native/build.rs
     depends_on:
     - v123.consolidate
+    - v123.fix-uiux-and-parity
     agent: integration-verifier
   - id: v123.audit-uiux
     name: Independent Visual & UX Audit of All 18 Real 2x Retina Screenshots + Cross-Version
@@ -100061,6 +100062,7 @@ phases:
     - docs/DESIGN.md
     depends_on:
     - v123.consolidate
+    - v123.fix-uiux-and-parity
     agent: uiux-auditor
   - id: v123.gate
     name: Independent FULL Milestone Gate (a9e00617..HEAD) & Human Sign-Off Readiness
@@ -100114,4 +100116,105 @@ phases:
     - AGENTS.md
     depends_on:
     - v123.consolidate
+    - v123.fix-uiux-and-parity
     agent: gate-reviewer
+  - id: v123.fix-uiux-and-parity
+    name: 'Wave 4R1: WCAG Contrast, Cross-Version UX Parity (C01-C06), Layout/Fixture
+      Polish & Re-Capture/Candidate Rebuild'
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n    - tools/**\n\
+      \  blocked_paths:\n    - crates/cito-native/src/**\n    - crates/cito-native/build.rs\n\
+      \    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n    - packaging/**\n\
+      \    - .github/**\n    - Cargo.toml\n    - Cargo.lock\n```\n\n[REQUIRES_SKILL:\
+      \ dse-closure] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\
+      \ Source ledger: `/tmp/cito-v123-audit-uiux.report.json`.\n\n- **Deliver:**\n\
+      \  - `[C02/E04]` `NativeHelpers`, `MenuPopoverView`, `QuickSearchView`, `InboxView`,\
+      \ `Settings*` — Meet WCAG AA (`>=4.5:1` text, `>=3.0:1` UI boundaries) across\
+      \ `a03` (`⌘K`, Auto switch track/thumb), `b02/b03` (coverage chevron), `c02/c03`\
+      \ (unselected timestamp), and `d01/d02` (selected/unselected tab text, guidance\
+      \ notices, footer version, unchecked login checkbox); wire the dark-on-white\
+      \ vibrancy token into live Popover rendering with `>=4.5:1` text contrast.\n\
+      \  - `[C03]` `MenuPopoverView`, `AppStore`, `ApprovalsView` — Replace `approvals.first`\
+      \ hardcoding with explicit multi-approval choice and Hub-filter-independent\
+      \ exact review.\n  - `[C04]` `QuickSearchView`, `AppShell` — Require explicit\
+      \ selection when routes are ambiguous (`b01`); keep ordinary Directory open\
+      \ after Copy when no return caller is active; restore row context menu and innermost-first\
+      \ Escape (clear search/composer before closing).\n  - `[C05]` `InboxView`, `InboxReader`\
+      \ — Render the specific `Held` reason with tooltip and accessibility label directly\
+      \ in Inbox list rows without opening or acknowledging.\n  - `[C06]` `SettingsHubSheets`,\
+      \ `SettingsStore`, `SettingsAndUpdateView`, `AppShell` — Enable Add Hub Save\
+      \ for valid URL + blank optional Name (derived-name preview, `name_explicit=false`);\
+      \ route `⌘2` to Channels while Settings is key without breaking global `⌘2`\
+      \ Inbox.\n  - `[C01/L02-L04/E02]` `QuickSearch*`, `InboxView`, `ApprovalsView`,\
+      \ `Settings*`, `tools/screenshot_fixture.py`, `tools/README.md` — Fix `Mine`/`All\
+      \ Types` spacing, full-height `c03` split divider, duplicate Codex reload guidance,\
+      \ blue underlined URL placeholder, `c01` isolated remote-note visibility, `b03`\
+      \ Inspector Visibility fit, `c04` unread-skip fixture parity (match the 2 unread\
+      \ rows), and reconcile/document zero-truncation vs supported ellipsis recovery.\n\
+      \  - `[E01/GALLERY/DMG]` `tools/` — Re-capture all 18 2x Retina PNGs, rebuild\
+      \ `contact-sheet.png` + `contrast-report.json` (adding measured pairs for every\
+      \ previously failing region + `a05` menu item text), and rebuild isolated `target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`.\n\
+      - **Implementation Notes (Non-Binding):**\n  - Source pointers & baseline parity\
+      \ (`git show a9e00617:<path>`):\n    - `[C02/E04]` `NativeHelpers.swift:179-199`\
+      \ declares `#7E7E7E` (`4.0597:1` on pure white, below `4.5:1`); wire an AA-passing\
+      \ vibrancy foreground into `MenuPopoverView.swift` so Dark-on-White and Light/Dark\
+      \ surfaces all pass `>=4.5:1` text and `>=3.0:1` UI.\n    - `[C03]` `MenuPopoverView.swift:120-133`\
+      \ -> `AppStore.swift:345-350` -> `ApprovalsView.swift:13-31,47`; baseline `MenuSurface.swift:1686-1745`.\n\
+      \    - `[C04]` `QuickSearchView.swift:102-107,235-267,300-367` -> `AppShell.swift:212-235,264-271`;\
+      \ baseline `DirectorySurface.swift:790-815,865-881` & `DirectorySurfaceRows.swift:614-629`.\n\
+      \    - `[C05]` `InboxView.swift:133-152` -> `InboxReader.swift:56-68`; baseline\
+      \ `DirectoryCell.swift:325-348`.\n    - `[C06]` `SettingsHubSheets.swift:29-41,121-129`\
+      \ -> `SettingsStore.swift:569-576`; `SettingsAndUpdateView.swift:12-15` -> `AppShell.swift:91-95`;\
+      \ baseline `SettingsHubsTab.swift:146-165`, `SettingsHubsTabForm.swift:229-237`,\
+      \ `SettingsSurface.swift:419-425`.\n    - `[L02-L04/E02]` `QuickSearchView.swift:145-159`,\
+      \ `QuickSearchInspector.swift:38-52,88-102`, `InboxView.swift:42-68`, `ApprovalsView.swift:22-31,80-87`,\
+      \ `SettingsAppsView.swift:53-63`, `SettingsHubSheets.swift:29-40`, `tools/screenshot_fixture.py:72-86,125-145`.\
+      \ Reconcile ellipsis policy inside `tools/README.md` + `capture-manifest.json`\
+      \ (do not edit `docs/**`).\n  - `[E01/GALLERY/DMG]` Console is unlocked: use\
+      \ real WindowServer `screencapture` in `tools/capture_screenshots.py` where\
+      \ permitted without Accessibility, else real AppKit backing-store with explicit\
+      \ honest method & build/commit provenance in `capture-manifest.json`. Build\
+      \ candidate `.app`/DMG (`<= 64 MiB`, `strip -x`, ad-hoc signed, zero oracle\
+      \ strings) in an isolated temp staging directory so tracked `bin/**` stays untouched.\
+      \ Add Layer 1 Swift unit tests covering `[C03]-[C06]`.\n- **Boundary:** Single\
+      \ `frontend-engineer` owner limited to `src/macos/**`, `tests/macos/**`, and\
+      \ `tools/**`. Zero mutations to `crates/cito-native/src/**`, `crates/cito-native/build.rs`,\
+      \ `bin/**`, `plugins/*/bin/**`, `packaging/**`, `.github/**`, `Cargo.toml`,\
+      \ `Cargo.lock`, live `~/.cito/`, or `/Applications/Cito.app`.\n- **Admit:**\
+      \ All 7 deliverables verified by updated Layer 1 Swift tests (`< 2s`), `swiftc\
+      \ -O -warnings-as-errors`, `cargo fmt --check`, `cargo clippy --workspace --all-targets\
+      \ --locked -- -D warnings`, `contrast-report.json` passing on all previously\
+      \ failing regions + `a05`, 18 fresh 2x PNGs + `contact-sheet.png`, rebuilt candidate\
+      \ `.app`/DMG, and empty `git diff a9e00617..HEAD -- crates/cito-native/src/\
+      \ bin/`.\n- **Recovery:** If a WindowServer capture path requires Accessibility\
+      \ permission, fall back to genuine AppKit backing-store for that capture with\
+      \ explicit per-shot provenance in `capture-manifest.json` rather than stalling\
+      \ or fabricating pixels."
+    verification: bash tests/macos/run_swift_tests.sh && swiftc -O -warnings-as-errors
+      -parse-as-library -target arm64-apple-macos13.0 src/macos/*.swift -o /tmp/cito-ui-v123-r1-check
+      && rm -f /tmp/cito-ui-v123-r1-check && cargo fmt --all -- --check && cargo clippy
+      --workspace --all-targets --locked -- -D warnings && test -z "$(git diff a9e00617d66b0858404398862e704c7f7bc0f80b..HEAD
+      -- crates/cito-native/src/ bin/)"
+    refs:
+    - src/macos/NativeHelpers.swift
+    - src/macos/MenuPopoverView.swift
+    - src/macos/AppStore.swift
+    - src/macos/ApprovalsView.swift
+    - src/macos/QuickSearchView.swift
+    - src/macos/QuickSearchInspector.swift
+    - src/macos/AppShell.swift
+    - src/macos/InboxView.swift
+    - src/macos/InboxReader.swift
+    - src/macos/SettingsHubSheets.swift
+    - src/macos/SettingsStore.swift
+    - src/macos/SettingsAndUpdateView.swift
+    - src/macos/SettingsAppsView.swift
+    - src/macos/SettingsChannelsView.swift
+    - tools/capture_screenshots.py
+    - tools/screenshot_fixture.py
+    - tools/wcag_contrast.py
+    - tools/README.md
+    depends_on:
+    - v123.consolidate
+    agent: frontend-engineer
