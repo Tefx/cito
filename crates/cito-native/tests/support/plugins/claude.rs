@@ -2122,10 +2122,11 @@ if sys.stdin.read() == '':
     });
     fs::write(f.dir.join("send-after"), []).unwrap();
     wait(|| f.dir.join("sidecar-settled").exists());
-    assert!(f
-        .frames(mcp)
-        .iter()
-        .any(|v| v["params"]["label"] == "after"));
+    wait(|| {
+        f.frames(mcp)
+            .iter()
+            .any(|v| v["params"]["label"] == "after")
+    });
     assert!(f.output(mcp, true).contains("sidecar framing"));
     request(3, "tools/list");
     wait(|| {

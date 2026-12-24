@@ -2773,9 +2773,10 @@ fn policy_relay(upstream: u16, initial: &str) -> (Fixture, u16, usize, impl Fn(&
     // Forward to the real Hub except at the rolling-version and outage seams.
     // The legacy unknown-op envelope is from the v0.33.0 Hub dispatcher.
     let relay = f.spawn("python3", &["-u", "-c", r#"
-import contextlib, http.client, http.server, json, pathlib, sys
+import contextlib, http.client, http.server, json, pathlib, socketserver, sys
 mode_file = pathlib.Path(sys.argv[2])
 class Relay(http.server.BaseHTTPRequestHandler):
+ def log_message(self, *args): pass
  def do_GET(self):
   if self.path == '/v1/events':
    return self.reply(503, {'ok':False, 'error':'HUB_UNAVAILABLE: No event stream in fixture'})
@@ -2833,8 +2834,8 @@ class Relay(http.server.BaseHTTPRequestHandler):
    self.close_connection = True
    return
   self.reply(status, value)
-http.server.ThreadingHTTPServer.allow_reuse_address = True
-with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Relay) as relay:
+socketserver.ThreadingTCPServer.allow_reuse_address = True
+with socketserver.ThreadingTCPServer(('127.0.0.1', 0), Relay) as relay:
  print(json.dumps({'op':'ready','port':relay.server_address[1]}), flush=True)
  relay.serve_forever()
 "#, &upstream.to_string(), path.to_str().unwrap()], &[]);
