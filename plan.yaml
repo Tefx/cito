@@ -99985,28 +99985,43 @@ phases:
     status: pending
     description: "```yaml\nstep_type: verification\nrepo_change_policy: no_repo_change\n\
       scope:\n  allowed_paths: []\n  blocked_paths:\n    - \"**\"\n```\n\n[REQUIRES_SKILL:\
-      \ system-rewrite] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\n\
+      \ system-rewrite] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\
+      \ Upstream Architect Tier-2 Arbitration Ruling: `Personal:sig_f9cb3fb290c6408fa0a8ca7a5569e4e9`.\n\
       \n- **Deliver:**\n  - Independently execute and verify all runtime and desktop\
       \ behavioral invariants on the real compiled `cito-ui` and candidate `.app`/DMG\
       \ without mutating the repository or live `~/.cito/` / `/Applications/Cito.app`:\n\
       \  - `[L1-L2-RUST]` Re-run Layer 1 (`tests/macos/run_swift_tests.sh`, asserting\
-      \ `< 2s` and 128->1024 Markdown scaling `<8x`/`<16x`), Layer 2 + full Rust workspace\
-      \ (`cargo nextest run --locked --workspace`), `node crates/cito-native/tests/support/site-clipboard.mjs`,\
+      \ `< 2s` and 128->1024 Markdown scaling `<8x`/`<16x`), Layer 2 real-producer\
+      \ stdio pipe smoke (`crates/cito-native/tests/support/ui/pipe.rs`) + full Rust\
+      \ workspace (`cargo nextest run --locked --workspace` or DELTA affected cone\
+      \ when prior FULL pass inputs are unchanged), `node crates/cito-native/tests/support/site-clipboard.mjs`,\
       \ and `python3 -m unittest packaging/test_release.py`.\n  - `[L3-DESKTOP]` Live\
-      \ macOS WindowServer probes against real `cito-ui`: mouse-open Popover `firstResponder\
-      \ == nil`; multi-Space/multi-display `⌃⌥K` & Settings zero Space jump; active-screen\
-      \ `0.62` upper-third centering; real CJK IME marked-text commit vs Enter submit;\
-      \ explicit-only unread (selecting Inbox row does not mark read); `reopen_ui`->`reopen_ack`\
-      \ within 5s; close != Quit and Quit sends single `quit`.\n  - `[CANDIDATE-VERIFY]`\
+      \ macOS WindowServer probes against real `cito-ui` where host permissions permit\
+      \ (`reopen_ui`->`reopen_ack` within 5s, close != Quit, Quit sends single `quit`,\
+      \ explicit-only unread, active-screen `0.62` upper-third centering, focus/IME/Space\
+      \ checks); any probe blocked by host Accessibility or Screen Recording permissions\
+      \ MUST be recorded honestly as `UNPROVEN` (never fabricated).\n  - `[CANDIDATE-VERIFY]`\
       \ Verify candidate `.app`/DMG in `target/route-b-signoff/candidate/`: DMG `<=\
       \ 64 MiB`, `codesign --verify`, `strip -x`, zero `HeadlessOracle` / `CITO_UI_HEADLESS`\
       \ / `CITO_UI_RECEIPT_TIMEOUT` / `CITO_UI_TEST_COMMANDS_FD` strings in `cito-ui`,\
-      \ and clean launch in isolated temp `HOME`/`CITO_STATE_DIR`.\n- **Boundary:**\
-      \ Strictly read-only (`no_repo_change`). Must not touch live `~/.cito/`, `/Applications/Cito.app`,\
-      \ or git state.\n- **Admit:** All 3 layers' runtime checks pass with concrete\
-      \ command receipts and zero unverified claims.\n- **Recovery:** Report any failure\
-      \ with exact repro command, stderr/stdout, and implicated `path:symbol` for\
-      \ Orchestrator repair routing."
+      \ and clean launch in isolated temp `HOME`/`CITO_STATE_DIR`.\n  - `[ARCHITECT-RULING-EXCLUSIONS]`\
+      \ (`Personal:sig_f9cb3fb290c6408fa0a8ca7a5569e4e9`):\n    - **Ruling B exclusion**:\
+      \ 22/23 retired oracle-coupled interactive `ClosedLoop` pathways (oracle backdoor\
+      \ intentionally retired; daemon transactions covered by 1,355 workspace tests,\
+      \ UI state/authority by Swift unit suite, live stdio pipe + real-producer decode\
+      \ by `pipe.rs`, live pointer/keyboard/IME/Space deferred to human candidate\
+      \ `.app` smoke).\n    - **Ruling C exclusion**: `E01` / `L3-DESKTOP-PROBES`\
+      \ host Accessibility & Screen Recording permissions (live WindowServer compositing/vibrancy,\
+      \ `a05` unsampled tracking-menu text, OS Reduce Transparency / Always scrollbars,\
+      \ live focus/IME/Space/caller-restore probes) recorded honestly with `UNPROVEN`\
+      \ provenance intact (`63/63` sampled WCAG pairs pass; never fake an `a05` contrast\
+      \ sample).\n- **Boundary:** Strictly read-only (`no_repo_change`). Must not\
+      \ touch live `~/.cito/`, `/Applications/Cito.app`, or git state.\n- **Admit:**\
+      \ All executable Layer 1, Layer 2 (including Ruling B real-producer pipe smoke),\
+      \ and candidate checks pass with concrete command receipts, and any Ruling C\
+      \ host-permission-blocked probes carry explicit `UNPROVEN` provenance.\n- **Recovery:**\
+      \ Report any failure with exact repro command, stderr/stdout, and implicated\
+      \ `path:symbol` for Orchestrator repair routing."
     verification: bash tests/macos/run_swift_tests.sh && cargo nextest run --locked
       --workspace && node crates/cito-native/tests/support/site-clipboard.mjs && python3
       -m unittest packaging/test_release.py
@@ -100021,6 +100036,7 @@ phases:
     - v123.consolidate
     - v123.fix-uiux-and-parity
     - v123.fix-uiux-r2
+    - v123.fix-uiux-r3
     agent: integration-verifier
   - id: v123.audit-uiux
     name: Independent Visual & UX Audit of All 18 Real 2x Retina Screenshots + Cross-Version
@@ -100028,12 +100044,14 @@ phases:
     status: pending
     description: "```yaml\nstep_type: review\nrepo_change_policy: no_repo_change\n\
       scope:\n  allowed_paths: []\n  blocked_paths:\n    - \"**\"\n```\n\n[REQUIRES_SKILL:\
-      \ system-rewrite] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\n\
+      \ system-rewrite] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\
+      \ Upstream Architect Tier-2 Arbitration Ruling: `Personal:sig_f9cb3fb290c6408fa0a8ca7a5569e4e9`.\n\
       \n- **Deliver:**\n  - Visually inspect all **18 real 2x Retina PNGs** + stitched\
       \ `contact-sheet.png` in `target/route-b-signoff/screenshots/` (5 Menu Popover\
       \ + 5 Quick Search/Directory + 4 Inbox/Approvals + 4 Settings/Update) AND perform\
-      \ a cross-version UX conservation diff against `baseline_ref = a9e00617`:\n\
-      \  - Verify WCAG contrast (`>=4.5:1` text, `>=3.0:1` UI controls) across Light,\
+      \ a cross-version UX conservation diff against `baseline_ref = a9e00617` (including\
+      \ post-R3 `E02-R2`, `C04-R3`, `C06-R2`/`C06-R3`, and `E02-COPY` fixes):\n  -\
+      \ Verify WCAG contrast (`>=4.5:1` text, `>=3.0:1` UI controls) across Light,\
       \ Dark vibrancy (`#7E7E7E` fix), and Reduce Transparency; zero text overlap,\
       \ truncation, or control clipping across all 18 captures.\n  - Verify Menu Popover\
       \ (`360 pt`, zero blue `NSPopUpButton` `…`, no forced focus ring on `Inbox`,\
@@ -100045,14 +100063,22 @@ phases:
       \ count, `.formStyle(.grouped)` Inspector without raw 4-line `Trusted Manager`\
       \ dump, on-demand Composer `0 pt` closed), Inbox/Approvals (isolated `Management\
       \ Approvals`, `<60s` urgent high-contrast, untrusted remote note visual isolation,\
-      \ `Held` pill, rich `v111` Markdown rendering, explicit `Mark Read`), and Settings/Update\
-      \ (`.preference` toolbar, `.formStyle(.grouped)`, native `.sheet` Add/Edit/Join\
-      \ Hub & Update, fixed `40 pt` footer).\n- **Boundary:** Strictly read-only (`no_repo_change`).\
-      \ Inspect the actual rendered PNG images directly.\n- **Admit:** Explicit per-screenshot\
+      \ `Held` pill, rich `v111` Markdown rendering, explicit `Mark Read`, user-facing\
+      \ filter labels `For Me`/`Unread`/`All Activity`), and Settings/Update (`.preference`\
+      \ toolbar, `.formStyle(.grouped)`, native `.sheet` Add/Edit/Join Hub & Update,\
+      \ fixed `40 pt` footer).\n  - `[ARCHITECT-RULING-EXCLUSIONS]` (`Personal:sig_f9cb3fb290c6408fa0a8ca7a5569e4e9`):\n\
+      \    - **Ruling C exclusion**: `E01` / `L3-DESKTOP-PROBES` host Accessibility\
+      \ & Screen Recording permissions (live WindowServer compositing/vibrancy, `a05`\
+      \ unsampled tracking-menu text, OS Reduce Transparency / Always scrollbars,\
+      \ live focus/IME/Space/caller-restore probes) recorded honestly with `UNPROVEN`\
+      \ provenance intact (`63/63` sampled WCAG pairs pass; never fake an `a05` contrast\
+      \ sample).\n- **Boundary:** Strictly read-only (`no_repo_change`). Inspect the\
+      \ actual rendered PNG images directly.\n- **Admit:** Explicit per-screenshot\
       \ verdict across all 18 PNGs + stitched contact sheet + cross-version parity\
-      \ check vs `a9e00617` with zero blocking visual or UX regressions.\n- **Recovery:**\
-      \ Report exact screenshot filename, pixel/layout region, and implicated SwiftUI\
-      \ view `path:line` for any visual defect."
+      \ check vs `a9e00617` with zero blocking visual or UX regressions and honest\
+      \ `UNPROVEN` provenance for Ruling C exclusions.\n- **Recovery:** Report exact\
+      \ screenshot filename, pixel/layout region, and implicated SwiftUI view `path:line`\
+      \ for any visual defect."
     verification: Verify all 18 2x Retina PNGs + contact-sheet.png in target/route-b-signoff/screenshots/
       visually and against automated WCAG contrast output.
     evidence_template: 18-screenshot audit table (filename, surface/state, contrast/vibrancy,
@@ -100065,6 +100091,7 @@ phases:
     - v123.consolidate
     - v123.fix-uiux-and-parity
     - v123.fix-uiux-r2
+    - v123.fix-uiux-r3
     agent: uiux-auditor
   - id: v123.gate
     name: Independent FULL Milestone Gate (a9e00617..HEAD) & Human Sign-Off Readiness
@@ -100073,8 +100100,9 @@ phases:
     description: "```yaml\nstep_type: gate\nrepo_change_policy: no_repo_change\nscope:\n\
       \  allowed_paths: []\n  blocked_paths:\n    - \"**\"\n```\n\n[REQUIRES_SKILL:\
       \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity] baseline_ref = v0.34.1\
-      \ (a9e00617d66b0858404398862e704c7f7bc0f80b).\n\n- **Deliver:**\n  - Execute\
-      \ independent **FULL Milestone Gate** over `a9e00617d66b0858404398862e704c7f7bc0f80b..HEAD`\
+      \ (a9e00617d66b0858404398862e704c7f7bc0f80b). Upstream Architect Tier-2 Arbitration\
+      \ Ruling: `Personal:sig_f9cb3fb290c6408fa0a8ca7a5569e4e9`.\n\n- **Deliver:**\n\
+      \  - Execute independent **FULL Milestone Gate** over `a9e00617d66b0858404398862e704c7f7bc0f80b..HEAD`\
       \ covering every Route B hard boundary, Dual-Ledger Parity Baseline item, and\
       \ Anti-Goodhart verification layer:\n  - `[HARD-BOUNDARIES]` Prove: (1) `git\
       \ diff a9e00617..HEAD -- crates/cito-native/src/` is empty (`0` lines); (2)\
@@ -100087,22 +100115,37 @@ phases:
       \ `git diff a9e00617..HEAD` audit of: (a) asymmetric NDJSON wire contract (11\
       \ inbound, 56 outbound, 4 quirks `<45L`, 1 MiB UI->Daemon / unbounded Daemon->UI);\
       \ (b) state authority, settlement, receipt 120s fencing, Composer 1800s window,\
-      \ explicit-only Mark Read, protected bulk `version == 1`, Approvals `authority\
-      \ + approval_id` & occlusion-gated 1 Hz timer, Settings/Update 600s staged-restart\
-      \ draft fence, confirmation polarity & `safeHTTPSURL`/`validatedReleaseURL`;\
-      \ (c) Option A verbatim `v111` Markdown core parity; (d) complete Bucket 2 `Pi_down`\
-      \ deletion ledger (zero manual `.frame` layout, zero `UIPrimitives` god-controls,\
-      \ zero `Companion` god-object, zero `FrameProjection`).\n  - `[EVIDENCE-CONVERGENCE]`\
-      \ Reconcile peer `v123.verify-runtime` and `v123.audit-uiux` receipts on the\
-      \ exact same `HEAD`, certifying readiness for human visual sign-off on the 18\
-      \ real 2x Retina screenshots + stitched contact sheet + candidate `.app`/DMG.\n\
-      - **Boundary:** Strictly read-only (`no_repo_change`). Peer terminal acceptance\
-      \ step alongside `v123.verify-runtime` and `v123.audit-uiux`.\n- **Admit:**\
-      \ Zero blocking defects under `system-rewrite` and `contract-and-simplicity`,\
-      \ all 3 verification layers green on `HEAD`, and human sign-off bundle verified\
-      \ complete.\n- **Recovery:** If any blocking defect remains, emit a structured\
-      \ finding ledger (`path:line`, violated invariant, counterexample) so the Orchestrator\
-      \ defers all 3 peer terminal steps together and schedules a bounded repair step."
+      \ explicit-only Mark Read, protected bulk `version == 1` & post-submit refusal\
+      \ closure (`E02-R2`), Directory Escape fallback (`C04-R3`), Hub Edit blank-name\
+      \ reset & Join local default choice (`C06-R2`/`C06-R3`), user-facing filter\
+      \ labels (`E02-COPY`), Approvals `authority + approval_id` & occlusion-gated\
+      \ 1 Hz timer, Settings/Update 600s staged-restart draft fence, confirmation\
+      \ polarity & `safeHTTPSURL`/`validatedReleaseURL`; (c) Option A verbatim `v111`\
+      \ Markdown core parity; (d) complete Bucket 2 `Pi_down` deletion ledger (zero\
+      \ manual `.frame` layout, zero `UIPrimitives` god-controls, zero `Companion`\
+      \ god-object, zero `FrameProjection`).\n  - `[EVIDENCE-CONVERGENCE]` Reconcile\
+      \ peer `v123.verify-runtime` and `v123.audit-uiux` receipts on the exact same\
+      \ `HEAD`, certifying readiness for human visual sign-off on the 18 real 2x Retina\
+      \ screenshots + stitched contact sheet + candidate `.app`/DMG.\n  - `[ARCHITECT-RULING-EXCLUSIONS]`\
+      \ (`Personal:sig_f9cb3fb290c6408fa0a8ca7a5569e4e9`):\n    - **Ruling B exclusion**:\
+      \ 22/23 retired oracle-coupled interactive `ClosedLoop` pathways (oracle backdoor\
+      \ intentionally retired; daemon transactions covered by 1,355 workspace tests,\
+      \ UI state/authority by Swift unit suite, live stdio pipe + real-producer decode\
+      \ by `pipe.rs`, live pointer/keyboard/IME/Space deferred to human candidate\
+      \ `.app` smoke).\n    - **Ruling C exclusion**: `E01` / `L3-DESKTOP-PROBES`\
+      \ host Accessibility & Screen Recording permissions (live WindowServer compositing/vibrancy,\
+      \ `a05` unsampled tracking-menu text, OS Reduce Transparency / Always scrollbars,\
+      \ live focus/IME/Space/caller-restore probes) recorded honestly with `UNPROVEN`\
+      \ provenance intact (`63/63` sampled WCAG pairs pass; never fake an `a05` contrast\
+      \ sample).\n- **Boundary:** Strictly read-only (`no_repo_change`). Peer terminal\
+      \ acceptance step alongside `v123.verify-runtime` and `v123.audit-uiux`.\n-\
+      \ **Admit:** Zero blocking defects under `system-rewrite` and `contract-and-simplicity`\
+      \ (subject strictly to the explicit Ruling B & Ruling C exclusions above), all\
+      \ executable verification layers green on `HEAD`, and human sign-off bundle\
+      \ verified complete.\n- **Recovery:** If any blocking defect remains, emit a\
+      \ structured finding ledger (`path:line`, violated invariant, counterexample)\
+      \ so the Orchestrator defers all 3 peer terminal steps together and schedules\
+      \ a bounded repair step."
     verification: git diff a9e00617d66b0858404398862e704c7f7bc0f80b..HEAD -- crates/cito-native/src/
       bin/ && ! grep -rn 'HeadlessOracle\|CITO_HEADLESS_ORACLE\|@Observable' src/macos/
       crates/cito-native/build.rs
@@ -100120,6 +100163,7 @@ phases:
     - v123.consolidate
     - v123.fix-uiux-and-parity
     - v123.fix-uiux-r2
+    - v123.fix-uiux-r3
     agent: gate-reviewer
   - id: v123.fix-uiux-and-parity
     name: 'Wave 4R1: WCAG Contrast, Cross-Version UX Parity (C01-C06), Layout/Fixture
@@ -100372,3 +100416,95 @@ phases:
       (8 stripped Mach-O, strict ad-hoc codesign, hdiutil VALID, 0 forbidden strings,
       CLI cito v0.34.1). Captures remain 2x AppKit backing-store renders, not live
       WindowServer.'
+  - id: v123.fix-uiux-r3
+    name: 'Wave 4R3: Activity Refusal Closure, Escape Fallback, Hub Edit/Join Contracts,
+      Filter Copy & Real-Producer Pipe Smoke (v123)'
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n    - tools/**\n\
+      \    - crates/cito-native/tests/support/ui/**\n  blocked_paths:\n    - crates/cito-native/src/**\n\
+      \    - crates/cito-native/build.rs\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\
+      \    - packaging/**\n    - .github/**\n    - Cargo.toml\n    - Cargo.lock\n\
+      ```\n\n[REQUIRES_SKILL: dse-closure] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\
+      \ Upstream Architect Tier-2 Arbitration Ruling: `Personal:sig_f9cb3fb290c6408fa0a8ca7a5569e4e9`\
+      \ (Ruling A + B).\n\n- **Deliver:**\n  - `[E02-R2]` `src/macos/WorkspaceStore.swift`\
+      \ — Close all receipt outcomes `{committed, unknown, failed, authorityChanged}`\
+      \ for `.ackSignals`, `.markActivityRead`, and `.clearActivityHistoryProtected`.\
+      \ On `.failed`/`.authorityChanged`, surface a clear scoped diagnostic in `error`\
+      \ stating no change was made and directing fresh review, clear `activity`, and\
+      \ trigger `refresh()` when `query.mode == .activity` (never auto-retry). Add\
+      \ Swift unit tests covering producer-emitted post-submit refusal for both Mark\
+      \ All Read and Clear History.\n  - `[C04-R3]` `src/macos/WorkspaceStore.swift`\
+      \ — Restore unfocused non-empty search fallback in `handleDirectoryEscape` while\
+      \ preserving focused-search-first priority: (1) focused non-empty `query.text`\
+      \ -> clear, (2) `cancelRename()`, (3) Directory composer dismissal, (4) unfocused\
+      \ non-empty `query.text` -> clear & return `true`, (5) return `false` to allow\
+      \ close. Add unit test covering unfocused dirty draft discard -> next Escape\
+      \ clears search -> final Escape closes.\n  - `[C06-R2]` & `[C06-R3]` `src/macos/SettingsStore.swift`,\
+      \ `src/macos/SettingsHubSheets.swift` — (a) Edit blank-name reset (`C06-R2`):\
+      \ allow blank Name on non-built-in Edit (keep built-in rename unavailable),\
+      \ show profile-aware derived-name preview, enable Save only for that reviewed\
+      \ name, send `reset_name: true` + `expected_name` preserving `original_name`/`expected_profile_generation`/`expected_url`,\
+      \ and require fresh confirmation after mismatch; (b) Join local default choice\
+      \ (`C06-R3`): expose and carry reviewed local default choice (`set_default`)\
+      \ on Join (initialized from previewed preference while preserving an existing\
+      \ enabled remote default unless changed by the user), including after revised-name\
+      \ mismatch. Add matrix unit tests for both Edit reset and Join default-choice.\n\
+      \  - `[E02-COPY]` `src/macos/WorkspaceStore.swift` — Render user-facing filter\
+      \ label (`For Me` / `Unread` / `All Activity`) instead of raw `filter.rawValue`\
+      \ (`me`).\n  - `[RULING-B-PIPE]` `crates/cito-native/tests/support/ui/pipe.rs`\
+      \ — Add concise backdoor-free real-producer decode smoke proving real daemon-emitted\
+      \ `state`, `settings`, and `directory` frames (with activity/approval/hub payloads)\
+      \ stream over `--daemon-stdio` into the real rebuilt `cito-ui` binary with zero\
+      \ `cito-ui:` decode/framing stderr diagnostics.\n  - `[GALLERY/DMG/CHECKS]`\
+      \ `tools/`, `tests/macos/` — Regenerate affected gallery frames + `contact-sheet.png`\
+      \ + `contrast-report.json` (`target/route-b-signoff/screenshots/`), rebuild\
+      \ isolated candidate `target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`,\
+      \ and run fresh post-R3 `tests/macos/run_swift_tests.sh`, targeted Rust (`pipe`\
+      \ + `distribution`), `site-clipboard.mjs`, `packaging/test_release.py`, `swiftc\
+      \ -O -warnings-as-errors`, `cargo fmt`, and `clippy --workspace --all-targets\
+      \ --locked -D warnings`.\n- **Implementation Notes (Non-Binding):**\n  - Source\
+      \ pointers: `src/macos/WorkspaceStore.swift:343-348` (`E02-R2`), `src/macos/WorkspaceStore.swift:368-381`\
+      \ (`C04-R3`), `src/macos/WorkspaceStore.swift:528` (`E02-COPY`), `src/macos/SettingsStore.swift:608-653,718-734`\
+      \ & `src/macos/SettingsHubSheets.swift` (`C06-R2`/`C06-R3`), `crates/cito-native/tests/support/ui/pipe.rs`\
+      \ (Ruling B smoke).\n  - Keep isolated candidate `.app`/DMG (`<= 64 MiB`, `strip\
+      \ -x`, ad-hoc signed, zero oracle strings) in `target/route-b-signoff/candidate/`\
+      \ so tracked `bin/**` stays untouched. Preserve honest `63/63` WCAG sampling\
+      \ without fabricating an `a05` tracking-menu contrast sample.\n- **Boundary:**\
+      \ Single `senior-engineer` owner limited to `src/macos/**`, `tests/macos/**`,\
+      \ `tools/**`, and `crates/cito-native/tests/support/ui/**`. Zero mutations to\
+      \ `crates/cito-native/src/**`, `crates/cito-native/build.rs`, `plan.yaml`, `bin/**`,\
+      \ `plugins/*/bin/**`, `packaging/**`, `.github/**`, `Cargo.toml`, `Cargo.lock`,\
+      \ live `~/.cito/`, or `/Applications/Cito.app`.\n- **Admit:** Fresh post-R3\
+      \ Swift unit suite (`< 2s`, including new `E02-R2`, `C04-R3`, `C06-R2`/`C06-R3`\
+      \ tests), targeted Rust (`ui::pipe` + `distribution`), `site-clipboard.mjs`,\
+      \ `packaging/test_release.py`, `swiftc -O -warnings-as-errors`, `cargo fmt --all\
+      \ -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,\
+      \ regenerated gallery + `contact-sheet.png` + `contrast-report.json`, rebuilt\
+      \ isolated candidate `.app`/DMG, and empty `git diff a9e00617..HEAD -- crates/cito-native/src/\
+      \ bin/`.\n- **Recovery:** If any adjacent sibling regression surfaces within\
+      \ `src/macos/**` or `crates/cito-native/tests/support/ui/**`, close the full\
+      \ sibling orbit in this step without modifying protected Rust core or build\
+      \ files."
+    verification: bash tests/macos/run_swift_tests.sh && cargo nextest run --locked
+      --test native -E 'test(ui::pipe) | test(distribution)' && node crates/cito-native/tests/support/site-clipboard.mjs
+      && python3 -m unittest packaging/test_release.py && swiftc -O -warnings-as-errors
+      -parse-as-library -target arm64-apple-macos13.0 src/macos/*.swift -o /tmp/cito-ui-v123-r3-check
+      && rm -f /tmp/cito-ui-v123-r3-check && cargo fmt --all -- --check && cargo clippy
+      --workspace --all-targets --locked -- -D warnings && test -z "$(git diff a9e00617d66b0858404398862e704c7f7bc0f80b..HEAD
+      -- crates/cito-native/src/ bin/)"
+    refs:
+    - src/macos/WorkspaceStore.swift
+    - src/macos/SettingsStore.swift
+    - src/macos/SettingsHubSheets.swift
+    - tests/macos/StoreTests.swift
+    - crates/cito-native/tests/support/ui/pipe.rs
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - packaging/test_release.py
+    - tools/capture_screenshots.py
+    - tools/wcag_contrast.py
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/state/activity.rs
+    depends_on:
+    - v123.fix-uiux-r2
+    agent: senior-engineer
