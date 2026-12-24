@@ -99544,7 +99544,7 @@ phases:
   - id: v123.surface-menu-and-settings
     name: Native SwiftUI Surface 1 (Menu Bar Popover) & Surface 4 (Settings + Update
       Sheet)
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/MenuPopoverView.swift\n    - src/macos/MenuPopover*.swift\n\
       \    - src/macos/Settings*.swift\n    - src/macos/UpdateSheetView.swift\n  blocked_paths:\n\
@@ -99602,10 +99602,12 @@ phases:
     depends_on:
     - v123.stores-shell-and-bridges
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-24T17:26:03.343938Z'
   - id: v123.surface-search-and-inbox
     name: Native SwiftUI Surface 2 (Quick Search / Directory) & Surface 3 (Inbox +
       Management Approvals)
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/QuickSearchView.swift\n    - src/macos/QuickSearch*.swift\n\
       \    - src/macos/InboxView.swift\n    - src/macos/Inbox*.swift\n    - src/macos/Approvals*.swift\n\
@@ -99663,10 +99665,12 @@ phases:
     depends_on:
     - v123.stores-shell-and-bridges
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-24T17:26:03.344445Z'
   - id: v123.build-and-closed-loop
     name: Minimal build.rs Oracle Removal, distribution.rs Update & Layer 2 Real ClosedLoop
       E2E Inheritance (23+ Pathways)
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - crates/cito-native/build.rs\n    - crates/cito-native/tests/support/distribution.rs\n\
       \    - crates/cito-native/tests/support/ui/**\n  blocked_paths:\n    - crates/cito-native/src/**\n\
@@ -99729,10 +99733,12 @@ phases:
     depends_on:
     - v123.stores-shell-and-bridges
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-24T17:26:03.344864Z'
   - id: v123.docs-site-and-capture-tool
     name: Relocate Screenshot Harness to tools/ (18-Shot Stress Fixture + WCAG Checker)
       & Contract Docs/site-clipboard.mjs
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - tools/**\n    - docs/EXPERIENCE.md\n    - docs/DESIGN.md\n\
       \    - site/docs/hosting.html\n    - crates/cito-native/tests/support/site-clipboard.mjs\n\
@@ -99796,6 +99802,8 @@ phases:
     depends_on:
     - v123.stores-shell-and-bridges
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-24T17:26:03.345280Z'
   - id: v123.consolidate
     name: Consolidated Integration, 18 Real WindowServer Screenshots, Candidate .app/DMG
       & Full Automated Suite
