@@ -100040,6 +100040,7 @@ phases:
     - v123.fix-e02-scope
     - v123.fix-gate-parity
     - v123.fix-r5-polish
+    - v123.fix-r6-micro
     agent: integration-verifier
   - id: v123.audit-uiux
     name: Independent Visual & UX Audit of All 18 Real 2x Retina Screenshots + Cross-Version
@@ -100098,6 +100099,7 @@ phases:
     - v123.fix-e02-scope
     - v123.fix-gate-parity
     - v123.fix-r5-polish
+    - v123.fix-r6-micro
     agent: uiux-auditor
   - id: v123.gate
     name: Independent FULL Milestone Gate (a9e00617..HEAD) & Human Sign-Off Readiness
@@ -100173,6 +100175,7 @@ phases:
     - v123.fix-e02-scope
     - v123.fix-gate-parity
     - v123.fix-r5-polish
+    - v123.fix-r6-micro
     agent: gate-reviewer
   - id: v123.fix-uiux-and-parity
     name: 'Wave 4R1: WCAG Contrast, Cross-Version UX Parity (C01-C06), Layout/Fixture
@@ -100903,3 +100906,82 @@ phases:
       Cito.app & Cito-macos-arm64.dmg (9,801,894 bytes / 9.35 MiB, SHA-256 885fffd906c10b428b3eb08e59ff004632c3cd6a1f42097a03a4eef929718a22):
       all 8 Mach-O stripped, BOTH strict ad-hoc codesign valid on disk & satisfy Designated
       Requirement, hdiutil verify $D1AB42D5 valid, 0 forbidden strings, CLI cito v0.34.1.'
+  - id: v123.fix-r6-micro
+    name: 'Wave 4R7: R6 Micro Closure (IPv6 Hub URL Canonicalization, Directory Sign-In
+      Settlement, Pending Publication Fence & Signed Candidate Rebuild)'
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n  blocked_paths:\n\
+      \    - crates/cito-native/**\n    - tools/**\n    - plan.yaml\n    - bin/**\n\
+      \    - plugins/*/bin/**\n    - packaging/**\n    - .github/**\n    - Cargo.toml\n\
+      \    - Cargo.lock\n```\n\n[REQUIRES_SKILL: dse-closure] baseline_ref = v0.34.1\
+      \ (a9e00617d66b0858404398862e704c7f7bc0f80b). Finding source: `/tmp/cito-v123-audit-uiux.d6.report.json`\
+      \ (`V123-D6-F01`..`V123-D6-F03`).\n\n- **Deliver:**\n  - `[F01]` `src/macos/WireModels.swift:681-717`\
+      \ (`HubFormProfile.matches`, `HubFormProfile.sameDestination`) — Canonicalize\
+      \ IPv6 host literals to match Rust `url`/`IpAddr` normalization and preserve\
+      \ saved Prompt Guard across any spelling-only Hub URL edit unless the user explicitly\
+      \ changes Prompt Guard; distinct endpoints continue to default to Protected\
+      \ with explicit trust sent only for the reviewed destination.\n  - `[F02]` `src/macos/WorkspaceStore.swift:416-430`\
+      \ (`recoverDirectory`), `src/macos/SettingsStore.swift:279-285` (`settle`) —\
+      \ Surface a failed or cancelled Directory-initiated Sign In / account switch\
+      \ visibly in Directory (or open and focus the visible Settings Hubs owner before\
+      \ dispatch) with request-correlated settlement, clearing pending on decline/failure\
+      \ while preserving healthy partial rows and unrelated surface diagnostics.\n\
+      \  - `[F03]` `src/macos/WorkspaceStore.swift:797-821` (`visiblePublication`,\
+      \ `lastSent`, `reviewLastSent`) — Withhold the `Sent · <scopedID>` / `Maintenance\
+      \ warning:` advisory and its copyable action whenever `queryPending` is true\
+      \ OR the typed query specifies a `hub:` qualifier not confirmed to include the\
+      \ publication's Hub, re-showing only when the settled effective Hub scope includes\
+      \ it and leaving newer drafts untouched.\n  - `[TESTS-CANDIDATE]` `tests/macos/StoreTests.swift`\
+      \ — Add focused Swift unit tests covering: (1) compressed↔expanded IPv6 URL\
+      \ edit preserving `Trusted` (plus trailing-slash control), (2) Directory-initiated\
+      \ Sign In failure/cancel surfacing visibly, and (3) `hub:personal` typed while\
+      \ Work is selected hiding the Work advisory and Copy Reference action until\
+      \ settled. Rebuild stripped & ad-hoc signed candidate `target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`\
+      \ (`strip -x` on all 8 Mach-O binaries, `codesign --force --sign -` on the `.dmg`,\
+      \ `codesign --verify --deep --strict` on BOTH, `hdiutil verify`, `0` forbidden\
+      \ strings, CLI `cito v0.34.1`). Existing 18+6 gallery PNGs remain byte-identical\
+      \ (no visual/layout changes).\n- **Implementation Notes (Non-Binding):**\n \
+      \ - For `F01`, POSIX `inet_pton(AF_INET6, ...)` / `inet_ntop(AF_INET6, ...)`\
+      \ (handling bracketed literals and stripping/preserving port cleanly) canonicalizes\
+      \ IPv6 hosts to RFC 5952 form matching Rust `url`/`IpAddr`; check sibling Hub\
+      \ sheet URL comparisons (`SettingsHubSheets.swift`, `SettingsStore.swift`) for\
+      \ symmetry.\n  - For `F02`, check `QuickSearchView.swift` error/banner presentation\
+      \ and `AppStore.swift` routing so Directory-initiated recovery failures never\
+      \ silently land only in an unopened `SettingsStore.error`.\n  - For `F03`, ensure\
+      \ both `lastSent` and `reviewLastSent()` share the single `visiblePublication`\
+      \ gate so inline banner and `Last Sent Message` copy action cannot diverge.\n\
+      \  - Preserve macOS 13–27 compatibility (`0` `@Observable` macros) and do not\
+      \ touch any blocked Rust, tools, packaging, or `bin/` paths.\n- **Boundary:**\
+      \ Single `software-engineer` owner limited to `src/macos/**` and `tests/macos/**`\
+      \ plus rebuilding candidate artifacts under ignored `target/route-b-signoff/candidate/`.\
+      \ Zero mutations to `crates/cito-native/**`, `tools/**`, `plan.yaml`, `bin/**`,\
+      \ `plugins/*/bin/**`, `packaging/**`, `.github/**`, `Cargo.toml`, `Cargo.lock`,\
+      \ live `~/.cito/`, or `/Applications/Cito.app`.\n- **Admit:** `F01`–`F03` closed\
+      \ with focused tests in `tests/macos/StoreTests.swift`; `bash tests/macos/run_swift_tests.sh`\
+      \ (`< 2s` exec), `swiftc -O -warnings-as-errors` (macOS 13 target), `cargo fmt\
+      \ --all -- --check`, and `git diff --check` pass; candidate `Cito.app` and `Cito-macos-arm64.dmg`\
+      \ pass `strip -x` (all 8 Mach-O binaries), `codesign --verify --deep --strict`\
+      \ on BOTH, `hdiutil verify`, `0` forbidden strings, and `cito v0.34.1`; protected\
+      \ baseline diff vs `a9e00617` is empty; existing 18+6 gallery PNGs remain byte-identical.\n\
+      - **Recovery:** Close any symmetric sibling URL, recovery-settlement, or publication-scope\
+      \ path within `src/macos/**` and `tests/macos/**` without crossing blocked paths."
+    verification: bash tests/macos/run_swift_tests.sh && swiftc -O -warnings-as-errors
+      -parse-as-library -target arm64-apple-macos13.0 src/macos/*.swift -o /tmp/cito-ui-v123-r6-micro-check
+      && rm -f /tmp/cito-ui-v123-r6-micro-check && cargo fmt --all -- --check && git
+      diff --check && codesign --verify --deep --strict target/route-b-signoff/candidate/Cito.app
+      && codesign --verify --deep --strict target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      && hdiutil verify target/route-b-signoff/candidate/Cito-macos-arm64.dmg && test
+      -z "$(git diff a9e00617d66b0858404398862e704c7f7bc0f80b..HEAD -- crates/cito-native/src/
+      bin/ plugins/*/bin/ packaging/ .github/ Cargo.toml Cargo.lock)"
+    refs:
+    - src/macos/WireModels.swift
+    - src/macos/SettingsHubSheets.swift
+    - src/macos/SettingsStore.swift
+    - src/macos/WorkspaceStore.swift
+    - src/macos/QuickSearchView.swift
+    - src/macos/QuickSearchComposer.swift
+    - tests/macos/StoreTests.swift
+    depends_on:
+    - v123.fix-r5-polish
+    agent: software-engineer
