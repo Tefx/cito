@@ -100038,6 +100038,7 @@ phases:
     - v123.fix-uiux-r2
     - v123.fix-uiux-r3
     - v123.fix-e02-scope
+    - v123.fix-gate-parity
     agent: integration-verifier
   - id: v123.audit-uiux
     name: Independent Visual & UX Audit of All 18 Real 2x Retina Screenshots + Cross-Version
@@ -100094,6 +100095,7 @@ phases:
     - v123.fix-uiux-r2
     - v123.fix-uiux-r3
     - v123.fix-e02-scope
+    - v123.fix-gate-parity
     agent: uiux-auditor
   - id: v123.gate
     name: Independent FULL Milestone Gate (a9e00617..HEAD) & Human Sign-Off Readiness
@@ -100167,6 +100169,7 @@ phases:
     - v123.fix-uiux-r2
     - v123.fix-uiux-r3
     - v123.fix-e02-scope
+    - v123.fix-gate-parity
     agent: gate-reviewer
   - id: v123.fix-uiux-and-parity
     name: 'Wave 4R1: WCAG Contrast, Cross-Version UX Parity (C01-C06), Layout/Fixture
@@ -100645,3 +100648,105 @@ phases:
       3b65cf9cc4abacbf25157af96c9665b2bbe97503741101012b88c802ac230d9e (strip -x,
       strict ad-hoc codesign, hdiutil verify, 0 forbidden strings, CLI cito v0.34.1).
       All 18 screenshots and contact sheet remain byte-identical.'
+  - id: v123.fix-gate-parity
+    name: 'Wave 4R5: Gate Parity Closure (Hub Prompt Guard/Access, Directory Coverage,
+      Composer Advisory, Exact Inbox Remove), Re-Capture & Stripped Candidate Rebuild'
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n    - tools/**\n\
+      \  blocked_paths:\n    - crates/cito-native/src/**\n    - crates/cito-native/build.rs\n\
+      \    - crates/cito-native/tests/**\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\
+      \    - packaging/**\n    - .github/**\n    - Cargo.toml\n    - Cargo.lock\n\
+      ```\n\n[REQUIRES_SKILL: dse-closure] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\
+      \ Finding source: `/tmp/cito-v123-gate.full.d4.report.json` (`V123-D4-F01..F04`,\
+      \ plus `DMG-SYMBOLS` stripping hygiene).\n\n- **Deliver:**\n  - `[V123-D4-F01]`\
+      \ `src/macos/SettingsHubSheets.swift`, `src/macos/SettingsHubsView.swift`, `src/macos/SettingsStore.swift`\
+      \ — Restore editable local Prompt Guard (`trust`) controls in Add Hub, Edit\
+      \ Hub, Join Hub (local endpoint-bound Prompt Guard choice without trusting clipboard\
+      \ data), and Share This Mac, plus an independent Share This Mac Access (`No\
+      \ Auth` / `Token`) control. Expose committed settings and issue independent,\
+      \ reviewed writes; changing sharing Access or Prompt Guard MUST preserve any\
+      \ pending port draft and MUST NOT mutate the other setting.\n  - `[V123-D4-F02]`\
+      \ `src/macos/IncomingFrame.swift`, `src/macos/WorkspaceStore.swift`, `src/macos/QuickSearchView.swift`\
+      \ — Present daemon-projected `effective_scope`, `query_outcome`, `hub_outcomes`,\
+      \ and `warnings` faithfully in Directory. Distinguish unavailable, typed unknown/conflict,\
+      \ partial (retaining healthy results), and healthy-empty coverage; display \"\
+      No matching sessions or people\" ONLY when the relevant search is covered; scope\
+      \ recovery actions to the effective selection.\n  - `[V123-D4-F03]` `src/macos/WireModels.swift`,\
+      \ `src/macos/WorkspaceStore.swift`, `src/macos/QuickSearchComposer.swift` /\
+      \ composer surface — Consume and surface the daemon's correlated `advisoryText`\
+      \ maintenance warning separately from send rejection whenever a send/reply publishes\
+      \ (`committed: true`) with local history/refresh failure. Preserve exactly one\
+      \ accepted publication and its copyable Hub/signal reference, and never dismiss\
+      \ or overwrite a newer unrelated draft.\n  - `[V123-D4-F04]` `src/macos/InboxView.swift`,\
+      \ `src/macos/InboxReader.swift`, `src/macos/WorkspaceStore.swift`, `src/macos/Transport.swift`\
+      \ — Restore reachable exact single-message Remove in Inbox with current row/visit/snapshot\
+      \ fencing and destructive confirmation (default Cancel) for an unread Human\
+      \ record naming the Hub and disclosing that it hides the record and marks it\
+      \ read across devices. The reviewed record hides/acknowledges, sibling records\
+      \ stay untouched, cancellation is inert, and selection/copy/details remain read-only.\n\
+      \  - `[SWIFT-TESTS]` `tests/macos/StoreTests.swift` — Add comprehensive deterministic\
+      \ Swift tests covering all 4 closure conditions (F01 independent Access/Prompt\
+      \ Guard + port draft preservation + Join local trust; F02 unavailable/unknown-conflict/partial/healthy-empty\
+      \ coverage states; F03 committed-with-advisoryText correlation + copyable ref\
+      \ + newer-draft isolation; F04 exact single-item remove fence, unread Human\
+      \ confirmation, sibling preservation, cancel inertness, read-only inspect),\
+      \ including real-producer JSON fixture payloads where applicable.\n  - `[RECAPTURE-AND-CANDIDATE]`\
+      \ Re-capture all 18 2× Retina PNGs + `contact-sheet.png` + `contrast-report.json`\
+      \ under `target/route-b-signoff/screenshots/` (all sampled pairs `>= 4.5:1`\
+      \ text / `>= 3.0:1` UI, `a05` honestly unsampled) and rebuild the isolated stripped\
+      \ candidate `target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`\
+      \ (`strip -x` on all 8 Mach-O executables so DMG returns to ~9.3 MiB, strict\
+      \ ad-hoc codesign, `hdiutil verify`, `0` forbidden strings, CLI `cito v0.34.1`).\
+      \ Run `bash tests/macos/run_swift_tests.sh` (`< 2s` exec), `swiftc -O -warnings-as-errors`,\
+      \ `cargo fmt --all -- --check`, `git diff --check`, and verify protected baseline\
+      \ diff vs `a9e00617` is empty.\n- **Implementation Notes (Non-Binding):**\n\
+      \  - Cross-reference baseline implementations and daemon contracts: `git:a9e00617:src/macos/SettingsHubsTab.swift:186-195`,\
+      \ `SettingsHubsTabSharing.swift:75-83,125-146`, `DirectorySurfaceQuery.swift:194-235`,\
+      \ `CompanionProjection.swift:145-177`, `CompanionReceipts.swift:205-216`, `DirectorySurfaceActivity.swift:4-36`;\
+      \ daemon refs `crates/cito-native/src/core/daemon/http_actions.rs:525-594`,\
+      \ `http_actions/prepare.rs:53-98,266-299`, `http_actions/receipts.rs:470-522`,\
+      \ `projection.rs:2098-2184`, `tests.rs:9857-9898,11397-11432`.\n  - Keep F04\
+      \ single-item removal settlement scope-correlated with `E02-R2-R3` (`WorkspaceStore.swift`)\
+      \ and keep all SwiftUI views macOS 13–27 compatible (`0` `@Observable`).\n \
+      \ - Update `tools/` screenshot fixtures only if needed to reflect restored F01/F02/F04\
+      \ controls cleanly without faking `a05` contrast sampling.\n- **Boundary:**\
+      \ Single `senior-engineer` owner limited to `src/macos/**`, `tests/macos/**`,\
+      \ and `tools/**`. Zero mutations to `crates/cito-native/src/**`, `crates/cito-native/build.rs`,\
+      \ `crates/cito-native/tests/**`, `plan.yaml`, `bin/**`, `plugins/*/bin/**`,\
+      \ `packaging/**`, `.github/**`, `Cargo.toml`, `Cargo.lock`, live `~/.cito/`,\
+      \ or `/Applications/Cito.app`.\n- **Admit:** All 4 gate blockers (`V123-D4-F01..F04`)\
+      \ closed with deterministic Swift tests passing in `< 2s` exec, `swiftc -O -warnings-as-errors`\
+      \ clean for macOS 13, `cargo fmt --all -- --check` and `git diff --check` clean,\
+      \ all 18 2× Retina PNGs + `contact-sheet.png` + `contrast-report.json` regenerated\
+      \ (`>= 4.5:1` / `>= 3.0:1`, `a05` unsampled), isolated candidate `.app`/DMG\
+      \ stripped across all 8 Mach-O executables (~9.3 MiB, strict ad-hoc codesign,\
+      \ `hdiutil verify`, `0` forbidden strings, CLI `cito v0.34.1`), and zero diff\
+      \ on all protected paths vs `a9e00617`.\n- **Recovery:** If any sibling Hubs,\
+      \ Directory, Composer, or Activity action shares the same missing parity or\
+      \ scope/fence defect, close the full sibling orbit within `src/macos/**`, `tests/macos/**`,\
+      \ and `tools/**` without touching blocked paths."
+    verification: bash tests/macos/run_swift_tests.sh && swiftc -O -warnings-as-errors
+      -parse-as-library -target arm64-apple-macos13.0 src/macos/*.swift -o /tmp/cito-ui-v123-parity-check
+      && rm -f /tmp/cito-ui-v123-parity-check && cargo fmt --all -- --check && git
+      diff --check && test -z "$(git diff a9e00617d66b0858404398862e704c7f7bc0f80b..HEAD
+      -- crates/cito-native/src/ crates/cito-native/build.rs crates/cito-native/tests/
+      bin/ plugins/*/bin/ packaging/ .github/ Cargo.toml Cargo.lock)"
+    refs:
+    - src/macos/SettingsHubSheets.swift
+    - src/macos/SettingsHubsView.swift
+    - src/macos/SettingsStore.swift
+    - src/macos/IncomingFrame.swift
+    - src/macos/WireModels.swift
+    - src/macos/WorkspaceStore.swift
+    - src/macos/QuickSearchView.swift
+    - src/macos/InboxView.swift
+    - src/macos/InboxReader.swift
+    - src/macos/Transport.swift
+    - tests/macos/StoreTests.swift
+    - tools/capture_screenshots.py
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v123.fix-e02-scope
+    agent: senior-engineer
