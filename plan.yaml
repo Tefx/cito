@@ -9,38 +9,39 @@
 version: 1
 project: cito
 strategy_ref: docs/DESIGN.md
-context: 'Deliver and verify Cito inside /Users/tefx/Projects/cito per docs/DESIGN.md
-  (V19 — Stage 3 v0.15.0), docs/ROADMAP.md, AGENTS.md, and README.md across V1–V18
-  and V19 / Stage 3 (v0.15.0: Symmetric Node (Human | Agent) <-> Hub <-> Channels
-  (1..K), HumanChannelPlugin architecture with built-in plugins/human and plugins/telegram,
-  Directory | Activity mode switcher + inline Hub ComposerBar, 3-tab SettingsPanel,
-  complete removal of jump_url window bypass, and full repository documentation sweep).
-  Forbid mutations to external dotfiles or tela repositories.
+context: Deliver and verify Cito inside /Users/tefx/Projects/cito. Historical phases
+  v1..v122 are complete and immutably preserved at tag v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).
+  Active milestone v123 executes Route B — Clean-Slate macOS UI Rewrite (Thin AppKit
+  Shell + Native macOS 13–27 SwiftUI Views) with zero Rust production changes (crates/cito-native/src/**
+  untouched), Option A verbatim port of the v111 Markdown rendering core, 3-layer
+  Anti-Goodhart verification (Layer 1 <2s pure-Swift tests, Layer 2 23+ real ClosedLoop
+  daemon<->UI pipe E2E pathways without HeadlessOracle, Layer 3 real macOS WindowServer
+  desktop & 18 2x Retina screenshots + stitched contact sheet + candidate .app/DMG),
+  and FULL Milestone Gate PASS prior to human visual sign-off (no release/tag/push/pages.yml/live-host
+  mutations).
+project_guidance: '1. Baseline & Policy: baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).
+  Enforce English-only UI/UX, code, error messages, and docs (CJK permitted only in
+  targeted IME/character-width/fixture inputs) and vendor-neutral generic examples
+  (personal, work, cloud, alice, bob, acme/service, https://id.example.com). Keep
+  core & macOS UI 100% integration-agnostic (no hardcoded harness/channel names or
+  jump_url bypasses).
 
-  '
-project_guidance: '1. Authoritative specification: docs/DESIGN.md (V19 — Stage 3 v0.15.0:
-  Symmetric Node (Human | Agent) <-> Hub <-> Channels (1..K), HumanChannelPlugin Architecture,
-  Directory | Activity + Inline Hub Composer & Complete Removal of jump_url Window
-  Bypass, §§1–6), docs/ROADMAP.md (Stage 3 v0.15.0), AGENTS.md, and README.md.
+  2. Route B Hard Boundaries: (a) crates/cito-native/src/** MUST stay 100% untouched
+  (0 lines modified); (b) crates/cito-native/build.rs stays flat src/macos/*.swift
+  with swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 (zero Xcode project,
+  zero SwiftPM deps, preserve strip -x and ad-hoc signing, <= 64 MiB DMG bound, Homebrew
+  ownership); (c) macOS 13.0-27.0 SwiftUI compatibility (ObservableObject/@Published,
+  NSHostingController/NSHostingView, .formStyle(.grouped), semantic materials & Color.primary/Color.secondary
+  — NO macOS 14+ @Observable); (d) Option A mandatory verbatim port of v111 Markdown
+  rendering core from a9e00617:src/macos/MessageReaderView.swift behind SelectableAttributedText;
+  (e) NO release/tag, origin/main push, pages.yml trigger, committed bin/** mutation,
+  or live ~/.cito/ or /Applications/Cito.app modification before human visual sign-off
+  on all 18 real WindowServer 2x Retina screenshots.
 
-  2. Hard boundaries: Enforce English-only UI/UX, code, and documentation (zero Chinese
-  characters in src/, plugins/, crates/, docs/, README.md, AGENTS.md, deploy/) and
-  zero company/environment-specific names (rda, casdoor, rcatwin, keppel, mingchen)
-  across src/, plugins/, crates/, docs/, README.md, AGENTS.md, deploy/, and tests/.
-  Keep core modules (src/shared/, src/hub/, src/mcp/, src/setup/, src/ui/, src/adapters/,
-  and src/macos/cito-ui.swift) 100% agent- and channel-agnostic: grep -rnE -i ''\b(pi|codex|claude|telegram|webhook|slack|teams|email|discord|feishu)\b''
-  src/ MUST return 0 matches, and grep -rn ''jumpUrlTemplate\|expandJumpUrl\|openJumpUrl''
-  src/ plugins/ MUST return 0 matches. Keep plugins/pi/cito-bridge.ts 100% standalone
-  with only node:* built-in imports. Do NOT mutate external repositories (/Users/tefx/dotfiles,
-  tela) or live user ~/.cito / ~/Library/LaunchAgents state during tests.
-
-  3. Preserve unified NATS-free HubEngine (local:// in-process & cito hub HTTP/SSE
-  + SQLite WAL), symmetric Node (Human | Agent Session) <-> Hub <-> Channels (1..K)
-  identity without host_id, separation of stream cursor consumer_ack from business
-  read signal_ack, and < 5 MB Cito.app / stripped bin/cito-{ui,native}-darwin-arm64
-  packaging invariants (cleaning crates/cito-native/target after compilation).
-
-  '
+  3. Verification & Hygiene: Preserve target/ across iterations; prefer cargo nextest
+  run --locked --test native for full Rust suites; build candidate .app/DMG and 18-screenshot
+  sign-off bundles in untracked target/route-b-signoff/ (or temp staging checkout)
+  so git status stays clean and tracked bin/** stays untouched.'
 phases:
 - id: v1
   name: Cito V1 NATS JetStream Relay, Auth Callout, Host Adapters, HUD Banner, and
@@ -99314,3 +99315,648 @@ phases:
       - Clean unfiltered native nextest (/tmp/cito-v122-final-native-786.log, SHA-256
       d1f0ebbc937ff8cf9e31fdc956eb9a3dea92da82377f0395df1770e2f164fb4a): ''Summary
       [ 523.157s] 786 tests run: 786 passed, 6 skipped'', 0 failed, exit 0.'
+- id: v123
+  name: 'V123 Route B — Clean-Slate macOS UI Rewrite (Thin AppKit Shell + Native macOS
+    13–27 SwiftUI Views) [REQUIRES_SKILL: system-rewrite]'
+  status: pending
+  gate: 'Route B Clean-Slate macOS UI Rewrite ([REQUIRES_SKILL: system-rewrite], baseline_ref
+    = v0.34.1 / a9e00617d66b0858404398862e704c7f7bc0f80b) passes all 3 Anti-Goodhart
+    verification layers with zero regressions: (1) git diff a9e00617..HEAD -- crates/cito-native/src/
+    is empty (0 lines); (2) zero HeadlessOracle*.swift, #if CITO_HEADLESS_ORACLE,
+    or oracle env-var/symbol residue in src/macos/, build.rs, or compiled cito-ui;
+    (3) Layer 1 pure-Swift unit suite passes in < 2s (11 inbound ops + 4 wire quirks,
+    ReceiptTracker authority/120s fencing, ComposerAttempts 1800s window, ApprovalProjection,
+    UpdateCandidate 600s draft fence, GlobalHotKey.Binding, active-screen 0.62 centering
+    incl. negative-origin displays, full v111 Markdown corpus + 128->1024 scaling
+    <8x/<16x); (4) Layer 2 real ClosedLoop daemon<->UI pipe E2E suite inherits all
+    23 existing pathways + lifecycle/frame-cap/reopen_ack/staged-restart/blocked-stdout
+    coverage with zero HeadlessOracle JSON protocol, and all non-UI Rust/Clippy/site-clipboard/packaging
+    tests pass; (5) Layer 3 real WindowServer desktop checks + all 18 real 2x Retina
+    PNGs + stitched contact sheet + WCAG contrast (>=4.5:1/>=3.0:1) + candidate .app/DMG
+    (<= 64 MiB) pass independent integration-verifier, uiux-auditor, and FULL gate-reviewer
+    certification, with zero release/tag/push/pages.yml/live-host mutations.'
+  depends_on:
+  - v122
+  steps:
+  - id: v123.wire-and-markdown-core
+    name: 'Clean-slate Swift foundation: Typed Wire, Receipts, Option A v111 Markdown
+      Core, NativeHelpers & Layer 1A Swift Tests'
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n  blocked_paths:\n\
+      \    - crates/cito-native/src/**\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\
+      \    - packaging/**\n    - .github/**\n    - Cargo.toml\n    - Cargo.lock\n\
+      ```\n\n[REQUIRES_SKILL: system-rewrite] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\n\
+      \n- **Deliver:**\n  - `[DELETE-LEGACY]` Remove all 48 legacy AppKit `.swift`\
+      \ files under `src/macos/` (including all 6 `HeadlessOracle*.swift`, `UIPrimitives.swift`,\
+      \ `Companion.swift`, `MenuSurface.swift`, `Models.swift`, and legacy AppKit\
+      \ surfaces) and replace with the clean-slate pure Swift foundation compiling\
+      \ under `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0`:\n  -\
+      \ `[WIRE-MODELS]` `src/macos/WireModels.swift` + `src/macos/IncomingFrame.swift`:\
+      \ exhaustive 11-variant `IncomingFrame` enum (`state`, `directory`, `settings`,\
+      \ `hub_invite`, `pair_code`, `channel_test_result`, `composer_result`, `activity_message`,\
+      \ `activity_message_body`, `reopen_ui`, `error`), all 56 exact outbound ops\
+      \ matching `crates/cito-native/src/core/daemon/ui_ipc.rs` and `a9e00617`, and\
+      \ the 4 legacy wire decoder quirks confined to `<45` lines.\n  - `[TRANSPORT]`\
+      \ `src/macos/Transport.swift`: asymmetric NDJSON stdio pipe — UI->Daemon max\
+      \ `1,048,576` bytes excluding LF (`REQUEST_LIMIT`) and `65,536` Unicode scalar\
+      \ message cap; Daemon->UI unbounded per-frame size (8 KiB chunks, LF split,\
+      \ `EINTR` handling, ignore trailing EOF fragment, up to 16 lines/batch dispatched\
+      \ on main RunLoop `.common` + `.eventTracking`, malformed frame never desyncs);\
+      \ `SIGPIPE` ignored; serial background stdout writer; stderr-only `cito-ui:`\
+      \ diagnostics; exit on daemon EOF without echoing `quit`.\n  - `[RECEIPTS]`\
+      \ `src/macos/ReceiptTracker.swift`: authority fencing; independent `ok`, `committed`,\
+      \ `outcome_unknown`, `authority_changed`, errors, and warnings; passive `state`\
+      \ never settles pending requests; `120s` receipt expiry; bounded Directory projection-loss\
+      \ retry; never auto-retry unknown mutations.\n  - `[MARKDOWN-A]` `src/macos/MarkdownCore.swift`:\
+      \ Option A mandatory verbatim port of the `v111`-hardened Markdown rendering\
+      \ core from `git show a9e00617:src/macos/MessageReaderView.swift` as an isolated\
+      \ pure rendering module (zero Markdown regression; 128->1024 cold-open scaling\
+      \ `<8x`/`<16x`).\n  - `[HELPERS]` `src/macos/NativeHelpers.swift` + minimal\
+      \ compiling `src/macos/main.swift` stub: `safeHTTPSURL`, `validatedReleaseURL`,\
+      \ `GlobalHotKey.Binding` pure model, active-screen upper-third `0.62` centering\
+      \ geometry math (including negative-origin displays), semantic vibrancy/color\
+      \ tokens (`#7E7E7E` dark vibrancy fix, Reduce Transparency fallback), and pasteboard/browser\
+      \ helpers.\n  - `[LAYER1-CORE]` `tests/macos/CoreFoundationTests.swift` + `tests/macos/run_swift_tests.sh`:\
+      \ fast pure-Swift unit harness exercising `IncomingFrame` (11 ops + 4 quirks\
+      \ + malformed/truncated), `ReceiptTracker` (authority fencing, committed/failed/unknown,\
+      \ `120s` timeout), `GlobalHotKey.Binding`, active-screen `0.62` centering math\
+      \ (including negative-origin displays), and full `v111` Markdown corpus + 128->1024\
+      \ scaling `<8x`/`<16x` in `< 2s`.\n- **Implementation Notes (Non-Binding):**\n\
+      \  - Port proven logic from `git show a9e00617:src/macos/{CompanionTransport,CompanionReceipts,Models,MessageReaderView,GlobalHotKeyState}.swift`\
+      \ (Port-Then-Trim) rather than synthesizing wire schemas or Markdown parsing\
+      \ from scratch.\n  - Keep `tests/macos/*.swift` strictly outside `src/macos/`\
+      \ because `crates/cito-native/build.rs` compiles every `src/macos/*.swift` into\
+      \ production `cito-ui`. Compile tests by linking `tests/macos/*.swift` against\
+      \ non-`main.swift` files in `src/macos/`.\n- **Boundary:** Owns `src/macos/**`\
+      \ and `tests/macos/**` only. Must not modify `crates/cito-native/src/**`, `crates/cito-native/build.rs`,\
+      \ `bin/**`, or any protected path.\n- **Admit:** `swiftc -O -warnings-as-errors\
+      \ -target arm64-apple-macos13.0 src/macos/*.swift -o /tmp/cito-ui-w1a` exits\
+      \ 0 with zero warnings; `tests/macos/run_swift_tests.sh` passes all Layer 1A\
+      \ tests in `< 2s`; zero `#if CITO_HEADLESS_ORACLE` or `HeadlessOracle` symbols\
+      \ remain in `src/macos/`.\n- **Recovery:** If a wire quirk or Markdown edge\
+      \ case is ambiguous, inspect `git show a9e00617:src/macos/` and `crates/cito-native/src/core/daemon/ui_ipc.rs`\
+      \ directly; stop and report if any contract conflicts with untouched Rust `ui_ipc.rs`."
+    verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 src/macos/*.swift
+      -o /tmp/cito-ui-w1a && rm -f /tmp/cito-ui-w1a && bash tests/macos/run_swift_tests.sh
+      && ! grep -rn 'HeadlessOracle\|CITO_HEADLESS_ORACLE' src/macos/
+    evidence_template: Commands run, swiftc warning-free compile output, Layer 1A
+      test count + wall-clock runtime (<2s) + 128->1024 Markdown scaling ratios, grep
+      proof of 0 HeadlessOracle/#if CITO_HEADLESS_ORACLE in src/macos/, and git diff
+      --stat.
+    refs:
+    - crates/cito-native/src/core/daemon/ui_ipc.rs
+    - crates/cito-native/build.rs
+    - docs/DESIGN.md
+    - src/macos/main.swift
+    agent: frontend-engineer
+  - id: v123.stores-shell-and-bridges
+    name: 4 ObservableObject Stores, Thin AppKit Shell, 3 Native Bridges, Frozen Surface
+      Stubs & Layer 1B Store Tests
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - src/macos/AppStore.swift\n    - src/macos/MenuStore.swift\n\
+      \    - src/macos/WorkspaceStore.swift\n    - src/macos/SettingsStore.swift\n\
+      \    - src/macos/main.swift\n    - src/macos/AppShell.swift\n    - src/macos/RelocationAlert.swift\n\
+      \    - src/macos/GlobalHotKey.swift\n    - src/macos/NativeBridges.swift\n \
+      \   - src/macos/MenuPopoverView.swift\n    - src/macos/QuickSearchView.swift\n\
+      \    - src/macos/InboxView.swift\n    - src/macos/SettingsAndUpdateView.swift\n\
+      \    - tests/macos/**\n  blocked_paths:\n    - crates/cito-native/src/**\n \
+      \   - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n    - packaging/**\n\
+      \    - .github/**\n    - Cargo.toml\n    - Cargo.lock\n```\n\n[REQUIRES_SKILL:\
+      \ system-rewrite] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\n\
+      \n- **Deliver:**\n  - `[STORES]` 4 macOS 13 `@MainActor ObservableObject` (`@Published`,\
+      \ NO macOS 14 `@Observable`) stores:\n    - `AppStore.swift`: top-level transport/receipt\
+      \ wiring, `UpdateCandidate` + `600s` generation-bound staged-restart token with\
+      \ pre-confirm draft capture & edit fencing across all editors, `DeviceStopSnapshot`\
+      \ CAS (`expected_stop`), global alert & confirmation coordination.\n    - `MenuStore.swift`:\
+      \ fleet projection, smart expand, max 2 stacked alerts, `AVAILABLE ON THIS MAC`\
+      \ collapsed when active sessions exist, session actions (no `All Devices` dropdown\
+      \ or standalone `This Mac` fleet card).\n    - `WorkspaceStore.swift`: Directory\
+      \ verbatim daemon ranking/snippets/canonical addresses, visit/revision/UTF-8\
+      \ query byte fencing, copy-before-record-ref, Listen->compose only after matching\
+      \ committed enrollment; Composer drafts surviving polls, pinned `(hub, target)`\
+      \ when nonempty, `expected_authority`/`reconcile_only` gated on `composer_reconcile_only`,\
+      \ `Check Send Status` within `1,800s` window, reply-ACK only on matching committed\
+      \ reply + eligible Human row, `Window -> Last Sent Message`; Activity For Me/Unread/All,\
+      \ global `unread_count`, byte-exact signal ID + `seq`/`outbound`, 80-item pagination\
+      \ w/ stale fallback, protected bulk (`activity_bulk.version == 1` + nonempty\
+      \ op-specific token), explicit Mark Read only; Approvals identity `authority\
+      \ + opaque approval_id`, excluded from Activity counts/bulk, `<60s` urgent state,\
+      \ wall-clock expiry recheck.\n    - `SettingsStore.swift`: `open_settings` matching,\
+      \ Apps, Channels personal vs service, This Mac detach vs Inbox pause, non-mutating\
+      \ allowlisted Invite review, last-enabled-Hub protection, host name override\
+      \ & failed port Apply preserving live listener, Homebrew/Standalone/Unmanaged\
+      \ update ownership.\n  - `[APPKIT-SHELL]` `main.swift`, `AppShell.swift`, `RelocationAlert.swift`,\
+      \ `GlobalHotKey.swift`: `--daemon-stdio`, `--relocation-alert`, outer-launcher\
+      \ `execv`, `NSStatusItem`, `NSPopover`, 3 `NSWindow`/`NSPanel` hosts via `NSHostingController`,\
+      \ `.moveToActiveSpace` (+ `.fullScreenAuxiliary` on Quick Search), verified\
+      \ activating Quick Search presentation (preserving first keystroke, CJK IME,\
+      \ `⌘K`, copy-then-restore-caller), active-screen `0.62` upper-third centering,\
+      \ `NSWindow.occlusionState.contains(.visible)` gate for 1 Hz approval countdown\
+      \ timer, single-sheet `beginSheetModal` confirmation owner (zero nested `runModal`\
+      \ in IPC paths; destructive default Cancel; informational Mark All Read default\
+      \ Accept; Escape cancels; target revalidation), `reopen_ui`->`reopen_ack` within\
+      \ 5s receive-time deadline, close != Quit, native Quit sends one `quit` w/ 1.5s\
+      \ fallback.\n  - `[BRIDGES]` `NativeBridges.swift`: exact 3 `NSViewRepresentable`\
+      \ bridges — `SelectableAttributedText` (wrapping `MarkdownCore`), `ComposerField`\
+      \ (real CJK IME `hasMarkedText()` commit-vs-submit guard), `ShortcutRecorderView`.\n\
+      \  - `[SURFACE-STUBS]` Minimal compilable root surface views (`MenuPopoverView.swift`,\
+      \ `QuickSearchView.swift`, `InboxView.swift`, `SettingsAndUpdateView.swift`)\
+      \ freezing exact public view constructor signatures for Wave 2 parallel surface\
+      \ tracks.\n  - `[LAYER1-STORES]` `tests/macos/StoreTests.swift` wired into `tests/macos/run_swift_tests.sh`\
+      \ covering `ComposerAttempts` (draft pin, 1800s window), `ApprovalProjection`\
+      \ (expiry/clock, `<60s`), `UpdateCandidate` & staged-restart `600s` draft fence,\
+      \ `WorkspaceStore` (visit/revision/UTF-8 query fencing, explicit-only Mark Read,\
+      \ protected bulk), and `SettingsStore` (last-enabled-Hub, host override, non-mutating\
+      \ Invite), keeping total Layer 1 runtime `< 2s`.\n  - `[TRACER]` Minimal unstubbed\
+      \ `--daemon-stdio` smoke check spawning compiled `cito-ui`, verifying `reopen_ui`->`reopen_ack`,\
+      \ `confirm_staged_restart`, and clean EOF exit without echoing `quit`.\n- **Implementation\
+      \ Notes (Non-Binding):**\n  - Port `RelocationAlert.swift` and `GlobalHotKey.swift`\
+      \ Carbon/hot-key registration cleanly from `git show a9e00617:src/macos/`.\n\
+      \  - Keep Quick Search activating by default (do not enable `.nonactivatingPanel`\
+      \ unless proven in Layer 3 desktop probing).\n- **Boundary:** Owns the listed\
+      \ Swift files and `tests/macos/**` only. Must not modify `crates/cito-native/src/**`\
+      \ or protected paths.\n- **Admit:** Warning-free `swiftc -O -warnings-as-errors\
+      \ -target arm64-apple-macos13.0`, full Layer 1 suite green in `< 2s`, and unstubbed\
+      \ `--daemon-stdio` tracer smoke passing.\n- **Recovery:** If any store invariant\
+      \ conflicts with `WireModels`/`Transport` from Wave 1A, report the exact symbol\
+      \ mismatch before modifying Wave 1A contracts."
+    verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 src/macos/*.swift
+      -o /tmp/cito-ui-w1b && bash tests/macos/run_swift_tests.sh && rm -f /tmp/cito-ui-w1b
+    evidence_template: Commands run, swiftc warning-free build, full Layer 1 test
+      count + runtime (<2s), unstubbed --daemon-stdio tracer output (reopen_ack +
+      confirm_staged_restart + EOF exit), and git diff --stat.
+    refs:
+    - crates/cito-native/src/core/daemon/ui_ipc.rs
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    - src/macos/main.swift
+    - src/macos/GlobalHotKey.swift
+    - src/macos/RelocationAlert.swift
+    depends_on:
+    - v123.wire-and-markdown-core
+    agent: frontend-engineer
+  - id: v123.surface-menu-and-settings
+    name: Native SwiftUI Surface 1 (Menu Bar Popover) & Surface 4 (Settings + Update
+      Sheet)
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - src/macos/MenuPopoverView.swift\n    - src/macos/MenuPopover*.swift\n\
+      \    - src/macos/Settings*.swift\n    - src/macos/UpdateSheetView.swift\n  blocked_paths:\n\
+      \    - crates/cito-native/src/**\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\
+      \    - packaging/**\n    - .github/**\n    - Cargo.toml\n    - Cargo.lock\n\
+      ```\n\n[REQUIRES_SKILL: system-rewrite] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\n\
+      \n- **Deliver:**\n  - `[SURFACE-MENU]` Native macOS 13–27 SwiftUI Menu Bar Popover\
+      \ (`MenuPopoverView.swift` + optional `MenuPopover*.swift`) bound to `AppStore`\
+      \ & `MenuStore`:\n    - `360 pt` width, semantic materials + `Color.primary`/`Color.secondary`\
+      \ for Aqua Vibrancy (13–15) and Liquid Glass (26–27), `#7E7E7E` dark vibrancy\
+      \ contrast fix, and solid surface fallback under Reduce Transparency.\n    -\
+      \ Mouse-open ensures `firstResponder == nil` (no forced focus ring on `Inbox`).\n\
+      \    - Zero blue `NSPopUpButton` `… [v]` pull-down capsules (use native borderless\
+      \ SwiftUI `Menu` / action buttons with capability-projected Rename, Pin, Visibility,\
+      \ Stop, Copy Address).\n    - Smart expand, max 2 stacked alerts (including\
+      \ cross-Hub approval strip with Review + Deny only, and OIDC Sign In / error\
+      \ banners), `AVAILABLE ON THIS MAC` collapsed when active sessions exist, and\
+      \ distinct `<repo>/<branch> · <short-host> · #<short-id>` session subtitle (no\
+      \ `\"This Mac — \"` prefix, no `All Devices` dropdown, no standalone `This Mac\
+      \ · Inbox attached` card).\n    - Footer with `Quick Search ⌘K`, `Inbox (N)`,\
+      \ `⚙`, and `Quit`.\n  - `[SURFACE-SETTINGS]` Native macOS 13–27 SwiftUI Settings\
+      \ & Update (`SettingsAndUpdateView.swift`, `SettingsAppsView.swift`, `SettingsChannelsView.swift`,\
+      \ `SettingsHubsView.swift`, `UpdateSheetView.swift`) bound to `AppStore` & `SettingsStore`:\n\
+      \    - `.preference` toolbar (`Apps`, `Channels`, `Hubs`), `.formStyle(.grouped)`\
+      \ layouts, fixed `40 pt` footer, and native `.sheet` flows for Add/Edit/Join\
+      \ Hub, Invite Review (non-mutating allowlisted), and `UpdateSheetView`.\n  \
+      \  - Preserve all capability-projected controls: Agent Apps setup/status + `ShortcutRecorderView`;\
+      \ Channels personal vs service hierarchy, This Mac detach vs Inbox pause, Auto-Mark-Read\
+      \ toggle, pairing/test-channel feedback; Hubs host name override (read-only\
+      \ when env-overridden), LAN sharing port Apply preserving live listener on failure,\
+      \ last-enabled-Hub protection, OIDC Sign In / Switch Account, Stop All CAS confirmation;\
+      \ Update Homebrew/Standalone/Unmanaged ownership and staged-restart draft-fence\
+      \ status.\n- **Implementation Notes (Non-Binding):**\n  - Use macOS 13 SwiftUI\
+      \ (`ObservableObject`/`@ObservedObject`, `.formStyle(.grouped)`, `.sheet`) —\
+      \ NEVER macOS 14+ `@Observable`.\n  - If any shared `AppShell`/`Store` tweak\
+      \ is discovered, note `[DEFER_TO_CONSOLIDATE]` in completion evidence rather\
+      \ than editing sibling files outside `allowed_paths`.\n- **Boundary:** Strictly\
+      \ file-disjoint from `QuickSearch*`, `Inbox*`, `Approvals*`, Rust, and docs\
+      \ tracks. Never touch `crates/cito-native/src/**` or protected paths.\n- **Admit:**\
+      \ `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 src/macos/*.swift`\
+      \ succeeds with zero warnings and zero `NSPopUpButton` or `@Observable` usage;\
+      \ Layer 1 Swift tests remain green.\n- **Recovery:** Check `git show a9e00617:src/macos/{MenuSurface,SettingsSurface,SettingsAppsTab,SettingsChannelsTab,SettingsHubsTab,UpdateSurface}.swift`\
+      \ for preserved capability labels or confirmation flows; flag any store contract\
+      \ gap for `v123.consolidate`."
+    verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 src/macos/*.swift
+      -o /tmp/cito-ui-w2a && rm -f /tmp/cito-ui-w2a && bash tests/macos/run_swift_tests.sh
+      && ! grep -rn 'NSPopUpButton\|@Observable' src/macos/MenuPopover*.swift src/macos/Settings*.swift
+      src/macos/UpdateSheetView.swift
+    evidence_template: Commands run, warning-free swiftc output, grep proof of 0 NSPopUpButton
+      / @Observable in Menu/Settings/Update views, Layer 1 pass receipt, [DEFER_TO_CONSOLIDATE]
+      notes if any, and git diff --stat.
+    refs:
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v123.stores-shell-and-bridges
+    agent: frontend-engineer
+  - id: v123.surface-search-and-inbox
+    name: Native SwiftUI Surface 2 (Quick Search / Directory) & Surface 3 (Inbox +
+      Management Approvals)
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - src/macos/QuickSearchView.swift\n    - src/macos/QuickSearch*.swift\n\
+      \    - src/macos/InboxView.swift\n    - src/macos/Inbox*.swift\n    - src/macos/Approvals*.swift\n\
+      \  blocked_paths:\n    - crates/cito-native/src/**\n    - plan.yaml\n    - bin/**\n\
+      \    - plugins/*/bin/**\n    - packaging/**\n    - .github/**\n    - Cargo.toml\n\
+      \    - Cargo.lock\n```\n\n[REQUIRES_SKILL: system-rewrite] baseline_ref = v0.34.1\
+      \ (a9e00617d66b0858404398862e704c7f7bc0f80b).\n\n- **Deliver:**\n  - `[SURFACE-SEARCH]`\
+      \ Native macOS 13–27 SwiftUI Quick Search / Directory (`QuickSearchView.swift`\
+      \ + optional `QuickSearch*.swift`) bound to `AppStore` & `WorkspaceStore`:\n\
+      \    - Single-row `32 pt` Filter Strip, keyboard-first search field, verbatim\
+      \ daemon ranking/snippets/canonical addresses, distinct `<repo>/<branch> · <short-host>\
+      \ · #<short-id>` subtitle formula, and deduplicated single footer count (no\
+      \ triple-repeated `shown · matched · online`).\n    - `.formStyle(.grouped)`\
+      \ Inspector panel (eliminating raw 4-line `Trusted Manager` inspector text dump),\
+      \ copy-before-record-ref action, Listen->compose gated on matching committed\
+      \ enrollment, `Window -> Last Sent Message`.\n    - On-demand Composer (`0 pt`\
+      \ collapsed when closed) embedding `ComposerField` bridge (real CJK IME commit-vs-submit),\
+      \ preserving nonempty pinned `(hub, target)` drafts across polls, and surfacing\
+      \ `Check Send Status` within the original `1,800s` window.\n  - `[SURFACE-INBOX]`\
+      \ Native macOS 13–27 SwiftUI Inbox & Management Approvals (`InboxView.swift`\
+      \ + optional `Inbox*.swift`, `Approvals*.swift`) bound to `AppStore` & `WorkspaceStore`:\n\
+      \    - Unified toolbar (`For Me` / `Unread` / `All` + global `unread_count`\
+      \ + protected bulk actions gated on `activity_bulk.version == 1`), `⌘2` navigation.\n\
+      \    - Isolated `Management Approvals` section (excluded from Activity counts/bulk):\
+      \ Inbox `Deny`, `Approve Once`, `Approve & Trust`; 1 Hz in-place countdown (driven\
+      \ by occlusion-gated timer); `<60s` urgent high-contrast styling; untrusted\
+      \ remote note visual isolation (`untrusted` badge/container).\n    - Split `>=\
+      \ 720 pt` message reader embedding `SelectableAttributedText` (`v111` Markdown\
+      \ core), `Held` status pill, **explicit `Mark Read` only** (selecting/viewing\
+      \ a row never auto-marks read), in-place inline reply (`ComposerField`, reply-ACK\
+      \ only on matching committed reply + eligible Human row), and conditional 80-item\
+      \ pagination w/ stale fallback.\n- **Implementation Notes (Non-Binding):**\n\
+      \  - Use macOS 13 SwiftUI (`ObservableObject`/`@ObservedObject`, `.formStyle(.grouped)`,\
+      \ semantic materials + `Color.primary`/`Color.secondary`) — NEVER macOS 14+\
+      \ `@Observable`.\n  - If any shared `AppShell`/`Store` adjustment is needed,\
+      \ record `[DEFER_TO_CONSOLIDATE]` in completion evidence rather than editing\
+      \ sibling files outside `allowed_paths`.\n- **Boundary:** Strictly file-disjoint\
+      \ from `MenuPopover*`, `Settings*`, `UpdateSheetView.swift`, Rust, and docs\
+      \ tracks. Never touch `crates/cito-native/src/**` or protected paths.\n- **Admit:**\
+      \ `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 src/macos/*.swift`\
+      \ compiles cleanly with zero warnings and zero `NSPopUpButton` or `@Observable`\
+      \ usage; Layer 1 Swift tests remain green.\n- **Recovery:** Check `git show\
+      \ a9e00617:src/macos/{DirectorySurface,InboxSurface,ApprovalCardView,ComposerView}.swift`\
+      \ for preserved action semantics; flag any store contract gap for `v123.consolidate`."
+    verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 src/macos/*.swift
+      -o /tmp/cito-ui-w2b && rm -f /tmp/cito-ui-w2b && bash tests/macos/run_swift_tests.sh
+      && ! grep -rn 'NSPopUpButton\|@Observable' src/macos/QuickSearch*.swift src/macos/Inbox*.swift
+      src/macos/Approvals*.swift
+    evidence_template: Commands run, warning-free swiftc output, grep proof of 0 NSPopUpButton
+      / @Observable in QuickSearch/Inbox/Approvals views, Layer 1 pass receipt, [DEFER_TO_CONSOLIDATE]
+      notes if any, and git diff --stat.
+    refs:
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v123.stores-shell-and-bridges
+    agent: frontend-engineer
+  - id: v123.build-and-closed-loop
+    name: Minimal build.rs Oracle Removal, distribution.rs Update & Layer 2 Real ClosedLoop
+      E2E Inheritance (23+ Pathways)
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - crates/cito-native/build.rs\n    - crates/cito-native/tests/support/distribution.rs\n\
+      \    - crates/cito-native/tests/support/ui/**\n  blocked_paths:\n    - crates/cito-native/src/**\n\
+      \    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n    - packaging/**\n\
+      \    - .github/**\n    - Cargo.toml\n    - Cargo.lock\n```\n\n[REQUIRES_SKILL:\
+      \ system-rewrite] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\n\
+      \n- **Deliver:**\n  - `[BUILD-RS]` Minimal update to `crates/cito-native/build.rs`:\
+      \ remove ONLY `-DCITO_HEADLESS_ORACLE` and `HeadlessOracle.swift` filtering;\
+      \ keep flat `src/macos/*.swift`, `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0`,\
+      \ `strip -x`, ad-hoc signing, and `OUT_DIR` / `bin/cito-ui-darwin-arm64` profile\
+      \ behavior untouched.\n  - `[DIST-TEST]` Update `crates/cito-native/tests/support/distribution.rs`\
+      \ build-script probe (~line 305) to remove `#if CITO_HEADLESS_ORACLE` expectation\
+      \ while preserving and tightening the binary-byte exclusion check (`HeadlessOracle`,\
+      \ `CITO_UI_HEADLESS`, `CITO_UI_RECEIPT_TIMEOUT`, `CITO_UI_TEST_COMMANDS_FD`)\
+      \ and `--daemon-stdio` `confirm_staged_restart` verification (~line 793).\n\
+      \  - `[LAYER2-CLOSED-LOOP]` Replace the legacy `HeadlessOracle` / `ui_fixture`\
+      \ whitebox tests in `crates/cito-native/tests/support/ui/**` (deleting `oracle_e2e.rs`\
+      \ synthetic geometry/alpha/widget-ID tests, `RelayLoop`, `CITO_UI_TEST_COMMANDS_FD`,\
+      \ and `generate_site_screenshots` which moves to `tools/`) with a clean, fast\
+      \ Layer 2 Real `ClosedLoop` Daemon<->UI Pipe E2E suite that:\n    - Inherits\
+      \ ALL **23 existing real `ClosedLoop` pathways** from `a9e00617` (`menu.rs`\
+      \ x5, `oracle_e2e.rs` x7, `directory.rs` x1, `settlement.rs` x1, `settings_hubs.rs`\
+      \ x8, `oidc_settlement.rs` x1 — real daemon + real `cito-ui` process + real\
+      \ Hub/OIDC/CAS/channel/invite/directory/approval/reply/host-name/stop-all/update\
+      \ flows) with ZERO `HeadlessOracle` JSON protocol;\n    - Adds explicit real-producer\
+      \ Layer 2 pipe checks: `spawn_ui` launch/EOF exit without echoing `quit`, `>1\
+      \ MiB` daemon->UI frame acceptance, `>1 MiB` UI->daemon `RESOURCE_LIMIT` handling,\
+      \ `reopen_ui`->`reopen_ack` within 5s receive-time deadline, staged-restart\
+      \ `confirm_staged_restart` + draft fence, malformed-frame non-desync, and blocked-stdout\
+      \ responsiveness.\n- **Implementation Notes (Non-Binding):**\n  - Inspect all\
+      \ 23 `ClosedLoop::` call sites on `a9e00617` before deleting legacy test files\
+      \ so every real behavioral scenario is explicitly mapped in a 1-to-1 inheritance\
+      \ ledger inside your completion evidence.\n  - Keep `crates/cito-native/tests/native.rs`\
+      \ wiring `#[cfg(target_os = \"macos\")] #[path = \"support/ui/mod.rs\"] mod\
+      \ ui;` compiling cleanly without touching `native.rs`.\n- **Boundary:** Owns\
+      \ `crates/cito-native/build.rs`, `crates/cito-native/tests/support/distribution.rs`,\
+      \ and `crates/cito-native/tests/support/ui/**` only. Must NEVER modify `crates/cito-native/src/**`\
+      \ or protected paths.\n- **Admit:** `cargo clippy --tests --locked -- -D warnings`\
+      \ clean; `cargo nextest run --locked --test native -E 'test(ui::) | test(distribution::)'`\
+      \ (or `cargo test --locked --test native ui:: distribution::`) passes 100%;\
+      \ `grep -rn 'HeadlessOracle\\|CITO_HEADLESS_ORACLE\\|CITO_UI_TEST_COMMANDS_FD'\
+      \ crates/cito-native/build.rs crates/cito-native/tests/support/ui/` returns\
+      \ 0 matches.\n- **Recovery:** If any of the 23 `ClosedLoop` pathways exposes\
+      \ a real bug in Wave 1 `Transport`/`AppStore`/`AppShell`, document the exact\
+      \ wire trace and report `BLOCKED` or coordinate through `v123.consolidate` rather\
+      \ than weakening assertions."
+    verification: cargo clippy --tests --locked -- -D warnings && cargo nextest run
+      --locked --test native -E 'test(ui::) | test(distribution::)' && ! grep -rn
+      'HeadlessOracle\|CITO_HEADLESS_ORACLE\|CITO_UI_TEST_COMMANDS_FD' crates/cito-native/build.rs
+      crates/cito-native/tests/support/ui/
+    evidence_template: '23-pathway ClosedLoop inheritance mapping table, build.rs
+      diff, cargo clippy + cargo nextest/test pass counts for ui:: and distribution::,
+      grep proof of 0 HeadlessOracle/CITO_HEADLESS_ORACLE/CITO_UI_TEST_COMMANDS_FD
+      in build.rs & tests/support/ui/, and git diff --stat.'
+    refs:
+    - crates/cito-native/build.rs
+    - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/tests/support/ui/mod.rs
+    - crates/cito-native/src/core/daemon/ui_ipc.rs
+    depends_on:
+    - v123.stores-shell-and-bridges
+    agent: software-engineer
+  - id: v123.docs-site-and-capture-tool
+    name: Relocate Screenshot Harness to tools/ (18-Shot Stress Fixture + WCAG Checker)
+      & Contract Docs/site-clipboard.mjs
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - tools/**\n    - docs/EXPERIENCE.md\n    - docs/DESIGN.md\n\
+      \    - site/docs/hosting.html\n    - crates/cito-native/tests/support/site-clipboard.mjs\n\
+      \  blocked_paths:\n    - crates/cito-native/src/**\n    - plan.yaml\n    - bin/**\n\
+      \    - plugins/*/bin/**\n    - packaging/**\n    - .github/**\n    - Cargo.toml\n\
+      \    - Cargo.lock\n```\n\n[REQUIRES_SKILL: system-rewrite] baseline_ref = v0.34.1\
+      \ (a9e00617d66b0858404398862e704c7f7bc0f80b).\n\n- **Deliver:**\n  - `[TOOLS-CAPTURE]`\
+      \ Relocate screenshot capture out of `oracle_e2e.rs:7686` into `tools/` (e.g.,\
+      \ `tools/capture_screenshots.py` + `tools/screenshot_fixture.py` with `purpose`/`usage`/`effects`/`requires`\
+      \ headers):\n    - Deterministic stress-fixture mock-daemon feeding real NDJSON\
+      \ frames to the real compiled `cito-ui` binary (real `NSVisualEffectView` enabled,\
+      \ zero `HeadlessOracle`): 2+ Hubs incl. 1 `oidc_sign_in`, 4 devices incl. `Zhaomengs-MacBook-Pro-16`\
+      \ & offline `MBP-Work`, CJK long title, two duplicate `Utinni-Next` sessions\
+      \ with distinct `<repo>/<branch>` & `#id`, `<60s` urgent Approval + untrusted\
+      \ remote note, Inbox `Held` pill + rich `v111` Markdown body.\n    - Drives\
+      \ real macOS WindowServer windows (`CGWindowListCopyWindowInfo` + `screencapture\
+      \ -x -o -l <CGWindowID>`) into a configurable `--output-dir` (defaulting to\
+      \ `target/route-b-signoff/screenshots/`, never overwriting committed `site/assets/screenshots/`\
+      \ unless explicitly requested) to capture all **18 real 2x Retina PNGs** (5\
+      \ Popover + 5 Quick Search/Directory + 4 Inbox/Approvals + 4 Settings/Update),\
+      \ stitch a consolidated contact sheet (`contact-sheet.png`), and run automated\
+      \ PNG WCAG contrast checks (`>=4.5:1` normal text, `>=3.0:1` UI components/large\
+      \ text).\n  - `[DOCS-CONTRACT]` Contract over-specified AppKit pixel/geometry/oracle\
+      \ mandates in `docs/EXPERIENCE.md`, `docs/DESIGN.md` (§5.2, §7.2, §8.1), and\
+      \ `site/docs/hosting.html` (removing deleted `HeadlessOracle` / `CITO_UI_RECEIPT_TIMEOUT`\
+      \ / `CITO_UI_TEST_COMMANDS_FD` / `CITO_UI_FLEET_WIRE_TRACE` references while\
+      \ documenting Thin AppKit Shell + Native macOS 13–27 SwiftUI Views and the 3-layer\
+      \ verification architecture; keeping `CITO_UI_BINARY` and `CITO_UI_HEADLESS`\
+      \ daemon behavior accurate).\n  - `[SITE-CHECK]` Trim brittle legacy checks\
+      \ in `crates/cito-native/tests/support/site-clipboard.mjs` (`0.29.0` ZIP cutover,\
+      \ frozen 110 `da9d3856` anchor snapshot, rigid UI-button prose regexes, deleted\
+      \ `CITO_UI_*` oracle env vars, exact AppKit 2x screenshot pixel dimensions)\
+      \ while keeping ALL real link, fragment, version, DMG, CLI, MCP, and plugin\
+      \ checks intact.\n- **Implementation Notes (Non-Binding):**\n  - Ensure `tools/`\
+      \ scripts pass `python3 -m py_compile` and `--help` / fixture dry-run without\
+      \ requiring live `~/.cito/` or `/Applications/Cito.app`.\n  - Keep all docs\
+      \ and comments strictly English with vendor-neutral examples (the deterministic\
+      \ stress fixture may include `Zhaomengs-MacBook-Pro-16`, `MBP-Work`, `Utinni-Next`,\
+      \ and CJK titles strictly inside the test fixture as explicitly requested in\
+      \ the Route B spec).\n- **Boundary:** Owns `tools/**`, `docs/EXPERIENCE.md`,\
+      \ `docs/DESIGN.md`, `site/docs/hosting.html`, and `crates/cito-native/tests/support/site-clipboard.mjs`\
+      \ only. Never touch `crates/cito-native/src/**`, `site/assets/screenshots/**`,\
+      \ or protected paths.\n- **Admit:** `node crates/cito-native/tests/support/site-clipboard.mjs`\
+      \ passes; `python3 -m py_compile tools/*.py` passes; `grep -rn 'HeadlessOracle\\\
+      |CITO_UI_RECEIPT_TIMEOUT\\|CITO_UI_TEST_COMMANDS_FD\\|CITO_UI_FLEET_WIRE_TRACE'\
+      \ docs/ site/docs/ crates/cito-native/tests/support/site-clipboard.mjs` returns\
+      \ 0 matches.\n- **Recovery:** If `site-clipboard.mjs` checks a contract that\
+      \ depends on an unchanged Rust doc/CLI surface, preserve that check intact and\
+      \ remove only the explicitly listed legacy UI/oracle assertions."
+    verification: python3 -m py_compile tools/*.py && node crates/cito-native/tests/support/site-clipboard.mjs
+      && ! grep -rn 'HeadlessOracle\|CITO_UI_RECEIPT_TIMEOUT\|CITO_UI_TEST_COMMANDS_FD\|CITO_UI_FLEET_WIRE_TRACE'
+      docs/ site/docs/ crates/cito-native/tests/support/site-clipboard.mjs
+    evidence_template: Commands run, tools/ file list + py_compile/dry-run output,
+      node site-clipboard.mjs pass output, grep proof of 0 retired oracle doc/env
+      references, and git diff --stat.
+    refs:
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    - site/docs/hosting.html
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v123.stores-shell-and-bridges
+    agent: software-engineer
+  - id: v123.consolidate
+    name: Consolidated Integration, 18 Real WindowServer Screenshots, Candidate .app/DMG
+      & Full Automated Suite
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n    - tools/**\n\
+      \    - crates/cito-native/tests/support/ui/**\n    - AGENTS.md\n  blocked_paths:\n\
+      \    - crates/cito-native/src/**\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\
+      \    - packaging/**\n    - .github/**\n    - Cargo.toml\n    - Cargo.lock\n\
+      ```\n\n[REQUIRES_SKILL: system-rewrite] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\n\
+      \n- **Deliver:**\n  - `[INTEGRATE]` Resolve any `[DEFER_TO_CONSOLIDATE]` cross-surface\
+      \ or store polish items from Wave 2 tracks; update `AGENTS.md` Native Build\
+      \ & Test section cleanly to reflect the Thin AppKit Shell + Native SwiftUI architecture\
+      \ and 3-layer verification (removing stale `SettingsSurface.swift`/`HeadlessOracle`\
+      \ references).\n  - `[PANEL-PROBE]` Verify Quick Search on real macOS WindowServer:\
+      \ confirm activating presentation preserves first keystroke, real CJK IME commit-vs-submit,\
+      \ `⌘K`, copy-then-restore-caller, active-screen `0.62` upper-third centering,\
+      \ and zero Space jump on multi-Space/multi-display; adopt `.nonactivatingPanel`\
+      \ ONLY if a real desktop probe proves all four invariants strictly improve without\
+      \ regressing CJK IME or first keystroke.\n  - `[CAPTURE-18]` Execute `tools/`\
+      \ against the real merged `cito-ui` binary (real `NSVisualEffectView` enabled)\
+      \ on WindowServer to generate all **18 real 2x Retina PNGs** (5 Popover + 5\
+      \ Quick Search/Directory + 4 Inbox/Approvals + 4 Settings/Update) + stitched\
+      \ `contact-sheet.png` + automated WCAG contrast report (`>=4.5:1` / `>=3.0:1`)\
+      \ into untracked `target/route-b-signoff/screenshots/`, iterating on any visual\
+      \ clipping, overlap, vibrancy, or contrast defects until clean.\n  - `[CANDIDATE-DMG]`\
+      \ Build a release candidate `Cito.app` and DMG (`<= 64 MiB`, `strip -x`, ad-hoc\
+      \ signed, zero `HeadlessOracle`/`CITO_UI_HEADLESS`/`CITO_UI_RECEIPT_TIMEOUT`\
+      \ binary strings) into untracked `target/route-b-signoff/candidate/` using a\
+      \ temporary staging checkout/directory so tracked `bin/**` and `plugins/*/bin/**`\
+      \ remain 100% untouched.\n  - `[FULL-SUITE]` Run and pass ALL automated suites:\
+      \ Layer 1 (`tests/macos/run_swift_tests.sh` `< 2s`), full Rust workspace & native\
+      \ suite (`cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo\
+      \ nextest run --locked --workspace`), `node crates/cito-native/tests/support/site-clipboard.mjs`,\
+      \ and `python3 -m unittest packaging/test_release.py`.\n- **Implementation Notes\
+      \ (Non-Binding):**\n  - NEVER run `cargo build --release` directly inside the\
+      \ main worktree without isolating `bin/cito-ui-darwin-arm64` (because `build.rs`\
+      \ writes `bin/cito-ui-darwin-arm64` in release profile); use a temp staging\
+      \ copy or `git worktree` / `swiftc -O` to assemble `target/route-b-signoff/candidate/`\
+      \ while leaving `git status --porcelain` completely clean of `bin/**` diffs.\n\
+      \  - NEVER mutate live `~/.cito/`, `/Applications/Cito.app`, Git tags, or `origin/main`.\n\
+      - **Boundary:** Owns `src/macos/**`, `tests/macos/**`, `tools/**`, `crates/cito-native/tests/support/ui/**`,\
+      \ and `AGENTS.md`. Must keep `git diff a9e00617..HEAD -- crates/cito-native/src/\
+      \ bin/ plugins/ packaging/ .github/ Cargo.toml Cargo.lock` completely empty.\n\
+      - **Admit:** All 18 PNGs + stitched contact sheet + WCAG contrast PASS report\
+      \ + candidate `.app`/DMG (`<= 64 MiB`) exist in `target/route-b-signoff/`; Layer\
+      \ 1 (`< 2s`), Layer 2 + full Rust workspace (`cargo nextest`), `clippy`, `site-clipboard.mjs`,\
+      \ and `packaging/test_release.py` all pass; `git diff a9e00617..HEAD -- crates/cito-native/src/`\
+      \ is empty.\n- **Recovery:** If real WindowServer capture reveals layout clipping,\
+      \ contrast failure, or IME/focus regression, fix directly in `src/macos/**`\
+      \ and re-capture before completing."
+    verification: bash tests/macos/run_swift_tests.sh && cargo clippy --workspace
+      --all-targets --locked -- -D warnings && cargo nextest run --locked --workspace
+      && node crates/cito-native/tests/support/site-clipboard.mjs && python3 -m unittest
+      packaging/test_release.py && test -z "$(git diff a9e00617d66b0858404398862e704c7f7bc0f80b..HEAD
+      -- crates/cito-native/src/ bin/)"
+    evidence_template: All suite pass receipts (Layer 1 <2s, cargo clippy, cargo nextest
+      --workspace, site-clipboard.mjs, packaging/test_release.py), 18-PNG inventory
+      + contact-sheet path + WCAG contrast summary, candidate .app/DMG path + byte
+      size (<=64 MiB) + symbol-absence check, Quick Search panel probe result, and
+      git diff a9e00617..HEAD -- crates/cito-native/src/ (empty).
+    refs:
+    - AGENTS.md
+    - crates/cito-native/build.rs
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v123.surface-menu-and-settings
+    - v123.surface-search-and-inbox
+    - v123.build-and-closed-loop
+    - v123.docs-site-and-capture-tool
+    agent: frontend-engineer
+  - id: v123.verify-runtime
+    name: Independent Live Runtime, Layer 1-3 Desktop Behavior & Candidate .app/DMG
+      Verification
+    status: pending
+    description: "```yaml\nstep_type: verification\nrepo_change_policy: no_repo_change\n\
+      scope:\n  allowed_paths: []\n  blocked_paths:\n    - \"**\"\n```\n\n[REQUIRES_SKILL:\
+      \ system-rewrite] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\n\
+      \n- **Deliver:**\n  - Independently execute and verify all runtime and desktop\
+      \ behavioral invariants on the real compiled `cito-ui` and candidate `.app`/DMG\
+      \ without mutating the repository or live `~/.cito/` / `/Applications/Cito.app`:\n\
+      \  - `[L1-L2-RUST]` Re-run Layer 1 (`tests/macos/run_swift_tests.sh`, asserting\
+      \ `< 2s` and 128->1024 Markdown scaling `<8x`/`<16x`), Layer 2 + full Rust workspace\
+      \ (`cargo nextest run --locked --workspace`), `node crates/cito-native/tests/support/site-clipboard.mjs`,\
+      \ and `python3 -m unittest packaging/test_release.py`.\n  - `[L3-DESKTOP]` Live\
+      \ macOS WindowServer probes against real `cito-ui`: mouse-open Popover `firstResponder\
+      \ == nil`; multi-Space/multi-display `⌃⌥K` & Settings zero Space jump; active-screen\
+      \ `0.62` upper-third centering; real CJK IME marked-text commit vs Enter submit;\
+      \ explicit-only unread (selecting Inbox row does not mark read); `reopen_ui`->`reopen_ack`\
+      \ within 5s; close != Quit and Quit sends single `quit`.\n  - `[CANDIDATE-VERIFY]`\
+      \ Verify candidate `.app`/DMG in `target/route-b-signoff/candidate/`: DMG `<=\
+      \ 64 MiB`, `codesign --verify`, `strip -x`, zero `HeadlessOracle` / `CITO_UI_HEADLESS`\
+      \ / `CITO_UI_RECEIPT_TIMEOUT` / `CITO_UI_TEST_COMMANDS_FD` strings in `cito-ui`,\
+      \ and clean launch in isolated temp `HOME`/`CITO_STATE_DIR`.\n- **Boundary:**\
+      \ Strictly read-only (`no_repo_change`). Must not touch live `~/.cito/`, `/Applications/Cito.app`,\
+      \ or git state.\n- **Admit:** All 3 layers' runtime checks pass with concrete\
+      \ command receipts and zero unverified claims.\n- **Recovery:** Report any failure\
+      \ with exact repro command, stderr/stdout, and implicated `path:symbol` for\
+      \ Orchestrator repair routing."
+    verification: bash tests/macos/run_swift_tests.sh && cargo nextest run --locked
+      --workspace && node crates/cito-native/tests/support/site-clipboard.mjs && python3
+      -m unittest packaging/test_release.py
+    evidence_template: Runtime pass/fail matrix across Layer 1 (<2s + Markdown scaling),
+      Layer 2 + full workspace nextest, site-clipboard.mjs, packaging/test_release.py,
+      WindowServer desktop probes (focus/IME/Space/unread/reopen_ack), and candidate
+      .app/DMG inspection.
+    refs:
+    - docs/DESIGN.md
+    - crates/cito-native/build.rs
+    depends_on:
+    - v123.consolidate
+    agent: integration-verifier
+  - id: v123.audit-uiux
+    name: Independent Visual & UX Audit of All 18 Real 2x Retina Screenshots + Cross-Version
+      Parity
+    status: pending
+    description: "```yaml\nstep_type: review\nrepo_change_policy: no_repo_change\n\
+      scope:\n  allowed_paths: []\n  blocked_paths:\n    - \"**\"\n```\n\n[REQUIRES_SKILL:\
+      \ system-rewrite] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\n\
+      \n- **Deliver:**\n  - Visually inspect all **18 real 2x Retina PNGs** + stitched\
+      \ `contact-sheet.png` in `target/route-b-signoff/screenshots/` (5 Menu Popover\
+      \ + 5 Quick Search/Directory + 4 Inbox/Approvals + 4 Settings/Update) AND perform\
+      \ a cross-version UX conservation diff against `baseline_ref = a9e00617`:\n\
+      \  - Verify WCAG contrast (`>=4.5:1` text, `>=3.0:1` UI controls) across Light,\
+      \ Dark vibrancy (`#7E7E7E` fix), and Reduce Transparency; zero text overlap,\
+      \ truncation, or control clipping across all 18 captures.\n  - Verify Menu Popover\
+      \ (`360 pt`, zero blue `NSPopUpButton` `…`, no forced focus ring on `Inbox`,\
+      \ no `All Devices` dropdown, no standalone `This Mac` card, no `\"This Mac —\
+      \ \"` prefix, smart expand, max 2 alerts, collapsed `AVAILABLE ON THIS MAC`,\
+      \ `Quick Search ⌘K`/`Inbox (N)`/`⚙`/`Quit` footer).\n  - Verify Quick Search\
+      \ (`32 pt` Filter Strip, distinct `<repo>/<branch> · <short-host> · #<short-id>`\
+      \ subtitles distinguishing duplicate `Utinni-Next` sessions, deduplicated single\
+      \ count, `.formStyle(.grouped)` Inspector without raw 4-line `Trusted Manager`\
+      \ dump, on-demand Composer `0 pt` closed), Inbox/Approvals (isolated `Management\
+      \ Approvals`, `<60s` urgent high-contrast, untrusted remote note visual isolation,\
+      \ `Held` pill, rich `v111` Markdown rendering, explicit `Mark Read`), and Settings/Update\
+      \ (`.preference` toolbar, `.formStyle(.grouped)`, native `.sheet` Add/Edit/Join\
+      \ Hub & Update, fixed `40 pt` footer).\n- **Boundary:** Strictly read-only (`no_repo_change`).\
+      \ Inspect the actual rendered PNG images directly.\n- **Admit:** Explicit per-screenshot\
+      \ verdict across all 18 PNGs + stitched contact sheet + cross-version parity\
+      \ check vs `a9e00617` with zero blocking visual or UX regressions.\n- **Recovery:**\
+      \ Report exact screenshot filename, pixel/layout region, and implicated SwiftUI\
+      \ view `path:line` for any visual defect."
+    verification: Verify all 18 2x Retina PNGs + contact-sheet.png in target/route-b-signoff/screenshots/
+      visually and against automated WCAG contrast output.
+    evidence_template: 18-screenshot audit table (filename, surface/state, contrast/vibrancy,
+      overlap/clipping, contract compliance, PASS/FAIL), contact-sheet review, and
+      cross-version UX parity verdict vs a9e00617.
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    depends_on:
+    - v123.consolidate
+    agent: uiux-auditor
+  - id: v123.gate
+    name: Independent FULL Milestone Gate (a9e00617..HEAD) & Human Sign-Off Readiness
+      Certification
+    status: pending
+    description: "```yaml\nstep_type: gate\nrepo_change_policy: no_repo_change\nscope:\n\
+      \  allowed_paths: []\n  blocked_paths:\n    - \"**\"\n```\n\n[REQUIRES_SKILL:\
+      \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity] baseline_ref = v0.34.1\
+      \ (a9e00617d66b0858404398862e704c7f7bc0f80b).\n\n- **Deliver:**\n  - Execute\
+      \ independent **FULL Milestone Gate** over `a9e00617d66b0858404398862e704c7f7bc0f80b..HEAD`\
+      \ covering every Route B hard boundary, Dual-Ledger Parity Baseline item, and\
+      \ Anti-Goodhart verification layer:\n  - `[HARD-BOUNDARIES]` Prove: (1) `git\
+      \ diff a9e00617..HEAD -- crates/cito-native/src/` is empty (`0` lines); (2)\
+      \ `crates/cito-native/build.rs` removes ONLY `-DCITO_HEADLESS_ORACLE` and `HeadlessOracle.swift`\
+      \ filtering, zero Xcode/SwiftPM additions; (3) macOS 13–27 compatibility (`0`\
+      \ `@Observable` macOS 14+ macros in `src/macos/`); (4) zero `HeadlessOracle*.swift`,\
+      \ `#if CITO_HEADLESS_ORACLE`, or retired oracle env-var residue; (5) zero release/tag,\
+      \ `origin/main` push, `pages.yml` trigger, committed `bin/**` changes, or live\
+      \ `~/.cito/`/`/Applications/Cito.app` mutations.\n  - `[PARITY-AUDIT]` Cross-version\
+      \ `git diff a9e00617..HEAD` audit of: (a) asymmetric NDJSON wire contract (11\
+      \ inbound, 56 outbound, 4 quirks `<45L`, 1 MiB UI->Daemon / unbounded Daemon->UI);\
+      \ (b) state authority, settlement, receipt 120s fencing, Composer 1800s window,\
+      \ explicit-only Mark Read, protected bulk `version == 1`, Approvals `authority\
+      \ + approval_id` & occlusion-gated 1 Hz timer, Settings/Update 600s staged-restart\
+      \ draft fence, confirmation polarity & `safeHTTPSURL`/`validatedReleaseURL`;\
+      \ (c) Option A verbatim `v111` Markdown core parity; (d) complete Bucket 2 `Pi_down`\
+      \ deletion ledger (zero manual `.frame` layout, zero `UIPrimitives` god-controls,\
+      \ zero `Companion` god-object, zero `FrameProjection`).\n  - `[EVIDENCE-CONVERGENCE]`\
+      \ Reconcile peer `v123.verify-runtime` and `v123.audit-uiux` receipts on the\
+      \ exact same `HEAD`, certifying readiness for human visual sign-off on the 18\
+      \ real 2x Retina screenshots + stitched contact sheet + candidate `.app`/DMG.\n\
+      - **Boundary:** Strictly read-only (`no_repo_change`). Peer terminal acceptance\
+      \ step alongside `v123.verify-runtime` and `v123.audit-uiux`.\n- **Admit:**\
+      \ Zero blocking defects under `system-rewrite` and `contract-and-simplicity`,\
+      \ all 3 verification layers green on `HEAD`, and human sign-off bundle verified\
+      \ complete.\n- **Recovery:** If any blocking defect remains, emit a structured\
+      \ finding ledger (`path:line`, violated invariant, counterexample) so the Orchestrator\
+      \ defers all 3 peer terminal steps together and schedules a bounded repair step."
+    verification: git diff a9e00617d66b0858404398862e704c7f7bc0f80b..HEAD -- crates/cito-native/src/
+      bin/ && ! grep -rn 'HeadlessOracle\|CITO_HEADLESS_ORACLE\|@Observable' src/macos/
+      crates/cito-native/build.rs
+    evidence_template: FULL Milestone Gate verdict (PASS/FAIL), git diff a9e00617..HEAD
+      boundary checks (0 Rust src lines, 0 bin/ mutations, 0 HeadlessOracle/@Observable),
+      Dual-Ledger Parity checklist, reconciled Layer 1/2/3 + 18-screenshot + candidate
+      DMG evidence, and human sign-off readiness statement.
+    refs:
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    - crates/cito-native/src/core/daemon/ui_ipc.rs
+    - crates/cito-native/build.rs
+    - AGENTS.md
+    depends_on:
+    - v123.consolidate
+    agent: gate-reviewer
