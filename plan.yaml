@@ -101127,7 +101127,7 @@ phases:
   - id: v123.fix-f01-pi-down
     name: 'Wave 4R9: F01 Pi_down Closure (Omit Unsolicited Edit Trust, WHATWG Empty-Hex
       0x IPv4 Parity & Signed Candidate Rebuild)'
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n  blocked_paths:\n\
       \    - crates/cito-native/**\n    - tools/**\n    - plan.yaml\n    - bin/**\n\
@@ -101206,3 +101206,5 @@ phases:
     depends_on:
     - v123.fix-r7-exact
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-24T23:19:11.115834Z'
