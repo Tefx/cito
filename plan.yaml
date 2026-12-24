@@ -100909,7 +100909,7 @@ phases:
   - id: v123.fix-r6-micro
     name: 'Wave 4R7: R6 Micro Closure (IPv6 Hub URL Canonicalization, Directory Sign-In
       Settlement, Pending Publication Fence & Signed Candidate Rebuild)'
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n  blocked_paths:\n\
       \    - crates/cito-native/**\n    - tools/**\n    - plan.yaml\n    - bin/**\n\
@@ -100987,3 +100987,25 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-24T22:32:56.774951Z'
+    done_at: '2026-12-24T22:45:43.669283+00:00'
+    evidence: 'Integrated commit 8a5234378701c027a0dcc5665bb276c813ffdb95 on main
+      (5 files +146/-17; worktree/branch removed; CodeGraph synced 5 files / 1,192
+      nodes). Protected paths (crates/cito-native/src/, bin/, plugins/, packaging/,
+      .github/, Cargo.toml, Cargo.lock) remain 100% empty vs a9e00617.
+
+      Closed ALL 3 R6 micro-edge defects:
+
+      - F01: Equivalent IPv6 & URL spellings preserve Trusted (Unfenced) without sending
+      trust: untrusted.
+
+      - F02: Directory opens Settings -> Hubs before dispatching Sign In; matching
+      cancellation/failure appears there; late failure from replaced account discarded.
+
+      - F03: Directory and Inbox hide sent advisory & block copying while query is
+      pending or excludes publication''s Hub; compatible settled query restores both.
+
+      Owner verification: Swift 378/378 (1.597s exec / 1.97s wall), macOS 13 -O -warnings-as-errors
+      typecheck, cargo fmt, git diff --check, 25/25 gallery PNGs byte-identical. Stripped
+      & signed candidate DMG: 9,805,069 bytes (9.351 MiB), SHA-256 b2b59ccf7afbc86ddabbb1cac102007a7711a3a13ce1737bd93ef92dbe91ca3e
+      (all 8 Mach-O stripped & signed, both .app and .dmg pass strict ad-hoc signature
+      verification, hdiutil verify valid, 0 forbidden strings, CLI cito v0.34.1).'
