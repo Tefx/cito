@@ -100100,7 +100100,7 @@ phases:
   - id: v123.gate
     name: Independent FULL Milestone Gate (a9e00617..HEAD) & Human Sign-Off Readiness
       Certification
-    status: claimed
+    status: pending
     description: "```yaml\nstep_type: gate\nrepo_change_policy: no_repo_change\nscope:\n\
       \  allowed_paths: []\n  blocked_paths:\n    - \"**\"\n```\n\n[REQUIRES_SKILL:\
       \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity] baseline_ref = v0.34.1\
@@ -100171,8 +100171,6 @@ phases:
     - v123.fix-e02-scope
     - v123.fix-gate-parity
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-24T21:36:29.615690Z'
   - id: v123.fix-uiux-and-parity
     name: 'Wave 4R1: WCAG Contrast, Cross-Version UX Parity (C01-C06), Layout/Fixture
       Polish & Re-Capture/Candidate Rebuild'
