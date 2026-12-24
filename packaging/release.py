@@ -25,6 +25,7 @@ LINUX_ARCHIVES = {f"cito-linux-{arch}.tar.gz": (arch, machine)
                   for arch, machine in (("x86_64", 62), ("aarch64", 183))}
 RELEASE_ARCHIVES = (ARCHIVE, *LINUX_ARCHIVES)
 PI_PREFIX = "share/cito/plugins/pi"
+TELEGRAM_PREFIX = "share/cito/plugins/telegram"
 LINUX_FILES = {
     "bin/cito": 0o755,
     "bin/cito-mcp": 0o755,
@@ -32,6 +33,8 @@ LINUX_FILES = {
     f"{PI_PREFIX}/package.json": 0o644,
     f"{PI_PREFIX}/cito-bridge.ts": 0o644,
     f"{PI_PREFIX}/bin/cito-plugin-pi": 0o755,
+    f"{TELEGRAM_PREFIX}/plugin.json": 0o644,
+    f"{TELEGRAM_PREFIX}/bin/cito-plugin-telegram": 0o755,
 }
 MCP_SHIM = b'''#!/bin/sh
 export CITO_ENDPOINT_PID="${CITO_ENDPOINT_PID:-$PPID}"
@@ -495,7 +498,8 @@ def verify_linux_tarball(archive, *, run_cli=True, prefix=None):
                 files[name] = entry
         if missing := LINUX_FILES.keys() - files.keys():
             raise ReleaseError(f"Missing Linux tarball members: {', '.join(sorted(missing))}.")
-        for name in ("bin/cito", f"{PI_PREFIX}/bin/cito-plugin-pi"):
+        for name in ("bin/cito", f"{PI_PREFIX}/bin/cito-plugin-pi",
+                     f"{TELEGRAM_PREFIX}/bin/cito-plugin-telegram"):
             with tar.extractfile(files[name]) as stream:
                 header = stream.read(64)
             if (len(header) != 64 or header[:7] != b"\x7fELF\x02\x01\x01"
@@ -515,6 +519,14 @@ def verify_linux_tarball(archive, *, run_cli=True, prefix=None):
                 raise ReleaseError("Pi plugin.json does not name the packaged driver.")
             if manifest == "package.json" and data.get("pi") != {"extensions": ["./cito-bridge.ts"]}:
                 raise ReleaseError("Pi package.json does not declare the packaged extension.")
+        with tar.extractfile(files[f"{TELEGRAM_PREFIX}/plugin.json"]) as stream:
+            data = json.load(stream)
+        if not isinstance(data, dict) or data.get("version") != expected:
+            raise ReleaseError("Telegram plugin.json version does not match the release version.")
+        if data.get("id") != "telegram" or data.get("command") != ["./bin/cito-plugin-telegram"]:
+            raise ReleaseError("Telegram plugin.json does not name the packaged driver.")
+        if data.get("scope") != "hub":
+            raise ReleaseError("Telegram plugin.json must declare Hub scope.")
         if run_cli:
             with tempfile.TemporaryDirectory() as directory:
                 home = Path(directory) / "home"
@@ -546,7 +558,7 @@ def build_linux(arch, destination):
     target = ROOT / "target"
     subprocess.run([
         "cargo", "build", "--release", "--locked", "--target-dir", target, "--bin", "cito-native",
-        "--bin", "cito-plugin-pi",
+        "--bin", "cito-plugin-pi", "--bin", "cito-plugin-telegram",
     ], cwd=ROOT, env={**os.environ, "RUSTFLAGS": "-D warnings"}, check=True)
     binary = target / "release/cito-native"
     dynamic = run(["readelf", "-d", binary]).stdout
@@ -560,6 +572,8 @@ def build_linux(arch, destination):
         sources = {
             "bin/cito": binary, "bin/cito-mcp": shim,
             f"{PI_PREFIX}/bin/cito-plugin-pi": target / "release/cito-plugin-pi",
+            f"{TELEGRAM_PREFIX}/plugin.json": ROOT / "plugins/telegram/plugin.json",
+            f"{TELEGRAM_PREFIX}/bin/cito-plugin-telegram": target / "release/cito-plugin-telegram",
         }
         staged = root / archive.name
         with tarfile.open(staged, "w:gz") as tar:

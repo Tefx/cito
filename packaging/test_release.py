@@ -584,6 +584,7 @@ def linux_fixture(archive, *, machine=62, changes=None):
     header[:7] = b"\x7fELF\x02\x01\x01"
     header[16:20] = b"\x03\x00" + machine.to_bytes(2, "little")
     pi = "share/cito/plugins/pi"
+    telegram = "share/cito/plugins/telegram"
     files = {
         "bin/cito": (header, 0o755),
         "bin/cito-mcp": (release.MCP_SHIM, 0o755),
@@ -593,6 +594,8 @@ def linux_fixture(archive, *, machine=62, changes=None):
         f"{pi}/package.json": (json.dumps({"version": release.version(),
                                            "pi": {"extensions": ["./cito-bridge.ts"]}}).encode(), 0o644),
         f"{pi}/cito-bridge.ts": (b"export {};", 0o644),
+        f"{telegram}/plugin.json": ((release.ROOT / "plugins/telegram/plugin.json").read_bytes(), 0o644),
+        f"{telegram}/bin/cito-plugin-telegram": (header, 0o755),
         **(changes or {}),
     }
     with tarfile.open(archive, "w:gz") as tar:
@@ -633,6 +636,7 @@ class LinuxTarballTests(unittest.TestCase):
                         "bin/cito", "bin/cito-mcp", "share/cito/plugins/pi/cito-bridge.ts",
                         "share/cito/plugins/pi/plugin.json", "share/cito/plugins/pi/package.json",
                         "share/cito/plugins/pi/bin/cito-plugin-pi",
+                        "share/cito/plugins/telegram/plugin.json", "share/cito/plugins/telegram/bin/cito-plugin-telegram",
                     })
                     return subprocess.CompletedProcess(argv, 0, f"cito v{release.version()}\n", "")
 
@@ -648,6 +652,18 @@ class LinuxTarballTests(unittest.TestCase):
                     release.verify_linux_tarball(self.archive)
                 native.assert_not_called()
 
+    def test_telegram_driver_requires_the_archive_architecture(self):
+        name = "share/cito/plugins/telegram/bin/cito-plugin-telegram"
+        arm_archive = self.root / "cito-linux-aarch64.tar.gz"
+        linux_fixture(arm_archive, machine=183)
+        with tarfile.open(arm_archive) as tar:
+            wrong_driver = tar.extractfile(name).read()
+        linux_fixture(self.archive, changes={name: (wrong_driver, 0o755)})
+        with patch.object(release, "run") as native:
+            with self.assertRaisesRegex(release.ReleaseError, f"x86_64 ELF e_machine in {name}"):
+                release.verify_linux_tarball(self.archive)
+            native.assert_not_called()
+
     def test_rejects_bad_permissions_missing_and_forbidden_members(self):
         cases = (
             ("bin/cito-mcp", (release.MCP_SHIM, 0o644), "permissions"),
@@ -655,6 +671,10 @@ class LinuxTarballTests(unittest.TestCase):
             ("bin/cito-mcp", (b"#!/bin/sh\n", 0o755), "relocatable cito-mcp shim"),
             ("bin/cito", ("/bin/sh", 0o755), "Unexpected Linux tarball member"),
             ("share/cito/plugins/pi/cito-bridge.ts", None, "Missing Linux tarball members"),
+            ("share/cito/plugins/telegram/plugin.json", None, "Missing Linux tarball members"),
+            ("share/cito/plugins/telegram/bin/cito-plugin-telegram", None, "Missing Linux tarball members"),
+            ("share/cito/plugins/telegram/plugin.json", (b"{}", 0o600), "permissions"),
+            ("share/cito/plugins/telegram/bin/cito-plugin-telegram", (b"", 0o644), "permissions"),
             ("share/cito/plugins/pi/README.md", (b"docs", 0o644), "Unexpected Linux tarball member"),
             ("share/cito/plugins/claude/plugin.json", (b"{}", 0o644), "Unexpected Linux tarball member"),
             ("../bin/cito", (b"ELF", 0o755), "Unexpected Linux tarball member"),
@@ -682,6 +702,22 @@ class LinuxTarballTests(unittest.TestCase):
         with patch.object(release, "run") as native, self.assertRaisesRegex(release.ReleaseError, "checksum.*filename"):
             release.verify_linux_tarball(self.archive)
         native.assert_not_called()
+
+    def test_telegram_manifest_must_match_the_packaged_hub_channel(self):
+        name = "share/cito/plugins/telegram/plugin.json"
+        manifest = json.loads((release.ROOT / "plugins/telegram/plugin.json").read_bytes())
+        for field, value, message in (
+            ("version", "0.0.0", "version does not match"),
+            ("id", "other", "does not name the packaged driver"),
+            ("command", ["./bin/other"], "does not name the packaged driver"),
+            ("scope", "user", "must declare Hub scope"),
+        ):
+            data = json.dumps({**manifest, field: value}).encode()
+            linux_fixture(self.archive, changes={name: (data, 0o644)})
+            with self.subTest(field=field), patch.object(release, "run") as native:
+                with self.assertRaisesRegex(release.ReleaseError, f"Telegram plugin.json {message}"):
+                    release.verify_linux_tarball(self.archive)
+                native.assert_not_called()
 
     def test_extracted_shell_shim_defaults_and_preserves_endpoint_and_arguments(self):
         linux_fixture(self.archive)

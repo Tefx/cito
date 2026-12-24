@@ -38,7 +38,7 @@ Before `brew uninstall --cask tefx/tap/cito`, use **Settings → Agent Apps → 
 
 ## Linux CLI (Phase 1 preview)
 
-The Linux CLI supports `x86_64` and `aarch64`, with Pi as the only bundled agent integration. There is no Linux GUI, auto-updater, or Homebrew Cask; `claude`, `codex`, and `antigravity` are not bundled on Linux in Phase 1. The bundle selection is a packaging decision, not a Pi-specific branch in daemon core or `setup.rs`.
+The Linux tarballs for `x86_64` and `aarch64` bundle `bin/cito`, the `bin/cito-mcp` shim, the `pi` agent integration (`share/cito/plugins/pi`), and the `telegram` Hub channel (`share/cito/plugins/telegram`). The `claude`, `codex`, and `antigravity` integrations remain unbundled on Linux. There is no Linux GUI, auto-updater, or Homebrew Cask.
 
 Use Linux kernel **5.3 or newer** with `pidfd_open` available, **glibc 2.35 or newer** for the standard builds (an artifact built with glibc 2.36 may require **2.36**), and the runtime library **`libsqlite3.so.0`**. SQLite development headers are not needed for the prebuilt CLI. Keep `CITO_STATE_DIR` short enough for the entire Unix-domain socket pathname, including `/sockets/pi-pid-<pid>.sock`, to fit within **107 bytes**. Use one Cito profile per `CITO_PI_HOME` (default `~/.pi/agent`), and use the same profile for setup, the daemon, and Pi.
 

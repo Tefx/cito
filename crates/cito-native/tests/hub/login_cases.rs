@@ -35,7 +35,7 @@ struct ProviderState {
     reject_code: bool,
     jwks_unavailable: bool,
     subject: String,
-    omit_refresh: bool,
+    refresh_token: Option<&'static str>,
     bad_signature: bool,
     bad_nonce: bool,
     omit_nonce: bool,
@@ -93,6 +93,7 @@ impl Provider {
         let issuer = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let state = Arc::new(Mutex::new(ProviderState {
             refresh_status: 200,
+            refresh_token: Some("refresh-new"),
             subject: "subject".into(),
             expires_in: 600,
             ..Default::default()
@@ -223,7 +224,7 @@ impl Provider {
                                     }
                                     let nonce = if state.bad_nonce { "incorrect" } else { &state.nonce };
                                     let mut body = json!({"id_token":sign(&issuer,&state.subject,(!state.omit_nonce).then_some(nonce),state.expires_in,state.bad_signature)});
-                                    if !state.omit_refresh { body["refresh_token"] = json!("refresh-new"); }
+                                    if let Some(token) = state.refresh_token { body["refresh_token"] = json!(token); }
                                     reply(&mut stream,200,&body.to_string(),None);
                                 }
                                 _ => reply(&mut stream,404,"{}",None),
@@ -693,7 +694,7 @@ fn refresh_identity_and_rejected_bearer_generation() {
     let dir = Temp::new();
     let provider = Provider::new();
     let token = provider.seed(&dir.0, crate::plugins::now_ms() / 1000 + 600);
-    provider.state.lock().unwrap().omit_refresh = true;
+    provider.state.lock().unwrap().refresh_token = None;
     let rejected = hash(&token);
     let value = refresh(&dir.0, &provider.config(), Some(&rejected)).unwrap();
     assert_ne!(value.0, token);
@@ -704,6 +705,21 @@ fn refresh_identity_and_rejected_bearer_generation() {
             .0,
         value.0
     );
+    assert_eq!(provider.state.lock().unwrap().refresh_requests, 1);
+}
+
+#[test]
+fn empty_refresh_token_preserves_the_previous_credential() {
+    let dir = Temp::new();
+    let provider = Provider::new();
+    provider.seed(&dir.0, 0);
+    let previous = read(&dir.0);
+    provider.state.lock().unwrap().refresh_token = Some("");
+
+    let (token, _) = refresh(&dir.0, &provider.config(), None).unwrap();
+    let cache = read(&dir.0);
+    assert_eq!(cache["id_token"], token);
+    assert_eq!(cache["refresh_token"], previous["refresh_token"]);
     assert_eq!(provider.state.lock().unwrap().refresh_requests, 1);
 }
 
@@ -878,7 +894,7 @@ fn refresh_rejection_uses_pkce_without_inheriting_old_refresh() {
             let mut state = provider.state.lock().unwrap();
             state.refresh_status = status;
             state.refresh_error = error;
-            state.omit_refresh = true;
+            state.refresh_token = None;
             state.subject = "changed".into();
         }
         let value = result(&dir.0, worker(&dir.0, &provider.config(), None, 3000));

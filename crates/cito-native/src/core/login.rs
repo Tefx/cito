@@ -779,6 +779,7 @@ fn recover_inner(
         (
             body["refresh_token"]
                 .as_str()
+                .filter(|s| !s.is_empty())
                 .or(previous["refresh_token"].as_str()),
             carried,
         )
