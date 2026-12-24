@@ -100121,7 +100121,7 @@ phases:
   - id: v123.fix-uiux-and-parity
     name: 'Wave 4R1: WCAG Contrast, Cross-Version UX Parity (C01-C06), Layout/Fixture
       Polish & Re-Capture/Candidate Rebuild'
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n    - tools/**\n\
       \  blocked_paths:\n    - crates/cito-native/src/**\n    - crates/cito-native/build.rs\n\
@@ -100220,3 +100220,29 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-24T18:58:03.330957Z'
+    done_at: '2026-12-24T19:30:26.227975+00:00'
+    evidence: 'Integrated commit d06e6167ef14ef4a4f6bb66293ad4af6d82637e9 on main
+      (25 files +783/-300; worktree removed, CodeGraph synced 24 files / 1,240 nodes).
+      Protected paths (crates/cito-native/src/, bin/, plugins/, packaging/, .github/,
+      Cargo.toml, Cargo.lock) remain 100% empty vs a9e00617; build.rs only carries
+      the authorized Wave 2 oracle flag/filter removal.
+
+      Closed all 6 uiux-auditor defects + 4 polish items:
+
+      - Contrast: 61/61 measured pairs pass (a01 #7E7E7E backing vs white 4.0597:1;
+      a03 Cmd-K 7.8770:1 & Auto track 7.8770:1; b02/b03 chevron 7.8770:1; c02/c03
+      timestamp 8.8970:1; d01/d02 selected tab 11.2306:1, unselected 8.8970:1, guidance
+      8.4506:1, version 8.8970:1, checkbox border 8.8970:1, checkmark 12.4496:1).
+
+      - Menu multi-approval selector + filter-independent Review; Directory explicit
+      selection when ambiguous, Copy keeps ordinary Directory open, context menu &
+      innermost-first Escape; Inbox list Held reason without ACK; Add Hub blank optional
+      Name with derived preview & Cmd-2 scoped to Channels when Settings is key; c01
+      full remote-note box, b03 Inspector Visibility row, c04 accurate 2-unread skip
+      fixture.
+
+      Verification: 361/361 Swift tests (1.542s runner, 1.95s wall), swiftc -O -warnings-as-errors,
+      cargo fmt, clippy --workspace --all-targets --locked -D warnings, git diff --check.
+      Fresh DMG: 9,728,692 bytes (9.28 MiB), SHA-256 8be6eac9a821dac14b777eabc761bf644cd2e4ff1cfc71c6bed425bce39a1ee6
+      (strict ad-hoc codesign, hdiutil verify, 0 forbidden strings, CLI prints cito
+      v0.34.1).'
