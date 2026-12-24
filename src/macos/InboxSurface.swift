@@ -18,6 +18,9 @@ final class WorkspaceView: NSView {
     var onInspectShortcut: (() -> Bool)?
     var managementObservation: NSObjectProtocol?
     private weak var revealedFocus: NSView?
+    #if CITO_HEADLESS_ORACLE
+    var detailScrollViews: [OracleScrollView] { [inspector, composerScroll, approvals, reader.scroll] }
+    #endif
 
     deinit {
         if let managementObservation { NotificationCenter.default.removeObserver(managementObservation) }

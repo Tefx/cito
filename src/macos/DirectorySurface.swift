@@ -349,7 +349,13 @@ extension Companion {
         rebuildDirectoryFacetBar()
 
         // Virtualized Result List
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 28, width: width, height: 334))
+        let scroll = OracleScrollView(frame: NSRect(x: 0, y: 28, width: width, height: 334))
+        #if CITO_HEADLESS_ORACLE
+        for view in root.detailScrollViews + [scroll] {
+            view.oracleCompanion = self
+            view.tile()
+        }
+        #endif
         scroll.identifier = NSUserInterfaceItemIdentifier("directory_scroll")
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -564,10 +570,6 @@ extension Companion {
         window.contentView = root
         window.contentMinSize = NSSize(width: 480, height: 420)
         root.onResize = { [weak self] in self?.resizeWorkspace() }
-        if let style = testScrollerStyleOverride, scroll.scrollerStyle != style {
-            scroll.scrollerStyle = style
-            scroll.tile()
-        }
         if !headless { window.restorePlacement(named: "CitoDirectoryWindow") }
         window.layoutWindowButtons()
         directoryPanel = window

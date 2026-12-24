@@ -33,7 +33,7 @@ final class WorkspaceDocument: NSView {
     override var isFlipped: Bool { true }
 }
 
-class WorkspaceScrollView: NSScrollView {
+class WorkspaceScrollView: OracleScrollView {
     init(id: String) {
         super.init(frame: .zero)
         identifier = .init(id)

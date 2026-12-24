@@ -1,5 +1,26 @@
-#if CITO_HEADLESS_ORACLE
 import AppKit
+
+#if CITO_HEADLESS_ORACLE
+class OracleScrollView: NSScrollView {
+    weak var oracleCompanion: Companion?
+
+    private func pinScrollerStyle() {
+        // AppKit may reset a scroll view to the host's preference on mount or retile.
+        if let style = oracleCompanion?.testScrollerStyleOverride, scrollerStyle != style {
+            scrollerStyle = style
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        pinScrollerStyle()
+    }
+
+    override func tile() {
+        pinScrollerStyle()
+        super.tile()
+    }
+}
 
 extension Companion {
     func handleOracleInspection(_ op: String, _ object: [String: Any]) -> Bool {
@@ -87,29 +108,24 @@ extension Companion {
         }
         if op == "test_tile_scroll_views" {
             let style: NSScroller.Style = object["style"] as? String == "overlay" ? .overlay : .legacy
+            // Save the override before any dirty or not-yet-open surface mounts.
+            testScrollerStyleOverride = style
             func retile(_ scroll: NSScrollView) {
-                scroll.scrollerStyle = style
                 scroll.tile()
                 scroll.layoutSubtreeIfNeeded()
             }
-            if object["surface"] as? String == "menu" {
-                if let scroll = menuPopover.rows.enclosingScrollView { retile(scroll) }
-                return true
+            menuPopover.scroll.oracleCompanion = self
+            retile(menuPopover.scroll)
+            if object["surface"] as? String == "menu" { return true }
+            if let root = workspaceView {
+                for scroll in root.detailScrollViews { retile(scroll) }
             }
-            // Save the override before any dirty or not-yet-open surface mounts.
-            testScrollerStyleOverride = style
-            let readerScroll: NSScrollView? = workspaceView.flatMap { findView(in: $0.reader, id: "reader_body_scroll") }
-            for scroll in [directoryScrollView, readerScroll].compactMap({ $0 }) { retile(scroll) }
-            if object["surface"] as? String == "directory", let root = workspaceView {
-                for scroll in [root.inspector, root.composerScroll, root.approvals] { retile(scroll) }
-                layoutWorkspaceChrome(reconcileEmptyState: false)
-            } else {
-                workspaceView?.reader.layoutReader()
-            }
+            if let scroll = directoryScrollView { retile(scroll) }
+            layoutWorkspaceChrome(reconcileEmptyState: false)
             rebuildSettingsPanel(preservingEditor: true, scrollerStyle: style)
             renderingForInspection = true
             defer { renderingForInspection = false }
-            rebuild(preservingEditor: true, scrollerStyle: style)
+            rebuild(preservingEditor: true)
             return true
         }
         if op == "test_inspect" || op == "test_inspect_menu" || op == "test_inspect_mounted" {
@@ -173,4 +189,6 @@ extension Companion {
         return false
     }
 }
+#else
+typealias OracleScrollView = NSScrollView
 #endif

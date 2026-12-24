@@ -37,7 +37,7 @@ final class StatusPopover: NSPopover, NSMenuDelegate {
     }
 
     let rows = FlippedView()
-    fileprivate let scroll = NSScrollView()
+    let scroll = OracleScrollView()
     // Rows can be retiled without a rebuild. Reserve enough height for wrapped
     // text in either scroller style; actual widths follow the clip view.
     fileprivate static let legacyGutter = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
@@ -769,8 +769,8 @@ extension Companion: NSPopoverDelegate {
 
     var menuIconsChanged: Bool { menuState.isOpen && menuState.iconVersions != menuIconVersions }
 
-    func rebuild(preservingEditor: Bool = false, scrollerStyle: NSScroller.Style? = nil,
-                 revealSession: String? = nil, allowMovingTrackedActions: Bool = false) {
+    func rebuild(preservingEditor: Bool = false, revealSession: String? = nil,
+                 allowMovingTrackedActions: Bool = false) {
         updateStatusItem()
         menuState.dirty = true
         // A healthy frame re-arms attention even if no frame can render yet.

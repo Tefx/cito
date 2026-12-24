@@ -10,7 +10,7 @@ private final class ReaderTextView: NSTextView {
 }
 
 final class MessageReaderView: NSView {
-    private let scroll = NSScrollView()
+    let scroll = OracleScrollView()
     private let text = ReaderTextView()
     var onEscape: (() -> Void)? {
         get { text.onEscape }

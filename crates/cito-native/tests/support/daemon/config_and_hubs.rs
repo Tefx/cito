@@ -2737,11 +2737,31 @@ fn r1_background_hub_recovery_clears_transient_errors_but_preserves_validation_e
     );
 }
 
+fn bound_fixture_port(f: &Fixture, child: usize) -> u16 {
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(ready) = f.frames_for(child, "ready").next() {
+            return ready["port"]
+                .as_u64()
+                .and_then(|port| u16::try_from(port).ok())
+                .filter(|&port| port != 0)
+                .unwrap_or_else(|| panic!("Invalid fixture HTTP server address: {ready}"));
+        }
+        if f.exited(child) || Instant::now() >= deadline {
+            f.stop(child);
+            panic!(
+                "Fixture HTTP server did not report readiness: {}",
+                f.output(child, true)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 fn policy_relay(upstream: u16, initial: &str) -> (Fixture, u16, usize, impl Fn(&str)) {
-    let relay_port = port();
-    let f = Fixture::new(json!({"default_hub":"work","hubs":{
-        "work":{"url":format!("http://127.0.0.1:{relay_port}"),"user":"local","autoListen":false}
-    }}));
+    let f = Fixture::new(json!({}));
     let mode_path = f.home.join("hub-wire-mode");
     let path = mode_path.clone();
     let mode = move |name: &str| {
@@ -2754,7 +2774,7 @@ fn policy_relay(upstream: u16, initial: &str) -> (Fixture, u16, usize, impl Fn(&
     // The legacy unknown-op envelope is from the v0.33.0 Hub dispatcher.
     let relay = f.spawn("python3", &["-u", "-c", r#"
 import contextlib, http.client, http.server, json, pathlib, sys
-mode_file = pathlib.Path(sys.argv[3])
+mode_file = pathlib.Path(sys.argv[2])
 class Relay(http.server.BaseHTTPRequestHandler):
  def do_GET(self):
   if self.path == '/v1/events':
@@ -2764,7 +2784,7 @@ class Relay(http.server.BaseHTTPRequestHandler):
   request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
   self.forward(dict(request.get('params', request), op=request['op']))
  def upstream(self, request):
-  with contextlib.closing(http.client.HTTPConnection('127.0.0.1', int(sys.argv[2]), timeout=5)) as hub:
+  with contextlib.closing(http.client.HTTPConnection('127.0.0.1', int(sys.argv[1]), timeout=5)) as hub:
    hub.request(self.command, self.path, json.dumps(request) if request is not None else None,
                {'Content-Type':'application/json', 'X-Cito-User':self.headers.get('X-Cito-User', 'local')})
    response = hub.getresponse()
@@ -2813,11 +2833,15 @@ class Relay(http.server.BaseHTTPRequestHandler):
    self.close_connection = True
    return
   self.reply(status, value)
-with http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Relay) as relay:
- print('{"op":"ready"}', flush=True)
+http.server.ThreadingHTTPServer.allow_reuse_address = True
+with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Relay) as relay:
+ print(json.dumps({'op':'ready','port':relay.server_address[1]}), flush=True)
  relay.serve_forever()
-"#, &relay_port.to_string(), &upstream.to_string(), path.to_str().unwrap()], &[]);
-    wait(|| f.frames_for(relay, "ready").next().is_some());
+"#, &upstream.to_string(), path.to_str().unwrap()], &[]);
+    let relay_port = bound_fixture_port(&f, relay);
+    fs::write(&f.config, json!({"default_hub":"work","hubs":{
+        "work":{"url":format!("http://127.0.0.1:{relay_port}"),"user":"local","autoListen":false}
+    }}).to_string()).unwrap();
     (f, relay_port, relay, mode)
 }
 
@@ -4308,13 +4332,7 @@ fn token_hub_spelling_edit_keeps_the_stream_listener_and_credentials() {
         &[],
     );
     wait(|| std::net::TcpStream::connect(("127.0.0.1", upstream)).is_ok());
-    let mount_port = port();
-    let team = format!("http://127.0.0.1:{mount_port}/team");
-    let raw = format!("{team}/ ");
-    let endpoint = format!("{team}/%20");
-    let f = Fixture::new(json!({"default_hub":"work","hubs":{"work":{
-        "url":raw,"authMode":"token","token":"sample-token"
-    }}}));
+    let f = Fixture::new(json!({}));
     let mount = f.spawn("python3", &["-u", "-c", r#"
 import json, shutil, socket, socketserver, sys
 class Mount(socketserver.StreamRequestHandler):
@@ -4343,7 +4361,7 @@ class Mount(socketserver.StreamRequestHandler):
    return
   if path == b'/team/%20/v1/events':
    sys.stdout.write('{"op":"events"}\n')
-  with socket.create_connection(('127.0.0.1', int(sys.argv[2])), timeout=5) as remote:
+  with socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=5) as remote:
    remote.sendall(b' '.join((method, path[len(b'/team/%20'):], protocol)) + b'\r\n' + b''.join(headers) + b'\r\n' + request_body)
    with remote.makefile('rb', buffering=0) as source:
     try:
@@ -4352,11 +4370,22 @@ class Mount(socketserver.StreamRequestHandler):
      pass
 class Server(socketserver.ThreadingTCPServer):
  daemon_threads = True
-with Server(('127.0.0.1', int(sys.argv[1])), Mount) as server:
- print(json.dumps({'op':'ready'}), flush=True)
+with Server(('127.0.0.1', 0), Mount) as server:
+ print(json.dumps({'op':'ready','port':server.server_address[1]}), flush=True)
  server.serve_forever()
-"#, &mount_port.to_string(), &upstream.to_string()], &[]);
-    wait(|| f.frames_for(mount, "ready").next().is_some());
+"#, &upstream.to_string()], &[]);
+    let mount_port = bound_fixture_port(&f, mount);
+    let team = format!("http://127.0.0.1:{mount_port}/team");
+    let raw = format!("{team}/ ");
+    let endpoint = format!("{team}/%20");
+    fs::write(
+        &f.config,
+        json!({"default_hub":"work","hubs":{"work":{
+            "url":raw,"authMode":"token","token":"sample-token"
+        }}})
+        .to_string(),
+    )
+    .unwrap();
     let meta = f.provider("delivered_unconfirmed");
     let daemon = f.daemon(&[]);
     let target = f.tool(
