@@ -22,7 +22,7 @@
     {"scriptName": "cli.mjs", "pathContains": "/claude-code/"}
   ],
   "channelEnv": "CITO_CLAUDE_CHANNEL",
-  "version": "0.33.0",
+  "version": "0.34.0",
   "surfaces": "claude CLI · Claude.app (Code tab only)",
   "postSetupHint": "Restart Claude Code, then listen from Cito. In Claude.app, use the Code tab; Chat and Cowork cannot receive wakes.",
   "postDisconnectHint": "Disconnected · Active Claude Code listeners stopped"

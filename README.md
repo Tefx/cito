@@ -9,7 +9,7 @@ Requires **Apple Silicon and macOS Ventura 13 or later**. Install with Homebrew 
 ```sh
 brew install --cask tefx/tap/cito
 cito --version
-# -> cito v0.33.0
+# -> cito v0.34.0
 ```
 
 For a DMG install, launch the app before using `~/.cito/bin/cito`. If migrating from the old formula, run `brew uninstall --formula tefx/tap/cito` before installing the cask.
@@ -26,7 +26,7 @@ For a DMG install, launch the app before using `~/.cito/bin/cito`. If migrating 
 
 The Cito status icon opens a native popover with single-line **Inbox**, **Quick Search**, and **Settings** entrances. Inbox shows an inline badge only when Human messages are unread (up to **99+** visually, with the exact count announced by VoiceOver). Hover or use accessibility help to discover shortcuts; the status icon tooltip puts the network online count alongside connection status. Use the Hub popup to switch Hubs and **Hub Options** to inspect the selected account. In **Agent Apps**, the amber **Reload Needed** badge tells you when a connected app must reload or restart; its **…** menu holds **Check & Repair** and **Disconnect**.
 
-In the rebuilt workspace, **For Me** shows incoming Human messages; **Unread** narrows that list, and **All Activity** includes agent and outbound history. Opening a message alone does not mark it read. **Mark All Read** confirms the scoped unread set. **Clear History** also removes the confirmed local history, without removing agent work. When you **Remove** one unread message, Cito asks you to confirm both the local removal and marking it read across devices on that Hub. If those bulk actions are unavailable with an older daemon, use the single-message controls.
+In the macOS workspace, **For Me** shows incoming Human messages; **Unread** narrows that list, and **All Activity** includes agent and outbound history. Opening a message alone does not mark it read. **Mark All Read** confirms the scoped unread set. **Clear History** also removes the confirmed local history, without removing agent work. When you **Remove** one unread message, Cito asks you to confirm both the local removal and marking it read across devices on that Hub. If those bulk actions are unavailable with an older daemon, use the single-message controls.
 
 In Directory, use **+ Listen** under **Available on This Mac** (or the **Available on This Mac** section for that Hub in **All Hubs**) to join a local session to the target Hub. **⇧Return** on a ready candidate (**Listen & Message**) joins it and opens a composer without sending. If the session needs a reload, copy the command from its pill and run it in the agent app. MCP `cito_find` and CLI `cito find` search Hub registrations only, not local candidates.
 
@@ -69,7 +69,9 @@ cito send --to @self -m "Build passed"   # Send to your Human inbox
 cito inbox --peek                       # Preview the selected inbox without marking read
 ```
 
-`cito help <command>` prints usage. If the CLI cannot resolve the sending session, use the tool in the listening agent app for the first test. `cito_listen` registers the session, `cito_find` returns reusable addresses, `cito_send` publishes and returns a receipt, and `cito_inbox` reads pending signals (`ack_all: false` to preview without acknowledging). For an agent reply, pass the original sender’s exact route as `to` and the original `signal_id` as `in_reply_to`, keeping the Hub context. `cito_status` inspects the connection; `cito_unlisten` stops listening. See the [CLI and MCP reference](https://cito.tefx.one/docs/architecture.html#mcp-tools) for the full interfaces.
+`cito help <command>` prints usage. If the CLI cannot resolve the sending session, use the tool in the listening agent app for the first test. `cito_listen` registers the session, `cito_find` returns reusable addresses, `cito_send` publishes and returns a receipt, and `cito_inbox` reads pending signals (`ack_all: false` to preview without acknowledging). For an agent reply, pass the original sender’s exact route as `to` and the original `signal_id` as `in_reply_to`, keeping the Hub context. `cito_status` inspects the connection; `cito_unlisten` stops listening.
+
+Cito has nine public MCP tools. Alongside the six messaging and listener tools above, `cito_devices` lists devices, sessions, and approval receipts; `cito_manage_node` requests session changes; and `cito_manage_device` requests device-level changes. From the CLI, use `cito devices` for device IDs, `cito auto-listen status` to check Auto-Listen, and `cito approvals list` to review management requests on the selected Hub. See the [CLI and MCP reference](https://cito.tefx.one/docs/architecture.html#mcp-tools) for the full interfaces.
 
 ## Connect over MCP
 
