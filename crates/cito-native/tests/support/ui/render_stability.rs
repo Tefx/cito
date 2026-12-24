@@ -794,7 +794,16 @@ fn v45_directory_timestamp_dedup_hover_copy_and_error_clear() {
         p,
         json!({"op":"directory","peers":[remote.clone()],"online_count":2,"matched_count":1,"warnings":[]}),
     );
-    control(&f, p, "copy_dir:personal:stable");
+    // Keep feedback live across directory updates and snapshot round trips.
+    let copy_peer = || {
+        let id = "copy_dir:personal:stable";
+        control(&f, p, id);
+        f.send(
+            p,
+            json!({"op":"test_expire_copy_feedback","id":id,"after_seconds":8}),
+        );
+    };
+    copy_peer();
     f.send(
         p,
         json!({"op":"test_hover","id":"copy_dir:personal:stable","hovered":true}),
@@ -843,7 +852,7 @@ fn v45_directory_timestamp_dedup_hover_copy_and_error_clear() {
     );
     assert_eq!(cleared.directory("directory_warning_label")["hidden"], true);
     // Start a fresh feedback window for the cell-replacement check.
-    control(&f, p, "copy_dir:personal:stable");
+    copy_peer();
     send_fixture(
         &f,
         p,
