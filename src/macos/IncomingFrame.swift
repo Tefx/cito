@@ -89,7 +89,6 @@ extension DirectoryFrame.Page {
         let status: DirectoryCoverage.Status
         var details: [String] = []
         var failures: [DirectoryCoverage.HubOutcome] = []
-        var effectiveScope: DirectoryCoverage.Scope?
 
         var notice: String? {
             switch status {
@@ -114,10 +113,10 @@ extension DirectoryCoverage.Scope {
     func coverage(for hub: String, outcome: DirectoryCoverage.Outcome?, rows: [DirectoryCoverage.HubOutcome]?,
                   warnings: [String]?) -> DirectoryFrame.Page.Coverage {
         let diagnostic = [outcome?.detail].compactMap { $0 }
-        if constraint == .unknown { return .init(status: .unknown, details: diagnostic, effectiveScope: self) }
-        if constraint == .conflict { return .init(status: .conflict, details: diagnostic, effectiveScope: self) }
+        if constraint == .unknown { return .init(status: .unknown, details: diagnostic) }
+        if constraint == .conflict { return .init(status: .conflict, details: diagnostic) }
         let selected = hubs.filter { hub.isEmpty || $0 == hub }
-        guard !selected.isEmpty else { return .init(status: .unavailable, details: diagnostic, effectiveScope: self) }
+        guard !selected.isEmpty else { return .init(status: .unavailable, details: diagnostic) }
         let searched = Set(searched_hubs)
         let outcomes = Dictionary((rows ?? []).map { ($0.hub, $0) }, uniquingKeysWith: { _, last in last })
         // Opaque warnings belong to the entire projected scope. When narrowing
@@ -138,7 +137,7 @@ extension DirectoryCoverage.Scope {
         else if entireScope, let outcome, outcome.status != .ok { status = outcome.status }
         else if failures.isEmpty { status = details.isEmpty ? .ok : .partial }
         else { status = failures.count < selected.count ? .partial : failures[0].status }
-        return .init(status: status, details: details, failures: failures, effectiveScope: self)
+        return .init(status: status, details: details, failures: failures)
     }
 }
 

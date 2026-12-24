@@ -935,6 +935,9 @@ private func committedSendAdvisory() throws {
         let f = StoreFixture(), workspace = f.app.workspace
         try f.snapshot(hubs: [storeHub("local", ["action_authority": authority, "url": "local://", "auth_mode": "none",
                                                  "authority_epoch": 1, "principal_id": "none#alice"]), storeHub("personal")])
+        var selected = workspace.query
+        selected.hub = "local"
+        workspace.changeQuery(selected)
         if reply {
             workspace.open(mode: .activity)
             try f.activity(f.action(.openDirectory), rows: [storeRow().merging(["hub": "local", "from_scoped_id": sender]) { _, new in new }])
@@ -943,7 +946,7 @@ private func committedSendAdvisory() throws {
             workspace.reply(to: parent)
         } else {
             workspace.open()
-            try f.directory(f.action(.openDirectory))
+            try f.directory(f.action(.openDirectory), fields: ["effective_scope": ["constraint": "resolved", "hubs": ["local"], "searched_hubs": ["local"]]])
             try expect(workspace.openComposer(hub: "local", target: sender, display: "Sender"))
         }
         workspace.editComposer("Only publish once")
@@ -963,12 +966,76 @@ private func committedSendAdvisory() throws {
         f.app.receive(envelope)
         let sent = try workspace.lastSent.unwrap("Missing accepted reference")
         try expect(sent.hub == "local" && sent.scopedID == signal && sent.advisory == warning && workspace.error == nil)
+        let ack = try reply ? f.action(.ackSignals) : [:]
         if reply {
-            try expect(f.action(.ackSignals)["signal_id"] as? String == "signal")
+            try expect(ack["signal_id"] as? String == "signal")
             try expect(workspace.composerStatus == .ready && workspace.draft?.pin == pin && workspace.draft?.text == "New unsent draft")
         } else { try expect(workspace.composerStatus == .accepted && workspace.draft == nil) }
         var copied = ""
         workspace.copyText = { copied = $0; return true }
+        func expectHidden(pending: Bool) throws {
+            workspace.reviewLastSent()
+            try expect(workspace.queryPending == pending && workspace.lastSent == nil && f.app.confirmation == nil && copied.isEmpty)
+        }
+        func expectCopyable() throws {
+            try expect(workspace.lastSent == sent, "The committed warning and reference should both be visible")
+            workspace.reviewLastSent()
+            let review = try f.app.confirmation.unwrap("Missing Last Sent review")
+            try expect(review.surface == (reply ? .inbox : .directory))
+            f.app.resolveConfirmation(review.id, accepted: true)
+            try expect(copied == signal)
+            copied = ""
+        }
+        func failQuery(_ action: [String: Any]) throws {
+            try f.receive(.error, ["request_id": action["request_id"]!, "source_op": "query_directory", "error": "Refresh failed"])
+        }
+        func project(_ action: [String: Any], fields: [String: Any] = [:]) throws {
+            if reply { try f.activity(action, rows: [], fields: fields) }
+            else { try f.directory(action, fields: fields) }
+        }
+        let original = workspace.query
+        func restoreOriginal() throws {
+            workspace.changeQuery(original)
+            try project(f.action(.queryDirectory))
+            try expectCopyable()
+        }
+        if reply {
+            // Settling the reply acknowledgement invalidates the Activity page.
+            try f.receive(.state, ["request_id": ack["request_id"]!, "source_op": "ack_signals", "committed": true])
+            try expect(workspace.activity == nil)
+        } else { workspace.refresh() }
+        try expectHidden(pending: true)
+        try failQuery(f.action(.queryDirectory))
+        try expect(workspace.error == "Refresh failed" && workspace.directoryCoverage == nil)
+        try expectCopyable()
+
+        workspace.refresh()
+        try expectHidden(pending: true)
+        try project(f.action(.queryDirectory), fields: ["effective_scope": ["constraint": "resolved", "hubs": ["personal"], "searched_hubs": ["personal"]]])
+        try expectHidden(pending: false)
+        workspace.refresh()
+        try failQuery(f.action(.queryDirectory))
+        try expectHidden(pending: false)
+        workspace.refresh()
+        try project(f.action(.queryDirectory))
+        try expectCopyable()
+
+        var foreign = original
+        foreign.hub = "personal"
+        workspace.changeQuery(foreign)
+        try expectHidden(pending: true)
+        try project(f.action(.queryDirectory))
+        try expectHidden(pending: false)
+        try restoreOriginal()
+        for text in ["HUB:personal", "hub:local hub:personal", "different search text"] {
+            var query = original
+            query.text = .init(wrappedValue: text)
+            workspace.changeQuery(query)
+            try expectHidden(pending: true)
+            try failQuery(f.action(.queryDirectory))
+            try expectHidden(pending: false)
+            try restoreOriginal()
+        }
         if reply {
             var query = workspace.query
             query.hub = "local"
@@ -990,13 +1057,18 @@ private func committedSendAdvisory() throws {
                     copied = ""
                 } else { try expect(f.app.confirmation == nil && copied.isEmpty) }
             }
+            try restoreOriginal()
         }
-        workspace.reviewLastSent()
-        let review = try f.app.confirmation.unwrap("Missing Last Sent review")
-        try expect(review.surface == (reply ? .inbox : .directory))
-        workspace.dismissSendAdvisory(sent)
-        f.app.resolveConfirmation(review.id, accepted: true)
-        try expect(copied == signal && workspace.lastSent?.scopedID == signal && workspace.lastSent?.advisory == nil && f.written.isEmpty)
+        let replacement = authority.merging(["principal_id": "none#bob"]) { _, new in new }
+        try f.snapshot(hubs: [storeHub("local", ["action_authority": replacement, "url": "local://", "auth_mode": "none",
+                                             "authority_epoch": 1, "principal_id": "none#bob"]), storeHub("personal")])
+        try expectHidden(pending: true)
+        try failQuery(f.action(.queryDirectory))
+        try expectHidden(pending: false)
+        workspace.refresh()
+        try project(f.action(.queryDirectory))
+        try expectHidden(pending: false)
+        try expect(workspace.draft?.pin == (reply ? pin : nil) && f.written.isEmpty)
     }
 }
 
@@ -1067,14 +1139,19 @@ private func publicationScope() throws {
     workspace.refresh()
     try expect(workspace.queryPending && workspace.lastSent == nil)
     try f.receive(.error, ["request_id": f.action(.queryDirectory)["request_id"]!, "source_op": "query_directory", "error": "Refresh failed"])
-    try expect(workspace.lastSent == nil)
-    workspace.refresh()
-    try f.directory(f.action(.queryDirectory), fields: workScope)
+    let sent = try workspace.lastSent.unwrap("Missing Work reference after failed refresh")
+    try expect(sent.advisory == "History unavailable")
     workspace.reviewLastSent()
     let review = try f.app.confirmation.unwrap("Missing Work reference after refresh")
+    workspace.dismissSendAdvisory(sent)
+    f.app.resolveConfirmation(review.id, accepted: true)
+    try expect(copied && workspace.lastSent?.scopedID == "work:sent" && workspace.lastSent?.advisory == nil)
+    copied = false
+    workspace.reviewLastSent()
+    let staleAccount = try f.app.confirmation.unwrap("Missing Work reference before account replacement")
     let replacement = storeAuthority().merging(["principal_id": "bob"]) { _, new in new }
     try f.snapshot(hubs: [storeHub("work", ["principal_id": "bob", "action_authority": replacement]), storeHub("personal")])
-    f.app.resolveConfirmation(review.id, accepted: true)
+    f.app.resolveConfirmation(staleAccount.id, accepted: true)
     try expect(!copied && workspace.lastSent == nil)
     try f.snapshot(hubs: hubs)
     try expect(workspace.lastSent == nil && workspace.draft?.pin == pin && workspace.draft?.text == "New draft" && workspace.composerStatus == .ready)

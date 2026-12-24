@@ -124,6 +124,8 @@ final class WorkspaceStore: ObservableObject {
     private var visit = 0
     private var revision = 0
     private var directoryRevision: DirectoryRevision?
+    // Membership for the current visit and selector, not coverage of the refreshed rows.
+    private var publicationHubs: Set<String> = []
     private var request: QueryRequest?
     private var enrollment: Enrollment?
     private var bodyTransfer: Transfer?
@@ -237,6 +239,7 @@ final class WorkspaceStore: ObservableObject {
         if let enrollment { app?.retire(enrollment.id) }
         request = nil
         enrollment = nil
+        publicationHubs.removeAll()
         queryPending = false
         directory = nil
         directoryCoverage = nil
@@ -279,6 +282,7 @@ final class WorkspaceStore: ObservableObject {
         applyUnreadCount(page.activity)
         if query.mode == .activity {
             guard activityMatches(page.activity), (page.activity.activity_offset ?? 0) == (request.offset ?? 0) else {
+                publicationHubs.removeAll()
                 queryPending = false
                 error = "Activity changed. Refresh to review the latest page."
                 return
@@ -288,6 +292,7 @@ final class WorkspaceStore: ObservableObject {
             guard page.selector.query.map(OpaqueString.init(wrappedValue:)) == query.text,
                   page.selector.scope == query.scope.rawValue, page.selector.harness == query.harness,
                   page.selector.harness_mode == nil || page.selector.harness_mode == query.harnessMode else {
+                publicationHubs.removeAll()
                 queryPending = false
                 error = "The Directory reply did not match this search. Refresh to try again."
                 return
@@ -298,6 +303,7 @@ final class WorkspaceStore: ObservableObject {
                 selectDirectory(nil)
             }
         }
+        publicationHubs = publicationMembership(page.directory?.effective_scope)
         queryPending = false
     }
 
@@ -344,13 +350,18 @@ final class WorkspaceStore: ObservableObject {
         let receipt = result.receipt
         if let current = request, result.requestID == current.id, current.scope == queryScope {
             request = nil
-            queryPending = false
             switch result.outcome {
             case .committed, .accepted: break
             case .failed, .unknown, .authorityChanged:
+                if result.outcome == .authorityChanged { publicationHubs.removeAll() }
                 if (current.offset != nil && receipt?.error_code == .staleGeneration) || result.followUp == .retryDirectory(current.scope) {
                     sendQuery(.queryDirectory)
                 } else {
+                    if let scope = failure?.effective_scope, result.outcome != .authorityChanged {
+                        let membership = publicationMembership(scope)
+                        if query.mode == .directory { publicationHubs = membership }
+                        else { publicationHubs.formIntersection(membership) }
+                    }
                     if query.mode == .directory, let failure, let scope = failure.effective_scope {
                         let outcome = failure.query_outcome ?? .init(status: .unavailable, detail: receipt?.error)
                         directoryCoverage = scope.coverage(for: query.hub, outcome: outcome, rows: failure.hub_outcomes,
@@ -358,6 +369,7 @@ final class WorkspaceStore: ObservableObject {
                     } else { error = receipt?.error ?? "Could not load the requested page. Refresh to try again." }
                 }
             }
+            queryPending = request != nil
         }
         if let enrollment, result.requestID == enrollment.id {
             self.enrollment = nil
@@ -798,20 +810,19 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private var visiblePublication: ComposerAttempts.Publication? {
-        guard isOpen, !queryPending, let publication, publication.mode == query.mode else { return nil }
-        let hub = publication.authority.hub
-        guard query.hub.isEmpty || query.hub == hub else { return nil }
-        switch query.mode {
-        case .directory:
-            guard let coverage = directoryCoverage else { return nil }
-            if let scope = coverage.effectiveScope {
-                guard scope.constraint == .resolved, scope.hubs.contains(hub) else { return nil }
-            } else if !query.text.wrappedValue.isEmpty { return nil }
-        case .activity:
-            // Activity echoes its selector, not Directory's effective_scope.
-            guard let activity, activityMatches(activity), activitySearchIncludes(hub) else { return nil }
-        }
+        guard isOpen, !queryPending, let publication, publication.mode == query.mode,
+              publicationHubs.contains(publication.authority.hub) else { return nil }
         return publication
+    }
+
+    private func publicationMembership(_ scope: DirectoryCoverage.Scope?) -> Set<String> {
+        if let scope, scope.constraint != .resolved { return [] }
+        if query.mode == .directory, scope == nil, !query.text.wrappedValue.isEmpty { return [] }
+        let allowed = scope.map { Set($0.hubs) }
+        return Set(authorityByHub.keys.filter { hub in
+            (query.hub.isEmpty || query.hub == hub) && allowed?.contains(hub) != false &&
+                (query.mode != .activity || activitySearchIncludes(hub))
+        })
     }
 
     private func activitySearchIncludes(_ hub: String) -> Bool {
