@@ -100651,7 +100651,7 @@ phases:
   - id: v123.fix-gate-parity
     name: 'Wave 4R5: Gate Parity Closure (Hub Prompt Guard/Access, Directory Coverage,
       Composer Advisory, Exact Inbox Remove), Re-Capture & Stripped Candidate Rebuild'
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n    - tools/**\n\
       \  blocked_paths:\n    - crates/cito-native/src/**\n    - crates/cito-native/build.rs\n\
@@ -100752,3 +100752,37 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-24T21:04:39.071747Z'
+    done_at: '2026-12-24T21:36:17.313533+00:00'
+    evidence: 'Integrated commit c286c01ff42ee44aacb8ef2027315541c0ba034c on main
+      (16 files +512/-45; worktree/branch removed; CodeGraph synced 13 files / 1,511
+      nodes). Protected paths (crates/cito-native/src/, bin/, plugins/, packaging/,
+      .github/, Cargo.toml, Cargo.lock) remain 100% empty vs a9e00617.
+
+      Closed ALL 4 gate-reviewer FULL blockers (V123-D4-F01..F04) + bonus real-daemon
+      listenAndCompose expected_authority bug:
+
+      - F01: Add/Edit/Join expose Protected (Fenced)/Trusted (Unfenced) local Prompt
+      Guard (trust + trust_url, ignoring clipboard trust; Edit/Join retain profile/name/set_default
+      fences); Share This Mac exposes independent Prompt Guard and Access (No Auth/Token)
+      preserving unsaved port draft and confirmed against isolated rebuilt daemon.
+
+      - F02: Real daemon fixtures (tests/macos/DirectoryCoverage.json) drive unresolved/conflict/unavailable/partial
+      (healthy results visible)/healthy-only empty states in Directory.
+
+      - F03: Sent · <scopedID> and Maintenance warning: <advisory> render independently
+      of rejection in Directory and Inbox (tests/macos/ComposerResult.json); Dismiss
+      preserves copyable ref; replaying captured receipt preserves newer draft; listenAndCompose
+      now supplies expected_authority (registration.rs:35-64).
+
+      - F04: Inbox reader button and Delete command issue exact clear_activity_history
+      (seq or outbound:true + activity_snapshot); unread Human confirmation defaults
+      to Cancel, discloses local hiding & cross-device ACK; stale row/page/visit,
+      cancel, sibling preservation, outbound selection & cross-scope settlement tested.
+
+      Owner verification: Swift 374/374 (1.582s exec / 2.03s wall), optimized macOS
+      13 -warnings-as-errors typecheck, targeted Rust 7/7, cargo fmt, git diff --check.
+      Gallery: 18 regenerated 2x PNGs + contact sheet; 75/75 primary + 26/26 supplemental
+      WCAG pairs pass (min 5.7883:1 text, 4.0597:1 UI; a05 tracking-menu text unsampled).
+      Stripped candidate DMG: 9,775,370 bytes (9.32 MiB), SHA-256 1e52abbb2fd4b1ef406c3e328d3cf36c12dff0f92d5ef028c4f035ff3c00a775
+      (all 8 Mach-O stripped, strict ad-hoc codesign, hdiutil verify, 0 prohibited
+      UI markers, CLI cito v0.34.1).'
