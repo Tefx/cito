@@ -99204,7 +99204,7 @@ phases:
   - id: v122.fix-copy-flake
     name: 'Wave 4R7: Stabilize Directory Copy-Feedback Test Window & Fresh 786/786
       Native Suite Log'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -99260,3 +99260,21 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-23T23:48:02.921806Z'
+    done_at: '2026-12-24T00:01:34.929540+00:00'
+    evidence: 'Integrated commit 253d5a1400f084dbef34072ab0c1ee4268917cd2 on main
+      (fast-forward from 5f043a7e; worktree removed, RECLAIMED_KB=1365596). Only crates/cito-native/tests/support/ui/render_stability.rs
+      changed (+11/-2); zero production code changes, zero weakened assertions, blocked
+      paths untouched, version 0.33.0.
+
+      Applied existing headless-only test_expire_copy_feedback (after_seconds: 8)
+      to both copy-feedback windows in v45_directory_timestamp_dedup_hover_copy_and_error_clear.
+
+      Verification:
+
+      - cargo fmt --all -- --check && git diff --check -> exit 0
+
+      - Targeted nextest: 1/1 passed, exit 0
+
+      - Clean unfiltered native nextest (/tmp/cito-v122-final-native-786.log, SHA-256
+      d1f0ebbc937ff8cf9e31fdc956eb9a3dea92da82377f0395df1770e2f164fb4a): ''Summary
+      [ 523.157s] 786 tests run: 786 passed, 6 skipped'', 0 failed, exit 0.'
