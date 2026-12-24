@@ -100560,7 +100560,7 @@ phases:
   - id: v123.fix-e02-scope
     name: 'Wave 4R4: Scope-Correlated Activity Refusal Settlement & Cross-Scope Navigation
       Closure (E02-R2-R3)'
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n  blocked_paths:\n\
       \    - crates/cito-native/src/**\n    - crates/cito-native/build.rs\n    - crates/cito-native/tests/**\n\
@@ -100627,3 +100627,21 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-24T20:40:30.795454Z'
+    done_at: '2026-12-24T20:52:56.748909+00:00'
+    evidence: 'Integrated commit 379d9af60e1a0aa55cccc5bd19a4803919dfb9a4 on main
+      (3 files +172/-41; worktree/branch removed; CodeGraph synced 3 files / 323 nodes).
+      Protected paths (crates/cito-native/src/, bin/, plugins/, packaging/, .github/,
+      Cargo.toml, Cargo.lock) remain 100% empty vs a9e00617.
+
+      Closed E02-R2 cross-scope diagnostic leak: Activity mutations (.ackSignals/.markActivityRead/.clearActivityHistoryProtected)
+      bind to their originating queryScope in a bounded registry cleared on settlement,
+      workspace close, and disconnect. Refusals refresh and surface diagnostics only
+      in the originating Activity scope; Directory and unrelated Activity views stay
+      untouched with zero auto-retry. Sibling settlement paths had no equivalent leak.
+
+      Owner verification: 370/370 Swift tests (25 store tests, 1.397s exec / 1.82s
+      wall), macOS 13 Swift -O -warnings-as-errors typecheck, cargo fmt --all -- --check,
+      git diff --check. Rebuilt candidate DMG: 11,311,800 bytes (10.79 MiB), SHA-256
+      3b65cf9cc4abacbf25157af96c9665b2bbe97503741101012b88c802ac230d9e (strip -x,
+      strict ad-hoc codesign, hdiutil verify, 0 forbidden strings, CLI cito v0.34.1).
+      All 18 screenshots and contact sheet remain byte-identical.'
