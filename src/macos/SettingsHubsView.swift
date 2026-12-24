@@ -1,5 +1,17 @@
 import SwiftUI
 
+struct PromptGuardPicker: View {
+    @Binding var selection: HubTrust
+
+    var body: some View {
+        LabeledContent("Prompt Guard") {
+            Picker("Prompt Guard", selection: $selection) {
+                ForEach(HubTrust.allCases, id: \.self) { Text($0.title).tag($0) }
+            }.labelsHidden().searchFieldOutline()
+        }.help("Protected adds a prompt-injection warning before waking agents. Trusted omits the warning.")
+    }
+}
+
 @MainActor
 struct SettingsHubsView: View {
     private enum Sheet: Identifiable {
@@ -104,8 +116,17 @@ struct SettingsHubsView: View {
             if let host = store.liveHost {
                 Toggle("Share This Mac", isOn: Binding(get: { host.enabled }, set: { store.setHostSharing($0, from: host) }))
                     .toggleStyle(OutlinedToggleStyle(mark: .checkbox))
-                    .disabled(app.draftEditFenceActive)
+                    .disabled(app.draftEditFenceActive || store.sharingPending)
                 LabeledContent("Listener", value: host.running ? "Running on port \(host.port)" : "Stopped")
+                PromptGuardPicker(selection: Binding(get: { HubTrust(projected: host.trust) },
+                                                      set: { store.setHostTrust($0, from: host) }))
+                    .disabled(app.draftEditFenceActive || store.sharingPending)
+                LabeledContent("Access") {
+                    Picker("Access", selection: Binding(get: { host.access }, set: { store.setHostAccess($0, from: host) })) {
+                        Text("No Auth").tag(HostHubSummary.Access.none)
+                        Text("Token").tag(HostHubSummary.Access.token)
+                    }.labelsHidden().searchFieldOutline()
+                }.disabled(app.draftEditFenceActive || store.sharingPending)
                 if host.running {
                     ForEach(sharingAddresses(host), id: \.endpoint) { address in
                         VStack(alignment: .leading, spacing: 4) {
@@ -114,14 +135,14 @@ struct SettingsHubsView: View {
                             if let mcp = address.mcp, !mcp.isEmpty { copyButton("Copy MCP URL", value: mcp) }
                         }
                     }
-                    if !host.token.isEmpty && (host.auth_mode == nil || host.auth_mode == "token") {
+                    if !host.token.isEmpty && host.access == .token {
                         copyButton("Copy Access Token", value: host.token)
                     }
                 }
                 TextField("Port", text: app.settingsText(.settingsHostPort, original: String(host.port), change: store.editHostPort))
                     .disabled(app.draftEditFenceActive).onSubmit(store.applyHostPort)
                 Button("Apply Port", action: store.applyHostPort)
-                    .disabled(app.drafts[.settingsHostPort]?.dirty != true || app.draftEditFenceActive)
+                    .disabled(app.drafts[.settingsHostPort]?.dirty != true || app.draftEditFenceActive || store.sharingPending)
                 if let error = store.portError ?? host.action_error ?? host.error { Text(error).textSelection(.enabled) }
             } else { Text("Hub sharing information is unavailable.").foregroundStyle(NativeSurfaceTokens.secondary) }
         }

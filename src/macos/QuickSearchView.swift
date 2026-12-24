@@ -51,6 +51,7 @@ private struct QuickSearchContent: View {
                 filters.padding(.horizontal, 8)
                 Divider()
                 if active {
+                    SendAdvisory(store: store)
                     if let error = store.error ?? actionError {
                         HStack {
                             Text(verbatim: singleLineDisplayText(error)).textSelection(.enabled)
@@ -214,19 +215,21 @@ private struct QuickSearchContent: View {
 
     private var results: some View {
         VStack(spacing: 0) {
-            if let directory = store.directory, let warnings = directory.warnings, !warnings.isEmpty {
-                DisclosureGroup("Directory coverage") {
+            let empty = store.visiblePeers.isEmpty && candidates.isEmpty
+            if let coverage = store.directoryCoverage, let notice = coverage.notice {
+                DisclosureGroup(empty ? "Directory coverage" : notice) {
                     ScrollView {
                         VStack(alignment: .leading) {
-                            ForEach(Array(warnings.enumerated()), id: \.offset) { warning in
+                            ForEach(Array(coverage.details.enumerated()), id: \.offset) { warning in
                                 Text(verbatim: singleLineDisplayText(warning.element)).textSelection(.enabled)
                             }
+                            Button("Refresh", action: store.refresh)
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(maxHeight: 72)
                 }.disclosureGroupStyle(LegibleDisclosureStyle()).padding(6)
             }
-            if store.visiblePeers.isEmpty && candidates.isEmpty {
-                placeholder(store.queryPending ? "Searching…" : "No matching sessions or people.")
+            if empty {
+                placeholder(store.directoryEmptyText)
             } else {
                 ScrollViewReader { proxy in
                     List(selection: selection) {

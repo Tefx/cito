@@ -16,7 +16,7 @@ struct SettingsHubEditor: View {
     }
 
     private var saveRequested: Bool { submitted != nil }
-    private enum Field: String, CaseIterable { case name, url, auth, user, token, issuer, clientID, port }
+    private enum Field: String, CaseIterable { case name, url, auth, trust, user, token, issuer, clientID, port }
     private var profile: HubFormProfile? { original?.formProfile }
     private var builtIn: Bool { original?.is_builtin == true }
     private var endpoint: String { binding(.url).wrappedValue.trimmedWhitespace }
@@ -68,6 +68,9 @@ struct SettingsHubEditor: View {
                             Text("Shared Access Token").tag(HubFormAuthMode.token.rawValue)
                             Text("OpenID Connect").tag(HubFormAuthMode.oidc.rawValue)
                         }
+                        PromptGuardPicker(selection: Binding(get: { HubTrust(projected: binding(.trust).wrappedValue) },
+                                                              set: { binding(.trust).wrappedValue = $0.rawValue }))
+                            .disabled(!validEndpoint)
                         switch auth {
                         case .token:
                             TextField("User", text: binding(.user))
@@ -123,6 +126,7 @@ struct SettingsHubEditor: View {
         case .name: profile?.name ?? ""
         case .url: profile?.url ?? ""
         case .auth: profile?.auth.rawValue ?? HubFormAuthMode.auto.rawValue
+        case .trust: (profile?.matches(url: endpoint, endpoint: nil) == true ? profile?.trust : nil)?.rawValue ?? HubTrust.untrusted.rawValue
         case .user: profile?.user ?? ""
         case .token: ""
         case .issuer: profile?.issuer ?? ""
@@ -139,6 +143,7 @@ struct SettingsHubEditor: View {
             guard !app.draftEditFenceActive else { return }
             let destinationChanged = field == .url && !endpoint.utf8.elementsEqual(text.trimmedWhitespace.utf8)
             if destinationChanged || (field == .name && !text.trimmedWhitespace.isEmpty) { store.clearHubNamePreview() }
+            if destinationChanged { app.discard(.settingsHubField(key(.trust))) }
             if destinationChanged || field == .auth {
                 tokenEndpoint = nil
                 app.discard(.settingsHubField(key(.token)))
@@ -184,8 +189,11 @@ struct SettingsHubEditor: View {
         let access = auth
         let submission = HubSubmission(name: name.isEmpty ? (reviewedName?.wrappedValue ?? "") : name,
                                        endpoint: endpoint, hasDrafts: hasDrafts)
+        let choice = app.drafts[.settingsHubField(key(.trust))].map {
+            SettingsStore.PromptGuardChoice(trust: HubTrust(projected: $0.text.wrappedValue), url: endpoint)
+        }
         guard store.saveHub(original: original, name: name, url: endpoint, auth: access, reviewedName: reviewedName,
-                      user: builtIn || access == .token ? binding(.user).wrappedValue : nil,
+                      promptGuard: choice, user: builtIn || access == .token ? binding(.user).wrappedValue : nil,
                       token: access == .token ? token : nil, tokenURL: tokenEndpoint?.wrappedValue,
                       issuer: access == .oidc ? binding(.issuer).wrappedValue : nil,
                       clientID: access == .oidc ? binding(.clientID).wrappedValue : nil,
@@ -271,6 +279,8 @@ struct SettingsInviteReview: View {
                 .disabled(review.config.review?.enabled != true || joining || app.draftEditFenceActive)
             if let endpoint = review.config.endpoint { LabeledContent("Endpoint", value: endpoint) }
             if let access = review.config.authenticationMode { LabeledContent("Access", value: access) }
+            PromptGuardPicker(selection: $store.joinTrust)
+                .disabled(!review.canJoin || joining || app.draftEditFenceActive)
             if let issuer = review.config.oidcIssuerURL { LabeledContent("Issuer", value: issuer) }
             if let client = review.config.oidcClientID { LabeledContent("Client ID", value: client) }
             if let account = review.config.user { LabeledContent("Account", value: account) }

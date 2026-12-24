@@ -84,6 +84,50 @@ struct DirectoryFrame: Decodable {
     }
 }
 
+extension DirectoryFrame.Page {
+    struct Coverage {
+        let status: DirectoryCoverage.Status
+        var details: [String] = []
+
+        var notice: String? {
+            switch status {
+            case .ok: nil
+            case .unknown: "The search Hub could not be resolved."
+            case .conflict: "The search Hub conflicts with the selected Hub."
+            case .missing_slot: "The configured Hub has no active connection slot."
+            case .auth_required: "Sign in or check Hub access to search."
+            case .unavailable: "Network search is unavailable."
+            case .partial: "Network results may be incomplete."
+            }
+        }
+    }
+
+    func coverage(for hub: String) -> Coverage {
+        guard let scope = effective_scope else { return .init(status: .unavailable, details: warnings ?? []) }
+        if scope.constraint == .unknown { return .init(status: .unknown, details: [query_outcome?.detail].compactMap { $0 }) }
+        if scope.constraint == .conflict { return .init(status: .conflict, details: [query_outcome?.detail].compactMap { $0 }) }
+        let selected = scope.hubs.filter { hub.isEmpty || $0 == hub }
+        guard !selected.isEmpty, let outcome = query_outcome else { return .init(status: .unavailable) }
+        let searched = Set(scope.searched_hubs)
+        let outcomes = Dictionary((hub_outcomes ?? []).map { ($0.hub, $0) }, uniquingKeysWith: { _, last in last })
+        // Opaque warnings belong to the entire projected scope. When narrowing
+        // it, use only the daemon's per-Hub diagnostics, never parse their text.
+        let entireScope = selected.count == scope.hubs.count
+        var details = entireScope ? [outcome.detail].compactMap { $0 } + (warnings ?? []) : []
+        var failures: [DirectoryCoverage.Status] = []
+        for name in selected {
+            let row = outcomes[name]
+            if row?.status == .ok && searched.contains(name) { continue }
+            failures.append(row?.status == .ok ? .unavailable : row?.status ?? .unavailable)
+            let detail = "\(name): \(row?.detail ?? "Search coverage could not be verified.")"
+            if !details.contains(detail) { details.append(detail) }
+        }
+        if entireScope && outcome.status != .ok { return .init(status: outcome.status, details: details) }
+        if failures.isEmpty { return .init(status: details.isEmpty ? .ok : .partial, details: details) }
+        return .init(status: failures.count < selected.count ? .partial : failures[0], details: details)
+    }
+}
+
 struct PairCodeFrame: Decodable {
     let code: String?, instruction: String?, pairing_command: String?, pairing_url: String?
     @OptionalProjection var expires_at_ms: UInt64?

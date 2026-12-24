@@ -277,7 +277,8 @@ final class AppStore: ObservableObject {
                 if let hostName = state.host_name { settings.applyHostName(hostName) }
                 if let preference = state.global_shortcut ?? state.settings?.global_shortcut { shortcut = preference }
                 if let update = state.update ?? state.settings?.update { applyUpdate(update, receivedAt: receivedAt) }
-                workspace.applyPassiveActivity(state.activity)
+                // Exact removal refreshes only its originating visit in settle().
+                if settlement?.op != .clearActivityHistory { workspace.applyPassiveActivity(state.activity) }
             }
         case .directory(let page):
             if accepted, let id = receipt.request_id { workspace.applyDirectory(page, request: id) }
@@ -315,7 +316,8 @@ final class AppStore: ObservableObject {
             } else { approvals.clearSubmit(id: id) }
             refreshApprovals()
         }
-        workspace.settle(settlement)
+        if case .error(let failure) = frame { workspace.settle(settlement, failure: failure) }
+        else { workspace.settle(settlement) }
         let resolvedHubName: String?
         if case .settings(let payload) = frame { resolvedHubName = payload.config?.resolved_name }
         else { resolvedHubName = nil }

@@ -116,6 +116,26 @@ struct QuickSearchComposer: View {
     }
 }
 
+/// A publication can outlive its editor and still need local maintenance.
+@MainActor
+struct SendAdvisory: View {
+    @ObservedObject var store: WorkspaceStore
+
+    var body: some View {
+        if let reference = store.lastSent, let advisory = reference.advisory {
+            HStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: "Sent · \(reference.scopedID)").fontWeight(.semibold)
+                        Text(verbatim: "Maintenance warning: \(advisory)")
+                    }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                }.frame(height: 48)
+                Button("Dismiss") { store.dismissSendAdvisory(reference) }.searchFieldOutline()
+            }.foregroundStyle(.primary).padding(6).background(NativeSurfaceTokens.opaqueSurface)
+        }
+    }
+}
+
 @MainActor
 struct QuickSearchHubMenu: View {
     let hubs: [Hub]

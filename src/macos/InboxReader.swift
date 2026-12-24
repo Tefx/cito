@@ -87,6 +87,9 @@ struct InboxReader: View {
         if item.isUnreadHuman {
             Button("Mark Read") { store.markRead(item) }.disabled(!canAct || item.unreadAcknowledgement == nil)
         }
+        Button(item.isUnreadHuman ? "Remove…" : "Remove", role: .destructive) { store.removeMessage(item) }
+            .foregroundStyle(.primary).searchFieldOutline().disabled(!canAct || !hasSnapshot)
+            .help("Remove this message from local history")
     }
 
     @ViewBuilder private var messageActions: some View {

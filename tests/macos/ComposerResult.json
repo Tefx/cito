@@ -1,0 +1,22 @@
+{
+  "authority_changed": false,
+  "committed": true,
+  "hub": "local",
+  "maintenance_warning": "Message sent; local sent history could not be refreshed",
+  "ok": true,
+  "op": "composer_result",
+  "operation": "send_signal",
+  "receipt_authority": {
+    "auth_mode": "none",
+    "endpoint": "local://",
+    "epoch": 1,
+    "hub": "local",
+    "instance": "8aa0029a-63a6-462e-a7bc-a3a37d49210f",
+    "principal_id": "none#alice"
+  },
+  "request_id": "send_signal",
+  "signal_id": "local:sig_e036353f581b478a8e60e6b83603b1fe",
+  "source_op": "send_signal",
+  "target": {"hub": "local", "to": "alice-dd340e7625cb8eba"},
+  "warning": "Message sent; local sent history could not be refreshed"
+}

@@ -428,6 +428,47 @@ private func crossHubApprovalReview() throws {
 }
 
 @MainActor
+private func directoryCoverage() throws {
+    // Actual companion projection fields from a local Hub and an unreachable
+    // loopback Hub. Replay with fresh request IDs and a neutral peer identity.
+    let url = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent().appendingPathComponent("DirectoryCoverage.json")
+    let pages = try (JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]]).unwrap("Missing coverage frames")
+    let f = StoreFixture(), workspace = f.app.workspace
+    try f.snapshot(hubs: [storeHub("local"), storeHub("work", ["status": "offline"])])
+    let notices = ["The search Hub could not be resolved.", "The search Hub conflicts with the selected Hub.",
+                   "Network search is unavailable.", "Network results may be incomplete.", "No matching sessions or people."]
+    try expect(pages.count == notices.count)
+    for (index, var fields) in pages.enumerated() {
+        var query = workspace.query
+        query.hub = fields["hub"] as? String ?? ""
+        query.text = .init(wrappedValue: fields["query"] as? String ?? "")
+        workspace.changeQuery(query)
+        workspace.open()
+        try expect(workspace.directoryEmptyText == "Searching…")
+        if index == 3 { fields["peers"] = [storePeer("peer", hub: "local")] }
+        try f.directory(f.action(index == 0 ? .openDirectory : .queryDirectory), fields: fields)
+        if index == 3 {
+            try expect(workspace.visiblePeers.first?.hub == "local" && workspace.directoryCoverage?.notice == notices[index])
+            let page = try workspace.directory.unwrap("No partial page")
+            try expect(page.coverage(for: "local").notice == nil && page.coverage(for: "local").details.isEmpty)
+            try expect(page.coverage(for: "work").notice == notices[2] && page.coverage(for: "work").details == ["work: timed out"])
+        } else { try expect(workspace.directoryEmptyText == notices[index]) }
+        if index == 2 || index == 3 { try expect(workspace.directoryCoverage?.details == ["work: timed out"]) }
+    }
+    workspace.refresh()
+    try f.receive(.error, ["request_id": f.action(.queryDirectory)["request_id"]!, "source_op": "query_directory", "error": "Refresh failed."])
+    try expect(workspace.directoryEmptyText == "Search results could not be verified.")
+    workspace.refresh()
+    try f.directory(f.action(.queryDirectory), fields: ["effective_scope": ["constraint": "resolved", "hubs": ["local"], "searched_hubs": []],
+        "query_outcome": ["status": "missing_slot"], "hub_outcomes": [["hub": "local", "status": "missing_slot"]]])
+    try expect(workspace.directoryEmptyText == "The configured Hub has no active connection slot.")
+    workspace.refresh()
+    try f.directory(f.action(.queryDirectory), fields: ["effective_scope": ["constraint": "resolved", "hubs": ["local"], "searched_hubs": []],
+        "query_outcome": ["status": "ok"], "hub_outcomes": [["hub": "local", "status": "ok"]]])
+    try expect(workspace.directoryEmptyText == notices[2])
+}
+
+@MainActor
 private func enrollmentStore() throws {
     let f = StoreFixture(), workspace = f.app.workspace
     try f.snapshot()
@@ -441,12 +482,16 @@ private func enrollmentStore() throws {
     workspace.selectDirectory(.candidate(hub: "work", harness: "agent", session: .init(wrappedValue: "candidate")))
     workspace.listenAndCompose(row)
     let listen = try f.action(.listenSession)
+    try expect((listen["expected_authority"] as? NSDictionary)?.isEqual(to: storeAuthority()) == true)
     let receipt: [String: Any] = ["request_id": listen["request_id"]!, "source_op": "listen_session", "hub": "work",
                                   "ok": true, "scoped_id": "work:enrolled", "display_address": "@alice/enrolled",
-                                  "target": ["hub":"work", "session_id":"candidate"]]
+                                  "receipt_authority": storeAuthority(),
+                                  "target": ["hub":"work", "harness":"agent", "session_id":"candidate"]]
     try f.receive(.state, receipt.merging(["source_op": NSNull(), "committed": true]) { _, new in new })
     try expect(workspace.draft == nil)
     try f.receive(.state, receipt.merging(["request_id": "other", "committed": true]) { _, new in new })
+    try expect(workspace.draft == nil)
+    try f.receive(.state, receipt.merging(["committed": true, "receipt_authority": NSNull()]) { _, new in new })
     try expect(workspace.draft == nil)
     try f.receive(.state, receipt.merging(["committed": true]) { _, new in new })
     try expect(workspace.draft?.pin.target == "work:enrolled")
@@ -520,6 +565,81 @@ private func activityStore() throws {
 }
 
 @MainActor
+private func removeActivityMessage() throws {
+    let f = StoreFixture(), workspace = f.app.workspace
+    try f.snapshot()
+    let rows = [storeRow("same:id", seq: 7), storeRow("same:id", seq: 8)]
+    workspace.open(mode: .activity)
+    try f.activity(f.action(.openDirectory), rows: rows, fields: ["activity_unread_count": 2])
+    let item = workspace.activityRows[0], sibling = workspace.activityRows[1]
+    workspace.selectActivity(.init(item))
+    var copied = ""
+    workspace.copyText = { copied = $0; return true }
+    workspace.copyMessage(item)
+    workspace.loadMessageBody(item)
+    try expect(copied == item.message && workspace.activityRows == [item, sibling] && f.written.isEmpty)
+    func review() throws -> ConfirmationRequest {
+        workspace.removeMessage(item)
+        return try f.app.confirmation.unwrap("No exact Remove confirmation")
+    }
+    let cancel = try review()
+    try expect(cancel.defaultAction == .cancel && cancel.destructive && cancel.acceptTitle == "Remove and Mark Read")
+    try expect(cancel.detail == "This hides the message from local history and marks it read across devices on work.")
+    f.app.resolveConfirmation(cancel.id, accepted: false)
+    try expect(f.written.isEmpty && workspace.scopedUnreadCount == 2 && workspace.activityRows == [item, sibling])
+    let staleRow = try review()
+    workspace.selectActivity(.init(sibling))
+    f.app.resolveConfirmation(staleRow.id, accepted: true)
+    workspace.selectActivity(.init(item))
+    let stalePage = try review()
+    workspace.refresh()
+    try f.activity(f.action(.queryDirectory), rows: rows, fields: ["activity_snapshot": "next-page", "activity_unread_count": 2])
+    f.app.resolveConfirmation(stalePage.id, accepted: true)
+    let staleVisit = try review()
+    workspace.close()
+    _ = try f.action(.closeDirectory)
+    workspace.open(mode: .activity)
+    try f.activity(f.action(.openDirectory), rows: rows, fields: ["activity_snapshot": "next-page", "activity_unread_count": 2])
+    workspace.selectActivity(.init(item))
+    f.app.resolveConfirmation(staleVisit.id, accepted: true)
+    try expect(f.written.isEmpty)
+    let accept = try review()
+    f.app.resolveConfirmation(accept.id, accepted: true)
+    let remove = try f.action(.clearActivityHistory)
+    try expect(Set(remove.keys) == ["op", "request_id", "hub", "signal_id", "seq", "activity_snapshot"])
+    try expect(remove["hub"] as? String == "work" && remove["signal_id"] as? String == "same:id" &&
+               remove["seq"] as? Int == 7 && remove["activity_snapshot"] as? String == "next-page" && f.written.isEmpty)
+    try f.receive(.state, ["request_id": remove["request_id"]!, "source_op": "clear_activity_history", "ok": true, "committed": true,
+                           "target": ["hub": "work", "signal_id": "same:id"]])
+    try f.activity(f.action(.queryDirectory), rows: [rows[1]], fields: ["activity_unread_count": 1])
+    try expect(workspace.selectedActivity == nil && workspace.activityRows == [sibling] && sibling.unread && workspace.scopedUnreadCount == 1)
+    try expect(workspace.pendingActivityMutations.isEmpty && f.written.isEmpty)
+
+    // Sent history has no received publication sequence. Even when the raw
+    // ID is shared, Remove must select only the reviewed side of the exchange.
+    var query = workspace.query
+    query.filter = .all
+    workspace.changeQuery(query)
+    var sent = storeRow("same:id", outbound: true)
+    sent["seq"] = nil
+    sent["unread"] = false
+    sent["row_generation"] = nil
+    let exchange = [rows[1], sent]
+    try f.activity(f.action(.queryDirectory), rows: exchange, fields: ["activity_snapshot": NSNull()])
+    let outbound = workspace.activityRows[1]
+    workspace.selectActivity(.init(outbound))
+    workspace.removeMessage(outbound)
+    try expect(f.written.isEmpty && f.app.confirmation == nil)
+    workspace.refresh()
+    try f.activity(f.action(.queryDirectory), rows: exchange)
+    workspace.removeMessage(outbound)
+    let hide = try f.action(.clearActivityHistory)
+    try expect(hide["outbound"] as? Bool == true && hide["seq"] == nil && hide["bulk"] == nil &&
+               hide["signal_id"] as? String == "same:id" && hide["activity_snapshot"] as? String == "page-token" &&
+               f.app.confirmation == nil && f.written.isEmpty)
+}
+
+@MainActor
 private func clearHistoryDisclosure() throws {
     let f = StoreFixture(), workspace = f.app.workspace
     try f.snapshot()
@@ -566,16 +686,20 @@ private func activitySettlement(in view: ActivitySettlementView) throws {
     let accounts = [["hub": "work", "user": "alice", "principal_id": "alice"]]
     let proof: [String: Any] = ["version": 1, "mark_read_snapshot": "mark", "clear_history_snapshot": "clear",
                                 "mark_read_accounts": accounts, "clear_history_accounts": accounts, "mark_read_count": 1]
-    for op in [OutboundOp.markActivityRead, .clearActivityHistoryProtected, .ackSignals] {
+    for op in [OutboundOp.markActivityRead, .clearActivityHistoryProtected, .ackSignals, .clearActivityHistory] {
         for outcome in [ReceiptTracker.Outcome.committed, .unknown, .failed, .authorityChanged, .accepted] {
             let f = StoreFixture(), workspace = f.app.workspace
             try f.snapshot()
             workspace.open(mode: .activity)
             try f.activity(f.action(.openDirectory), rows: [storeRow()], fields: ["activity_total": 1, "activity_bulk": proof])
-            if op == .ackSignals {
+            if op == .ackSignals || op == .clearActivityHistory {
                 let row = try workspace.activityRows.first.unwrap("Missing message")
                 workspace.selectActivity(.init(row))
-                workspace.markRead(row)
+                if op == .ackSignals { workspace.markRead(row) }
+                else {
+                    workspace.removeMessage(row)
+                    f.app.resolveConfirmation(try f.app.confirmation.unwrap("Missing Remove review").id, accepted: true)
+                }
             } else {
                 let review = try workspace.bulkReview(op == .markActivityRead ? .markRead : .clearHistory).unwrap("Missing bulk review")
                 workspace.confirmBulk(review)
@@ -616,7 +740,7 @@ private func activitySettlement(in view: ActivitySettlementView) throws {
             let previousPending = workspace.queryPending
             var diagnostic: String?
             if rejected {
-                var frame = op == .ackSignals ? ["op": "error", "source_op": op.rawValue, "ok": false,
+                var frame = op == .ackSignals || op == .clearActivityHistory ? ["op": "error", "source_op": op.rawValue, "ok": false,
                                                   "error": "Activity row generation has changed."] as [String: Any]
                     : try refusals.first { $0["operation"] as? String == op.rawValue }.unwrap("Missing daemon refusal")
                 frame["request_id"] = id
@@ -629,9 +753,9 @@ private func activitySettlement(in view: ActivitySettlementView) throws {
             }
             let context = "\(op) / \(outcome) / \(view)"
             try expect(!f.app.isPending(id) && workspace.pendingActivityMutations.isEmpty, context)
-            let shouldRefresh = view != .personalDirectory && outcome != .accepted && (!rejected || view == .origin)
+            let shouldRefresh = view != .personalDirectory && outcome != .accepted && (view == .origin || (!rejected && op != .clearActivityHistory))
             if shouldRefresh {
-                let action = op == .ackSignals ? "Mark Read" : op == .markActivityRead ? "Mark All Read" : "Clear History"
+                let action = op == .ackSignals ? "Mark Read" : op == .markActivityRead ? "Mark All Read" : op == .clearActivityHistory ? "Remove" : "Clear History"
                 let expectedError = diagnostic.map { "\(action): No change was made. Review the refreshed counts and items before retrying. \($0)" }
                 try expect(workspace.error == expectedError, context)
                 try expect(workspace.activity == nil && workspace.scopedUnreadCount == nil && workspace.queryPending, context)
@@ -686,6 +810,53 @@ private func activityMutationCleanup() throws {
     try pipe.fileHandleForWriting.close()
     withExtendedLifetime(pipe) { _ = CFRunLoopRunInMode(.defaultMode, 0.5, false) }
     try expect(disconnected && workspace.pendingActivityMutations.isEmpty)
+}
+
+@MainActor
+private func committedSendAdvisory() throws {
+    // Recorded from the packaged daemon with an aborted local_sent_idempotency update.
+    // Only the request ID is rebound to the test's actual send or reply.
+    let url = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent().appendingPathComponent("ComposerResult.json")
+    var receipt = try (JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]).unwrap("Missing send receipt")
+    let authority = try (receipt["receipt_authority"] as? [String: Any]).unwrap("Missing publication authority")
+    let sender = try ((receipt["target"] as? [String: String])?["to"]).unwrap("Missing destination")
+    let signal = "local:sig_e036353f581b478a8e60e6b83603b1fe"
+    let warning = "Message sent; local sent history could not be refreshed"
+    for reply in [false, true] {
+        let f = StoreFixture(), workspace = f.app.workspace
+        try f.snapshot(hubs: [storeHub("local", ["action_authority": authority, "url": "local://", "auth_mode": "none",
+                                                 "authority_epoch": 1, "principal_id": "none#alice"]), storeHub("personal")])
+        if reply {
+            workspace.open(mode: .activity)
+            try f.activity(f.action(.openDirectory), rows: [storeRow().merging(["hub": "local", "from_scoped_id": sender]) { _, new in new }])
+            let parent = workspace.activityRows[0]
+            workspace.selectActivity(.init(parent))
+            workspace.reply(to: parent)
+        } else { try expect(workspace.openComposer(hub: "local", target: sender, display: "Sender")) }
+        workspace.editComposer("Only publish once")
+        workspace.sendComposer()
+        let send = try f.action(.sendSignal)
+        if reply {
+            f.now += ReceiptTracker.timeout
+            workspace.expireComposer()
+            workspace.closeComposer()
+            try expect(workspace.openComposer(hub: "personal", target: "personal:other", display: "Other"))
+            workspace.editComposer("New unsent draft")
+        }
+        let pin = workspace.draft?.pin
+        receipt["request_id"] = send["request_id"]
+        let envelope = try decode(IncomingFrame.Envelope.self, receipt)
+        f.app.receive(envelope)
+        f.app.receive(envelope)
+        let sent = try workspace.lastSent.unwrap("Missing accepted reference")
+        try expect(sent.hub == "local" && sent.scopedID == signal && sent.advisory == warning && workspace.error == nil)
+        if reply {
+            try expect(f.action(.ackSignals)["signal_id"] as? String == "signal")
+            try expect(workspace.composerStatus == .ready && workspace.draft?.pin == pin && workspace.draft?.text == "New unsent draft")
+        } else { try expect(workspace.composerStatus == .accepted && workspace.draft == nil) }
+        workspace.dismissSendAdvisory(sent)
+        try expect(workspace.lastSent?.scopedID == signal && workspace.lastSent?.advisory == nil && f.written.isEmpty)
+    }
 }
 
 @MainActor
@@ -767,6 +938,32 @@ private func settingsStore() throws {
 }
 
 @MainActor
+private func sharingChoices() throws {
+    let f = StoreFixture(), settings = f.app.settings
+    var host: [String: Any] = ["enabled": true, "running": true, "port": 4310, "endpoint_url": "https://work.example.com",
+                                "token": "", "invite_command": "", "trust": "untrusted", "auth_mode": "none"]
+    try f.receive(.settings, ["settings": storeSettings(host: host)])
+    settings.editHostPort("4311")
+    let draft = try f.app.drafts[.settingsHostPort].unwrap("No port draft")
+    for (field, value) in [("trust", "trusted"), ("auth_mode", "token"), ("trust", "untrusted"), ("auth_mode", "none")] {
+        let before = try settings.liveHost.unwrap("Missing sharing summary")
+        if field == "trust" { settings.setHostTrust(HubTrust(projected: value), from: before) }
+        else { settings.setHostAccess(try HostHubSummary.Access(rawValue: value).unwrap("Unknown access"), from: before) }
+        let patch = try f.action(.setHostHub)
+        var keys: Set<String> = ["op", "request_id", field]
+        if field == "trust" { keys.insert("target"); try expect(patch["target"] as? String == "trust") }
+        try expect(Set(patch.keys) == keys && patch[field] as? String == value && settings.liveHost == before)
+        host[field] = value
+        try f.receive(.settings, ["source_op": "set_host_hub", "request_id": patch["request_id"]!, "ok": true,
+                                  "committed": true, "settings": storeSettings(host: host)])
+        try expect(settings.liveHost?.port == 4310 && f.app.drafts[.settingsHostPort] == draft && !settings.sharingPending)
+        try expect(field == "trust" ? settings.liveHost?.access == before.access : settings.liveHost?.trust == before.trust)
+    }
+    settings.applyHostPort()
+    try expect(f.action(.setHostHub)["port"] as? Int == 4311)
+}
+
+@MainActor
 private func addHubWithOptionalName() throws {
     let f = StoreFixture(), settings = f.app.settings
     let oldTarget = SettingsStore.HubNameTarget("https://old.example.com"), url = "https://hub.example.com:443"
@@ -812,8 +1009,10 @@ private func hubDiscoveryNameChange() throws {
     let preview = try f.action(.pasteHubInvite)
     try f.receive(.hubInvite, ["request_id": preview["request_id"]!, "source_op": "paste_hub_invite", "config": ["resolved_name": "hub"]])
     let initial = try settings.hubNameProposal(for: target).unwrap("No initial proposal")
+    let choice = SettingsStore.PromptGuardChoice(trust: .trusted, url: target.url)
+    try expect(!settings.saveHub(original: nil, name: "New", url: "https://other.example.com", auth: .auto, promptGuard: choice))
     func save(_ reviewed: OpaqueString?) -> Bool {
-        settings.saveHub(original: nil, name: "", url: target.url, auth: .auto, reviewedName: reviewed)
+        settings.saveHub(original: nil, name: "", url: target.url, auth: .auto, reviewedName: reviewed, promptGuard: choice)
     }
     try expect(save(initial.name) && settings.hubSavePending)
     let first = try f.action(.setupSaveHub)
@@ -829,6 +1028,7 @@ private func hubDiscoveryNameChange() throws {
     try expect(save(revised.name))
     let second = try f.action(.setupSaveHub)
     try expect(second["expected_name"] as? String == "discovered" && second["name"] == nil)
+    for action in [first, second] { try expect(action["trust"] as? String == "trusted" && action["trust_url"] as? String == target.url) }
     try f.receive(.settings, ["request_id": second["request_id"]!, "source_op": "setup_save_hub", "ok": true, "committed": true])
     try expect(f.app.drafts[.settingsHubField(field)] == nil && f.written.isEmpty)
 }
@@ -837,14 +1037,15 @@ private func hubDiscoveryNameChange() throws {
 private func editHubNameReset() throws {
     let f = StoreFixture(), settings = f.app.settings
     let saved = "https://studio.example.com"
-    try f.snapshot(hubs: [storeHub("work", ["saved_url": saved]), storeHub("local", ["is_builtin": true, "url": "local://"])])
+    try f.snapshot(hubs: [storeHub("work", ["saved_url": saved, "trust": "trusted"]), storeHub("local", ["is_builtin": true, "url": "local://"])])
     let original = try f.app.hub("work").unwrap("Missing remote Hub")
     let local = try f.app.hub("local").unwrap("Missing built-in Hub")
     let target = SettingsStore.HubNameTarget(saved, original: original)
     let field = SettingsStore.HubField(name: original.name, key: "name")
     settings.editHub(field, text: "", original: original.name)
     func reset(_ reviewed: OpaqueString?) -> Bool {
-        settings.saveHub(original: original, name: "  ", url: saved, auth: .oidc, reviewedName: reviewed)
+        settings.saveHub(original: original, name: "  ", url: saved, auth: .oidc, reviewedName: reviewed,
+                         promptGuard: .init(trust: .untrusted, url: saved))
     }
     try expect(!reset(nil) && f.written.isEmpty)
     settings.previewHubName(for: target)
@@ -870,6 +1071,12 @@ private func editHubNameReset() throws {
     try expect(f.app.drafts[.settingsHubField(field)]?.dirty == true && reset(revised.name))
     let confirmed = try f.action(.setupSaveHub)
     try expect(confirmed["reset_name"] as? Bool == true && confirmed["expected_name"] as? String == "studio-2")
+    try expect(original.formProfile.trust == .trusted)
+    for patch in [save, confirmed] {
+        try expect(patch["trust"] as? String == "untrusted" && patch["trust_url"] as? String == saved &&
+                   patch["original_name"] as? String == "work" && patch["expected_profile_generation"] as? String == "profile-work" &&
+                   patch["expected_url"] as? String == saved && patch["set_default"] == nil)
+    }
     try f.receive(.settings, ["source_op": "setup_save_hub", "request_id": confirmed["request_id"]!, "committed": true])
     try expect(f.app.drafts[.settingsHubField(field)] == nil && f.written.isEmpty)
     try expect(settings.saveHub(original: local, name: local.name, url: local.url, auth: .none, user: ""))
@@ -895,8 +1102,10 @@ private func joinDefaultChoice() throws {
         var config: [String: Any] = ["url": url, "endpoint": url, "resolved_name": "studio", "review": ["revision": "rev",
             "rejoin": false, "enabled": item.enabled, "has_saved_token": false, "has_invite_token": false]]
         config["set_default"] = item.preference
+        config["trust"] = "trusted"
         try f.receive(.hubInvite, ["request_id": preview["request_id"]!, "config": config])
-        try expect(settings.joinDefault == item.initial)
+        try expect(settings.joinDefault == item.initial && settings.joinTrust == .untrusted)
+        settings.joinTrust = .trusted
         if let choice = item.override { settings.joinDefault = choice }
         let expected = item.enabled && (item.override ?? item.initial)
         let review = try settings.invite.unwrap("Missing invite")
@@ -904,6 +1113,7 @@ private func joinDefaultChoice() throws {
         let first = try f.action(.setupSaveHub)
         try expect(first["set_default"] as? Bool == expected && first["expected_name"] as? String == "studio")
         settings.joinDefault = !expected
+        settings.joinTrust = .untrusted
         try f.snapshot(hubs: [expected ? remote : local])
         try f.receive(.settings, ["request_id": first["request_id"]!, "source_op": "setup_save_hub", "ok": false,
                                   "committed": false, "config": ["resolved_name": "studio-2"]])
@@ -913,6 +1123,10 @@ private func joinDefaultChoice() throws {
         let confirmed = try f.action(.setupSaveHub)
         try expect(confirmed["set_default"] as? Bool == expected && confirmed["expected_name"] as? String == "studio-2")
         try expect((confirmed["reviewed_invite"] as? [String: Any])?["revision"] as? String == "rev")
+        for patch in [first, confirmed] {
+            try expect(patch["trust"] as? String == "trusted" && patch["trust_url"] as? String == url &&
+                       (patch["reviewed_invite"] as? [String: Any])?["trust"] == nil)
+        }
     }
 }
 
@@ -920,7 +1134,7 @@ private func joinDefaultChoice() throws {
 private func inviteStore() throws {
     let f = StoreFixture(), settings = f.app.settings
     try f.snapshot()
-    settings.reviewInvite("{\"url\":\"https://work.example.com\",\"token\":\"invite-secret\"}")
+    settings.reviewInvite("{\"url\":\"https://work.example.com\",\"token\":\"invite-secret\",\"trust\":\"trusted\"}")
     let preview = try f.action(.pasteHubInvite)
     try expect(preview["parse_only"] as? Bool == true)
     let invite: [String: Any] = ["url": "https://work.example.com", "endpoint": "https://work.example.com", "name": "work",
@@ -933,6 +1147,7 @@ private func inviteStore() throws {
     try expect(reviewed.canJoin && reviewed.usesInviteToken && f.written.isEmpty)
     try expect(settings.joinInvite(reviewed))
     let join = try f.action(.setupSaveHub)
+    try expect(join["trust"] == nil && join["trust_url"] == nil && settings.joinTrust == .untrusted)
     try expect(join["expected_name"] as? String == "work" && join["set_default"] as? Bool == false &&
                (join["reviewed_invite"] as? [String: Any])?["revision"] as? String == "generation")
     try f.receive(.settings, ["request_id": join["request_id"]!, "source_op": "setup_save_hub", "ok": false,
@@ -1046,7 +1261,11 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store Directory visit, revision, query bytes, and clipboard", directoryStore),
      ("Store Directory actionable selection and focus-sensitive Escape", directoryActionsAndEscape),
      ("Directory hotkey reuses the existing window disposition", directoryHotkeyReuse),
+     ("Store Directory effective coverage and scoped recovery", directoryCoverage),
      ("Store Listen-to-compose receipt gate", enrollmentStore),
+     ("Store committed send and reply advisories outlive their editors", committedSendAdvisory),
+     ("Store exact Remove fences, cancellation, and sibling preservation", removeActivityMessage),
+     ("Store sharing Access and Prompt Guard preserve a pending port", sharingChoices),
      ("Store Activity identity, explicit read, bulk proof, and paging", activityStore),
      ("Store Clear History hides and acknowledges the reviewed counts", clearHistoryDisclosure),
      ("Store Activity settlement in its originating scope", { try activitySettlement(in: .origin) }),

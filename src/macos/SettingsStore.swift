@@ -40,6 +40,7 @@ final class SettingsStore: ObservableObject {
         let config: HubInviteConfig
         var revisedName: String?
         var defaultChoice: Bool?
+        var trustChoice: HubTrust?
         var name: OpaqueString? {
             (revisedName ?? config.resolved_name ?? config.name).flatMap { $0.isEmpty ? nil : .init(wrappedValue: $0) }
         }
@@ -137,6 +138,7 @@ final class SettingsStore: ObservableObject {
     var remoteMCP: [(hub: String, url: String)] { hubs.compactMap { hub in hub.advertisedMCPURL.map { (hub.name, $0) } } }
     var updateOwnership: UpdateState.Ownership { app?.update?.install_ownership ?? .unmanaged }
     var liveHost: HostHubSummary? { payload?.host_hub }
+    var sharingPending: Bool { commandRequests[.setHostHub] != nil }
     var shortcut: GlobalHotKey.Preference { app?.shortcut ?? .default }
     var firstSignalStep: FirstSignalStep? {
         guard let row = apps.first(where: { $0.id == firstSignalApp }) else { return nil }
@@ -613,9 +615,16 @@ final class SettingsStore: ObservableObject {
 
     func editHub(_ key: HubField, text: String, original: String) { app?.edit(.settingsHubField(key), text: text, original: original) }
 
+    struct PromptGuardChoice {
+        let trust: HubTrust
+        @OpaqueString var url: String
+
+        var fields: [String: String] { ["trust": trust.rawValue, "trust_url": url] }
+    }
+
     @discardableResult
     func saveHub(original: Hub?, name: String, url: String, auth: HubFormAuthMode, reviewedName: OpaqueString? = nil,
-                 user: String? = nil, token: String? = nil, tokenURL: String? = nil,
+                 promptGuard: PromptGuardChoice? = nil, user: String? = nil, token: String? = nil, tokenURL: String? = nil,
                  issuer: String? = nil, clientID: String? = nil, redirectPort: Int? = nil) -> Bool {
         guard let app, original.map({ row in hubs.contains { $0.name == row.name && ControlFence($0) == ControlFence(row) } }) != false else { return false }
         let authoredURL = url.trimmedWhitespace
@@ -625,6 +634,10 @@ final class SettingsStore: ObservableObject {
         } else if !Self.validInviteURL(authoredURL) { return false }
         let target = HubNameTarget(authoredURL, original: original)
         var fields: [String: Any] = ["name_explicit": !explicitName.isEmpty]
+        if let promptGuard {
+            guard original?.is_builtin != true, promptGuard.url.utf8.elementsEqual(authoredURL.utf8) else { return false }
+            fields.merge(promptGuard.fields) { _, new in new }
+        }
         let proposal: HubNameProposal?
         if explicitName.isEmpty {
             guard case .resolved(let reviewed, let current) = hubNamePreview, reviewed == target, reviewedName == current.name else { return false }
@@ -733,6 +746,22 @@ final class SettingsStore: ObservableObject {
         }
     }
 
+    var joinTrust: HubTrust {
+        get {
+            guard let invite else { return .untrusted }
+            if let choice = invite.trustChoice { return choice }
+            // Only a locally configured profile can supply an inherited guard.
+            guard invite.config.review?.rejoin == true, let url = invite.config.url,
+                  let profile = hubs.first(where: { $0.name == invite.config.name })?.formProfile,
+                  profile.matches(url: url, endpoint: invite.config.endpoint) else { return .untrusted }
+            return profile.trust
+        }
+        set {
+            guard !hubSavePending, app?.draftEditFenceActive == false, invite?.canJoin == true else { return }
+            invite?.trustChoice = newValue
+        }
+    }
+
     var joinDefault: Bool {
         get {
             guard let invite, invite.config.review?.enabled == true else { return false }
@@ -758,8 +787,11 @@ final class SettingsStore: ObservableObject {
         }
         let intent: [String: Any] = ["invite": raw, "revision": review.revision, "changes": [String: String]()]
         let choice = joinDefault
-        guard send(.init(.setupSaveHub, fields: ["reviewed_invite": intent, "expected_name": name.wrappedValue,
-                                                "set_default": choice])) != nil else { return false }
+        var fields: [String: Any] = ["reviewed_invite": intent, "expected_name": name.wrappedValue, "set_default": choice]
+        if let trust = displayed.trustChoice, let url = displayed.config.url ?? displayed.config.endpoint {
+            fields.merge(PromptGuardChoice(trust: trust, url: url).fields) { _, new in new }
+        }
+        guard send(.init(.setupSaveHub, fields: fields)) != nil else { return false }
         // A name-only revision must not recompute the reviewed choice from a later snapshot.
         invite?.defaultChoice = choice
         submittedInvite = invite
@@ -786,6 +818,16 @@ final class SettingsStore: ObservableObject {
             portError = nil
             submittedFields[id] = [.settingsHostPort: draft]
         }
+    }
+
+    func setHostTrust(_ trust: HubTrust, from reviewed: HostHubSummary) {
+        guard liveHost == reviewed, HubTrust(projected: reviewed.trust) != trust else { return }
+        send(.init(.setHostHub, fields: ["target": "trust", "trust": trust.rawValue]))
+    }
+
+    func setHostAccess(_ access: HostHubSummary.Access, from reviewed: HostHubSummary) {
+        guard liveHost == reviewed, reviewed.access != access else { return }
+        send(.init(.setHostHub, fields: ["auth_mode": access.rawValue]))
     }
 
     func setHostSharing(_ enabled: Bool, from reviewed: HostHubSummary) {

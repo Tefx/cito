@@ -34,6 +34,7 @@ struct InboxView: View {
                                       heightLimit: min(220, geometry.size.height * 0.38))
                             .id(store.approvalReview?.id)
                     }
+                    SendAdvisory(store: store)
                     if let error = store.error ?? replyError {
                         HStack {
                             Text(verbatim: singleLineDisplayText(error)).textSelection(.enabled)
@@ -155,6 +156,7 @@ struct InboxView: View {
                         }.padding(.vertical, 3).tag(item.inboxRowID)
                     }
                 }.listStyle(.plain)
+                    .onDeleteCommand { if let selected { store.removeMessage(selected) } }
             }
             if let page = store.activity {
                 Divider()

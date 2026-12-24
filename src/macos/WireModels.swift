@@ -643,6 +643,8 @@ struct AppSetupItem: Decodable, Equatable {
     var surfaces: String? = nil
 }
 struct HostHubSummary: Decodable, Equatable {
+    enum Access: String { case none, token }
+    var access: Access { Access(rawValue: auth_mode ?? "") ?? (token.isEmpty ? .none : .token) }
     let enabled: Bool
     let running: Bool
     let port: Int
@@ -833,7 +835,7 @@ struct HubInviteConfig: Decodable, Equatable {
         let rejoin: Bool, enabled: Bool, has_saved_token: Bool, has_invite_token: Bool
     }
     var review: Review?
-    let trust: String?, set_default: Bool?
+    let set_default: Bool?
     let url: String?, endpoint: String?, name: String?, resolved_name: String?, user: String?
     private let authMode: String?, auth_mode: String?
     private let issuer: String?, oidcIssuer: String?
@@ -1137,7 +1139,7 @@ struct ReceiptEnvelope: Decodable {
     var composerReference: ComposerReference? {
         guard op == "composer_result", request_id?.isEmpty == false, ok == true || committed == true,
               let hub, !hub.isEmpty, let signal_id, !signal_id.isEmpty else { return nil }
-        return .init(hub: hub, scopedID: signal_id)
+        return .init(hub: hub, scopedID: signal_id, advisory: advisoryText)
     }
     var ok: Bool?
     var committed: Bool?
@@ -1162,6 +1164,7 @@ struct ReceiptEnvelope: Decodable {
 struct ComposerReference: Equatable {
     let hub: String
     @OpaqueSignalID var scopedID: String
+    var advisory: String?
 }
 
 // A legacy activity_snapshot is not evidence: older daemons may ignore new fields.

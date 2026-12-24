@@ -17,7 +17,20 @@ struct OffscreenGallery {
             throw RenderError.fixture("Expected an array of shots")
         }
         NSApplication.shared.setActivationPolicy(.prohibited)
-        for shot in shots { try render(shot, into: output) }
+        for shot in shots {
+            try render(shot, into: output)
+            // Exercise transient and scrolled-out controls without replacing any gallery scenario.
+            guard let key = shot["key"] as? String, ["b03", "c02", "d03"].contains(key) else { continue }
+            for dark in [false, true] {
+                let directory = output.appendingPathComponent(dark ? "controls/dark" : "controls/light")
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                var sample = shot
+                sample["dark"] = dark
+                if key == "b03" { sample["publication"] = true }
+                if key == "d03" { sample["width"] = 680; sample["height"] = 960; sample["key"] = "sharing" }
+                try render(sample, into: directory)
+            }
+        }
     }
 
     private static func render(_ shot: JSON, into output: URL) throws {
@@ -66,6 +79,14 @@ struct OffscreenGallery {
                 if key == "b03", let hub = peer.hub {
                     workspace.openComposer(hub: hub, target: peer.scoped_id, display: peer.directoryCopyAddress)
                     workspace.editComposer("The release review is ready. Please verify the rollback test before proceeding.")
+                    if shot["publication"] as? Bool == true {
+                        workspace.sendComposer()
+                        guard let request = writes.last?.requestID else { throw RenderError.fixture(key) }
+                        try receive(["op": "composer_result", "source_op": "send_signal", "request_id": request,
+                                     "hub": hub, "signal_id": "personal:sent", "ok": true, "committed": true,
+                                     "maintenance_warning": "Message sent; local sent history could not be refreshed"])
+                        guard workspace.lastSent?.advisory != nil else { throw RenderError.fixture(key) }
+                    }
                 }
             }
             content = AnyView(QuickSearchView(store: workspace, copyAddress: { _ in false }, close: {}))
@@ -94,7 +115,7 @@ struct OffscreenGallery {
             }
             content = AnyView(InboxView(store: workspace, app: app))
         default:
-            let tab: SettingsStore.Tab = switch key { case "d02": .channels; case "d03": .hubs; default: .apps }
+            let tab: SettingsStore.Tab = switch key { case "d02": .channels; case "d03", "sharing": .hubs; default: .apps }
             app.settings.open(tab: tab, hub: "personal")
             try receiveReadback()
             if key == "d03" {
@@ -106,6 +127,7 @@ struct OffscreenGallery {
                              "config": ["url": endpoint, "resolved_name": "studio"]])
             }
             content = switch key {
+            case "sharing": AnyView(SettingsHubsView(store: app.settings, app: app))
             case "d03": AnyView(SettingsHubEditor(store: app.settings, app: app, original: nil))
             case "d04": AnyView(UpdateSheetView(store: app.settings, app: app, close: {}))
             default: AnyView(SettingsAndUpdateView(store: app.settings, app: app, openUpdates: {}))
