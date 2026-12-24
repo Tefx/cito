@@ -2514,7 +2514,12 @@ fn ui_invites_and_config_mutations_validate_before_persistent_effects() {
         f.action_ok(json!({"op":"setup_save_hub","name":name,"url":format!("http://{host}:{port}"),"auth_mode":"none"}));
     }
     // The same host on another port remains a valid remote Hub.
-    let different = if port == 65535 { port - 1 } else { port + 1 };
+    let different = loop {
+        let candidate = super::port();
+        if u64::from(candidate) != port {
+            break candidate;
+        }
+    };
     let invite = json!({"name":"different-port","url":format!("http://127.0.0.1:{different}"),"auth_mode":"none"});
     f.action_ok(json!({"op":"paste_hub_invite","invite":invite.to_string()}));
     let url = &invite["url"];
@@ -2544,8 +2549,11 @@ fn ui_invites_and_config_mutations_validate_before_persistent_effects() {
         "{err}"
     );
     let (status, result) = f.action(json!({"op":"set_host_hub","port":different}));
-    assert_eq!(status, 400);
-    assert!(result["error"].as_str().unwrap().contains("own shared Hub"));
+    assert_eq!(status, 400, "{result}");
+    assert!(
+        result["error"].as_str().unwrap().contains("own shared Hub"),
+        "{result}"
+    );
     assert_eq!(fs::read(&f.config).unwrap(), committed);
     assert_eq!(f.snapshot()["settings"]["host_hub"]["port"], port);
 }
@@ -2976,9 +2984,11 @@ fn rolling_hub_replays_offline_this_mac_policy_only_with_cas() {
     );
     mode("no-control");
     remote_policy(host);
-    assert!(f
-        .frames_for(relay, "host_control")
-        .any(|frame| frame["mode"] == "no-control" && frame["status"] == 400));
+    // The HTTP response does not wait for the fixture's stdout reader.
+    wait(|| {
+        f.frames_for(relay, "host_control")
+            .any(|frame| frame["mode"] == "no-control" && frame["status"] == 400)
+    });
     mode("current");
     let attached = rpc(
         upstream,
@@ -2999,9 +3009,10 @@ fn rolling_hub_replays_offline_this_mac_policy_only_with_cas() {
         assert_eq!(rejected["error"]["code"], "DEVICE_UPGRADE_REQUIRED");
     };
     reject_legacy();
-    assert!(f
-        .frames_for(relay, "host_control")
-        .any(|frame| frame["response"]["error"]["code"] == "DEVICE_UPGRADE_REQUIRED"));
+    wait(|| {
+        f.frames_for(relay, "host_control")
+            .any(|frame| frame["response"]["error"]["code"] == "DEVICE_UPGRADE_REQUIRED")
+    });
     assert_eq!(device()["desired_revision"], 0);
     rpc(
         upstream,
@@ -3074,11 +3085,13 @@ fn rolling_hub_replays_offline_this_mac_policy_only_with_cas() {
     assert_eq!(applied["applied_revision"], revision);
     assert_eq!(applied["desired_auto_listen"], true);
     assert!(checkpoint()["pending_key"].is_null());
-    assert!(f
-        .frames_for(relay, "host_control")
-        .any(|frame| frame["mode"] == "current"
-            && frame["request"]["idempotency_key"] == pending
-            && frame["request"]["expected_revision"] == 0));
+    wait(|| {
+        f.frames_for(relay, "host_control").any(|frame| {
+            frame["mode"] == "current"
+                && frame["request"]["idempotency_key"] == pending
+                && frame["request"]["expected_revision"] == 0
+        })
+    });
     wait(|| host_projection()["device_control"]["supports_policy_cas"] == true);
 
     mode("offline");
@@ -3208,9 +3221,10 @@ fn rolling_hub_replays_offline_this_mac_policy_only_with_cas() {
     assert_eq!(row()["owner_token"], original["owner_token"]);
     mode("cut-stop");
     let receipt = f.action_ok(stop.clone());
-    assert!(f
-        .frames_for(relay, "node_control")
-        .any(|r| r["action"] == "stop"));
+    wait(|| {
+        f.frames_for(relay, "node_control")
+            .any(|r| r["action"] == "stop")
+    });
     assert_eq!(receipt["committed"], true);
     assert_eq!(receipt["detach_status"], "pending");
     assert_eq!(row()["status"], "UNLISTENED");
