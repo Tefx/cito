@@ -98312,7 +98312,7 @@ phases:
       by v122.gate.
   - id: v122.verify-runtime
     name: 'Wave 4 (Peer): Live Isolated End-to-End Runtime Smoke Verification'
-    status: claimed
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Live isolated end-to-end runtime verification in disposable temp\
       \ CITO_STATE_DIR/HOME (NEVER touching ~/.cito/, running candidate daemons, or\
@@ -98354,6 +98354,11 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-24T00:01:45.034882Z'
+    done_at: '2026-12-24T00:03:35.958230+00:00'
+    evidence: DELTA7 verified on git:b2dccb8d151fd1e0b85d7dc62b2953236e8a2112 (/tmp/cito-v122-verify-runtime.d7.report.json;
+      validator valid:true, binding_checked:true, evidence_disposition:POSITIVE_EVIDENCE).
+      4/4 PROVEN (RT-ASK-SETTLE, RT-TELEGRAM-CALLBACK, RT-MIXED-VERSION using real
+      v0.33.0 Darwin binary, RT-COMPANION-SMOKE incl. PIVOT_PI_DOWN & omission-before-receipt).
   - id: v122.audit-uiux
     name: 'Wave 4 (Peer): Native macOS UI/UX, Contrast, Geometry & Anti-Spoofing Visual
       Audit'
