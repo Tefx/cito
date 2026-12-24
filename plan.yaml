@@ -99318,7 +99318,7 @@ phases:
 - id: v123
   name: 'V123 Route B — Clean-Slate macOS UI Rewrite (Thin AppKit Shell + Native macOS
     13–27 SwiftUI Views) [REQUIRES_SKILL: system-rewrite]'
-  status: pending
+  status: in_progress
   gate: 'Route B Clean-Slate macOS UI Rewrite ([REQUIRES_SKILL: system-rewrite], baseline_ref
     = v0.34.1 / a9e00617d66b0858404398862e704c7f7bc0f80b) passes all 3 Anti-Goodhart
     verification layers with zero regressions: (1) git diff a9e00617..HEAD -- crates/cito-native/src/
@@ -99341,7 +99341,7 @@ phases:
   - id: v123.wire-and-markdown-core
     name: 'Clean-slate Swift foundation: Typed Wire, Receipts, Option A v111 Markdown
       Core, NativeHelpers & Layer 1A Swift Tests'
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n  blocked_paths:\n\
       \    - crates/cito-native/src/**\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\
@@ -99410,6 +99410,8 @@ phases:
     - docs/DESIGN.md
     - src/macos/main.swift
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-24T16:22:17.672619Z'
   - id: v123.stores-shell-and-bridges
     name: 4 ObservableObject Stores, Thin AppKit Shell, 3 Native Bridges, Frozen Surface
       Stubs & Layer 1B Store Tests
