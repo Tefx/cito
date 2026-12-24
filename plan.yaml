@@ -99759,7 +99759,7 @@ phases:
   - id: v123.docs-site-and-capture-tool
     name: Relocate Screenshot Harness to tools/ (18-Shot Stress Fixture + WCAG Checker)
       & Contract Docs/site-clipboard.mjs
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - tools/**\n    - docs/EXPERIENCE.md\n    - docs/DESIGN.md\n\
       \    - site/docs/hosting.html\n    - crates/cito-native/tests/support/site-clipboard.mjs\n\
@@ -99825,6 +99825,26 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-24T17:26:03.345280Z'
+    done_at: '2026-12-24T17:41:28.528386+00:00'
+    evidence: 'Integrated rebased commit 4e22c592285b8a7e4c0be9fd582d25a56272a29e
+      (from 4341e519; worktree removed, 9 files +883/-145, blocked paths untouched).
+
+      Verification:
+
+      - python3 -m py_compile tools/*.py -> exit 0
+
+      - python3 tools/capture_screenshots.py --validate-fixture -> exit 0 (11 NDJSON
+      ops, 18 gallery scenarios, production Swift decoder accepted 12 fixture frames,
+      window_snapshot.swift typechecked)
+
+      - node crates/cito-native/tests/support/site-clipboard.mjs -> exit 0, 37/37
+      passed
+
+      - Negated grep for HeadlessOracle / CITO_UI_RECEIPT_TIMEOUT / CITO_UI_TEST_COMMANDS_FD
+      / CITO_UI_FLEET_WIRE_TRACE -> exit 0 (0 matches)
+
+      - git diff --check clean. Live 18-shot WindowServer capture deferred to v123.consolidate
+      once Wave 2 SwiftUI surfaces merge.'
   - id: v123.consolidate
     name: Consolidated Integration, 18 Real WindowServer Screenshots, Candidate .app/DMG
       & Full Automated Suite
