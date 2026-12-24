@@ -100419,7 +100419,7 @@ phases:
   - id: v123.fix-uiux-r3
     name: 'Wave 4R3: Activity Refusal Closure, Escape Fallback, Hub Edit/Join Contracts,
       Filter Copy & Real-Producer Pipe Smoke (v123)'
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n    - tools/**\n\
       \    - crates/cito-native/tests/support/ui/**\n  blocked_paths:\n    - crates/cito-native/src/**\n\
@@ -100508,3 +100508,5 @@ phases:
     depends_on:
     - v123.fix-uiux-r2
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-24T20:10:14.933638Z'
