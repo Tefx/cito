@@ -99982,7 +99982,7 @@ phases:
   - id: v123.verify-runtime
     name: Independent Live Runtime, Layer 1-3 Desktop Behavior & Candidate .app/DMG
       Verification
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: verification\nrepo_change_policy: no_repo_change\n\
       scope:\n  allowed_paths: []\n  blocked_paths:\n    - \"**\"\n```\n\n[REQUIRES_SKILL:\
       \ system-rewrite] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\n\
@@ -100020,10 +100020,12 @@ phases:
     depends_on:
     - v123.consolidate
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-24T18:41:54.015072Z'
   - id: v123.audit-uiux
     name: Independent Visual & UX Audit of All 18 Real 2x Retina Screenshots + Cross-Version
       Parity
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: review\nrepo_change_policy: no_repo_change\n\
       scope:\n  allowed_paths: []\n  blocked_paths:\n    - \"**\"\n```\n\n[REQUIRES_SKILL:\
       \ system-rewrite] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\n\
@@ -100062,10 +100064,12 @@ phases:
     depends_on:
     - v123.consolidate
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-24T18:41:54.015634Z'
   - id: v123.gate
     name: Independent FULL Milestone Gate (a9e00617..HEAD) & Human Sign-Off Readiness
       Certification
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: gate\nrepo_change_policy: no_repo_change\nscope:\n\
       \  allowed_paths: []\n  blocked_paths:\n    - \"**\"\n```\n\n[REQUIRES_SKILL:\
       \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity] baseline_ref = v0.34.1\
@@ -100115,3 +100119,5 @@ phases:
     depends_on:
     - v123.consolidate
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-24T18:41:54.016154Z'
