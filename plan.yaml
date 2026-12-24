@@ -100024,7 +100024,7 @@ phases:
   - id: v123.audit-uiux
     name: Independent Visual & UX Audit of All 18 Real 2x Retina Screenshots + Cross-Version
       Parity
-    status: claimed
+    status: pending
     description: "```yaml\nstep_type: review\nrepo_change_policy: no_repo_change\n\
       scope:\n  allowed_paths: []\n  blocked_paths:\n    - \"**\"\n```\n\n[REQUIRES_SKILL:\
       \ system-rewrite] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\n\
@@ -100064,8 +100064,6 @@ phases:
     - v123.consolidate
     - v123.fix-uiux-and-parity
     agent: uiux-auditor
-    claimed_by: uiux-auditor
-    claimed_at: '2026-12-24T19:30:39.765369Z'
   - id: v123.gate
     name: Independent FULL Milestone Gate (a9e00617..HEAD) & Human Sign-Off Readiness
       Certification
