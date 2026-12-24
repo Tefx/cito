@@ -100909,7 +100909,7 @@ phases:
   - id: v123.fix-r6-micro
     name: 'Wave 4R7: R6 Micro Closure (IPv6 Hub URL Canonicalization, Directory Sign-In
       Settlement, Pending Publication Fence & Signed Candidate Rebuild)'
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n  blocked_paths:\n\
       \    - crates/cito-native/**\n    - tools/**\n    - plan.yaml\n    - bin/**\n\
@@ -100985,3 +100985,5 @@ phases:
     depends_on:
     - v123.fix-r5-polish
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-24T22:32:56.774951Z'
