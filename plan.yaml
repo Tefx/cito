@@ -98362,7 +98362,7 @@ phases:
   - id: v122.audit-uiux
     name: 'Wave 4 (Peer): Native macOS UI/UX, Contrast, Geometry & Anti-Spoofing Visual
       Audit'
-    status: claimed
+    status: done
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent UI/UX, token, contrast, geometry, and rendered visual audit of\
       \ the macOS AppKit companion against docs/DESIGN.md and docs/EXPERIENCE.md:\n\
@@ -98411,6 +98411,12 @@ phases:
     agent: uiux-auditor
     claimed_by: uiux-auditor
     claimed_at: '2026-12-24T00:01:45.035298Z'
+    done_at: '2026-12-24T00:03:43.100423+00:00'
+    evidence: DELTA7 verified on git:b2dccb8d151fd1e0b85d7dc62b2953236e8a2112 (/tmp/cito-v122-audit-uiux.d7.report.json;
+      validator valid:true, binding_checked:true, evidence_disposition:POSITIVE_EVIDENCE,
+      0 findings). 6/6 PROVEN (UX-MATRIX-CONTRAST, UX-MENU-340, UX-DIR-INBOX, UX-SETTINGS-HUBS,
+      UX-ANTI-SPOOF, UX-DELETIONS). Live unoccluded 1s approval tick honestly disclosed
+      as UNPROVEN (Mac locked/occluded).
   - id: v122.gate
     name: 'Wave 4 (Peer): Independent FULL Milestone Gate (v121–v122)'
     status: claimed
