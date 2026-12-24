@@ -100042,6 +100042,7 @@ phases:
     - v123.fix-r5-polish
     - v123.fix-r6-micro
     - v123.fix-r7-exact
+    - v123.fix-f01-pi-down
     agent: integration-verifier
   - id: v123.audit-uiux
     name: Independent Visual & UX Audit of All 18 Real 2x Retina Screenshots + Cross-Version
@@ -100102,6 +100103,7 @@ phases:
     - v123.fix-r5-polish
     - v123.fix-r6-micro
     - v123.fix-r7-exact
+    - v123.fix-f01-pi-down
     agent: uiux-auditor
   - id: v123.gate
     name: Independent FULL Milestone Gate (a9e00617..HEAD) & Human Sign-Off Readiness
@@ -100179,6 +100181,7 @@ phases:
     - v123.fix-r5-polish
     - v123.fix-r6-micro
     - v123.fix-r7-exact
+    - v123.fix-f01-pi-down
     agent: gate-reviewer
   - id: v123.fix-uiux-and-parity
     name: 'Wave 4R1: WCAG Contrast, Cross-Version UX Parity (C01-C06), Layout/Fixture
@@ -101121,3 +101124,85 @@ phases:
       MiB), SHA-256 42544bf1569d97b4b6485b8f6e4d4713ec1c61792d834ea84c5565ded663277d
       (all 8 Mach-O stripped, both .app and .dmg pass strict ad-hoc signature verification,
       hdiutil verify valid, 0 forbidden strings, CLI cito v0.34.1).'
+  - id: v123.fix-f01-pi-down
+    name: 'Wave 4R9: F01 Pi_down Closure (Omit Unsolicited Edit Trust, WHATWG Empty-Hex
+      0x IPv4 Parity & Signed Candidate Rebuild)'
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n  blocked_paths:\n\
+      \    - crates/cito-native/**\n    - tools/**\n    - plan.yaml\n    - bin/**\n\
+      \    - plugins/*/bin/**\n    - packaging/**\n    - .github/**\n    - Cargo.toml\n\
+      \    - Cargo.lock\n```\n\n[REQUIRES_SKILL: dse-closure] baseline_ref = v0.34.1\
+      \ (a9e00617d66b0858404398862e704c7f7bc0f80b). Finding source: `/tmp/cito-v123-audit-uiux.d8.report.json`\
+      \ (`V123-D8-F01`).\n\n- **Deliver:**\n  - `[F01-PI-DOWN]` `src/macos/SettingsStore.swift`,\
+      \ `src/macos/SettingsHubSheets.swift` — Stop sending unsolicited `trust` / `trust_url`\
+      \ on Hub Edit (`original != nil`) when the user did not explicitly edit or select\
+      \ Prompt Guard, deferring destination-equivalence inheritance and fail-closed\
+      \ default to daemon `resolve_hub_trust` (`crates/cito-native/src/core/config.rs:164-181`,\
+      \ `crates/cito-native/src/core/daemon/http_actions.rs:525-556`, `crates/cito-native/src/core/daemon/http_actions/profiles.rs:497-509`).\
+      \ Send `trust` + `trust_url` on Edit only when the user explicitly selected\
+      \ or toggled Prompt Guard for the current URL (preserving explicit `Trusted\
+      \ -> Protected` downgrade, explicit `Protected -> Trusted` upgrade, and Add/Join\
+      \ local choices).\n  - `[F01-HEX-ZERO]` `src/macos/WireModels.swift` (`HubFormProfile.canonicalIPv4`,\
+      \ `sameDestination`) — Handle WHATWG empty-hex IPv4 components (`0x` / `0X`\
+      \ -> `0`) so `http://127.0.0.1` == `http://127.0x.0.1` and `http://0.0.0.1`\
+      \ == `http://0x.0.0.1` display identically as `Trusted (Unfenced)` in the Edit\
+      \ Prompt Guard picker.\n  - `[TESTS-CANDIDATE]` `tests/macos/StoreTests.swift`\
+      \ — Cover: (a) `http://127.0.0.1` -> `http://127.0x.0.1` and `http://0.0.0.1`\
+      \ -> `http://0x.0.0.1` display `Trusted (Unfenced)` and omit `trust`/`trust_url`\
+      \ when Prompt Guard is unedited; (b) explicit `Trusted -> Protected` downgrade\
+      \ and `Protected -> Trusted` upgrade submit matching `trust` + `trust_url`;\
+      \ (c) genuinely different URL (`http://127.0.0.1` -> `http://127.0.0.2`) displays\
+      \ `Protected (Fenced)` and fails closed without silently carrying `trust: trusted`.\
+      \ Rebuild stripped & ad-hoc signed candidate `target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`\
+      \ (`strip -x` on all 8 Mach-O binaries, `codesign --force --sign -` on `.dmg`,\
+      \ `codesign --verify --deep --strict` on BOTH, `hdiutil verify`, `0` forbidden\
+      \ strings, CLI `cito v0.34.1`); existing 25 gallery PNGs remain byte-identical.\n\
+      - **Implementation Notes (Non-Binding):**\n  - Verify daemon trust resolution\
+      \ in `crates/cito-native/src/core/config.rs:164-181` (`resolve_hub_trust`),\
+      \ `crates/cito-native/src/core/daemon/http_actions.rs:525-556`, and `crates/cito-native/src/core/daemon/http_actions/profiles.rs:497-509`\
+      \ (note: hub trust resolution lives there, not `prepare.rs`). When `trust` is\
+      \ omitted on Edit, same canonical destination inherits saved `trust` and any\
+      \ distinct destination fails closed to `untrusted` (`Protected (Fenced)`).\n\
+      \  - In `SettingsStore.swift:635-685` and `SettingsHubSheets.swift:61-75,125-197`,\
+      \ distinguish an explicit Prompt Guard draft/override from an unedited Edit\
+      \ picker (clearing any stale trust draft when the destination changes, while\
+      \ keeping Add (`original == nil`) and Join (`joinTrust`) behavior intact).\n\
+      \  - Update existing unedited-Edit assertions in `tests/macos/StoreTests.swift:1188-1252`\
+      \ (`promptGuardDestination`, `aliasedPromptGuardDestination`) where `trust`/`trust_url`\
+      \ were previously asserted on unedited edits.\n  - Preserve macOS 13–27 compatibility\
+      \ (`0` `@Observable` macros) and do not touch any blocked Rust, tools, packaging,\
+      \ or `bin/` paths.\n- **Boundary:** Single `software-engineer` owner limited\
+      \ to `src/macos/**` and `tests/macos/**` plus rebuilding candidate artifacts\
+      \ under ignored `target/route-b-signoff/candidate/`. Zero mutations to `crates/cito-native/**`,\
+      \ `tools/**`, `plan.yaml`, `bin/**`, `plugins/*/bin/**`, `packaging/**`, `.github/**`,\
+      \ `Cargo.toml`, `Cargo.lock`, live `~/.cito/`, or `/Applications/Cito.app`.\n\
+      - **Admit:** `V123-D8-F01` closed with focused unit tests in `tests/macos/StoreTests.swift`;\
+      \ `bash tests/macos/run_swift_tests.sh` (`< 2s`), `swiftc -O -warnings-as-errors`\
+      \ (macOS 13 target), `cargo fmt --all -- --check`, and `git diff --check` pass;\
+      \ candidate `Cito.app` and `Cito-macos-arm64.dmg` pass `strip -x` (all 8 Mach-O\
+      \ binaries), `codesign --verify --deep --strict` on BOTH, `hdiutil verify`,\
+      \ `0` forbidden strings, and `cito v0.34.1`; protected baseline diff vs `a9e00617`\
+      \ is empty; existing 25 gallery PNGs remain byte-identical.\n- **Recovery:**\
+      \ Close any symmetric sibling Hub Edit/Add/Join Prompt Guard or IPv4 alias edge\
+      \ within `src/macos/**` and `tests/macos/**` without crossing blocked paths."
+    verification: bash tests/macos/run_swift_tests.sh && swiftc -O -warnings-as-errors
+      -parse-as-library -target arm64-apple-macos13.0 src/macos/*.swift -o /tmp/cito-ui-v123-f01-pi-down-check
+      && rm -f /tmp/cito-ui-v123-f01-pi-down-check && cargo fmt --all -- --check &&
+      git diff --check && codesign --verify --deep --strict target/route-b-signoff/candidate/Cito.app
+      && codesign --verify --deep --strict target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      && hdiutil verify target/route-b-signoff/candidate/Cito-macos-arm64.dmg && test
+      -z "$(git diff a9e00617d66b0858404398862e704c7f7bc0f80b..HEAD -- crates/cito-native/src/
+      bin/ plugins/*/bin/ packaging/ .github/ Cargo.toml Cargo.lock)"
+    refs:
+    - src/macos/WireModels.swift
+    - src/macos/SettingsHubSheets.swift
+    - src/macos/SettingsStore.swift
+    - tests/macos/StoreTests.swift
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/http_actions/profiles.rs
+    - crates/cito-native/src/core/primitives.rs
+    depends_on:
+    - v123.fix-r7-exact
+    agent: software-engineer
