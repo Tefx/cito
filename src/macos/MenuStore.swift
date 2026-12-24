@@ -1,0 +1,320 @@
+import Combine
+import Foundation
+
+@MainActor
+final class MenuStore: ObservableObject {
+    enum DeviceID: Hashable { case thisMac, remote(OpaqueString) }
+    struct Device: Identifiable, Equatable {
+        let id: DeviceID
+        let hostID: OpaqueString?
+        let title: String
+        let online: Bool
+        let sessions: [FleetEntry]
+        let autoListen: Bool?
+        let control: DeviceControlStatus?
+        let canManage: Bool
+        var activeCount: Int { sessions.filter { $0.availability == "ACTIVE" }.count }
+    }
+    struct HubAttention: Equatable {
+        let hub: String
+        let readiness: HubReadiness?
+        let inboxPaused: Bool
+        let thisMacDetached: Bool
+    }
+    enum AlertStrip: Equatable {
+        case pendingApprovals([ManagementApproval])
+        case currentHub(HubAttention)
+        case otherHubs([String])
+    }
+    enum SessionAction: Equatable {
+        case message, copyAddress, rename(String), visibility(SessionVisibility), attachment(ControlCommand.AttachmentAction)
+    }
+    private struct GroupKey: Hashable { let hub: String; let device: DeviceID }
+    private struct RenameContext {
+        let row: FleetEntry
+        let authority: ControlFence
+    }
+
+    weak var app: AppStore?
+    @Published private(set) var selectedHub: String?
+    @Published private(set) var devices: [Device] = []
+    @Published private(set) var alertStrips: [AlertStrip] = []
+    @Published private(set) var available: [Candidate] = []
+    @Published private(set) var availableExpanded = true
+    @Published private(set) var expandedDevices = Set<DeviceID>()
+    @Published private(set) var renaming: FleetEntry?
+    @Published private(set) var harnesses: [HarnessMeta] = []
+    @Published private(set) var discovery: [DiscoveryState] = []
+    private var expandedOverrides: [GroupKey: Bool] = [:]
+    private var availabilityOverrides: [String: Bool] = [:]
+    private var fleet: [FleetEntry] = []
+    private var discovered: [Candidate] = []
+    private var renameContext: RenameContext?
+    private var renameRequests: [String: AppStore.Draft] = [:]
+
+    var currentHub: Hub? { selectedHub.flatMap { app?.hub($0) } ?? app?.defaultHub }
+    var activeSessionCount: Int { devices.reduce(0) { $0 + $1.activeCount } }
+    var canToggleAllDevices: Bool { devices.contains { !$0.sessions.isEmpty } }
+
+    func open() { app?.emit(.init(.openMenu, fields: currentHub.map { ["hub": $0.name] } ?? [:])) }
+    func close() { app?.emit(.init(.closeMenu)) }
+    func refreshAvailable() { app?.emit(.init(.refreshAvailable, fields: currentHub.map { ["hub": $0.name] } ?? [:])) }
+
+    func apply(_ snapshot: StateFrame.Snapshot) {
+        if let rows = snapshot.fleet { fleet = rows }
+        if let rows = snapshot.available { discovered = rows }
+        if let rows = snapshot.harnesses { harnesses = rows }
+        if let rows = snapshot.discovery { discovery = rows }
+        let enabled = Set(snapshot.hubs.filter(\.enabled).map(\.name))
+        let knownRemotes = Set(fleet.lazy.filter { !$0.is_local }.map {
+            GroupKey(hub: $0.hub, device: .remote(.init(wrappedValue: $0.host_id)))
+        })
+        expandedOverrides = expandedOverrides.filter { enabled.contains($0.key.hub) &&
+            ($0.key.device == .thisMac || knownRemotes.contains($0.key))
+        }
+        availabilityOverrides = availabilityOverrides.filter { enabled.contains($0.key) }
+        if let selectedHub, app?.hub(selectedHub) == nil { self.selectedHub = nil }
+        project()
+    }
+
+    func selectHub(_ hub: String) {
+        guard app?.hub(hub) != nil, selectedHub != hub else { return }
+        selectedHub = hub
+        project()
+        refreshAlerts()
+        open()
+    }
+
+    private func project() {
+        guard let hub = currentHub else {
+            devices = []; available = []; expandedDevices = []; availableExpanded = true
+            return
+        }
+        let rows = fleet.filter { $0.hub == hub.name && $0.is_self_principal }
+        let local = rows.filter(\.is_local)
+        let localSessions = local.filter { $0.harness != "human" }
+        let localHost = localSessions.first?.host_id ?? local.first?.host_id ?? hub.attachments?.first(where: { $0.is_local })?.host_id
+        let thisMac = Device(id: .thisMac, hostID: localHost.map(OpaqueString.init(wrappedValue:)), title: "This Mac",
+                             online: hub.readiness == .connected, sessions: localSessions, autoListen: hub.auto_listen,
+                             control: nil, canManage: hub.auto_listen != nil)
+        let remote = Dictionary(grouping: rows.filter { !$0.is_local && !$0.host_id.isEmpty }) { OpaqueString(wrappedValue: $0.host_id) }
+        let remoteDevices = remote.compactMap { (id, entries) -> Device? in
+            guard let first = entries.first else { return nil }
+            let metadata = entries.compactMap(\.device_control).first { $0.host_id.utf8.elementsEqual(id.wrappedValue.utf8) }
+            var title = singleLineDisplayText(first.host_name)
+            if title.lowercased().hasSuffix(".local") { title = String(title.dropLast(6)) }
+            return .init(id: .remote(id), hostID: id, title: title.isEmpty ? "Remote Device" : title,
+                         online: entries.contains { $0.availability == "ACTIVE" }, sessions: entries.filter { $0.harness != "human" },
+                         autoListen: metadata?.desired_auto_listen ?? metadata?.reported_auto_listen, control: metadata,
+                         canManage: metadata?.supports_remote_management == true && metadata?.supports_policy_cas == true &&
+                            hub.action_authority?.instance != nil && entries.contains { $0.device_can_manage == true })
+        }.sorted {
+            let lhs = $0.title.lowercased(), rhs = $1.title.lowercased()
+            return lhs == rhs ? ($0.hostID?.wrappedValue ?? "").utf8.lexicographicallyPrecedes(($1.hostID?.wrappedValue ?? "").utf8) : lhs < rhs
+        }
+        devices = [thisMac] + remoteDevices
+        available = discovered.filter { candidate in
+            !(candidate.listening_hubs ?? []).contains(hub.name) && !localSessions.contains {
+                $0.harness == candidate.harness && $0.session_id?.utf8.elementsEqual(candidate.session_id.utf8) == true
+            }
+        }
+        availableExpanded = availabilityOverrides[hub.name] ?? (activeSessionCount == 0)
+        recomputeExpansion()
+    }
+
+    private func recomputeExpansion() {
+        guard let hub = currentHub else { return }
+        let smallFleet = devices.count <= 3 && devices.reduce(0) { $0 + $1.sessions.count } <= 8
+        expandedDevices = Set(devices.filter { device in
+            guard !device.sessions.isEmpty else { return false }
+            if let explicit = expandedOverrides[.init(hub: hub.name, device: device.id)] { return explicit }
+            if device.id == .thisMac { return true }
+            return device.online && device.activeCount > 0 && smallFleet
+        }.map(\.id))
+    }
+
+    func toggleDevice(_ id: DeviceID) {
+        guard let hub = currentHub, devices.contains(where: { $0.id == id && !$0.sessions.isEmpty }) else { return }
+        expandedOverrides[.init(hub: hub.name, device: id)] = !expandedDevices.contains(id)
+        recomputeExpansion()
+    }
+
+    func toggleAllDevices() {
+        guard let hub = currentHub else { return }
+        let applicable = devices.filter { !$0.sessions.isEmpty }
+        let expand = !applicable.allSatisfy { expandedDevices.contains($0.id) }
+        for device in applicable { expandedOverrides[.init(hub: hub.name, device: device.id)] = expand }
+        recomputeExpansion()
+    }
+
+    func toggleAvailable() {
+        guard let hub = currentHub else { return }
+        availableExpanded.toggle()
+        availabilityOverrides[hub.name] = availableExpanded
+    }
+
+    private func attention(_ hub: Hub) -> HubAttention? {
+        let readiness: HubReadiness?
+        switch hub.readiness {
+        case .connected, .connecting, .disabled: readiness = nil
+        default: readiness = hub.readiness
+        }
+        let paused = hub.human_paused == true
+        let detached = hub.this_mac_human?.state == .detached
+        guard readiness != nil || paused || detached else { return nil }
+        return .init(hub: hub.name, readiness: readiness, inboxPaused: paused, thisMacDetached: detached)
+    }
+
+    func refreshAlerts() {
+        guard let app else { return }
+        var strips: [AlertStrip] = []
+        if !app.pendingApprovals.isEmpty { strips.append(.pendingApprovals(app.pendingApprovals)) }
+        let current = currentHub
+        if let current, let value = attention(current) { strips.append(.currentHub(value)) }
+        let others = app.hubs.filter { $0.enabled && $0.name != current?.name && attention($0) != nil }.map(\.name)
+        if !others.isEmpty, strips.count < 2 { strips.append(.otherHubs(others)) }
+        alertStrips = strips
+    }
+
+    func review(_ approval: ManagementApproval) { app?.reviewApproval(approval) }
+    func deny(_ approval: ManagementApproval) { app?.decideApproval(approval, decision: .deny) }
+
+    func stopSnapshot(host: String) -> DeviceStopSnapshot? {
+        guard let hub = currentHub, hub.readiness == .connected, let stamp = hub.action_authority,
+              stamp.hub == hub.name, let device = devices.first(where: { $0.hostID?.wrappedValue.utf8.elementsEqual(host.utf8) == true }),
+              device.id != .thisMac, device.online, device.canManage, let control = device.control else { return nil }
+        return .remote(authority: stamp, status: control)
+    }
+
+    func stopAll(_ device: Device) {
+        if let host = device.hostID, let review = stopSnapshot(host: host.wrappedValue) { app?.stopDevice(review) }
+    }
+
+    func setAutoListen(_ device: Device, enabled: Bool) {
+        guard let app, !app.draftEditFenceActive, let hub = currentHub,
+              let live = devices.first(where: { $0.id == device.id }), live.canManage, live.hostID == device.hostID,
+              live.autoListen == device.autoListen, let previous = live.autoListen, previous != enabled else { return }
+        if live.id == .thisMac { send(.setAutoListen, hub: hub, fields: ["enabled": enabled]); return }
+        guard live.online, let host = live.hostID, let status = live.control,
+              status.desired_revision == device.control?.desired_revision else { return }
+        sendControl(.device(hostID: host.wrappedValue, action: .setAutoListen(enabled: enabled)), hub: hub,
+                    extra: ["expected_revision": status.desired_revision])
+    }
+
+    private func session(_ displayed: FleetEntry) -> FleetEntry? {
+        guard currentHub?.name == displayed.hub else { return nil }
+        return fleet.first {
+            $0.hub == displayed.hub && $0.is_self_principal && $0.harness != "human" && $0.is_local == displayed.is_local &&
+                $0.listener_id.utf8.elementsEqual(displayed.listener_id.utf8) && $0.host_id.utf8.elementsEqual(displayed.host_id.utf8) &&
+                $0.local_binding == displayed.local_binding &&
+                $0.session_id.map(OpaqueString.init(wrappedValue:)) == displayed.session_id.map(OpaqueString.init(wrappedValue:)) &&
+                $0.scope_generation.map(OpaqueString.init(wrappedValue:)) == displayed.scope_generation.map(OpaqueString.init(wrappedValue:))
+        }
+    }
+
+    func beginRename(_ row: FleetEntry) {
+        guard let app, !app.draftEditFenceActive, let live = session(row), live.can_rename, let hub = currentHub,
+              app.drafts[.rename]?.dirty != true else { return }
+        renaming = live
+        renameContext = .init(row: live, authority: .init(hub))
+        let title = live.title ?? ""
+        app.edit(.rename, text: title, original: title)
+    }
+
+    func editRename(_ value: String) {
+        guard let row = renaming else { return }
+        app?.edit(.rename, text: value, original: row.title ?? "")
+    }
+
+    func cancelRename() {
+        guard app?.draftEditFenceActive != true else { return }
+        app?.discard(.rename)
+        renaming = nil
+        renameContext = nil
+    }
+
+    func submitRename() {
+        guard let app, let context = renameContext, let hub = currentHub, ControlFence(hub) == context.authority,
+              let draft = app.drafts[.rename], draft.dirty, let id = perform(.rename(draft.text.wrappedValue), on: context.row) else { return }
+        renameRequests[id] = draft
+    }
+
+    func settle(_ result: ReceiptTracker.Settlement) {
+        guard let submitted = renameRequests.removeValue(forKey: result.requestID), result.outcome == .committed else { return }
+        app?.commit(.rename, submitted: submitted)
+        if app?.drafts[.rename]?.dirty != true { cancelRename() }
+    }
+
+    @discardableResult
+    func perform(_ action: SessionAction, on displayed: FleetEntry) -> String? {
+        guard let app, let row = session(displayed), let hub = currentHub else { return nil }
+        switch action {
+        case .copyAddress:
+            guard !row.display_address.isEmpty, app.workspace.copyText(row.display_address) else { return nil }
+            app.emit(.init(.recordDirectoryReference, fields: ["scoped_id": row.scoped_id]))
+            return nil
+        case .message:
+            guard row.can_message else { return nil }
+            app.workspace.openComposer(hub: hub.name, target: row.scoped_id, display: row.display_address)
+            return nil
+        case .rename, .visibility, .attachment: break
+        }
+        guard !app.draftEditFenceActive else { return nil }
+        let binding = row.local_binding
+        var fields: [String: Any] = ["listener_id": row.listener_id]
+        fields["expected_binding"] = binding?.wireValue
+        if row.is_local && (hub.action_authority != nil) != (binding != nil) { return nil }
+        switch action {
+        case .rename(let title) where row.can_rename:
+            guard !title.trimmedWhitespace.isEmpty else { return nil }
+            if !row.is_local { return sendControl(.node(listenerID: row.listener_id, action: .rename(title: title)), hub: hub) }
+            guard let id = row.session_id else { return nil }
+            fields["harness"] = row.harness; fields["session_id"] = id; fields["title"] = title
+            return send(.renameSession, hub: hub, fields: fields, row: row)
+        case .visibility(let visibility) where row.can_set_scope && hub.supportsSessionVisibility:
+            if !row.is_local { return sendControl(.node(listenerID: row.listener_id, action: .setVisibility(visibility)), hub: hub) }
+            fields["scope"] = visibility.rawValue
+            return send(.setScope, hub: hub, fields: fields, row: row)
+        case .attachment(let intent) where intent == .stop ? row.can_stop : row.can_pin:
+            if !row.is_local {
+                guard !row.host_id.isEmpty else { return nil }
+                return sendControl(.attachment(listenerID: row.listener_id, hostID: row.host_id, action: intent), hub: hub,
+                                   extra: binding.map { ["expected_binding": $0.wireValue] } ?? [:])
+            }
+            if intent == .stop {
+                guard let id = row.session_id else { return nil }
+                fields["harness"] = row.harness; fields["session_id"] = id
+                return send(.unlistenSession, hub: hub, fields: fields, row: row)
+            }
+            fields["listen_mode"] = intent == .pin ? "manual" : "auto"
+            return send(.setListenMode, hub: hub, fields: fields, row: row)
+        default: return nil
+        }
+    }
+
+    @discardableResult
+    private func send(_ op: OutboundOp, hub: Hub, fields: [String: Any], row: FleetEntry? = nil) -> String? {
+        var fields = fields
+        fields["hub"] = hub.name
+        fields["expected_authority"] = hub.action_authority?.wireValue
+        return app?.submit(.init(op, fields: fields), fence: { [weak self] in
+            guard let self, let live = app?.hub(hub.name) else { return nil }
+            var target = ControlFence.Target()
+            if let row {
+                guard let liveRow = session(row) else { return nil }
+                target.listener = .init(wrappedValue: row.listener_id)
+                target.binding = liveRow.local_binding.map(ControlFence.Target.Binding.present) ?? .notApplicable
+            }
+            return ControlFence(live, target: target)
+        })
+    }
+
+    @discardableResult
+    private func sendControl(_ command: ControlCommand, hub: Hub, extra: [String: Any] = [:]) -> String? {
+        guard hub.action_authority?.instance != nil, let data = try? JSONEncoder().encode(command),
+              let wire = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        var fields = extra
+        fields["command"] = wire
+        return send(.control, hub: hub, fields: fields)
+    }
+}

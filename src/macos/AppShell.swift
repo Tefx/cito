@@ -1,0 +1,493 @@
+import AppKit
+import Combine
+import SwiftUI
+
+private struct PopoverRoot: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let content: MenuPopoverView
+    var body: some View {
+        content.frame(width: 360).fixedSize(horizontal: true, vertical: true)
+            .background(NativeSurfaceTokens.background(reduceTransparency: reduceTransparency))
+    }
+}
+
+@MainActor
+final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, NSMenuItemValidation {
+    let store: AppStore
+    private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let popover = NSPopover()
+    private var popoverHost: NSHostingController<PopoverRoot>?
+    private var popoverScroll: NSScrollView?
+    private var pendingPopoverResize = false
+    private var mouseOpenedPopover = false
+    private var menuSubscriptionOpen = false
+    private var windows: [ConfirmationRequest.Surface: NSWindow] = [:]
+    private var approvalTimer: Timer?
+    private var hotKey: GlobalHotKey.Registration?
+    private var lastShortcut: GlobalHotKey.Preference?
+    private var caller: NSRunningApplication?
+    private var subscriptions = Set<AnyCancellable>()
+    private var activeSheet: ActiveSheet?
+    private enum ActiveSheet { case confirmation, update(NSWindow), notice }
+    private var confirmationKeyMonitor: Any?
+    private var reopenPending = false
+    private var terminating = false
+    private var exitingFromEOF = false
+    private var dismissalPending = false
+
+    init(store: AppStore) {
+        self.store = store
+        super.init()
+        store.onReopen = { [weak self] in
+            guard let self else { return }
+            if dismissalPending { reopenPending = true }
+            else { _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false) }
+        }
+        store.onExit = { [weak self] nativeQuit in
+            guard let self else { exit(EXIT_SUCCESS) }
+            exitingFromEOF = true
+            if nativeQuit { NSApp.reply(toApplicationShouldTerminate: true) }
+            else { NSApp.terminate(nil) }
+        }
+        store.onReviewApproval = { [weak self] in self?.openInbox() }
+        store.captureEditors = { [weak self] in self?.captureEditors() == true }
+        store.workspace.copyText = { copyToPasteboard($0) }
+        store.workspace.clipboardRevision = { NSPasteboard.general.changeCount }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        installMainMenu()
+        installPopover()
+        hotKey = .init { [weak self] in MainActor.assumeIsolated { self?.openDirectory() } }
+        store.settings.bindShortcut = { [weak self] in self?.hotKey?.bind($0) == true }
+        store.$shortcut.sink { [weak self] preference in
+            DispatchQueue.main.async {
+                guard let self, let preference, !self.store.settings.shortcutChanging, self.lastShortcut != preference else { return }
+                self.lastShortcut = preference
+                if self.hotKey?.bind(preference.binding) != true { self.store.settings.shortcutRegistrationFailed() }
+            }
+        }.store(in: &subscriptions)
+        store.$confirmation.sink { [weak self] _ in
+            // @Published sends before the new value is readable.
+            DispatchQueue.main.async { self?.presentNextConfirmation() }
+        }.store(in: &subscriptions)
+        store.$alert.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.presentNextConfirmation() }
+        }.store(in: &subscriptions)
+        NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification).sink { [weak self] note in
+            guard let self, let window = note.object as? NSWindow, window === popoverHost?.view.window else { return }
+            updateApprovalTimer()
+        }.store(in: &subscriptions)
+        store.menu.objectWillChange.sink { [weak self] in self?.schedulePopoverResize() }.store(in: &subscriptions)
+        store.workspace.$unreadCount.sink { [weak self] count in self?.updateStatusButton(unread: count) }.store(in: &subscriptions)
+        store.start()
+    }
+
+    private func installMainMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu(title: "Cito")
+        appMenu.addItem(withTitle: "About Cito", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "").target = NSApp
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Settings…", action: #selector(openSettingsShortcut), keyEquivalent: ",").target = self
+        appMenu.addItem(withTitle: "Directory…", action: #selector(openDirectoryShortcut), keyEquivalent: "k").target = self
+        appMenu.addItem(withTitle: "Inbox", action: #selector(openInboxShortcut), keyEquivalent: "").target = self
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide Cito", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h").target = NSApp
+        appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "").target = NSApp
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit Cito", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q").target = NSApp
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+
+        let edit = NSMenu(title: "Edit")
+        for (title, action, key) in [("Undo", "undo:", "z"), ("Redo", "redo:", "z"), ("Cut", "cut:", "x"),
+                                     ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
+            let item = edit.addItem(withTitle: title, action: NSSelectorFromString(action), keyEquivalent: key)
+            if title == "Redo" { item.keyEquivalentModifierMask = [.command, .shift] }
+        }
+        let editItem = NSMenuItem(); editItem.submenu = edit; main.addItem(editItem)
+        let window = NSMenu(title: "Window")
+        window.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        window.addItem(.separator())
+        window.addItem(withTitle: "Last Sent Message…", action: #selector(showLastSent), keyEquivalent: "").target = self
+        let windowItem = NSMenuItem(); windowItem.submenu = window; main.addItem(windowItem)
+        NSApp.mainMenu = main
+        NSApp.windowsMenu = window
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(showLastSent) { return store.workspace.lastSent != nil }
+        return true
+    }
+
+    private func installPopover() {
+        let host = NSHostingController(rootView: PopoverRoot(content: MenuPopoverView(store: store.menu,
+            openDirectory: { [weak self] in self?.openDirectory() }, openInbox: { [weak self] in self?.openInbox() },
+            openSettings: { [weak self] in self?.openSettings() }, quit: { NSApp.terminate(nil) })))
+        host.sizingOptions = []
+        let owner = NSViewController()
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
+        scroll.autohidesScrollers = true
+        owner.view = scroll
+        owner.addChild(host)
+        scroll.documentView = host.view
+        popoverHost = host
+        popoverScroll = scroll
+        popover.contentViewController = owner
+        popover.delegate = self
+        popover.behavior = .transient
+        popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        popover.contentSize = .init(width: 360, height: 180)
+        if let button = status.button {
+            button.image = NSImage(systemSymbolName: "bubble.left.and.bubble.right", accessibilityDescription: "Cito")
+            button.target = self
+            button.action = #selector(togglePopover)
+            button.setAccessibilityLabel("Cito")
+        }
+    }
+
+    private func updateStatusButton(unread: Int?) {
+        let unread = unread ?? 0
+        status.button?.setAccessibilityLabel(unread > 0 ? "Cito, \(unread) unread across all Hubs" : "Cito")
+        status.button?.toolTip = unread > 0 ? "Cito · \(unread) unread across all Hubs" : "Cito"
+    }
+
+    @objc private func togglePopover() {
+        guard !terminating, let button = status.button else { return }
+        if popover.isShown { popover.close(); return }
+        mouseOpenedPopover = NSApp.currentEvent?.type == .leftMouseUp || NSApp.currentEvent?.type == .leftMouseDown
+        if !menuSubscriptionOpen { store.menu.open(); menuSubscriptionOpen = true }
+        sizePopover()
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    }
+
+    private func schedulePopoverResize() {
+        guard popover.isShown, !pendingPopoverResize else { return }
+        pendingPopoverResize = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            pendingPopoverResize = false
+            if popover.isShown { sizePopover() }
+        }
+    }
+
+    private func sizePopover() {
+        guard let host = popoverHost, let scroll = popoverScroll else { return }
+        let availableHeight = status.button?.window?.screen?.visibleFrame.height ?? activeScreen()?.visibleFrame.height ?? 480
+        let measured = host.sizeThatFits(in: .init(width: 360, height: 10_000))
+        let contentHeight = max(1, ceil(measured.height))
+        let size = NSSize(width: 360, height: min(contentHeight, max(1, availableHeight - 28)))
+        let origin = scroll.contentView.bounds.origin
+        if host.view.frame.size != NSSize(width: 360, height: contentHeight) {
+            host.view.setFrameSize(.init(width: 360, height: contentHeight))
+        }
+        if popover.contentSize != size { popover.contentSize = size }
+        if let clip = popoverScroll?.contentView {
+            var bounds = clip.bounds
+            bounds.origin = origin
+            clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+            scroll.reflectScrolledClipView(clip)
+        }
+    }
+
+    func popoverDidShow(_ notification: Notification) {
+        if mouseOpenedPopover { popoverHost?.view.window?.makeFirstResponder(nil) }
+        updateApprovalTimer()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        if menuSubscriptionOpen { store.menu.close(); menuSubscriptionOpen = false }
+        updateApprovalTimer()
+    }
+
+    @objc private func openDirectoryShortcut() { openDirectory() }
+    @objc private func openInboxShortcut() { openInbox() }
+    @objc private func openSettingsShortcut() { openSettings() }
+
+    private func openDirectory() {
+        if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            caller = front
+        }
+        show(.directory)
+        store.workspace.focusSearch()
+    }
+
+    private func openInbox() { show(.inbox) }
+    private func openSettings() { show(.settings) }
+
+    private func copyAndRestore(_ peer: RemotePeer) {
+        guard store.workspace.copyAddress(peer) else { return }
+        closeDirectory(restoringCaller: true)
+    }
+
+    private func closeDirectory(restoringCaller: Bool) {
+        windows[.directory]?.performClose(nil)
+        let previous = caller
+        caller = nil
+        if restoringCaller { previous?.activate(options: [.activateIgnoringOtherApps]) }
+    }
+
+    private func show(_ surface: ConfirmationRequest.Surface) {
+        guard !terminating else { return }
+        popover.close()
+        let window = window(for: surface)
+        if !window.isVisible, let screen = activeScreen() {
+            window.setFrame(upperThirdWindowFrame(size: window.frame.size, visibleFrame: screen.visibleFrame), display: false)
+        }
+        switch surface {
+        case .directory: store.workspace.open(mode: .directory)
+        case .inbox: store.workspace.open(mode: .activity)
+        case .settings: store.settings.open()
+        }
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        updateApprovalTimer()
+    }
+
+    private func activeScreen() -> NSScreen? {
+        NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSApp.keyWindow?.screen ?? NSScreen.main
+    }
+
+    private func window(for surface: ConfirmationRequest.Surface) -> NSWindow {
+        if let window = windows[surface] { return window }
+        let window: NSWindow
+        switch surface {
+        case .directory:
+            let panel = NSPanel(contentRect: .init(x: 0, y: 0, width: 700, height: 510),
+                                styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
+            panel.isFloatingPanel = true
+            panel.hidesOnDeactivate = false
+            panel.title = "Directory"
+            panel.contentViewController = NSHostingController(rootView: QuickSearchView(store: store.workspace,
+                copyAddress: { [weak self] in self?.copyAndRestore($0) }, close: { [weak self] in self?.closeDirectory(restoringCaller: true) }))
+            panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+            window = panel
+        case .inbox:
+            window = makeWindow(title: "Inbox", width: 790, height: 590,
+                                root: InboxView(store: store.workspace, app: store))
+        case .settings:
+            window = makeWindow(title: "Cito Settings", width: 680, height: 560,
+                                root: SettingsAndUpdateView(store: store.settings, app: store,
+                                    openUpdates: { [weak self] in self?.openUpdateSheet() }))
+        }
+        window.delegate = self
+        window.isReleasedWhenClosed = false
+        window.minSize = .init(width: 320, height: 240)
+        windows[surface] = window
+        return window
+    }
+
+    private func makeWindow<Root: View>(title: String, width: CGFloat, height: CGFloat, root: Root) -> NSWindow {
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: width, height: height),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
+        window.title = title
+        window.contentViewController = NSHostingController(rootView: root)
+        window.collectionBehavior = [.moveToActiveSpace]
+        return window
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        if window === windows[.directory] { store.workspace.open(mode: .directory) }
+        else if window === windows[.inbox] { store.workspace.open(mode: .activity) }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        sender.attachedSheet == nil
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        if window === windows[.settings] { store.settings.close() }
+        if window === windows[.directory] || window === windows[.inbox] {
+            let other: ConfirmationRequest.Surface = window === windows[.directory] ? .inbox : .directory
+            if windows[other]?.isVisible == true { store.workspace.open(mode: other == .directory ? .directory : .activity) }
+            else { store.workspace.close() }
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if !windows.values.contains(where: \.isVisible) { NSApp.setActivationPolicy(.accessory) }
+            updateApprovalTimer()
+        }
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) { updateApprovalTimer() }
+
+    private func updateApprovalTimer() {
+        let visible = windows.values.contains { $0.occlusionState.contains(.visible) } ||
+            popoverHost?.view.window?.occlusionState.contains(.visible) == true
+        guard visible else { approvalTimer?.invalidate(); approvalTimer = nil; return }
+        guard approvalTimer == nil else { return }
+        store.refreshApprovals()
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                if self.windows.values.contains(where: { $0.occlusionState.contains(.visible) }) ||
+                   self.popoverHost?.view.window?.occlusionState.contains(.visible) == true {
+                    self.store.refreshApprovals()
+                } else { self.updateApprovalTimer() }
+            }
+        }
+        approvalTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: .eventTracking)
+    }
+
+    private func captureEditors() -> Bool {
+        let visible = windows.values.filter(\.isVisible) + [popoverHost?.view.window].compactMap { $0 }
+        guard !visible.contains(where: { ($0.firstResponder as? NSTextInputClient)?.hasMarkedText() == true }) else { return false }
+        // Editors write through on change; end live native editing before freezing
+        // the draft ledger, including field editors that defer their final write.
+        for window in visible where window.firstResponder is NSTextInputClient {
+            guard window.makeFirstResponder(nil) else { return false }
+        }
+        return true
+    }
+
+    private func presentNextConfirmation() {
+        guard !terminating, activeSheet == nil, !dismissalPending else { return }
+        guard let request = store.confirmation else { presentNotice(); return }
+        guard request.isCurrent() else { store.resolveConfirmation(request.id, accepted: false); return }
+        show(request.surface)
+        let parent = window(for: request.surface)
+        let alert = NSAlert()
+        alert.messageText = request.title
+        attachDetail(request.detail, to: alert)
+        alert.alertStyle = request.destructive ? .warning : .informational
+        let acceptFirst = request.defaultAction == .accept
+        let primary = alert.addButton(withTitle: acceptFirst ? request.acceptTitle : "Cancel")
+        let secondary = alert.addButton(withTitle: acceptFirst ? "Cancel" : request.acceptTitle)
+        let accept = acceptFirst ? primary : secondary
+        let cancel = acceptFirst ? secondary : primary
+        if request.destructive { accept.hasDestructiveAction = true }
+        primary.keyEquivalent = "\r"
+        secondary.keyEquivalent = acceptFirst ? "\u{1b}" : ""
+        let responder = parent.firstResponder
+        activeSheet = .confirmation
+        confirmationKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak alert, weak cancel] event in
+            guard let alert, event.window === alert.window, event.keyCode == 53,
+                  event.modifierFlags.intersection([.shift, .option, .command, .control]).isEmpty else { return event }
+            cancel?.performClick(nil)
+            return nil
+        }
+        let acceptResponse: NSApplication.ModalResponse = acceptFirst ? .alertFirstButtonReturn : .alertSecondButtonReturn
+        alert.beginSheetModal(for: parent) { [weak self, weak parent, weak responder] result in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let monitor = self.confirmationKeyMonitor { NSEvent.removeMonitor(monitor) }
+                self.confirmationKeyMonitor = nil
+                self.dismissalPending = true
+                self.activeSheet = nil
+                DispatchQueue.main.async {
+                    if let parent, let responder, parent.isVisible { parent.makeFirstResponder(responder) }
+                    self.dismissalPending = false
+                    self.store.resolveConfirmation(request.id, accepted: result == acceptResponse)
+                    self.finishSheetPresentation()
+                }
+            }
+        }
+        alert.window.defaultButtonCell = primary.cell as? NSButtonCell
+        alert.window.initialFirstResponder = primary
+        alert.window.makeFirstResponder(primary)
+    }
+
+    private func attachDetail(_ detail: String, to alert: NSAlert) {
+        let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        let size = (detail as NSString).boundingRect(with: NSSize(width: 370, height: CGFloat.greatestFiniteMagnitude),
+                                                      options: .usesLineFragmentOrigin, attributes: [.font: font])
+        if size.height > 200 {
+            let scroll = NSTextView.scrollableTextView()
+            scroll.frame = NSRect(x: 0, y: 0, width: 390, height: 200)
+            if let text = scroll.documentView as? NSTextView {
+                text.string = detail
+                text.font = font
+                text.isEditable = false
+                text.setAccessibilityLabel("Confirmation scope")
+            }
+            alert.accessoryView = scroll
+        } else { alert.informativeText = detail }
+    }
+
+    private func presentNotice() {
+        guard let notice = store.alert else { return }
+        let parent: NSWindow
+        if let key = NSApp.keyWindow, windows.values.contains(where: { $0 === key }) { parent = key }
+        else { show(.settings); parent = window(for: .settings) }
+        let alert = NSAlert()
+        alert.messageText = notice.title
+        attachDetail(notice.detail, to: alert)
+        alert.addButton(withTitle: "OK")
+        activeSheet = .notice
+        alert.beginSheetModal(for: parent) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.store.alert == notice { self.store.dismissAlert() }
+                self.activeSheet = nil
+                self.finishSheetPresentation()
+            }
+        }
+    }
+
+    private func openUpdateSheet() {
+        guard activeSheet == nil, store.confirmation == nil, !dismissalPending else { return }
+        let parent = window(for: .settings)
+        let host = NSHostingController(rootView: UpdateSheetView(store: store.settings, app: store,
+            close: { [weak self] in self?.closeUpdateSheet() }))
+        let sheet = NSWindow(contentViewController: host)
+        activeSheet = .update(sheet)
+        parent.beginSheet(sheet) { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.activeSheet = nil
+                self?.finishSheetPresentation()
+            }
+        }
+    }
+
+    private func closeUpdateSheet() {
+        if case .update(let sheet) = activeSheet { sheet.sheetParent?.endSheet(sheet) }
+    }
+
+    private func finishSheetPresentation() {
+        if reopenPending {
+            reopenPending = false
+            _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+        }
+        presentNextConfirmation()
+    }
+
+    @objc private func showLastSent() {
+        guard let reference = store.workspace.lastSent else { return }
+        store.enqueue(.init(surface: .inbox, title: "Last Sent Message", detail: reference.scopedID,
+                            acceptTitle: "Copy Reference", defaultAction: .accept, isCurrent: { [weak self] in
+            self?.store.workspace.lastSent == reference
+        }, complete: { if $0 { copyToPasteboard(reference.scopedID) } }))
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !terminating else { return false }
+        if let existing = sender.orderedWindows.first(where: { window in windows.values.contains { $0 === window } && window.isVisible }) {
+            NSApp.activate(ignoringOtherApps: true)
+            existing.makeKeyAndOrderFront(nil)
+        } else { openSettings() }
+        return false
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if exitingFromEOF { return .terminateNow }
+        if !terminating {
+            terminating = true
+            popover.close()
+            store.quit()
+        }
+        return .terminateLater
+    }
+}

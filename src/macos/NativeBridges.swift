@@ -1,0 +1,225 @@
+import AppKit
+import SwiftUI
+
+private func textScrollView(_ text: NSTextView) -> NSScrollView {
+    let scroll = NSScrollView()
+    scroll.hasVerticalScroller = true
+    scroll.drawsBackground = false
+    text.frame.size.width = scroll.contentSize.width
+    text.autoresizingMask = [.width]
+    text.isVerticallyResizable = true
+    text.isHorizontallyResizable = false
+    text.textContainer?.widthTracksTextView = true
+    text.textContainer?.containerSize = .init(width: scroll.contentSize.width, height: .greatestFiniteMagnitude)
+    text.drawsBackground = false
+    scroll.documentView = text
+    return scroll
+}
+
+struct SelectableAttributedText: NSViewRepresentable {
+    let source: String
+    var truncated = false
+    var pasteboard: NSPasteboard = .general
+
+    final class TextView: NSTextView, NSTextViewDelegate {
+        var rendered: MarkdownCore.Rendered?
+        var truncated = false
+        var pasteboard: NSPasteboard?
+
+        @objc func copyRaw(_ sender: Any?) {
+            if let rendered, let pasteboard { copyToPasteboard(rendered.rawSource, using: pasteboard) }
+        }
+
+        override func menu(for event: NSEvent) -> NSMenu? {
+            let menu = NSMenu()
+            let selection = menu.addItem(withTitle: "Copy Selection", action: #selector(copy(_:)), keyEquivalent: "")
+            selection.target = self
+            selection.isEnabled = selectedRange().length > 0
+            menu.addItem(withTitle: "Copy Raw Message", action: #selector(copyRaw(_:)), keyEquivalent: "").target = self
+            menu.autoenablesItems = false
+            return menu
+        }
+
+        override func copy(_ sender: Any?) {
+            if selectedRange().length == 0 { copyRaw(sender) }
+            else if let pasteboard {
+                copyToPasteboard((string as NSString).substring(with: selectedRange()), using: pasteboard)
+            }
+        }
+
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            let url = link as? URL ?? (link as? String).flatMap { URL(string: $0) }
+            if let url, let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
+               url.host?.isEmpty == false, url.user == nil, url.password == nil {
+                NSWorkspace.shared.open(url)
+            }
+            // Never pass an unreviewed URL on to NSTextView's default handler.
+            return true
+        }
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let text = TextView(frame: .zero)
+        text.isEditable = false
+        text.isSelectable = true
+        text.delegate = text
+        text.textContainerInset = .init(width: 6, height: 6)
+        text.setAccessibilityLabel("Message")
+        return textScrollView(text)
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let text = scroll.documentView as? TextView else { return }
+        text.pasteboard = pasteboard
+        guard text.rendered?.rawSource.utf8.elementsEqual(source.utf8) != true || text.truncated != truncated else { return }
+        let ranges = text.selectedRanges.map(\.rangeValue)
+        let origin = scroll.contentView.bounds.origin
+        let rendered = MarkdownCore.render(source, truncated: truncated)
+        text.rendered = rendered
+        text.truncated = truncated
+        text.textStorage?.setAttributedString(rendered.text)
+        text.selectedRanges = ranges.map { range in
+            let length = rendered.text.length
+            let start = min(range.location, length)
+            return NSValue(range: .init(location: start, length: min(range.length, length - start)))
+        }
+        if let container = text.textContainer { text.layoutManager?.ensureLayout(for: container) }
+        let clip = scroll.contentView
+        var bounds = clip.bounds
+        bounds.origin = origin
+        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+        scroll.reflectScrolledClipView(clip)
+    }
+}
+
+struct ComposerField: NSViewRepresentable {
+    let editor: UUID
+    @Binding var text: String
+    let isEditable: Bool
+    let onSubmit: () -> Void
+
+    final class TextView: NSTextView {
+        var submit: (() -> Void)?
+        var commitMarkedText: (() -> Void)?
+        var editor: UUID?
+        var modelText: String?
+        var applying = false
+
+        override func keyDown(with event: NSEvent) {
+            if hasMarkedText() {
+                super.keyDown(with: event)
+                if !hasMarkedText() { commitMarkedText?() }
+                return
+            }
+            guard [36, 76].contains(event.keyCode), isEditable else {
+                super.keyDown(with: event)
+                return
+            }
+            let modifiers = event.modifierFlags.intersection([.command, .control, .shift, .option])
+            switch modifiers {
+            case []:
+                if !event.isARepeat { submit?() }
+            case [.shift], [.option]: insertNewline(nil)
+            default: super.keyDown(with: event)
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var text: Binding<String>
+        init(text: Binding<String>) { self.text = text }
+
+        func sync(_ view: TextView) {
+            guard !view.applying, !view.hasMarkedText(), view.modelText?.utf8.elementsEqual(view.string.utf8) != true else { return }
+            view.modelText = view.string
+            text.wrappedValue = view.string
+        }
+
+        func textDidChange(_ notification: Notification) {
+            if let view = notification.object as? TextView { sync(view) }
+        }
+
+        func textDidEndEditing(_ notification: Notification) { textDidChange(notification) }
+    }
+
+    func makeCoordinator() -> Coordinator { .init(text: $text) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let view = TextView(frame: .zero)
+        view.delegate = context.coordinator
+        view.commitMarkedText = { [weak view, weak coordinator = context.coordinator] in
+            if let view { coordinator?.sync(view) }
+        }
+        view.font = .systemFont(ofSize: CitoMetrics.primaryText)
+        view.isRichText = false
+        view.importsGraphics = false
+        view.allowsUndo = true
+        view.textContainerInset = .init(width: 6, height: 6)
+        view.setAccessibilityLabel("Message draft")
+        return textScrollView(view)
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let view = scroll.documentView as? TextView else { return }
+        context.coordinator.text = $text
+        view.submit = onSubmit
+        view.isEditable = isEditable
+        // Text Services owns the marked range until the original key event
+        // commits it. Unrelated published state does not write through here.
+        guard !view.hasMarkedText() else { return }
+        let changedEditor = view.editor != editor
+        guard changedEditor || view.modelText?.utf8.elementsEqual(text.utf8) != true else { return }
+        view.editor = editor
+        view.modelText = text
+        guard changedEditor || !view.string.utf8.elementsEqual(text.utf8) else { return }
+        view.applying = true
+        defer { view.applying = false }
+        view.string = text
+        if changedEditor {
+            view.breakUndoCoalescing()
+            view.undoManager?.removeAllActions(withTarget: view)
+            view.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
+        }
+    }
+}
+
+struct ShortcutRecorderView: NSViewRepresentable {
+    let isRecording: Bool
+    let onRecord: (Result<GlobalHotKey.Binding, GlobalHotKey.Binding.Rejection>) -> Void
+    let onCancel: () -> Void
+
+    final class Recorder: NSView {
+        var recording = false
+        var onRecord: ((Result<GlobalHotKey.Binding, GlobalHotKey.Binding.Rejection>) -> Void)?
+        var onCancel: (() -> Void)?
+        override var acceptsFirstResponder: Bool { recording }
+
+        override func keyDown(with event: NSEvent) {
+            guard recording else { super.keyDown(with: event); return }
+            guard !event.isARepeat else { return }
+            if event.keyCode == 53 { onCancel?(); return }
+            do { onRecord?(.success(try .init(event: event))) }
+            catch { onRecord?(.failure(error)) }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if recording { window?.makeFirstResponder(self) }
+        }
+    }
+
+    func makeNSView(context: Context) -> Recorder {
+        let view = Recorder()
+        view.setAccessibilityLabel("Record global shortcut")
+        return view
+    }
+
+    func updateNSView(_ view: Recorder, context: Context) {
+        let started = isRecording && !view.recording
+        view.recording = isRecording
+        view.onRecord = onRecord
+        view.onCancel = onCancel
+        if started { view.window?.makeFirstResponder(view) }
+        if !isRecording, view.window?.firstResponder === view { view.window?.makeFirstResponder(nil) }
+    }
+}

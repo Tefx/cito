@@ -1,0 +1,539 @@
+import Combine
+import Foundation
+
+@MainActor
+final class SettingsStore: ObservableObject {
+    enum Tab: String, CaseIterable { case apps = "Apps", channels = "Channels", hubs = "Hubs & Network", updates = "Updates" }
+    enum ChannelScope: String, Hashable { case personal = "user", service = "hub" }
+    enum ChannelAction { case save, pair, cancelPair, test, enable(Bool), remove }
+    enum FirstSignalStep: Equatable { case setup(String), listen(app: String, hub: String?), test(hub: String) }
+    enum Subscription: Equatable {
+        case closed, waiting(hub: String, request: String), observing(hub: String), failed(hub: String, message: String)
+        var hub: String? {
+            switch self {
+            case .closed: nil
+            case .waiting(let hub, _), .observing(let hub), .failed(let hub, _): hub
+            }
+        }
+    }
+    struct SharedInbox: Equatable {
+        let hub: String
+        let authority: ChannelAuthority
+        let node: OpaqueString
+        let revision: Int
+        let paused: Bool?
+        let scope: String?
+        let acknowledgeOnDelivery: Bool?
+        let canSetScope: Bool
+    }
+    struct AttachmentReview: Equatable {
+        let hub: String
+        let authority: ChannelAuthority
+        let attachment: ThisMacHuman
+    }
+    struct ChannelInventory {
+        let status: ChannelInventoryStatus
+        let channels: [ChannelSetupItem]
+        let failure: ChannelInventoryFailure?
+    }
+    struct InviteReview: Equatable {
+        let config: HubInviteConfig
+        var canJoin: Bool { config.review.map { !$0.revision.isEmpty } == true && config.endpoint?.isEmpty == false }
+        var usesInviteToken: Bool { config.review?.has_invite_token == true }
+    }
+    struct HubField: Hashable { let name: String; let key: String }
+    struct ChannelField: Hashable {
+        let hub: String
+        let channel: String
+        let scope: ChannelScope
+        let key: String
+        var authority: ChannelAuthority? = nil
+    }
+    private struct OpeningInvite { let raw: String; let request: String }
+    private struct ChannelTarget: Hashable { let hub: String; let channel: String }
+    private struct ChannelReview {
+        let target: ChannelTarget
+        let row: ChannelSetupItem
+        let fence: ControlFence
+    }
+
+    weak var app: AppStore?
+    @Published private(set) var tab = Tab.apps
+    @Published private(set) var isOpen = false
+    @Published private(set) var subscription = Subscription.closed
+    @Published private(set) var payload: SettingsPayload?
+    @Published private(set) var hostName: HostNameSettings?
+    @Published private(set) var channelInventory: ChannelInventory?
+    @Published private(set) var invite: InviteReview?
+    @Published private(set) var error: String?
+    @Published private(set) var portError: String?
+    @Published private(set) var pairCode: PairCodeFrame?
+    @Published private(set) var channelTest: ChannelTestFrame?
+    @Published private(set) var shortcutError: String?
+    @Published private(set) var firstSignalApp: String?
+
+    private var inviteInput: OpeningInvite?
+    private var pairRequest: (id: String, review: ChannelReview)?
+    private var submittedFields: [String: [AppStore.Editor: AppStore.Draft]] = [:]
+    private var channelRequests: [ChannelTarget: String] = [:]
+    private var commandRequests: [OutboundOp: String] = [:]
+    private var selectedHub: String?
+    private var channelAuthority: ControlFence?
+    private var listeners: [Listener] = []
+    var bindShortcut: ((GlobalHotKey.Binding?) -> Bool)?
+    var shortcutChanging: Bool { commandRequests[.setGlobalShortcut] != nil }
+
+    var hubs: [Hub] { payload?.hubs ?? app?.hubs ?? [] }
+    var apps: [AppSetupItem] { payload?.apps ?? [] }
+    var selectedChannelHub: String? { subscription.hub ?? selectedHub ?? app?.defaultHub?.name }
+    var remoteMCP: [(hub: String, url: String)] { hubs.compactMap { hub in hub.advertisedMCPURL.map { (hub.name, $0) } } }
+    var updateOwnership: UpdateState.Ownership { app?.update?.install_ownership ?? .unmanaged }
+    var liveHost: HostHubSummary? { payload?.host_hub }
+    var shortcut: GlobalHotKey.Preference { app?.shortcut ?? .default }
+    var firstSignalStep: FirstSignalStep? {
+        guard let row = apps.first(where: { $0.id == firstSignalApp }) else { return nil }
+        if !row.hasCleanInspection { return .setup(row.display_name) }
+        let local = hubs.first { $0.enabled && $0.is_builtin == true }
+        if let local, local.readiness == .connected, listeners.contains(where: { $0.hub == local.name && $0.harness == row.id }) {
+            return .test(hub: local.name)
+        }
+        return .listen(app: row.display_name, hub: local?.name)
+    }
+
+    func startFirstSignalGuide(app id: String) {
+        guard apps.contains(where: { $0.id == id }) else { return }
+        firstSignalApp = id
+    }
+
+    func open(tab: Tab? = nil, hub: String? = nil) {
+        if let tab { self.tab = tab }
+        isOpen = true
+        if let name = hub ?? selectedHub ?? app?.defaultHub?.name, subscription.hub != name || subscription == .closed {
+            selectChannelHub(name)
+        }
+    }
+
+    func close() {
+        guard isOpen else { return }
+        if case .waiting(_, let request) = subscription { app?.retire(request) }
+        isOpen = false
+        subscription = .closed
+        channelAuthority = nil
+        channelInventory = nil
+        pairCode = nil
+        channelTest = nil
+        app?.emit(.init(.closeSettings))
+    }
+
+    func selectChannelHub(_ name: String) {
+        guard isOpen, let app, let hub = app.hub(name) else { return }
+        if case .waiting(_, let request) = subscription { app.retire(request) }
+        selectedHub = name
+        channelAuthority = .init(hub)
+        channelInventory = nil
+        pairCode = nil
+        channelTest = nil
+        if let id = app.submit(.init(.openSettings, fields: ["hub": name])) {
+            subscription = .waiting(hub: name, request: id)
+        }
+    }
+
+    func applySnapshot(_ snapshot: StateFrame.Snapshot) {
+        listeners = snapshot.listeners
+        guard isOpen, let app else { return }
+        if let selected = subscription.hub, let hub = app.hub(selected) {
+            if let before = channelAuthority, !before.sharesDraftAuthority(with: .init(hub)) { selectChannelHub(selected) }
+        } else if let name = app.defaultHub?.name { selectChannelHub(name) }
+        else {
+            subscription = .closed
+            channelAuthority = nil
+            channelInventory = nil
+        }
+    }
+
+    func apply(_ payload: SettingsPayload, receipt: ReceiptEnvelope) {
+        if case .waiting(let name, let id) = subscription, receipt.operation == OutboundOp.openSettings.rawValue {
+            guard receipt.request_id == id, receipt.hub == name, payload.settings_hub == name else { return }
+            subscription = .observing(hub: name)
+        } else if receipt.operation == OutboundOp.openSettings.rawValue, receipt.request_id != nil { return }
+        self.payload = payload
+        if let hostName = payload.host_name { self.hostName = hostName }
+        if receipt.operation == OutboundOp.setHostHub.rawValue && receipt.committed == true { portError = payload.host_hub.action_error }
+        guard case .observing(let name) = subscription, payload.settings_hub == name,
+              let hub = app?.hub(name), channelAuthority?.sharesDraftAuthority(with: .init(hub)) == true else { return }
+        let status = payload.channel_inventory_status ?? (payload.channels == nil ? .unfetched : .current)
+        channelInventory = .init(status: status, channels: payload.channels ?? [], failure: payload.inventoryFailure)
+    }
+
+    func applyFailedPortReadback(_ payload: SettingsPayload) {
+        // An unsuccessful Apply can report a live listener and a separate error.
+        // Retain the live listener on a failed/unavailable readback.
+        if let liveHost, liveHost.running, !payload.host_hub.running { return }
+        self.payload = payload
+    }
+
+    func applyHostName(_ name: HostNameSettings) { hostName = name }
+
+    func settle(_ result: ReceiptTracker.Settlement) {
+        if let submitted = submittedFields.removeValue(forKey: result.requestID), result.outcome == .committed {
+            for (editor, draft) in submitted { app?.commit(editor, submitted: draft) }
+        }
+        channelRequests = channelRequests.filter { $0.value != result.requestID }
+        let ownsCommand = commandRequests[result.op] == result.requestID
+        if ownsCommand { commandRequests[result.op] = nil }
+        if case .waiting(let hub, let id) = subscription, id == result.requestID {
+            subscription = .failed(hub: hub, message: result.receipt?.error ?? "Could not load this Hub’s Settings. Retry to refresh.")
+        }
+        if pairRequest?.id == result.requestID {
+            pairRequest = nil
+            pairCode = nil
+        }
+        if inviteInput?.request == result.requestID, result.outcome != .accepted {
+            inviteInput = nil
+            invite = nil
+            error = result.receipt?.error ?? "Could not review this invite."
+        }
+        if result.op == .setupSaveHub, ownsCommand, result.outcome == .committed { inviteInput = nil; invite = nil }
+        guard ownsCommand, result.outcome != .accepted && result.outcome != .committed else { return }
+        let message = result.receipt?.error ?? "The daemon did not confirm the action. Refresh before trying again."
+        if result.op == .setHostHub { portError = message }
+        else if result.op == .setGlobalShortcut {
+            _ = bindShortcut?(shortcut.binding)
+            shortcutError = message
+        }
+        else { error = message }
+    }
+
+    func configureApp(_ row: AppSetupItem, remove: Bool = false) {
+        guard apps.contains(where: { $0.id == row.id }) else { return }
+        send(.init(remove ? .setupRemoveApp : .setupApply, fields: ["harness": row.id]))
+    }
+
+    func setShortcut(_ preference: GlobalHotKey.Preference) {
+        guard app?.draftEditFenceActive == false, !shortcutChanging else { return }
+        let previous = shortcut
+        if let bindShortcut, !bindShortcut(preference.binding) { shortcutRegistrationFailed(); return }
+        shortcutError = nil
+        if send(.init(.setGlobalShortcut, fields: ["global_shortcut": preference.wireValue])) == nil {
+            _ = bindShortcut?(previous.binding)
+        }
+    }
+
+    func shortcutRegistrationFailed() { shortcutError = "This keyboard shortcut is not available. The previous shortcut remains active." }
+
+    func setLaunchAtLogin(_ enabled: Bool) { send(.init(.setLaunchAtLogin, fields: ["enabled": enabled])) }
+    func checkForUpdates() { send(.init(.checkForUpdates)) }
+    func install(_ candidate: UpdateCandidate, confirmedMajor: Bool) {
+        guard app?.candidate == candidate, updateOwnership == .standaloneManaged, !candidate.homebrew,
+              !candidate.major || confirmedMajor else { return }
+        send(.init(.installUpdate, fields: ["version": candidate.version, "confirm_major": confirmedMajor]))
+    }
+
+    var sharedInbox: SharedInbox? {
+        guard let name = selectedChannelHub, let hub = app?.hub(name), hub.readiness == .connected,
+              let authority = hub.action_authority, let node = hub.human_listener_id, !node.isEmpty,
+              let revision = hub.human_control_revision else { return nil }
+        return .init(hub: name, authority: authority, node: .init(wrappedValue: node), revision: revision,
+                     paused: hub.human_paused, scope: hub.human_scope, acknowledgeOnDelivery: hub.human_ack_on_delivery,
+                     canSetScope: hub.human_can_set_scope == true)
+    }
+
+    func updateInbox(_ displayed: SharedInbox, paused: Bool? = nil, scope: String? = nil, ackOnDelivery: Bool? = nil) {
+        guard sharedInbox == displayed, scope == nil || displayed.canSetScope else { return }
+        var fields: [String: Any] = ["hub": displayed.hub, "expected_authority": displayed.authority.wireValue,
+                                    "expected_control_revision": displayed.revision, "expected_node_id": displayed.node.wrappedValue]
+        fields["principal_id"] = displayed.authority.principal_id
+        fields["paused"] = paused
+        fields["scope"] = scope
+        fields["ack_on_delivery"] = ackOnDelivery
+        send(.init(.humanInboxUpdate, fields: fields), fence: { [weak self] in
+            guard let self, sharedInbox == displayed, let hub = app?.hub(displayed.hub) else { return nil }
+            return .init(hub, target: .init(node: displayed.node, controlRevision: Int64(displayed.revision)))
+        })
+    }
+
+    var thisMacAttachment: AttachmentReview? {
+        guard let name = selectedChannelHub, let hub = app?.hub(name), let a = hub.this_mac_human,
+              let stamp = hub.action_authority else { return nil }
+        return .init(hub: name, authority: stamp, attachment: a)
+    }
+
+    func setThisMacAttachment(_ reviewed: AttachmentReview, attach: Bool) {
+        guard thisMacAttachment == reviewed, attach ? reviewed.attachment.can_attach : reviewed.attachment.can_detach,
+              let app, !app.draftEditFenceActive else { return }
+        let apply: () -> Void = { [weak self] in
+            let review = reviewed.attachment.binding.map(OutboundRequest.BindingReview.binding) ?? .absent
+            self?.send(.setHumanDevice(hub: reviewed.hub, attach: attach, authority: reviewed.authority, binding: review), fence: { [weak self] in
+                guard let self, thisMacAttachment == reviewed, let hub = self.app?.hub(reviewed.hub) else { return nil }
+                return .init(hub, target: .init(binding: reviewed.attachment.binding.map(ControlFence.Target.Binding.present) ?? .absent))
+            })
+        }
+        if attach { apply(); return }
+        app.enqueue(.init(surface: .settings, title: "Detach This Mac?", detail: "Stops delivery on this Mac without pausing the Shared Inbox or changing personal destinations.",
+                          acceptTitle: "Detach This Mac", defaultAction: .cancel, destructive: true,
+                          isCurrent: { [weak self] in self?.thisMacAttachment == reviewed },
+                          complete: { if $0 { apply() } }))
+    }
+
+    func channels(_ scope: ChannelScope) -> [ChannelSetupItem] {
+        (channelInventory?.channels ?? []).filter { row in
+            switch scope {
+            case .personal: row.can_edit_personal == true || row.fields.contains { $0.scope == scope.rawValue } || row.pairing_supported
+            case .service: row.hub_provided || row.has_hub_service == true || row.can_configure_hub == true
+            }
+        }
+    }
+
+    func channelField(_ displayed: ChannelSetupItem, scope: ChannelScope, key: String) -> ChannelField? {
+        guard let hub = selectedChannelHub, let live = channelReview(.init(hub: hub, channel: displayed.id)),
+              sameChannel(displayed, live.row) else { return nil }
+        return .init(hub: hub, channel: displayed.id, scope: scope, key: key, authority: displayed.channel_authority?.logicalIdentity)
+    }
+
+    func editChannel(_ key: ChannelField, text: String, original: String) {
+        guard let live = channelReview(.init(hub: key.hub, channel: key.channel)),
+              key.authority == live.row.channel_authority?.logicalIdentity else { return }
+        app?.edit(.settingsChannelField(key), text: text, original: original)
+    }
+
+    func actOnChannel(_ intent: ChannelAction, scope: ChannelScope, displayed: ChannelSetupItem,
+                      values: [String: String] = [:], inboundMode: String? = nil) {
+        guard let app, !app.draftEditFenceActive, let name = selectedChannelHub,
+              let review = channelReview(.init(hub: name, channel: displayed.id)), sameChannel(displayed, review.row),
+              channelRequests[review.target] == nil else { return }
+        let row = review.row
+        var fields: [String: Any] = ["hub": name, "channel_id": row.id]
+        fields["expected_authority"] = row.channel_authority?.wireValue
+        fields["expected_channel_binding"] = row.channel_binding_revision
+        fields["expected_service_identity"] = row.service_identity
+        let approvedKeys = Set(row.fields.filter { $0.scope == scope.rawValue }.map(\.key))
+        let filtered = values.filter { approvedKeys.contains($0.key) }
+        let owner = row.channel_authority?.logicalIdentity
+        for (editor, draft) in app.drafts {
+            guard case .settingsChannelField(let key) = editor, key.hub == name, key.channel == row.id, key.scope == scope,
+                  draft.dirty, key.authority != owner, filtered[key.key].map(OpaqueString.init(wrappedValue:)) == draft.text else { continue }
+            var currentKey = key
+            currentKey.authority = owner
+            guard app.drafts[.settingsChannelField(currentKey)]?.text == draft.text else {
+                error = "The Hub account changed. Re-enter this destination or service configuration for the current account."
+                return
+            }
+        }
+        let op: OutboundOp
+        switch (scope, intent) {
+        case (.personal, .save) where row.can_edit_personal == true:
+            op = .channelSave; fields["values"] = filtered
+        case (.service, .save) where row.can_configure_hub == true:
+            op = .saveHubService; fields["scope"] = "hub"; fields["values"] = filtered
+            if row.supports_outbound_only == true, let inboundMode, ["primary", "outbound_only"].contains(inboundMode) { fields["inbound_mode"] = inboundMode }
+        case (.personal, .pair) where row.can_pair == true: op = .channelPair
+        case (.personal, .cancelPair): op = .channelCancelPair
+        case (.personal, .test) where row.can_test == true: op = .channelTest; fields["values"] = filtered
+        case (.personal, .enable(let enabled)) where row.configured && row.can_edit_personal == true:
+            op = .channelToggle; fields["enabled"] = enabled
+        case (.personal, .remove) where row.can_unpair == true:
+            op = .channelUnpair; fields["reset_user"] = true; fields["expected_service_identity"] = row.service_identity as Any? ?? NSNull()
+        case (.service, .remove) where row.can_clear_hub == true:
+            op = .disconnectHumanChannel; fields["reset_hub"] = true; fields["expected_service_identity"] = row.service_identity as Any? ?? NSNull()
+            fields["expected_service_config_generation"] = row.service_config_generation
+        default: return
+        }
+        let request = OutboundRequest(op, fields: fields)
+        let fence: () -> ControlFence? = { [weak self] in self?.channelReview(review.target)?.fence }
+        let perform: () -> Void = { [weak self] in
+            guard let self, let app = self.app, fence() == review.fence, channelRequests[review.target] == nil,
+                  let id = send(request, fence: fence) else { return }
+            channelRequests[review.target] = id
+            if op == .channelPair { pairRequest = (id, review) }
+            if op == .channelSave || op == .saveHubService {
+                submittedFields[id] = app.drafts.filter { editor, draft in
+                    guard case .settingsChannelField(let key) = editor else { return false }
+                    return key.hub == name && key.channel == row.id && key.scope == scope && key.authority == owner &&
+                        filtered[key.key].map(OpaqueString.init(wrappedValue:)) == draft.text
+                }
+            }
+        }
+        if case .remove = intent {
+            let personal = scope == .personal
+            let title = personal ? "Remove personal destination?" : "Clear Hub service?"
+            app.enqueue(.init(surface: .settings, title: title,
+                              detail: personal ? "The shared service and other accounts will not change." : "The shared service stops for everyone on this Hub. Personal bindings are kept.",
+                              acceptTitle: personal ? "Remove Destination" : "Clear Service", defaultAction: .cancel, destructive: true,
+                              isCurrent: { fence() == review.fence }, complete: { if $0 { perform() } }))
+        } else { perform() }
+    }
+
+    private func sameChannel(_ a: ChannelSetupItem, _ b: ChannelSetupItem) -> Bool {
+        a.channel_authority == b.channel_authority && a.channel_binding_revision == b.channel_binding_revision &&
+            a.service_identity == b.service_identity && a.service_config_generation == b.service_config_generation
+    }
+
+    private func channelReview(_ target: ChannelTarget) -> ChannelReview? {
+        guard case .observing(let selected) = subscription, selected == target.hub,
+              channelInventory?.status == .current, let hub = app?.hub(selected), hub.readiness == .connected,
+              let row = channelInventory?.channels.first(where: { $0.id == target.channel }),
+              row.channel_authority == hub.action_authority else { return nil }
+        let coordinates = ControlFence.Target(channel: .init(wrappedValue: row.id), service: row.service_identity.map(OpaqueString.init(wrappedValue:)),
+                                              serviceGeneration: row.service_config_generation.map(OpaqueString.init(wrappedValue:)),
+                                              bindingRevision: row.channel_binding_revision.map(OpaqueString.init(wrappedValue:)))
+        return .init(target: target, row: row, fence: .init(hub, target: coordinates))
+    }
+
+    func applyPairCode(_ code: PairCodeFrame, receipt: ReceiptEnvelope) {
+        guard let pairRequest, pairRequest.id == receipt.request_id, !receipt.failed, receipt.authority_changed != true,
+              receipt.agreesWithChannel(pairRequest.review.target.channel),
+              channelReview(pairRequest.review.target)?.fence == pairRequest.review.fence else { return }
+        pairCode = code
+    }
+
+    func applyTestResult(_ result: ChannelTestFrame, receipt: ReceiptEnvelope) {
+        guard let id = receipt.request_id, channelRequests.contains(where: { $0.value == id }) else { return }
+        channelTest = result
+    }
+
+    func canDisableOrRemove(_ hub: Hub) -> Bool {
+        hubs.contains { $0.name == hub.name && ControlFence($0) == ControlFence(hub) } &&
+            (!hub.enabled || hubs.contains { $0.enabled && $0.name != hub.name })
+    }
+
+    func setHubEnabled(_ hub: Hub, enabled: Bool) {
+        guard hub.enabled != enabled, enabled || canDisableOrRemove(hub) else { return }
+        profileAction(.setupToggleHub, hub, fields: ["enabled": enabled])
+    }
+
+    func removeHub(_ hub: Hub) {
+        guard let app, hub.is_builtin != true, canDisableOrRemove(hub) else { return }
+        app.enqueue(.init(surface: .settings, title: "Remove \(hub.name)?", detail: "Remove this Hub profile from Cito.",
+                          acceptTitle: "Remove Hub", defaultAction: .cancel, destructive: true,
+                          isCurrent: { [weak self] in self?.canDisableOrRemove(hub) == true },
+                          complete: { [weak self] in if $0 { self?.profileAction(.setupRemoveHub, hub) } }))
+    }
+
+    func setDefaultHub(_ hub: Hub) { if hub.enabled && !hub.is_default { profileAction(.setupSetDefaultHub, hub) } }
+    func moveHub(_ hub: Hub, up: Bool) { profileAction(.setupReorderHub, hub, fields: ["direction": up ? "up" : "down"]) }
+    func accessHub(_ hub: Hub, action: HubReadiness.Recovery) {
+        if let verb = action.hubAction { profileAction(.hubAction, hub, fields: ["action": verb]) }
+    }
+
+    private func profileAction(_ op: OutboundOp, _ hub: Hub, fields: [String: Any] = [:]) {
+        guard hubs.contains(where: { $0.name == hub.name && ControlFence($0) == ControlFence(hub) && $0.enabled == hub.enabled }) else { return }
+        var fields = fields
+        fields["hub"] = hub.name
+        fields["expected_profile_generation"] = hub.profile_generation
+        send(.init(op, fields: fields))
+    }
+
+    func editHub(_ key: HubField, text: String, original: String) { app?.edit(.settingsHubField(key), text: text, original: original) }
+
+    func saveHub(original: Hub?, name: String, url: String, auth: HubFormAuthMode,
+                 user: String? = nil, token: String? = nil, tokenURL: String? = nil,
+                 issuer: String? = nil, clientID: String? = nil, redirectPort: Int? = nil) {
+        guard let app, original.map({ row in hubs.contains { $0.name == row.name && ControlFence($0) == ControlFence(row) } }) != false else { return }
+        let authoredURL = url.trimmedWhitespace
+        guard !name.trimmedWhitespace.isEmpty, Self.validInviteURL(authoredURL) || original?.is_builtin == true else { return }
+        var fields: [String: Any] = ["name": name.trimmedWhitespace, "name_explicit": true]
+        if original?.is_builtin != true, original?.formProfile.url.utf8.elementsEqual(authoredURL.utf8) != true { fields["url"] = authoredURL }
+        if let original {
+            fields["edit"] = true; fields["original_name"] = original.name
+            fields["expected_profile_generation"] = original.profile_generation
+            if original.is_builtin != true { fields["expected_url"] = original.formProfile.url }
+        }
+        if auth != .auto { fields["auth_mode"] = auth.rawValue }
+        fields["user"] = user
+        if auth == .token, let token, !token.trimmedWhitespace.isEmpty {
+            guard tokenURL?.utf8.elementsEqual(authoredURL.utf8) == true else {
+                error = "Re-enter the token for the current Hub URL. Tokens are not transferred between destinations."
+                return
+            }
+            fields["token"] = token
+            fields["token_url"] = authoredURL
+        }
+        if auth == .oidc {
+            fields["issuer"] = issuer; fields["client_id"] = clientID; fields["redirect_port"] = redirectPort
+        }
+        if let id = send(.init(.setupSaveHub, fields: fields)) {
+            submittedFields[id] = app.drafts.filter { editor, _ in
+                guard case .settingsHubField(let key) = editor else { return false }
+                return key.name == (original?.name ?? "")
+            }
+        }
+    }
+
+    func reviewInvite(_ pasted: String) {
+        guard let app, !app.draftEditFenceActive, !app.drafts.contains(where: { editor, draft in
+            if case .settingsHubField = editor { return draft.dirty }
+            return false
+        }) else { return }
+        let input = pasted.trimmedWhitespace
+        let raw: String
+        if Self.validInviteURL(input), let data = try? JSONEncoder().encode(["url": input]) {
+            raw = String(decoding: data, as: UTF8.self)
+        } else if input.hasPrefix("cito setup ") || input.hasPrefix("{") { raw = input }
+        else { error = "The clipboard does not contain a Hub invite or HTTP(S) URL."; return }
+        if let inviteInput { app.retire(inviteInput.request) }
+        invite = nil
+        if let id = app.submit(.init(.pasteHubInvite, fields: ["invite": raw, "parse_only": true])) {
+            inviteInput = .init(raw: raw, request: id)
+        }
+    }
+
+    private static func validInviteURL(_ raw: String) -> Bool {
+        guard !raw.contains(where: \.isWhitespace), !raw.contains("\\"), let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host?.isEmpty == false,
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { return false }
+        return url.port.map { (1...65535).contains($0) } ?? true
+    }
+
+    func applyInvite(_ config: HubInviteConfig, request: String?) {
+        guard inviteInput?.request == request, request != nil else { return }
+        invite = .init(config: config)
+    }
+
+    func joinInvite(_ displayed: InviteReview, editedURL: String? = nil) {
+        guard displayed == invite, displayed.canJoin, let raw = inviteInput?.raw, let review = displayed.config.review else { return }
+        if let editedURL, displayed.config.url?.utf8.elementsEqual(editedURL.utf8) != true {
+            guard Self.validInviteURL(editedURL) else { error = "Enter a valid Hub URL before reviewing again."; return }
+            // A different spelling may select a different endpoint. Review it
+            // without carrying the source invite or any credentials forward.
+            reviewInvite(editedURL)
+            return
+        }
+        send(.init(.setupSaveHub, fields: ["reviewed_invite": ["invite": raw, "revision": review.revision, "changes": [String: String]()]]))
+    }
+
+    func editHostName(_ name: String) {
+        app?.edit(.settingsHostName, text: name, original: hostName?.configured ?? "")
+    }
+
+    func applyHostName() {
+        guard let draft = app?.drafts[.settingsHostName], draft.dirty, hostName?.env_override == false else { return }
+        if let id = send(.init(.setHostName, fields: ["host_name": draft.text.wrappedValue])) {
+            submittedFields[id] = [.settingsHostName: draft]
+        }
+    }
+
+    func editHostPort(_ port: String) { app?.edit(.settingsHostPort, text: port, original: liveHost.map { String($0.port) } ?? "") }
+
+    func applyHostPort() {
+        guard let draft = app?.drafts[.settingsHostPort], draft.dirty else { return }
+        guard let port = Int(draft.text.wrappedValue), (1...65535).contains(port) else { portError = "Use a port between 1 and 65535."; return }
+        if let id = send(.init(.setHostHub, fields: ["port": port])) {
+            portError = nil
+            submittedFields[id] = [.settingsHostPort: draft]
+        }
+    }
+
+    func setHostSharing(_ enabled: Bool, from reviewed: HostHubSummary) {
+        guard liveHost == reviewed, reviewed.enabled != enabled else { return }
+        send(.init(.setHostHub, fields: ["enabled": enabled]))
+    }
+
+    @discardableResult
+    private func send(_ action: OutboundRequest, fence: (() -> ControlFence?)? = nil) -> String? {
+        guard let app, !app.draftEditFenceActive, commandRequests[action.op] == nil,
+              let id = app.submit(action, fence: fence) else { return nil }
+        commandRequests[action.op] = id
+        error = nil
+        return id
+    }
+}

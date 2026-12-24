@@ -1,0 +1,581 @@
+import Combine
+import Foundation
+
+@MainActor
+final class WorkspaceStore: ObservableObject {
+    struct ActivityRowID: Hashable {
+        let signal: ActivityIdentity
+        let outbound: Bool
+        init(_ item: ActivityItem) { signal = item.activityIdentity; outbound = item.outbound == true }
+    }
+
+    enum DeviceFilter: Hashable { case all, device(OpaqueString) }
+    struct Query: Equatable {
+        var hub = ""
+        var text = OpaqueString(wrappedValue: "")
+        var mode = DirectoryMode.directory
+        var scope = DirectoryScopeFilter.all
+        var filter = ActivityFilter.me
+        var harness = "all"
+        var harnessMode = "all"
+    }
+    struct BulkReview: Equatable {
+        let action: OutboundRequest.ActivityBulkAction
+        let scope: Query
+        let accounts: [ProtectedActivityBulk.Account]
+        let count: Int?
+        let skippedUnread: Int?
+        let token: OpaqueString
+        let context: DirectoryQueryAttempt.Scope
+        var consequence: String {
+            switch action {
+            case .markRead: "Mark the reviewed unread messages read across devices. This does not remove history."
+            case .clearHistory: "Permanently remove reviewed messages from local history. Unread messages are skipped."
+            }
+        }
+    }
+    private struct QueryRequest {
+        let id: String
+        let selector: Query
+        let scope: DirectoryQueryAttempt.Scope
+        let offset: UInt64?
+    }
+    private struct Enrollment {
+        let id: String
+        let scope: DirectoryQueryAttempt.Scope
+        let authority: ControlFence
+        let selection: DirectorySelection
+    }
+    enum DirectorySelection: Equatable {
+        case peer(OpaqueString), candidate(hub: String, harness: String, session: OpaqueString)
+    }
+    private struct Transfer {
+        let request: String
+        let scope: DirectoryQueryAttempt.Scope
+        let row: ActivityRowID
+        let generation: OpaqueString?
+    }
+    private struct ReplyReview {
+        let row: ActivityRowID
+        let listener: OpaqueString
+        let generation: OpaqueString
+        let target: OpaqueString
+        let deadline: Date
+    }
+    enum ComposerStatus: Equatable { case ready, sending, checkSendStatus, accepted, blocked(String) }
+
+    weak var app: AppStore?
+    @Published private(set) var query = Query()
+    @Published private(set) var isOpen = false
+    @Published private(set) var directory: DirectoryFrame.Page?
+    @Published private(set) var queryPending = false
+    @Published private(set) var error: String?
+    @Published private(set) var selectedDeviceFilter = DeviceFilter.all
+    @Published private(set) var directorySelection: DirectorySelection?
+    @Published private(set) var selectedActivity: ActivityRowID?
+    @Published private(set) var activity: ActivityPage?
+    @Published private(set) var unreadCount: Int?
+    @Published private(set) var scopedUnreadCount: Int?
+    @Published private(set) var selectedApproval: ManagementApproval.ID?
+    @Published private(set) var draft: ComposerAttempts.Draft?
+    @Published private(set) var composerStatus = ComposerStatus.ready
+    @Published private(set) var composerDisplayTarget: String?
+    @Published private(set) var lastSent: ComposerReference?
+    @Published private(set) var selectedMessageBody: String?
+    @Published private(set) var searchFocusRevision = 0
+
+    func focusSearch() { searchFocusRevision += 1 }
+
+    private var visit = 0
+    private var revision = 0
+    private var directoryRevision: DirectoryRevision?
+    private var request: QueryRequest?
+    private var enrollment: Enrollment?
+    private var bodyTransfer: Transfer?
+    private var copyTransfer: (transfer: Transfer, clipboardRevision: Int)?
+    private var attempts = ComposerAttempts()
+    private var replyReviews: [String: ReplyReview] = [:]
+    private var replySource: ActivityItem?
+    private var supportsLookup = false
+    // A count-only heartbeat reflects the daemon's most recently selected Hub.
+    private var countScope: String? = ""
+    private var composerTimer: Timer?
+    private var authorityByHub: [String: ControlFence] = [:]
+
+    var copyText: (String) -> Bool = { _ in false }
+    var clipboardRevision: () -> Int = { 0 }
+    var queryScope: DirectoryQueryAttempt.Scope? { isOpen ? .init(visit: visit, revision: revision) : nil }
+    var peers: [RemotePeer] { directory?.peers ?? [] }
+    var activityRows: [ActivityItem] { activity?.activity ?? [] }
+    var activityPageSize: Int { 80 }
+    var deviceIDs: [OpaqueString] {
+        var seen = Set<OpaqueString>()
+        return peers.compactMap { peer in
+            guard let raw = peer.host_id, !raw.isEmpty else { return nil }
+            let id = OpaqueString(wrappedValue: raw)
+            return seen.insert(id).inserted ? id : nil
+        }
+    }
+    var showsDeviceFilter: Bool { deviceIDs.count >= 2 }
+    var visiblePeers: [RemotePeer] {
+        guard case .device(let id) = selectedDeviceFilter else { return peers }
+        return peers.filter { $0.host_id.map(OpaqueString.init(wrappedValue:)) == id }
+    }
+
+    func selectDevice(_ filter: DeviceFilter) {
+        if case .device(let id) = filter, !showsDeviceFilter || !deviceIDs.contains(id) { return }
+        selectedDeviceFilter = filter
+    }
+
+    func open(mode: DirectoryMode = .directory) {
+        if isOpen {
+            if query.mode != mode { var next = query; next.mode = mode; changeQuery(next) }
+            return
+        }
+        visit += 1
+        query.mode = mode
+        isOpen = true
+        sendQuery(.openDirectory)
+    }
+
+    func close() {
+        guard isOpen else { return }
+        isOpen = false
+        invalidatePage()
+        app?.emit(.init(.closeDirectory))
+    }
+
+    func changeQuery(_ next: Query) {
+        guard query != next else { return }
+        query = next
+        revision += 1
+        invalidatePage()
+        sendQuery(.queryDirectory)
+    }
+
+    func refresh() { sendQuery(.queryDirectory) }
+    func moveActivityPage(forward: Bool) {
+        guard query.mode == .activity, let activity, !queryPending else { return }
+        let offset = activity.activity_offset ?? 0
+        if forward {
+            guard let next = activity.activity_next_offset, next > offset else { return }
+            sendQuery(.queryDirectory, offset: next)
+        } else if offset > 0 {
+            let size = UInt64(activityPageSize)
+            sendQuery(.queryDirectory, offset: offset > size ? offset - size : nil)
+        }
+    }
+
+    private func sendQuery(_ op: OutboundOp, offset: UInt64? = nil) {
+        guard let app, let scope = queryScope else { return }
+        var fields: [String: Any] = ["hub": query.hub, "query": query.text.wrappedValue, "mode": query.mode.rawValue,
+                                    "scope": query.scope.rawValue, "filter": query.filter.rawValue,
+                                    "harness": query.harness, "harness_mode": query.harnessMode]
+        if let offset, let snapshot = activity?.activity_snapshot {
+            fields["activity_offset"] = offset
+            fields["activity_snapshot"] = snapshot
+        }
+        if let id = app.submit(.init(op, fields: fields), directory: scope) {
+            request = .init(id: id, selector: query, scope: scope, offset: fields["activity_offset"] as? UInt64)
+            queryPending = true
+            countScope = nil
+            error = nil
+        }
+    }
+
+    private func invalidatePage() {
+        if let request { app?.retire(request.id) }
+        if let enrollment { app?.retire(enrollment.id) }
+        request = nil
+        enrollment = nil
+        queryPending = false
+        directory = nil
+        activity = nil
+        selectDirectory(nil)
+        selectActivity(nil)
+        selectedDeviceFilter = .all
+        scopedUnreadCount = nil
+        error = nil
+    }
+
+    func applySnapshot(_ snapshot: StateFrame.Snapshot) {
+        supportsLookup = snapshot.composer_reconcile_only == true
+        let next = Dictionary(snapshot.hubs.filter(\.enabled).map { ($0.name, ControlFence($0)) }, uniquingKeysWith: { _, last in last })
+        let changed = authorityByHub.keys.filter { key in
+            guard let before = authorityByHub[key], let after = next[key] else { return true }
+            return !before.sharesDraftAuthority(with: after)
+        }
+        for key in changed { attempts.invalidate(hub: key) }
+        if let draft, changed.contains(draft.pin.authority.hub) {
+            composerStatus = .blocked("The Hub or account changed. Your draft is preserved.")
+        }
+        authorityByHub = next
+        attempts.didReceiveLiveState()
+        var changedRevision = false
+        if let new = snapshot.directory_revision {
+            let old = directoryRevision
+            directoryRevision = new
+            changedRevision = query.hub.isEmpty ? old != new : old?.by_hub[query.hub] != new.by_hub[query.hub]
+        }
+        if isOpen && (changedRevision || changed.contains(where: { query.hub.isEmpty || $0 == query.hub })) {
+            revision += 1
+            invalidatePage()
+            sendQuery(.queryDirectory)
+        }
+    }
+
+    func applyDirectory(_ page: DirectoryFrame, request id: String) {
+        guard let request, request.id == id, request.scope == queryScope, request.selector == query else { return }
+        countScope = page.activity.activity_hub ?? query.hub
+        applyUnreadCount(page.activity)
+        if query.mode == .activity {
+            guard activityMatches(page.activity), (page.activity.activity_offset ?? 0) == (request.offset ?? 0) else {
+                queryPending = false
+                error = "Activity changed. Refresh to review the latest page."
+                return
+            }
+            applyActivity(page.activity)
+        } else {
+            guard page.selector.query.map(OpaqueString.init(wrappedValue:)) == query.text,
+                  page.selector.scope == query.scope.rawValue, page.selector.harness == query.harness,
+                  page.selector.harness_mode == nil || page.selector.harness_mode == query.harnessMode else {
+                queryPending = false
+                error = "The Directory reply did not match this search. Refresh to try again."
+                return
+            }
+            directory = page.directory
+            if !showsDeviceFilter || !deviceIDs.contains(where: { selectedDeviceFilter == .device($0) }) {
+                selectedDeviceFilter = .all
+            }
+            if case .peer(let id) = directorySelection, !peers.contains(where: { $0.scoped_id.utf8.elementsEqual(id.wrappedValue.utf8) }) {
+                selectDirectory(nil)
+            }
+        }
+        queryPending = false
+    }
+
+    private func applyUnreadCount(_ page: ActivityPage) {
+        guard let count = page.unread_count, let hub = page.activity_hub ?? countScope else { return }
+        if hub.isEmpty { unreadCount = count }
+        if hub == query.hub { scopedUnreadCount = count }
+    }
+
+    func applyPassiveActivity(_ page: ActivityPage) {
+        applyUnreadCount(page)
+        guard !queryPending, let activity, activityMatches(page), page.activity_offset == activity.activity_offset,
+              page.activity_snapshot != activity.activity_snapshot else { return }
+        // An uncorrelated State cannot prove this visit's membership. Refresh
+        // through the request fence instead of mounting a passive page.
+        refresh()
+    }
+
+    func reviewApproval(_ id: ManagementApproval.ID?) { selectedApproval = id }
+
+    private func activityMatches(_ page: ActivityPage) -> Bool {
+        query.mode == .activity && page.activity != nil && page.activity_hub == query.hub &&
+            page.activity_filter == query.filter.rawValue && page.activity_query.map(OpaqueString.init(wrappedValue:)) == query.text
+    }
+
+    private func applyActivity(_ page: ActivityPage) {
+        let previous = selectedActivity.flatMap { id in activityRows.first { ActivityRowID($0) == id } }
+        activity = page
+        guard let id = selectedActivity else { return }
+        guard let next = activityRows.first(where: { ActivityRowID($0) == id }) else { selectActivity(nil); return }
+        if previous?.row_generation.map(OpaqueString.init(wrappedValue:)) != next.row_generation.map(OpaqueString.init(wrappedValue:)) {
+            selectActivity(nil)
+            selectActivity(id)
+        }
+    }
+
+    func settle(_ result: ReceiptTracker.Settlement) {
+        let receipt = result.receipt
+        if let current = request, result.requestID == current.id, current.scope == queryScope {
+            request = nil
+            queryPending = false
+            switch result.outcome {
+            case .committed, .accepted: break
+            case .failed, .unknown, .authorityChanged:
+                if (current.offset != nil && receipt?.error_code == .staleGeneration) || result.followUp == .retryDirectory(current.scope) {
+                    sendQuery(.queryDirectory)
+                } else { error = receipt?.error ?? "Could not load the requested page. Refresh to try again." }
+            }
+        }
+        if let enrollment, result.requestID == enrollment.id {
+            self.enrollment = nil
+            if result.outcome == .committed, receipt?.failed == false, enrollment.scope == queryScope,
+               directorySelection == enrollment.selection, let app,
+               app.hub(enrollment.authority.hub).map({ ControlFence($0) }) == enrollment.authority,
+               receipt?.hub == enrollment.authority.hub, let target = receipt?.scoped_id, !target.isEmpty,
+               let address = receipt?.display_address, !address.isEmpty {
+                openComposer(hub: enrollment.authority.hub, target: target, display: address)
+            }
+        }
+        if bodyTransfer?.request == result.requestID { bodyTransfer = nil }
+        if copyTransfer?.transfer.request == result.requestID { copyTransfer = nil }
+        if [.ackSignals, .markActivityRead, .clearActivityHistoryProtected].contains(result.op),
+           result.outcome == .committed || result.outcome == .unknown {
+            activity = nil
+            if query.mode == .activity { refresh() }
+        }
+    }
+
+    func selectDirectory(_ selection: DirectorySelection?) {
+        guard selection != directorySelection else { return }
+        if let enrollment { app?.retire(enrollment.id) }
+        enrollment = nil
+        directorySelection = selection
+    }
+
+    static func subtitle(_ peer: RemotePeer, allHubs: Bool, hubCount: Int) -> String {
+        let repo = singleLineDisplayText(peer.repo ?? "")
+        let branch = singleLineDisplayText(peer.branch ?? "")
+        let context = repo.isEmpty ? compactHomePath(singleLineDisplayText(peer.cwd ?? "")) : repo + (branch.isEmpty ? "" : "/" + branch)
+        var host = singleLineDisplayText(peer.host_name)
+        if host.lowercased().hasSuffix(".local") { host = String(host.dropLast(6)) }
+        let id = singleLineDisplayText(peer.session_id ?? peer.listener_id)
+        let user = singleLineDisplayText(peer.user)
+        let hub = allHubs && hubCount > 1 ? singleLineDisplayText(peer.hub ?? "") : ""
+        let components = [context, host, id.isEmpty ? "" : "#\(id.prefix(8))", hub].filter { !$0.isEmpty }
+        let prefix = peer.is_self_principal == false && !user.isEmpty ? "@\(user)" : ""
+        return ([prefix] + components).filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    @discardableResult
+    func copyAddress(_ peer: RemotePeer) -> Bool {
+        guard !queryPending, let live = peers.first(where: { $0.scoped_id.utf8.elementsEqual(peer.scoped_id.utf8) }),
+              live.directoryCopyAddress.utf8.elementsEqual(peer.directoryCopyAddress.utf8), !live.directoryCopyAddress.isEmpty,
+              copyText(live.directoryCopyAddress) else { return false }
+        app?.emit(.init(.recordDirectoryReference, fields: ["scoped_id": live.scoped_id]))
+        return true
+    }
+
+    func listenAndCompose(_ candidate: DirectoryCandidate) {
+        let selection = DirectorySelection.candidate(hub: candidate.hub, harness: candidate.harness,
+                                                       session: .init(wrappedValue: candidate.session_id))
+        guard let app, !app.draftEditFenceActive, !queryPending, let scope = queryScope, directorySelection == selection,
+              enrollment == nil, directory?.local_candidates?.contains(candidate) == true,
+              candidate.canListen, let hub = app.hub(candidate.hub), hub.readiness == .connected else { return }
+        let stamp = ControlFence(hub)
+        let fields: [String: Any] = ["hub": candidate.hub, "harness": candidate.harness, "session_id": candidate.session_id]
+        guard let id = app.submit(.init(.listenSession, fields: fields), fence: { [weak app] in
+            app?.hub(candidate.hub).map { ControlFence($0) }
+        }) else { return }
+        enrollment = .init(id: id, scope: scope, authority: stamp, selection: selection)
+    }
+
+    func selectActivity(_ id: ActivityRowID?) {
+        guard id != selectedActivity else { return }
+        if let bodyTransfer { app?.retire(bodyTransfer.request) }
+        if let copyTransfer { app?.retire(copyTransfer.transfer.request) }
+        selectedActivity = id
+        selectedMessageBody = nil
+        bodyTransfer = nil
+        copyTransfer = nil
+    }
+
+    private func currentActivity(_ row: ActivityItem) -> ActivityItem? {
+        guard !queryPending, selectedActivity == ActivityRowID(row) else { return nil }
+        return activityRows.first { ActivityRowID($0) == ActivityRowID(row) && $0.row_generation.map(OpaqueString.init(wrappedValue:)) == row.row_generation.map(OpaqueString.init(wrappedValue:)) }
+    }
+
+    func markRead(_ item: ActivityItem) {
+        if let action = currentActivity(item)?.unreadAcknowledgement { app?.submit(action) }
+    }
+
+    func copyMessage(_ item: ActivityItem) {
+        guard let row = currentActivity(item) else { return }
+        if row.message_truncated != true { _ = copyText(row.message); return }
+        guard copyTransfer == nil, let transfer = transfer(.copyActivityMessage, row: row) else { return }
+        copyTransfer = (transfer, clipboardRevision())
+    }
+
+    func loadMessageBody(_ item: ActivityItem) {
+        guard bodyTransfer == nil, selectedMessageBody == nil, let row = currentActivity(item), row.message_truncated == true else { return }
+        bodyTransfer = transfer(.readActivityMessage, row: row)
+    }
+
+    private func transfer(_ op: OutboundOp, row: ActivityItem) -> Transfer? {
+        guard let scope = queryScope, let snapshot = activity?.activity_snapshot,
+              let id = app?.submit(row.historyAction(op, snapshot: snapshot)) else { return nil }
+        return .init(request: id, scope: scope, row: .init(row), generation: row.row_generation.map(OpaqueString.init(wrappedValue:)))
+    }
+
+    private func isCurrent(_ transfer: Transfer) -> Bool {
+        transfer.scope == queryScope && transfer.row == selectedActivity && activityRows.contains {
+            ActivityRowID($0) == transfer.row && $0.row_generation.map(OpaqueString.init(wrappedValue:)) == transfer.generation
+        }
+    }
+
+    func receiveActivityCopy(_ raw: String, request: String?) {
+        guard let copyTransfer, request == copyTransfer.transfer.request, isCurrent(copyTransfer.transfer),
+              clipboardRevision() == copyTransfer.clipboardRevision else { return }
+        _ = copyText(raw)
+    }
+
+    func receiveActivityBody(_ body: ActivityMessageBody, receipt: ReceiptEnvelope) {
+        guard let bodyTransfer, bodyTransfer.request == receipt.request_id, isCurrent(bodyTransfer),
+              body.identity(in: receipt) == bodyTransfer.row.signal else { return }
+        selectedMessageBody = body.message
+    }
+
+    func bulkReview(_ action: OutboundRequest.ActivityBulkAction) -> BulkReview? {
+        guard !queryPending, let scope = queryScope, let proof = activity?.activity_bulk else { return nil }
+        let (token, accounts, count, skipped) = switch action {
+        case .markRead: (proof.markReadToken, proof.mark_read_accounts, proof.mark_read_count, Optional<Int>.none)
+        case .clearHistory: (proof.clearHistoryToken, proof.clear_history_accounts, activity?.activity_total,
+                             proof.skipped_unread_count)
+        }
+        guard let token, let accounts else { return nil }
+        return .init(action: action, scope: query, accounts: accounts, count: count, skippedUnread: skipped,
+                     token: .init(wrappedValue: token), context: scope)
+    }
+
+    func confirmBulk(_ review: BulkReview) {
+        guard bulkReview(review.action) == review, let app else { return }
+        let mark = review.action == .markRead
+        let accounts = review.accounts.map { "\(singleLineDisplayText($0.user)) (\($0.hub))" }.joined(separator: ", ")
+        let scope = review.scope.hub.isEmpty ? "All Hubs" : review.scope.hub
+        let count = review.count.map { "Reviewed messages: \($0)." } ?? ""
+        let skipped = review.skippedUnread.map { "Unread messages skipped: \($0)." } ?? ""
+        let search = singleLineDisplayText(review.scope.text.wrappedValue)
+        let detail = [review.consequence, "Scope: \(scope), \(review.scope.filter.rawValue).", search.isEmpty ? "" : "Search: \(search)",
+                      "Accounts: \(accounts).", count, skipped].filter { !$0.isEmpty }.joined(separator: "\n")
+        app.enqueue(.init(surface: .inbox, title: mark ? "Mark all reviewed messages read?" : "Clear reviewed history?",
+                          detail: detail, acceptTitle: mark ? "Mark All Read" : "Clear History",
+                          defaultAction: mark ? .accept : .cancel, destructive: !mark,
+                          isCurrent: { [weak self] in self?.bulkReview(review.action) == review }, complete: { [weak self] accept in
+            guard accept, let self, let proof = activity?.activity_bulk,
+                  let request = OutboundRequest.activityBulk(review.action, proof: proof,
+                    fields: ["hub": review.scope.hub, "filter": review.scope.filter.rawValue, "query": review.scope.text.wrappedValue]) else { return }
+            self.app?.submit(request)
+        }))
+    }
+
+    @discardableResult
+    func openComposer(hub: String, target: String, display: String, replyingTo row: ActivityItem? = nil) -> Bool {
+        guard let app, !app.draftEditFenceActive, !target.isEmpty, let authority = app.hub(hub) else { return false }
+        if let draft {
+            if draft.pin.authority.hub == hub && draft.pin.target.utf8.elementsEqual(target.utf8) && draft.pin.reply == row?.activityIdentity { return true }
+            guard draft.text.isEmpty, attempts.pending == nil else { return false }
+            app.discard(draft.pin.reply == nil ? .composer : .reply)
+        }
+        draft = .init(pin: .init(editor: UUID(), authority: .init(authority), target: target, reply: row?.activityIdentity,
+                                 replyRowGeneration: row?.row_generation.map(OpaqueString.init(wrappedValue:))))
+        replySource = row
+        composerDisplayTarget = display
+        composerStatus = .ready
+        return true
+    }
+
+    func reply(to item: ActivityItem) {
+        guard let row = currentActivity(item), let target = row.replyTarget else { return }
+        openComposer(hub: row.hub, target: target, display: row.from_display_address ?? target, replyingTo: row)
+    }
+
+    func editComposer(_ text: String) {
+        guard let app, var draft, app.edit(draft.pin.reply == nil ? .composer : .reply, text: text) else { return }
+        let payloadChanged = !draft.text.trimmedWhitespace.utf8.elementsEqual(text.trimmedWhitespace.utf8)
+        attempts.edit(&draft, text: text)
+        self.draft = draft
+        if payloadChanged, attempts.pending == nil { composerStatus = .ready }
+    }
+
+    func closeComposer() {
+        guard let app, !app.draftEditFenceActive, let draft else { return }
+        app.discard(draft.pin.reply == nil ? .composer : .reply)
+        self.draft = nil
+        replySource = nil
+        composerDisplayTarget = nil
+    }
+
+    func sendComposer() {
+        guard let app, !app.draftEditFenceActive, var draft, let hub = app.hub(draft.pin.authority.hub), hub.readiness == .connected else { return }
+        let now = app.now()
+        let id = UUID().uuidString
+        do {
+            let prepared = try attempts.prepare(&draft, current: .init(hub), supportsLookup: supportsLookup, requestID: id, now: now)
+            self.draft = draft
+            replyReviews = replyReviews.filter { $0.value.deadline > now }
+            if let reply = draft.pin.reply, let generation = draft.pin.replyRowGeneration,
+               let source = replySource, source.activityIdentity == reply {
+                let row = activityRows.first(where: { ActivityRowID($0) == ActivityRowID(source) }) ?? source
+                if row.isUnreadHuman, row.row_generation.map(OpaqueString.init(wrappedValue:)) == generation,
+                   row.replyTarget?.utf8.elementsEqual(draft.pin.target.utf8) == true {
+                    replyReviews[id] = .init(row: .init(row), listener: .init(wrappedValue: row.listener_id), generation: generation,
+                                             target: .init(wrappedValue: draft.pin.target), deadline: now.addingTimeInterval(ComposerAttempts.protectionWindow))
+                }
+            }
+            composerStatus = .sending
+            if app.publishComposer(prepared) { scheduleComposerExpiry() }
+            else { composerTransportLost(id) }
+        } catch let error as ComposerAttempts.AdmissionError {
+            switch error {
+            case .pending: break
+            case .protectionExpired: composerStatus = .blocked("Send verification expired. Sending a new message may duplicate it.")
+            case .lookupUnavailable: composerStatus = .blocked("This daemon cannot verify the send. Your draft is preserved.")
+            case .draftUnavailable: composerStatus = .blocked("The Hub or account changed. Your draft is preserved.")
+            case .alreadyAccepted: composerStatus = .accepted
+            case .emptyMessage, .tooManyAttempts: composerStatus = .blocked("This draft cannot be sent yet.")
+            }
+        } catch { composerStatus = .blocked("The message could not be encoded. Check its length and try again.") }
+    }
+
+    private func scheduleComposerExpiry() {
+        composerTimer?.invalidate()
+        guard let deadline = attempts.nextDeadline, let app else { return }
+        let timer = Timer(timeInterval: max(0, deadline.timeIntervalSince(app.now())), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.expireComposer() }
+        }
+        composerTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: .eventTracking)
+    }
+
+    func expireComposer() {
+        guard let app, let result = attempts.expire(draft: draft, now: app.now()) else { return }
+        settleComposer(result)
+    }
+
+    func composerTransportLost(_ request: String) {
+        if let result = attempts.loseTransport(for: request, draft: draft) { settleComposer(result) }
+    }
+
+    func receiveComposer(_ receipt: ReceiptEnvelope) {
+        var draft = draft
+        let hub = receipt.target?.hub ?? receipt.hub ?? draft?.pin.authority.hub
+        let fence = hub.flatMap { app?.hub($0) }.map { ControlFence($0) }
+        guard let result = attempts.receive(receipt, current: fence, draft: &draft) else { return }
+        self.draft = draft
+        if receipt.committed == true, result.outcome == .accepted, let id = receipt.request_id,
+           let review = replyReviews.removeValue(forKey: id), let app,
+           let liveHub = app.hub(review.row.signal.hub),
+           liveHub.human_listener_id.map({ $0.utf8.elementsEqual(review.listener.wrappedValue.utf8) }) != false {
+            let readback = activityRows.first { ActivityRowID($0) == review.row }
+            // The generation travels to the daemon, so browsing away from the
+            // row cannot retarget the acknowledgement to a newer publication.
+            if readback.map({ row in
+                row.isUnreadHuman && row.listener_id.utf8.elementsEqual(review.listener.wrappedValue.utf8) &&
+                    row.row_generation.map(OpaqueString.init(wrappedValue:)) == review.generation &&
+                    row.replyTarget.map(OpaqueString.init(wrappedValue:)) == review.target
+            }) != false {
+                app.submit(review.row.signal.acknowledgement(expectedRowGeneration: review.generation.wrappedValue))
+            }
+        }
+        settleComposer(result)
+    }
+
+    private func settleComposer(_ result: ComposerAttempts.Settlement) {
+        if attempts.pending == nil { composerTimer?.invalidate() }
+        if let reference = result.reference { lastSent = reference }
+        if result.ownsDraft || attempts.pending == nil {
+            switch result.outcome {
+            case .accepted:
+                composerStatus = result.ownsDraft ? .accepted : .ready
+                if result.ownsDraft { closeComposer() }
+            case .rejected: composerStatus = .blocked(result.receipt?.error ?? "The message was rejected.")
+            case .unknown: composerStatus = result.ownsDraft ? .checkSendStatus : .ready
+            case .authorityChanged: composerStatus = .blocked("The Hub or account changed. Your draft is preserved.")
+            }
+        }
+    }
+}

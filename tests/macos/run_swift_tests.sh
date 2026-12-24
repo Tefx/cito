@@ -9,5 +9,5 @@ for source in src/macos/*.swift; do
 done
 /usr/bin/swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 \
     "${sources[@]}" tests/macos/*.swift -o "$scratch/cito-core-tests"
-# Time the executable only, including process startup and corpus loading.
+# Time both Layer 1 foundations and StoreTests, including startup and corpus loading.
 LC_ALL=C /usr/bin/time -p "$scratch/cito-core-tests" tests/macos/MarkdownCorpus.json

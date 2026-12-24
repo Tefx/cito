@@ -501,14 +501,15 @@ struct CoreFoundationTests {
             ("Composer draft pin and protection", composerProtection), ("Device CAS and approval identities", managementModels),
             ("Native geometry, URLs and shortcuts", nativeHelpers), ("Markdown previews and raw copy", markdownPreviews)
         ]
+        let stores = storeTests()
         do {
-            for (name, test) in tests { try test(); print("PASS \(name)") }
+            for (name, test) in tests + stores { try test(); print("PASS \(name)") }
             let count = try markdownCorpus(path: CommandLine.arguments[1])
             let scaling = try markdownScaling()
             let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
-            print(String(format: "PASS %d cases (%d core, %d Markdown corpus, %d scaling families); execution %.3f s",
-                         tests.count + count + scaling, tests.count, count, scaling, seconds))
-            try expect(seconds < 2, "Layer 1A execution exceeded 2 seconds")
+            print(String(format: "PASS %d cases (%d core, %d Markdown corpus, %d scaling families, %d stores); execution %.3f s",
+                         tests.count + count + scaling + stores.count, tests.count, count, scaling, stores.count, seconds))
+            try expect(seconds < 2, "Layer 1 execution exceeded 2 seconds")
         } catch {
             fputs("FAIL \(error)\n", stderr)
             exit(EXIT_FAILURE)
