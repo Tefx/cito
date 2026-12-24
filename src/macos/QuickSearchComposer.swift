@@ -1,0 +1,124 @@
+import SwiftUI
+
+/// The view presents the existing send intent; only WorkspaceStore may publish or reconcile it.
+@MainActor
+struct QuickSearchComposer: View {
+    @ObservedObject var store: WorkspaceStore
+    @ObservedObject var app: AppStore
+    let draft: ComposerAttempts.Draft
+    let browsingAway: Bool
+    let windowHeight: CGFloat
+    @State private var editorWidth: CGFloat = 280
+
+    private var lineLimit: Int { windowHeight < 270 ? 1 : (windowHeight < 330 ? 2 : 4) }
+    private var address: String { store.composerDisplayTarget ?? draft.pin.target }
+    private var sending: Bool { store.composerStatus == .sending }
+    private var checking: Bool { store.composerStatus == .checkSendStatus }
+    private var connected: Bool { app.hub(draft.pin.authority.hub)?.readiness == .connected }
+    private var editable: Bool { !app.draftEditFenceActive && !sending && !checking }
+    private var canSubmit: Bool {
+        guard !app.draftEditFenceActive, connected, let live = store.draft, live.pin == draft.pin,
+              !live.text.trimmedWhitespace.isEmpty else { return false }
+        return store.composerStatus == .ready || checking
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: lineLimit == 1 ? 4 : 6) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: "To: \(address)").font(.system(.callout, design: .monospaced))
+                    if browsingAway && !draft.text.isEmpty {
+                        Text(verbatim: "Pinned to \(address)").font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                }
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollIndicators(.visible)
+            .frame(height: addressHeight)
+            .help(address)
+            ComposerField(editor: draft.pin.editor, text: Binding(get: { store.draft?.text ?? "" }, set: { text in
+                guard store.draft?.pin == draft.pin, editable else { return }
+                store.editComposer(text)
+            }), isEditable: editable, onSubmit: submit)
+            .frame(height: editorHeight(width: editorWidth))
+            .background {
+                GeometryReader { geometry in
+                    RoundedRectangle(cornerRadius: 6).fill(NativeSurfaceTokens.opaqueSurface)
+                        .onAppear { editorWidth = geometry.size.width }
+                        .onChange(of: geometry.size.width) { editorWidth = $0 }
+                }
+            }
+            switch store.composerStatus {
+            case .sending: HStack { ProgressView().controlSize(.small); Text("Sending…") }
+            case .checkSendStatus: Text("Delivery is unconfirmed.").foregroundStyle(.secondary)
+            case .blocked(let detail): Text(verbatim: detail).foregroundStyle(.primary).textSelection(.enabled)
+            case .accepted: Text("Sent")
+            case .ready: if !connected { Text("Hub unavailable").foregroundStyle(.secondary) }
+            }
+            HStack {
+                Spacer(minLength: 4)
+                Button("Cancel", action: store.closeComposer)
+                    .disabled(app.draftEditFenceActive || sending)
+                Button(checking ? "Check Send Status" : "Send ↵", action: submit)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canSubmit)
+            }
+        }
+        .controlSize(lineLimit == 1 ? .small : .regular)
+        .padding(lineLimit == 1 ? 5 : 8)
+        .layoutPriority(1)
+    }
+
+    private var addressHeight: CGFloat {
+        let font = NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize + 1, weight: .regular)
+        let size = ("To: " + address).boundingRect(with: .init(width: max(1, editorWidth - 12), height: 54),
+            options: .usesLineFragmentOrigin, attributes: [.font: font]).height
+        let pinned: CGFloat = browsingAway && !draft.text.isEmpty ? 17 : 0
+        return min(54, max(18, ceil(size) + 3) + pinned)
+    }
+
+    private func editorHeight(width: CGFloat) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: CitoMetrics.primaryText)
+        let line = ceil(font.ascender - font.descender + font.leading)
+        let maxHeight = line * CGFloat(lineLimit)
+        let bounds = (draft.text + " ").boundingRect(with: .init(width: max(1, width - 22), height: maxHeight),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
+        return min(maxHeight, max(line, ceil(bounds.height))) + 12
+    }
+
+    private func submit() {
+        guard store.draft?.pin == draft.pin, canSubmit else { return }
+        // A clicked button must not submit the previous model value while the IME owns marked text.
+        guard (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return }
+        store.sendComposer()
+    }
+}
+
+@MainActor
+struct QuickSearchHubMenu: View {
+    let hubs: [Hub]
+    let selected: String
+    let select: (String) -> Void
+
+    var body: some View {
+        if hubs.count > 1 || !selected.isEmpty {
+            Menu {
+                Button { select("") } label: { choice("All Hubs", checked: selected.isEmpty) }
+                ForEach(hubs, id: \.name) { hub in
+                    Button { select(hub.name) } label: { choice(singleLineDisplayText(hub.name), checked: selected == hub.name) }
+                }
+            } label: {
+                Text(verbatim: selected.isEmpty ? "All Hubs" : singleLineDisplayText(selected)).lineLimit(1)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityLabel("Hub filter")
+        }
+    }
+
+    private func choice(_ title: String, checked: Bool) -> some View {
+        Label { Text(verbatim: title) } icon: { if checked { Image(systemName: "checkmark") } }
+    }
+}
