@@ -22,6 +22,22 @@ The tool opens a separate fixture companion for each shot. Use the displayed ins
 
 The default output is `target/route-b-signoff/screenshots/`. Use `--output-dir` for another clean directory; the tool refuses to overwrite existing gallery artifacts. It never updates published screenshots automatically. The original PNGs remain at 2×; `contact-sheet.png` is a separate 4-column × 5-row preview. `capture-manifest.json` records window IDs, point and pixel sizes, and image digests.
 
+## Locked desktop fallback
+
+```sh
+python3 tools/capture_screenshots.py --offscreen --output-dir /path/to/clean/output
+```
+
+The fallback compiles the production view and store sources into a separate gallery executable. It renders the same fixtures using AppKit view backing stores at two pixels per point, with the native effect view available in the host. It does not read desktop pixels, inject input, or launch the installed companion. The manifest records which effects an image cannot show: desktop vibrancy, a tracking menu, sheet attachment, scroll positions, or system accessibility settings. Do not use those images to certify window focus, the first keystroke, marked-text IME handling, shortcut delivery, caller restoration, or display/Space placement. On an unlocked test desktop, use the compiled companion to check those paths in that order, including `⌘2` from Settings and a copy from a different frontmost application.
+
+## Integration verification boundaries
+
+- **Local Stop All:** The baseline daemon’s `unlisten_all` reads and mutates the current local enrollments and Hub Auto Listen policy. It does not compare a reviewed enrollment list. The companion keeps it unavailable rather than presenting an exact-session confirmation it cannot honor. Remote Stop All still carries the reviewed `expected_stop` data.
+- **Unread counts:** `unread_count` is all-Hub, including in scoped pages and count-only state. `activity_unread_count` is the count matching the current Activity selectors. The Inbox shows those with different labels.
+- **Trusted manager grants:** `session_grants` lists active grants; the same op with `revoke_grant_id` revokes one ID. The companion reviews the inventory, re-reads it after confirmation, then revokes only the reviewed IDs and stops on a changed inventory or an unconfirmed result. The frozen protocol does not provide an atomic bulk operation or a grant-generation fence against a same-ID regrant between read and write.
+- **Layer 1:** The Swift suite exercises the device handoff and stale response rejection, the send-protection boundary, reader raw-copy routing, local and remote Stop All guards, global and scoped counts, channel-specific failures, and grant inventory changes. These tests do not substitute for system shortcut delivery, sheet presentation, or real services.
+- **Layer 2:** Three tests exercise the daemon-owned production companion (reopen, oversized frame, and Settings reopen with delayed inventory); four other tests exercise actual stdio process or daemon boundaries. One of the 23 baseline `ClosedLoop` cases is retained as a matching pathway (Settings reopen with delayed inventory). **0 of the remaining 22** have matching automated user-action closed loops: Menu (5), readiness/cross-surface and unread workflows (7), Directory visual placeholder (1), Settings Hub/host/invite workflows (8), and OIDC sign-in settlement (1). Some underlying store and daemon behaviors have separate coverage, but these cases still need desktop interaction for parity. An HTTP mutation, fixture frame, or rendered backing store does not prove the companion performed a user action.
+
 ## Measure contrast
 
 The tool writes `contrast-samples.json` and an initially unreviewed `contrast-report.json`. In a pixel inspector, use the **original PNG**, not the contact sheet. For each named check, enter `[x, y]` coordinates (origin at the upper left) for the solid interior of the glyph/control and its immediately adjacent background. Avoid antialiasing fringes and translucent pixels. Add extra pairs for normal text, large text or UI components where the backdrop varies; sample the weakest areas, not just the most legible ones. Use `normal_text`, `large_text`, or `ui_component` for each check's category.

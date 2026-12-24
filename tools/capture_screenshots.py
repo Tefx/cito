@@ -247,7 +247,7 @@ def take(helper, pid, shot, path):
     return dict(window_id=window, overlay_ids=overlays, size_points=area[2:], size_pixels=image.size)
 
 
-def contact_sheet(output):
+def contact_sheet(output, *, offscreen=False):
     from PIL import Image, ImageDraw, ImageFont
 
     cell_w, cell_h, gutter, caption = 440, 325, 12, 26
@@ -261,7 +261,95 @@ def contact_sheet(output):
         sheet.paste(image, (x + (cell_w - image.width) // 2, y + gutter), image)
         draw.text((x + gutter, y + cell_h - caption + 5), f"{shot.key.upper()}  {shot.label}",
                   font=font, fill="white")
+    if offscreen:
+        draw.text((2 * cell_w + gutter, 4 * cell_h + gutter), "AppKit backing-store renders", font=font, fill="white")
+        draw.text((2 * cell_w + gutter, 4 * cell_h + gutter + 22), "Not live desktop captures", font=font, fill="white")
     sheet.save(output / "contact-sheet.png")
+
+
+def prepare_output(output):
+    if any((output / name).exists() or (output / name).is_symlink() for name in
+           [*(f"{shot.key}.png" for shot in SHOTS), "contact-sheet.png", "capture-manifest.json",
+            "contrast-samples.json", "contrast-report.json"]):
+        raise ValueError("Output directory contains gallery files; choose a clean --output-dir")
+    output.mkdir(parents=True, exist_ok=True)
+
+
+def write_reports(output, evidence, *, offscreen=False):
+    contact_sheet(output, offscreen=offscreen)
+    (output / "capture-manifest.json").write_text(json.dumps(evidence, indent=2) + "\n")
+    annotations = {shot.key: dict(sha256=evidence[shot.key]["sha256"], checks=[
+        dict(label=label, kind=kind, foreground=None, background=None) for label, kind in shot.checks.items()
+    ]) for shot in SHOTS}
+    (output / "contrast-samples.json").write_text(json.dumps(annotations, indent=2) + "\n")
+    audit(output, SHOTS, annotations)
+
+
+def capture_offscreen(output):
+    if sys.platform != "darwin":
+        raise ValueError("Offscreen capture requires macOS AppKit and SwiftUI")
+    prepare_output(output)
+    dimensions = {"Popover": (360, 0), "Directory": (700, 510), "Inbox": (790, 590), "Settings": (680, 560)}
+    shot_input = []
+    from screenshot_fixture import FIXED_TIME_MS
+    for shot in SHOTS:
+        key = shot.key
+        w, h = shot.size or dimensions[shot.surface]
+        if key == "d03":
+            w, h = 480, 470
+        elif key == "d04":
+            w, h = 460, 370
+        now = FIXED_TIME_MS
+        snapshot_frame = state(now)
+        if key not in {"a04", "c01"}:
+            snapshot_frame["pending_approvals"] = []
+        request = dict(hub="", mode="directory", harness="all", harness_mode="all", request_id="offscreen")
+        if shot.surface == "Settings":
+            request.update(op="open_settings", hub="personal")
+        else:
+            request.update(op="open_directory", mode="activity" if key.startswith("c") else "directory",
+                           query="Utinni-Next" if key == "b01" else "")
+        shot_input.append(dict(key=key, width=w, height=h, dark=shot.appearance == "Dark", opaque=shot.reduce_transparency,
+                               state=snapshot_frame, response=response(request, now)))
+    with tempfile.TemporaryDirectory(prefix="cito-gallery-") as tmp:
+        scratch = Path(tmp)
+        binary = scratch / "offscreen-gallery"
+        sources = sorted(p for p in (ROOT / "src/macos").glob("*.swift") if p.name != "main.swift")
+        subprocess.run(["/usr/bin/swiftc", "-O", "-warnings-as-errors", "-target", "arm64-apple-macos13.0", *sources,
+                        ROOT / "tools/offscreen_gallery.swift", "-o", binary], check=True, timeout=180)
+        subprocess.run([binary, output], input=json.dumps(shot_input), text=True, cwd=scratch,
+                       env={"HOME": tmp, "CITO_STATE_DIR": str(scratch / "state")}, check=True, timeout=30)
+    exceptions = {"a01": "Flat white surround; desktop compositing unproven.",
+                  "a02": "Flat black surround; desktop compositing unproven.",
+                  "a03": "Flat black surround; desktop compositing unproven.",
+                  "a05": "Base popover only; a tracking NSMenu is not in the view backing store.",
+                  "b01": "Search results only; activation, shortcut and input unproven.",
+                  "b05": "Opaque AppKit host; the system Reduce Transparency setting was not changed.",
+                  "c01": "The remote note is below the captured scroll position.",
+                  "c04": "Native alert content only; attachment to the compact Inbox unproven.",
+                  "d03": "Hub editor content only; sheet attachment unproven.",
+                  "d04": "Update content only; sheet attachment and legacy scrollbar setting unproven."}
+    evidence = {}
+    from PIL import Image
+    for shot in SHOTS:
+        path = output / f"{shot.key}.png"
+        image = png_srgb(path)
+        if shot.backdrop is not None or shot.key == "c04":
+            # Display transparent native backing-store pixels on a flat surround.
+            # No desktop pixels are captured or inferred.
+            gray = shot.backdrop if shot.backdrop is not None else 241
+            canvas = Image.new("RGBA", (image.width, image.height + (32 if shot.backdrop is not None else 0)),
+                               (gray, gray, gray, 255))
+            canvas.alpha_composite(image)
+            canvas.save(path)
+            image = canvas
+        w, h = image.size
+        if not w or not h or w % 2 or h % 2:
+            raise ValueError(f"Invalid 2x bitmap dimensions for {shot.key}")
+        evidence[shot.key] = dict(label=shot.label, appearance=shot.appearance, source="AppKit backing store (not live capture)",
+                                  notes=exceptions.get(shot.key), size_points=[w // 2, h // 2], size_pixels=[w, h], sha256=digest(path))
+    write_reports(output, evidence, offscreen=True)
+    print(f"Rendered {len(SHOTS)} 2x backing-store images in {output}. See the manifest for live-only gaps.")
 
 
 def capture(args, output):
@@ -270,11 +358,7 @@ def capture(args, output):
     binary = args.ui_binary.resolve(strict=True)
     if binary.is_relative_to(Path("/Applications/Cito.app")) or not binary.is_file() or not os.access(binary, os.X_OK):
         raise ValueError("Use a separately built executable, not /Applications/Cito.app")
-    if any((output / name).exists() or (output / name).is_symlink() for name in
-           [*(f"{shot.key}.png" for shot in SHOTS), "contact-sheet.png", "capture-manifest.json",
-            "contrast-samples.json", "contrast-report.json"]):
-        raise ValueError("Output directory contains gallery files; choose a clean --output-dir")
-    output.mkdir(parents=True, exist_ok=True)
+    prepare_output(output)
     evidence = {}
     with tempfile.TemporaryDirectory(prefix="cito-gallery-") as tmp:
         scratch = Path(tmp)
@@ -307,13 +391,7 @@ def capture(args, output):
                         evidence[shot.key] = dict(result, label=shot.label, appearance=shot.appearance, sha256=digest(candidate))
                         break
                     candidate.unlink()
-    contact_sheet(output)
-    (output / "capture-manifest.json").write_text(json.dumps(evidence, indent=2) + "\n")
-    annotations = {shot.key: dict(sha256=evidence[shot.key]["sha256"], checks=[
-        dict(label=label, kind=kind, foreground=None, background=None) for label, kind in shot.checks.items()
-    ]) for shot in SHOTS}
-    (output / "contrast-samples.json").write_text(json.dumps(annotations, indent=2) + "\n")
-    audit(output, SHOTS, annotations)
+    write_reports(output, evidence)
     print(f"Captured {len(SHOTS)} windows in {output}. Annotate contrast-samples.json and run --audit-only for contrast sign-off.")
 
 
@@ -322,6 +400,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dry-run", action="store_true", help="validate and print all 18 cases; no desktop access")
     modes.add_argument("--validate-fixture", action="store_true", help="validate all 11 NDJSON ops; no desktop access")
+    modes.add_argument("--offscreen", action="store_true", help="render AppKit backing-store images without desktop interaction")
     modes.add_argument("--audit-only", action="store_true", help="read existing PNGs and run contrast measurements")
     parser.add_argument("--ui-binary", type=Path, help="path to the compiled cito-ui (required for live capture)")
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
@@ -348,6 +427,9 @@ def main():
         passed = audit(output, SHOTS, json.loads(samples.read_text()))
         print(f"Contrast {'passed' if passed else 'failed or not sampled'}: {output / 'contrast-report.json'}")
         return 0 if passed else 1
+    if args.offscreen:
+        capture_offscreen(output)
+        return 0
     if not args.ui_binary:
         parser.error("live capture requires --ui-binary")
     capture(args, output)

@@ -15,6 +15,18 @@ final class MenuStore: ObservableObject {
         let canManage: Bool
         var activeCount: Int { sessions.filter { $0.availability == "ACTIVE" }.count }
     }
+    struct DirectoryDevice {
+        let hub: String
+        let id: OpaqueString
+        let title: String
+    }
+
+    func directoryDevice(_ displayed: Device) -> DirectoryDevice? {
+        guard let hub = currentHub, let live = devices.first(where: { $0.id == displayed.id }),
+              let id = displayed.hostID, live.hostID == id else { return nil }
+        return .init(hub: hub.name, id: id, title: live.title)
+    }
+
     struct HubAttention: Equatable {
         let hub: String
         let readiness: HubReadiness?
@@ -184,10 +196,6 @@ final class MenuStore: ObservableObject {
               stamp.hub == hub.name, let device = devices.first(where: { $0.hostID?.wrappedValue.utf8.elementsEqual(host.utf8) == true }),
               device.id != .thisMac, device.online, device.canManage, let control = device.control else { return nil }
         return .remote(authority: stamp, status: control)
-    }
-
-    func stopAll(_ device: Device) {
-        if let host = device.hostID, let review = stopSnapshot(host: host.wrappedValue) { app?.stopDevice(review) }
     }
 
     func setAutoListen(_ device: Device, enabled: Bool) {

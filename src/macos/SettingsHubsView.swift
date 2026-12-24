@@ -74,7 +74,7 @@ struct SettingsHubsView: View {
                 Button(action.title) { store.accessHub(hub, action: action) }.disabled(app.draftEditFenceActive)
             }
             if hub.supports_remote_management == true || hub.management_policy != nil || hub.activeManagers != nil {
-                SettingsManagementControls(app: app, hub: hub)
+                SettingsManagementControls(store: store, app: app, hub: hub)
             }
         }.padding(.vertical, 3)
     }
@@ -148,6 +148,7 @@ struct SettingsHubsView: View {
 
 @MainActor
 private struct SettingsManagementControls: View {
+    @ObservedObject var store: SettingsStore
     @ObservedObject var app: AppStore
     let hub: Hub
     @State private var request: String?
@@ -162,8 +163,9 @@ private struct SettingsManagementControls: View {
         }
         LabeledContent("Active Trusted Managers", value: hub.activeManagers ?? "Unavailable")
         if hub.active_grant_count.map({ $0 > 0 }) == true {
-            Button("Revoke All…", role: .destructive) {}.disabled(true)
-                .help("Revocation is unavailable without a reviewed list of grants.")
+            Button("Revoke All…", role: .destructive) { store.reviewGrants(hub) }
+                .disabled(!store.canReviewGrants(hub))
+                .help("Load and review the active grants before revoking them.")
         }
     }
 

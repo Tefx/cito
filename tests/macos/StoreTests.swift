@@ -97,12 +97,14 @@ private func composerStore() throws {
     try expect(workspace.composerStatus == .sending && workspace.lastSent == nil)
     f.now = start + 120
     workspace.expireComposer()
-    try expect(workspace.composerStatus == .checkSendStatus)
+    try expect(workspace.composerStatus == .checkSendStatus && workspace.sendProtectionDeadline == start + 1800)
     f.now = start + 1680
+    try expect(!workspace.sendProtectionExpired)
     workspace.sendComposer()
     let lookup = try f.action(.sendSignal)
     try expect(lookup["reconcile_only"] as? Bool == true && lookup["idempotency_key"] as? String == first["idempotency_key"] as? String)
     f.now = start + 1800
+    try expect(workspace.sendProtectionExpired && workspace.sendProtectionDeadline == start + 1800)
     workspace.expireComposer()
     workspace.sendComposer()
     try expect(f.written.isEmpty, "Lookup extended the original protection window")
@@ -231,14 +233,15 @@ private func deviceStopStore() throws {
             "supports_remote_management": true, "supports_policy_cas": true
         ]]) { _, new in new }
     }
-    try f.snapshot(fields: ["fleet": [remote("old")]])
-    app.menu.stopAll(try app.menu.devices.last.unwrap("No remote device"))
+    try f.snapshot(fields: ["fleet": [remote("old"), storeFleet(2, local: true, host: "this-mac")]])
+    try expect(app.menu.devices.first?.hostID?.wrappedValue == "this-mac" && app.menu.stopSnapshot(host: "this-mac") == nil)
+    app.stopDevice(try app.menu.stopSnapshot(host: "cloud").unwrap("No remote review"))
     let stale = try app.confirmation.unwrap("No device stop review")
     try expect(stale.defaultAction == .cancel && stale.destructive)
     try f.snapshot(fields: ["fleet": [remote("new")]])
     app.resolveConfirmation(stale.id, accepted: true)
     try expect(f.written.isEmpty, "Same-count enrollment swap crossed its review")
-    app.menu.stopAll(try app.menu.devices.last.unwrap("No replacement device"))
+    app.stopDevice(try app.menu.stopSnapshot(host: "cloud").unwrap("No replacement device review"))
     app.resolveConfirmation(try app.confirmation.unwrap("No updated review").id, accepted: true)
     let request = try f.action(.control)
     let expected = request["expected_stop"] as? [String: Any]
@@ -293,6 +296,25 @@ private func directoryStore() throws {
     try expect(workspace.peers.isEmpty)
     try f.directory(newVisit, fields: ["peers": [storePeer("new")]])
     try expect(workspace.peers.first?.session_id == "new")
+    let priorVisit = workspace.queryScope
+    try f.snapshot(fields: ["fleet": [storeFleet(2, local: false, host: "studio")]])
+    let device = try f.app.menu.devices.last.unwrap("No Studio device")
+    let directoryDevice = try f.app.menu.directoryDevice(device).unwrap("No Directory handoff")
+    let id = directoryDevice.id
+    workspace.openDeviceDirectory(directoryDevice)
+    _ = try f.action(.closeDirectory)
+    let filteredVisit = try f.action(.openDirectory)
+    try expect(filteredVisit["hub"] as? String == "work" && workspace.queryScope?.visit != priorVisit?.visit)
+    try expect(workspace.selectedDeviceFilter == .device(id) && workspace.showsDeviceFilter)
+    try f.directory(newVisit, fields: ["peers": [storePeer("stale", host: "studio")]])
+    try expect(workspace.visiblePeers.isEmpty)
+    try f.directory(filteredVisit, fields: ["peers": [storePeer("only-match", host: "studio")]])
+    try expect(workspace.visiblePeers.map(\.session_id) == ["only-match"])
+    workspace.refresh()
+    try f.directory(f.action(.queryDirectory), fields: ["peers": [storePeer("unrelated")]])
+    try expect(workspace.visiblePeers.isEmpty && workspace.selectedDeviceFilter == .device(id))
+    workspace.selectDevice(.all)
+    try expect(workspace.visiblePeers.map(\.session_id) == ["unrelated"])
 }
 
 @MainActor
@@ -344,7 +366,14 @@ private func activityStore() throws {
     try expect(workspace.selectedMessageBody == nil)
     try f.receive(.activityMessageBody, ["request_id": body["request_id"]!, "hub": "work", "signal_id": "\u{e9}", "seq": 8, "message": "Expanded body"])
     try expect(workspace.selectedMessageBody == "Expanded body")
-    workspace.copyMessage(row)
+    let reader = SelectableAttributedText.TextView(frame: .zero)
+    reader.truncated = true
+    reader.onCopyRaw = { workspace.copyMessage(row) }
+    reader.canCopyRaw = false
+    reader.copyRaw(nil)
+    try expect(f.written.isEmpty)
+    reader.canCopyRaw = true
+    reader.copyRaw(nil)
     let copy = try f.action(.copyActivityMessage)
     try f.receive(.activityMessage, ["request_id": copy["request_id"]!, "message": "  Exact **raw**\r\n"])
     try expect(copied == "  Exact **raw**\r\n" && f.written.isEmpty, "Read or Copy emitted an ACK")
@@ -370,8 +399,12 @@ private func activityStore() throws {
     var query = workspace.query; query.hub = "work"; query.filter = .unread
     workspace.changeQuery(query)
     let scoped = try f.action(.queryDirectory)
-    try f.activity(scoped, rows: rows, fields: ["unread_count": 2])
-    try expect(workspace.unreadCount == 8 && workspace.scopedUnreadCount == 2)
+    try f.receive(.state, ["unread_count": 7])
+    try expect(workspace.unreadCount == 7 && workspace.scopedUnreadCount == nil)
+    try f.activity(scoped, rows: rows, fields: ["unread_count": 6, "activity_unread_count": 2])
+    try expect(workspace.unreadCount == 6 && workspace.scopedUnreadCount == 2)
+    try f.receive(.state, ["unread_count": 5])
+    try expect(workspace.unreadCount == 5 && workspace.scopedUnreadCount == 2)
 }
 
 @MainActor
@@ -479,7 +512,14 @@ private func channelStore() throws {
     settings.actOnChannel(.save, scope: .personal, displayed: row, values: ["destination": "alice", "gateway": "service value"])
     let personal = try f.action(.channelSave)
     try expect(personal["reset_hub"] == nil && personal["enabled"] == nil && personal["values"] as? [String: String] == ["destination": "alice"])
-    try f.receive(.settings, ["request_id": personal["request_id"]!, "source_op": "channel_save", "hub": "work", "channel_id": "inbox",
+    try f.receive(.error, ["request_id": personal["request_id"]!, "source_op": "channel_save", "hub": "work", "channel_id": "inbox",
+                           "error": "Invalid destination.", "receipt_authority": storeAuthority()])
+    try expect(settings.channelFailure(row, scope: .personal) == "Could not save destination. Invalid destination.")
+    try expect(settings.channelFailure(row, scope: .service) == nil && settings.error == nil)
+    settings.actOnChannel(.save, scope: .personal, displayed: row, values: ["destination": "alice"])
+    try expect(settings.channelFailure(row, scope: .personal) == nil)
+    let retry = try f.action(.channelSave)
+    try f.receive(.settings, ["request_id": retry["request_id"]!, "source_op": "channel_save", "hub": "work", "channel_id": "inbox",
                               "ok": true, "committed": true, "receipt_authority": storeAuthority(), "settings": storeSettings(channels: [channel], hubs: [hub])])
     settings.actOnChannel(.save, scope: .service, displayed: row, values: ["destination": "alice", "gateway": "service value"])
     let service = try f.action(.saveHubService)
@@ -490,6 +530,45 @@ private func channelStore() throws {
     f.app.resolveConfirmation(try f.app.confirmation.unwrap("No detach review").id, accepted: true)
     let attach = try f.action(.setHumanDevice)
     try expect(attach["paused"] == nil && attach["attach"] as? Bool == false && attach["expected_binding"] != nil)
+}
+
+@MainActor
+private func grantStore() throws {
+    let f = StoreFixture(), settings = f.app.settings
+    try f.snapshot()
+    let hub = try f.app.hub("work").unwrap("No Hub")
+    settings.open()
+    _ = try f.action(.openSettings)
+    let first: [String: Any] = ["grant_id": "a", "listener_id": "reviewed", "kind": "native", "granted_ms": 10]
+    let second: [String: Any] = ["grant_id": "b", "listener_id": "also-reviewed", "kind": "hosted", "granted_ms": 20]
+    let later: [String: Any] = ["grant_id": "c", "listener_id": "new-manager", "kind": "hosted", "granted_ms": 30]
+    func receipt(_ request: [String: Any], _ grants: [[String: Any]], revoked: Bool = false) throws {
+        try f.receive(.state, ["request_id": request["request_id"]!, "source_op": "session_grants", "ok": true,
+                               "committed": revoked, "receipt_authority": storeAuthority(), "target": ["hub": "work"], "grants": grants])
+    }
+    for changed in [true, false] {
+        settings.reviewGrants(hub)
+        let list = try f.action(.sessionGrants)
+        try expect(list["expected_authority"] != nil && list["revoke_grant_id"] == nil)
+        try receipt(list, [first, second])
+        let review = try f.app.confirmation.unwrap("No grant review")
+        try expect(review.detail.contains("also-reviewed") && review.destructive && f.written.isEmpty)
+        f.app.resolveConfirmation(review.id, accepted: true)
+        let recheck = try f.action(.sessionGrants)
+        try expect(recheck["revoke_grant_id"] == nil)
+        try receipt(recheck, changed ? [first, second, later] : [second, first])
+        if changed {
+            try expect(f.written.isEmpty, "A stale grant inventory sent a revocation")
+        } else {
+            let revoke = try f.action(.sessionGrants)
+            try expect(revoke["revoke_grant_id"] as? String == "a")
+            try receipt(revoke, [second, later], revoked: true)
+            let next = try f.action(.sessionGrants)
+            try expect(next["revoke_grant_id"] as? String == "b")
+            try receipt(next, [later], revoked: true)
+            try expect(f.written.isEmpty, "A newly added grant was not reviewed")
+        }
+    }
 }
 
 private extension Optional {
@@ -512,5 +591,6 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store committed reply acknowledgement", replyStore),
      ("Store Settings subscription, Hub guard, host name, and port", settingsStore),
      ("Store non-mutating invite review", inviteStore),
-     ("Store personal destination, service, Inbox, and attachment independence", channelStore)]
+     ("Store personal destination, service, Inbox, and attachment independence", channelStore),
+     ("Store grant inventory revalidation and reviewed-ID revocation", grantStore)]
 }

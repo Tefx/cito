@@ -24,6 +24,8 @@ struct InboxReader: View {
     private var preview: Bool { item.message_truncated == true && store.selectedMessageBody == nil }
     private var hasSnapshot: Bool { store.activity?.activity_snapshot?.isEmpty == false }
     private var canAct: Bool { !store.queryPending && store.selectedActivity == WorkspaceStore.ActivityRowID(item) }
+    private var canCopy: Bool { canAct && (item.message_truncated != true || hasSnapshot) }
+    private func copyRaw() { store.copyMessage(item) }
     private var replyDraft: ComposerAttempts.Draft? {
         guard let draft = store.draft, draft.pin.reply == item.activityIdentity else { return nil }
         return draft
@@ -43,7 +45,7 @@ struct InboxReader: View {
                 detailView
             } else {
                 if preview { Text("Message preview").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
-                SelectableAttributedText(source: source, truncated: preview)
+                SelectableAttributedText(source: source, truncated: preview, canCopyRaw: canCopy, onCopyRaw: copyRaw)
                     .frame(maxWidth: .infinity, minHeight: 44, maxHeight: .infinity)
             }
         }
@@ -88,8 +90,8 @@ struct InboxReader: View {
     }
 
     @ViewBuilder private var messageActions: some View {
-        Button("Copy") { store.copyMessage(item) }
-            .disabled(!canAct || (item.message_truncated == true && !hasSnapshot))
+        Button("Copy", action: copyRaw)
+            .disabled(!canCopy)
             .help("Copy the original message without Markdown formatting")
         Button(details ? "Back to Message" : "Details…") { details.toggle() }
         if preview {

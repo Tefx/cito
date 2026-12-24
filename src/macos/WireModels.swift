@@ -965,7 +965,7 @@ enum ManagementPolicy: String, Decodable, CaseIterable { case off, ask, allow }
 enum ManagementTrustDomain: String, Decodable { case oidcAudience = "oidc_audience", cooperative }
 enum ApprovalDecision: String { case deny, approve, trust }
 
-struct SessionGrant: Decodable, Equatable {
+struct SessionGrant: Decodable, Hashable {
     enum Kind: String, Decodable { case native, hosted }
     let grant_id: String, listener_id: String
     let host_id: String?, kind: Kind

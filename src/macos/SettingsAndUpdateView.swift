@@ -11,7 +11,7 @@ struct SettingsAndUpdateView: View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
                 preference(.apps, title: "Apps", icon: "square.grid.2x2", shortcut: "1")
-                preference(.channels, title: "Channels", icon: "tray", shortcut: "2")
+                preference(.channels, title: "Channels", icon: "tray", shortcut: "2", modifiers: [.command, .shift])
                 preference(.hubs, title: "Hubs", icon: "network", shortcut: "3")
             }.padding(6).accessibilityElement(children: .contain).accessibilityLabel("Settings preferences")
             Divider()
@@ -32,7 +32,8 @@ struct SettingsAndUpdateView: View {
         .onAppear { handleTab(store.tab) }
     }
 
-    private func preference(_ tab: SettingsStore.Tab, title: String, icon: String, shortcut: KeyEquivalent) -> some View {
+    private func preference(_ tab: SettingsStore.Tab, title: String, icon: String, shortcut: KeyEquivalent,
+                            modifiers: EventModifiers = .command) -> some View {
         let selected = (store.tab == .updates ? lastTab : store.tab) == tab
         return Button { store.open(tab: tab) } label: {
             VStack(spacing: 3) {
@@ -42,8 +43,14 @@ struct SettingsAndUpdateView: View {
                 .contentShape(Rectangle())
         }.buttonStyle(.borderless)
             .background { if selected { RoundedRectangle(cornerRadius: 6).fill(.quaternary) } }
+            .overlay {
+                if selected {
+                    RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .secondaryLabelColor))
+                        .allowsHitTesting(false)
+                }
+            }
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .keyboardShortcut(shortcut)
+            .keyboardShortcut(shortcut, modifiers: modifiers)
     }
 
     private var footer: some View {

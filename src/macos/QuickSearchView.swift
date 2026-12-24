@@ -130,8 +130,12 @@ private struct QuickSearchContent: View {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
             TextField("Search Directory", text: Binding(get: { active ? store.query.text.wrappedValue : "" }, set: { text in
                 change { $0.text = .init(wrappedValue: text) }
-            }))
+            }), prompt: Text("Search Directory").foregroundColor(.primary))
             .textFieldStyle(.roundedBorder)
+            .overlay {
+                RoundedRectangle(cornerRadius: 5).strokeBorder(Color(nsColor: .secondaryLabelColor))
+                    .allowsHitTesting(false)
+            }
             .focused($searches)
             .onSubmit(copyOrInspect)
             if store.queryPending && active { ProgressView().controlSize(.small).accessibilityLabel("Searching") }
@@ -209,6 +213,7 @@ private struct QuickSearchContent: View {
     }
 
     private func deviceName(_ id: OpaqueString) -> String {
+        if let handoff = store.deviceHandoff, handoff.id == id { return handoff.title }
         let raw = singleLineDisplayText(store.peers.first {
             $0.host_id.map(OpaqueString.init(wrappedValue:)) == id
         }?.host_name ?? "")
@@ -237,10 +242,10 @@ private struct QuickSearchContent: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(verbatim: displayTitle(peer)).fontWeight(.medium).lineLimit(1)
                                 let subtitle = WorkspaceStore.subtitle(peer, allHubs: store.query.hub.isEmpty, hubCount: hubs.count)
-                                Text(verbatim: subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2).help(subtitle)
+                                Text(verbatim: subtitle).font(.caption).lineLimit(2).help(subtitle)
                                 let snippet = peer.display_about ?? peer.about
                                 if !snippet.isEmpty {
-                                    Text(verbatim: snippet).font(.caption).foregroundStyle(.secondary).lineLimit(2).help(snippet)
+                                    Text(verbatim: snippet).font(.caption).lineLimit(2).help(snippet)
                                 }
                             }.padding(.vertical, 3).tag(peerID(peer)).id(peerID(peer))
                         }
@@ -250,7 +255,7 @@ private struct QuickSearchContent: View {
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(verbatim: singleLineDisplayText(candidate.title)).fontWeight(.medium).lineLimit(1)
                                         let detail = candidateDetail(candidate)
-                                        Text(verbatim: detail).foregroundStyle(.secondary).lineLimit(1).help(detail)
+                                        Text(verbatim: detail).font(.caption).lineLimit(1).help(detail)
                                     }.padding(.vertical, 3).tag(candidateID(candidate)).id(candidateID(candidate))
                                 }
                             }

@@ -3,7 +3,7 @@ import SwiftUI
 @MainActor
 struct MenuPopoverView: View {
     @ObservedObject var store: MenuStore
-    let openDirectory: () -> Void
+    let openDirectory: (MenuStore.DirectoryDevice?) -> Void
     let openInbox: () -> Void
     let openSettings: () -> Void
     let quit: () -> Void
@@ -23,7 +23,7 @@ private struct MenuPopoverContent: View {
     @ObservedObject var store: MenuStore
     @ObservedObject var app: AppStore
     @ObservedObject var workspace: WorkspaceStore
-    let openDirectory: () -> Void
+    let openDirectory: (MenuStore.DirectoryDevice?) -> Void
     let openInbox: () -> Void
     let openSettings: () -> Void
     let quit: () -> Void
@@ -184,13 +184,14 @@ private struct MenuPopoverContent: View {
             }
             if let id = device.hostID {
                 let stop = store.stopSnapshot(host: id.wrappedValue)
-                let canFilter = workspace.showsDeviceFilter && workspace.deviceIDs.contains(id)
-                if canFilter || stop != nil {
-                    options("Options for \(device.title)") {
-                        if canFilter { Button("Filter in Quick Search…") { openDirectory(); workspace.selectDevice(.device(id)) } }
-                        if let stop {
-                            Button("Stop All…", role: .destructive) { app.stopDevice(stop) }.disabled(app.draftEditFenceActive)
-                        }
+                options("Options for \(device.title)") {
+                    Button("Filter in Quick Search…") {
+                        if let filter = store.directoryDevice(device) { openDirectory(filter) }
+                    }
+                    if let stop {
+                        Button("Stop All…", role: .destructive) { app.stopDevice(stop) }.disabled(app.draftEditFenceActive)
+                    } else if device.id == .thisMac {
+                        Text("Stop All unavailable: the daemon cannot protect a reviewed session list.")
                     }
                 }
             }
@@ -237,7 +238,7 @@ private struct MenuPopoverContent: View {
                     .disabled(row.display_address.isEmpty).help(row.display_address)
                 if row.can_message || row.can_rename || row.can_pin || row.can_stop || canSee {
                     options("Actions for \(title)") {
-                        if row.can_message { Button("Message…") { store.perform(.message, on: row); if workspace.draft != nil { openDirectory() } }.disabled(app.draftEditFenceActive) }
+                        if row.can_message { Button("Message…") { store.perform(.message, on: row); if workspace.draft != nil { openDirectory(nil) } }.disabled(app.draftEditFenceActive) }
                         if row.can_rename { Button("Rename…") { store.beginRename(row) }.disabled(app.draftEditFenceActive) }
                         if row.can_pin {
                             let pinned = row.listen_mode == "manual"
@@ -301,8 +302,9 @@ private struct MenuPopoverContent: View {
 
     private var footer: some View {
         let count = workspace.unreadCount ?? 0
+        let unread = workspace.unreadCount.map { "\($0) unread across all Hubs" } ?? "Unread count unavailable"
         return HStack(spacing: 6) {
-            Button(action: openDirectory) { Label("Quick Search", systemImage: "magnifyingglass") }
+            Button { openDirectory(nil) } label: { Label("Quick Search", systemImage: "magnifyingglass") }
                 .keyboardShortcut("k").help("Quick Search (⌘K)")
             Text("⌘K").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
             Spacer(minLength: 0)
@@ -312,7 +314,7 @@ private struct MenuPopoverContent: View {
                     Label(count > 0 ? "Inbox (\(count > 99 ? "99+" : String(count)))" : "Inbox", systemImage: "tray")
                         .monospacedDigit()
                 }
-            }.accessibilityLabel("Inbox, \(count) unread across all Hubs").help("\(count) unread across all Hubs")
+            }.accessibilityLabel("Inbox, \(unread)").help("Inbox (⌘2) · \(unread)")
             Button(action: openSettings) { Image(systemName: "gearshape").accessibilityLabel("Settings") }.help("Settings (⌘,)")
             Button("Quit", action: quit).help("Quit Cito (⌘Q)")
         }.controlSize(.small).padding(.horizontal, 12).frame(height: 38)

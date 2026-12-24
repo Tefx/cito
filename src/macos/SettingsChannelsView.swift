@@ -163,8 +163,13 @@ private struct SettingsChannelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label(row.display_name, systemImage: row.sf_symbol).fontWeight(.semibold)
+            if let failure = store.channelFailure(row, scope: scope) {
+                Label { Text(verbatim: failure).textSelection(.enabled) } icon: {
+                    Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
+                }.font(.callout)
+            }
             if let label = personal ? row.display_label : row.service_label { Text(label).font(.callout) }
-            if personal || row.error_origin == "hub" { Text(row.detail).foregroundStyle(.secondary) }
+            if personal || row.error_origin == "hub" { Text(row.detail) }
             if personal, row.configured, editable {
                 Toggle("Enabled", isOn: Binding(get: { row.enabled }, set: { act(.enable($0)) }))
             }

@@ -20,14 +20,20 @@ struct SelectableAttributedText: NSViewRepresentable {
     let source: String
     var truncated = false
     var pasteboard: NSPasteboard = .general
+    var canCopyRaw = true
+    var onCopyRaw: (() -> Void)?
 
     final class TextView: NSTextView, NSTextViewDelegate {
         var rendered: MarkdownCore.Rendered?
         var truncated = false
         var pasteboard: NSPasteboard?
+        var canCopyRaw = true
+        var onCopyRaw: (() -> Void)?
 
         @objc func copyRaw(_ sender: Any?) {
-            if let rendered, let pasteboard { copyToPasteboard(rendered.rawSource, using: pasteboard) }
+            guard canCopyRaw else { return }
+            if let onCopyRaw { onCopyRaw() }
+            else if !truncated, let rendered, let pasteboard { copyToPasteboard(rendered.rawSource, using: pasteboard) }
         }
 
         override func menu(for event: NSEvent) -> NSMenu? {
@@ -35,7 +41,9 @@ struct SelectableAttributedText: NSViewRepresentable {
             let selection = menu.addItem(withTitle: "Copy Selection", action: #selector(copy(_:)), keyEquivalent: "")
             selection.target = self
             selection.isEnabled = selectedRange().length > 0
-            menu.addItem(withTitle: "Copy Raw Message", action: #selector(copyRaw(_:)), keyEquivalent: "").target = self
+            let raw = menu.addItem(withTitle: "Copy Raw Message", action: #selector(copyRaw(_:)), keyEquivalent: "")
+            raw.target = self
+            raw.isEnabled = canCopyRaw && (!truncated || onCopyRaw != nil)
             menu.autoenablesItems = false
             return menu
         }
@@ -71,6 +79,8 @@ struct SelectableAttributedText: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let text = scroll.documentView as? TextView else { return }
         text.pasteboard = pasteboard
+        text.canCopyRaw = canCopyRaw
+        text.onCopyRaw = onCopyRaw
         guard text.rendered?.rawSource.utf8.elementsEqual(source.utf8) != true || text.truncated != truncated else { return }
         let ranges = text.selectedRanges.map(\.rangeValue)
         let origin = scroll.contentView.bounds.origin

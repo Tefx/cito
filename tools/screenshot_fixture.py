@@ -134,7 +134,7 @@ def directory(request):
                 and (filter_name != "unread" or row["unread"])
                 and query.casefold() in row["message"].casefold()]
         page = dict(activity=rows, activity_total=len(rows), activity_has_any=bool(rows),
-                    unread_count=len(MESSAGES) if not hub else sum(row["unread"] for row in rows),
+                    unread_count=sum(row["unread"] for row in MESSAGES),
                     activity_unread_count=sum(row["unread"] for row in rows), activity_hub=hub,
                     activity_filter=filter_name, activity_query=query, activity_snapshot="gallery-page",
                     activity_offset=request.get("activity_offset", 0))

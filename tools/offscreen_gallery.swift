@@ -1,0 +1,141 @@
+// Purpose: render production SwiftUI/AppKit content when the desktop is locked.
+// Usage: capture_screenshots.py --offscreen; never linked into the companion.
+// Effects: reads a fixture on stdin and writes only its named PNGs. No input events or network.
+// Requires: macOS 13+, AppKit/SwiftUI, and the in-repo production source files.
+import AppKit
+import SwiftUI
+
+@main
+@MainActor
+struct OffscreenGallery {
+    private typealias JSON = [String: Any]
+    private enum RenderError: Error { case fixture(String), bitmap(String) }
+
+    static func main() throws {
+        let output = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        guard let shots = try JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile()) as? [JSON] else {
+            throw RenderError.fixture("Expected an array of shots")
+        }
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        for shot in shots { try render(shot, into: output) }
+    }
+
+    private static func render(_ shot: JSON, into output: URL) throws {
+        guard let key = shot["key"] as? String, let width = shot["width"] as? Int, let height = shot["height"] as? Int,
+              let state = shot["state"] as? JSON, let response = shot["response"] as? JSON else { throw RenderError.fixture("Malformed shot") }
+        let appearance: NSAppearance.Name = shot["dark"] as? Bool == true ? .darkAqua : .aqua
+        let now = Date(timeIntervalSince1970: 1_780_000_000)
+        var writes: [OutboundRequest.Prepared] = []
+        let app = AppStore(now: { now }, writer: { action, _, _ in writes.append(action) })
+        let workspace = app.workspace
+        func receive(_ fields: JSON) throws {
+            let frame = try JSONDecoder().decode(IncomingFrame.Envelope.self, from: JSONSerialization.data(withJSONObject: fields))
+            guard frame.frame != nil else { throw RenderError.fixture(key) }
+            app.receive(frame)
+        }
+        func receiveReadback() throws {
+            guard let request = writes.last?.requestID else { throw RenderError.fixture(key) }
+            try receive(response.merging(["request_id": request]) { _, actual in actual })
+        }
+        try receive(state)
+        let content: AnyView
+        switch key.first {
+        case "a":
+            if key == "a04" {
+                for device in app.menu.devices where !device.sessions.isEmpty && !app.menu.expandedDevices.contains(device.id) {
+                    app.menu.toggleDevice(device.id)
+                }
+                if !app.menu.availableExpanded { app.menu.toggleAvailable() }
+            }
+            content = AnyView(MenuPopoverView(store: app.menu, openDirectory: { _ in }, openInbox: {}, openSettings: {}, quit: {}))
+        case "b":
+            if key == "b01" {
+                var query = workspace.query
+                query.text = OpaqueString(wrappedValue: response["query"] as? String ?? "")
+                workspace.changeQuery(query)
+            }
+            workspace.open()
+            try receiveReadback()
+            if key == "b04" { workspace.selectDevice(.device(.init(wrappedValue: "device-west"))) }
+            if key == "b02" || key == "b03", let peer = workspace.peers.first {
+                workspace.selectDirectory(.peer(.init(wrappedValue: peer.scoped_id)))
+                if key == "b03", let hub = peer.hub {
+                    workspace.openComposer(hub: hub, target: peer.scoped_id, display: peer.title)
+                    workspace.editComposer("The release review is ready. Please verify the rollback test before proceeding.")
+                }
+            }
+            content = AnyView(QuickSearchView(store: workspace, copyAddress: { _ in }, close: {}))
+        case "c":
+            workspace.open(mode: .activity)
+            try receiveReadback()
+            guard let row = workspace.activityRows.first else { throw RenderError.fixture(key) }
+            workspace.selectActivity(.init(row))
+            if key == "c03" {
+                workspace.reply(to: row)
+                workspace.editComposer("I can verify the rollback before the release.")
+            }
+            if key == "c04" {
+                guard let review = workspace.bulkReview(.clearHistory) else { throw RenderError.fixture(key) }
+                workspace.confirmBulk(review)
+                guard let request = app.confirmation else { throw RenderError.fixture(key) }
+                let alert = NSAlert()
+                alert.icon = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "Warning")
+                alert.messageText = request.title
+                alert.informativeText = request.detail
+                alert.addButton(withTitle: request.acceptTitle)
+                alert.addButton(withTitle: "Cancel")
+                alert.layout()
+                try snapshot(alert.window.contentView!, key: key, output: output, appearance: appearance)
+                return
+            }
+            content = AnyView(InboxView(store: workspace, app: app))
+        default:
+            let tab: SettingsStore.Tab = switch key { case "d02": .channels; case "d03": .hubs; default: .apps }
+            app.settings.open(tab: tab, hub: "personal")
+            try receiveReadback()
+            content = switch key {
+            case "d03": AnyView(SettingsHubEditor(store: app.settings, app: app, original: nil))
+            case "d04": AnyView(UpdateSheetView(store: app.settings, app: app, close: {}))
+            default: AnyView(SettingsAndUpdateView(store: app.settings, app: app, openUpdates: {}))
+            }
+        }
+        let opaque = shot["opaque"] as? Bool == true
+        let host = NSHostingView(rootView: content)
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: width, height: height),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: appearance)
+        let surface = NSVisualEffectView(frame: window.contentView!.bounds)
+        surface.material = .popover
+        surface.blendingMode = .withinWindow
+        surface.state = .active
+        if opaque { window.contentView = host }
+        else {
+            let base = NSView(frame: window.contentView!.bounds)
+            surface.autoresizingMask = [.width, .height]
+            base.addSubview(surface)
+            base.addSubview(host)
+            window.contentView = base
+        }
+        let h = height == 0 ? ceil(host.fittingSize.height) : CGFloat(height)
+        window.setContentSize(.init(width: width, height: Int(h)))
+        host.frame = window.contentView!.bounds
+        host.layoutSubtreeIfNeeded()
+        try snapshot(window.contentView!, key: key, output: output, appearance: appearance)
+        window.orderOut(nil)
+    }
+
+    private static func snapshot(_ view: NSView, key: String, output: URL, appearance: NSAppearance.Name) throws {
+        let bounds = view.bounds
+        guard bounds.width > 0, bounds.height > 0,
+              let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(bounds.width * 2), pixelsHigh: Int(bounds.height * 2),
+                                           bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .calibratedRGB,
+                                           bytesPerRow: 0, bitsPerPixel: 0) else { throw RenderError.bitmap(key) }
+        image.size = bounds.size
+        view.appearance = NSAppearance(named: appearance)
+        view.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.06))
+        view.cacheDisplay(in: bounds, to: image)
+        guard let png = image.representation(using: .png, properties: [:]) else { throw RenderError.bitmap(key) }
+        try png.write(to: output.appendingPathComponent(key + ".png"), options: .withoutOverwriting)
+    }
+}

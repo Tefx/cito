@@ -54,7 +54,7 @@ struct SettingsAppsView: View {
             HStack {
                 Text(row.display_name).fontWeight(.semibold)
                 Spacer(minLength: 4)
-                Text(status(row)).foregroundStyle(.secondary)
+                Text(status(row))
             }
             if !row.detail.isEmpty { Text(row.detail).foregroundStyle(.secondary) }
             if row.needs_reload == true {

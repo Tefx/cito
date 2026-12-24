@@ -13,16 +13,24 @@ struct QuickSearchComposer: View {
     private var lineLimit: Int { windowHeight < 270 ? 1 : (windowHeight < 330 ? 2 : 4) }
     private var address: String { store.composerDisplayTarget ?? draft.pin.target }
     private var sending: Bool { store.composerStatus == .sending }
-    private var checking: Bool { store.composerStatus == .checkSendStatus }
+    private var checking: Bool {
+        store.composerStatus == .checkSendStatus || (store.composerStatus == .ready && store.sendProtectionDeadline != nil)
+    }
     private var connected: Bool { app.hub(draft.pin.authority.hub)?.readiness == .connected }
-    private var editable: Bool { !app.draftEditFenceActive && !sending && !checking }
+    private var editable: Bool { !app.draftEditFenceActive && !sending && (!checking || store.sendProtectionExpired) }
     private var canSubmit: Bool {
         guard !app.draftEditFenceActive, connected, let live = store.draft, live.pin == draft.pin,
               !live.text.trimmedWhitespace.isEmpty else { return false }
-        return store.composerStatus == .ready || checking
+        return checking ? !store.sendProtectionExpired : store.composerStatus == .ready
     }
 
     var body: some View {
+        TimelineView(.explicit([Date()] + (store.sendProtectionDeadline.map { [$0] } ?? []))) { _ in
+            content
+        }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: lineLimit == 1 ? 4 : 6) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
@@ -50,12 +58,18 @@ struct QuickSearchComposer: View {
                         .onChange(of: geometry.size.width) { editorWidth = $0 }
                 }
             }
+            .overlay {
+                RoundedRectangle(cornerRadius: 6).strokeBorder(.primary)
+                    .allowsHitTesting(false)
+            }
             switch store.composerStatus {
             case .sending: HStack { ProgressView().controlSize(.small); Text("Sending…") }
-            case .checkSendStatus: Text("Delivery is unconfirmed.").foregroundStyle(.secondary)
+            case .checkSendStatus: verificationDetail
             case .blocked(let detail): Text(verbatim: detail).foregroundStyle(.primary).textSelection(.enabled)
             case .accepted: Text("Sent")
-            case .ready: if !connected { Text("Hub unavailable").foregroundStyle(.secondary) }
+            case .ready:
+                if checking { verificationDetail }
+                else if !connected { Text("Hub unavailable").foregroundStyle(.secondary) }
             }
             HStack {
                 Spacer(minLength: 4)
@@ -69,6 +83,11 @@ struct QuickSearchComposer: View {
         .controlSize(lineLimit == 1 ? .small : .regular)
         .padding(lineLimit == 1 ? 5 : 8)
         .layoutPriority(1)
+    }
+
+    private var verificationDetail: some View {
+        Text(store.sendProtectionExpired ? "Send verification expired. Editing and sending may duplicate the message." : "Delivery is unconfirmed.")
+            .foregroundStyle(.secondary)
     }
 
     private var addressHeight: CGFloat {

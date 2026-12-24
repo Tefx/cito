@@ -56,6 +56,26 @@ final class SettingsStore: ObservableObject {
         let row: ChannelSetupItem
         let fence: ControlFence
     }
+    private struct ChannelOperation: Hashable {
+        let target: ChannelTarget
+        let scope: ChannelScope
+    }
+    private struct ChannelRequest {
+        let id: String
+        let operation: ChannelOperation
+        let fence: ControlFence
+        let failureTitle: String
+    }
+    private enum GrantStep {
+        case review
+        case revalidate([SessionGrant])
+        case revoke(remaining: ArraySlice<SessionGrant>, confirmed: Int)
+    }
+    private struct GrantRequest {
+        let id: String
+        let authority: ChannelAuthority
+        let step: GrantStep
+    }
 
     weak var app: AppStore?
     @Published private(set) var tab = Tab.apps
@@ -75,7 +95,9 @@ final class SettingsStore: ObservableObject {
     private var inviteInput: OpeningInvite?
     private var pairRequest: (id: String, review: ChannelReview)?
     private var submittedFields: [String: [AppStore.Editor: AppStore.Draft]] = [:]
-    private var channelRequests: [ChannelTarget: String] = [:]
+    private var channelRequests: [ChannelTarget: ChannelRequest] = [:]
+    @Published private var channelFailures: [ChannelOperation: (fence: ControlFence, message: String)] = [:]
+    @Published private var grantRequest: GrantRequest?
     private var commandRequests: [OutboundOp: String] = [:]
     private var selectedHub: String?
     private var channelAuthority: ControlFence?
@@ -120,6 +142,7 @@ final class SettingsStore: ObservableObject {
         subscription = .closed
         channelAuthority = nil
         channelInventory = nil
+        channelFailures.removeAll()
         pairCode = nil
         channelTest = nil
         app?.emit(.init(.closeSettings))
@@ -129,6 +152,7 @@ final class SettingsStore: ObservableObject {
         guard isOpen, let app, let hub = app.hub(name) else { return }
         if case .waiting(_, let request) = subscription { app.retire(request) }
         selectedHub = name
+        channelFailures.removeAll()
         channelAuthority = .init(hub)
         channelInventory = nil
         pairCode = nil
@@ -178,7 +202,15 @@ final class SettingsStore: ObservableObject {
         if let submitted = submittedFields.removeValue(forKey: result.requestID), result.outcome == .committed {
             for (editor, draft) in submitted { app?.commit(editor, submitted: draft) }
         }
-        channelRequests = channelRequests.filter { $0.value != result.requestID }
+        if let request = channelRequests.values.first(where: { $0.id == result.requestID }) {
+            channelRequests[request.operation.target] = nil
+            if result.outcome != .accepted && result.outcome != .committed,
+               channelReview(request.operation.target)?.fence == request.fence {
+                let detail = result.receipt?.error ?? "The daemon did not confirm the action. Refresh before trying again."
+                channelFailures[request.operation] = (request.fence, "\(request.failureTitle) \(detail)")
+            }
+        }
+        settleGrants(result)
         let ownsCommand = commandRequests[result.op] == result.requestID
         if ownsCommand { commandRequests[result.op] = nil }
         if case .waiting(let hub, let id) = subscription, id == result.requestID {
@@ -275,6 +307,101 @@ final class SettingsStore: ObservableObject {
                           complete: { if $0 { apply() } }))
     }
 
+    func canReviewGrants(_ hub: Hub) -> Bool {
+        guard let authority = hub.action_authority else { return false }
+        return grantRequest == nil && app?.draftEditFenceActive == false && grantFence(authority) != nil
+    }
+
+    func reviewGrants(_ hub: Hub) {
+        guard canReviewGrants(hub), let authority = hub.action_authority else { return }
+        sendGrantStep(.review, authority: authority)
+    }
+
+    private func grantFence(_ authority: ChannelAuthority) -> ControlFence? {
+        guard isOpen, authority.instance != nil, let name = authority.hub, let hub = app?.hub(name), hub.readiness == .connected,
+              hub.can_manage_trust == true, hub.action_authority == authority else { return nil }
+        return ControlFence(hub)
+    }
+
+    private func sendGrantStep(_ step: GrantStep, authority: ChannelAuthority) {
+        guard let hub = authority.hub else { return }
+        var fields: [String: Any] = ["hub": hub, "expected_authority": authority.wireValue]
+        if case .revoke(let remaining, _) = step {
+            guard let grant = remaining.first else { return }
+            fields["revoke_grant_id"] = grant.grant_id
+        }
+        if app?.draftEditFenceActive == false,
+           let id = app?.submit(.init(.sessionGrants, fields: fields), fence: { [weak self] in self?.grantFence(authority) }) {
+            grantRequest = .init(id: id, authority: authority, step: step)
+        } else if isOpen {
+            app?.notice("Grant action not sent", "The Hub or account changed, or Settings is busy. Review the grant list again.")
+        }
+    }
+
+    private func settleGrants(_ result: ReceiptTracker.Settlement) {
+        guard let request = grantRequest, request.id == result.requestID else { return }
+        grantRequest = nil
+        let authority = request.authority
+        guard isOpen, let app, let hub = authority.hub else { return }
+        switch request.step {
+        case .review, .revalidate:
+            guard result.outcome == .accepted, grantFence(authority) != nil,
+                  let entries = result.receipt?.grants,
+                  Set(entries.map(\.grant_id)).count == entries.count,
+                  entries.allSatisfy({ !$0.grant_id.isEmpty }) else {
+                app.notice("Could not review grants", result.receipt?.error ?? "Refresh the Hub and try again.")
+                return
+            }
+            let grants = entries.sorted { $0.grant_id < $1.grant_id }
+            if case .revalidate(let reviewed) = request.step {
+                guard grants == reviewed else {
+                    app.notice("Grant list changed", "No revocations were sent. Review the current grants before continuing.")
+                    return
+                }
+                sendGrantStep(.revoke(remaining: grants[...], confirmed: 0), authority: authority)
+            } else if grants.isEmpty {
+                app.notice("No active grants", "There are no active manager grants on \(hub).")
+            } else {
+                let list = grants.map { grant in
+                    let session = singleLineDisplayText(grant.listener_id)
+                    return grant.host_id.map { "\(session) · \(singleLineDisplayText($0))" } ?? session
+                }.joined(separator: "\n")
+                app.enqueue(.init(surface: .settings, title: "Revoke reviewed manager grants?",
+                                  detail: "Hub: \(hub)\nOnly these \(grants.count) reviewed grants will be revoked:\n\n\(list)",
+                                  acceptTitle: "Revoke All", defaultAction: .cancel, destructive: true,
+                                  isCurrent: { [weak self] in self?.grantFence(authority) != nil && self?.grantRequest == nil },
+                                  complete: { [weak self] accepted in
+                    if accepted { self?.sendGrantStep(.revalidate(grants), authority: authority) }
+                }))
+            }
+        case .revoke(let remaining, let confirmed):
+            guard result.outcome == .committed, grantFence(authority) != nil,
+                  let grants = result.receipt?.grants, let current = remaining.first,
+                  !grants.contains(where: { $0.grant_id == current.grant_id }) else {
+                app.notice("Revocation incomplete", "\(confirmed) revocations were confirmed. \(result.receipt?.error ?? "Refresh the grant list before retrying.")")
+                return
+            }
+            let pending = remaining.dropFirst()
+            guard Set(grants).isSuperset(of: pending) else {
+                app.notice("Grant list changed", "\(confirmed + 1) revocations were confirmed. Review the remaining grants before continuing.")
+                return
+            }
+            if pending.isEmpty {
+                app.notice("Reviewed grants revoked", "\(confirmed + 1) reviewed grants are no longer active on \(hub).")
+            } else {
+                sendGrantStep(.revoke(remaining: pending, confirmed: confirmed + 1), authority: authority)
+            }
+        }
+    }
+
+    func channelFailure(_ row: ChannelSetupItem, scope: ChannelScope) -> String? {
+        guard let hub = selectedChannelHub else { return nil }
+        let target = ChannelTarget(hub: hub, channel: row.id)
+        guard let failure = channelFailures[.init(target: target, scope: scope)],
+              channelReview(target)?.fence == failure.fence else { return nil }
+        return failure.message
+    }
+
     func channels(_ scope: ChannelScope) -> [ChannelSetupItem] {
         (channelInventory?.channels ?? []).filter { row in
             switch scope {
@@ -339,11 +466,25 @@ final class SettingsStore: ObservableObject {
         default: return
         }
         let request = OutboundRequest(op, fields: fields)
+        let operation = ChannelOperation(target: review.target, scope: scope)
+        let failureTitle: String = switch intent {
+        case .save: scope == .personal ? "Could not save destination." : "Could not save Hub service."
+        case .pair: "Could not start pairing."
+        case .cancelPair: "Could not cancel pairing."
+        case .test: "Could not send test."
+        case .enable(let enabled): enabled ? "Could not enable destination." : "Could not disable destination."
+        case .remove: scope == .personal ? "Could not remove destination." : "Could not clear Hub service."
+        }
         let fence: () -> ControlFence? = { [weak self] in self?.channelReview(review.target)?.fence }
         let perform: () -> Void = { [weak self] in
-            guard let self, let app = self.app, fence() == review.fence, channelRequests[review.target] == nil,
-                  let id = send(request, fence: fence) else { return }
-            channelRequests[review.target] = id
+            guard let self, let app = self.app, !app.draftEditFenceActive,
+                  fence() == review.fence, channelRequests[review.target] == nil else { return }
+            guard let id = app.submit(request, fence: fence) else {
+                channelFailures[operation] = (review.fence, "\(failureTitle) The action was not sent.")
+                return
+            }
+            channelFailures[operation] = nil
+            channelRequests[review.target] = .init(id: id, operation: operation, fence: review.fence, failureTitle: failureTitle)
             if op == .channelPair { pairRequest = (id, review) }
             if op == .channelSave || op == .saveHubService {
                 submittedFields[id] = app.drafts.filter { editor, draft in
@@ -387,7 +528,7 @@ final class SettingsStore: ObservableObject {
     }
 
     func applyTestResult(_ result: ChannelTestFrame, receipt: ReceiptEnvelope) {
-        guard let id = receipt.request_id, channelRequests.contains(where: { $0.value == id }) else { return }
+        guard let id = receipt.request_id, channelRequests.values.contains(where: { $0.id == id }) else { return }
         channelTest = result
     }
 

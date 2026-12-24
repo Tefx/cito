@@ -31,6 +31,10 @@ guard CGPreflightScreenCaptureAccess() else {
     FileHandle.standardError.write(Data("Screen Recording access is required; no permission prompt was requested.\n".utf8))
     exit(3)
 }
+if (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true {
+    FileHandle.standardError.write(Data("The console session is locked; live WindowServer capture is unavailable.\n".utf8))
+    exit(4)
+}
 let windows = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
                as? [[String: Any]] ?? []).compactMap { row -> Window? in
     guard row[kCGWindowOwnerPID as String] as? Int == pid,

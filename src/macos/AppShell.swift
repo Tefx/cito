@@ -91,7 +91,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Settings…", action: #selector(openSettingsShortcut), keyEquivalent: ",").target = self
         appMenu.addItem(withTitle: "Directory…", action: #selector(openDirectoryShortcut), keyEquivalent: "k").target = self
-        appMenu.addItem(withTitle: "Inbox", action: #selector(openInboxShortcut), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: "Inbox", action: #selector(openInboxShortcut), keyEquivalent: "2").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide Cito", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h").target = NSApp
         appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "").target = NSApp
@@ -124,7 +124,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
 
     private func installPopover() {
         let host = NSHostingController(rootView: PopoverRoot(content: MenuPopoverView(store: store.menu,
-            openDirectory: { [weak self] in self?.openDirectory() }, openInbox: { [weak self] in self?.openInbox() },
+            openDirectory: { [weak self] device in self?.openDirectory(device: device) }, openInbox: { [weak self] in self?.openInbox() },
             openSettings: { [weak self] in self?.openSettings() }, quit: { NSApp.terminate(nil) })))
         host.sizingOptions = []
         let owner = NSViewController()
@@ -209,10 +209,12 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     @objc private func openInboxShortcut() { openInbox() }
     @objc private func openSettingsShortcut() { openSettings() }
 
-    private func openDirectory() {
+    private func openDirectory(device: MenuStore.DirectoryDevice? = nil) {
+        guard !terminating else { return }
         if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
             caller = front
         }
+        if let device { store.workspace.openDeviceDirectory(device) }
         show(.directory)
         store.workspace.focusSearch()
     }

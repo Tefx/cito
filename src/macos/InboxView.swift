@@ -86,7 +86,8 @@ struct InboxView: View {
             }.frame(maxWidth: .infinity, alignment: .leading)
             TextField("Search Activity", text: Binding(get: { active ? store.query.text.wrappedValue : "" }, set: { text in
                 change { $0.text = .init(wrappedValue: text) }
-            })).textFieldStyle(.roundedBorder).disabled(!active)
+            }), prompt: Text("Search Activity").foregroundColor(.primary))
+                .textFieldStyle(.roundedBorder).disabled(!active)
         }
     }
 
@@ -114,10 +115,14 @@ struct InboxView: View {
     }
 
     private var unreadCount: some View {
-        Group {
-            if let unread = store.unreadCount { Text("\(unread) unread across all Hubs").monospacedDigit() }
+        VStack(alignment: .leading, spacing: 2) {
+            if let unread = store.unreadCount { Text("\(unread) unread across all Hubs") }
             else { Text("Global unread count unavailable") }
-        }.font(.caption).foregroundStyle(.secondary)
+            if !store.query.hub.isEmpty || !store.query.text.wrappedValue.trimmedWhitespace.isEmpty,
+               let matching = store.scopedUnreadCount {
+                Text("\(matching) unread in this view")
+            }
+        }.monospacedDigit().font(.caption).foregroundStyle(.secondary)
     }
 
     private var activityList: some View {

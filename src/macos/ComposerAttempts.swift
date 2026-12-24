@@ -19,6 +19,7 @@ struct ComposerAttempts {
         let pin: Pin
         private(set) var text = ""
         fileprivate var intent = Intent()
+        var protectionDeadline: Date? { intent.protectionDeadline }
 
         init(pin: Pin) { self.pin = pin }
 

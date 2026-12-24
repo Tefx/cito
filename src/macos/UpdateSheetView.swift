@@ -10,8 +10,14 @@ struct UpdateSheetView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            Label("Software Update", systemImage: "arrow.down.circle")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+            Divider()
             Form {
-                Section("Software Update") {
+                Section {
                     if let update = app.update {
                         LabeledContent("Installed", value: "v\(update.current_version)")
                         if let latest = update.latest_version, !latest.isEmpty {
@@ -40,6 +46,7 @@ struct UpdateSheetView: View {
             HStack {
                 Spacer()
                 Button("Done", action: close).keyboardShortcut(.cancelAction)
+                    .accessibilityHint("Close the Software Update sheet")
             }.padding(12)
         }.frame(width: 460, height: 370)
             .background(Color(nsColor: .windowBackgroundColor))

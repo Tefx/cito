@@ -71,6 +71,7 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var queryPending = false
     @Published private(set) var error: String?
     @Published private(set) var selectedDeviceFilter = DeviceFilter.all
+    private(set) var deviceHandoff: MenuStore.DirectoryDevice?
     @Published private(set) var directorySelection: DirectorySelection?
     @Published private(set) var selectedActivity: ActivityRowID?
     @Published private(set) var activity: ActivityPage?
@@ -97,8 +98,6 @@ final class WorkspaceStore: ObservableObject {
     private var replyReviews: [String: ReplyReview] = [:]
     private var replySource: ActivityItem?
     private var supportsLookup = false
-    // A count-only heartbeat reflects the daemon's most recently selected Hub.
-    private var countScope: String? = ""
     private var composerTimer: Timer?
     private var authorityByHub: [String: ControlFence] = [:]
 
@@ -116,7 +115,7 @@ final class WorkspaceStore: ObservableObject {
             return seen.insert(id).inserted ? id : nil
         }
     }
-    var showsDeviceFilter: Bool { deviceIDs.count >= 2 }
+    var showsDeviceFilter: Bool { selectedDeviceFilter != .all || deviceIDs.count >= 2 }
     var visiblePeers: [RemotePeer] {
         guard case .device(let id) = selectedDeviceFilter else { return peers }
         return peers.filter { $0.host_id.map(OpaqueString.init(wrappedValue:)) == id }
@@ -124,7 +123,18 @@ final class WorkspaceStore: ObservableObject {
 
     func selectDevice(_ filter: DeviceFilter) {
         if case .device(let id) = filter, !showsDeviceFilter || !deviceIDs.contains(id) { return }
+        deviceHandoff = nil
         selectedDeviceFilter = filter
+    }
+
+    func openDeviceDirectory(_ device: MenuStore.DirectoryDevice) {
+        close()
+        var next = Query()
+        next.hub = device.hub
+        changeQuery(next)
+        deviceHandoff = device
+        selectedDeviceFilter = .device(device.id)
+        open()
     }
 
     func open(mode: DirectoryMode = .directory) {
@@ -141,12 +151,14 @@ final class WorkspaceStore: ObservableObject {
     func close() {
         guard isOpen else { return }
         isOpen = false
+        selectDevice(.all)
         invalidatePage()
         app?.emit(.init(.closeDirectory))
     }
 
     func changeQuery(_ next: Query) {
         guard query != next else { return }
+        if next.hub != query.hub || next.mode != query.mode { selectDevice(.all) }
         query = next
         revision += 1
         invalidatePage()
@@ -178,7 +190,6 @@ final class WorkspaceStore: ObservableObject {
         if let id = app.submit(.init(op, fields: fields), directory: scope) {
             request = .init(id: id, selector: query, scope: scope, offset: fields["activity_offset"] as? UInt64)
             queryPending = true
-            countScope = nil
             error = nil
         }
     }
@@ -193,7 +204,6 @@ final class WorkspaceStore: ObservableObject {
         activity = nil
         selectDirectory(nil)
         selectActivity(nil)
-        selectedDeviceFilter = .all
         scopedUnreadCount = nil
         error = nil
     }
@@ -226,7 +236,6 @@ final class WorkspaceStore: ObservableObject {
 
     func applyDirectory(_ page: DirectoryFrame, request id: String) {
         guard let request, request.id == id, request.scope == queryScope, request.selector == query else { return }
-        countScope = page.activity.activity_hub ?? query.hub
         applyUnreadCount(page.activity)
         if query.mode == .activity {
             guard activityMatches(page.activity), (page.activity.activity_offset ?? 0) == (request.offset ?? 0) else {
@@ -244,9 +253,6 @@ final class WorkspaceStore: ObservableObject {
                 return
             }
             directory = page.directory
-            if !showsDeviceFilter || !deviceIDs.contains(where: { selectedDeviceFilter == .device($0) }) {
-                selectedDeviceFilter = .all
-            }
             if case .peer(let id) = directorySelection, !peers.contains(where: { $0.scoped_id.utf8.elementsEqual(id.wrappedValue.utf8) }) {
                 selectDirectory(nil)
             }
@@ -255,9 +261,9 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func applyUnreadCount(_ page: ActivityPage) {
-        guard let count = page.unread_count, let hub = page.activity_hub ?? countScope else { return }
-        if hub.isEmpty { unreadCount = count }
-        if hub == query.hub { scopedUnreadCount = count }
+        // Baseline daemon: unread_count is global even in a Hub-scoped frame.
+        if let count = page.unread_count { unreadCount = count }
+        if activityMatches(page) { scopedUnreadCount = page.activity_unread_count }
     }
 
     func applyPassiveActivity(_ page: ActivityPage) {
@@ -486,6 +492,13 @@ final class WorkspaceStore: ObservableObject {
         self.draft = nil
         replySource = nil
         composerDisplayTarget = nil
+    }
+
+    var sendProtectionDeadline: Date? { draft?.protectionDeadline }
+
+    var sendProtectionExpired: Bool {
+        guard let app, let deadline = sendProtectionDeadline else { return false }
+        return app.now() >= deadline
     }
 
     func sendComposer() {
