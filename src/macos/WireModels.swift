@@ -735,14 +735,16 @@ struct HubFormProfile: Equatable {
 
     private static func canonicalIPv4(_ host: String) -> String? {
         let literal = host.hasSuffix(".") ? host.dropLast() : host[...]
+        // WHATWG IPv4 numbers interpret an empty hexadecimal part as zero.
+        let parts = literal.split(separator: ".", omittingEmptySubsequences: false).map { $0 == "0x" || $0 == "0X" ? "0" : $0 }
         // Darwin's inet_aton accepts trailing whitespace and can truncate
         // overflowing numbers. Require complete, in-range numeric components.
-        guard literal.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({ part in
+        guard parts.allSatisfy({ part in
             if part.hasPrefix("0x") || part.hasPrefix("0X") { return UInt32(part.dropFirst(2), radix: 16) != nil }
             return UInt32(part, radix: part.hasPrefix("0") ? 8 : 10) != nil
         }) else { return nil }
         var address = in_addr()
-        guard literal.withCString({ inet_aton($0, &address) }) == 1 else { return nil }
+        guard parts.joined(separator: ".").withCString({ inet_aton($0, &address) }) == 1 else { return nil }
         var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
         return buffer.withUnsafeMutableBufferPointer { output in
             inet_ntop(AF_INET, &address, output.baseAddress, socklen_t(output.count))

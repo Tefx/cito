@@ -650,17 +650,19 @@ final class SettingsStore: ObservableObject {
         var fields: [String: String] { ["trust": trust.rawValue, "trust_url": url] }
     }
 
-    func promptGuard(original: Hub?, url: String) -> PromptGuardChoice {
+    private func editedPromptGuard(original: Hub?, url: String) -> PromptGuardChoice? {
         let name = original?.name ?? ""
-        let profile = original?.formProfile
-        if let draft = app?.drafts[.settingsHubField(.init(name: name, key: "trust"))] {
-            let edited = app?.drafts[.settingsHubField(.init(name: name, key: "url"))]?.text.wrappedValue
-            if HubFormProfile.sameDestination((edited ?? profile?.url ?? "").trimmedWhitespace, url) {
-                return .init(trust: HubTrust(projected: draft.text.wrappedValue), url: url)
-            }
-        }
-        let inherited = profile.flatMap { $0.matches(url: url, endpoint: nil) ? $0.trust : nil }
-        return .init(trust: inherited ?? .untrusted, url: url)
+        guard let drafts = app?.drafts,
+              let draft = drafts[.settingsHubField(.init(name: name, key: "trust"))] else { return nil }
+        let edited = drafts[.settingsHubField(.init(name: name, key: "url"))]?.text.wrappedValue
+        guard HubFormProfile.sameDestination((edited ?? original?.formProfile.url ?? "").trimmedWhitespace, url) else { return nil }
+        return .init(trust: HubTrust(projected: draft.text.wrappedValue), url: url)
+    }
+
+    func promptGuard(original: Hub?, url: String) -> HubTrust {
+        if let choice = editedPromptGuard(original: original, url: url) { return choice.trust }
+        guard let profile = original?.formProfile, profile.matches(url: url, endpoint: nil) else { return .untrusted }
+        return profile.trust
     }
 
     @discardableResult
@@ -676,9 +678,12 @@ final class SettingsStore: ObservableObject {
             guard explicitName == original.name, promptGuard == nil else { return false }
         } else {
             guard Self.validInviteURL(authoredURL) else { return false }
-            let reviewed = promptGuard ?? self.promptGuard(original: original, url: authoredURL)
-            guard reviewed.url.utf8.elementsEqual(authoredURL.utf8) else { return false }
-            fields.merge(reviewed.fields) { _, new in new }
+            // Without an explicit Edit choice, the daemon decides whether saved trust applies.
+            let choice = promptGuard ?? editedPromptGuard(original: original, url: authoredURL)
+            if let reviewed = choice ?? (original == nil ? .init(trust: .untrusted, url: authoredURL) : nil) {
+                guard reviewed.url.utf8.elementsEqual(authoredURL.utf8) else { return false }
+                fields.merge(reviewed.fields) { _, new in new }
+            }
         }
         let proposal: HubNameProposal?
         if explicitName.isEmpty {

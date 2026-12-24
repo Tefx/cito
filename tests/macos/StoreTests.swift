@@ -1190,20 +1190,24 @@ private func promptGuardDestination() throws {
     try f.snapshot(hubs: [storeHub("work", ["trust": "trusted"])])
     let original = try f.app.hub("work").unwrap("Missing trusted profile")
     let urlKey = SettingsStore.HubField(name: "work", key: "url")
-    func check(_ url: String, _ trust: HubTrust) throws {
+    func check(_ url: String, _ trust: HubTrust, override: HubTrust? = nil) throws {
         settings.editHub(urlKey, text: url, original: original.url)
-        let reviewed = settings.promptGuard(original: original, url: url)
-        try expect(reviewed.trust == trust && reviewed.trust.title == (trust == .trusted ? "Trusted (Unfenced)" : "Protected (Fenced)"))
+        try expect(settings.promptGuard(original: original, url: url) == trust)
         try expect(settings.saveHub(original: original, name: "work", url: url, auth: .oidc))
         let save = try f.action(.setupSaveHub)
-        try expect(save["url"] as? String == url && save["trust"] as? String == trust.rawValue && save["trust_url"] as? String == url)
+        try expect(save["url"] as? String == url)
+        if let override {
+            try expect(save["trust"] as? String == override.rawValue && save["trust_url"] as? String == url)
+        } else {
+            try expect(save["trust"] == nil && save["trust_url"] == nil)
+        }
         try expect(save["expected_url"] as? String == original.url && save["expected_profile_generation"] as? String == "profile-work")
         try f.receive(.settings, ["request_id": save["request_id"]!, "source_op": "setup_save_hub", "committed": true])
     }
     try check(original.url + "/", .trusted)
     try check("HTTPS://WORK.example.com:443/a/%2e%2e///", .trusted)
     settings.editHub(.init(name: "work", key: "trust"), text: "untrusted", original: "trusted")
-    try check(original.url + "//", .untrusted)
+    try check(original.url + "//", .untrusted, override: .untrusted)
     settings.editHub(.init(name: "work", key: "trust"), text: "trusted", original: "trusted")
     try check(original.url + "/other", .untrusted)
     try check(original.url + ":8443", .untrusted)
@@ -1229,18 +1233,23 @@ private func aliasedPromptGuardDestination() throws {
         ("http://127.0.0.1", "http://0x7f000001"),
         ("http://127.0.0.1", "http://0177.0.0.1"),
         ("http://127.0.0.1", "http://2130706433"),
-        ("http://127.0.0.1", "http://127.1.")
+        ("http://127.0.0.1", "http://127.1."),
+        ("http://127.0.0.1", "http://127.0x.0.1"),
+        ("http://127.0.0.1", "http://127.0X.0.1"),
+        ("http://0.0.0.1", "http://0x.0.0.1"),
+        ("http://0.0.0.0", "http://0x")
     ]
-    for (short, long) in aliases {
+    for (short, long) in aliases + [("http://127.0.0.1", "http://127.0.0.2")] {
         for (before, after) in [(short, long), (long, short)] {
             let f = StoreFixture(), settings = f.app.settings
             try f.snapshot(hubs: [storeHub("work", ["url": before, "trust": "trusted"])])
             let original = try f.app.hub("work").unwrap("Missing trusted profile")
             settings.editHub(.init(name: "work", key: "url"), text: after, original: before)
-            try expect(settings.promptGuard(original: original, url: after).trust.title == "Trusted (Unfenced)")
+            let title = long == "http://127.0.0.2" ? "Protected (Fenced)" : "Trusted (Unfenced)"
+            try expect(settings.promptGuard(original: original, url: after).title == title)
             try expect(settings.saveHub(original: original, name: "work", url: after, auth: .oidc))
             let save = try f.action(.setupSaveHub)
-            try expect(save["url"] as? String == after && save["trust_url"] as? String == after && save["trust"] as? String == "trusted")
+            try expect(save["url"] as? String == after && save["trust"] == nil && save["trust_url"] == nil)
         }
     }
     try expect(!HubFormProfile.sameDestination("http://[::1]:4291", "http://[::2]:4291"))
@@ -1248,6 +1257,20 @@ private func aliasedPromptGuardDestination() throws {
     for different in ["127.2", "127.1.example.com", "127.1%20", "127.1%00x", "6425673729"] {
         try expect(!HubFormProfile.sameDestination("http://127.0.0.1", "http://\(different)"))
     }
+}
+
+@MainActor
+private func upgradePromptGuard() throws {
+    let f = StoreFixture(), settings = f.app.settings
+    try f.snapshot(hubs: [storeHub("work", ["trust": "untrusted"])])
+    let original = try f.app.hub("work").unwrap("Missing protected profile")
+    let url = original.formProfile.url
+    try expect(settings.promptGuard(original: original, url: url).title == "Protected (Fenced)")
+    settings.editHub(.init(name: original.name, key: "trust"), text: "trusted", original: "untrusted")
+    try expect(settings.promptGuard(original: original, url: url).title == "Trusted (Unfenced)")
+    try expect(settings.saveHub(original: original, name: original.name, url: url, auth: .oidc))
+    let save = try f.action(.setupSaveHub)
+    try expect(save["url"] == nil && save["trust"] as? String == "trusted" && save["trust_url"] as? String == url)
 }
 
 @MainActor
@@ -1276,9 +1299,12 @@ private func addHubWithOptionalName() throws {
                save["expected_name"] as? String == "hub")
     try f.receive(.settings, ["request_id": save["request_id"]!, "source_op": "setup_save_hub", "committed": true])
     settings.clearHubNamePreview()
+    settings.editHub(.init(name: "", key: "url"), text: url, original: "")
+    settings.editHub(.init(name: "", key: "trust"), text: "trusted", original: "untrusted")
     try expect(settings.saveHub(original: nil, name: "Chosen", url: url, auth: .auto))
     let explicit = try f.action(.setupSaveHub)
     try expect(explicit["name"] as? String == "Chosen" && explicit["name_explicit"] as? Bool == true && explicit["expected_name"] == nil)
+    try expect(explicit["trust"] as? String == "trusted" && explicit["trust_url"] as? String == url)
     try f.receive(.settings, ["request_id": explicit["request_id"]!, "source_op": "setup_save_hub", "committed": true])
     try f.snapshot()
     let original = try settings.hubs.first.unwrap("No Hub to edit")
@@ -1553,6 +1579,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store last sent publication scope and account replacement", publicationScope),
      ("Store reviewed Prompt Guard follows canonical Hub destination", promptGuardDestination),
      ("Store Prompt Guard survives equivalent Hub URL spellings", aliasedPromptGuardDestination),
+     ("Store explicit Prompt Guard upgrade binds to the reviewed URL", upgradePromptGuard),
      ("Store Listen-to-compose receipt gate", enrollmentStore),
      ("Store committed send and reply advisories outlive their editors", committedSendAdvisory),
      ("Store exact Remove fences, cancellation, and sibling preservation", removeActivityMessage),

@@ -68,7 +68,7 @@ struct SettingsHubEditor: View {
                             Text("Shared Access Token").tag(HubFormAuthMode.token.rawValue)
                             Text("OpenID Connect").tag(HubFormAuthMode.oidc.rawValue)
                         }
-                        PromptGuardPicker(selection: Binding(get: { store.promptGuard(original: original, url: endpoint).trust },
+                        PromptGuardPicker(selection: Binding(get: { store.promptGuard(original: original, url: endpoint) },
                                                               set: { binding(.trust).wrappedValue = $0.rawValue }))
                             .disabled(!validEndpoint)
                         switch auth {
@@ -126,7 +126,7 @@ struct SettingsHubEditor: View {
         case .name: profile?.name ?? ""
         case .url: profile?.url ?? ""
         case .auth: profile?.auth.rawValue ?? HubFormAuthMode.auto.rawValue
-        case .trust: store.promptGuard(original: original, url: endpoint).trust.rawValue
+        case .trust: store.promptGuard(original: original, url: endpoint).rawValue
         case .user: profile?.user ?? ""
         case .token: ""
         case .issuer: profile?.issuer ?? ""
